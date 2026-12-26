@@ -210,13 +210,28 @@ export type TrpcErrorVariant = 'permission' | 'not-found' | 'server' | 'timeout'
 /** The user-facing state a tRPC code alone names; timeout comes from the error itself. */
 export type TrpcErrorCodeVariant = Exclude<TrpcErrorVariant, 'timeout'>;
 
-/** Maps a tRPC code to the screen state that code names. */
-export function trpcErrorVariantForCode(code: string | undefined): TrpcErrorCodeVariant {
+/** The single-error kinds every tRPC failure classifier derives from. */
+export type TrpcErrorKind = 'timeout' | 'permission' | 'not-found' | 'terminal' | 'retryable';
+
+/** Maps a tRPC code to the kind that code names. */
+function trpcErrorKindForCode(code: string | undefined): Exclude<TrpcErrorKind, 'timeout'> {
   if (code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
     return 'permission';
   }
   if (code === 'NOT_FOUND') {
     return 'not-found';
+  }
+  if (isTerminalTrpcCode(code)) {
+    return 'terminal';
+  }
+  return 'retryable';
+}
+
+/** Maps a tRPC code to the screen state that code names. */
+export function trpcErrorVariantForCode(code: string | undefined): TrpcErrorCodeVariant {
+  const kind = trpcErrorKindForCode(code);
+  if (kind === 'permission' || kind === 'not-found') {
+    return kind;
   }
   return 'server';
 }
@@ -245,6 +260,18 @@ export function isControlPlaneTimeout(error: unknown): boolean {
 }
 
 /**
+ * Classifies one failure from the single shared decision tree: timeout first,
+ * then the permission codes (`FORBIDDEN` and every `UNAUTHORIZED`), the removed
+ * item, other terminal codes, and finally retryable failures.
+ */
+export function trpcErrorKind(error: unknown): TrpcErrorKind {
+  if (isControlPlaneTimeout(error)) {
+    return 'timeout';
+  }
+  return trpcErrorKindForCode(readTrpcErrorField(error, 'code'));
+}
+
+/**
  * Maps a call failure to the state the screen must show. A request that ran
  * out its deadline is a retryable slow-response state: the server may answer
  * the next one, so it must not be reported as a server fault. A terminal code
@@ -253,10 +280,11 @@ export function isControlPlaneTimeout(error: unknown): boolean {
  * retry is offered for it either (`isTerminalTrpcCode`).
  */
 export function trpcErrorVariant(error: unknown): TrpcErrorVariant {
-  if (isControlPlaneTimeout(error)) {
-    return 'timeout';
+  const kind = trpcErrorKind(error);
+  if (kind === 'timeout' || kind === 'permission' || kind === 'not-found') {
+    return kind;
   }
-  return trpcErrorVariantForCode(readTrpcErrorField(error, 'code'));
+  return 'server';
 }
 
 /** The serialized tRPC error data, from either the direct or shaped variant. */

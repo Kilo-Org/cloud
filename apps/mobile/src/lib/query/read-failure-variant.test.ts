@@ -164,6 +164,12 @@ describe('classifyReadFailureKind', () => {
     expect(kindFor({ errors: [serverError('UNAUTHORIZED')] })).toBe('permission');
   });
 
+  it('names a context-level unauthorized refusal as permission', () => {
+    expect(kindFor({ errors: [serverError('UNAUTHORIZED', { authRequired: true })] })).toBe(
+      'permission'
+    );
+  });
+
   it('names a removed read as not-found, its own copy', () => {
     expect(kindFor({ errors: [serverError('NOT_FOUND')] })).toBe('not-found');
   });

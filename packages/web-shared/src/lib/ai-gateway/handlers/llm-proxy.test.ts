@@ -491,9 +491,11 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting');
+  const accountForMicrodollarUsage = jest.fn();
   return {
     ...actual,
-    accountForMicrodollarUsage: jest.fn(),
+    accountForMicrodollarUsage,
+    accountForChatCompletionsMicrodollarUsage: accountForMicrodollarUsage,
   };
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture', () => {
@@ -627,6 +629,14 @@ function usageAccountingResult(
   return {
     statsPromise: Promise.resolve({ messageId } as MicrodollarUsageStats),
     usagePromise,
+    usageTap: {
+      onStreamEvent: () => undefined,
+      onStreamDone: () => undefined,
+      onMalformedStreamEvent: () => undefined,
+      onJsonResponse: () => undefined,
+      finishStream: () => undefined,
+      fail: () => undefined,
+    },
   };
 }
 const mockedFetchEfficientAutoDecision = jest.mocked(fetchEfficientAutoDecision);
@@ -907,7 +917,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     expect(mockedUpstreamRequest.mock.calls[0]?.[0].traceContext).toBeUndefined();
   });
 
-  it('clones the upstream response only for usage accounting', async () => {
+  it('accounts a 2xx chat completions response without cloning it', async () => {
     const upstreamResponse = upstreamJsonResponse({
       id: 'chatcmpl-1',
       model: 'openai/gpt-4o',
@@ -921,13 +931,38 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
     expect(response.status).toBe(200);
-    expect(cloneSpy).toHaveBeenCalledTimes(1);
-    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[0]).toBe(
-      cloneSpy.mock.results[0]?.value
-    );
+    expect(cloneSpy).not.toHaveBeenCalled();
+    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[0]).toBe(upstreamResponse);
     expect(mockedEmitApiMetricsForResponse.mock.calls[0]?.[1]).toBe(
       mockedAccountForMicrodollarUsage.mock.results[0]?.value.statsPromise
     );
+  });
+
+  it('cancels the upstream body when the response rewrite rejects before consuming it', async () => {
+    const bodyCancel = jest.fn();
+    const upstreamResponse = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{}'));
+        },
+        cancel: bodyCancel,
+      }),
+      { headers: { 'content-type': 'application/json' } }
+    );
+    mockedUpstreamRequest.mockResolvedValue({ type: 'success', response: upstreamResponse });
+    const rewriteError = new Error('rewrite failed before reading upstream');
+    mockedRewriteModelResponse.mockImplementationOnce(async () => {
+      throw rewriteError;
+    });
+    setUserAuth();
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    await expect(handleLlmProxyRequest(makeRequest(makeBody()) as never)).rejects.toBe(
+      rewriteError
+    );
+
+    expect(bodyCancel).toHaveBeenCalledTimes(1);
+    expect(bodyCancel).toHaveBeenCalledWith(rewriteError);
   });
 
   it('serves a free model to a client that sends the anonymous sentinel', async () => {

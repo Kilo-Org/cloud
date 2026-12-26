@@ -7,10 +7,14 @@ import {
   getUpstreamBodyTermination,
   MAX_BUFFERED_UPSTREAM_BYTES,
   parseJson,
+  readResponseText as readStreamResponseText,
   UpstreamResponseTooLargeError,
+  type ParsedJson,
   type ReadResponseBody,
+  type ResponseTiming,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
+  ChatCompletionsUsageTap,
   JustTheCostsUsageStats,
   MicrodollarUsageContext,
   VercelProviderMetaData,
@@ -26,7 +30,6 @@ import {
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
@@ -142,12 +145,18 @@ export type RewriteResponseParams = {
   reasoningEffort: string | null;
   /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
   keepAliveUntilFirstByte?: boolean;
+  /** Usage accounting fed from the values this rewrite decoded and parsed. */
+  usageTap?: ChatCompletionsUsageTap;
+  requestStartedAt?: number;
 };
 
 export type ResponseUsageContext = Pick<
   MicrodollarUsageContext,
   'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'pricing'
->;
+> & {
+  /** Requested streaming mode; absent means the body format is decided by content type only. */
+  isStreaming?: boolean;
+};
 
 export type ResponseUsage = {
   cost?: number;
@@ -271,27 +280,44 @@ export async function readResponseText(
   headers: Headers,
   vercelRequestId: string | null | undefined,
   capture: RequestLogCapture | null,
-  reasoningEffort: string | null
-): Promise<{ text: string } | { error: unknown; errorResponse: NextResponse }> {
+  reasoningEffort: string | null,
+  requestStartedAt?: number
+): Promise<
+  { text: string; timing: ResponseTiming } | { error: unknown; errorResponse: NextResponse }
+> {
   try {
-    const read = response.body
-      ? await readBoundedStream(response.body, MAX_BUFFERED_UPSTREAM_BYTES)
-      : { ok: true as const, bytes: new Uint8Array(0) };
-    if (!read.ok) throw new UpstreamResponseTooLargeError();
-    const { bytes } = read;
-    const text = new TextDecoder().decode(bytes);
-    if (!capture) return { text };
+    let totalBytes = 0;
+    let capturedPrefixBytes = 0;
+    const capturedPrefixParts: Uint8Array[] = [];
+    const onChunk = capture
+      ? (chunk: Uint8Array, total: number) => {
+          totalBytes = total;
+          const remaining = MAX_CAPTURED_RESPONSE_BYTES - capturedPrefixBytes;
+          if (remaining <= 0) return;
+          const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
+          capturedPrefixParts.push(slice);
+          capturedPrefixBytes += slice.byteLength;
+        }
+      : undefined;
+    const { text, timing } = response.body
+      ? await readStreamResponseText(response.body, requestStartedAt, onChunk)
+      : { text: '', timing: { latency: null, generation_time: null } };
+    if (!capture) return { text, timing };
     invokeCaptureHook(() => capture.onJsonResponse?.(text));
-    if (bytes.byteLength > MAX_CAPTURED_RESPONSE_BYTES) {
+    if (totalBytes > MAX_CAPTURED_RESPONSE_BYTES) {
       invokeCaptureHook(() => capture.onTruncated?.());
       // Leave out a partial UTF-8 character at the end of the prefix.
-      capture.setBody(
-        new TextDecoder().decode(bytes.subarray(0, MAX_CAPTURED_RESPONSE_BYTES), { stream: true })
-      );
+      const prefix = new Uint8Array(capturedPrefixBytes);
+      let offset = 0;
+      for (const part of capturedPrefixParts) {
+        prefix.set(part, offset);
+        offset += part.byteLength;
+      }
+      capture.setBody(new TextDecoder().decode(prefix, { stream: true }));
     } else {
       capture.setBody(text);
     }
-    return { text };
+    return { text, timing };
   } catch (error) {
     const errorResponse = responseReadErrorResponse(
       error,
@@ -360,6 +386,9 @@ export async function rewriteJsonResponse<Body extends object>({
   capture,
   reasoningEffort,
   mutate,
+  requestStartedAt,
+  onJsonParsed,
+  onReadError,
 }: {
   response: Response;
   headers: Headers;
@@ -367,6 +396,9 @@ export async function rewriteJsonResponse<Body extends object>({
   capture: RequestLogCapture | null;
   reasoningEffort: string | null;
   mutate: (body: Body) => void;
+  requestStartedAt?: number;
+  onJsonParsed?: (json: ParsedJson, timing: ResponseTiming) => void;
+  onReadError?: (error: unknown) => void;
 }): Promise<NextResponse> {
   // Read the body text once to avoid "Response body object should not be
   // disturbed or locked" errors that occur when `.clone().json()` fails.
@@ -375,14 +407,18 @@ export async function rewriteJsonResponse<Body extends object>({
     headers,
     vercelRequestId,
     capture,
-    reasoningEffort
+    reasoningEffort,
+    requestStartedAt
   );
   if ('errorResponse' in textResult) {
+    onReadError?.(textResult.error);
     return textResult.errorResponse;
   }
-  const { text } = textResult;
+  const { text, timing } = textResult;
+  const json = parseJson(text);
+  onJsonParsed?.(json, timing);
   return rewriteJsonBody(
-    { text, json: parseJson(text) },
+    { text, json },
     { status: response.status, statusText: response.statusText, headers },
     mutate
   );
@@ -502,6 +538,7 @@ export function rewriteSseStream({
     reasoningEffort,
     keepAliveUntilFirstByte,
     streamObserver,
+    usageTap,
   },
   headers,
   kind,
@@ -543,8 +580,13 @@ export function rewriteSseStream({
   let eventCount = 0;
   let bytesSinceEvent = 0;
   let pendingChunk: { value: Uint8Array; offset: number } | null = null;
+  let pendingUpstreamRead: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
   let pendingCR = false;
   let lineEmpty = true;
+  let usageOnly = false;
+  let usageSettled = false;
+  let usageDrainStarted = false;
+  let eventProcessingFailed = false;
   const decoder = new TextDecoder();
 
   const flushCaptureBlock = () => {
@@ -616,6 +658,11 @@ export function rewriteSseStream({
     if (bytesSinceEvent > MAX_BUFFERED_UPSTREAM_BYTES) throw new UpstreamResponseTooLargeError();
     parser?.feed(decoder.decode(raw, { stream: true }));
   };
+  const settleUsage = (wasAborted: boolean, error?: unknown) => {
+    if (usageSettled) return;
+    usageSettled = true;
+    usageTap?.finishStream(wasAborted, error);
+  };
   const cancelReader = (
     current: ReadableStreamDefaultReader<Uint8Array> | undefined,
     reason?: unknown
@@ -648,19 +695,89 @@ export function rewriteSseStream({
     reader = undefined;
     releaseReaderLock(current);
   };
-  const finishStream = (reachedEof: boolean) => {
+  const finishStream = (reachedEof: boolean, keepReaderForUsageDrain = false) => {
     if (finished) return;
     finished = true;
     pendingChunk = null;
     if (terminalEvent === '[DONE]') outputController?.enqueue('data: [DONE]\n\n');
-    if (!reachedEof) cancelUpstream();
+    if (!reachedEof && !keepReaderForUsageDrain) cancelUpstream();
     // Close the client stream without waiting for a potentially teed upstream cancellation.
     outputController?.close();
     // The client stream is done, so stop its timers right away.
     stopTimers();
     flushCapture();
     if (capturedBlocks) settleBody(capturedBlocks.join(''));
-    releaseReader();
+    if (!keepReaderForUsageDrain) releaseReader();
+  };
+  const drainUsageOnly = async (initialTail: Uint8Array | undefined, resetParser: boolean) => {
+    if (usageDrainStarted) return;
+    usageDrainStarted = true;
+    const drainReader = reader;
+    const drainParser = parser;
+    if (!drainReader || !drainParser || !usageTap) {
+      settleUsage(true);
+      releaseReader();
+      return;
+    }
+    if (resetParser) {
+      try {
+        drainParser.reset({ consume: true });
+      } catch {
+        // Clearing a parser that stopped on a malformed event is best-effort.
+      }
+    }
+    let drainPendingCR = pendingCR;
+    pendingCR = false;
+    usageOnly = true;
+    let nextRead = pendingUpstreamRead;
+    const feedDrainRaw = (raw: Uint8Array) => {
+      for (let offset = 0; offset < raw.byteLength;) {
+        const end = Math.min(offset + SSE_PARSE_CHUNK_BYTES, raw.byteLength);
+        const slice = raw.subarray(offset, end);
+        bytesSinceEvent += slice.byteLength;
+        if (bytesSinceEvent > MAX_BUFFERED_UPSTREAM_BYTES) {
+          throw new UpstreamResponseTooLargeError();
+        }
+        drainParser.feed(decoder.decode(slice, { stream: true }));
+        offset = end;
+      }
+    };
+    const feedDrain = (raw: Uint8Array) => {
+      if (raw.byteLength === 0) return;
+      let offset = 0;
+      if (drainPendingCR) {
+        if (raw[0] === SSE_LF) {
+          feedDrainRaw(SSE_CRLF_BYTES);
+          offset = 1;
+        } else {
+          feedDrainRaw(SSE_CR_BYTES);
+        }
+        drainPendingCR = false;
+      }
+      if (offset < raw.byteLength) feedDrainRaw(raw.subarray(offset));
+    };
+    let reachedEof = false;
+    try {
+      if (initialTail && initialTail.byteLength > 0) feedDrain(initialTail);
+      while (true) {
+        const readPromise = nextRead ?? drainReader.read();
+        nextRead = null;
+        const { done, value } = await readPromise;
+        if (done) {
+          reachedEof = true;
+          break;
+        }
+        feedDrain(value);
+      }
+      if (drainPendingCR) feedDrainRaw(SSE_CR_BYTES);
+      settleUsage(false);
+    } catch (error) {
+      if (!reachedEof) cancelReader(drainReader, error);
+      settleUsage(true, error);
+    } finally {
+      if (reader === drainReader) releaseReader();
+      else releaseReaderLock(drainReader);
+    }
   };
 
   const stream = new ReadableStream<string>({
@@ -670,75 +787,111 @@ export function rewriteSseStream({
       if (!upstreamReader) {
         streamController.close();
         capture?.setBody('');
+        settleUsage(false);
         return;
       }
       reader = upstreamReader;
-      keepAlive = startFirstByteKeepAlive(streamController, {
-        enabled: keepAliveUntilFirstByte,
-        response,
-        signal: keepAliveAbort.signal,
-      });
-      outputController = keepAlive?.output ?? streamController;
-      const controller = outputController;
-      progressInterval = setInterval(() => {
-        logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
-      }, STREAM_PROGRESS_LOG_INTERVAL_MS);
-      const streamWriter: SseEventWriter = {
-        send(data, eventName) {
-          const eventLine = eventName ? `event: ${eventName}\n` : '';
-          controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
-        },
-        captureGenerationId(id) {
-          if (generationId !== undefined || !id) return;
-          generationId = id;
-          capture?.setGenerationId(id);
-          logExceptInTest('[rewriteModelResponse] received generation ID', { kind, generationId });
-        },
-      };
-      writer = streamWriter;
-      parser = createParser({
-        onEvent(event) {
-          bytesSinceEvent = 0;
-          if (terminalEvent !== undefined) return;
-          eventCount += 1;
-          if (acceptsDone && event.data === '[DONE]') {
-            terminalEvent = '[DONE]';
-          } else {
-            let json: unknown;
-            try {
-              json = JSON.parse(event.data);
-            } catch (error) {
-              try {
-                capture?.onSseParseError?.(error);
-              } catch {
-                // Never let logging failures interrupt the client stream.
+      try {
+        keepAlive = startFirstByteKeepAlive(streamController, {
+          enabled: keepAliveUntilFirstByte,
+          response,
+          signal: keepAliveAbort.signal,
+        });
+        outputController = keepAlive?.output ?? streamController;
+        const controller = outputController;
+        progressInterval = setInterval(() => {
+          logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
+        }, STREAM_PROGRESS_LOG_INTERVAL_MS);
+        const streamWriter: SseEventWriter = {
+          send(data, eventName) {
+            const eventLine = eventName ? `event: ${eventName}\n` : '';
+            controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
+          },
+          captureGenerationId(id) {
+            if (generationId !== undefined || !id) return;
+            generationId = id;
+            capture?.setGenerationId(id);
+            logExceptInTest('[rewriteModelResponse] received generation ID', {
+              kind,
+              generationId,
+            });
+          },
+        };
+        writer = streamWriter;
+        parser = createParser({
+          onEvent(event) {
+            bytesSinceEvent = 0;
+            if (usageOnly) {
+              if (event.data === '[DONE]') {
+                usageTap?.onStreamDone();
+                return;
               }
+              let json: unknown;
+              try {
+                json = JSON.parse(event.data);
+              } catch (error) {
+                usageTap?.onMalformedStreamEvent(error);
+                return;
+              }
+              usageTap?.onStreamEvent(json);
+              return;
+            }
+            if (terminalEvent !== undefined) return;
+            eventCount += 1;
+            try {
+              if (acceptsDone && event.data === '[DONE]') {
+                terminalEvent = '[DONE]';
+                usageTap?.onStreamDone();
+              } else {
+                let json: unknown;
+                try {
+                  json = JSON.parse(event.data);
+                } catch (error) {
+                  try {
+                    capture?.onSseParseError?.(error);
+                  } catch {
+                    // Never let logging failures interrupt the client stream.
+                  }
+                  usageTap?.onMalformedStreamEvent(error);
+                  throw error;
+                }
+                // Usage accounting must see the upstream values before the rewrite mutates this object.
+                usageTap?.onStreamEvent(json);
+                try {
+                  capture?.onSseEvent?.(json);
+                } catch (error) {
+                  try {
+                    capture?.onSseParseError?.(error);
+                  } catch {
+                    // Never let logging failures interrupt the client stream.
+                  }
+                }
+                terminalEvent = onEvent(event, streamWriter, json);
+              }
+              if (terminalEvent !== undefined) {
+                logExceptInTest('[rewriteModelResponse] received terminal stream event', {
+                  kind,
+                  eventType: terminalEvent,
+                  generationId: generationId ?? '<none>',
+                  vercelRequestId: vercelRequestId ?? '<none>',
+                });
+              }
+            } catch (error) {
+              eventProcessingFailed = true;
               throw error;
             }
-            try {
-              capture?.onSseEvent?.(json);
-            } catch (error) {
-              try {
-                capture?.onSseParseError?.(error);
-              } catch {
-                // Never let logging failures interrupt the client stream.
-              }
-            }
-            terminalEvent = onEvent(event, streamWriter, json);
-          }
-          if (terminalEvent !== undefined) {
-            logExceptInTest('[rewriteModelResponse] received terminal stream event', {
-              kind,
-              eventType: terminalEvent,
-              generationId: generationId ?? '<none>',
-              vercelRequestId: vercelRequestId ?? '<none>',
-            });
-          }
-        },
-        onComment() {
-          if (terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
-        },
-      });
+          },
+          onComment() {
+            if (!usageOnly && terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
+          },
+        });
+      } catch (error) {
+        stopTimers();
+        reader = undefined;
+        cancelReader(upstreamReader, error);
+        releaseReaderLock(upstreamReader);
+        throw error;
+      }
     },
     async pull() {
       const currentReader = reader;
@@ -756,22 +909,32 @@ export function rewriteSseStream({
         return;
       }
       const pauseForBackpressure = () => {
+        // The usage tap is the only source of chat-completions accounting, so keep
+        // draining upstream even when the client queue is full. Without a tap the
+        // client's demand still pauses upstream reads to bound memory.
+        if (usageTap) return false;
         const desiredSize = controller.desiredSize;
         return desiredSize !== null && desiredSize <= 0;
       };
-      const processSlice = (value: Uint8Array, start: number, end: number): number => {
-        let index = start;
+      const processSlice = (chunk: { value: Uint8Array; offset: number }, end: number): number => {
+        const value = chunk.value;
+        let index = chunk.offset;
         if (pendingCR) {
-          if (index >= end) return index;
-          const boundary = lineEmpty;
-          if (value[index] === SSE_LF) {
-            feedUpstream(SSE_CRLF_BYTES);
-            index += 1;
-          } else {
-            feedUpstream(SSE_CR_BYTES);
+          if (index >= end) {
+            chunk.offset = index;
+            return index;
           }
+          const boundary = lineEmpty;
           pendingCR = false;
           lineEmpty = true;
+          if (value[index] === SSE_LF) {
+            index += 1;
+            chunk.offset = index;
+            feedUpstream(SSE_CRLF_BYTES);
+          } else {
+            chunk.offset = index;
+            feedUpstream(SSE_CR_BYTES);
+          }
           if (boundary && (terminalEvent !== undefined || cancelled || pauseForBackpressure())) {
             return index;
           }
@@ -780,7 +943,10 @@ export function rewriteSseStream({
 
         let segmentStart = index;
         while (index < end) {
-          if (cancelled) return index;
+          if (cancelled) {
+            chunk.offset = index;
+            return index;
+          }
           const byte = value[index];
           if (byte === SSE_CR) {
             if (index + 1 >= end) {
@@ -789,12 +955,14 @@ export function rewriteSseStream({
                 feedUpstream(segment);
               }
               pendingCR = true;
+              chunk.offset = end;
               return end;
             }
             const terminatorLength = value[index + 1] === SSE_LF ? 2 : 1;
             const terminatorEnd = index + terminatorLength;
             if (lineEmpty) {
               const segment = value.subarray(segmentStart, terminatorEnd);
+              chunk.offset = terminatorEnd;
               feedUpstream(segment);
               lineEmpty = true;
               index = terminatorEnd;
@@ -812,6 +980,7 @@ export function rewriteSseStream({
             if (lineEmpty) {
               const segmentEnd = index + 1;
               const segment = value.subarray(segmentStart, segmentEnd);
+              chunk.offset = segmentEnd;
               feedUpstream(segment);
               lineEmpty = true;
               index = segmentEnd;
@@ -830,23 +999,36 @@ export function rewriteSseStream({
         }
         if (index > segmentStart) {
           const segment = value.subarray(segmentStart, index);
+          chunk.offset = index;
           feedUpstream(segment);
+        } else {
+          chunk.offset = index;
         }
         return index;
       };
 
       try {
-        // Pause this branch when the client stops reading. Accounting can still
-        // drain its clone independently through the terminal usage event.
+        // Pause this branch when the client stops reading. With a usage tap attached,
+        // keep reading upstream so client backpressure cannot delay or drop final usage;
+        // the rewritten events queue for the client as it drains them. Tap timing therefore
+        // follows upstream arrival rather than client demand, though setup before this
+        // stream starts is still included in the first event's timestamp.
         while (
           terminalEvent === undefined &&
           !cancelled &&
-          controller.desiredSize !== null &&
-          controller.desiredSize > 0
+          (usageTap || (controller.desiredSize !== null && controller.desiredSize > 0))
         ) {
           if (!pendingChunk || pendingChunk.offset >= pendingChunk.value.byteLength) {
             pendingChunk = null;
-            const { done, value } = await currentReader.read();
+            const upstreamRead = currentReader.read();
+            pendingUpstreamRead = upstreamRead;
+            let readResult: ReadableStreamReadResult<Uint8Array>;
+            try {
+              readResult = await upstreamRead;
+            } finally {
+              if (pendingUpstreamRead === upstreamRead) pendingUpstreamRead = null;
+            }
+            const { done, value } = readResult;
             if (cancelled) return;
             if (done) {
               if (pendingCR) {
@@ -858,6 +1040,7 @@ export function rewriteSseStream({
               }
               currentParser.reset({ consume: true });
               finishStream(true);
+              settleUsage(false);
               return;
             }
             pendingChunk = { value, offset: 0 };
@@ -867,12 +1050,21 @@ export function rewriteSseStream({
           }
           const chunk = pendingChunk;
           const sliceEnd = Math.min(chunk.offset + SSE_PARSE_CHUNK_BYTES, chunk.value.byteLength);
-          chunk.offset = processSlice(chunk.value, chunk.offset, sliceEnd);
+          chunk.offset = processSlice(chunk, sliceEnd);
           if (cancelled) return;
           if (terminalEvent !== undefined) {
             // The chunk's tail was already captured when read; stop feeding the parser.
+            const tail =
+              chunk.offset < chunk.value.byteLength
+                ? chunk.value.subarray(chunk.offset)
+                : undefined;
             pendingChunk = null;
-            finishStream(false);
+            if (usageTap) {
+              finishStream(false, true);
+              void drainUsageOnly(tail, false);
+            } else {
+              finishStream(false);
+            }
             return;
           }
         }
@@ -882,8 +1074,19 @@ export function rewriteSseStream({
         const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
         if (!responseReadError) {
           settleReadError(error);
-          cancelUpstream(error);
           stopTimers();
+          const chunk = pendingChunk;
+          const tail =
+            chunk && chunk.offset < chunk.value.byteLength
+              ? chunk.value.subarray(chunk.offset)
+              : undefined;
+          pendingChunk = null;
+          if (usageTap && eventProcessingFailed) {
+            void drainUsageOnly(tail, true);
+            throw error;
+          }
+          if (usageTap) settleUsage(true, error);
+          cancelUpstream(error);
           releaseReader();
           throw error;
         }
@@ -895,6 +1098,7 @@ export function rewriteSseStream({
         settleReadError(error);
         currentWriter.send(makeReadError(responseReadError, generationId), readErrorEventName);
         controller.close();
+        if (usageTap) settleUsage(true, error);
         cancelUpstream(error);
         stopTimers();
         releaseReader();
@@ -903,13 +1107,22 @@ export function rewriteSseStream({
     cancel() {
       if (cancelled) return;
       cancelled = true;
-      pendingChunk = null;
       const current = reader;
-      reader = undefined;
+      const chunk = pendingChunk;
+      const tail =
+        chunk && chunk.offset < chunk.value.byteLength
+          ? chunk.value.subarray(chunk.offset)
+          : undefined;
+      pendingChunk = null;
       stopTimers();
       streamObserver?.onCancel();
       settleReadError(new Error('response stream was cancelled'));
       if (!current) return;
+      if (usageTap) {
+        if (!usageDrainStarted && !usageSettled) void drainUsageOnly(tail, false);
+        return;
+      }
+      reader = undefined;
       cancelReader(current);
       releaseReaderLock(current);
     },

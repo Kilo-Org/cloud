@@ -473,7 +473,7 @@ export function usageContextReportFields(usageContext: MicrodollarUsageContext):
  * Identifies why usage could not be read without the error message, which for
  * `JSON.parse` quotes the upstream body.
  */
-function describeUsageReadError(error: unknown) {
+export function describeUsageReadError(error: unknown) {
   if (error instanceof z.ZodError) {
     return {
       errorName: 'ZodError',
@@ -539,6 +539,32 @@ export function reportUpstreamStreamError(params: {
 
 export type ResponseTiming = Pick<NotYetCostedUsageStats, 'latency' | 'generation_time'>;
 
+const JSON_CONTENT_TYPE = /^application\/(?:[\w.-]+\+)?json\s*(?:;|$)/i;
+const EVENT_STREAM_CONTENT_TYPE = /^text\/event-stream\s*(?:;|$)/i;
+
+export function isJsonContentType(contentType: string | null | undefined): boolean {
+  return contentType != null && JSON_CONTENT_TYPE.test(contentType);
+}
+
+export function isEventStreamContentType(contentType: string | null | undefined): boolean {
+  return contentType != null && EVENT_STREAM_CONTENT_TYPE.test(contentType);
+}
+
+/**
+ * Whether a chat completions response body is a non-streamed JSON document rather than an
+ * SSE stream. Shared by the usage tap selection and the response rewriter so both take the
+ * same branch for `application/*+json`, mixed-case media types, and responses whose content
+ * type is missing or reports only the requested streaming mode.
+ */
+export function isJsonResponseBody(
+  contentType: string | null | undefined,
+  isStreaming: boolean | undefined
+): boolean {
+  if (isJsonContentType(contentType)) return true;
+  if (isEventStreamContentType(contentType)) return false;
+  return isStreaming !== true;
+}
+
 export async function parseUsageWithRecovery(
   response: Response,
   context: MicrodollarUsageContext,
@@ -574,9 +600,7 @@ export async function parseUsageWithRecovery(
       finish_reason: null,
       latency: null,
       generation_time: null,
-      streamed: contentType?.includes('application/json')
-        ? false
-        : contentType?.includes('text/event-stream') || context.isStreaming,
+      streamed: !isJsonResponseBody(contentType, context.isStreaming),
       cancelled: null,
       status_code: response.status,
       cost_mUsd: 0,
@@ -599,7 +623,7 @@ export async function parseUsageWithRecovery(
  *   total response time.
  * Both are null when `firstAt` was never observed.
  */
-function responseTiming(
+export function responseTiming(
   firstAt: number | null,
   finalAt: number | null,
   requestStartedAt: number | undefined
@@ -616,7 +640,7 @@ function responseTiming(
 
 const isWhitespace = (text: string) => text.trim() === '';
 
-function reportTimeToFirstToken(
+export function reportTimeToFirstToken(
   attribute: string,
   requestStartedAt: number | undefined,
   firstTokenAt: number
@@ -838,7 +862,8 @@ export type ReadResponseBody = { text: string; json: ParsedJson };
  */
 export async function readResponseText(
   stream: ReadableStream<Uint8Array>,
-  requestStartedAt: number | undefined
+  requestStartedAt: number | undefined,
+  onChunk?: (chunk: Uint8Array, totalBytes: number) => void
 ): Promise<{ text: string; timing: ResponseTiming }> {
   let firstChunkAt: number | null = null;
   let finalChunkAt: number | null = null;
@@ -857,6 +882,7 @@ export async function readResponseText(
         void reader.cancel(error).catch(() => undefined);
         throw error;
       }
+      onChunk?.(value, totalBytes);
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();

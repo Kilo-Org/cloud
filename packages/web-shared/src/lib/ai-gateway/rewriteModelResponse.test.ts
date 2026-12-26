@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { after } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
   rewriteModelResponse,
@@ -7,6 +8,11 @@ import {
   type RequestLoggingParams,
 } from './rewriteModelResponse';
 import { rewriteModelResponse_ChatCompletions } from './rewriteModelResponse.chatCompletions';
+import {
+  createChatCompletionsUsageJsonTap,
+  createChatCompletionsUsageStreamTap,
+} from './processUsage';
+import { isJsonResponseBody } from './processUsage.shared';
 import { rewriteModelResponse_Messages } from './rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from './rewriteModelResponse.responses';
 import {
@@ -60,6 +66,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins', () => (
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
   logExceptInTest: jest.fn(),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+  startInactiveSpan: jest.fn(() => ({ end: jest.fn() })),
 }));
 
 const mockedOptIn = jest.mocked(getDynamicRequestLoggingMode);
@@ -1716,6 +1728,497 @@ describe('rewriteModelResponse_ChatCompletions', () => {
 
       expect(await readOutputStream(result)).toBe('');
     });
+  });
+});
+
+describe('chat completions single-pass usage accounting', () => {
+  const encoder = new TextEncoder();
+  const usageContext = {
+    ...freeUsageContext,
+    requested_model: 'requested-model',
+    is_free: false,
+  } satisfies RewriteResponseParams['usageContext'];
+  const firstChunk = {
+    id: 'gen-upstream',
+    model: 'upstream/model',
+    provider: 'openrouter',
+    choices: [{ index: 0, delta: { content: 'hello' } }],
+  };
+  const usageChunk = {
+    id: 'gen-upstream',
+    model: 'upstream/model',
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      total_tokens: 15,
+      cost: 0.5,
+      is_byok: true,
+    },
+  };
+
+  test('reads usage from the same parsed SSE events without cloning the response', async () => {
+    const firstEventJson = JSON.stringify(firstChunk);
+    const usageEventJson = JSON.stringify(usageChunk);
+    const upstream = new Response(
+      `data: ${firstEventJson}\n\ndata: ${usageEventJson}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const cloneSpy = jest.spyOn(upstream, 'clone');
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+    const output = await readOutputStream(result);
+    const parseCounts = parseSpy.mock.calls.reduce((counts, [value]) => {
+      if (typeof value === 'string') counts.set(value, (counts.get(value) ?? 0) + 1);
+      return counts;
+    }, new Map<string, number>());
+    parseSpy.mockRestore();
+
+    expect(parseCounts.get(firstEventJson)).toBe(1);
+    expect(parseCounts.get(usageEventJson)).toBe(1);
+    expect(cloneSpy).not.toHaveBeenCalled();
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      finish_reason: 'stop',
+      streamed: true,
+      status_code: 200,
+      hasError: false,
+    });
+    expect(dataPayloads(output).at(-1)).toBe('[DONE]');
+    expect(dataObjects(output)).toEqual([
+      expect.objectContaining({ id: ignoredResponseIds.usageId }),
+      expect.objectContaining({ id: ignoredResponseIds.usageId }),
+    ]);
+  });
+
+  test('drains trailing upstream usage when the client cancels the stream', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstreamCancel = jest.fn();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+        cancel: upstreamCancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    await reader.cancel();
+
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    expect(upstreamCancel).not.toHaveBeenCalled();
+  });
+
+  test('drains later usage after a malformed SSE event', async () => {
+    jest.mocked(captureMessage).mockClear();
+    const firstEventBytes = encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`);
+    const malformedAndUsage = encoder.encode(
+      `data: {not-json}\n\ndata: ${JSON.stringify(usageChunk)}\n\ndata: [DONE]\n\n`
+    );
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(firstEventBytes);
+          controller.enqueue(malformedAndUsage);
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+    const reader = result.body!.getReader();
+    await expect(reader.read()).resolves.toMatchObject({ done: false });
+    await expect(reader.read()).rejects.toBeInstanceOf(SyntaxError);
+
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: true,
+    });
+    expect(jest.mocked(captureMessage)).toHaveBeenCalledWith(
+      'Malformed upstream usage SSE events',
+      expect.anything()
+    );
+  });
+
+  test('reads non-streamed JSON usage from the same parsed body', async () => {
+    const upstreamText = JSON.stringify({
+      id: 'gen-json',
+      model: 'upstream/model',
+      provider: 'openrouter',
+      choices: [{ message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        total_tokens: 15,
+        cost: 0.5,
+        is_byok: true,
+      },
+    });
+    const upstream = new Response(upstreamText, {
+      headers: { 'content-type': 'application/json' },
+    });
+    const cloneSpy = jest.spyOn(upstream, 'clone');
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    const { tap, stats } = createChatCompletionsUsageJsonTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+    });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+    const outputText = await result.text();
+    const upstreamParseCount = parseSpy.mock.calls.filter(
+      ([value]) => value === upstreamText
+    ).length;
+    parseSpy.mockRestore();
+
+    expect(upstreamParseCount).toBe(1);
+    expect(cloneSpy).not.toHaveBeenCalled();
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-json',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      finish_reason: 'stop',
+      streamed: false,
+      status_code: 200,
+      hasError: false,
+    });
+    expect(JSON.parse(outputText)).toMatchObject({ id: ignoredResponseIds.usageId });
+  });
+
+  test.each([
+    ['application/vnd.api+json', 'application/vnd.api+json'],
+    ['Application/JSON', 'Application/JSON'],
+    ['text/plain', 'text/plain'],
+    ['missing content-type', undefined],
+  ])(
+    'uses the JSON path and JSON tap for %s on a non-streaming response',
+    async (_label, contentType) => {
+      // Tap selection and the rewriter share this predicate, so both must take the JSON path.
+      expect(isJsonResponseBody(contentType, false)).toBe(true);
+      const upstreamText = JSON.stringify({
+        id: 'gen-json',
+        model: 'upstream/model',
+        provider: 'openrouter',
+        choices: [{ message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          cost: 0.5,
+          is_byok: true,
+        },
+      });
+      const upstream = new Response(upstreamText, {
+        ...(contentType ? { headers: { 'content-type': contentType } } : {}),
+      });
+      const { tap, stats } = createChatCompletionsUsageJsonTap({
+        kiloUserId: 'user-1',
+        provider: 'openrouter',
+        statusCode: 200,
+      });
+
+      const result = await rewriteModelResponse_ChatCompletions({
+        response: upstream,
+        responseIds: ignoredResponseIds,
+        usageContext: { ...usageContext, isStreaming: false },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+        responseTransforms: null,
+        usageTap: tap,
+        requestStartedAt: 0,
+      });
+      const outputText = await result.text();
+
+      await expect(stats).resolves.toMatchObject({
+        messageId: 'gen-json',
+        responseContent: 'hello',
+        inputTokens: 10,
+        outputTokens: 5,
+        streamed: false,
+        hasError: false,
+      });
+      expect(JSON.parse(outputText)).toMatchObject({ id: ignoredResponseIds.usageId });
+    }
+  );
+
+  test('drains trailing usage while the client is not reading', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    const output = await readOutputStream(result);
+    expect(dataPayloads(output).at(-1)).toBe('[DONE]');
+    expect(dataObjects(output)).toHaveLength(2);
+  });
+
+  test('preserves usage when the client cancels as an upstream read resolves', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    const firstRead = reader.read();
+    // Let the rewriter occupy the upstream reader before the chunk resolves.
+    await Promise.resolve();
+    upstreamController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify(firstChunk)}\n\ndata: ${JSON.stringify(usageChunk)}\n\n`
+      )
+    );
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+    // Cancel in the microtask right after the pending read resolves.
+    queueMicrotask(() => {
+      void reader.cancel();
+    });
+    void firstRead.catch(() => undefined);
+
+    await expect(stats).resolves.toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+  });
+
+  test('cancels the upstream reader when stream setup fails after acquiring it', async () => {
+    const upstreamCancel = jest.fn();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel: upstreamCancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const intervalSpy = jest.spyOn(globalThis, 'setInterval').mockImplementationOnce(() => {
+      throw new Error('stream setup failed');
+    });
+    try {
+      await expect(
+        rewriteModelResponse_ChatCompletions({
+          response: upstream,
+          responseIds: ignoredResponseIds,
+          usageContext: { ...usageContext, isStreaming: true },
+          capture: null,
+          vercelRequestId: null,
+          reasoningEffort: null,
+          responseTransforms: null,
+        })
+      ).rejects.toThrow('stream setup failed');
+    } finally {
+      intervalSpy.mockRestore();
+    }
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(upstream.body?.locked).toBe(false);
+  });
+
+  test('decodes drained usage chunks in bounded slices', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    await expect(reader.read()).resolves.toMatchObject({ done: false });
+    await reader.cancel();
+
+    const decodeSpy = jest.spyOn(TextDecoder.prototype, 'decode');
+    const padding = 'x'.repeat(260);
+    const drainedChunk = Array.from(
+      { length: 300 },
+      () => `data: {"choices":[{"index":0,"delta":{"content":"${padding}"}}]}\n\n`
+    ).join('');
+    upstreamController.enqueue(encoder.encode(drainedChunk));
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    const largestDecode = decodeSpy.mock.calls.reduce((largest, [input]) => {
+      const size = input instanceof Uint8Array ? input.byteLength : 0;
+      return Math.max(largest, size);
+    }, 0);
+    decodeSpy.mockRestore();
+    expect(largestDecode).toBeGreaterThan(0);
+    expect(largestDecode).toBeLessThanOrEqual(64 * 1024);
   });
 });
 

@@ -167,6 +167,7 @@ import {
   BenchmarkCaseCancelledError,
   BenchmarkCaseStopSchema,
   BenchmarkCaseNotStartedError,
+  CONTAINER_DELIVERY_WINDOW_MS,
   CONTAINER_NOT_REACHED_PREFIX,
   DECIDER_CLI_TIMEOUT_MS,
   cancelDeciderCase,
@@ -2304,7 +2305,6 @@ export async function deliverPaidCaseCancellations(
 // to /container/case-result. Delivery covers the container's own start (at most ~30s)
 // and its timed post attempts with backoff (at most ~5.5 minutes, so it outlasts a few
 // minutes of D1 overload), with headroom.
-const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
 export const PAID_OUTPUT_WAIT_MS = DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS;
 const PAID_OUTPUT_RECHECK_MS = 30_000;
 

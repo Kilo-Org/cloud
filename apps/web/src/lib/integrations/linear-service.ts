@@ -14,6 +14,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 
 // OAuth scopes requested when installing Kilo into a Linear workspace.
 // `app:mentionable` combined with `actor=app` gives us an app-actor install
@@ -359,13 +360,10 @@ export async function getConflictingLinearInstallation(
   return integrations.find(integration => !isOwnedBy(integration, owner)) ?? null;
 }
 
+const LINEAR_WORKSPACE_UNIQUE_CONSTRAINT = 'UQ_platform_integrations_linear_platform_inst';
+
 function isLinearWorkspaceUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'constraint' in error &&
-    error.constraint === 'UQ_platform_integrations_linear_platform_inst'
-  );
+  return getUniqueViolationConstraint(error) === LINEAR_WORKSPACE_UNIQUE_CONSTRAINT;
 }
 
 export type PreviousLinearWorkspace = {

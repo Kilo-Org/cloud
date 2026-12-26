@@ -71,7 +71,11 @@ export function AnimatedSplashOverlay() {
   const [logoLoaded, setLogoLoaded] = useState(false);
   const [logoWaived, setLogoWaived] = useState(false);
   const exitStartedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const hideSafetyRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hideSafetyResolveRef = useRef<(() => void) | undefined>(undefined);
   const revealSafetyRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const frameCallbackRef = useRef<ReturnType<typeof useFrameCallback> | undefined>(undefined);
   const { reducedMotion } = useMotionPolicy();
   const overlayOpacity = useSharedValue(1);
   const discScale = useSharedValue(0);
@@ -133,22 +137,42 @@ export function AnimatedSplashOverlay() {
   }, []);
 
   useEffect(() => {
+    frameCallbackRef.current = frameCallback;
+  }, [frameCallback]);
+
+  useEffect(() => {
     if (!complete || dismissed || !(logoLoaded || logoWaived) || exitStartedRef.current) {
       return;
     }
 
     async function hideAndExit() {
+      let hideSafetyTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+      let hideSafetyResolve: (() => void) | undefined = undefined;
       try {
         // Same fire-and-forget contract as the old `void hideAsync()`; the race
         // bounds a wedged native call.
         await Promise.race([
           SplashScreen.hideAsync(),
-          new Promise(resolve => {
-            setTimeout(resolve, HIDE_SAFETY_MS);
+          new Promise<void>(resolve => {
+            hideSafetyResolve = resolve;
+            hideSafetyResolveRef.current = resolve;
+            hideSafetyTimer = setTimeout(resolve, HIDE_SAFETY_MS);
+            hideSafetyRef.current = hideSafetyTimer;
           }),
         ]);
       } catch {
         // Ignore — parity with today's behavior.
+      } finally {
+        clearTimeout(hideSafetyTimer);
+        if (hideSafetyRef.current === hideSafetyTimer) {
+          hideSafetyRef.current = undefined;
+        }
+        if (hideSafetyResolveRef.current === hideSafetyResolve) {
+          hideSafetyResolveRef.current = undefined;
+        }
+      }
+      if (!mountedRef.current) {
+        return;
       }
       if (reducedMotion) {
         setDismissed(true);
@@ -189,8 +213,28 @@ export function AnimatedSplashOverlay() {
       return;
     }
     clearTimeout(revealSafetyRef.current);
+    revealSafetyRef.current = undefined;
     frameCallback.setActive(false);
   }, [dismissed, frameCallback]);
+
+  // Unmounting before dismissal must release the pending timers and frame
+  // callback, and stop any in-flight hide-and-exit continuation.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const resolveHideSafety = hideSafetyResolveRef.current;
+      hideSafetyResolveRef.current = undefined;
+      clearTimeout(hideSafetyRef.current);
+      hideSafetyRef.current = undefined;
+      // Resolve the race's safety promise too: if `hideAsync()` is wedged, its
+      // continuation would otherwise stay suspended and retain component state.
+      resolveHideSafety?.();
+      clearTimeout(revealSafetyRef.current);
+      revealSafetyRef.current = undefined;
+      frameCallbackRef.current?.setActive(false);
+    };
+  }, []);
 
   const overlayStyle = useAnimatedStyle(() => ({ opacity: overlayOpacity.value }));
   const discStyle = useAnimatedStyle(() => ({ transform: [{ scale: discScale.value }] }));

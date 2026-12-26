@@ -15,6 +15,7 @@ type FetchRecord = {
   frame: Frame;
   fetchStart: number;
   catchHandlers: Node[];
+  loops: Node[];
 };
 
 type TryEntry = {
@@ -118,14 +119,16 @@ function isLocallyDefined(sourceCode: SourceCode, identifier: ESTree.Identifier)
 function isFetchCallee(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
   if (target.type === 'Identifier') {
-    if (target.name === 'fetch') return !isLocallyDefined(sourceCode, target);
-    if (target.name === 'fetchWithTimeout') return !isLocallyDefined(sourceCode, target);
-    return false;
+    if (target.name === 'fetch' || target.name === 'fetchWithTimeout') {
+      return !isLocallyDefined(sourceCode, target);
+    }
+    return target.name === 'fetcher' || target.name === 'fetchImpl';
   }
   if (target.type === 'MemberExpression') {
     if (memberPropertyName(target) !== 'fetch') return false;
     const object = unwrap(target.object as ESTree.Expression);
-    return object.type === 'Identifier' && object.name === 'globalThis';
+    if (object.type === 'Identifier' && object.name === 'globalThis') return true;
+    return object.type === 'MemberExpression' && memberPropertyName(object) === 'binding';
   }
   return false;
 }
@@ -245,6 +248,16 @@ function functionBoundary(node: Node): boolean {
     node.type === 'FunctionDeclaration' ||
     node.type === 'FunctionExpression' ||
     node.type === 'ArrowFunctionExpression'
+  );
+}
+
+function isLoopNode(node: Node): boolean {
+  return (
+    node.type === 'ForStatement' ||
+    node.type === 'ForInStatement' ||
+    node.type === 'ForOfStatement' ||
+    node.type === 'WhileStatement' ||
+    node.type === 'DoWhileStatement'
   );
 }
 
@@ -631,6 +644,7 @@ function analyzeProgram(
   const frames: Frame[] = [];
   const scopes: Node[] = [];
   const tryStack: TryEntry[] = [];
+  const loopStack: { node: Node; frame: Frame }[] = [];
   const ancestors: Node[] = [];
 
   const currentFrame = (): Frame => frames[frames.length - 1]!;
@@ -649,7 +663,15 @@ function analyzeProgram(
         catchHandlers.push(entry.node.handler);
       }
     }
-    frame.records.push({ name, block, frame, fetchStart: startOf(node), catchHandlers });
+    const loops = loopStack.filter(entry => entry.frame === frame).map(entry => entry.node);
+    frame.records.push({
+      name,
+      block,
+      frame,
+      fetchStart: startOf(node),
+      catchHandlers,
+      loops,
+    });
   };
 
   const findDeclaration = (name: string): { name: string; block: Node } | null => {
@@ -667,11 +689,26 @@ function analyzeProgram(
     return null;
   };
 
-  const handleExit = (node: ESTree.ReturnStatement | ESTree.ThrowStatement): void => {
+  const handleExit = (
+    node: ESTree.ReturnStatement | ESTree.ThrowStatement | ESTree.ContinueStatement
+  ): void => {
     const frame = currentFrame();
+    const isContinue = node.type === 'ContinueStatement';
+    let targetLoop: Node | null = null;
+    if (isContinue) {
+      for (let index = loopStack.length - 1; index >= 0; index -= 1) {
+        const entry = loopStack[index];
+        if (entry !== undefined && entry.frame === frame) {
+          targetLoop = entry.node;
+          break;
+        }
+      }
+      if (targetLoop === null) return;
+    }
     for (const record of frame.records) {
       if (!scopes.includes(record.block)) continue;
       if (startOf(node) < record.fetchStart) continue;
+      if (isContinue && (targetLoop === null || !record.loops.includes(targetLoop))) continue;
       if (record.catchHandlers.some(handler => ancestors.includes(handler))) continue;
       if (isExitProtected(record, node, ancestors, tryStack)) continue;
       report(node, record.name);
@@ -683,6 +720,7 @@ function analyzeProgram(
     let pushedFrame = false;
     let pushedTry = false;
     let pushedScope = false;
+    let pushedLoop = false;
 
     if (node.type === 'Program') {
       frames.push({ node, records: [], declarations: [] });
@@ -696,6 +734,10 @@ function analyzeProgram(
       if (node.type === 'TryStatement') {
         tryStack.push({ node, frame: currentFrame() });
         pushedTry = true;
+      }
+      if (isLoopNode(node)) {
+        loopStack.push({ node, frame: currentFrame() });
+        pushedLoop = true;
       }
       if (
         node.type === 'BlockStatement' ||
@@ -722,7 +764,11 @@ function analyzeProgram(
         if (declaration !== null) {
           addRecord(node.left.name, node, declaration.block);
         }
-      } else if (node.type === 'ReturnStatement' || node.type === 'ThrowStatement') {
+      } else if (
+        node.type === 'ReturnStatement' ||
+        node.type === 'ThrowStatement' ||
+        node.type === 'ContinueStatement'
+      ) {
         handleExit(node);
       }
     }
@@ -735,6 +781,7 @@ function analyzeProgram(
 
     if (pushedScope) scopes.pop();
     if (pushedTry) tryStack.pop();
+    if (pushedLoop) loopStack.pop();
     if (pushedFrame) frames.pop();
   };
 
@@ -750,7 +797,7 @@ export const requireCancelOnEarlyExitRule = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Require fetch response bodies to be canceled or consumed before an early return or throw discards the response.',
+        'Require fetch response bodies to be canceled or consumed before an early return, throw, or retry continue discards the response.',
     },
     messages: {
       requireCancelOnEarlyExit:

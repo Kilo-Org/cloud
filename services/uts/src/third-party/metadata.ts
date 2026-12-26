@@ -618,7 +618,7 @@ export function cacheSecondsOf(cacheControl: string | null): number | null {
  * A failed, aborted or timed-out read throws, so the caller answers it as unavailable; only
  * an overflow is null (a refused, too-large document).
  */
-async function boundedBytes(
+async function readBoundedResponseBytes(
   response: Response,
   maxBytes: number,
   signal: AbortSignal
@@ -713,7 +713,7 @@ async function fetchClientMetadataWithSignal(
   }
   let bytes: Uint8Array | null;
   try {
-    bytes = await boundedBytes(response, limits.CLIENT_METADATA_MAX_BYTES, signal);
+    bytes = await readBoundedResponseBytes(response, limits.CLIENT_METADATA_MAX_BYTES, signal);
   } catch {
     // A body read that fails before the timeout is a transport failure like a connect failure: a
     // retry can succeed, so it is never cached as a refused document.

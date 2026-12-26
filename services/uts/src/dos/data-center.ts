@@ -17,7 +17,7 @@ export async function dataCenter(): Promise<string | null> {
     }
     return /^colo=([A-Z]{3})$/m.exec(await response.text())?.[1] ?? null;
   } catch {
-    if (response !== undefined) await cancelBody(response);
+    await cancelBody(response);
     return null;
   } finally {
     clearTimeout(timer);
@@ -25,9 +25,9 @@ export async function dataCenter(): Promise<string | null> {
 }
 
 /** Releases an unread trace body so its connection does not linger after a refusal or failure. */
-async function cancelBody(response: Response): Promise<void> {
+async function cancelBody(response: Response | undefined): Promise<void> {
   try {
-    await response.body?.cancel();
+    await response?.body?.cancel();
   } catch {
     // An already-aborted or disturbed body needs no release; the answer is null either way.
   }

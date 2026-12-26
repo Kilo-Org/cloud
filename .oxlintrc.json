@@ -377,9 +377,14 @@
       }
     },
     {
-      // Fetch response bodies in cloud-agent-next must be canceled, consumed, or
-      // returned before an early exit so unread response streams do not leak.
-      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      // Fetch response bodies in cloud-agent-next, encryption, and uts must be
+      // canceled, consumed, or returned before an early exit so unread response
+      // streams do not leak.
+      "files": [
+        "services/cloud-agent-next/src/**/*.ts",
+        "packages/encryption/src/**/*.ts",
+        "services/uts/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

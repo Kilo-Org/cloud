@@ -4,6 +4,9 @@ declare function cancelUnreadResponseBody(response: Response): void;
 declare function readBoundedBody(body: ReadableStream, limit: number): Promise<Uint8Array>;
 declare function readResponse(response: Response): Promise<string>;
 declare function risky(): Promise<void>;
+declare const fetcher: typeof fetch;
+declare const fetchImpl: typeof fetch;
+declare const auth: { binding: { fetch: typeof fetch } };
 const fetchWithTimeout = async (url: string, init: RequestInit) => {
   void url;
   void init;
@@ -183,4 +186,57 @@ export async function tryCatchConsumeFallsThrough() {
   }
   if (flag) return { ok: false };
   return response;
+}
+
+export async function cancelBeforeRetryContinue() {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetch(url);
+    if (response.status >= 500) {
+      await response.body?.cancel().catch(() => undefined);
+      continue;
+    }
+    return response;
+  }
+  throw new Error('unreachable');
+}
+
+export async function cancelBeforeFetcherRedirectThrow() {
+  const response = await fetcher(url, { redirect: 'manual' });
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error('redirect');
+  }
+  return response;
+}
+
+export async function cancelBeforeFetchImplThrow() {
+  const response = await fetchImpl(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error('failed');
+  }
+  return response;
+}
+
+export async function cancelBeforeBindingFetchContinue() {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await auth.binding.fetch(url);
+    if (response.status >= 500) {
+      await response.body?.cancel().catch(() => undefined);
+      continue;
+    }
+    return response;
+  }
+  throw new Error('unreachable');
+}
+
+export async function innerLoopContinueKeepsOuterResponse() {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetch(url);
+    for (let index = 0; index < 2; index += 1) {
+      if (flag) continue;
+    }
+    return response;
+  }
+  throw new Error('unreachable');
 }

@@ -2,6 +2,9 @@ import { fetchWithTimeout } from '@kilocode/worker-utils';
 
 declare const url: string;
 declare const flag: boolean;
+declare const fetcher: typeof fetch;
+declare const fetchImpl: typeof fetch;
+declare const auth: { binding: { fetch: typeof fetch } };
 declare function risky(): Promise<void>;
 
 export async function returnsBeforeUsingResponse() {
@@ -118,4 +121,49 @@ export async function thenResponseIdentityEarlyThrow() {
   const response = await fetch(url).then(result => result);
   if (flag) throw new Error('flagged'); // reported
   return response;
+}
+
+export async function continueOnRetryableResponse() {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetch(url);
+    if (response.status === 429 || response.status >= 500) continue; // reported
+    return response;
+  }
+  throw new Error('unreachable');
+}
+
+export async function redirectThrowFromFetcher() {
+  const response = await fetcher(url, { redirect: 'manual' });
+  if (response.status >= 300 && response.status < 400) throw new Error('redirect'); // reported
+  return response;
+}
+
+export async function fetchImplEarlyThrow() {
+  const response = await fetchImpl(url);
+  if (!response.ok) throw new Error('failed'); // reported
+  return response;
+}
+
+export async function fetchImplRetryContinue() {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetchImpl(url);
+    if (response.status >= 500) continue; // reported
+    return response;
+  }
+  throw new Error('unreachable');
+}
+
+export async function bindingFetchEarlyThrow() {
+  const response = await auth.binding.fetch(url);
+  if (!response.ok) throw new Error('failed'); // reported
+  return response;
+}
+
+export async function bindingFetchRetryContinue() {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await auth.binding.fetch(url);
+    if (response.status >= 500) continue; // reported
+    return response;
+  }
+  throw new Error('unreachable');
 }

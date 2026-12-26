@@ -469,4 +469,9 @@ async function main() {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => child.kill(signal));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) await main();
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  void main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

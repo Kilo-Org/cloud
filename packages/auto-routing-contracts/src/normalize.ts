@@ -29,9 +29,9 @@ const PROVIDER_HINTS_MAX_STRING_LENGTH = 256;
 // documented null or partial result.
 //
 // The node and length budgets cover the text walk, which runs per message and
-// stops as soon as it has the prefix. The two body-wide walks (modalities and
-// the token estimate) run over the whole body, which the request size already
-// bounds, so they are bounded by depth alone and keep reporting every message.
+// stops as soon as it has the prefix. The shared body-wide walk (modalities and
+// the token estimate) runs over the whole body, which the request size already
+// bounds, so it is bounded by depth alone and keeps reporting every message.
 const PROMPT_WALK_MAX_NODES = 1024;
 /** Bounds every walk this module does over client-supplied content. */
 export const PROMPT_WALK_MAX_DEPTH = 64;
@@ -144,10 +144,10 @@ export function normalizeClassifierInput(
     const messages = common.record['messages'];
     if (!isMessageArray(messages)) return null;
 
-    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user', MESSAGE_PROMPT_SOURCE);
     return {
       apiKind,
-      systemPromptPrefix: firstPromptPrefix(messages, 'system'),
+      systemPromptPrefix: firstPromptPrefix(messages, 'system', MESSAGE_PROMPT_SOURCE),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
       messageCount: messages.length,
@@ -159,12 +159,19 @@ export function normalizeClassifierInput(
     const common = validateCommon(body);
     if (!common) return null;
     const input = common.record['input'];
+    const inputItems = Array.isArray(input) ? input : undefined;
 
-    const userPrompts = firstAndLatestResponsesPromptPrefix(input, 'user');
+    const userPrompts =
+      inputItems === undefined
+        ? { first: null, latest: null }
+        : firstAndLatestPromptPrefix(inputItems, 'user', RESPONSES_INPUT_PROMPT_SOURCE);
     return {
       apiKind,
       systemPromptPrefix:
-        textPrefix(common.record['instructions']) ?? firstResponsesPromptPrefix(input, 'system'),
+        textPrefix(common.record['instructions']) ??
+        (inputItems === undefined
+          ? null
+          : firstPromptPrefix(inputItems, 'system', RESPONSES_INPUT_PROMPT_SOURCE)),
       userPromptPrefix: userPrompts.first ?? textPrefix(input),
       latestUserPromptPrefix: userPrompts.latest,
       messageCount: messageCount(input),
@@ -178,11 +185,12 @@ export function normalizeClassifierInput(
     const messages = common.record['messages'];
     if (!isMessageArray(messages)) return null;
 
-    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user', MESSAGE_PROMPT_SOURCE);
     return {
       apiKind,
       systemPromptPrefix:
-        textPrefix(common.record['system']) ?? firstPromptPrefix(messages, 'system'),
+        textPrefix(common.record['system']) ??
+        firstPromptPrefix(messages, 'system', MESSAGE_PROMPT_SOURCE),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
       messageCount: messages.length,
@@ -200,7 +208,11 @@ export function normalizeClassifierInput(
     if (!isGenerateContentArray(contents)) return null;
 
     // Gemini names the assistant `model` and holds a turn's content in `parts`.
-    const userPrompts = firstAndLatestGeneratedPromptPrefix(contents, 'user');
+    const userPrompts = firstAndLatestPromptPrefix(
+      contents,
+      'user',
+      GENERATED_CONTENT_PROMPT_SOURCE
+    );
     return {
       apiKind,
       systemPromptPrefix: textPrefix(
@@ -272,69 +284,29 @@ export function redactProviderHints(source: ProviderHintSource): {
   };
 }
 
-function firstResponsesPromptPrefix(input: unknown, role: string): string | null {
-  if (!Array.isArray(input)) return null;
-  for (let index = 0; index < input.length; index++) {
-    const item: unknown = input[index];
-    if (!isRecord(item) || item['role'] !== role) continue;
-    const prefix = textPrefix(item['content']);
-    if (prefix) return prefix;
-  }
-  return null;
-}
+type PromptSource<T> = {
+  role: (item: T) => string | null;
+  content: (item: T) => unknown;
+};
 
-function lastResponsesPromptPrefix(input: unknown, role: string): string | null {
-  if (!Array.isArray(input)) return null;
-  for (let index = input.length - 1; index >= 0; index--) {
-    const item: unknown = input[index];
-    if (!isRecord(item) || item['role'] !== role) continue;
-    const prefix = textPrefix(item['content']);
-    if (prefix) return prefix;
-  }
-  return null;
-}
+const MESSAGE_PROMPT_SOURCE: PromptSource<Message> = {
+  role: message => message.role,
+  content: message => message.content,
+};
 
-function firstAndLatestResponsesPromptPrefix(
-  input: unknown,
-  role: string
-): { first: string | null; latest: string | null } {
-  const first = firstResponsesPromptPrefix(input, role);
-  const latest = lastResponsesPromptPrefix(input, role);
-  return { first, latest: latest && latest !== first ? latest : null };
-}
+const RESPONSES_INPUT_PROMPT_SOURCE: PromptSource<unknown> = {
+  role: item => (isRecord(item) && typeof item['role'] === 'string' ? item['role'] : null),
+  content: item => (isRecord(item) ? item['content'] : undefined),
+};
 
 function generatedContentRole(content: GenerateContentItem): string {
   return content.role === 'model' ? 'assistant' : (content.role ?? 'user');
 }
 
-function firstGeneratedPromptPrefix(contents: GenerateContentItem[], role: string): string | null {
-  for (let index = 0; index < contents.length; index++) {
-    const content = contents[index];
-    if (content === undefined || generatedContentRole(content) !== role) continue;
-    const prefix = textPrefix(content.parts);
-    if (prefix) return prefix;
-  }
-  return null;
-}
-
-function lastGeneratedPromptPrefix(contents: GenerateContentItem[], role: string): string | null {
-  for (let index = contents.length - 1; index >= 0; index--) {
-    const content = contents[index];
-    if (content === undefined || generatedContentRole(content) !== role) continue;
-    const prefix = textPrefix(content.parts);
-    if (prefix) return prefix;
-  }
-  return null;
-}
-
-function firstAndLatestGeneratedPromptPrefix(
-  contents: GenerateContentItem[],
-  role: string
-): { first: string | null; latest: string | null } {
-  const first = firstGeneratedPromptPrefix(contents, role);
-  const latest = lastGeneratedPromptPrefix(contents, role);
-  return { first, latest: latest && latest !== first ? latest : null };
-}
+const GENERATED_CONTENT_PROMPT_SOURCE: PromptSource<GenerateContentItem> = {
+  role: generatedContentRole,
+  content: content => content.parts,
+};
 
 function messageCount(input: unknown) {
   if (Array.isArray(input)) {
@@ -348,37 +320,49 @@ function messageCount(input: unknown) {
   return null;
 }
 
-// Prefix extraction scans stop at the first usable message from each end:
-// running the clean-text regexes over every message of a multi-hundred-turn
-// agent conversation would dominate normalization cost for no extra signal.
-function firstPromptPrefix(messages: Message[], role: string): string | null {
-  for (const message of messages) {
-    if (message.role !== role) continue;
-    const prefix = textPrefix(message.content);
-    if (prefix) return prefix;
+// Prefix extraction scans stop at the first usable turn from each end: running
+// the clean-text regexes over every turn of a multi-hundred-turn agent
+// conversation would dominate normalization cost for no extra signal.
+function scanPromptPrefix<T>(
+  items: readonly (T | undefined)[],
+  role: string,
+  source: PromptSource<T>,
+  start: number,
+  step: 1 | -1,
+  stopAt: number
+): { index: number; prefix: string } | null {
+  for (let index = start; index !== stopAt; index += step) {
+    const item = items[index];
+    if (item === undefined || source.role(item) !== role) continue;
+    const prefix = textPrefix(source.content(item));
+    if (prefix) return { index, prefix };
   }
   return null;
 }
 
-function lastPromptPrefix(messages: Message[], role: string): string | null {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (message === undefined || message.role !== role) continue;
-    const prefix = textPrefix(message.content);
-    if (prefix) return prefix;
-  }
-  return null;
+function firstPromptPrefix<T>(
+  items: readonly (T | undefined)[],
+  role: string,
+  source: PromptSource<T>
+): string | null {
+  return scanPromptPrefix(items, role, source, 0, 1, items.length)?.prefix ?? null;
 }
 
-function firstAndLatestPromptPrefix(
-  messages: Message[],
-  role: string
+function firstAndLatestPromptPrefix<T>(
+  items: readonly (T | undefined)[],
+  role: string,
+  source: PromptSource<T>
 ): { first: string | null; latest: string | null } {
-  const first = firstPromptPrefix(messages, role);
-  const latest = lastPromptPrefix(messages, role);
-  // A latest prefix equal to the first is reported as `null`: the state only
-  // carries a distinct later turn.
-  return { first, latest: latest && latest !== first ? latest : null };
+  const first = scanPromptPrefix(items, role, source, 0, 1, items.length);
+  if (!first) return { first: null, latest: null };
+  // Start from the end and stop before the first usable turn so a single-turn
+  // prompt is cleaned once. A latest prefix equal to the first is reported as
+  // `null`: the state only carries a distinct later turn.
+  const latest = scanPromptPrefix(items, role, source, items.length - 1, -1, first.index);
+  return {
+    first: first.prefix,
+    latest: latest && latest.prefix !== first.prefix ? latest.prefix : null,
+  };
 }
 
 function textPrefix(value: unknown): string | null {
@@ -1451,210 +1435,15 @@ function jsonStringLength(value: string): number {
 export function estimateRoutingTokens(body: unknown): number {
   if (!isRecord(body)) return 0;
 
-  const textChars = sumBodyTextChars(body, 0);
+  // Reuse the shared body walk in text-only mode: no modality collection runs.
+  const metrics = { modalities: new Set<MediaPartModality>(), textChars: 0 };
+  walkBodyMetrics(body, MODALITY_DISABLED_DEPTH, 0, metrics);
   const reservation = readOutputReservation(body);
-  const raw = textChars / 4 + reservation;
+  const raw = metrics.textChars / 4 + reservation;
 
   const rounded = Math.round(raw);
   if (rounded <= 0 && raw > 0) return 1;
   return rounded;
-}
-
-// Walks known container structures (messages, input, system, instructions)
-// and extracts text from content parts. Does NOT recurse into arbitrary
-// object fields — that would count `model`, `role`, tool definitions, etc.
-// The nesting it follows is client-supplied, so it is bounded by depth like
-// the modality walk: a node count would stop counting partway through a long
-// conversation and under-report the context the request needs.
-function sumBodyTextChars(body: Record<string, unknown>, depth: number): number {
-  if (depth > PROMPT_WALK_MAX_DEPTH) return 0;
-
-  let total = 0;
-
-  // OpenAI chat completions / Anthropic messages: messages[]
-  if (Array.isArray(body['messages'])) {
-    for (let index = 0; index < body['messages'].length; index++) {
-      total += sumMessageTextChars(body['messages'][index], depth + 1);
-    }
-  }
-
-  // Anthropic: top-level system field (string or parts array)
-  const system = body['system'];
-  if (typeof system === 'string') {
-    total += system.length;
-  } else if (Array.isArray(system)) {
-    for (let index = 0; index < system.length; index++) {
-      total += sumContentPartTextChars(system[index], depth + 1);
-    }
-  }
-
-  // Gemini generateContent: contents[] and systemInstruction, whose content is in `parts`
-  if (Array.isArray(body['contents'])) {
-    for (let index = 0; index < body['contents'].length; index++) {
-      total += sumMessageTextChars(body['contents'][index], depth + 1);
-    }
-  }
-  if (isRecord(body['systemInstruction'])) {
-    total += sumMessageTextChars(body['systemInstruction'], depth + 1);
-  }
-
-  // Responses API: instructions (string) and input (string or array)
-  if (typeof body['instructions'] === 'string') {
-    total += body['instructions'].length;
-  }
-  if ('input' in body) {
-    total += sumResponsesInputChars(body['input'], depth + 1);
-  }
-
-  return total;
-}
-
-function sumMessageTextChars(msg: unknown, depth: number): number {
-  if (!isRecord(msg)) return 0;
-  if (depth > PROMPT_WALK_MAX_DEPTH) return 0;
-
-  let total = 0;
-
-  // Content: string, parts array, or part object
-  const content = msg['content'];
-  if (typeof content === 'string') {
-    total += content.length;
-  } else if (Array.isArray(content)) {
-    for (let index = 0; index < content.length; index++) {
-      total += sumContentPartTextChars(content[index], depth + 1);
-    }
-  } else if (isRecord(content)) {
-    total += sumContentPartTextChars(content, depth + 1);
-  }
-
-  // Gemini parts: text, and function call arguments and results as JSON
-  const parts = msg['parts'];
-  if (Array.isArray(parts)) {
-    for (let index = 0; index < parts.length; index++) {
-      const part: unknown = parts[index];
-      if (!isRecord(part)) continue;
-      if (typeof part['text'] === 'string') total += part['text'].length;
-      if (isRecord(part['functionCall'])) {
-        total += estimateJsonLength(part['functionCall']['args'] ?? {});
-      }
-      if (isRecord(part['functionResponse'])) {
-        total += estimateJsonLength(part['functionResponse']['response'] ?? {});
-      }
-    }
-  }
-
-  // OpenAI assistant tool_calls: count function.arguments strings
-  const toolCalls = msg['tool_calls'];
-  if (Array.isArray(toolCalls)) {
-    for (let index = 0; index < toolCalls.length; index++) {
-      const tc: unknown = toolCalls[index];
-      if (
-        isRecord(tc) &&
-        isRecord(tc['function']) &&
-        typeof tc['function']['arguments'] === 'string'
-      ) {
-        total += tc['function']['arguments'].length;
-      }
-    }
-  }
-
-  return total;
-}
-
-function sumContentPartTextChars(part: unknown, depth: number): number {
-  if (typeof part === 'string') return part.length;
-  if (!isRecord(part)) return 0;
-  if (depth > PROMPT_WALK_MAX_DEPTH) return 0;
-
-  const type = part['type'];
-
-  // Media parts: zero contribution regardless of payload size. The own-key
-  // check keeps an inherited key such as `constructor` from reading as media.
-  if (typeof type === 'string') {
-    if (Object.hasOwn(MEDIA_PART_MODALITY, type)) {
-      return 0;
-    }
-
-    // Text parts
-    if (type === 'text' || type === 'input_text') {
-      return typeof part['text'] === 'string' ? part['text'].length : 0;
-    }
-
-    // Anthropic tool_use: count serialized input (can dominate agentic traffic)
-    if (type === 'tool_use') {
-      if (part['input'] !== undefined && part['input'] !== null) {
-        return estimateJsonLength(part['input']);
-      }
-      return 0;
-    }
-
-    // Tool/function result content strings.
-    // Anthropic/Chat Completions tool results use `content`; OpenAI Responses
-    // `function_call_output` and `tool_call_output` items use `output`.
-    if (isToolResultContentType(type)) {
-      const text = isOutputKeyedResultType(type)
-        ? (part['output'] ?? part['content'])
-        : part['content'];
-      if (typeof text === 'string') return text.length;
-      if (Array.isArray(text)) {
-        let total = 0;
-        for (let index = 0; index < text.length; index++) {
-          total += sumContentPartTextChars(text[index], depth + 1);
-        }
-        return total;
-      }
-      return 0;
-    }
-  }
-
-  // Untyped part: try to extract text from common fields
-  if (typeof part['text'] === 'string') return part['text'].length;
-  if (typeof part['content'] === 'string') return part['content'].length;
-  if (Array.isArray(part['content'])) {
-    let total = 0;
-    for (let index = 0; index < part['content'].length; index++) {
-      total += sumContentPartTextChars(part['content'][index], depth + 1);
-    }
-    return total;
-  }
-
-  return 0;
-}
-
-// Responses API input: string, array of messages/parts, or object
-function sumResponsesInputChars(input: unknown, depth: number): number {
-  if (typeof input === 'string') return input.length;
-  if (depth > PROMPT_WALK_MAX_DEPTH) return 0;
-
-  if (Array.isArray(input)) {
-    let total = 0;
-    for (let index = 0; index < input.length; index++) {
-      const item: unknown = input[index];
-      if (typeof item === 'string') {
-        total += item.length;
-      } else if (isRecord(item)) {
-        const type = item['type'];
-        // Responses API typed parts
-        if (typeof type === 'string' && isOutputKeyedResultType(type)) {
-          total += sumContentPartTextChars(item, depth + 1);
-        } else if (typeof type === 'string' && type === 'function_call') {
-          // Responses API function_call: count arguments string
-          if (typeof item['arguments'] === 'string') {
-            total += item['arguments'].length;
-          }
-        } else {
-          // Message-like object with role and content
-          total += sumMessageTextChars(item, depth + 1);
-        }
-      }
-    }
-    return total;
-  }
-  if (isRecord(input)) {
-    // Single message-like object
-    return sumMessageTextChars(input, depth + 1);
-  }
-  return 0;
 }
 
 type MetricsCollector = {
@@ -1665,9 +1454,9 @@ type MetricsCollector = {
 const MODALITY_DISABLED_DEPTH = PROMPT_WALK_MAX_DEPTH + 1;
 
 // Single traversal that collects required input modalities and text character
-// counts together. The depth arithmetic mirrors walkModalityOnly and the
-// sum*TextChars helpers so the consolidated result is identical to calling
-// detectRequiredInputModalities and estimateRoutingTokens separately.
+// counts together. Passing MODALITY_DISABLED_DEPTH as the modal depth keeps the
+// walk text-only for estimateRoutingTokens, and the depth arithmetic matches
+// walkModalityOnly so either mode reports the same structure it did before.
 function walkBodyMetrics(
   body: Record<string, unknown>,
   modalDepth: number,

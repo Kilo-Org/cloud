@@ -12,6 +12,8 @@ import {
   repairPartText,
   repairPartPatchFiles,
   repairCompletedToolMetadata,
+  CloudRuntimeAgentSchema,
+  CloudRuntimeAgentsSchema,
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { preparationAttemptBaseSchema, preparationAttemptPageSchema } from './preparation-step';
@@ -47,23 +49,11 @@ export function isValidCloudAgentEvent(event: unknown): event is CloudAgentEvent
   return cloudAgentEventSchema.safeParse(event).success;
 }
 
-/**
- * One stored runtime agent's metadata, shared by session metadata, the SDK
- * session config, and the web getSession output so the fields cannot drift.
- */
-export const cloudRuntimeAgentSchema = z.object({
-  slug: z.string(),
-  name: z.string(),
-  mode: z.enum(['primary', 'subagent', 'all']).optional(),
-  hidden: z.boolean().optional(),
-  disable: z.boolean().optional(),
-  model: z.string().optional(),
-  variant: z.string().optional(),
-});
-export type CloudRuntimeAgent = z.infer<typeof cloudRuntimeAgentSchema>;
-
-export const cloudRuntimeAgentsSchema = z.array(cloudRuntimeAgentSchema).optional();
-export type CloudRuntimeAgents = z.infer<typeof cloudRuntimeAgentsSchema>;
+export {
+  CloudRuntimeAgentSchema as cloudRuntimeAgentSchema,
+  CloudRuntimeAgentsSchema as cloudRuntimeAgentsSchema,
+};
+export type { CloudRuntimeAgent, CloudRuntimeAgents } from '@kilocode/session-ingest-contracts';
 
 export const cloudSessionMetadataSchema = z.object({
   sessionId: z.string().min(1),
@@ -90,7 +80,7 @@ export const cloudSessionMetadataSchema = z.object({
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
   createdOnPlatform: z.string().nullable().optional(),
   profileId: z.string().nullable().optional(),
-  runtimeAgents: cloudRuntimeAgentsSchema,
+  runtimeAgents: CloudRuntimeAgentsSchema,
 });
 
 const sessionGoalSchema = z

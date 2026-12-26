@@ -10,7 +10,7 @@ import {
   github_branch_pull_requests,
   type User,
 } from '@kilocode/db/schema';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
@@ -27,6 +27,11 @@ const mockGetSummaries =
 import type * as WorktreeSessionManifest from './worktree-session-manifest';
 
 const mockReadWorkspaceRegistryRows = jest.fn();
+const mockAfter = jest.fn();
+
+jest.mock('next/server', () => ({
+  after: (callback: () => void) => mockAfter(callback),
+}));
 
 jest.mock('./session-sync-summaries', () => ({
   getHostedSessionSummaries: (...args: Parameters<typeof mockGetSummaries>) =>
@@ -1573,5 +1578,90 @@ describe('workspace read context reuse', () => {
     expect(rows.map(row => row.worktreeId).sort()).toEqual([LEGACY_WORKTREE, WORKTREE].sort());
     expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
     expect(mockGetSummaries).not.toHaveBeenCalled();
+  });
+});
+
+describe('workspace summary cancellation', () => {
+  it('answers a pre-aborted caller before reading the registry or summaries', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    controller.abort(abort);
+    const rejection = await listWorkspaceSummaries(scope, {}, controller.signal).catch(
+      error => error
+    );
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+    expect(mockReadWorkspaceRegistryRows).not.toHaveBeenCalled();
+    expect(mockGetSummaries).not.toHaveBeenCalled();
+    expect(mockAfter).not.toHaveBeenCalled();
+  });
+
+  it('stops after an aborted summary read before hydrating or scheduling review work', async () => {
+    await db
+      .update(github_branch_pull_requests)
+      .set({ review_decision_pending: true })
+      .where(eq(github_branch_pull_requests.owned_by_user_id, USER_ID));
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    mockGetSummaries.mockImplementationOnce(async (_scope, ids) => {
+      controller.abort(abort);
+      return {
+        ok: true,
+        value: ids.flatMap(id => {
+          const found = summaries.get(id);
+          return found === undefined ? [] : [found];
+        }),
+      };
+    });
+    const rejection = await listWorkspaceSummaries(scope, {}, controller.signal).catch(
+      error => error
+    );
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+    expect(mockAfter).not.toHaveBeenCalled();
+  });
+
+  it('stops after an aborted hydration read before building workspaces or scheduling review work', async () => {
+    await db
+      .update(github_branch_pull_requests)
+      .set({ review_decision_pending: true })
+      .where(eq(github_branch_pull_requests.owned_by_user_id, USER_ID));
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const dialect = new PgDialect();
+    const execute = db.execute.bind(db);
+    let abortedDuringHydration = false;
+    const executeSpy = jest.spyOn(db, 'execute').mockImplementation((async (
+      query: Parameters<typeof db.execute>[0]
+    ) => {
+      const result = await execute(query);
+      if (
+        !abortedDuringHydration &&
+        dialect.sqlToQuery(query as SQL).sql.includes('workspace_open_runs')
+      ) {
+        abortedDuringHydration = true;
+        controller.abort(abort);
+      }
+      return result;
+    }) as typeof db.execute);
+    try {
+      const rejection = await listWorkspaceSummaries(scope, {}, controller.signal).catch(
+        error => error
+      );
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(abortedDuringHydration).toBe(true);
+      expect(mockAfter).not.toHaveBeenCalled();
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('returns the full summary for a live signal', async () => {
+    const controller = new AbortController();
+    const result = await listWorkspaceSummaries(scope, {}, controller.signal);
+    expect(result.workspaces.map(workspace => workspace.worktreeId).sort()).toEqual(
+      [LEGACY_WORKTREE, WORKTREE].sort()
+    );
   });
 });

@@ -72,6 +72,16 @@ export type GitLabCredentialFence = {
     /** The live binding the read observed, or null for the retired binding tombstone. */
     binding: GitLabForgeGrantBinding | null;
   };
+  /**
+   * Set on a non-workflow, non-fallback project-exact release: the final last-use update must
+   * still see the same GitLab account and either no grant key (never enrolled) or the exact live
+   * binding the read observed. A concurrent retirement, enrollment, or account swap updates zero
+   * rows, so no credential is released against a stale eligibility check.
+   */
+  projectExactForgeGrant?: {
+    providerAccountId: string | null;
+    binding: GitLabForgeGrantBinding | null;
+  };
 };
 
 export type GitLabCredentialStore = {
@@ -261,9 +271,24 @@ export class GitLabCredentialService {
         // An enrollment, tombstone or malformed binding that landed between the Web read and this
         // dispatch refuses here instead of releasing a credential the binding no longer covers.
         if (parent.hasForgeGrantKey !== false) return { status: 'reconnect_required' };
-      } else if (parent.projectSelected === false) {
+      } else {
         // Internal non-fallback callers preserve the legacy deselection check.
-        return { status: 'reconnect_required' };
+        if (parent.projectSelected === false) return { status: 'reconnect_required' };
+        if (
+          forgeGrantState === 'tombstone' ||
+          forgeGrantState === 'invalid' ||
+          (forgeGrantState === 'absent' && parent.hasForgeGrantKey === true)
+        ) {
+          return { status: 'reconnect_required' };
+        }
+        if (
+          forgeGrantState === 'live' &&
+          (!parent.forgeGrant ||
+            parent.forgeGrant.organization_id !== (actor.orgId ?? null) ||
+            parent.forgeGrant.provider_account_id !== parent.providerSubjectId)
+        ) {
+          return { status: 'reconnect_required' };
+        }
       }
     }
     if (
@@ -303,10 +328,9 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
       if (
-        (unenrolledFallback || enrollmentRead) &&
-        credential.provider_metadata.expiresOn <= new Date().toISOString().slice(0, 10)
+        credential.provider_metadata.expiresOn <= new Date(this.now()).toISOString().slice(0, 10)
       ) {
-        // Fallback and enrollment reads must never release an already-expired credential.
+        // Project credentials must never release once their expiresOn date has passed.
         return { status: 'reconnect_required' };
       }
       if (enrollmentRead) {
@@ -375,6 +399,14 @@ export class GitLabCredentialService {
                 ownerOrgId: parent.ownedByOrganizationId,
                 providerAccountId: parent.providerSubjectId ?? null,
                 binding: parent.forgeGrant ?? null,
+              },
+            }
+          : {}),
+        ...(workflowGrantId === undefined && !unenrolledFallback && !enrollmentRead
+          ? {
+              projectExactForgeGrant: {
+                providerAccountId: parent.providerSubjectId ?? null,
+                binding: forgeGrantState === 'live' ? (parent.forgeGrant ?? null) : null,
               },
             }
           : {}),

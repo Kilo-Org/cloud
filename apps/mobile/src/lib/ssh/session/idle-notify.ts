@@ -39,6 +39,11 @@ export function forgetIdleNotify(sessionId: string): void {
   setIdleNotify(sessionId, false);
 }
 
+/** Reads the current toggle synchronously, for async native callbacks. */
+export function getIdleNotify(sessionId: string): boolean {
+  return enabled.get(sessionId) ?? false;
+}
+
 /** Drops every session's idle-notify arming state at an account boundary. */
 export function clearIdleNotify(): void {
   if (enabled.size === 0) {

@@ -156,4 +156,19 @@ class IdleWatchTest {
     assertEquals(1, harness.timer.posts)
     assertEquals(0, harness.quietCount)
   }
+
+  @Test
+  fun restartReattachesAfterAQuietCompletion() {
+    val harness = Harness(100)
+    harness.watch.start()
+    harness.activity.markOutput()
+    harness.timer.advance(harness.clock, 100)
+    assertEquals(1, harness.quietCount)
+
+    harness.watch.restart()
+    harness.clock.nowMs = 200
+    harness.activity.markOutput()
+    harness.timer.advance(harness.clock, 300)
+    assertEquals(2, harness.quietCount)
+  }
 }

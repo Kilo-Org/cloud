@@ -22,6 +22,7 @@ import {
   assertSignedOrganizationScope,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { queueWorkspaceUpdates } from '@/lib/cloud-agent/session-events';
+import { throwIfCallerAborted } from '@/lib/session-trpc-errors';
 
 export const uuidSchema = z.uuid().transform(id => id.toLowerCase());
 
@@ -55,8 +56,10 @@ async function revalidateScopedFolderAccess(
   ctx: TRPCContext,
   procedure: string,
   organizationId: string | null,
-  rawInput: unknown
+  rawInput: unknown,
+  signal?: AbortSignal
 ): Promise<void> {
+  throwIfCallerAborted(signal);
   const authority = ctx.cloudAgentAuthority;
   if (authority === undefined) return;
   const workspaceFolders = cloudAgentScopedProcedureNames.workspaceFolders;
@@ -73,6 +76,7 @@ async function revalidateScopedFolderAccess(
     ...(authority.organizationId === null ? {} : { organizationId: authority.organizationId }),
     tokenSource: 'cloud-agent',
   });
+  throwIfCallerAborted(signal);
   const client = createCloudAgentNextClient(token);
 
   let operation: SidebarOperation = { type: 'list' };
@@ -92,9 +96,16 @@ async function revalidateScopedFolderAccess(
       worktreeId: target.data.worktreeId,
     };
   }
-  const derived = z
-    .strictObject({ proof: z.string().min(1).max(8192) })
-    .safeParse(await client.authorizeWorkspaceSidebar({ operation }).catch(rethrowCloudAgentError));
+  const response = await (
+    signal === undefined
+      ? client.authorizeWorkspaceSidebar({ operation })
+      : client.authorizeWorkspaceSidebar({ operation }, { signal })
+  ).catch((error: unknown) => {
+    throwIfCallerAborted(signal, error);
+    return rethrowCloudAgentError(error);
+  });
+  throwIfCallerAborted(signal);
+  const derived = z.strictObject({ proof: z.string().min(1).max(8192) }).safeParse(response);
   if (!derived.success) {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -107,20 +118,28 @@ async function authorizeSidebarScope(
   ctx: TRPCContext,
   procedure: string,
   organizationId: string | null,
-  rawInput: unknown
+  rawInput: unknown,
+  signal?: AbortSignal
 ): Promise<SidebarScope> {
+  throwIfCallerAborted(signal);
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId !== null) await assertOrganizationSso(ctx, organizationId);
-  await revalidateScopedFolderAccess(ctx, procedure, organizationId, rawInput);
+  throwIfCallerAborted(signal);
+  await revalidateScopedFolderAccess(ctx, procedure, organizationId, rawInput, signal);
   return { userId: ctx.user.id, organizationId };
 }
 
-async function assertReadableSidebarScope(scope: SidebarScope): Promise<void> {
+async function assertReadableSidebarScope(
+  scope: SidebarScope,
+  signal?: AbortSignal
+): Promise<void> {
+  throwIfCallerAborted(signal);
   if (scope.organizationId === null) {
     const [user] = await db
       .select({ blockedReason: kilocode_users.blocked_reason })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, scope.userId));
+    throwIfCallerAborted(signal);
     if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace folders are unavailable' });
     }
@@ -150,6 +169,7 @@ async function assertReadableSidebarScope(scope: SidebarScope): Promise<void> {
       )
     )
     .where(eq(kilocode_users.id, scope.userId));
+  throwIfCallerAborted(signal);
   if (!account || isGoneOrDeletingBlockedReason(account.blockedReason)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace folders are unavailable' });
   }
@@ -160,9 +180,18 @@ async function assertReadableSidebarScope(scope: SidebarScope): Promise<void> {
 
 export const cloudAgentSidebarReadScopeProcedure = baseProcedure
   .input(scopeInputSchema)
-  .use(async ({ ctx, input, path, getRawInput, next }) => {
-    const scope = await authorizeSidebarScope(ctx, path, input.organizationId, await getRawInput());
-    await assertReadableSidebarScope(scope);
+  .use(async ({ ctx, input, path, getRawInput, signal, next }) => {
+    throwIfCallerAborted(signal);
+    const scope = await authorizeSidebarScope(
+      ctx,
+      path,
+      input.organizationId,
+      await getRawInput(),
+      signal
+    );
+    throwIfCallerAborted(signal);
+    await assertReadableSidebarScope(scope, signal);
+    throwIfCallerAborted(signal);
     const result = await next({ ctx: { sidebarDb: db, sidebarScope: scope } });
     if (!result.ok) throw result.error;
     return result;
@@ -170,8 +199,16 @@ export const cloudAgentSidebarReadScopeProcedure = baseProcedure
 
 export const cloudAgentSidebarScopeProcedure = baseProcedure
   .input(scopeInputSchema)
-  .use(async ({ ctx, input, path, getRawInput, next }) => {
-    const scope = await authorizeSidebarScope(ctx, path, input.organizationId, await getRawInput());
+  .use(async ({ ctx, input, path, getRawInput, signal, next }) => {
+    throwIfCallerAborted(signal);
+    const scope = await authorizeSidebarScope(
+      ctx,
+      path,
+      input.organizationId,
+      await getRawInput(),
+      signal
+    );
+    throwIfCallerAborted(signal);
     const changedWorktreeIds = new Set<string>();
     const committed = await db.transaction(async tx => {
       const [user] = await tx

@@ -1,4 +1,11 @@
+import {
+  AGENT_PERMISSION_ACTIONS,
+  isAgentPermissionAction,
+  type AgentPermissionAction,
+} from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
+
+export { AGENT_PERMISSION_ACTIONS, isAgentPermissionAction };
 
 /**
  * Agent ids the Kilo CLI owns, plus the cloud mode aliases that resolve to them.
@@ -392,7 +399,7 @@ export const PERMISSION_TOOLS = [
 
 export type PermissionTool = (typeof PERMISSION_TOOLS)[number];
 
-type AgentProfilePermissionAction = 'allow' | 'ask' | 'deny';
+type AgentProfilePermissionAction = AgentPermissionAction;
 type AgentProfilePermissionRule =
   | AgentProfilePermissionAction
   | null
@@ -412,9 +419,7 @@ function isPermissionTool(value: string): value is PermissionTool {
 export function readWholeToolAction(
   permission: AgentProfilePermissionInput
 ): AgentProfilePermissionAction | undefined {
-  return permission === 'allow' || permission === 'ask' || permission === 'deny'
-    ? permission
-    : undefined;
+  return isAgentPermissionAction(permission) ? permission : undefined;
 }
 
 /**

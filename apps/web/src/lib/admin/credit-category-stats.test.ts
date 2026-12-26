@@ -139,6 +139,75 @@ describe('credit category stats cache', () => {
     }
   });
 
+  it('removes rejected in-flight loads so subsequent reads retry and cache the result', async () => {
+    const failure = new Error('stats query failed');
+    const rejectedLoader = jest.fn(async () => {
+      throw failure;
+    });
+    const recoveredLoader = jest.fn(async () => [PAID_CATEGORY]);
+
+    const firstPromise = getCachedCreditCategoryStats('paid', rejectedLoader);
+    const concurrentPromise = getCachedCreditCategoryStats('paid', rejectedLoader);
+
+    await Promise.all([
+      expect(firstPromise).rejects.toBe(failure),
+      expect(concurrentPromise).rejects.toBe(failure),
+    ]);
+    expect(rejectedLoader).toHaveBeenCalledTimes(1);
+
+    await expect(getCachedCreditCategoryStats('paid', recoveredLoader)).resolves.toEqual([
+      PAID_CATEGORY,
+    ]);
+    expect(recoveredLoader).toHaveBeenCalledTimes(1);
+
+    await expect(getCachedCreditCategoryStats('paid', recoveredLoader)).resolves.toEqual([
+      PAID_CATEGORY,
+    ]);
+    expect(recoveredLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not remove a newer in-flight load when a stale load rejects after invalidation', async () => {
+    let rejectStale!: (reason: Error) => void;
+    const staleLoader = jest.fn(
+      () =>
+        new Promise<CreditCategoryAggregateStats[]>((_, reject) => {
+          rejectStale = reject;
+        })
+    );
+    let resolveNewer!: (value: CreditCategoryAggregateStats[]) => void;
+    const newerLoader = jest.fn(
+      () =>
+        new Promise<CreditCategoryAggregateStats[]>(resolve => {
+          resolveNewer = resolve;
+        })
+    );
+    const fallbackLoader = jest.fn(async () => [OTHER_CATEGORY]);
+
+    const stalePromise = getCachedCreditCategoryStats('paid', staleLoader);
+    await Promise.resolve();
+    expect(staleLoader).toHaveBeenCalledTimes(1);
+
+    invalidateCreditCategoryStatsCache('paid');
+
+    const newerPromise = getCachedCreditCategoryStats('paid', newerLoader);
+    await Promise.resolve();
+    expect(newerLoader).toHaveBeenCalledTimes(1);
+
+    const failure = new Error('stale stats load failed');
+    rejectStale(failure);
+    await expect(stalePromise).rejects.toBe(failure);
+
+    const joinedPromise = getCachedCreditCategoryStats('paid', fallbackLoader);
+    await Promise.resolve();
+    expect(fallbackLoader).not.toHaveBeenCalled();
+
+    resolveNewer([PAID_CATEGORY]);
+    await expect(joinedPromise).resolves.toEqual([PAID_CATEGORY]);
+    await expect(newerPromise).resolves.toEqual([PAID_CATEGORY]);
+    expect(newerLoader).toHaveBeenCalledTimes(1);
+    expect(fallbackLoader).not.toHaveBeenCalled();
+  });
+
   it('does not cache in-flight loads started before keyed invalidation', async () => {
     let resolveFirstPaid!: (value: CreditCategoryAggregateStats[]) => void;
     const firstPaidLoader = jest.fn(

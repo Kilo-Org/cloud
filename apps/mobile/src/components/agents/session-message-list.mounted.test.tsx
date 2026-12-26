@@ -4,6 +4,10 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionMessageList } from './session-message-list';
+import {
+  type SessionListOpenSettleState,
+  useSessionListOpenSettleState,
+} from './use-session-list-open-settle';
 import { getSessionTranscriptItemKey, type SessionTranscriptItem } from './session-transcript';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { MAX_RESUME_OLDER_LOADS } from '@/lib/session-resume';
@@ -287,6 +291,88 @@ describe('SessionMessageList open settle', () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
+    expect(skeletonCount(renderer)).toBe(0);
+  });
+});
+
+describe('SessionMessageList host-owned open settle', () => {
+  function skeletonCount(renderer: TestRenderer.ReactTestRenderer): number {
+    return renderer.root.findAll(node => Object.is(node.type, 'SessionSkeletonMessages')).length;
+  }
+
+  function mountHosted(followTailAtMount: boolean) {
+    const state: { current: SessionListOpenSettleState | undefined } = { current: undefined };
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    function HostedList() {
+      const openSettle = useSessionListOpenSettleState({
+        sessionId: 'session-1',
+        followTailAtMount,
+      });
+      state.current = openSettle;
+      return createElement(SessionMessageList<string>, { ...baseProps, openSettle });
+    }
+    act(() => {
+      ref.current = TestRenderer.create(createElement(HostedList));
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mounted.push(renderer);
+    return { renderer, state };
+  }
+
+  it('renders the gate from the host state rather than its own', () => {
+    // The host starts settled (anchored open) while the list's own mode would
+    // be a tail-following open that starts unsettled. The gate must follow the
+    // host state so both switch in the same commit.
+    const { renderer, state } = mountHosted(false);
+    expect(state.current?.openSettled).toBe(true);
+    expect(skeletonCount(renderer)).toBe(0);
+  });
+
+  it('settles the host state from the list measurements', () => {
+    vi.useFakeTimers();
+    const { renderer, state } = mountHosted(true);
+    expect(skeletonCount(renderer)).toBe(1);
+
+    const fireLayout = (height: number): void => {
+      const handler = flashListProps.current?.onLayout as
+        | ((event: { nativeEvent: { layout: { height: number } } }) => void)
+        | undefined;
+      act(() => {
+        handler?.({ nativeEvent: { layout: { height } } });
+      });
+    };
+    const fireContentSize = (height: number): void => {
+      const handler = flashListProps.current?.onContentSizeChange as
+        | ((width: number, height: number) => void)
+        | undefined;
+      act(() => {
+        handler?.(400, height);
+      });
+    };
+    fireLayout(655);
+    fireContentSize(790);
+    expect(skeletonCount(renderer)).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(state.current?.openSettled).toBe(true);
+    expect(skeletonCount(renderer)).toBe(0);
+  });
+
+  it('settles the host state at the cap when the list never reports a measurement', () => {
+    vi.useFakeTimers();
+    const { renderer, state } = mountHosted(true);
+    expect(state.current?.openSettled).toBe(false);
+    expect(skeletonCount(renderer)).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(state.current?.openSettled).toBe(true);
     expect(skeletonCount(renderer)).toBe(0);
   });
 });

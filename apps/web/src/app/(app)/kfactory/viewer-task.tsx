@@ -3,7 +3,18 @@ import type {
   KFactoryArtifactConsumersResult,
   KFactoryArtifactPublicationSummary,
 } from '@/lib/kfactory/artifacts';
-import type { KFactoryDocument, KFactoryDocumentSummary } from '@/lib/kfactory/documents';
+import {
+  CheckCircle2,
+  Circle,
+  CircleDashed,
+  CircleSlash,
+  GitFork,
+  List,
+  Waypoints,
+  X,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
+import { cn } from '@/lib/utils';
 import type {
   KFactoryHandoffRevision,
   KFactoryHandoffRevisionSummary,
@@ -13,12 +24,11 @@ import type { KFactoryMessageSummary } from '@/lib/kfactory/messages';
 import type {
   KFactoryTaskGraph,
   KFactoryTaskMilestone,
-  KFactoryTaskSummary,
   KFactoryTaskUnit,
 } from '@/lib/kfactory/tasks';
 import type { KFactoryTaskTransitionsRead } from '@/lib/kfactory/transitions';
 import type {
-  KFactoryViewerDocumentSelection,
+  KFactoryActivity,
   KFactoryViewerHandoffSelection,
   KFactoryViewerMessageSelection,
   KFactoryViewerPagedList,
@@ -26,6 +36,9 @@ import type {
   KFactoryViewerTaskSelection,
 } from './viewer-data';
 import { JournalBlock } from './viewer-journal';
+import { DependencyDiagram } from './viewer-diagram';
+import { FileBrowser } from './viewer-files';
+import { ViewerTabs } from './viewer-tabs';
 import {
   CodeText,
   DataCell,
@@ -40,19 +53,14 @@ import {
   Pill,
   SubSection,
   ViewerLink,
-  ViewerSection,
 } from './viewer-ui';
 import {
-  clearDocumentHref,
-  clearDocumentRevisionHref,
+  buildKFactoryViewerHref,
   clearHandoffHref,
   clearHandoffRevisionHref,
   clearMessageHref,
-  clearTaskHref,
   configurationHref,
   currentPromptHref,
-  documentHref,
-  documentsCursorHref,
   handoffHref,
   handoffsCursorHref,
   journalCursorHref,
@@ -62,6 +70,7 @@ import {
   promptRevisionHref,
   publicationsCursorHref,
   taskHref,
+  unitHref,
   type KFactoryViewerQuery,
 } from './viewer-query';
 
@@ -759,148 +768,6 @@ function PublicationsBlock({
   );
 }
 
-function DocumentHeaderFields({ document }: { document: KFactoryDocument }) {
-  return (
-    <Fields>
-      <Field label="Document ID">
-        <CodeText>{document.id}</CodeText>
-      </Field>
-      <Field label="Name">
-        <span className="break-words">{document.name}</span>
-      </Field>
-      <Field label="Scope">
-        {document.scope}
-        {document.unitId ? (
-          <>
-            {' '}
-            <CodeText>{document.unitId}</CodeText>
-          </>
-        ) : null}
-      </Field>
-      <Field label="Version">{document.version}</Field>
-      <Field label="Current revision">
-        <CodeText>{document.currentRevision.id}</CodeText> v{document.currentRevision.version}
-      </Field>
-      <Field label="Retired">
-        {document.retiredAt ? (
-          <CodeText>{document.retiredAt}</CodeText>
-        ) : (
-          <span className="text-muted-foreground">no</span>
-        )}
-      </Field>
-      <Field label="Created">
-        <CodeText>{document.createdAt}</CodeText>
-      </Field>
-      <Field label="Updated">
-        <CodeText>{document.updatedAt}</CodeText>
-      </Field>
-    </Fields>
-  );
-}
-
-function DocumentSelectionBlock({
-  documentSelection,
-  query,
-}: {
-  documentSelection: KFactoryViewerDocumentSelection;
-  query: KFactoryViewerQuery;
-}) {
-  if (documentSelection.kind === 'stale') {
-    return (
-      <Notice tone="stale">
-        The selected document is not available.{' '}
-        <ViewerLink href={clearDocumentHref(query)}>Clear document selection</ViewerLink>
-      </Notice>
-    );
-  }
-  if (documentSelection.kind !== 'ready') return null;
-  const { document, revision } = documentSelection;
-  const selectedRevisionId =
-    revision.kind === 'current'
-      ? document.currentRevision.id
-      : revision.kind === 'revision'
-        ? revision.revision.id
-        : null;
-
-  return (
-    <div className="min-w-0 space-y-3 rounded-md border border-border p-3">
-      <h4 className="type-label text-foreground">Document detail</h4>
-      <DocumentHeaderFields document={document} />
-
-      <div className="space-y-2">
-        <h5 className="type-label text-foreground">Versions</h5>
-        <DataTable
-          caption="Document versions"
-          headers={['Version', 'Revision ID', 'Role', 'Media type', 'Created', '']}
-        >
-          {document.revisions.map(entry => {
-            const isCurrent = entry.id === document.currentRevision.id;
-            return (
-              <DataRow key={entry.id}>
-                <DataCell>{entry.version}</DataCell>
-                <DataCell>
-                  <CodeText>{entry.id}</CodeText>
-                </DataCell>
-                <DataCell>{entry.role ?? '—'}</DataCell>
-                <DataCell>
-                  <CodeText>{entry.mediaType}</CodeText>
-                </DataCell>
-                <DataCell className="whitespace-nowrap">
-                  <CodeText>{entry.createdAt}</CodeText>
-                </DataCell>
-                <DataCell>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {isCurrent ? <Pill variant="new">Current</Pill> : null}
-                    {entry.id === selectedRevisionId ? (
-                      <Pill variant="secondary">Selected</Pill>
-                    ) : null}
-                    <ViewerLink
-                      href={documentHref(query, document.id, entry.id)}
-                      ariaLabel={`Inspect document version ${entry.version}`}
-                    >
-                      Inspect version
-                    </ViewerLink>
-                  </div>
-                </DataCell>
-              </DataRow>
-            );
-          })}
-        </DataTable>
-      </div>
-
-      {revision.kind === 'stale' ? (
-        <Notice tone="stale">
-          The selected document version is not available.{' '}
-          <ViewerLink href={clearDocumentRevisionHref(query)}>Show current document</ViewerLink>
-        </Notice>
-      ) : (
-        <div className="space-y-2">
-          <h5 className="type-label text-foreground">
-            {revision.kind === 'current' ? 'Current version' : 'Selected prior version'}
-          </h5>
-          <Fields>
-            <Field label="Revision ID">
-              <CodeText>{revision.revision.id}</CodeText>
-            </Field>
-            <Field label="Version">{revision.revision.version}</Field>
-            <Field label="Role">{revision.revision.role ?? '—'}</Field>
-            <Field label="Media type">
-              <CodeText>{revision.revision.mediaType}</CodeText>
-            </Field>
-            <Field label="Created by">
-              <CodeText>{revision.revision.createdBy}</CodeText>
-            </Field>
-            <Field label="Created">
-              <CodeText>{revision.revision.createdAt}</CodeText>
-            </Field>
-          </Fields>
-          <InertPre text={revision.revision.content} label="Document content" />
-        </div>
-      )}
-    </div>
-  );
-}
-
 function HandoffRevisionFields({ revision }: { revision: KFactoryHandoffRevision }) {
   return (
     <Fields>
@@ -1144,13 +1011,9 @@ function MessageSelectionBlock({
   );
 }
 
-function TaskReadyDetail({
-  task,
-  query,
-}: {
-  task: Extract<KFactoryViewerTaskSelection, { kind: 'ready' }>;
-  query: KFactoryViewerQuery;
-}) {
+type SelectedTask = Extract<KFactoryViewerTaskSelection, { kind: 'ready' }>;
+
+function TaskRecord({ task, query }: { task: SelectedTask; query: KFactoryViewerQuery }) {
   const { promptRevision } = task;
   const snapshot = promptRevision.kind === 'stale' ? null : promptRevision.revision;
   const selectedPromptId =
@@ -1162,7 +1025,7 @@ function TaskReadyDetail({
 
   return (
     <div className="min-w-0 space-y-5">
-      <SubSection id="task-detail" title="Plan detail">
+      <SubSection id="task-detail" title="Task details">
         <Fields>
           <Field label="Task ID">
             <CodeText>{task.task.id}</CodeText>
@@ -1189,9 +1052,11 @@ function TaskReadyDetail({
           <Field label="Machine version">
             {task.task.machineVersion} (task machine version {task.task.taskMachineVersion})
           </Field>
-          <Field label="Consumer change policy">
-            <CodeText>{task.transitions.consumerChangePolicy}</CodeText>
-          </Field>
+          {task.transitions && (
+            <Field label="Consumer change policy">
+              <CodeText>{task.transitions.consumerChangePolicy}</CodeText>
+            </Field>
+          )}
           <Field label="Created">
             <CodeText>{task.task.createdAt}</CodeText>
           </Field>
@@ -1276,8 +1141,8 @@ function TaskReadyDetail({
         )}
       </SubSection>
 
-      {snapshot ? (
-        <SubSection title="Plan content">
+      {snapshot && promptRevision.kind === 'revision' ? (
+        <SubSection title="Historical snapshot">
           <div className="space-y-4">
             <div className="space-y-2">
               <h4 className="type-label text-foreground">Snapshot graph</h4>
@@ -1287,330 +1152,496 @@ function TaskReadyDetail({
           </div>
         </SubSection>
       ) : null}
-
-      <SubSection title="Transition readiness and evidence">
-        <Fields>
-          <Field label="Ready units">
-            <IdList ids={task.transitions.readyUnits} />
-          </Field>
-        </Fields>
-        <div className="space-y-3">
-          <TargetReadBlock label="Task" read={task.transitions.task} />
-          {task.transitions.units.length === 0 ? (
-            <p className="type-body text-muted-foreground">No unit transition targets.</p>
-          ) : (
-            task.transitions.units.map((read, index) => (
-              <TargetReadBlock
-                key={read.target.kind === 'unit' ? read.target.unitId : index}
-                label="Unit"
-                read={read}
-              />
-            ))
-          )}
-        </div>
-      </SubSection>
-
-      <SubSection title="Documents">
-        {task.documents.items.length === 0 ? (
-          <Notice tone="empty">No documents saved for this plan.</Notice>
-        ) : (
-          <DataTable
-            caption="Plan documents"
-            headers={['Name', 'Scope', 'Version', 'Current revision', 'Status', 'Updated', '']}
-          >
-            {task.documents.items.map((document: KFactoryDocumentSummary) => (
-              <DataRow key={document.id}>
-                <DataCell className="break-words">{document.name}</DataCell>
-                <DataCell>
-                  {document.scope}
-                  {document.unitId ? (
-                    <>
-                      {' '}
-                      <CodeText>{document.unitId}</CodeText>
-                    </>
-                  ) : null}
-                </DataCell>
-                <DataCell>{document.version}</DataCell>
-                <DataCell>
-                  <CodeText>{document.currentRevision.id}</CodeText> v
-                  {document.currentRevision.version}
-                </DataCell>
-                <DataCell>
-                  <Pill variant={document.retiredAt ? 'beta' : 'new'}>
-                    {document.retiredAt ? 'retired' : 'active'}
-                  </Pill>
-                </DataCell>
-                <DataCell className="whitespace-nowrap">
-                  <CodeText>{document.updatedAt}</CodeText>
-                </DataCell>
-                <DataCell>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {task.document.kind === 'ready' && task.document.document.id === document.id ? (
-                      <Pill variant="secondary">Selected</Pill>
-                    ) : null}
-                    <ViewerLink
-                      href={documentHref(query, document.id)}
-                      ariaLabel={`Inspect document ${document.name}`}
-                    >
-                      Inspect document
-                    </ViewerLink>
-                  </div>
-                </DataCell>
-              </DataRow>
-            ))}
-          </DataTable>
-        )}
-        <Pagination
-          label="Documents"
-          hasCursor={query.documentsCursor !== undefined || task.documents.cursorStale}
-          cursorStale={task.documents.cursorStale}
-          firstHref={documentsCursorHref(query, null)}
-          nextHref={
-            task.documents.nextCursor !== null
-              ? documentsCursorHref(query, task.documents.nextCursor)
-              : null
-          }
-        />
-        <DocumentSelectionBlock documentSelection={task.document} query={query} />
-      </SubSection>
-
-      <SubSection title="Publications and consumer drift">
-        <PublicationsBlock publications={task.publications} query={query} />
-      </SubSection>
-
-      <SubSection title="Handoffs">
-        {task.handoffs.items.length === 0 ? (
-          <Notice tone="empty">No handoffs saved for this plan.</Notice>
-        ) : (
-          <DataTable
-            caption="Plan handoffs"
-            headers={['Producer unit', 'Handoff', 'Version', 'Current revision', 'Updated', '']}
-          >
-            {task.handoffs.items.map((handoff: KFactoryHandoffSummary) => (
-              <DataRow key={handoff.id}>
-                <DataCell>
-                  <CodeText>{handoff.producerUnitId}</CodeText>
-                </DataCell>
-                <DataCell>
-                  <CodeText>{handoff.id}</CodeText>
-                </DataCell>
-                <DataCell>{handoff.version}</DataCell>
-                <DataCell>
-                  <CodeText>{handoff.currentRevision.id}</CodeText> v
-                  {handoff.currentRevision.version}
-                </DataCell>
-                <DataCell className="whitespace-nowrap">
-                  <CodeText>{handoff.updatedAt}</CodeText>
-                </DataCell>
-                <DataCell>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {task.handoff.kind === 'ready' && task.handoff.handoff.id === handoff.id ? (
-                      <Pill variant="secondary">Selected</Pill>
-                    ) : null}
-                    <ViewerLink
-                      href={handoffHref(query, handoff.id)}
-                      ariaLabel={`Inspect handoff ${handoff.id}`}
-                    >
-                      Inspect handoff
-                    </ViewerLink>
-                  </div>
-                </DataCell>
-              </DataRow>
-            ))}
-          </DataTable>
-        )}
-        <Pagination
-          label="Handoffs"
-          hasCursor={query.handoffsCursor !== undefined || task.handoffs.cursorStale}
-          cursorStale={task.handoffs.cursorStale}
-          firstHref={handoffsCursorHref(query, null)}
-          nextHref={
-            task.handoffs.nextCursor !== null
-              ? handoffsCursorHref(query, task.handoffs.nextCursor)
-              : null
-          }
-        />
-        <HandoffSelectionBlock handoffSelection={task.handoff} query={query} />
-      </SubSection>
-
-      <SubSection
-        title="Messages"
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {task.messagesView === 'all' ? (
-              <Pill variant="secondary">All messages</Pill>
-            ) : (
-              <ViewerLink href={messagesViewHref(query, 'all')}>All messages</ViewerLink>
-            )}
-            {task.messagesView === 'open-questions' ? (
-              <Pill variant="secondary">Open questions</Pill>
-            ) : (
-              <ViewerLink href={messagesViewHref(query, 'open-questions')}>
-                Open questions
-              </ViewerLink>
-            )}
-          </div>
-        }
-      >
-        {task.messages.items.length === 0 ? (
-          <Notice tone="empty">
-            {task.messagesView === 'open-questions'
-              ? 'No open questions saved for this plan.'
-              : 'No messages saved for this plan.'}
-          </Notice>
-        ) : (
-          <DataTable
-            caption="Plan messages"
-            headers={[
-              'Message',
-              'Kind',
-              'Actor',
-              'Units',
-              'Reply to',
-              'Document',
-              'Version',
-              'Created',
-              '',
-            ]}
-          >
-            {task.messages.items.map((message: KFactoryMessageSummary) => (
-              <DataRow key={message.id}>
-                <DataCell>
-                  <CodeText>{message.id}</CodeText>
-                </DataCell>
-                <DataCell>{message.kind}</DataCell>
-                <DataCell>
-                  {message.actor.kind === 'factory' ? (
-                    'factory'
-                  ) : (
-                    <CodeText>{message.actor.userId}</CodeText>
-                  )}
-                </DataCell>
-                <DataCell>
-                  {message.sourceUnitId ? <CodeText>{message.sourceUnitId}</CodeText> : '—'} →{' '}
-                  {message.targetUnitId ? <CodeText>{message.targetUnitId}</CodeText> : '—'}
-                </DataCell>
-                <DataCell>
-                  {message.replyToMessageId ? <CodeText>{message.replyToMessageId}</CodeText> : '—'}
-                </DataCell>
-                <DataCell>
-                  {message.documentId ? <CodeText>{message.documentId}</CodeText> : '—'}
-                </DataCell>
-                <DataCell>{message.version}</DataCell>
-                <DataCell className="whitespace-nowrap">
-                  <CodeText>{message.createdAt}</CodeText>
-                </DataCell>
-                <DataCell>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {task.message.kind === 'ready' && task.message.message.id === message.id ? (
-                      <Pill variant="secondary">Selected</Pill>
-                    ) : null}
-                    <ViewerLink
-                      href={messageHref(query, message.id)}
-                      ariaLabel={`Inspect message ${message.id}`}
-                    >
-                      Inspect message
-                    </ViewerLink>
-                  </div>
-                </DataCell>
-              </DataRow>
-            ))}
-          </DataTable>
-        )}
-        <Pagination
-          label="Messages"
-          hasCursor={query.messagesCursor !== undefined || task.messages.cursorStale}
-          cursorStale={task.messages.cursorStale}
-          firstHref={messagesCursorHref(query, null)}
-          nextHref={
-            task.messages.nextCursor !== null
-              ? messagesCursorHref(query, task.messages.nextCursor)
-              : null
-          }
-        />
-        <MessageSelectionBlock messageSelection={task.message} query={query} />
-      </SubSection>
-
-      <SubSection title="Journal">
-        <JournalBlock
-          entries={task.journal.items}
-          cursorStale={task.journal.cursorStale}
-          hasCursor={query.journalCursor !== undefined || task.journal.cursorStale}
-          firstHref={journalCursorHref(query, null)}
-          nextHref={
-            task.journal.nextCursor !== null
-              ? journalCursorHref(query, task.journal.nextCursor)
-              : null
-          }
-          emptyLabel="No journal entries yet."
-        />
-      </SubSection>
     </div>
   );
 }
 
-export function TaskSection({
-  tasks,
-  task,
-  query,
+function TaskActivity({ task, query }: { task: KFactoryActivity; query: KFactoryViewerQuery }) {
+  return (
+    <div className="divide-y border-y">
+      <Disclosure title="Publications and consumer drift" open={!!query.publicationsCursor}>
+        <SubSection title="Publications and consumer drift">
+          <PublicationsBlock publications={task.publications} query={query} />
+        </SubSection>
+      </Disclosure>
+
+      <Disclosure title="Handoffs" open={!!(query.handoff || query.handoffsCursor)}>
+        <SubSection title="Handoffs">
+          {task.handoffs.items.length === 0 ? (
+            <Notice tone="empty">No handoffs saved for this plan.</Notice>
+          ) : (
+            <DataTable
+              caption="Plan handoffs"
+              headers={['Producer unit', 'Handoff', 'Version', 'Current revision', 'Updated', '']}
+            >
+              {task.handoffs.items.map((handoff: KFactoryHandoffSummary) => (
+                <DataRow key={handoff.id}>
+                  <DataCell>
+                    <CodeText>{handoff.producerUnitId}</CodeText>
+                  </DataCell>
+                  <DataCell>
+                    <CodeText>{handoff.id}</CodeText>
+                  </DataCell>
+                  <DataCell>{handoff.version}</DataCell>
+                  <DataCell>
+                    <CodeText>{handoff.currentRevision.id}</CodeText> v
+                    {handoff.currentRevision.version}
+                  </DataCell>
+                  <DataCell className="whitespace-nowrap">
+                    <CodeText>{handoff.updatedAt}</CodeText>
+                  </DataCell>
+                  <DataCell>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {task.handoff.kind === 'ready' && task.handoff.handoff.id === handoff.id ? (
+                        <Pill variant="secondary">Selected</Pill>
+                      ) : null}
+                      <ViewerLink
+                        href={handoffHref(query, handoff.id)}
+                        ariaLabel={`Inspect handoff ${handoff.id}`}
+                      >
+                        Inspect handoff
+                      </ViewerLink>
+                    </div>
+                  </DataCell>
+                </DataRow>
+              ))}
+            </DataTable>
+          )}
+          <Pagination
+            label="Handoffs"
+            hasCursor={query.handoffsCursor !== undefined || task.handoffs.cursorStale}
+            cursorStale={task.handoffs.cursorStale}
+            firstHref={handoffsCursorHref(query, null)}
+            nextHref={
+              task.handoffs.nextCursor !== null
+                ? handoffsCursorHref(query, task.handoffs.nextCursor)
+                : null
+            }
+          />
+          <HandoffSelectionBlock handoffSelection={task.handoff} query={query} />
+        </SubSection>
+      </Disclosure>
+
+      <Disclosure
+        title="Messages"
+        open={!!(query.message || query.messagesView || query.messagesCursor)}
+      >
+        <SubSection
+          title="Messages"
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              {task.messagesView === 'all' ? (
+                <Pill variant="secondary">All messages</Pill>
+              ) : (
+                <ViewerLink href={messagesViewHref(query, 'all')}>All messages</ViewerLink>
+              )}
+              {task.messagesView === 'open-questions' ? (
+                <Pill variant="secondary">Open questions</Pill>
+              ) : (
+                <ViewerLink href={messagesViewHref(query, 'open-questions')}>
+                  Open questions
+                </ViewerLink>
+              )}
+            </div>
+          }
+        >
+          {task.messages.items.length === 0 ? (
+            <Notice tone="empty">
+              {task.messagesView === 'open-questions'
+                ? 'No open questions saved for this plan.'
+                : 'No messages saved for this plan.'}
+            </Notice>
+          ) : (
+            <DataTable
+              caption="Plan messages"
+              headers={[
+                'Message',
+                'Kind',
+                'Actor',
+                'Units',
+                'Reply to',
+                'Document',
+                'Version',
+                'Created',
+                '',
+              ]}
+            >
+              {task.messages.items.map((message: KFactoryMessageSummary) => (
+                <DataRow key={message.id}>
+                  <DataCell>
+                    <CodeText>{message.id}</CodeText>
+                  </DataCell>
+                  <DataCell>{message.kind}</DataCell>
+                  <DataCell>
+                    {message.actor.kind === 'factory' ? (
+                      'factory'
+                    ) : (
+                      <CodeText>{message.actor.userId}</CodeText>
+                    )}
+                  </DataCell>
+                  <DataCell>
+                    {message.sourceUnitId ? <CodeText>{message.sourceUnitId}</CodeText> : '—'} →{' '}
+                    {message.targetUnitId ? <CodeText>{message.targetUnitId}</CodeText> : '—'}
+                  </DataCell>
+                  <DataCell>
+                    {message.replyToMessageId ? (
+                      <CodeText>{message.replyToMessageId}</CodeText>
+                    ) : (
+                      '—'
+                    )}
+                  </DataCell>
+                  <DataCell>
+                    {message.documentId ? <CodeText>{message.documentId}</CodeText> : '—'}
+                  </DataCell>
+                  <DataCell>{message.version}</DataCell>
+                  <DataCell className="whitespace-nowrap">
+                    <CodeText>{message.createdAt}</CodeText>
+                  </DataCell>
+                  <DataCell>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {task.message.kind === 'ready' && task.message.message.id === message.id ? (
+                        <Pill variant="secondary">Selected</Pill>
+                      ) : null}
+                      <ViewerLink
+                        href={messageHref(query, message.id)}
+                        ariaLabel={`Inspect message ${message.id}`}
+                      >
+                        Inspect message
+                      </ViewerLink>
+                    </div>
+                  </DataCell>
+                </DataRow>
+              ))}
+            </DataTable>
+          )}
+          <Pagination
+            label="Messages"
+            hasCursor={query.messagesCursor !== undefined || task.messages.cursorStale}
+            cursorStale={task.messages.cursorStale}
+            firstHref={messagesCursorHref(query, null)}
+            nextHref={
+              task.messages.nextCursor !== null
+                ? messagesCursorHref(query, task.messages.nextCursor)
+                : null
+            }
+          />
+          <MessageSelectionBlock messageSelection={task.message} query={query} />
+        </SubSection>
+      </Disclosure>
+
+      <Disclosure title="Journal" open={!!query.journalCursor}>
+        <SubSection title="Journal">
+          <JournalBlock
+            entries={task.journal.items}
+            cursorStale={task.journal.cursorStale}
+            hasCursor={query.journalCursor !== undefined || task.journal.cursorStale}
+            firstHref={journalCursorHref(query, null)}
+            nextHref={
+              task.journal.nextCursor !== null
+                ? journalCursorHref(query, task.journal.nextCursor)
+                : null
+            }
+            emptyLabel="No journal entries yet."
+          />
+        </SubSection>
+      </Disclosure>
+    </div>
+  );
+}
+
+function Disclosure({
+  title,
+  open,
+  children,
 }: {
-  tasks: KFactoryTaskSummary[];
-  task: KFactoryViewerTaskSelection;
-  query: KFactoryViewerQuery;
+  title: string;
+  open?: boolean;
+  children: ReactNode;
 }) {
   return (
-    <ViewerSection
-      id="plans"
-      title="Plans"
-      description="Saved KFactory plans, pinned profile revisions, transition readiness and recorded work."
-    >
-      {tasks.length === 0 ? (
-        <Notice tone="empty">No KFactory plans yet.</Notice>
-      ) : (
-        <DataTable
-          caption="KFactory plans"
-          headers={['Plan', 'Version', 'Current revision', 'Profile pin', 'Machine', 'Updated', '']}
-        >
-          {tasks.map(item => (
-            <DataRow key={item.id}>
-              <DataCell>
-                <CodeText>{item.id}</CodeText>
-                {task.kind === 'ready' && task.task.id === item.id ? (
-                  <span className="ml-2">
-                    <Pill variant="secondary">Selected</Pill>
+    <details open={open} className="group/section min-w-0">
+      <summary className="cursor-pointer py-3 text-sm font-medium hover:text-link">{title}</summary>
+      <div className="min-w-0 space-y-3 pb-4">{children}</div>
+    </details>
+  );
+}
+
+function UnitList({
+  units,
+  graph,
+  selected,
+  href,
+}: {
+  units: KFactoryTaskUnit[];
+  graph: KFactoryTaskGraph;
+  selected?: string;
+  href: (id: string) => string;
+}) {
+  return (
+    <ul aria-label="Work units" className="divide-y overflow-clip rounded-lg border">
+      {units.map(unit => {
+        const waiting = graph.waiting[unit.id]?.length > 0;
+        const complete = unit.state === 'done';
+        const Icon = complete
+          ? CheckCircle2
+          : waiting
+            ? CircleSlash
+            : unit.state === 'in-progress'
+              ? CircleDashed
+              : Circle;
+        return (
+          <li key={unit.id}>
+            <a
+              href={href(unit.id)}
+              aria-current={unit.id === selected || undefined}
+              className="group flex min-h-12 items-start gap-3 px-3 py-3 hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current]:bg-surface-selected sm:items-center sm:px-4"
+            >
+              <Icon
+                size={17}
+                aria-hidden
+                className={cn(
+                  'mt-0.5 shrink-0 sm:mt-0',
+                  complete || !waiting ? 'text-status-success-icon' : 'text-status-warning-icon'
+                )}
+              />
+              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                <span className="min-w-0 basis-full wrap-anywhere group-hover:text-link sm:flex-1">
+                  <span className="mr-2 font-mono text-xs text-muted-foreground">{unit.id}</span>
+                  {unit.description
+                    .trim()
+                    .split(/[\r\n]/, 1)[0]
+                    .slice(0, 150)}
+                </span>
+                {unit.milestoneId && (
+                  <span className="max-w-32 truncate text-xs text-muted-foreground">
+                    {unit.milestoneId}
                   </span>
-                ) : null}
-              </DataCell>
-              <DataCell>{item.version}</DataCell>
-              <DataCell>
-                <CodeText>{item.currentRevisionId}</CodeText>
-              </DataCell>
-              <DataCell>
-                <CodeText>{item.configurationId}</CodeText> @{' '}
-                <CodeText>{item.configurationRevisionId}</CodeText>
-              </DataCell>
-              <DataCell>{item.machineVersion}</DataCell>
-              <DataCell className="whitespace-nowrap">
-                <CodeText>{item.updatedAt}</CodeText>
-              </DataCell>
-              <DataCell>
-                <ViewerLink href={taskHref(query, item.id)} ariaLabel={`Open plan ${item.id}`}>
-                  Open plan
-                </ViewerLink>
-              </DataCell>
-            </DataRow>
-          ))}
-        </DataTable>
-      )}
+                )}
+                {!!unit.conditions.length && (
+                  <span
+                    className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+                    title="Dependencies"
+                  >
+                    <GitFork size={13} aria-hidden />
+                    {graph.prerequisites[unit.id]?.length ?? 0}
+                  </span>
+                )}
+                {waiting && <span className="text-xs text-status-warning">Waiting</span>}
+                <span className="max-w-full rounded-full border px-2 py-0.5 text-xs wrap-anywhere">
+                  {unit.state}
+                </span>
+              </span>
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
-      {task.kind === 'stale' ? (
-        <Notice tone="stale">
-          The selected plan is not available. It may have been removed, or it may belong to another
-          owner. <ViewerLink href={clearTaskHref(query)}>Clear plan selection</ViewerLink>
+function Execution({
+  data,
+  query,
+  units,
+}: {
+  data: SelectedTask;
+  query: KFactoryViewerQuery;
+  units: KFactoryTaskUnit[];
+}) {
+  const snapshot =
+    data.promptRevision.kind === 'revision' ? data.promptRevision.revision : data.task;
+  const selected = units.find(unit => unit.id === query.unit);
+  const target = data.transitions?.units.find(
+    entry => entry.target.kind === 'unit' && entry.target.unitId === selected?.id
+  );
+  const href = (id: string) => {
+    const milestone = units.some(unit => unit.id === id) ? query.milestone : undefined;
+    return `${unitHref(query, id, milestone)}#unit-detail`;
+  };
+  const toggleClass =
+    'inline-flex min-h-11 items-center gap-1.5 px-3 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-surface-raised aria-[current=page]:text-foreground md:min-h-9';
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">
+          Work units{' '}
+          <span className="ml-1 font-mono text-xs text-muted-foreground">{units.length}</span>
+        </h3>
+        <nav aria-label="Execution view" className="flex divide-x overflow-clip rounded-lg border">
+          <a
+            href={buildKFactoryViewerHref(query, { view: null })}
+            aria-current={!query.view ? 'page' : undefined}
+            className={toggleClass}
+          >
+            <List size={15} aria-hidden />
+            List
+          </a>
+          <a
+            href={buildKFactoryViewerHref(query, { view: 'diagram' })}
+            aria-current={query.view ? 'page' : undefined}
+            className={toggleClass}
+          >
+            <Waypoints size={15} aria-hidden />
+            Diagram
+          </a>
+        </nav>
+      </div>
+      {data.promptRevision.kind === 'revision' && (
+        <Notice tone="empty">
+          Viewing task version {snapshot.version}.{' '}
+          <ViewerLink href={taskHref({}, data.task.id)}>Return to current task</ViewerLink>
         </Notice>
-      ) : null}
+      )}
+      {!units.length ? (
+        <Notice tone="empty">
+          No work units in this {query.milestone ? 'milestone' : 'task'}.
+        </Notice>
+      ) : query.view ? (
+        <DependencyDiagram
+          units={snapshot.units}
+          visibleIds={units.map(unit => unit.id)}
+          readyIds={snapshot.graph.ready}
+          focusedId={selected?.id}
+          unitHref={href}
+        />
+      ) : (
+        <UnitList units={units} graph={snapshot.graph} selected={selected?.id} href={href} />
+      )}
+      {selected && (
+        <section aria-label="Unit details" id="unit-detail" className="scroll-mt-16 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">Unit details</h3>
+            <a
+              href={buildKFactoryViewerHref({
+                task: data.task.id,
+                milestone: query.milestone,
+                revision: query.revision,
+                tab: 'execution',
+                view: query.view,
+              })}
+              className="rounded p-2 hover:bg-surface-raised"
+              aria-label="Close unit details"
+            >
+              <X aria-hidden size={16} />
+            </a>
+          </div>
+          <UnitBlock unit={selected} />
+          {snapshot.graph.waiting[selected.id]?.map(reason => (
+            <p
+              key={`${reason.workItemId}:${reason.expectedState}`}
+              className="text-sm text-status-warning"
+            >
+              Waiting for{' '}
+              <ViewerLink href={href(reason.workItemId)}>{reason.workItemId}</ViewerLink> to reach{' '}
+              {reason.expectedState} (currently {reason.currentState ?? 'unknown'}).
+            </p>
+          ))}
+          {data.promptRevision.kind === 'current' && (
+            <>
+              <FileBrowser documents={data.documents} selection={data.document} query={query} />
+              {target && (
+                <Disclosure title="Transition readiness and evidence">
+                  <TargetReadBlock read={target} label="Unit" />
+                </Disclosure>
+              )}
+            </>
+          )}
+        </section>
+      )}
+      {!query.milestone &&
+        !selected &&
+        data.transitions &&
+        data.promptRevision.kind === 'current' && (
+          <Disclosure title="Task readiness and evidence">
+            <TargetReadBlock read={data.transitions.task} label="Task" />
+            <Fields>
+              <Field label="Ready units">
+                <IdList ids={data.transitions.readyUnits} />
+              </Field>
+            </Fields>
+            <GraphBlock graph={snapshot.graph} />
+          </Disclosure>
+        )}
+      {data.activity && <TaskActivity task={data.activity} query={query} />}
+    </>
+  );
+}
 
-      {task.kind === 'ready' ? <TaskReadyDetail task={task} query={query} /> : null}
-    </ViewerSection>
+export function TaskSection({
+  task: data,
+  query,
+  refresh,
+}: {
+  task: SelectedTask;
+  query: KFactoryViewerQuery;
+  refresh: ReactNode;
+}) {
+  const { task } = data;
+  const snapshot = data.promptRevision.kind === 'revision' ? data.promptRevision.revision : task;
+  const milestone = snapshot.milestones.find(m => m.id === query.milestone);
+  const units = snapshot.units.filter(unit => !milestone || unit.milestoneId === milestone.id);
+  const scope = { task: task.id, milestone: milestone?.id };
+  const title = milestone
+    ? milestone.id
+    : task.prompt
+        .trim()
+        .split(/[\r\n]/, 1)[0]
+        .slice(0, 110);
+  return (
+    <>
+      <header className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <a href={taskHref(query, task.id)} className="font-mono hover:text-link">
+              Task {task.id.slice(0, 8)}
+            </a>
+            {milestone && <span>/ Milestone</span>}
+            <span className="rounded border px-1.5 py-0.5 wrap-anywhere">
+              {milestone
+                ? milestone.outline
+                  ? 'Outline'
+                  : `${units.length} ${units.length === 1 ? 'unit' : 'units'}`
+                : task.state}
+            </span>
+          </div>
+          <h2 className="text-xl font-semibold wrap-anywhere">{title || 'Untitled task'}</h2>
+          {milestone?.plan && (
+            <p className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
+              {milestone.plan}
+            </p>
+          )}
+        </div>
+        {refresh}
+      </header>
+      <ViewerTabs
+        active={query.tab ?? 'documents'}
+        documentsHref={buildKFactoryViewerHref(scope)}
+        executionHref={buildKFactoryViewerHref({ ...scope, tab: 'execution' })}
+      >
+        {query.tab === 'execution' ? (
+          <Execution data={data} units={units} query={query} />
+        ) : (
+          <FileBrowser documents={data.documents} selection={data.document} query={query} />
+        )}
+        {milestone ? (
+          <Disclosure title="Milestone plan and exit criteria">
+            {milestone.plan && <InertPre label="Milestone plan" text={milestone.plan} />}
+            {milestone.exitCriteria && (
+              <InertPre label="Exit criteria" text={milestone.exitCriteria} />
+            )}
+            {!milestone.plan && !milestone.exitCriteria && (
+              <Notice tone="empty">No plan or exit criteria yet.</Notice>
+            )}
+          </Disclosure>
+        ) : (
+          <Disclosure
+            title="Task details and prompt history"
+            open={!!query.revision || data.promptRevision.kind === 'stale'}
+          >
+            <TaskRecord task={data} query={query} />
+          </Disclosure>
+        )}
+      </ViewerTabs>
+    </>
   );
 }

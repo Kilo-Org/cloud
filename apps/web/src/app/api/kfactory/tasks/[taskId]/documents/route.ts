@@ -3,12 +3,9 @@ import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
 import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
   KFactoryDocumentCursorError,
-  MAX_KFACTORY_DOCUMENT_LIST_LIMIT,
   MAX_KFACTORY_DOCUMENT_REQUEST_BYTES,
   createKFactoryDocumentInputSchema,
-  kfactoryDocumentListStatusSchema,
-  kfactoryDocumentUnitIdSchema,
-  type KFactoryDocumentListStatus,
+  listKFactoryDocumentsInputSchema,
 } from '@/lib/kfactory/documents';
 import {
   kfactoryBrowserWriteRefusal,
@@ -22,10 +19,8 @@ import {
   createKFactoryDocumentForOwner,
   listKFactoryDocumentsForOwner,
 } from '@/lib/kfactory/runtime';
-import { kfactoryWorkflowNameSchema } from '@/lib/kfactory/workflows';
 
 const TaskId = z.uuid();
-const ListLimit = z.coerce.number().int().min(1).max(MAX_KFACTORY_DOCUMENT_LIST_LIMIT);
 
 export function HEAD(): Response {
   return kfactoryHeadNotAllowed('GET, POST, OPTIONS');
@@ -41,45 +36,24 @@ export async function GET(
   const taskId = TaskId.safeParse((await params).taskId);
   if (!taskId.success) return kfactoryErrorResponse(404, 'not_found');
 
-  const url = new URL(request.url);
-  let limit: number | undefined;
-  const limitParam = url.searchParams.get('limit');
-  if (limitParam !== null) {
-    const parsed = ListLimit.safeParse(limitParam);
-    if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
-    limit = parsed.data;
-  }
-  let status: KFactoryDocumentListStatus | undefined;
-  const statusParam = url.searchParams.get('status');
-  if (statusParam !== null) {
-    const parsed = kfactoryDocumentListStatusSchema.safeParse(statusParam);
-    if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
-    status = parsed.data;
-  }
-  const unitIdParam = url.searchParams.get('unitId');
-  let unitId: string | undefined;
-  if (unitIdParam !== null) {
-    const parsed = kfactoryDocumentUnitIdSchema.safeParse(unitIdParam);
-    if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
-    unitId = parsed.data;
-  }
-  const roleParam = url.searchParams.get('role');
-  let role: string | undefined;
-  if (roleParam !== null) {
-    const parsed = kfactoryWorkflowNameSchema.safeParse(roleParam);
-    if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
-    role = parsed.data;
-  }
-  const cursorParam = url.searchParams.get('cursor');
+  const query = new URL(request.url).searchParams;
+  const limit = query.get('limit');
+  const filters = listKFactoryDocumentsInputSchema.safeParse({
+    unitId: query.get('unitId') ?? undefined,
+    milestoneId: query.get('milestoneId') ?? undefined,
+    role: query.get('role') ?? undefined,
+    status: query.get('status') ?? undefined,
+    limit: limit !== null ? Number(limit) : undefined,
+    cursor: query.get('cursor') ?? undefined,
+  });
+  if (!filters.success) return kfactoryErrorResponse(400, 'invalid_request');
 
   try {
-    const result = await listKFactoryDocumentsForOwner(admission.ownerId, taskId.data, {
-      ...(unitId !== undefined ? { unitId } : {}),
-      ...(role !== undefined ? { role } : {}),
-      ...(status !== undefined ? { status } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-      ...(cursorParam !== null ? { cursor: cursorParam } : {}),
-    });
+    const result = await listKFactoryDocumentsForOwner(
+      admission.ownerId,
+      taskId.data,
+      filters.data
+    );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
     if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
     return kfactoryJsonResponse({

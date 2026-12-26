@@ -240,6 +240,7 @@ export async function readDocumentRolePresence(
       and(
         eq(documents.ownerId, input.ownerId),
         eq(documents.taskId, input.taskId),
+        isNull(documents.milestoneId),
         isNull(documents.retiredAt),
         eq(documentRevisions.role, input.role),
         input.unitId !== undefined

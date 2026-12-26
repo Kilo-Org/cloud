@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stableIdSchema } from '@/lib/kfactory/tasks';
 
 const UUID_PARAM_KEYS = [
   'task',
@@ -7,7 +8,6 @@ const UUID_PARAM_KEYS = [
   'configurationRevision',
   'document',
   'documentRevision',
-  'documentsCursor',
   'handoff',
   'handoffRevision',
   'handoffsCursor',
@@ -20,49 +20,36 @@ const UUID_PARAM_KEYS = [
 
 export type KFactoryViewerUuidParamKey = (typeof UUID_PARAM_KEYS)[number];
 
-export type KFactoryViewerQuery = Partial<Record<KFactoryViewerUuidParamKey, string>> & {
-  messagesView?: 'open-questions';
+const selections = {
+  milestone: stableIdSchema,
+  unit: stableIdSchema,
+  folder: z
+    .string()
+    .max(200)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*){0,8}$/),
+  tab: z.literal('execution'),
+  view: z.literal('diagram'),
+  section: z.literal('profiles'),
+  messagesView: z.literal('open-questions'),
 };
 
-export type KFactoryViewerInvalidParam = KFactoryViewerUuidParamKey | 'messagesView';
+const selectionSchema = z.object(selections).partial();
+export type KFactoryViewerQuery = Partial<Record<KFactoryViewerUuidParamKey, string>> &
+  z.infer<typeof selectionSchema>;
+export type KFactoryViewerInvalidParam = keyof KFactoryViewerQuery;
 
 export type ParsedKFactoryViewerQuery = {
   query: KFactoryViewerQuery;
   invalid: ReadonlySet<KFactoryViewerInvalidParam>;
 };
 
-export type KFactoryViewerHrefPatch = Partial<
-  Record<KFactoryViewerUuidParamKey, string | null | undefined>
-> & {
-  messagesView?: 'open-questions' | 'all' | null;
+export type KFactoryViewerHrefPatch = {
+  [K in keyof KFactoryViewerQuery]?: KFactoryViewerQuery[K] | null;
 };
 
 const uuidSchema = z.uuid();
 
-const TASK_SCOPED_KEYS = [
-  'revision',
-  'document',
-  'documentRevision',
-  'documentsCursor',
-  'handoff',
-  'handoffRevision',
-  'handoffsCursor',
-  'publicationsCursor',
-  'message',
-  'messagesCursor',
-  'messagesView',
-  'journalCursor',
-] as const;
-
-function readSingleParam(
-  searchParams: NextAppSearchParams,
-  key: string
-): { kind: 'absent' } | { kind: 'invalid' } | { kind: 'valid'; value: string } {
-  const raw = searchParams[key];
-  if (raw === undefined) return { kind: 'absent' };
-  if (typeof raw !== 'string' || raw.length === 0) return { kind: 'invalid' };
-  return { kind: 'valid', value: raw };
-}
+const QUERY_KEYS = [...UUID_PARAM_KEYS, ...selectionSchema.keyof().options];
 
 export function parseKFactoryViewerQuery(
   searchParams: NextAppSearchParams
@@ -70,26 +57,29 @@ export function parseKFactoryViewerQuery(
   const query: KFactoryViewerQuery = {};
   const invalid = new Set<KFactoryViewerInvalidParam>();
 
-  for (const key of UUID_PARAM_KEYS) {
-    const param = readSingleParam(searchParams, key);
-    if (param.kind === 'absent') continue;
-    if (param.kind === 'invalid') {
-      invalid.add(key);
-      continue;
-    }
-    const parsed = uuidSchema.safeParse(param.value);
-    if (parsed.success) query[key] = parsed.data;
+  for (const key of QUERY_KEYS) {
+    const raw = searchParams[key];
+    if (raw === undefined || (key === 'messagesView' && raw === 'all')) continue;
+    const schema = key in selections ? selections[key as keyof typeof selections] : uuidSchema;
+    const parsed = schema.safeParse(raw);
+    if (parsed.success) Object.assign(query, { [key]: parsed.data });
     else invalid.add(key);
   }
 
-  const messagesView = readSingleParam(searchParams, 'messagesView');
-  if (messagesView.kind === 'valid') {
-    if (messagesView.value === 'open-questions') query.messagesView = 'open-questions';
-    else if (messagesView.value !== 'all') invalid.add('messagesView');
-  } else if (messagesView.kind === 'invalid') {
-    invalid.add('messagesView');
+  if (
+    query.unit ||
+    query.view ||
+    query.revision ||
+    query.message ||
+    query.handoff ||
+    query.messagesView ||
+    query.messagesCursor ||
+    query.handoffsCursor ||
+    query.journalCursor ||
+    query.publicationsCursor
+  ) {
+    query.tab = 'execution';
   }
-
   return { query, invalid };
 }
 
@@ -97,45 +87,38 @@ export function buildKFactoryViewerHref(
   base: KFactoryViewerQuery,
   patch: KFactoryViewerHrefPatch = {}
 ): string {
-  const merged: KFactoryViewerQuery = { ...base };
-  for (const key of UUID_PARAM_KEYS) {
-    if (!(key in patch)) continue;
-    const value = patch[key];
-    if (typeof value === 'string') merged[key] = value;
-    else delete merged[key];
-  }
-  if ('messagesView' in patch) {
-    if (patch.messagesView === 'open-questions') merged.messagesView = 'open-questions';
-    else delete merged.messagesView;
-  }
-
+  const merged = { ...base, ...patch };
   const params = new URLSearchParams();
-  for (const key of UUID_PARAM_KEYS) {
+  for (const key of QUERY_KEYS) {
     const value = merged[key];
-    if (value !== undefined) params.set(key, value);
+    if (value != null) params.set(key, value);
   }
-  if (merged.messagesView === 'open-questions') params.set('messagesView', 'open-questions');
   const serialized = params.toString();
   return serialized.length > 0 ? `/kfactory?${serialized}` : '/kfactory';
 }
 
-function withoutTaskSelection(query: KFactoryViewerQuery): KFactoryViewerQuery {
-  const next: KFactoryViewerQuery = { ...query };
-  delete next.task;
-  for (const key of TASK_SCOPED_KEYS) delete next[key];
-  return next;
+export function taskHref(query: KFactoryViewerQuery, task: string, milestone?: string): string {
+  return buildKFactoryViewerHref({ task, milestone, tab: query.tab, view: query.view });
 }
 
-export function taskHref(query: KFactoryViewerQuery, taskId: string): string {
-  return buildKFactoryViewerHref(withoutTaskSelection(query), { task: taskId });
-}
-
-export function clearTaskHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(withoutTaskSelection(query));
+export function unitHref(query: KFactoryViewerQuery, unit: string, milestone?: string) {
+  return buildKFactoryViewerHref({
+    task: query.task,
+    milestone,
+    revision: query.revision,
+    tab: 'execution',
+    view: query.view,
+    unit,
+  });
 }
 
 export function promptRevisionHref(query: KFactoryViewerQuery, revisionId: string): string {
-  return buildKFactoryViewerHref(query, { revision: revisionId });
+  return buildKFactoryViewerHref({
+    task: query.task,
+    revision: revisionId,
+    tab: 'execution',
+    view: query.view,
+  });
 }
 
 export function currentPromptHref(query: KFactoryViewerQuery): string {
@@ -175,24 +158,18 @@ export function documentHref(
   documentRevisionId?: string
 ): string {
   return buildKFactoryViewerHref(query, {
+    folder: null,
     document: documentId,
     documentRevision: documentRevisionId ?? null,
   });
 }
 
-export function clearDocumentHref(query: KFactoryViewerQuery): string {
+export function folderHref(query: KFactoryViewerQuery, folder: string) {
   return buildKFactoryViewerHref(query, {
+    folder: folder || null,
     document: null,
     documentRevision: null,
   });
-}
-
-export function clearDocumentRevisionHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(query, { documentRevision: null });
-}
-
-export function documentsCursorHref(query: KFactoryViewerQuery, cursor: string | null): string {
-  return buildKFactoryViewerHref(query, { documentsCursor: cursor });
 }
 
 export function handoffHref(

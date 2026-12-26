@@ -291,6 +291,10 @@ export function listKFactoryTasksForOwner(ownerId: string) {
   return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTasks(db, ownerId));
 }
 
+export function listKFactoryTaskTreeForOwner(ownerId: string) {
+  return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTaskTree(db, ownerId));
+}
+
 export function getKFactoryTaskSummaryForOwner(ownerId: string, taskId: string) {
   return withKFactoryDatabase(db => kfactoryTasks.getKFactoryTaskSummary(db, ownerId, taskId));
 }

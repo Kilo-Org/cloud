@@ -16,9 +16,14 @@ import {
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
 import { appendKFactoryJournalEntry } from './journal';
-import { documentRevisions, documents, tasks, taskRevisions, taskRevisionUnits } from './schema';
-import { resolveConfigurationPinWorkflow } from './tasks';
-import { kfactoryWorkflowNameSchema, type KFactoryWorkflowDefinition } from './workflows';
+import { documentRevisions, documents, taskRevisionMilestones } from './schema';
+import {
+  loadKFactoryTaskContext,
+  lockKFactoryTaskContext,
+  type KFactoryTaskContext,
+} from './task-context';
+import { stableIdSchema } from './tasks';
+import { kfactoryWorkflowNameSchema } from './workflows';
 
 export const MAX_KFACTORY_DOCUMENT_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_DOCUMENT_CONTENT_CHARS = 1_000_000;
@@ -32,7 +37,6 @@ export const MAX_KFACTORY_DOCUMENT_LIST_LIMIT = 100;
 export const DEFAULT_KFACTORY_DOCUMENT_MEDIA_TYPE = 'text/plain';
 
 const documentNameSegmentPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const documentUnitIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const textMediaTypePattern =
   /^(?:text\/[a-z0-9][a-z0-9.+-]*|application\/(?:json|xml|toml|yaml|x-yaml|[a-z0-9][a-z0-9.+-]*\+(?:json|xml)))$/;
 
@@ -68,14 +72,7 @@ async function readDocumentTextStream(stream: ReadableStream<Uint8Array>) {
 const documentNameSchema = z
   .string()
   .refine(isValidDocumentName, 'Document names must be safe logical paths');
-export const kfactoryDocumentUnitIdSchema = z
-  .string()
-  .min(1)
-  .max(100)
-  .regex(
-    documentUnitIdPattern,
-    'Unit IDs must start with a letter or digit and contain only letters, digits, dots, underscores and dashes'
-  );
+export const kfactoryDocumentUnitIdSchema = stableIdSchema;
 const documentMediaTypeSchema = z
   .string()
   .min(1)
@@ -93,12 +90,14 @@ export type KFactoryDocumentListStatus = z.infer<typeof kfactoryDocumentListStat
 export const createKFactoryDocumentInputSchema = z
   .object({
     name: documentNameSchema,
-    unitId: kfactoryDocumentUnitIdSchema.nullable().optional(),
+    unitId: stableIdSchema.nullish(),
+    milestoneId: stableIdSchema.nullish(),
     role: kfactoryWorkflowNameSchema.nullable().optional(),
     mediaType: documentMediaTypeSchema.optional(),
     content: documentContentSchema,
   })
-  .strict();
+  .strict()
+  .refine(input => input.unitId == null || input.milestoneId == null);
 export type CreateKFactoryDocumentInput = z.infer<typeof createKFactoryDocumentInputSchema>;
 
 export const reviseKFactoryDocumentInputSchema = z
@@ -141,8 +140,9 @@ export const kfactoryDocumentRevisionSummarySchema: z.ZodType<KFactoryDocumentRe
 export type KFactoryDocumentSummary = {
   id: string;
   taskId: string;
-  scope: 'task' | 'unit';
+  scope: 'task' | 'unit' | 'milestone';
   unitId: string | null;
+  milestoneId?: string;
   name: string;
   version: number;
   currentRevision: KFactoryDocumentRevisionSummary;
@@ -155,8 +155,9 @@ export const kfactoryDocumentSummarySchema: z.ZodType<KFactoryDocumentSummary> =
   .object({
     id: z.uuid(),
     taskId: z.uuid(),
-    scope: z.enum(['task', 'unit']),
-    unitId: kfactoryDocumentUnitIdSchema.nullable(),
+    scope: z.enum(['task', 'unit', 'milestone']),
+    unitId: stableIdSchema.nullable(),
+    milestoneId: stableIdSchema.optional(),
     name: documentNameSchema,
     version: z.number().int().min(1),
     currentRevision: kfactoryDocumentRevisionSummarySchema,
@@ -164,7 +165,15 @@ export const kfactoryDocumentSummarySchema: z.ZodType<KFactoryDocumentSummary> =
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
   })
-  .strict();
+  .strict()
+  .refine(summary => {
+    if (summary.scope === 'milestone')
+      return summary.unitId === null && summary.milestoneId !== undefined;
+    return (
+      summary.milestoneId === undefined &&
+      summary.scope === (summary.unitId === null ? 'task' : 'unit')
+    );
+  });
 
 export type KFactoryDocument = KFactoryDocumentSummary & {
   revisions: KFactoryDocumentRevisionSummary[];
@@ -223,13 +232,17 @@ export type RetireKFactoryDocumentResult =
   | { status: 'stale_version' }
   | { status: 'document_retired' };
 
-export type ListKFactoryDocumentsInput = {
-  unitId?: string;
-  role?: string;
-  status?: KFactoryDocumentListStatus;
-  limit?: number;
-  cursor?: string | null;
-};
+export const listKFactoryDocumentsInputSchema = z
+  .object({
+    unitId: stableIdSchema.optional(),
+    milestoneId: stableIdSchema.optional(),
+    role: kfactoryWorkflowNameSchema.optional(),
+    status: kfactoryDocumentListStatusSchema.optional(),
+    limit: z.number().int().min(1).max(MAX_KFACTORY_DOCUMENT_LIST_LIMIT).optional(),
+    cursor: z.string().nullish(),
+  })
+  .refine(input => input.unitId === undefined || input.milestoneId === undefined);
+export type ListKFactoryDocumentsInput = z.infer<typeof listKFactoryDocumentsInputSchema>;
 
 export type ListKFactoryDocumentsResult =
   | { status: 'ok'; documents: KFactoryDocumentSummary[]; nextCursor: string | null }
@@ -276,6 +289,7 @@ type DocumentSummaryRow = {
   id: string;
   taskId: string;
   unitId: string | null;
+  milestoneId: string | null;
   name: string;
   version: number;
   retiredAt: Date | null;
@@ -293,8 +307,9 @@ function toDocumentSummary(row: DocumentSummaryRow): KFactoryDocumentSummary {
   return {
     id: row.id,
     taskId: row.taskId,
-    scope: row.unitId === null ? 'task' : 'unit',
+    scope: row.milestoneId !== null ? 'milestone' : row.unitId === null ? 'task' : 'unit',
     unitId: row.unitId,
+    ...(row.milestoneId !== null ? { milestoneId: row.milestoneId } : {}),
     name: row.name,
     version: row.version,
     currentRevision: {
@@ -317,15 +332,20 @@ const currentRevisionJoin = and(
   eq(documentRevisions.taskId, documents.taskId)
 );
 
-const documentSummarySelection = {
+const documentSelection = {
   id: documents.id,
   taskId: documents.taskId,
   unitId: documents.unitId,
+  milestoneId: documents.milestoneId,
   name: documents.name,
   version: documents.version,
   retiredAt: documents.retiredAt,
   createdAt: documents.createdAt,
   updatedAt: documents.updatedAt,
+};
+
+const documentSummarySelection = {
+  ...documentSelection,
   revisionId: documentRevisions.id,
   revisionVersion: documentRevisions.version,
   revisionRole: documentRevisions.role,
@@ -336,70 +356,34 @@ const documentSummarySelection = {
 
 type DocumentQueryExecutor = Pick<KFactoryDatabase, 'select'>;
 
-type DocumentTaskContext = {
-  taskId: string;
-  currentRevisionId: string;
-  unitIds: Set<string>;
-  workflow: KFactoryWorkflowDefinition;
-};
-
-async function loadDocumentTaskContext(
+async function documentScopeExists(
   db: DocumentQueryExecutor,
-  ownerId: string,
-  taskId: string
-): Promise<DocumentTaskContext | null> {
-  const [row] = await db
-    .select({
-      id: tasks.id,
-      currentRevisionId: tasks.currentRevisionId,
-      configurationId: taskRevisions.configurationId,
-      configurationRevisionId: taskRevisions.configurationRevisionId,
-    })
-    .from(tasks)
-    .innerJoin(
-      taskRevisions,
-      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
-    )
-    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
-    .limit(1);
-  if (!row) return null;
-  const workflow = await resolveConfigurationPinWorkflow(
-    db,
-    ownerId,
-    row.configurationId,
-    row.configurationRevisionId
-  );
-  if (!workflow) throw new Error('KFactory task configuration pin is unavailable');
-  const unitRows = await db
-    .select({ unitId: taskRevisionUnits.unitId })
-    .from(taskRevisionUnits)
-    .where(eq(taskRevisionUnits.revisionId, row.currentRevisionId));
-  return {
-    taskId: row.id,
-    currentRevisionId: row.currentRevisionId,
-    unitIds: new Set(unitRows.map(unitRow => unitRow.unitId)),
-    workflow,
-  };
-}
-
-async function lockDocumentTaskContext(
-  tx: KFactoryTransaction,
-  ownerId: string,
-  taskId: string
-): Promise<DocumentTaskContext | null> {
-  const [task] = await tx
-    .select({ id: tasks.id })
-    .from(tasks)
-    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
-    .limit(1)
-    .for('update');
-  if (!task) return null;
-  return loadDocumentTaskContext(tx, ownerId, taskId);
+  context: KFactoryTaskContext,
+  { unitId, milestoneId }: { unitId?: string | null; milestoneId?: string | null }
+) {
+  if (unitId != null) return milestoneId == null && context.unitIds.has(unitId);
+  if (milestoneId == null) return true;
+  const [milestone] = await db
+    .select({ id: taskRevisionMilestones.milestoneId })
+    .from(taskRevisionMilestones)
+    .where(
+      and(
+        eq(taskRevisionMilestones.revisionId, context.currentRevisionId),
+        eq(taskRevisionMilestones.milestoneId, milestoneId)
+      )
+    );
+  return milestone !== undefined;
 }
 
 async function findDocumentNameMatch(
   db: DocumentQueryExecutor,
-  input: { ownerId: string; taskId: string; unitId: string | null; name: string }
+  input: {
+    ownerId: string;
+    taskId: string;
+    unitId: string | null;
+    milestoneId: string | null;
+    name: string;
+  }
 ) {
   const [row] = await db
     .select({ id: documents.id })
@@ -409,6 +393,9 @@ async function findDocumentNameMatch(
         eq(documents.ownerId, input.ownerId),
         eq(documents.taskId, input.taskId),
         input.unitId === null ? isNull(documents.unitId) : eq(documents.unitId, input.unitId),
+        input.milestoneId === null
+          ? isNull(documents.milestoneId)
+          : eq(documents.milestoneId, input.milestoneId),
         eq(documents.name, input.name)
       )
     )
@@ -488,6 +475,7 @@ function isDocumentNameConstraint(error: unknown) {
   const constraint = getUniqueViolationConstraint(error);
   return (
     constraint === 'factory_documents_task_name_unique' ||
+    constraint === 'factory_documents_milestone_name_unique' ||
     constraint === 'factory_documents_unit_name_unique'
   );
 }
@@ -520,20 +508,12 @@ export async function listKFactoryDocuments(
   taskId: string,
   input: ListKFactoryDocumentsInput = {}
 ): Promise<ListKFactoryDocumentsResult> {
+  if (!listKFactoryDocumentsInputSchema.safeParse(input).success)
+    return { status: 'invalid_request' };
   const status = input.status ?? 'active';
-  const limitSchema = z.number().int().min(1).max(MAX_KFACTORY_DOCUMENT_LIST_LIMIT);
-  const parsedLimit = limitSchema.safeParse(input.limit ?? 20);
-  if (!parsedLimit.success) return { status: 'invalid_request' };
-  if (input.unitId !== undefined && !kfactoryDocumentUnitIdSchema.safeParse(input.unitId).success) {
-    return { status: 'invalid_request' };
-  }
-  if (input.role !== undefined && !kfactoryWorkflowNameSchema.safeParse(input.role).success) {
-    return { status: 'invalid_request' };
-  }
-
-  const context = await loadDocumentTaskContext(db, ownerId, taskId);
-  if (!context) return { status: 'not_found' };
-  if (input.unitId !== undefined && !context.unitIds.has(input.unitId)) {
+  const limit = input.limit ?? 20;
+  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  if (!context || !(await documentScopeExists(db, context, input))) {
     return { status: 'not_found' };
   }
 
@@ -541,6 +521,7 @@ export async function listKFactoryDocuments(
     eq(documents.ownerId, ownerId),
     eq(documents.taskId, taskId),
     input.unitId !== undefined ? eq(documents.unitId, input.unitId) : undefined,
+    input.milestoneId !== undefined ? eq(documents.milestoneId, input.milestoneId) : undefined,
     input.role !== undefined ? eq(documentRevisions.role, input.role) : undefined,
     status === 'active'
       ? isNull(documents.retiredAt)
@@ -569,10 +550,10 @@ export async function listKFactoryDocuments(
     .innerJoin(documentRevisions, currentRevisionJoin)
     .where(and(baseWhere, cursorFilter))
     .orderBy(asc(documents.name), asc(documents.id))
-    .limit(parsedLimit.data + 1);
+    .limit(limit + 1);
 
-  const page = rows.slice(0, parsedLimit.data);
-  const nextCursor = rows.length > parsedLimit.data ? (page.at(-1)?.id ?? null) : null;
+  const page = rows.slice(0, limit);
+  const nextCursor = rows.length > limit ? (page.at(-1)?.id ?? null) : null;
   return {
     status: 'ok',
     documents: page.map(toDocumentSummary),
@@ -718,12 +699,21 @@ export async function createKFactoryDocument(
   }
 ): Promise<CreateKFactoryDocumentResult> {
   const unitId = input.input.unitId ?? null;
+  const milestoneId = input.input.milestoneId ?? null;
+  const identity = {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    unitId,
+    milestoneId,
+    name: input.input.name,
+  };
   const role = input.input.role ?? null;
   const mediaType = input.input.mediaType ?? DEFAULT_KFACTORY_DOCUMENT_MEDIA_TYPE;
   const request = {
     taskId: input.taskId,
     name: input.input.name,
     unitId,
+    ...(milestoneId !== null ? { milestoneId } : {}),
     role,
     mediaType,
     content: input.input.content,
@@ -740,26 +730,19 @@ export async function createKFactoryDocument(
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
-  const context = await loadDocumentTaskContext(db, input.ownerId, input.taskId);
+  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
   if (!context) return { status: 'not_found' };
-  if (unitId !== null && !context.unitIds.has(unitId)) return { status: 'invalid_request' };
+  if (!(await documentScopeExists(db, context, identity))) return { status: 'invalid_request' };
   if (role !== null && !context.workflow.documentRoles.includes(role)) {
     return { status: 'invalid_request' };
   }
 
-  if (
-    await findDocumentNameMatch(db, {
-      ownerId: input.ownerId,
-      taskId: input.taskId,
-      unitId,
-      name: input.input.name,
-    })
-  ) {
+  if (await findDocumentNameMatch(db, identity)) {
     const recheck = await checkKFactoryIdempotentWrite(idempotency);
     if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
     return { status: 'name_conflict' };
   }
-  if (await documentLimitReached(db, { ownerId: input.ownerId, taskId: input.taskId, unitId })) {
+  if (await documentLimitReached(db, identity)) {
     const recheck = await checkKFactoryIdempotentWrite(idempotency);
     if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
     return { status: 'limit_reached' };
@@ -775,27 +758,18 @@ export async function createKFactoryDocument(
       ...idempotency,
       responseSchema: kfactoryDocumentSummarySchema,
       write: async tx => {
-        const lockedContext = await lockDocumentTaskContext(tx, input.ownerId, input.taskId);
+        const lockedContext = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
         if (!lockedContext) throw new KFactoryDocumentTaskMissingError();
-        if (unitId !== null && !lockedContext.unitIds.has(unitId)) {
+        if (!(await documentScopeExists(tx, lockedContext, identity))) {
           throw new KFactoryDocumentInvalidContextError();
         }
         if (role !== null && !lockedContext.workflow.documentRoles.includes(role)) {
           throw new KFactoryDocumentInvalidContextError();
         }
-        if (
-          await findDocumentNameMatch(tx, {
-            ownerId: input.ownerId,
-            taskId: input.taskId,
-            unitId,
-            name: input.input.name,
-          })
-        ) {
+        if (await findDocumentNameMatch(tx, identity)) {
           throw new KFactoryDocumentNameConflictError();
         }
-        if (
-          await documentLimitReached(tx, { ownerId: input.ownerId, taskId: input.taskId, unitId })
-        ) {
+        if (await documentLimitReached(tx, identity)) {
           throw new KFactoryDocumentLimitError();
         }
 
@@ -804,10 +778,7 @@ export async function createKFactoryDocument(
         const now = new Date();
         await tx.insert(documents).values({
           id: documentId,
-          ownerId: input.ownerId,
-          taskId: input.taskId,
-          unitId,
-          name: input.input.name,
+          ...identity,
           version: 1,
           currentRevisionId: revisionId,
           createdAt: now,
@@ -836,9 +807,7 @@ export async function createKFactoryDocument(
         });
         return toDocumentSummary({
           id: documentId,
-          taskId: input.taskId,
-          unitId,
-          name: input.input.name,
+          ...identity,
           version: 1,
           retiredAt: null,
           createdAt: now,
@@ -913,7 +882,7 @@ export async function reviseKFactoryDocument(
     return { status: 'document_retired' };
   }
 
-  const context = await loadDocumentTaskContext(db, input.ownerId, input.taskId);
+  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
   if (!context) return { status: 'not_found' };
   const mediaType = input.input.mediaType ?? current.summary.currentRevision.mediaType;
   const role =
@@ -932,7 +901,7 @@ export async function reviseKFactoryDocument(
       ...idempotency,
       responseSchema: kfactoryDocumentSummarySchema,
       write: async tx => {
-        const lockedContext = await lockDocumentTaskContext(tx, input.ownerId, input.taskId);
+        const lockedContext = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
         if (!lockedContext) throw new KFactoryDocumentTaskMissingError();
         if (role !== null && !lockedContext.workflow.documentRoles.includes(role)) {
           throw new KFactoryDocumentInvalidContextError();
@@ -956,16 +925,7 @@ export async function reviseKFactoryDocument(
               isNull(documents.retiredAt)
             )
           )
-          .returning({
-            id: documents.id,
-            taskId: documents.taskId,
-            unitId: documents.unitId,
-            name: documents.name,
-            version: documents.version,
-            retiredAt: documents.retiredAt,
-            createdAt: documents.createdAt,
-            updatedAt: documents.updatedAt,
-          });
+          .returning(documentSelection);
         if (!updated) throw new KFactoryDocumentStaleError();
         await publishKFactoryContent(tx, input.ownerId, contentId);
         await tx.insert(documentRevisions).values({
@@ -1073,16 +1033,7 @@ export async function retireKFactoryDocument(
               isNull(documents.retiredAt)
             )
           )
-          .returning({
-            id: documents.id,
-            taskId: documents.taskId,
-            unitId: documents.unitId,
-            name: documents.name,
-            version: documents.version,
-            retiredAt: documents.retiredAt,
-            createdAt: documents.createdAt,
-            updatedAt: documents.updatedAt,
-          });
+          .returning(documentSelection);
         if (!updated) throw new KFactoryDocumentStaleError();
         await appendDocumentJournal({
           tx,

@@ -161,10 +161,13 @@ edit, transition, dispatch or Cloud Agent controls. The account menu item stays 
 disabled or unavailable admission; direct links return a generic 404, unavailable retry state or
 scoped stale notice without revealing foreign content, object keys or provider URLs.
 
-The viewer lists the owner's profiles and plans. Selecting a plan shows its pinned profile revision,
-current and prior prompt versions, direct and milestone-grouped units, checklists, graph readiness,
-transition evidence and reasons, documents, publications with consumer drift, handoffs, messages
-and the paged journal. Profile, document, handoff, message and version selections use validated
+Select a task or milestone in the explorer. **Documents** groups that scope's logical file paths into
+folders. Omit both scope IDs when creating a task file; set `milestoneId` for a milestone file or
+`unitId` for a unit file. Select a file for its text and version history. **Execution** lists all units
+for the task, or just that milestone's units. The diagram shows dependencies, marking direct
+prerequisites outside the selected milestone. Select a unit in either view to inspect its checklist,
+files and transition evidence. Task execution also exposes publications with consumer drift, handoffs,
+messages and the paged journal. Profile, document, handoff, message and version selections use validated
 `/kfactory` query parameters; saved text is loaded only for the selected item or immutable version.
 Use **Refresh** after API changes to re-read fresh owner-scoped data. All saved text is rendered
 inertly as text, never as HTML, Markdown, links or fetched references. Viewer reads perform no
@@ -183,7 +186,7 @@ shape. Responses are private, no-store downloads or JSON; provider URLs, object 
 idempotency keys and credentials are never logged or returned. Configuration routes and payload
 limits for task and profile consumers are documented in
 [kfactory-configurations-api.md](kfactory-configurations-api.md); task routes are documented in
-[kfactory-tasks-api.md](kfactory-tasks-api.md), task/unit document routes in
+[kfactory-tasks-api.md](kfactory-tasks-api.md), task/milestone/unit document routes in
 [kfactory-documents-api.md](kfactory-documents-api.md), task message routes in
 [kfactory-messages-api.md](kfactory-messages-api.md), task/unit transition and assertion routes in
 [kfactory-transitions-api.md](kfactory-transitions-api.md), and artifact, handoff, discovery and
@@ -202,6 +205,9 @@ curl --fail --silent --show-error \
 
 If verification fails, unset `FACTORY_ENABLED` and redeploy before rolling back. Confirm denial
 and ordinary Cloud page health. Changing a Vercel setting alone does not change a deployed build.
+Apply `0011_milestone_documents_factory_api.sql` to the dedicated database before enabling milestone
+documents. Once any milestone file exists, keep KFactory disabled on older releases: they interpret
+a null `unit_id` as task scope. Do not drop or rewrite the file scopes when rolling back.
 Keep the additive migrations and stores intact. The workflow-defaults migration only adds the
 nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never
 rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.

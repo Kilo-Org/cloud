@@ -15,7 +15,10 @@ import type {
   KFactoryDocumentRevision,
   KFactoryDocumentSummary,
 } from '@/lib/kfactory/documents';
-import { KFactoryDocumentCursorError } from '@/lib/kfactory/documents';
+import {
+  MAX_KFACTORY_DOCUMENTS_PER_TASK,
+  MAX_KFACTORY_DOCUMENT_LIST_LIMIT,
+} from '@/lib/kfactory/documents';
 import {
   getKFactoryConfigurationForOwner,
   getKFactoryDocumentForOwner,
@@ -26,7 +29,7 @@ import {
   listKFactoryConfigurationRevisionsForOwner,
   listKFactoryDocumentsForOwner,
   listKFactoryMessagesForOwner,
-  listKFactoryTasksForOwner,
+  listKFactoryTaskTreeForOwner,
   readKFactoryConfigurationJournalForOwner,
   readKFactoryConfigurationRevisionForOwner,
   readKFactoryDocumentRevisionForOwner,
@@ -52,11 +55,18 @@ import {
   type KFactoryMessage,
   type KFactoryMessageSummary,
 } from '@/lib/kfactory/messages';
-import type { KFactoryTask, KFactoryTaskRevision, KFactoryTaskSummary } from '@/lib/kfactory/tasks';
+import type {
+  KFactoryTask,
+  KFactoryTaskRevision,
+  KFactoryTaskTreeItem,
+} from '@/lib/kfactory/tasks';
 import type { KFactoryTaskTransitionsRead } from '@/lib/kfactory/transitions';
-import type { KFactoryViewerUuidParamKey, ParsedKFactoryViewerQuery } from './viewer-query';
+import type {
+  KFactoryViewerQuery,
+  KFactoryViewerUuidParamKey,
+  ParsedKFactoryViewerQuery,
+} from './viewer-query';
 
-const DOCUMENT_PAGE_SIZE = 20;
 const HANDOFF_PAGE_SIZE = 20;
 const MESSAGE_PAGE_SIZE = 20;
 const JOURNAL_PAGE_SIZE = 20;
@@ -132,24 +142,28 @@ export type KFactoryViewerTaskSelection =
       kind: 'ready';
       task: KFactoryTask;
       promptRevision: KFactoryViewerTaskPromptRevision;
-      transitions: KFactoryTaskTransitionsRead;
-      documents: KFactoryViewerPagedList<KFactoryDocumentSummary>;
+      transitions: KFactoryTaskTransitionsRead | null;
+      documents: KFactoryDocumentSummary[];
       document: KFactoryViewerDocumentSelection;
-      publications: KFactoryViewerPagedList<KFactoryViewerPublicationEntry>;
-      handoffs: KFactoryViewerPagedList<KFactoryHandoffSummary>;
-      handoff: KFactoryViewerHandoffSelection;
-      messages: KFactoryViewerPagedList<KFactoryMessageSummary>;
-      messagesView: 'all' | 'open-questions';
-      message: KFactoryViewerMessageSelection;
-      journal: KFactoryViewerPagedList<KFactoryViewerJournalEntry>;
+      activity: KFactoryActivity | null;
     };
+
+export type KFactoryActivity = {
+  publications: KFactoryViewerPagedList<KFactoryViewerPublicationEntry>;
+  handoffs: KFactoryViewerPagedList<KFactoryHandoffSummary>;
+  handoff: KFactoryViewerHandoffSelection;
+  messages: KFactoryViewerPagedList<KFactoryMessageSummary>;
+  messagesView: 'all' | 'open-questions';
+  message: KFactoryViewerMessageSelection;
+  journal: KFactoryViewerPagedList<KFactoryViewerJournalEntry>;
+};
 
 export type KFactoryViewerData =
   | { status: 'unavailable' }
   | {
       status: 'ready';
       configurations: KFactoryConfigurationSummary[];
-      tasks: KFactoryTaskSummary[];
+      tasks: KFactoryTaskTreeItem[];
       configuration: KFactoryViewerConfigurationSelection;
       task: KFactoryViewerTaskSelection;
     };
@@ -264,12 +278,16 @@ async function loadConfigurationSection(
 async function loadDocumentSelection(
   ownerId: string,
   taskId: string,
-  parsed: ParsedKFactoryViewerQuery
+  parsed: ParsedKFactoryViewerQuery,
+  documents: KFactoryDocumentSummary[]
 ): Promise<KFactoryViewerDocumentSelection> {
   const selection = selectValue(parsed, 'document');
   if (selection.kind === 'absent') return { kind: 'none' };
   if (selection.kind === 'invalid') return { kind: 'stale', reason: 'invalid' };
 
+  if (!documents.some(item => item.id === selection.value)) {
+    return { kind: 'stale', reason: 'not_available' };
+  }
   const document = await getKFactoryDocumentForOwner(ownerId, taskId, selection.value);
   if (!document) return { kind: 'stale', reason: 'not_available' };
 
@@ -308,6 +326,36 @@ async function loadDocumentSelection(
   }
 
   return { kind: 'ready', document, revision };
+}
+
+async function loadFiles(ownerId: string, taskId: string, query: KFactoryViewerQuery) {
+  const files: KFactoryDocumentSummary[] = [];
+  let cursor: string | null = null;
+  // Folders can span API pages. Assemble the bounded metadata index before grouping paths.
+  for (
+    let offset = 0;
+    offset < MAX_KFACTORY_DOCUMENTS_PER_TASK;
+    offset += MAX_KFACTORY_DOCUMENT_LIST_LIMIT
+  ) {
+    const result = await listKFactoryDocumentsForOwner(ownerId, taskId, {
+      status: 'all',
+      unitId: query.unit,
+      milestoneId: query.unit ? undefined : query.milestone,
+      limit: MAX_KFACTORY_DOCUMENT_LIST_LIMIT,
+      cursor,
+    });
+    if (result.status !== 'ok') throw new Error('KFactory documents are unavailable');
+    for (const file of result.documents) {
+      if (query.unit) {
+        if (file.scope === 'unit' && file.unitId === query.unit) files.push(file);
+      } else if (query.milestone) {
+        if (file.scope === 'milestone' && file.milestoneId === query.milestone) files.push(file);
+      } else if (file.scope === 'task') files.push(file);
+    }
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  return files;
 }
 
 async function loadHandoffSelection(
@@ -363,18 +411,17 @@ async function loadMessageSelection(
 
 async function loadTaskSection(
   ownerId: string,
-  parsed: ParsedKFactoryViewerQuery
+  parsed: ParsedKFactoryViewerQuery,
+  defaultTaskId?: string
 ): Promise<KFactoryViewerTaskSelection> {
   const selection = selectValue(parsed, 'task');
-  if (selection.kind === 'absent') return { kind: 'none' };
   if (selection.kind === 'invalid') return { kind: 'stale', reason: 'invalid' };
-
-  const taskId = selection.value;
+  const taskId = selection.kind === 'value' ? selection.value : defaultTaskId;
+  if (!taskId) return { kind: 'none' };
+  if (parsed.invalid.has('milestone') || parsed.invalid.has('unit'))
+    return { kind: 'stale', reason: 'invalid' };
   const task = await getKFactoryTaskForOwner(ownerId, taskId);
   if (!task) return { kind: 'stale', reason: 'not_available' };
-
-  const transitions = await getKFactoryTaskTransitionsForOwner(ownerId, taskId);
-  if (!transitions) return { kind: 'stale', reason: 'not_available' };
 
   const revisionSelection = selectValue(parsed, 'revision');
   let promptRevision: KFactoryViewerTaskPromptRevision;
@@ -414,21 +461,41 @@ async function loadTaskSection(
       : { kind: 'stale', reason: 'not_available' };
   }
 
-  const documents = await loadPagedList(
-    selectValue(parsed, 'documentsCursor'),
-    async cursor => {
-      const result = await listKFactoryDocumentsForOwner(ownerId, taskId, {
-        status: 'all',
-        limit: DOCUMENT_PAGE_SIZE,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      if (result.status !== 'ok') throw new Error('KFactory documents are unavailable');
-      return { items: result.documents, nextCursor: result.nextCursor };
-    },
-    error => error instanceof KFactoryDocumentCursorError
-  );
-
-  const document = await loadDocumentSelection(ownerId, taskId, parsed);
+  const { query } = parsed;
+  const snapshot = promptRevision.kind === 'revision' ? promptRevision.revision : task;
+  if (query.milestone && !snapshot.milestones.some(m => m.id === query.milestone)) {
+    return { kind: 'stale', reason: 'not_available' };
+  }
+  if (
+    query.unit &&
+    !snapshot.units.some(
+      unit => unit.id === query.unit && (!query.milestone || unit.milestoneId === query.milestone)
+    )
+  ) {
+    return { kind: 'stale', reason: 'not_available' };
+  }
+  const showFiles = query.tab !== 'execution' || (query.unit && promptRevision.kind === 'current');
+  const showTransitions =
+    query.tab === 'execution' &&
+    promptRevision.kind === 'current' &&
+    (!query.milestone || query.unit);
+  const [documents, transitions] = await Promise.all([
+    showFiles ? loadFiles(ownerId, taskId, query) : [],
+    showTransitions ? getKFactoryTaskTransitionsForOwner(ownerId, taskId) : null,
+  ]);
+  if (showTransitions && !transitions) return { kind: 'stale', reason: 'not_available' };
+  const document: KFactoryViewerDocumentSelection = showFiles
+    ? await loadDocumentSelection(ownerId, taskId, parsed, documents)
+    : { kind: 'none' };
+  const base = { kind: 'ready' as const, task, transitions, promptRevision, documents, document };
+  if (
+    query.tab !== 'execution' ||
+    query.milestone ||
+    query.unit ||
+    promptRevision.kind === 'revision'
+  ) {
+    return { ...base, activity: null };
+  }
 
   const publications = await loadPagedList(
     selectValue(parsed, 'publicationsCursor'),
@@ -497,19 +564,8 @@ async function loadTaskSection(
   );
 
   return {
-    kind: 'ready',
-    task,
-    promptRevision,
-    transitions,
-    documents,
-    document,
-    publications,
-    handoffs,
-    handoff,
-    messages,
-    messagesView,
-    message,
-    journal,
+    ...base,
+    activity: { publications, handoffs, handoff, messages, messagesView, message, journal },
   };
 }
 
@@ -518,12 +574,14 @@ export async function loadKFactoryViewer(
   parsed: ParsedKFactoryViewerQuery
 ): Promise<KFactoryViewerData> {
   try {
-    const [configurations, tasks, configuration, task] = await Promise.all([
+    const [configurations, tasks, configuration] = await Promise.all([
       listKFactoryConfigurationsForOwner(ownerId),
-      listKFactoryTasksForOwner(ownerId),
+      listKFactoryTaskTreeForOwner(ownerId),
       loadConfigurationSection(ownerId, parsed),
-      loadTaskSection(ownerId, parsed),
     ]);
+    const defaultTaskId =
+      !Object.keys(parsed.query).length && !parsed.invalid.size ? tasks[0]?.id : undefined;
+    const task = await loadTaskSection(ownerId, parsed, defaultTaskId);
     return {
       status: 'ready',
       configurations,

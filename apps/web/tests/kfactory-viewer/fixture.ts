@@ -45,7 +45,7 @@ export const viewerText = {
   quickConfigPromptV2: 'Updated quick orchestrator prompt v2.',
   featurePromptV1: 'Feature prompt v1: plan the milestones and branches.',
   featurePromptV2:
-    'Feature prompt v2: keep branch readiness visible <script>window.__kf_xss=2</script>.',
+    'Organization permission policy\nVerify branch readiness <script>window.__kf_xss=2</script>.',
   featureDocV1: '# Feature PRD v1\n\nOriginal private document body.',
   featureDocV2: '# Feature PRD v2\n\nCurrent document body with <img src=x onerror=alert(1)>.',
   handoffSummaryV1: 'Handoff summary v1: intermediate contract.',
@@ -307,6 +307,22 @@ export async function seedViewerScenario(api: APIRequestContext) {
     }
   );
 
+  const filesPath = `/api/kfactory/tasks/${featureTaskV1.id}/documents`;
+  const foundationFile = await apiCall<DocumentSummary>(api, 'POST', filesPath, {
+    milestoneId: 'foundation',
+    name: 'docs/prd.md',
+    content: 'Foundation scope only',
+  });
+  for (const file of [
+    { name: 'engineering-prd.md', content: 'Task scope only' },
+    { name: 'implementation-timeline.md', content: 'Overall timeline' },
+    { name: 'design/flows.txt', content: 'Flow map' },
+    { milestoneId: 'foundation', name: 'validation.md', content: 'Check the foundation' },
+    { milestoneId: 'proof', name: 'docs/prd.md', content: 'Proof scope only' },
+    { unitId: 'D', name: 'evidence.txt', content: 'Unit D evidence' },
+  ])
+    await apiCall(api, 'POST', filesPath, file);
+
   const publicationV1 = await apiCall<{ id: string; version: number }>(
     api,
     'POST',
@@ -413,6 +429,7 @@ export async function seedViewerScenario(api: APIRequestContext) {
     featureTaskV2,
     featureDocumentV1,
     featureDocumentV2,
+    foundationFile,
     publicationV1,
     publicationV2,
     handoffV1,

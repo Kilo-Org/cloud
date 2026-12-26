@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { KFactoryArtifactCursorError } from '@/lib/kfactory/artifacts';
-import { KFactoryDocumentCursorError } from '@/lib/kfactory/documents';
 import { KFactoryHandoffCursorError } from '@/lib/kfactory/handoffs';
 import { KFactoryJournalCursorError } from '@/lib/kfactory/journal';
 import { KFactoryMessageCursorError } from '@/lib/kfactory/messages';
@@ -13,7 +12,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
   getKFactoryConfigurationForOwner: jest.fn(),
   readKFactoryConfigurationRevisionForOwner: jest.fn(),
   readKFactoryConfigurationJournalForOwner: jest.fn(),
-  listKFactoryTasksForOwner: jest.fn(),
+  listKFactoryTaskTreeForOwner: jest.fn(),
   getKFactoryTaskForOwner: jest.fn(),
   readKFactoryTaskRevisionForOwner: jest.fn(),
   getKFactoryTaskTransitionsForOwner: jest.fn(),
@@ -296,7 +295,9 @@ function journalPage(
 
 function baseMocks() {
   runtimeMock.listKFactoryConfigurationsForOwner.mockResolvedValue([configSummary()]);
-  runtimeMock.listKFactoryTasksForOwner.mockResolvedValue([taskSummary()]);
+  runtimeMock.listKFactoryTaskTreeForOwner.mockResolvedValue([
+    { ...taskSummary(), milestoneIds: [] },
+  ]);
   handoffRuntimeMock.listKFactoryArtifactsForOwner.mockResolvedValue({
     status: 'ok',
     artifacts: [],
@@ -344,7 +345,7 @@ afterEach(() => {
 describe('loadKFactoryViewer', () => {
   it('loads empty owner lists without task-scoped reads', async () => {
     runtimeMock.listKFactoryConfigurationsForOwner.mockResolvedValue([]);
-    runtimeMock.listKFactoryTasksForOwner.mockResolvedValue([]);
+    runtimeMock.listKFactoryTaskTreeForOwner.mockResolvedValue([]);
 
     const result = await loadKFactoryViewer(ownerId, parseKFactoryViewerQuery({}));
 
@@ -356,7 +357,7 @@ describe('loadKFactoryViewer', () => {
       task: { kind: 'none' },
     });
     expect(runtimeMock.listKFactoryConfigurationsForOwner).toHaveBeenCalledWith(ownerId);
-    expect(runtimeMock.listKFactoryTasksForOwner).toHaveBeenCalledWith(ownerId);
+    expect(runtimeMock.listKFactoryTaskTreeForOwner).toHaveBeenCalledWith(ownerId);
     expect(runtimeMock.getKFactoryTaskForOwner).not.toHaveBeenCalled();
     expect(runtimeMock.getKFactoryConfigurationForOwner).not.toHaveBeenCalled();
   });
@@ -439,16 +440,35 @@ describe('loadKFactoryViewer', () => {
       )
     );
 
+    const prior = readyTask(
+      await loadKFactoryViewer(
+        ownerId,
+        parseKFactoryViewerQuery({
+          task: taskId,
+          revision: priorRevisionId,
+        })
+      )
+    );
+    expect(prior.activity).toBeNull();
+    expect(prior.transitions).toBeNull();
+    const files = readyTask(
+      await loadKFactoryViewer(
+        ownerId,
+        parseKFactoryViewerQuery({
+          task: taskId,
+          document: documentId,
+          documentRevision: documentPriorRevisionId,
+        })
+      )
+    );
+    expect(files.activity).toBeNull();
+    expect(files.transitions).toBeNull();
     const parsed = parseKFactoryViewerQuery({
       task: taskId,
-      revision: priorRevisionId,
-      document: documentId,
-      documentRevision: documentPriorRevisionId,
       handoff: handoffId,
       handoffRevision: handoffPriorRevisionId,
       message: messageId,
       publicationsCursor: randomUUID(),
-      documentsCursor: randomUUID(),
       handoffsCursor: randomUUID(),
       messagesCursor: randomUUID(),
       journalCursor,
@@ -458,32 +478,32 @@ describe('loadKFactoryViewer', () => {
     const selected = readyTask(result);
 
     expect(selected.task.currentRevisionId).toBe(currentRevisionId);
-    expect(selected.promptRevision).toMatchObject({
+    expect(prior.promptRevision).toMatchObject({
       kind: 'revision',
       revision: { id: priorRevisionId, prompt: 'Prior prompt' },
     });
-    expect(selected.document).toMatchObject({
+    expect(files.document).toMatchObject({
       kind: 'ready',
       revision: {
         kind: 'revision',
         revision: { id: documentPriorRevisionId, content: 'Prior document text' },
       },
     });
-    expect(selected.handoff).toMatchObject({
+    expect(selected.activity?.handoff).toMatchObject({
       kind: 'ready',
       revision: {
         kind: 'revision',
         revision: { id: handoffPriorRevisionId, summary: 'Prior handoff summary' },
       },
     });
-    expect(selected.message).toMatchObject({
+    expect(selected.activity?.message).toMatchObject({
       kind: 'ready',
       message: { body: 'Current message body' },
     });
-    expect(selected.publications.items[0]?.consumers?.affectedCount).toBe(0);
-    expect(selected.journal.items[0]?.timestamp).toBe('2026-01-03T00:00:00.000Z');
-    expect(selected.journal.cursorStale).toBe(false);
-    expect(selected.messagesView).toBe('open-questions');
+    expect(selected.activity?.publications.items[0]?.consumers?.affectedCount).toBe(0);
+    expect(selected.activity?.journal.items[0]?.timestamp).toBe('2026-01-03T00:00:00.000Z');
+    expect(selected.activity?.journal.cursorStale).toBe(false);
+    expect(selected.activity?.messagesView).toBe('open-questions');
 
     expect(runtimeMock.getKFactoryTaskForOwner).toHaveBeenCalledWith(ownerId, taskId);
     expect(runtimeMock.readKFactoryTaskRevisionForOwner).toHaveBeenCalledWith(
@@ -587,6 +607,50 @@ describe('loadKFactoryViewer', () => {
     expect(runtimeMock.getKFactoryDocumentForOwner).not.toHaveBeenCalled();
   });
 
+  it('builds a complete file index and rejects cross-scope selections before reading file text', async () => {
+    const milestone = { id: 'M-1', outline: true, position: 0, plan: null, exitCriteria: null };
+    runtimeMock.getKFactoryTaskForOwner.mockResolvedValue({ ...task(), milestones: [milestone] });
+    runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
+    const taskFile = document();
+    const milestoneFile = {
+      ...taskFile,
+      id: randomUUID(),
+      scope: 'milestone' as const,
+      milestoneId: milestone.id,
+    };
+    runtimeMock.listKFactoryDocumentsForOwner
+      .mockResolvedValueOnce({ status: 'ok', documents: [taskFile], nextCursor: documentId })
+      .mockResolvedValueOnce({ status: 'ok', documents: [milestoneFile], nextCursor: null });
+    const result = readyTask(
+      await loadKFactoryViewer(
+        ownerId,
+        parseKFactoryViewerQuery({
+          task: taskId,
+          milestone: milestone.id,
+          document: documentId,
+        })
+      )
+    );
+    expect(result.documents).toEqual([milestoneFile]);
+    expect(result.document.kind).toBe('stale');
+    expect(runtimeMock.getKFactoryDocumentForOwner).not.toHaveBeenCalled();
+    expect(runtimeMock.readKFactoryTaskJournalForOwner).not.toHaveBeenCalled();
+    expect(handoffRuntimeMock.listKFactoryArtifactsForOwner).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to the task for a missing milestone or unrelated unit', async () => {
+    runtimeMock.getKFactoryTaskForOwner.mockResolvedValue(task());
+    runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
+    for (const params of [{ milestone: 'missing' }, { milestone: '../bad' }, { unit: 'other' }]) {
+      const result = await loadKFactoryViewer(
+        ownerId,
+        parseKFactoryViewerQuery({ task: taskId, ...params })
+      );
+      expect(result).toMatchObject({ status: 'ready', task: { kind: 'stale' } });
+    }
+    expect(runtimeMock.listKFactoryDocumentsForOwner).not.toHaveBeenCalled();
+  });
+
   it('returns stale selections for invalid ids and unknown versions without reading content', async () => {
     runtimeMock.getKFactoryTaskForOwner.mockResolvedValue(task() as never);
     runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
@@ -620,9 +684,18 @@ describe('loadKFactoryViewer', () => {
     if (missingRevision.status !== 'ready') throw new Error('Expected ready result');
     const selected = readyTask(missingRevision);
     expect(selected.promptRevision).toEqual({ kind: 'stale', reason: 'not_available' });
-    expect(selected.document).toMatchObject({ kind: 'ready' });
-    if (selected.document.kind !== 'ready') throw new Error('Expected ready document');
-    expect(selected.document.revision).toEqual({ kind: 'stale', reason: 'not_available' });
+    const files = readyTask(
+      await loadKFactoryViewer(
+        ownerId,
+        parseKFactoryViewerQuery({
+          task: taskId,
+          document: documentId,
+          documentRevision: randomUUID(),
+        })
+      )
+    );
+    if (files.document.kind !== 'ready') throw new Error('Expected ready document');
+    expect(files.document.revision).toEqual({ kind: 'stale', reason: 'not_available' });
     expect(missingRevision.configuration).toMatchObject({
       kind: 'ready',
       revision: { kind: 'stale', reason: 'not_available' },
@@ -635,9 +708,6 @@ describe('loadKFactoryViewer', () => {
   it('retries the first page when a cursor is invalid or not found and flags it stale', async () => {
     runtimeMock.getKFactoryTaskForOwner.mockResolvedValue(task() as never);
     runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
-    runtimeMock.listKFactoryDocumentsForOwner
-      .mockRejectedValueOnce(new KFactoryDocumentCursorError())
-      .mockResolvedValueOnce({ status: 'ok', documents: [], nextCursor: null });
     runtimeMock.readKFactoryTaskJournalForOwner
       .mockRejectedValueOnce(new KFactoryJournalCursorError())
       .mockResolvedValueOnce(journalPage([]));
@@ -670,7 +740,6 @@ describe('loadKFactoryViewer', () => {
       ownerId,
       parseKFactoryViewerQuery({
         task: taskId,
-        documentsCursor: randomUUID(),
         handoffsCursor: randomUUID(),
         messagesCursor: randomUUID(),
         publicationsCursor: randomUUID(),
@@ -679,22 +748,21 @@ describe('loadKFactoryViewer', () => {
     );
     const selected = readyTask(result);
 
-    expect(selected.documents).toEqual({ items: [], nextCursor: null, cursorStale: true });
-    expect(selected.handoffs).toEqual({ items: [], nextCursor: null, cursorStale: true });
-    expect(selected.messages).toEqual({ items: [], nextCursor: null, cursorStale: true });
-    expect(selected.publications).toEqual({ items: [], nextCursor: null, cursorStale: true });
-    expect(selected.journal).toEqual({ items: [], nextCursor: null, cursorStale: true });
-    expect(runtimeMock.listKFactoryDocumentsForOwner).toHaveBeenLastCalledWith(ownerId, taskId, {
-      status: 'all',
-      limit: 20,
+    expect(selected.activity?.handoffs).toEqual({ items: [], nextCursor: null, cursorStale: true });
+    expect(selected.activity?.messages).toEqual({ items: [], nextCursor: null, cursorStale: true });
+    expect(selected.activity?.publications).toEqual({
+      items: [],
+      nextCursor: null,
+      cursorStale: true,
     });
+    expect(selected.activity?.journal).toEqual({ items: [], nextCursor: null, cursorStale: true });
     expect(runtimeMock.readKFactoryTaskJournalForOwner).toHaveBeenLastCalledWith(ownerId, taskId, {
       limit: 20,
     });
   });
 
   it('returns the generic unavailable data state when a store read fails', async () => {
-    runtimeMock.listKFactoryTasksForOwner.mockRejectedValue(
+    runtimeMock.listKFactoryTaskTreeForOwner.mockRejectedValue(
       new Error('private connection string leaked here')
     );
 

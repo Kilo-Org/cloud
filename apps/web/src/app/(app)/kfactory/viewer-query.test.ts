@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
   buildKFactoryViewerHref,
-  clearTaskHref,
   configurationHref,
   configurationJournalCursorHref,
   documentHref,
-  documentsCursorHref,
+  folderHref,
   handoffHref,
   handoffsCursorHref,
   journalCursorHref,
@@ -42,6 +41,7 @@ describe('KFactory viewer query handling', () => {
       documentRevision: document,
       journalCursor: cursor,
       messagesView: 'open-questions',
+      tab: 'execution',
     });
   });
 
@@ -74,7 +74,7 @@ describe('KFactory viewer query handling', () => {
     expect(refreshHref({ task, document: undefined })).toBe(`/kfactory?task=${task}`);
   });
 
-  it('drops task-scoped state when selecting a task and keeps profile state', () => {
+  it('resets the right pane on task and milestone changes, preserving the execution view', () => {
     const configuration = randomUUID();
     const revision = randomUUID();
     const document = randomUUID();
@@ -87,7 +87,10 @@ describe('KFactory viewer query handling', () => {
       revision,
       document,
       documentRevision: document,
-      documentsCursor: cursor,
+      milestone: 'old',
+      unit: 'old-unit',
+      tab: 'execution' as const,
+      view: 'diagram' as const,
       handoff,
       handoffRevision: handoff,
       handoffsCursor: cursor,
@@ -103,8 +106,10 @@ describe('KFactory viewer query handling', () => {
       Object.fromEntries(new URL(href, 'http://localhost').searchParams.entries())
     );
 
-    expect(parsed.query).toEqual({ configuration, task });
-    expect(clearTaskHref(query)).toBe(`/kfactory?configuration=${configuration}`);
+    expect(parsed.query).toEqual({ task, tab: 'execution', view: 'diagram' });
+    expect(taskHref(query, task, 'm1')).toBe(
+      `/kfactory?task=${task}&milestone=m1&tab=execution&view=diagram`
+    );
   });
 
   it('keeps and clears selection helpers for versions, paging and views', () => {
@@ -120,7 +125,7 @@ describe('KFactory viewer query handling', () => {
     const cursor = randomUUID();
 
     expect(promptRevisionHref({ task }, revision)).toBe(
-      `/kfactory?task=${task}&revision=${revision}`
+      `/kfactory?task=${task}&revision=${revision}&tab=execution`
     );
     expect(
       configurationHref(
@@ -140,8 +145,8 @@ describe('KFactory viewer query handling', () => {
     expect(documentHref({ task, document }, document)).toBe(
       `/kfactory?task=${task}&document=${document}`
     );
-    expect(documentsCursorHref({ task }, cursor)).toBe(
-      `/kfactory?task=${task}&documentsCursor=${cursor}`
+    expect(folderHref({ task, document, documentRevision, milestone: 'm1' }, 'docs/api')).toBe(
+      `/kfactory?task=${task}&milestone=m1&folder=docs%2Fapi`
     );
     expect(handoffHref({ task }, handoff, handoffRevision)).toBe(
       `/kfactory?task=${task}&handoff=${handoff}&handoffRevision=${handoffRevision}`

@@ -14,6 +14,7 @@ const mockRedirect = jest.fn((path: string) => {
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn() }),
   notFound: () => {
     throw new Error('Not found');
   },
@@ -363,7 +364,7 @@ function buildFullViewerData() {
         updatedAt: now,
       },
     ],
-    tasks: [taskSummary],
+    tasks: [{ ...taskSummary, milestoneIds: ['m1'] }],
     configuration: {
       kind: 'ready',
       configuration: {
@@ -432,31 +433,27 @@ function buildFullViewerData() {
         task: taskTarget,
         units: [unitTarget],
       },
-      documents: {
-        items: [
-          {
-            id: ids.document,
-            taskId: ids.task,
-            scope: 'task',
-            unitId: null,
-            name: untrusted.documentName,
+      documents: [
+        {
+          id: ids.document,
+          taskId: ids.task,
+          scope: 'task',
+          unitId: null,
+          name: untrusted.documentName,
+          version: 2,
+          currentRevision: {
+            id: ids.documentRevisionCurrent,
             version: 2,
-            currentRevision: {
-              id: ids.documentRevisionCurrent,
-              version: 2,
-              role: 'report',
-              mediaType: 'text/markdown',
-              createdBy: ids.owner,
-              createdAt: now,
-            },
-            retiredAt: null,
-            createdAt: earlier,
-            updatedAt: now,
+            role: 'report',
+            mediaType: 'text/markdown',
+            createdBy: ids.owner,
+            createdAt: now,
           },
-        ],
-        nextCursor: ids.documentsCursor,
-        cursorStale: false,
-      },
+          retiredAt: null,
+          createdAt: earlier,
+          updatedAt: now,
+        },
+      ],
       document: {
         kind: 'ready',
         document: {
@@ -512,49 +509,77 @@ function buildFullViewerData() {
           },
         },
       },
-      publications: {
-        items: [
-          {
-            publication,
-            consumers: {
+      activity: {
+        publications: {
+          items: [
+            {
               publication,
-              policy: 'revalidate',
-              affectedCount: 1,
-              consumers: [
-                {
-                  consumerUnitId: 'b',
-                  relation: 'input',
-                  affected: true,
-                  requiredAction: 'revalidate',
-                  acknowledged: false,
-                  acknowledgment: null,
-                  pinned: pointer,
-                  target: pointer,
-                  consumption: {
-                    id: ids.consumption,
+              consumers: {
+                publication,
+                policy: 'revalidate',
+                affectedCount: 1,
+                consumers: [
+                  {
                     consumerUnitId: 'b',
                     relation: 'input',
-                    version: 1,
-                    publicationId: ids.publication,
-                    publicationVersion: 1,
-                    documentRevisionId: ids.documentRevisionCurrent,
-                    documentRevisionVersion: 2,
-                    createdBy: ids.owner,
-                    createdAt: now,
-                    attemptId: null,
-                    objectKey: 'private/consumption-object-key',
+                    affected: true,
+                    requiredAction: 'revalidate',
+                    acknowledged: false,
+                    acknowledgment: null,
+                    pinned: pointer,
+                    target: pointer,
+                    consumption: {
+                      id: ids.consumption,
+                      consumerUnitId: 'b',
+                      relation: 'input',
+                      version: 1,
+                      publicationId: ids.publication,
+                      publicationVersion: 1,
+                      documentRevisionId: ids.documentRevisionCurrent,
+                      documentRevisionVersion: 2,
+                      createdBy: ids.owner,
+                      createdAt: now,
+                      attemptId: null,
+                      objectKey: 'private/consumption-object-key',
+                    },
                   },
-                },
-              ],
+                ],
+              },
             },
-          },
-        ],
-        nextCursor: null,
-        cursorStale: false,
-      },
-      handoffs: {
-        items: [
-          {
+          ],
+          nextCursor: null,
+          cursorStale: false,
+        },
+        handoffs: {
+          items: [
+            {
+              id: ids.handoff,
+              taskId: ids.task,
+              producerUnitId: 'a',
+              version: 2,
+              currentRevision: {
+                id: ids.handoffRevisionCurrent,
+                handoffId: ids.handoff,
+                taskId: ids.task,
+                producerUnitId: 'a',
+                version: 2,
+                kind: 'final',
+                attemptId: null,
+                outputPublicationIds: [ids.publication],
+                implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
+                createdBy: ids.owner,
+                createdAt: now,
+              },
+              createdAt: earlier,
+              updatedAt: now,
+            },
+          ],
+          nextCursor: null,
+          cursorStale: false,
+        },
+        handoff: {
+          kind: 'ready',
+          handoff: {
             id: ids.handoff,
             taskId: ids.task,
             producerUnitId: 'a',
@@ -571,39 +596,44 @@ function buildFullViewerData() {
               implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
               createdBy: ids.owner,
               createdAt: now,
+              summary: untrusted.handoffSummary,
+              notes: untrusted.handoffNotes,
+              outputs: [publication],
             },
+            revisions: [
+              {
+                id: ids.handoffRevisionPrior,
+                handoffId: ids.handoff,
+                taskId: ids.task,
+                producerUnitId: 'a',
+                version: 1,
+                kind: 'attempt',
+                attemptId: 'attempt-1',
+                outputPublicationIds: [],
+                implementationRefs: [],
+                createdBy: ids.owner,
+                createdAt: earlier,
+              },
+              {
+                id: ids.handoffRevisionCurrent,
+                handoffId: ids.handoff,
+                taskId: ids.task,
+                producerUnitId: 'a',
+                version: 2,
+                kind: 'final',
+                attemptId: null,
+                outputPublicationIds: [ids.publication],
+                implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
+                createdBy: ids.owner,
+                createdAt: now,
+              },
+            ],
             createdAt: earlier,
             updatedAt: now,
           },
-        ],
-        nextCursor: null,
-        cursorStale: false,
-      },
-      handoff: {
-        kind: 'ready',
-        handoff: {
-          id: ids.handoff,
-          taskId: ids.task,
-          producerUnitId: 'a',
-          version: 2,
-          currentRevision: {
-            id: ids.handoffRevisionCurrent,
-            handoffId: ids.handoff,
-            taskId: ids.task,
-            producerUnitId: 'a',
-            version: 2,
-            kind: 'final',
-            attemptId: null,
-            outputPublicationIds: [ids.publication],
-            implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
-            createdBy: ids.owner,
-            createdAt: now,
-            summary: untrusted.handoffSummary,
-            notes: untrusted.handoffNotes,
-            outputs: [publication],
-          },
-          revisions: [
-            {
+          revision: {
+            kind: 'revision',
+            revision: {
               id: ids.handoffRevisionPrior,
               handoffId: ids.handoff,
               taskId: ids.task,
@@ -615,47 +645,36 @@ function buildFullViewerData() {
               implementationRefs: [],
               createdBy: ids.owner,
               createdAt: earlier,
+              summary: untrusted.handoffSummary,
+              notes: untrusted.handoffNotes,
+              outputs: [],
             },
+          },
+        },
+        messages: {
+          items: [
             {
-              id: ids.handoffRevisionCurrent,
-              handoffId: ids.handoff,
+              id: ids.message,
               taskId: ids.task,
-              producerUnitId: 'a',
-              version: 2,
-              kind: 'final',
-              attemptId: null,
-              outputPublicationIds: [ids.publication],
-              implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
-              createdBy: ids.owner,
+              kind: 'question',
+              actor: { kind: 'user', userId: ids.owner },
+              sourceUnitId: 'a',
+              targetUnitId: 'b',
+              replyToMessageId: null,
+              threadId: randomUUID(),
+              documentId: ids.document,
+              documentRevisionId: ids.documentRevisionCurrent,
+              version: 1,
               createdAt: now,
             },
           ],
-          createdAt: earlier,
-          updatedAt: now,
+          nextCursor: null,
+          cursorStale: false,
         },
-        revision: {
-          kind: 'revision',
-          revision: {
-            id: ids.handoffRevisionPrior,
-            handoffId: ids.handoff,
-            taskId: ids.task,
-            producerUnitId: 'a',
-            version: 1,
-            kind: 'attempt',
-            attemptId: 'attempt-1',
-            outputPublicationIds: [],
-            implementationRefs: [],
-            createdBy: ids.owner,
-            createdAt: earlier,
-            summary: untrusted.handoffSummary,
-            notes: untrusted.handoffNotes,
-            outputs: [],
-          },
-        },
-      },
-      messages: {
-        items: [
-          {
+        messagesView: 'all',
+        message: {
+          kind: 'ready',
+          message: {
             id: ids.message,
             taskId: ids.task,
             kind: 'question',
@@ -668,48 +687,28 @@ function buildFullViewerData() {
             documentRevisionId: ids.documentRevisionCurrent,
             version: 1,
             createdAt: now,
+            body: untrusted.messageBody,
           },
-        ],
-        nextCursor: null,
-        cursorStale: false,
-      },
-      messagesView: 'all',
-      message: {
-        kind: 'ready',
-        message: {
-          id: ids.message,
-          taskId: ids.task,
-          kind: 'question',
-          actor: { kind: 'user', userId: ids.owner },
-          sourceUnitId: 'a',
-          targetUnitId: 'b',
-          replyToMessageId: null,
-          threadId: randomUUID(),
-          documentId: ids.document,
-          documentRevisionId: ids.documentRevisionCurrent,
-          version: 1,
-          createdAt: now,
-          body: untrusted.messageBody,
         },
-      },
-      journal: {
-        items: [
-          {
-            id: ids.journal,
-            timestamp: now,
-            actor: { kind: 'user', userId: ids.owner },
-            action: 'create_task',
-            target: `task:${ids.task}`,
-            outcome: 'accepted',
-            planId: null,
-            taskId: ids.task,
-            taskRevisionId: ids.taskRevisionCurrent,
-            version: 2,
-            evidence: { workItemId: 'a' },
-          },
-        ],
-        nextCursor: null,
-        cursorStale: false,
+        journal: {
+          items: [
+            {
+              id: ids.journal,
+              timestamp: now,
+              actor: { kind: 'user', userId: ids.owner },
+              action: 'create_task',
+              target: `task:${ids.task}`,
+              outcome: 'accepted',
+              planId: null,
+              taskId: ids.task,
+              taskRevisionId: ids.taskRevisionCurrent,
+              version: 2,
+              evidence: { workItemId: 'a' },
+            },
+          ],
+          nextCursor: null,
+          cursorStale: false,
+        },
       },
     },
   };
@@ -733,7 +732,7 @@ describe('KFactoryPage', () => {
     mockLoadKFactoryViewer.mockResolvedValue(emptyViewerData);
   });
 
-  it('uses the Cloud PageLayout for an allowed UTS browser session', async () => {
+  it('shows the empty task explorer for an allowed UTS browser session', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user,
       credential: 'uts_session',
@@ -744,9 +743,9 @@ describe('KFactoryPage', () => {
     const html = renderToStaticMarkup(await KFactoryPage());
 
     expect(html).toContain('<h1>KFactory</h1>');
-    expect(html).toContain('No KFactory profiles yet.');
+    expect(html).toContain('Task explorer');
     expect(html).toContain('No KFactory plans yet.');
-    expect(html).toContain('Read-only view of saved KFactory planning work.');
+    expect(html).toContain('section=profiles');
     expect(html).toContain('Refresh');
     expect(mockGetKFactoryAccess).toHaveBeenCalledWith(user.id);
     expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(user.id, { query: {}, invalid: new Set() });
@@ -774,24 +773,41 @@ describe('KFactoryPage', () => {
     mockLoadKFactoryViewer.mockResolvedValue(data);
     const { default: KFactoryPage } = await import('./page');
 
-    const html = renderToStaticMarkup(
+    const profile = renderToStaticMarkup(
       await KFactoryPage({
         searchParams: searchParamsFromQuery({
           configuration: ids.configuration,
           configurationRevision: ids.configurationRevisionPrior,
-          task: ids.task,
-          document: ids.document,
-          documentRevision: ids.documentRevisionPrior,
-          handoff: ids.handoff,
-          handoffRevision: ids.handoffRevisionPrior,
-          message: ids.message,
         }),
       })
     );
+    if (data.status !== 'ready') throw new Error('Expected owner data');
+    mockLoadKFactoryViewer.mockResolvedValue({ ...data, configuration: { kind: 'none' } });
+    const render = async (params: Record<string, string>) =>
+      renderToStaticMarkup(
+        await KFactoryPage({ searchParams: searchParamsFromQuery({ task: ids.task, ...params }) })
+      );
+    const files = await render({
+      document: ids.document,
+      documentRevision: ids.documentRevisionPrior,
+    });
+    const execution = await render({
+      tab: 'execution',
+      handoff: ids.handoff,
+      handoffRevision: ids.handoffRevisionPrior,
+      message: ids.message,
+    });
+    const unit = await render({ milestone: 'm1', unit: 'a' });
+    expect(files).toContain('aria-label="Document content"');
+    expect(files).not.toContain('aria-label="Work units"');
+    expect(execution).toContain('aria-label="Work units"');
+    expect(execution).not.toContain('aria-label="Document content"');
+    expect(unit).not.toContain('Direct unit');
+    const html = profile + files + execution + unit;
 
     expect(html).toContain('<h1>KFactory</h1>');
     expect(html).toContain('Profile detail');
-    expect(html).toContain('Plan detail');
+    expect(html).toContain('Task details');
     expect(html).toContain('Transition readiness and evidence');
     expect(html).toContain('Consumer drift');
     expect(html).toContain('Waiting on review');
@@ -804,7 +820,7 @@ describe('KFactoryPage', () => {
     expect(html).toContain('&lt;script&gt;');
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).toContain('&lt;iframe src=&quot;https://evil.example&quot;&gt;');
-    expect(html).not.toMatch(/<(script|img|svg|iframe|object|style)[\s>]/i);
+    expect(html).not.toMatch(/<(script|img|iframe|object|style)[\s>]|<svg[^>]*onload/i);
     expect(html).not.toContain('href="https://evil.example');
     expect(html).not.toContain('href="https://provider.example');
     expect(html).not.toContain('private/object-key');
@@ -814,18 +830,15 @@ describe('KFactoryPage', () => {
     expect(html).not.toContain('https://provider.example/secret-provider-url');
 
     expect(html).not.toContain('<form');
-    expect(html).not.toContain('<button');
+    expect(html).not.toMatch(/<button(?![^>]*(role="tab"|aria-controls="task-tree"))/);
     expect(html).not.toContain('method="post"');
 
     expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(
       user.id,
       expect.objectContaining({
         query: expect.objectContaining({
-          configuration: ids.configuration,
-          configurationRevision: ids.configurationRevisionPrior,
           task: ids.task,
-          document: ids.document,
-          documentRevision: ids.documentRevisionPrior,
+          tab: 'execution',
           handoff: ids.handoff,
           handoffRevision: ids.handoffRevisionPrior,
           message: ids.message,

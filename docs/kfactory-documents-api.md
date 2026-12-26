@@ -1,7 +1,7 @@
 # KFactory documents API
 
 This contract is for planning agents and task consumers storing private versioned text documents
-on KFactory tasks and work units through the owner-scoped personal KFactory API. All routes share the
+on KFactory tasks, milestones and work units through the owner-scoped personal KFactory API. All routes share the
 `/api/kfactory` prefix and require supported personal authentication (browser session or personal
 device-session bearer token) plus current `can_access_factory` permission. Identity comes only from
 authentication; owner IDs are never accepted from request parameters or bodies, and content IDs,
@@ -14,9 +14,9 @@ and unavailable admission refusals are empty `404` or `503` responses. Browser-s
 writes additionally require the app-origin proof and `Content-Type: application/json`; personal
 bearer tokens are exempt from that browser-only check.
 
-A document is a named private UTF-8 text file in task or unit scope with immutable content
+A document is a named private UTF-8 text file in task, milestone or unit scope with immutable content
 revisions. Bodies live in KFactory private Blob through owner-owned `content_versions`; KFactory
-PostgreSQL stores owners, task/unit scope, logical names, roles, media types, current pointers,
+PostgreSQL stores owners, scope, logical names, roles, media types, current pointers,
 retirement state, immutable revision references and metadata-only journal attribution. Logical
 names are identifiers, never storage keys or filesystem instructions. Saving a document never
 writes repository files, executes content, creates a fixed PRD schema or permits cross-task access.
@@ -46,6 +46,10 @@ Document summary (returned by create, revise, retire and list; metadata only, no
   "updatedAt": "2026-12-22T00:01:00.000Z"
 }
 ```
+
+Use `scope` to group files. A milestone summary has `"scope": "milestone"`, `"milestoneId": "M1"`
+and `"unitId": null`. Task and unit summaries omit `milestoneId` and retain their existing `unitId`
+(`null` for the task, the stable unit ID for a unit).
 
 Document read (`GET /tasks/{taskId}/documents/{documentId}`) adds the full revision index and the
 current revision text:
@@ -141,20 +145,21 @@ List page (`GET /tasks/{taskId}/documents`) returns metadata-only summaries:
 
 ### `POST /api/kfactory/tasks/{taskId}/documents`
 
-Creates the first revision of a document in task or unit scope. Requires an `Idempotency-Key`
-header. Body fields: `name` (required logical path), `unitId` (optional stable unit ID or `null`
-for task scope), `role` (optional declared workflow role or `null`), `mediaType` (optional, default
+Creates the first revision of a document. Requires an `Idempotency-Key` header. Body fields:
+`name` (required logical path), `milestoneId` or `unitId` (optional stable ID, at most one non-null),
+`role` (optional declared workflow role or `null`), `mediaType` (optional, default
 `text/plain`) and `content` (required UTF-8 text). The task must be owned by the caller
-(`404 not_found` otherwise, including invalid IDs). The scope must be valid: a non-null `unitId`
-must name a unit in the task's current revision, and a non-null `role` must appear in the task's
+(`404 not_found` otherwise, including invalid IDs). A non-null scope ID must name a milestone or
+unit in the task's current revision, and a non-null `role` must appear in the task's
 current pinned configuration revision workflow `documentRoles`; otherwise
 `400 invalid_request` without staging content.
 
-Request:
+Example for milestone `M1`, including an outline with no units (omit `milestoneId` for task scope):
 
 ```json
 {
   "name": "docs/prd.md",
+  "milestoneId": "M1",
   "role": "prd",
   "mediaType": "text/markdown",
   "content": "# Feature PRD\n\nOriginal private body.\n"
@@ -172,13 +177,15 @@ Query parameters:
 
 | Parameter | Meaning |
 |---|---|
+| `milestoneId` | Optional stable milestone ID; only that milestone's own documents, not its units' files. Must name a current milestone (`404 not_found` otherwise) |
 | `unitId` | Optional unit ID; lists only that unit's documents. Must name a unit in the task's current revision (`404 not_found` otherwise) |
 | `role` | Optional role filter; matches the current revision role |
 | `status` | `active` (default), `retired`, or `all` |
 | `limit` | Integer `1..100`, default `20` |
 | `cursor` | Opaque `nextCursor` from the previous page |
 
-Results are ordered by `(name, id)` ascending. Pagination example for `?limit=1`:
+Without a scope filter the list spans all scopes. Supplying both `milestoneId` and `unitId` returns
+`400 invalid_request`. Results are ordered by `(name, id)` ascending. Pagination example for `?limit=1`:
 
 ```json
 {
@@ -207,9 +214,9 @@ Results are ordered by `(name, id)` ascending. Pagination example for `?limit=1`
 }
 ```
 
-A cursor is valid when its anchor document still satisfies the request's owner, task, `unitId`,
+A cursor is valid when its anchor document still satisfies the request's owner, task, `milestoneId`, `unitId`,
 `role` and `status` filters. Reusing a cursor where the anchor no longer matches the current
-filters (for example another task or owner, a narrower unit or role filter, or a status filter
+filters (for example another task or owner, a different milestone or unit, or a status filter
 that excludes the anchor), or a malformed cursor, returns `400 invalid_cursor`. Because binding is
 anchor-based rather than tied to the original filter set, a broader or omitted filter may accept a
 cursor whose anchor still matches. Invalid filters or limits return `400 invalid_request`.
@@ -282,14 +289,15 @@ preserve their own response bodies and headers.
   segments, `.`/`..` traversal segments, backslashes, leading dots, whitespace, control characters
   and names starting with other punctuation are rejected with `400 invalid_request`. Names are
   case-sensitive and used verbatim as logical paths only.
-- Names are unique within their scope: task-scope names are unique per task, and unit-scope names
-  are unique per unit. The same name may exist in different scopes (for example one `validation.md`
-  per unit or a task-scope `report.md` alongside a unit-scope `report.md`). Uniqueness is lifetime,
-  including retired documents, and enforced by partial unique indexes so concurrent creates collide
-  safely.
-- Task scope is `unitId: null` (omitted or null); unit scope uses a stable unit ID from the task's
-  current revision. Creating in an unknown unit returns `400 invalid_request`; listing an unknown
-  unit filter returns `404 not_found`.
+- Each task, each milestone within it and each unit within it has a separate name namespace, even if
+  a milestone and unit share an ID. Partial unique indexes reserve names for life, including retired files.
+- On create, omitted or null IDs mean task scope when neither ID is set. Otherwise use one stable
+  `milestoneId` or `unitId` (1 to 100 characters matching `^[A-Za-z0-9][A-Za-z0-9._-]*$`). An outline
+  milestone needs no plan or units. Unknown IDs return `400 invalid_request` on create and
+  `404 not_found` on filtered lists. Removing a milestone or unit from a later task revision does not
+  move or delete its files: they remain in unfiltered lists and accessible by document ID.
+- Milestone files may carry a declared role for browsing, but do not satisfy task or unit
+  `builtin:document_role` conditions and cannot be published as unit-produced artifacts.
 - `role` is optional and must match the workflow role grammar (`^[a-z0-9][a-z0-9-]*$`, up to 64
   characters) and be declared in the task's current pinned configuration workflow `documentRoles`.
   Legacy or default workflows with no declared roles still accept unauthored documents without a
@@ -305,7 +313,7 @@ preserve their own response bodies and headers.
 ## Pagination, idempotency and concurrency
 
 - List pagination is cursor-based with deterministic `(name, id)` ordering. Cursor binding checks
-  that the anchor document still matches the request's owner, task, unit, role and status filters:
+  that the anchor document still matches the request's owner, task, milestone, unit, role and status filters:
   a cursor whose anchor no longer matches (another scope or a narrower or incompatible filter) or
   a malformed cursor returns `400 invalid_cursor`, while a broader or omitted filter may accept a
   cursor whose anchor still matches. `nextCursor` is null on the final page.
@@ -313,7 +321,8 @@ preserve their own response bodies and headers.
   (`\x21-\x7E`), scoped to the authenticated owner and operation (`documents.create`,
   `documents.revise`, `documents.retire`). Fingerprints cover the normalized create payload
   (including `unitId: null`, `role: null` and default `mediaType`) or revise/retire payload with
-  omitted optional fields distinguished from explicit values.
+  omitted optional fields distinguished from explicit values. Only a non-null `milestoneId` adds
+  to the create fingerprint, preserving earlier task and unit replays.
 - Reusing a key with the same payload replays the stored metadata-only summary without creating
   another document, revision, pinned content or journal entry. Reusing a key with a different
   payload returns `409 idempotency_conflict`. Staged content from a racing duplicate, conflict,
@@ -335,7 +344,7 @@ preserve their own response bodies and headers.
 | `name` | 1 to `200` characters, 1 to `10` `/`-separated segments of 1 to `100` characters each |
 | `mediaType` | 1 to `100` characters; supported UTF-8 text media types only |
 | `role` | Optional, 1 to `64` characters matching `^[a-z0-9][a-z0-9-]*$`; declared in the pinned workflow |
-| Documents per task | 0 to `200`, including unit-scoped and retired documents |
+| Documents per task | 0 to `200`, including milestone-scoped, unit-scoped and retired documents |
 | Documents per unit | 0 to `50`, including retired documents |
 | Revisions per document | Unbounded history retained while the owner exists; every revision is immutable and pinned |
 | List page | `limit` 1 to 100, default 20 |

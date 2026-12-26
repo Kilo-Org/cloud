@@ -332,3 +332,178 @@ export function DestructuredAliasSnapPointIsNotStatic() {
     </Sheet>
   );
 }
+
+const MemoFooterSpacer = memo(() => {
+  const insets = useSafeAreaInsets();
+  return <View style={{ height: insets.bottom }} />;
+});
+
+export function SheetWithMemoWrappedFooter() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      <MemoFooterSpacer />
+    </SessionPageSheet>
+  );
+}
+
+function FunctionDeclarationFooter() {
+  const insets = useSafeAreaInsets();
+  return <View style={{ height: insets.bottom }} />;
+}
+
+export function SheetWithFunctionDeclarationFooter() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <FlatList
+        data={[]}
+        renderItem={() => <Text />}
+        ListFooterComponent={FunctionDeclarationFooter}
+      />
+    </SessionPageSheet>
+  );
+}
+
+export function DestructuredTitleDoesNotTraverseSiblingJsx() {
+  const { title } = { title: 'x', body: <ScrollView /> };
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <Text>{title}</Text>
+    </SessionPageSheet>
+  );
+}
+
+function styleWithBottomPadding(bottom: number) {
+  return { paddingBottom: bottom };
+}
+
+export function SheetWithHelperParameterBottomInset() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView contentContainerStyle={styleWithBottomPadding(useSafeAreaInsets().bottom)}>
+        <Text />
+      </ScrollView>
+    </SessionPageSheet>
+  );
+}
+
+export function SheetWithLocalStyleMapFooter() {
+  const insets = useSafeAreaInsets();
+  const styles = {
+    footer: { paddingBottom: insets.bottom },
+  };
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView contentContainerStyle={styles.footer}>
+        <Text />
+      </ScrollView>
+    </SessionPageSheet>
+  );
+}
+
+function repeatedStyleWithBottomPadding(bottom: number) {
+  return { paddingBottom: bottom };
+}
+
+export function SheetWithRepeatedHelperCalls() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView contentContainerStyle={repeatedStyleWithBottomPadding(0)}>
+        <Text />
+      </ScrollView>
+      <View style={repeatedStyleWithBottomPadding(useSafeAreaInsets().bottom)} />
+    </SessionPageSheet>
+  );
+}
+
+function repeatedLocalBottomValue(bottom: number) {
+  const value = bottom;
+  return value;
+}
+
+export function SheetWithRepeatedLocalBindingHelperCalls() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView style={{ paddingBottom: repeatedLocalBottomValue(0) }}>
+        <Text />
+      </ScrollView>
+      <View style={{ height: repeatedLocalBottomValue(useSafeAreaInsets().bottom) }} />
+    </SessionPageSheet>
+  );
+}
+
+function cyclicBindingsSpacer(bottom: number) {
+  const a = b;
+  const b = a;
+  const o = { p: o.p };
+  return (
+    <View>
+      <Text>{a}</Text>
+      <Text>{o.p}</Text>
+      <View style={{ height: bottom }} />
+    </View>
+  );
+}
+
+export function SheetWithCyclicBindingsInHelper() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      {cyclicBindingsSpacer(useSafeAreaInsets().bottom)}
+    </SessionPageSheet>
+  );
+}
+
+const MemoFooterBase = () => {
+  const insets = useSafeAreaInsets();
+  return <View style={{ height: insets.bottom }} />;
+};
+
+const MemoFooterWithComparator = memo(MemoFooterBase, () => true);
+
+export function SheetWithMemoIdentifierAndComparator() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      <MemoFooterWithComparator />
+    </SessionPageSheet>
+  );
+}
+
+export function ReassignedLocalScrollableHelperDoesNotReport() {
+  let Body = () => <ScrollView />;
+  Body = () => null;
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <Body />
+    </SessionPageSheet>
+  );
+}
+
+function renderWithStyleMap(styles: { footer: Record<string, unknown> }) {
+  return (
+    <View>
+      <ScrollView contentContainerStyle={styles.footer}>
+        <Text />
+      </ScrollView>
+    </View>
+  );
+}
+
+export function SheetWithHelperParameterStyleMap() {
+  const insets = useSafeAreaInsets();
+  const styles = {
+    footer: { paddingBottom: insets.bottom },
+  };
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      {renderWithStyleMap(styles)}
+    </SessionPageSheet>
+  );
+}

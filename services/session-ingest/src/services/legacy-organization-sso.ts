@@ -1,0 +1,59 @@
+import { getWorkerDb } from '@kilocode/db/client';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { describeDbFailure } from '../util/db-failure';
+
+export type LegacyOrganizationSsoOutcome = 'admitted' | 'sso_required' | 'unavailable';
+
+export type LegacyOrganizationSsoContext = {
+  legacyInteractive?: boolean;
+  legacyOrganizationId?: string;
+  legacySsoOrganizationId?: string;
+};
+
+/**
+ * Enforces the live organization SSO policy for an interactive legacy Kilo credential on a
+ * session whose organization was resolved after the gate. A personal session, a non-interactive
+ * credential and an unbound credential on a personal session pass without a lookup. A failed
+ * policy read is a retryable refusal, never open, and is logged with redacted database fields.
+ */
+export async function checkLegacyOrganizationSso(
+  params: LegacyOrganizationSsoContext & {
+    connectionString: string | undefined;
+    kiloUserId: string;
+    organizationId: string | null | undefined;
+  }
+): Promise<LegacyOrganizationSsoOutcome> {
+  if (
+    params.legacyInteractive !== true ||
+    params.organizationId === null ||
+    params.organizationId === undefined
+  ) {
+    return 'admitted';
+  }
+  if (params.connectionString === undefined) {
+    console.error({ event: 'legacy_organization_sso_check_failed', errorClass: 'MissingBinding' });
+    return 'unavailable';
+  }
+  try {
+    const admitted = await admitsInteractiveOrganizationCredential(
+      getWorkerDb(params.connectionString, { statement_timeout: 2_000 }),
+      {
+        organizationId: params.organizationId,
+        amr: params.legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
+        ...(params.legacyOrganizationId !== undefined && {
+          tokenOrganizationId: params.legacyOrganizationId,
+        }),
+        ...(params.legacySsoOrganizationId !== undefined && {
+          ssoOrganizationId: params.legacySsoOrganizationId,
+        }),
+      }
+    );
+    return admitted ? 'admitted' : 'sso_required';
+  } catch (error) {
+    console.error({
+      event: 'legacy_organization_sso_check_failed',
+      ...describeDbFailure(error),
+    });
+    return 'unavailable';
+  }
+}

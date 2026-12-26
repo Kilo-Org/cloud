@@ -451,6 +451,84 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(dbState.queries).toBe(1);
   });
 
+  it('enforces the organization SSO policy on an interactive organization legacy bearer', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    readInteractiveOrganizationAccess.mockResolvedValue('sso_required');
+    const token = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId,
+    });
+
+    const response = await request(token).response;
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
+      organizationId,
+      amr: undefined,
+      tokenOrganizationId: organizationId,
+    });
+  });
+
+  it('refuses an unattested legacy bearer carrying a bot id', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      botId: 'bot_123',
+    });
+
+    const response = await request(token).response;
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ success: false, error: 'Forbidden' });
+  });
+
+  it('refuses an organization-bound deletion credential', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      aud: SESSION_INGEST_USER_DELETION_AUDIENCE,
+      organizationId,
+    });
+
+    const response = await request(token, {
+      method: 'DELETE',
+      path: '/api/session/ses_abc',
+    }).response;
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ success: false, error: 'Forbidden' });
+  });
+
+  it('refuses an organization-bound legacy bearer on account-wide routes', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId,
+    });
+
+    const response = await request(token, { path: '/api/instances/active' }).response;
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ success: false, error: 'Forbidden' });
+  });
+
   // One production fixture for the whole isolate: the gate binds the first feed it reads.
   let connectFixture: Promise<UtsFixture> | undefined;
   let developmentFixture: Promise<UtsFixture> | undefined;

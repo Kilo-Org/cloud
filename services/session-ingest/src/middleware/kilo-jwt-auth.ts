@@ -1,6 +1,9 @@
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
-import { extractBearerToken } from '@kilocode/worker-utils';
+import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
+import { readVerifiedControlTokenSsoOrganizationId } from '@kilocode/worker-utils/kilo-token-policy';
+import { getWorkerDb } from '@kilocode/db/client';
 import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
@@ -37,7 +40,7 @@ import {
   readKiloUserPepper,
 } from '../services/kilo-user-pepper';
 import { admitVerifiedUtsUser } from '../services/uts-user-admission';
-import { isDbFailureReported } from '../util/db-failure';
+import { describeDbFailure, isDbFailureReported } from '../util/db-failure';
 import { parseConnectionTicket, resolveConnectionTicket } from '../dos/connection-ticket';
 import { cliRelayGrantSchema, type CliRelayGrant } from '../dos/cli-relay-grant';
 import type { SessionGrant } from '../types/session-grant';
@@ -75,6 +78,12 @@ export type KiloJwtAuthVariables = {
   utsOrganizationId?: string | null;
   /** The legacy bearer verified as a server-minted internal-service assertion. */
   internalAssertion?: boolean;
+  /** The lowercased organization an organization-scoped legacy Kilo JWT binds. */
+  legacyOrganizationId?: string;
+  /** Whether a verified legacy Kilo JWT represents an interactive user credential. */
+  legacyInteractive?: boolean;
+  /** Verified WorkOS SSO organization provenance of an interactive legacy credential. */
+  legacySsoOrganizationId?: string;
   /** The one root session and tenant a verified runtime Session Ingest token is bound to. */
   runtimeSession?: RuntimeIngestSession;
 
@@ -285,6 +294,58 @@ function isUtsFamily(token: string | null | undefined): boolean {
   return !!token && userBearerFamily(token) === 'uts';
 }
 
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Token sources minted by a service or automation workflow rather than an interactive user
+ * client. A legacy credential that names one of these carries its own admission and does not
+ * follow the organization's live SSO policy.
+ */
+const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  'security-agent',
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
+
+function readLegacyRuntimeAdmissionSource(value: unknown): 'user' | 'automation' | undefined {
+  if (typeof value !== 'object' || value === null || !('source' in value)) return undefined;
+  const { source } = value as { source?: unknown };
+  return source === 'user' || source === 'automation' ? source : undefined;
+}
+
+/**
+ * Whether a verified legacy Kilo credential represents an interactive user rather than a
+ * service, automation or delegated workload. Only those credentials follow the organization's
+ * live SSO policy; every other credential carries its own admission.
+ */
+function isInteractiveLegacyCredential(params: {
+  deletionAudience: boolean;
+  botId: unknown;
+  cloudAgentAuthority: unknown;
+  claims: JWTPayload;
+}): boolean {
+  if (params.deletionAudience) return false;
+  if (params.botId !== undefined || params.cloudAgentAuthority !== undefined) return false;
+  if (params.claims.internalApiUse === true) return false;
+  if (typeof params.claims.tokenPurpose === 'string') {
+    return (
+      params.claims.tokenPurpose === 'human-api' || params.claims.tokenPurpose === 'device-access'
+    );
+  }
+  const runtimeAdmissionSource = readLegacyRuntimeAdmissionSource(params.claims.runtimeAdmission);
+  if (runtimeAdmissionSource === 'automation') return false;
+  if (runtimeAdmissionSource === 'user') return true;
+  if (typeof params.claims.tokenSource === 'string') {
+    return !nonInteractiveLegacyTokenSources.has(params.claims.tokenSource);
+  }
+  return true;
+}
+
 export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
   if (c.get('utsRoute') !== undefined) return next();
 
@@ -314,6 +375,16 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   const websocketUpgrade = c.req.header('Upgrade') === 'websocket';
   const cliWebsocketUpgrade =
     websocketUpgrade && c.req.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH;
+  const legacyRefusal = (
+    response: Response,
+    reason: Parameters<typeof observeActiveSessionsAuthRefusal>[1]
+  ) => {
+    const observed = activeRead ? observeActiveSessionsAuthRefusal(response, reason) : response;
+    if (cliWebsocketUpgrade && (observed.status === 401 || observed.status === 403)) {
+      return rejectCliWebsocket('invalid-token');
+    }
+    return observed;
+  };
   if (websocketUpgrade && c.req.method === 'GET' && c.req.path === WEB_WEBSOCKET_PATH) {
     const ticket = c.req.query('ticket');
     if (!ticket) {
@@ -426,6 +497,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     }
     c.set('user_id', consumed.userId);
     if (resolved.subscriptionOnly) c.set('webSubscriptionOnly', true);
+    if (consumed.legacyInteractive === true) {
+      c.set('legacyInteractive', true);
+      if (consumed.legacySsoOrganizationId !== undefined) {
+        c.set('legacySsoOrganizationId', consumed.legacySsoOrganizationId);
+      }
+    }
     return next();
   }
 
@@ -609,6 +686,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   let auth;
   let deletionAudience = false;
   const activeReadRefusal: { reason?: KiloBearerRefusal } = {};
+  const malformedOrganizationRefusal: { present: boolean } = { present: false };
   let nextAuthSecret: string;
   try {
     nextAuthSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx);
@@ -621,6 +699,16 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
         allowBlocked: true,
         getUserPepper: readKiloUserPepper,
+        allowVerifiedPayload: payload => {
+          if (
+            payload.organizationId !== undefined &&
+            !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+          ) {
+            malformedOrganizationRefusal.present = true;
+            return false;
+          }
+          return true;
+        },
       });
       // Only a verified deletion credential is confined to a leaf delete.
       if (auth) {
@@ -642,6 +730,16 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
         getUserPepper: readKiloUserPepper,
+        allowVerifiedPayload: payload => {
+          if (
+            payload.organizationId !== undefined &&
+            !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+          ) {
+            malformedOrganizationRefusal.present = true;
+            return false;
+          }
+          return true;
+        },
         // A device bearer reads its account row and device session in one query.
         getUserAuthWithDeviceSession: async (...args) => {
           try {
@@ -689,7 +787,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
     const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
     return activeRead
-      ? observeActiveSessionsAuthRefusal(response, activeReadRefusal.reason ?? 'bearer_refused')
+      ? observeActiveSessionsAuthRefusal(
+          response,
+          malformedOrganizationRefusal.present
+            ? 'payload_refused'
+            : (activeReadRefusal.reason ?? 'bearer_refused')
+        )
       : response;
   }
 
@@ -705,6 +808,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   const runtimeAuthorization = CloudAgentNextRuntimeAuthorizationClaimSchema.safeParse(
     claims.runtimeAuthorization
   );
+  let runtimeAttested = false;
   if (runtimeAuthorization.success) {
     let attested: boolean;
     try {
@@ -734,6 +838,115 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         ? observeActiveSessionsAuthRefusal(response, 'runtime_attestation_invalid')
         : response;
     }
+    runtimeAttested = true;
+  }
+
+  // Legacy credentials that name an organization or a bot carry authority that must be checked
+  // before any request is admitted or routed.
+  if (
+    deletionAudience &&
+    (auth.organizationId !== undefined || auth.botId !== undefined || claims.botId !== undefined)
+  ) {
+    const response = c.json({ success: false, error: 'Forbidden' }, 403, {
+      'cache-control': 'no-store',
+    });
+    return activeRead ? observeActiveSessionsAuthRefusal(response, 'bearer_refused') : response;
+  }
+  if ((auth.botId !== undefined || claims.botId !== undefined) && !runtimeAttested) {
+    const response = c.json({ success: false, error: 'Forbidden' }, 403, {
+      'cache-control': 'no-store',
+    });
+    return legacyRefusal(response, 'bearer_refused');
+  }
+
+  const legacyInteractive = isInteractiveLegacyCredential({
+    deletionAudience,
+    botId: auth.botId,
+    cloudAgentAuthority: auth.cloudAgentAuthority,
+    claims,
+  });
+  const legacySsoOrganizationId = readVerifiedControlTokenSsoOrganizationId(
+    claims,
+    SESSION_INGEST_AUDIENCE
+  );
+  let legacyOrganizationId: string | undefined;
+  if (auth.organizationId !== undefined) {
+    if (!ORGANIZATION_ID_PATTERN.test(auth.organizationId)) {
+      if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
+      const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      return activeRead ? observeActiveSessionsAuthRefusal(response, 'payload_refused') : response;
+    }
+    legacyOrganizationId = auth.organizationId.toLowerCase();
+  }
+
+  if (legacyOrganizationId !== undefined) {
+    const organizationRefusal = () => {
+      if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
+      return c.json({ success: false, error: 'Forbidden' }, 403, {
+        'cache-control': 'no-store',
+      });
+    };
+    if (
+      (c.req.method === 'POST' && RELAY_TICKET_MINT_PATHS.includes(c.req.path)) ||
+      (c.req.method === 'GET' &&
+        (c.req.path === '/api/sessions/active' ||
+          c.req.path === '/api/instances/active' ||
+          c.req.path === CLI_WEBSOCKET_PATH)) ||
+      (c.req.method === 'DELETE' && /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path))
+    ) {
+      return legacyRefusal(organizationRefusal(), 'bearer_refused');
+    }
+
+    try {
+      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, {
+        statement_timeout: 2_000,
+      });
+      if (legacyInteractive) {
+        const access = await readInteractiveOrganizationAccess(db, {
+          kiloUserId: auth.userId,
+          organizationId: legacyOrganizationId,
+          amr: legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
+          tokenOrganizationId: legacyOrganizationId,
+          ...(legacySsoOrganizationId !== undefined && {
+            ssoOrganizationId: legacySsoOrganizationId,
+          }),
+        });
+        if (access !== 'admitted') {
+          const response = c.json(
+            {
+              success: false,
+              error: access === 'sso_required' ? 'sso_required' : 'Forbidden',
+            },
+            403,
+            { 'cache-control': 'no-store' }
+          );
+          return legacyRefusal(response, 'bearer_refused');
+        }
+      } else {
+        const member = await hasEffectiveOrganizationAccess(db, {
+          kiloUserId: auth.userId,
+          organizationId: legacyOrganizationId,
+        });
+        if (!member) {
+          return legacyRefusal(organizationRefusal(), 'bearer_refused');
+        }
+      }
+    } catch (error) {
+      const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': '5',
+      });
+      if (!isDbFailureReported(error)) {
+        console.error({
+          event: 'legacy_organization_access_check_failed',
+          stage: 'legacy_auth',
+          ...describeDbFailure(error),
+        });
+      }
+      return activeRead
+        ? observeActiveSessionsAuthRefusal(response, 'verification_unavailable')
+        : response;
+    }
   }
 
   // Web's signed internal mint credential may name the verified UTS grant of its caller. Only the
@@ -758,6 +971,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     c.set('device_session_id', auth.deviceSessionId);
   }
   c.set('deletionAudience', deletionAudience);
+  c.set('legacyInteractive', legacyInteractive);
+  if (legacyOrganizationId !== undefined) {
+    c.set('legacyOrganizationId', legacyOrganizationId);
+  }
+  if (legacySsoOrganizationId !== undefined) {
+    c.set('legacySsoOrganizationId', legacySsoOrganizationId);
+  }
   // The token is verified here, so its purpose claim is authentic. Only a server-minted
   // internal assertion may use the grandfathered personal rename path after cutover.
   c.set('internalAssertion', claims.tokenPurpose === 'internal-service');

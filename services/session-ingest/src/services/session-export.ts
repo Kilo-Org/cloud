@@ -9,11 +9,14 @@ import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { readSessionSyncExportTranscript } from './hosted-share';
 import { resolveAccessibleKiloSession } from './session-access';
 import { readCommittedSessionRetirement } from './session-creation-fence';
+import { checkLegacyOrganizationSso } from './legacy-organization-sso';
 
 export type SessionExportResult =
   | { status: 'ok'; stream: ReadableStream<Uint8Array> }
   | { status: 'session_not_found' }
-  | { status: 'clone_cut_not_found' };
+  | { status: 'clone_cut_not_found' }
+  | { status: 'sso_required' }
+  | { status: 'unavailable' };
 
 /**
  * Fetch the session export as a streaming ReadableStream.
@@ -33,11 +36,17 @@ export async function getSessionExport(
     personalOnly = false,
     expectedOrganizationId,
     executionContext,
+    legacyInteractive,
+    legacyOrganizationId,
+    legacySsoOrganizationId,
   }: {
     upToMessageId?: string;
     personalOnly?: boolean;
     expectedOrganizationId?: string | null;
     executionContext?: HonoExecutionContext;
+    legacyInteractive?: boolean;
+    legacyOrganizationId?: string;
+    legacySsoOrganizationId?: string;
   } = {}
 ): Promise<SessionExportResult> {
   const accessibleSession = await resolveAccessibleKiloSession(
@@ -52,6 +61,17 @@ export async function getSessionExport(
   );
   if (!accessibleSession) {
     return { status: 'session_not_found' };
+  }
+  const sso = await checkLegacyOrganizationSso({
+    connectionString: env.HYPERDRIVE.connectionString,
+    kiloUserId,
+    organizationId: accessibleSession.organizationId,
+    legacyInteractive,
+    legacyOrganizationId,
+    legacySsoOrganizationId,
+  });
+  if (sso !== 'admitted') {
+    return { status: sso === 'sso_required' ? 'sso_required' : 'unavailable' };
   }
 
   const stub = getSessionIngestDO(env, { kiloUserId, sessionId });

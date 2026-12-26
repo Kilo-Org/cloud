@@ -35,6 +35,10 @@ import {
 import { getSessionExport } from '../services/session-export';
 import { resolveAccessibleKiloSession } from '../services/session-access';
 import {
+  checkLegacyOrganizationSso,
+  type LegacyOrganizationSsoOutcome,
+} from '../services/legacy-organization-sso';
+import {
   readCommittedSessionRetirement,
   sessionRetirementForCreation,
 } from '../services/session-creation-fence';
@@ -55,6 +59,63 @@ const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 type ScopedCreateBody = z.infer<typeof createScopedSessionSchema>;
 
 export const cloudAgentSessionScopeApi = new Hono<ApiContext>();
+
+type LegacyOrganizationSsoRequest = {
+  legacyInteractive?: boolean;
+  legacyOrganizationId?: string;
+  legacySsoOrganizationId?: string;
+};
+
+function readLegacyOrganizationSsoRequest(c: Context<ApiContext>): LegacyOrganizationSsoRequest {
+  const legacyInteractive = c.get('legacyInteractive');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  const legacySsoOrganizationId = c.get('legacySsoOrganizationId');
+  return {
+    ...(legacyInteractive !== undefined && { legacyInteractive }),
+    ...(legacyOrganizationId !== undefined && { legacyOrganizationId }),
+    ...(legacySsoOrganizationId !== undefined && { legacySsoOrganizationId }),
+  };
+}
+
+function legacySsoScopeRefusal(
+  c: Context<ApiContext>,
+  outcome: LegacyOrganizationSsoOutcome
+): Response | null {
+  if (outcome === 'admitted') return null;
+  if (outcome === 'sso_required') {
+    return c.json({ success: false, error: 'sso_required' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+    'cache-control': 'no-store',
+    'retry-after': '5',
+  });
+}
+
+function legacyOrganizationScopeRefusal(
+  c: Context<ApiContext>,
+  assertedOrganizationId: string | null
+): Response | null {
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  if (legacyOrganizationId !== undefined && assertedOrganizationId !== legacyOrganizationId) {
+    return c.json({ success: false, error: 'session_not_found' }, 404);
+  }
+  return null;
+}
+
+async function checkLegacyScopeOrganizationSso(
+  c: Context<ApiContext>,
+  organizationId: string | null | undefined
+): Promise<Response | null> {
+  const outcome = await checkLegacyOrganizationSso({
+    connectionString: c.env.HYPERDRIVE.connectionString,
+    kiloUserId: c.get('user_id'),
+    organizationId,
+    ...readLegacyOrganizationSsoRequest(c),
+  });
+  return legacySsoScopeRefusal(c, outcome);
+}
 
 type ScopedRequestAssertion =
   | { kind: 'v1'; data: CloudAgentSessionScopeAssertion }
@@ -131,6 +192,7 @@ async function handleV1Create(
   }
 
   const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const cacheEpoch = await readCreateCacheEpoch(c, kiloUserId);
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const parentSessionId = body.parentSessionId ?? assertion.rootKiloSessionId;
@@ -159,6 +221,9 @@ async function handleV1Create(
           eq(cli_sessions_v2.kilo_user_id, kiloUserId),
           eq(cli_sessions_v2.cloud_agent_session_id, assertion.cloudAgentSessionId),
           isNull(cli_sessions_v2.parent_session_id),
+          legacyOrganizationId !== undefined
+            ? eq(cli_sessions_v2.organization_id, legacyOrganizationId)
+            : undefined,
           or(
             isNull(cli_sessions_v2.cloud_agent_session_scope_id),
             eq(cli_sessions_v2.cloud_agent_session_scope_id, assertion.cloudAgentSessionId)
@@ -180,6 +245,14 @@ async function handleV1Create(
     ) {
       return { status: 'root_not_found' } as const;
     }
+    const rootSsoOutcome = await checkLegacyOrganizationSso({
+      connectionString: c.env.HYPERDRIVE.connectionString,
+      kiloUserId,
+      organizationId: root.organizationId,
+      ...readLegacyOrganizationSsoRequest(c),
+    });
+    if (rootSsoOutcome === 'sso_required') return { status: 'sso_required' } as const;
+    if (rootSsoOutcome === 'unavailable') return { status: 'sso_unavailable' } as const;
 
     if (root.cloudAgentSessionScopeId === null) {
       await tx
@@ -240,7 +313,10 @@ async function handleV1Create(
       .where(
         and(
           eq(cli_sessions_v2.session_id, body.sessionId),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          legacyOrganizationId !== undefined
+            ? eq(cli_sessions_v2.organization_id, legacyOrganizationId)
+            : undefined
         )
       )
       .limit(1)
@@ -338,7 +414,10 @@ async function handleV2Create(
     return c.json({ success: false, error: 'session_scope_conflict' }, 409);
   }
 
+  const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(c, assertion.organizationId);
+  if (assertedOrganizationRefusal) return assertedOrganizationRefusal;
   const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const cacheEpoch = await readCreateCacheEpoch(c, kiloUserId);
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
@@ -359,6 +438,14 @@ async function handleV2Create(
       return { status: 'user_not_admitted' } as const;
     }
     const { parent, memberRoot, memberRootScopeId } = parentResolution;
+    const parentSsoOutcome = await checkLegacyOrganizationSso({
+      connectionString: c.env.HYPERDRIVE.connectionString,
+      kiloUserId,
+      organizationId: parent.organizationId,
+      ...readLegacyOrganizationSsoRequest(c),
+    });
+    if (parentSsoOutcome === 'sso_required') return { status: 'sso_required' } as const;
+    if (parentSsoOutcome === 'unavailable') return { status: 'sso_unavailable' } as const;
     const childScopeId = parent.cloudAgentSessionScopeId ?? memberRootScopeId;
 
     const [lockedRoot] = await tx
@@ -423,7 +510,10 @@ async function handleV2Create(
       .where(
         and(
           eq(cli_sessions_v2.session_id, body.sessionId),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          legacyOrganizationId !== undefined
+            ? eq(cli_sessions_v2.organization_id, legacyOrganizationId)
+            : undefined
         )
       )
       .limit(1)
@@ -460,6 +550,17 @@ async function handleV2Create(
   }
   if (result.status === 'parent_not_found' || result.status === 'conflict') {
     return c.json({ success: false, error: 'session_scope_conflict' }, 409);
+  }
+  if (result.status === 'sso_required') {
+    return c.json({ success: false, error: 'sso_required' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  if (result.status === 'sso_unavailable') {
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
   }
 
   await warmScopedSessionAccessCache(
@@ -580,6 +681,8 @@ async function respondToV1Create(
     | { status: 'root_not_found' }
     | { status: 'conflict' }
     | { status: 'session_deleted' }
+    | { status: 'sso_required' }
+    | { status: 'sso_unavailable' }
     | { status: 'created'; row: typeof cli_sessions_v2.$inferSelect }
     | { status: 'adopted'; row: typeof cli_sessions_v2.$inferSelect }
     | { status: 'existing'; row: typeof cli_sessions_v2.$inferSelect },
@@ -596,6 +699,17 @@ async function respondToV1Create(
   }
   if (result.status === 'conflict') {
     return c.json({ success: false, error: 'session_scope_conflict' }, 409);
+  }
+  if (result.status === 'sso_required') {
+    return c.json({ success: false, error: 'sso_required' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  if (result.status === 'sso_unavailable') {
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
   }
 
   await warmScopedSessionAccessCache(
@@ -638,18 +752,24 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   }
 
   const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const accessibleSession = await resolveAccessibleKiloSession(
     c.env,
     {
       kiloUserId,
       kiloSessionId: sessionId.data,
       expectedCloudAgentSessionScopeId: assertion.cloudAgentSessionId,
+      ...(legacyOrganizationId !== undefined && {
+        expectedOrganizationId: legacyOrganizationId,
+      }),
     },
     getOptionalExecutionContext(c)
   );
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  const ssoRefusal = await checkLegacyScopeOrganizationSso(c, accessibleSession.organizationId);
+  if (ssoRefusal) return ssoRefusal;
 
   const result = await handleDirectIngestRequest({
     env: c.env,
@@ -660,6 +780,9 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
     ingestVersion: ingestVersionSchema.parse(c.req.query('v') ?? 0),
     ingestedAt: Date.now(),
     ingestRequestId: crypto.randomUUID(),
+    ...(legacyOrganizationId !== undefined && {
+      expectedOrganizationId: legacyOrganizationId,
+    }),
     executionContext: getOptionalExecutionContext(c),
   });
 
@@ -725,7 +848,10 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
     return c.json({ success: false, error: 'Invalid child sessionId' }, 400);
   }
 
+  const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(c, assertion.organizationId);
+  if (assertedOrganizationRefusal) return assertedOrganizationRefusal;
   const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const resolution = await resolveCachedScopedChildSession(c, {
     kiloUserId,
     sessionId: sessionId.data,
@@ -734,6 +860,8 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   if (resolution.kind !== 'ok') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  const ssoRefusal = await checkLegacyScopeOrganizationSso(c, assertion.organizationId);
+  if (ssoRefusal) return ssoRefusal;
 
   const result = await handleDirectIngestRequest({
     env: c.env,
@@ -744,6 +872,9 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
     ingestVersion: ingestVersionSchema.parse(c.req.query('v') ?? 0),
     ingestedAt: Date.now(),
     ingestRequestId: crypto.randomUUID(),
+    ...(legacyOrganizationId !== undefined && {
+      expectedOrganizationId: legacyOrganizationId,
+    }),
     executionContext: getOptionalExecutionContext(c),
   });
 
@@ -781,7 +912,13 @@ cloudAgentSessionScopeApi.get('/session/:sessionId/export', async c => {
     return c.json({ success: false, error: 'Invalid sessionId' }, 400);
   }
 
+  const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(
+    c,
+    assertion.data.organizationId
+  );
+  if (assertedOrganizationRefusal) return assertedOrganizationRefusal;
   const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const resolution = await resolveScopedChildSession(db, {
     kiloUserId,
@@ -791,10 +928,26 @@ cloudAgentSessionScopeApi.get('/session/:sessionId/export', async c => {
   if (resolution.kind !== 'ok') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  const ssoRefusal = await checkLegacyScopeOrganizationSso(c, assertion.data.organizationId);
+  if (ssoRefusal) return ssoRefusal;
 
   const exported = await getSessionExport(c.env, sessionId.data, kiloUserId, {
     executionContext: getOptionalExecutionContext(c),
+    ...(legacyOrganizationId !== undefined && {
+      expectedOrganizationId: legacyOrganizationId,
+    }),
   });
+  if (exported.status === 'sso_required') {
+    return c.json({ success: false, error: 'sso_required' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  if (exported.status === 'unavailable') {
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
   if (exported.status !== 'ok') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
@@ -825,7 +978,13 @@ cloudAgentSessionScopeApi.post(
       return c.json({ success: false, error: 'Invalid body', issues: bodyParse.error.issues }, 400);
     }
 
+    const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(
+      c,
+      assertion.data.organizationId
+    );
+    if (assertedOrganizationRefusal) return assertedOrganizationRefusal;
     const kiloUserId = c.get('user_id');
+    const legacyOrganizationId = c.get('legacyOrganizationId');
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
     const resolution = await resolveScopedChildSession(db, {
       kiloUserId,
@@ -835,8 +994,15 @@ cloudAgentSessionScopeApi.post(
     if (resolution.kind !== 'ok') {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
+    const ssoRefusal = await checkLegacyScopeOrganizationSso(c, assertion.data.organizationId);
+    if (ssoRefusal) return ssoRefusal;
 
-    const scope = scopedSessionCondition(kiloUserId, assertion.data, resolution.rootScopeId);
+    const scope = and(
+      scopedSessionCondition(kiloUserId, assertion.data, resolution.rootScopeId),
+      legacyOrganizationId !== undefined
+        ? eq(cli_sessions_v2.organization_id, legacyOrganizationId)
+        : undefined
+    );
 
     const result = await applyReportedSessionTitle(db, {
       sessionId: sessionId.data,
@@ -844,6 +1010,17 @@ cloudAgentSessionScopeApi.post(
       input: bodyParse.data,
       scope,
     });
+    if (result.kind === 'sso_required') {
+      return c.json({ success: false, error: 'sso_required' }, 403, {
+        'cache-control': 'no-store',
+      });
+    }
+    if (result.kind === 'unavailable') {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': '5',
+      });
+    }
     if (result.kind === 'not_found') {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }

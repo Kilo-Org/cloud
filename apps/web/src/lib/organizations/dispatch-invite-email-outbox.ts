@@ -56,10 +56,16 @@ export async function dispatchQueuedInviteEmails(params?: {
     logWarning('Reclaimed stale invite email outbox claim', outboxLogFields(row));
   }
 
+  const requestedLimit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
+  const limit = Number.isFinite(requestedLimit)
+    ? Math.max(0, Math.floor(requestedLimit))
+    : DEFAULT_CLAIM_LIMIT;
+
   // Keep the outbox bounded: delete rows for accepted/expired/deleted
   // invitations and redact legacy or unclaimable rows before claiming new work.
-  const cleanupLimit = Math.max(1, Math.floor(params?.limit ?? DEFAULT_CLAIM_LIMIT));
-  await cleanupInviteEmailOutbox(db, cleanupLimit);
+  if (limit > 0) {
+    await cleanupInviteEmailOutbox(db, limit);
+  }
 
   const requestedConcurrency = params?.concurrency ?? DEFAULT_DISPATCH_CONCURRENCY;
   const concurrency = Number.isFinite(requestedConcurrency)
@@ -69,7 +75,7 @@ export async function dispatchQueuedInviteEmails(params?: {
   // Claim due `pending` rows in bounded batches and send each with bounded concurrency.
   const counts: Record<OutboxDispatchOutcome, number> = { delivered: 0, retried: 0, failed: 0 };
   let claimedTotal = 0;
-  let remaining = params?.limit ?? DEFAULT_CLAIM_LIMIT;
+  let remaining = limit;
   while (remaining > 0) {
     const claimed = await claimDueInviteEmails(db, remaining);
     if (claimed.length === 0) {
@@ -203,6 +209,7 @@ function scrubInviteEmailError(error: unknown, payload: InviteEmailOutboxPayload
   const secrets = [
     payload.to,
     payload.inviterName,
+    payload.organizationName,
     payload.acceptInviteUrl,
     ...(tokenSegment ? [tokenSegment] : []),
   ].filter(secret => secret.length > 0);

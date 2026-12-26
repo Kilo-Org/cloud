@@ -253,7 +253,19 @@ import {
   flushWebhookTriggerErasureForUser,
   WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
 } from '@/lib/user/webhook-trigger-erasure';
-import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
+import {
+  eq,
+  and,
+  inArray,
+  isNotNull,
+  isNull,
+  sql,
+  or,
+  ne,
+  notExists,
+  type SQL,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
   hosted_domain_specials,
@@ -2255,6 +2267,68 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
   await assertNoLiveSubscriptionsForSoftDelete(userId, db);
 }
 
+type NormalizedEmailTarget = {
+  address: string;
+  local: string;
+  domains: string[];
+  isGmail: boolean;
+};
+
+/**
+ * The account's canonical address spellings. `user.normalized_email` can name
+ * an address different from the current `google_user_email`, and both are
+ * identity spellings for invitations.
+ */
+function buildNormalizedEmailTargets(emails: readonly (string | null | undefined)[]) {
+  const addresses = new Set<string>();
+  for (const email of emails) {
+    if (typeof email === 'string') addresses.add(email);
+  }
+  const targets: NormalizedEmailTarget[] = [...addresses].map(address => {
+    const at = address.lastIndexOf('@');
+    if (at === -1) {
+      return { address, local: address, domains: [], isGmail: false };
+    }
+    const local = address.slice(0, at);
+    const domain = address.slice(at + 1);
+    const isGmail = domain === 'gmail.com' || domain === 'googlemail.com';
+    return {
+      address,
+      local,
+      domains: isGmail ? ['gmail.com', 'googlemail.com'] : [domain],
+      isGmail,
+    };
+  });
+  return { addresses, targets };
+}
+
+/**
+ * A cheap SQL superset of the addresses that `normalizeEmail` maps to one of
+ * `targets`. It narrows candidates by canonical domain and local prefix; the
+ * caller confirms every candidate with `normalizeEmail` before deleting.
+ */
+function normalizedEmailCandidateCondition(
+  address: SQLWrapper,
+  targets: readonly NormalizedEmailTarget[]
+): SQL {
+  const raw = sql`lower(btrim(${address}))`;
+  const domain = sql`regexp_replace(${raw}, '^.*@', '')`;
+  const local = sql`regexp_replace(${raw}, '@[^@]*$', '')`;
+  const conditions = targets.map(target => {
+    if (target.domains.length === 0) {
+      return sql`${raw} = ${target.address}`;
+    }
+    const localMatches = target.isGmail
+      ? or(
+          sql`starts_with(replace(${local}, '.', ''), ${target.local})`,
+          sql`starts_with(${local}, ${target.local})`
+        )
+      : sql`starts_with(${local}, ${target.local})`;
+    return and(inArray(domain, target.domains), localMatches);
+  });
+  return or(...conditions) ?? sql`false`;
+}
+
 /**
  * Soft-delete a user: anonymize PII, scrub related data, but keep the
  * user row and financial/billing records intact.
@@ -2698,35 +2772,80 @@ export async function anonymizeCloudUserData(
     .update(organization_recommendation_dismissals)
     .set({ dismissed_by_user_id: null })
     .where(eq(organization_recommendation_dismissals.dismissed_by_user_id, userId));
+  // Invitations and their outbox rows are matched through the same
+  // normalized-email equivalence the platform uses for identity: casing, `+`
+  // tags, Gmail dots, googlemail.com and the account's stored
+  // `normalized_email` are all spellings of one address. The SQL narrows
+  // candidates, then `normalizeEmail` confirms each row before deletion.
+  const accountEmailTargets = buildNormalizedEmailTargets([
+    normalizeEmail(originalEmail),
+    user.normalized_email,
+  ]);
+  const matchesAccountEmail = (email: string | null | undefined): boolean =>
+    typeof email === 'string' && accountEmailTargets.addresses.has(normalizeEmail(email));
+
+  const invitationCandidates = await tx
+    .select({
+      id: organization_invitations.id,
+      email: organization_invitations.email,
+      invited_by: organization_invitations.invited_by,
+    })
+    .from(organization_invitations)
+    .where(
+      or(
+        eq(organization_invitations.invited_by, userId),
+        normalizedEmailCandidateCondition(
+          organization_invitations.email,
+          accountEmailTargets.targets
+        )
+      )
+    );
+  const invitationIds = invitationCandidates
+    .filter(row => row.invited_by === userId || matchesAccountEmail(row.email))
+    .map(row => row.id);
+  const invitationIdSet = new Set(invitationIds);
+
+  const outboxCandidates = await tx
+    .select({
+      id: external_side_effect_outbox.id,
+      invitation_id: external_side_effect_outbox.invitation_id,
+      recipient: sql<string | null>`${external_side_effect_outbox.payload}->>'to'`,
+    })
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
+        or(
+          invitationIds.length > 0
+            ? inArray(external_side_effect_outbox.invitation_id, invitationIds)
+            : undefined,
+          normalizedEmailCandidateCondition(
+            sql<string | null>`${external_side_effect_outbox.payload}->>'to'`,
+            accountEmailTargets.targets
+          )
+        )
+      )
+    );
+  const outboxIds = outboxCandidates
+    .filter(row => invitationIdSet.has(row.invitation_id) || matchesAccountEmail(row.recipient))
+    .map(row => row.id);
+
   // Delete invite-email outbox rows for invitations sent BY this user or
   // addressed TO this user's email across every delivery status, plus
   // orphaned rows whose stored details still name the recipient. Runs before
-  // the invitation rows are deleted below so the subquery can resolve them.
-  await tx.delete(external_side_effect_outbox).where(
-    and(
-      eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
-      or(
-        inArray(
-          external_side_effect_outbox.invitation_id,
-          tx
-            .select({ id: organization_invitations.id })
-            .from(organization_invitations)
-            .where(
-              or(
-                eq(organization_invitations.invited_by, userId),
-                sql`lower(${organization_invitations.email}) = lower(${originalEmail})`
-              )
-            )
-        ),
-        sql`lower(${external_side_effect_outbox.payload}->>'to') = lower(${originalEmail})`
-      )
-    )
-  );
-  // Delete invitations sent BY this user and invitations sent TO this user's email
-  await tx.delete(organization_invitations).where(eq(organization_invitations.invited_by, userId));
-  await tx
-    .delete(organization_invitations)
-    .where(sql`lower(${organization_invitations.email}) = lower(${originalEmail})`);
+  // the invitation rows are deleted below so their ids still resolve.
+  if (outboxIds.length > 0) {
+    await tx
+      .delete(external_side_effect_outbox)
+      .where(inArray(external_side_effect_outbox.id, outboxIds));
+  }
+  // Delete invitations sent BY this user and invitations sent TO this user's
+  // normalized address spellings.
+  if (invitationIds.length > 0) {
+    await tx
+      .delete(organization_invitations)
+      .where(inArray(organization_invitations.id, invitationIds));
+  }
   await tx
     .delete(organization_user_limits)
     .where(eq(organization_user_limits.kilo_user_id, userId));

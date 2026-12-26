@@ -3808,6 +3808,11 @@ describe('organizations members trpc router', () => {
 
       expect(sendInviteEmail).not.toHaveBeenCalled();
 
+      await db
+        .update(external_side_effect_outbox)
+        .set({ last_error: 'legacy recipient error canary@example.com' })
+        .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
+
       await dispatchQueuedInviteEmails();
 
       const [outboxRow] = await db
@@ -3816,6 +3821,7 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
       expect(outboxRow.status).toBe('delivered');
+      expect(outboxRow.last_error).toBeNull();
       expect(outboxRow.payload).toEqual({ invitationId: result.invitationId, redacted: true });
       expect(sendInviteEmail).toHaveBeenCalledWith(expect.objectContaining({ to: email }));
     });
@@ -4249,13 +4255,28 @@ describe('organizations members trpc router', () => {
         return { email, invitationId: result.invitationId };
       };
 
-      // Live delivered invitation with legacy unredacted details: keep the row
-      // and status, redact the stored fields.
+      // Live delivered invitation with legacy unredacted details and legacy
+      // error text: keep the row and status, redact the stored fields.
       const liveDelivered = await inviteFor('cleanup-live-delivered');
       await db
         .update(external_side_effect_outbox)
-        .set({ status: 'delivered' })
+        .set({
+          status: 'delivered',
+          last_error: `legacy error naming ${liveDelivered.email}`,
+        })
         .where(eq(external_side_effect_outbox.invitation_id, liveDelivered.invitationId));
+
+      // Live delivered invitation whose payload was already redacted but whose
+      // legacy error text still carries recipient details.
+      const liveDeliveredRedacted = await inviteFor('cleanup-live-delivered-redacted');
+      await db
+        .update(external_side_effect_outbox)
+        .set({
+          status: 'delivered',
+          payload: { invitationId: liveDeliveredRedacted.invitationId, redacted: true },
+          last_error: `legacy error naming ${liveDeliveredRedacted.email}`,
+        })
+        .where(eq(external_side_effect_outbox.invitation_id, liveDeliveredRedacted.invitationId));
 
       // Terminal rows whose invitation is accepted, expired, or deleted.
       const accepted = await inviteFor('cleanup-accepted');
@@ -4311,6 +4332,18 @@ describe('organizations members trpc router', () => {
         invitationId: liveDelivered.invitationId,
         redacted: true,
       });
+      expect(liveDeliveredRow.last_error).toBeNull();
+
+      const [liveDeliveredRedactedRow] = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.invitation_id, liveDeliveredRedacted.invitationId));
+      expect(liveDeliveredRedactedRow.status).toBe('delivered');
+      expect(liveDeliveredRedactedRow.payload).toEqual({
+        invitationId: liveDeliveredRedacted.invitationId,
+        redacted: true,
+      });
+      expect(liveDeliveredRedactedRow.last_error).toBeNull();
 
       for (const gone of [accepted, expired, deleted]) {
         const rows = await db
@@ -4337,6 +4370,14 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, livePending.invitationId));
       expect(livePendingRow.status).toBe('pending');
       expect(livePendingRow.payload).toMatchObject({ to: livePending.email });
+
+      for (const limit of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+        await expect(cleanupInviteEmailOutbox(db, limit)).resolves.toEqual({
+          deleted: 0,
+          redacted: 0,
+          failed: 0,
+        });
+      }
     });
 
     it('should allow owner to invite owner', async () => {

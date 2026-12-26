@@ -252,23 +252,26 @@ describe('dispatchQueuedInviteEmails', () => {
     });
   });
 
-  test('redacts recipient, inviter, and invite bearer markers from send errors', async () => {
+  test('redacts recipient, organization, inviter and invite markers from send errors', async () => {
     resetMocks();
     const row = makeRow(1);
     const canary = {
       recipient: 'canary-recipient-7f3a@example.com',
       otherAddress: 'canary-other-9b2d@example.com',
+      organization: 'Canary Organization 4a7b',
       inviter: 'Canary Inviter 5e6f',
       token: 'canary-invite-token-8c1d',
     };
     row.payload.to = canary.recipient;
+    row.payload.organizationName = canary.organization;
     row.payload.inviterName = canary.inviter;
     row.payload.acceptInviteUrl = `https://app.kilo.ai/users/accept-invite/${canary.token}`;
     claim.mockResolvedValueOnce([row]).mockResolvedValue([]);
     sendEmail.mockRejectedValue(
       new Error(
         `delivery failed to ${canary.recipient} from ${canary.inviter} for ` +
-          `${row.payload.acceptInviteUrl} (also ${canary.otherAddress}; token ${canary.token})`
+          `${canary.organization} at ${row.payload.acceptInviteUrl} ` +
+          `(also ${canary.otherAddress}; token ${canary.token})`
       )
     );
 
@@ -280,6 +283,7 @@ describe('dispatchQueuedInviteEmails', () => {
     const retryError = markRetry.mock.calls[0]?.[1]?.error ?? '';
     expect(retryError).not.toContain(canary.recipient);
     expect(retryError).not.toContain(canary.otherAddress);
+    expect(retryError).not.toContain(canary.organization);
     expect(retryError).not.toContain(canary.inviter);
     expect(retryError).not.toContain(canary.token);
     expect(retryError).not.toContain('/users/accept-invite/');
@@ -287,9 +291,46 @@ describe('dispatchQueuedInviteEmails', () => {
     const logged = loggedText();
     expect(logged).not.toContain(canary.recipient);
     expect(logged).not.toContain(canary.otherAddress);
+    expect(logged).not.toContain(canary.organization);
     expect(logged).not.toContain(canary.inviter);
     expect(logged).not.toContain(canary.token);
     expect(logged).not.toContain('/users/accept-invite/');
+  });
+
+  test('clamps non-finite limits and skips cleanup for non-positive limits', async () => {
+    resetMocks();
+    claim.mockResolvedValue([]);
+    await dispatchQueuedInviteEmails({ limit: Number.NaN });
+    expect(cleanup).toHaveBeenCalledWith(expect.anything(), 100);
+    expect(claim).toHaveBeenCalledWith(expect.anything(), 100);
+
+    resetMocks();
+    claim.mockResolvedValue([]);
+    await dispatchQueuedInviteEmails({ limit: Number.POSITIVE_INFINITY });
+    expect(cleanup).toHaveBeenCalledWith(expect.anything(), 100);
+    expect(claim).toHaveBeenCalledWith(expect.anything(), 100);
+
+    resetMocks();
+    await expect(dispatchQueuedInviteEmails({ limit: 0 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 0,
+      delivered: 0,
+      retried: 0,
+      failed: 0,
+    });
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+
+    resetMocks();
+    await expect(dispatchQueuedInviteEmails({ limit: -5 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 0,
+      delivered: 0,
+      retried: 0,
+      failed: 0,
+    });
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
   });
 
   test('fails unclaimed rows without sending and clamps concurrency to one', async () => {

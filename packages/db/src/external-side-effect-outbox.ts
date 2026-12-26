@@ -156,7 +156,8 @@ function redactedInvitePayloadSql() {
  * rows and returns null.
  *
  * A delivered `send_org_invite_email` row atomically drops its recipient,
- * organization, inviter and invite bearer URL.
+ * organization, inviter and accept-invite details, and clears any prior
+ * attempt's `last_error`.
  */
 export async function markInviteEmailDelivered(
   database: SideEffectOutboxDatabase,
@@ -169,6 +170,7 @@ export async function markInviteEmailDelivered(
       delivered_at: sql`now()`,
       next_attempt_at: null,
       claimed_at: null,
+      last_error: null,
       payload: sql`case
         when ${external_side_effect_outbox.operation} = 'send_org_invite_email'
           then ${redactedInvitePayloadSql()}
@@ -412,8 +414,9 @@ function liveInvitationExistsSql() {
  * Bounded maintenance sweep run by the cron drainer:
  * - deletes terminal invite-email rows whose invitation is accepted, expired,
  *   or deleted;
- * - redacts legacy unredacted terminal rows (live invitations keep their row
- *   and status intact so member lists still show the delivery state);
+ * - redacts legacy unredacted terminal rows and clears legacy error text
+ *   (live invitations keep their row and status intact so member lists still
+ *   show the delivery state);
  * - terminates unclaimable pending rows (whose invitation is no longer live)
  *   as failed with a non-PII reason and redacted fields.
  *
@@ -424,7 +427,7 @@ export async function cleanupInviteEmailOutbox(
   database: SideEffectOutboxDatabase,
   limit: number
 ): Promise<InviteEmailOutboxCleanupResult> {
-  const boundedLimit = Math.max(0, Math.floor(limit));
+  const boundedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
   if (boundedLimit === 0) {
     return { deleted: 0, redacted: 0, failed: 0 };
   }
@@ -447,14 +450,17 @@ export async function cleanupInviteEmailOutbox(
 
   const redacted = await database
     .update(external_side_effect_outbox)
-    .set({ payload: redactedInvitePayloadSql() })
+    .set({ payload: redactedInvitePayloadSql(), last_error: null })
     .where(
       sql`${external_side_effect_outbox.id} IN (
         SELECT ${external_side_effect_outbox.id}
         FROM ${external_side_effect_outbox}
         WHERE ${external_side_effect_outbox.operation} = 'send_org_invite_email'
           AND ${external_side_effect_outbox.status} IN ('delivered', 'failed')
-          AND coalesce(${external_side_effect_outbox.payload}->>'redacted', 'false') <> 'true'
+          AND (
+            coalesce(${external_side_effect_outbox.payload}->>'redacted', 'false') <> 'true'
+            OR ${external_side_effect_outbox.last_error} IS NOT NULL
+          )
         ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
         LIMIT ${boundedLimit}
         FOR UPDATE SKIP LOCKED

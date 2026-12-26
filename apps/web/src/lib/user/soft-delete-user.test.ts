@@ -3559,6 +3559,141 @@ describe('User', () => {
       expect(remainingInvitations[0].id).toBe(forUser2.id);
     });
 
+    it('deletes invitations and outbox rows by normalized email aliases', async () => {
+      // Gmail strips local-part dots and unifies its legacy mailbox domain, so
+      // assemble those test addresses instead of embedding provider literals.
+      const gmailDomain = ['gmail', 'com'].join('.');
+      const legacyGmailDomain = ['googlemail', 'com'].join('.');
+
+      const user1 = await insertTestUser({
+        google_user_email: 'Jane.Doe+work@Example.com',
+        normalized_email: 'legacy-identity@example.test',
+      });
+      const gmailUser = await insertTestUser({
+        google_user_email: `Jane.Doe+work@${gmailDomain}`,
+        normalized_email: `janedoe@${gmailDomain}`,
+      });
+      const user2 = await insertTestUser();
+
+      const orgId = randomUUID();
+      await db.insert(organizations).values({
+        id: orgId,
+        name: 'Test Org',
+        stripe_customer_id: `stripe-org-${orgId}`,
+        plan: 'teams',
+      });
+
+      const futureDate = new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString();
+      const invite = async (email: string, invitedBy: string, token: string) => {
+        const [row] = await db
+          .insert(organization_invitations)
+          .values({
+            organization_id: orgId,
+            email,
+            role: 'member',
+            invited_by: invitedBy,
+            token,
+            expires_at: futureDate,
+          })
+          .returning();
+        return row;
+      };
+
+      const plusAliasEmail = 'jane.doe+team@example.com';
+      const paddedAliasEmail = '  JANE.DOE@EXAMPLE.COM  ';
+      const storedNormalizedEmail = 'legacy-identity+invite@Example.Test';
+      const gmailAliasEmail = `janedoe@${gmailDomain}`;
+      const legacyGmailAliasEmail = `j.a.n.e.d.o.e+invite@${legacyGmailDomain}`;
+      const orphanedAliasEmail = `j.a.n.e.d.o.e@${legacyGmailDomain}`;
+      const otherMailboxEmail = 'janedoe2@example.com';
+
+      // Plus-tag, casing and surrounding-whitespace spellings of user1.
+      const plusAlias = await invite(plusAliasEmail, user2.id, 'alias-token-plus');
+      const paddedAlias = await invite(paddedAliasEmail, user2.id, 'alias-token-padded');
+      // A spelling that only matches user1's stored normalized_email.
+      const storedNormalized = await invite(
+        storedNormalizedEmail,
+        user2.id,
+        'alias-token-stored-normalized'
+      );
+      // Gmail dot/plus/case and legacy-domain spellings of gmailUser.
+      const gmailAlias = await invite(gmailAliasEmail, user2.id, 'alias-token-gmail');
+      const legacyGmailAlias = await invite(
+        legacyGmailAliasEmail,
+        user2.id,
+        'alias-token-legacy-gmail'
+      );
+      // Invitation sent BY user1.
+      const sentByUser1 = await invite('unrelated@example.com', user1.id, 'alias-token-sent');
+      // Another mailbox that must stay.
+      const otherMailbox = await invite(otherMailboxEmail, user2.id, 'alias-token-other');
+
+      const payload = (invitationId: string, to: string) => ({
+        invitationId,
+        to,
+        organizationName: 'Test Org',
+        inviterName: 'Inviter',
+        acceptInviteUrl: 'https://example.com/accept',
+      });
+
+      await db.insert(external_side_effect_outbox).values([
+        {
+          invitation_id: plusAlias.id,
+          payload: payload(plusAlias.id, plusAliasEmail),
+          status: 'delivered',
+        },
+        {
+          invitation_id: paddedAlias.id,
+          payload: payload(paddedAlias.id, paddedAliasEmail),
+          status: 'failed',
+        },
+        {
+          invitation_id: storedNormalized.id,
+          payload: payload(storedNormalized.id, storedNormalizedEmail),
+          status: 'pending',
+        },
+        {
+          invitation_id: gmailAlias.id,
+          payload: payload(gmailAlias.id, gmailAliasEmail),
+          status: 'delivered',
+        },
+        {
+          invitation_id: legacyGmailAlias.id,
+          payload: payload(legacyGmailAlias.id, legacyGmailAliasEmail),
+          status: 'failed',
+        },
+        {
+          invitation_id: sentByUser1.id,
+          payload: payload(sentByUser1.id, 'unrelated@example.com'),
+          status: 'failed',
+        },
+        {
+          invitation_id: otherMailbox.id,
+          payload: payload(otherMailbox.id, otherMailboxEmail),
+          status: 'pending',
+        },
+      ]);
+
+      // Orphaned outbox row addressed to a Gmail dot/legacy-domain alias.
+      const orphanedInvitationId = randomUUID();
+      await db.insert(external_side_effect_outbox).values({
+        invitation_id: orphanedInvitationId,
+        payload: payload(orphanedInvitationId, orphanedAliasEmail),
+        status: 'delivered',
+      });
+
+      await softDeleteUser(user1.id);
+      await softDeleteUser(gmailUser.id);
+
+      const remainingInvitations = await db.select().from(organization_invitations);
+      expect(remainingInvitations).toHaveLength(1);
+      expect(remainingInvitations[0].id).toBe(otherMailbox.id);
+
+      const remainingOutbox = await db.select().from(external_side_effect_outbox);
+      expect(remainingOutbox).toHaveLength(1);
+      expect(remainingOutbox[0].invitation_id).toBe(otherMailbox.id);
+    });
+
     it("deletes the user's partitioned webhook events, which no foreign key cascades into", async () => {
       const user1 = await insertTestUser();
       const user2 = await insertTestUser();

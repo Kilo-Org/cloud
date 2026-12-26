@@ -14,7 +14,6 @@ import {
   TERMINAL_ERROR_CODES,
   type TerminalFrame,
   terminalReconnectDelayMs,
-  type TerminalSocketCloseOutcome,
 } from '@kilocode/cloud-agent-sdk/terminal-protocol';
 
 import { MobileUtsError } from '@/lib/auth/uts-error';
@@ -51,13 +50,10 @@ const FORBIDDEN_TICKET_REFUSALS = {
 } as const;
 
 /** What a failed create or ticket refresh means for the screen. */
-export type TerminalFailure =
+type TerminalFailure =
   | { kind: 'stopped' }
   | { kind: 'retry'; waitingForWorkspace: boolean }
   | { kind: 'final'; reason: 'not-found' | 'forbidden' | 'unavailable' };
-
-/** What a closed terminal socket means for the screen. */
-export type TerminalCloseOutcome = TerminalSocketCloseOutcome;
 
 /**
  * A create or refresh that failed. A missing session or an interactive-only one

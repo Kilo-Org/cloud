@@ -46,6 +46,8 @@ const config: Config = {
     '^@cloud-agent-shared/(.*)$': '<rootDir>/../../services/cloud-agent-next/src/shared/$1',
     '^@cloud-agent-shared$':
       '<rootDir>/../../services/cloud-agent-next/src/shared/slash-commands.ts',
+    '^@kilocode/cloud-agent-sdk/(.*)$': '<rootDir>/../../packages/cloud-agent-sdk/src/$1',
+    '^@kilocode/cloud-agent-sdk$': '<rootDir>/../../packages/cloud-agent-sdk/src/index.ts',
     '^(\\.{1,2}/.+)\\.js$': '$1',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^server-only$': '<rootDir>/src/tests/setup/__mocks__/server-only.js',

@@ -5,6 +5,7 @@ import { loadPolicies } from '../../src/policy/load';
 import {
   INFRA_PLAN_POLICIES,
   cloudflareDeployGrant,
+  githubAppTokenGrant,
   isPinnedInfraPlanPolicy,
   policyFileProblems,
   type Policy,
@@ -170,6 +171,63 @@ describe('shipped infra plan policies', () => {
     }
   );
 
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+    '%s grants only the read-only GitHub inventory and rejects changes to its scope',
+    workload => {
+      const policy = policyIndex.get(PRODUCTION, workload);
+      const source = SOURCES[workload];
+      if (!policy || !source) throw new Error(`missing ${workload}`);
+      expect(githubAppTokenGrant(policy)).toEqual({
+        grant: 'github-app-token',
+        installation: 'kilo-infra-github',
+        repositories: [
+          'Kilo-Org/cloud',
+          'Kilo-Org/bouncer',
+          'Kilo-Org/byok_lambda',
+          'Kilo-Org/kilo-workflow',
+        ],
+        permissions: {
+          administration: 'read',
+          actions: 'read',
+          members: 'read',
+          organization_rulesets: 'read',
+        },
+        maxPerHour: 6,
+        maxPerRun: 1,
+      });
+      for (const [label, changed] of Object.entries({
+        repository: source.replace(
+          '      - Kilo-Org/cloud',
+          '      - Kilo-Org/cloud\n      - Kilo-Org/other'
+        ),
+        write: source.replace('administration: read', 'administration: write'),
+        installation: source.replace('kilo-infra-github', 'kilo-maintainer'),
+        event: source.replace(/ {2}events: .*/, '  events: [push]'),
+        environment: source.replace(/ {2}environment: .*/, '  environment: staging'),
+        extraPermission: source.replace('members: read', 'members: read\n      contents: read'),
+        limit: source.replace('maxPerRun: 1', 'maxPerRun: 2'),
+        missing: source.replace(/ {2}- grant: github-app-token[\s\S]+$/, ''),
+      })) {
+        expect(changed, label).not.toBe(source);
+        expect(() => loadPolicies({ [`${workload}.yaml`]: changed }), label).toThrow(
+          /infra plan policy must match/
+        );
+      }
+    }
+  );
+
+  it('refuses the inventory installation on other GitHub workflows', () => {
+    const source = ciInfraBouncerApply
+      .replace('workload: ci-infra-bouncer-apply', 'workload: ci-other')
+      .replace(
+        / {2}- grant: cloudflare-deploy[\s\S]*? {2}- grant: github-app-token/,
+        '  - grant: github-app-token'
+      );
+    expect(() => loadPolicies({ 'ci-other.yaml': source })).toThrow(
+      /requires a pinned bouncer infra plan/
+    );
+  });
+
   it.each(INFRA_PLAN_POLICIES)('$workload loader refuses an unlisted secret', workload => {
     const source = SOURCES[workload.workload];
     if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
@@ -318,7 +376,12 @@ describe('shipped infra plan policies', () => {
     const grant = cloudflareDeployGrant(policy);
     if (grant === undefined) throw new Error('missing deploy grant');
     const futureField = { futureField: true };
-    const mutated: Policy = { ...policy, dynamic: [{ ...grant, ...futureField }] };
+    const mutated: Policy = {
+      ...policy,
+      dynamic: policy.dynamic.map(entry =>
+        entry === grant ? { ...grant, ...futureField } : entry
+      ),
+    };
     expect(isPinnedInfraPlanPolicy(mutated, policy.identity)).toBe(false);
   });
 

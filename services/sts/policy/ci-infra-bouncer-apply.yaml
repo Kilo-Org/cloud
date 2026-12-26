@@ -57,3 +57,17 @@ dynamic:
     ttlSeconds: 900
     maxActive: 1
     maxPerHour: 6
+  - grant: github-app-token
+    installation: kilo-infra-github
+    repositories:
+      - Kilo-Org/cloud
+      - Kilo-Org/bouncer
+      - Kilo-Org/byok_lambda
+      - Kilo-Org/kilo-workflow
+    permissions:
+      administration: read
+      actions: read
+      members: read
+      organization_rulesets: read
+    maxPerHour: 6
+    maxPerRun: 1

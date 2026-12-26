@@ -1046,6 +1046,7 @@ test('only tofu plan and tofu apply receive the provider tokens', () => {
   const tokens = {
     AXIOM_API_TOKEN: 'ax-test',
     CLOUDFLARE_API_TOKEN: 'cf-test',
+    GITHUB_TOKEN: 'gh-test',
     INFISICAL_TOKEN: 'infisical-test',
     SENTRY_AUTH_TOKEN: 'sn-test',
     STRIPE_API_KEY: 'st-test',

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { bundleFolder } from '../../src/policy/schema';
+import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
 
 // The daily OpenTofu drift job of Kilo-Org/bouncer: infra-drift.yml on main,
@@ -81,6 +81,15 @@ describe(`shipped ${WORKLOAD} policy`, () => {
     expect(policy.scopes).toEqual([]);
     expect(bundleFolder(policy).path).toBe(`/ci/${WORKLOAD}`);
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
+  });
+
+  it('cannot deliver the inventory App signing key through a bundle', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    if (!policy) throw new Error('missing drift policy');
+    const key = 'KILO_INFRA_GITHUB_APP_PRIVATE_KEY';
+    expect(policyFileProblems({ ...policy, secrets: [...policy.secrets, key] })).toContain(
+      `secret ${key} is a minting credential (/ci/minting); no policy may be granted it`
+    );
   });
 
   it('accepts infra-drift.yml on main in infra-drift for schedule', async () => {

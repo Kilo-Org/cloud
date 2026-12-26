@@ -103,7 +103,11 @@ export function matchStsGithubAppTarget(target: string): StsTargetMatch {
     StsGithubAppRelayInstallationName,
     ...StsGithubAppRelayInstallationName[],
   ]) {
-    if (target === stsAccessTokensPath(name)) {
+    if (
+      target === stsAccessTokensPath(name) &&
+      stsGithubAppRelayInstallationByClientId(STS_GITHUB_APP_RELAY_INSTALLATIONS[name].clientId)
+        ?.name === name
+    ) {
       return {
         matched: true,
         allowed: true,
@@ -341,6 +345,7 @@ function validateInstallationReply(
   const account: unknown = Reflect.get(value, 'account');
   if (
     id !== pinned.installationId ||
+    ('appId' in pinned && Reflect.get(value, 'app_id') !== pinned.appId) ||
     appSlug !== pinned.appSlug ||
     typeof account !== 'object' ||
     account === null ||

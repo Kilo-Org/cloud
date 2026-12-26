@@ -87,6 +87,14 @@ export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
     clientId: 'Iv23li0082Ov52Kq90Dt',
     installationId: 196514838,
   },
+  // Zero IDs and an empty issuer disable minting until GitHub assigns all three identifiers.
+  'kilo-infra-github': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-infra-github',
+    appId: 0,
+    clientId: '',
+    installationId: 0,
+  },
 } as const;
 
 export type StsGithubAppRelayInstallationName = keyof typeof STS_GITHUB_APP_RELAY_INSTALLATIONS;
@@ -104,7 +112,12 @@ export function stsGithubAppRelayInstallationByClientId(
   clientId: string
 ): StsGithubAppRelayInstallation | null {
   for (const [name, installation] of Object.entries(STS_GITHUB_APP_RELAY_INSTALLATIONS)) {
-    if (installation.clientId === clientId) {
+    if (
+      clientId !== '' &&
+      installation.clientId === clientId &&
+      installation.installationId > 0 &&
+      (!('appId' in installation) || installation.appId > 0)
+    ) {
       return { name: name as StsGithubAppRelayInstallationName, ...installation };
     }
   }
@@ -166,6 +179,7 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'organization_packages',
   'organization_plan',
   'organization_projects',
+  'organization_rulesets',
   'organization_secrets',
   'organization_self_hosted_runners',
   'organization_user_blocking',
@@ -206,6 +220,7 @@ export const GITHUB_APP_ORGANIZATION_PERMISSION_NAMES = [
   'organization_packages',
   'organization_plan',
   'organization_projects',
+  'organization_rulesets',
   'organization_secrets',
   'organization_self_hosted_runners',
   'organization_user_blocking',

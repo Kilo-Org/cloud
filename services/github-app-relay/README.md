@@ -6,11 +6,14 @@ Its single purpose is forwarding production Kilo STS's pinned GitHub App token c
 egress the allow list refuses.
 
 The allowed GitHub Apps — `kilo-maintainer`, the read-only and cap-limited workflow Apps,
-`kilo-release-committer`, `kilo-env-sync`, and `kilo-kwf-gh-runner` — and each App's pinned installation id, owner,
+`kilo-release-committer`, `kilo-env-sync`, `kilo-kwf-gh-runner`, and the read-only
+`kilo-infra-github` — and each App's pinned installation id, owner,
 and slug are defined in `STS_GITHUB_APP_RELAY_INSTALLATIONS` in
 `packages/sts-contracts/src/github-app-token.ts`.
 
-STS (`services/sts`) is the only caller. It holds no GitHub private key and stores no token.
+STS (`services/sts`) is the only caller. The relay holds no GitHub private key and stores no token.
+The inventory App stays disabled until its App ID, client ID and installation ID are set.
+The relay also checks its numeric App ID on installation lookup.
 
 ## Routes
 

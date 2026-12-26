@@ -7,6 +7,7 @@ import {
   GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   GITHUB_RELAY_AUTHORIZATION_HEADER,
+  GithubAppTokenRequestSchema,
   SECURITY_REVIEW_GITHUB_PERMISSION,
   SECURITY_REVIEW_GITHUB_PERMISSION_DISMISS_LEVEL,
   SECURITY_REVIEW_GITHUB_PERMISSION_LEVELS,
@@ -114,6 +115,17 @@ describe('GitHub relay wire contracts', () => {
 });
 
 describe('GitHub installation access token reply validation', () => {
+  it('accepts organization rulesets read and rejects a widened installation reply', () => {
+    const permissions = { administration: 'read', organization_rulesets: 'read' } as const;
+    expect(isOrganizationOnlyGithubAppPermissions({ organization_rulesets: 'read' })).toBe(true);
+    const request = GithubAppTokenRequestSchema.parse({ permissions });
+    const reply = { ...VALID_REPLY, permissions: { ...request.permissions, metadata: 'read' } };
+    const expected = { ...EXPECTED, permissions };
+    expect(validateGithubAccessTokenReply(reply, expected).ok).toBe(true);
+    reply.permissions.organization_rulesets = 'write';
+    expect(validateGithubAccessTokenReply(reply, expected).ok).toBe(false);
+  });
+
   it('accepts an exact selected reply with implicit metadata:read and case-insensitive repositories', () => {
     const validated = validateGithubAccessTokenReply(
       {
@@ -326,6 +338,7 @@ describe('STS GitHub App relay installations', () => {
     );
     expect(Object.keys(STS_GITHUB_APP_RELAY_INSTALLATIONS).sort()).toEqual([
       'kilo-env-sync',
+      'kilo-infra-github',
       'kilo-kwf-gh-runner',
       'kilo-maintainer',
       'kilo-release-committer',

@@ -461,6 +461,13 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
   });
 
+  it('refuses inventory mint paths and issuers until GitHub assigns the App identifiers', () => {
+    const app = STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-infra-github'];
+    const path = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${app.installationId}/access_tokens`;
+    expect(matchStsGithubAppTarget(path)).toEqual({ matched: true, allowed: false });
+    expect(validateStsAppAssertion(stsAppAssertion({ iss: app.clientId }), STS_NOW)).toBeNull();
+  });
+
   it('resolves kilo-kwf-gh-runner to its own client id, installation, owner and slug', () => {
     const ghRunner = STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner'];
     expect(ghRunner).toEqual({

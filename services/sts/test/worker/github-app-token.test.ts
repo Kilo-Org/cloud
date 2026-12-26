@@ -33,6 +33,7 @@ import {
 import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
+import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
@@ -779,6 +780,38 @@ async function flushedDenials(): Promise<Event[]> {
 }
 
 describe('mint', () => {
+  it('refuses the unregistered inventory App before reading a key or contacting GitHub', async () => {
+    const workload = 'ci-infra-bouncer-drift';
+    const policy = policyIndex.get('production', workload);
+    const grant = policy && githubAppTokenGrant(policy);
+    if (!grant) throw new Error('missing inventory grant');
+    GithubAppTokenDO.policyIndexOverride = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    const installed = fake();
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
+      caller: {
+        workload,
+        identity: 'github',
+        channel: 'http',
+        run: {
+          jobWorkflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
+          runId: '1',
+        },
+      },
+      grant,
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'refused', reason: 'not_configured' });
+    expect(installed.manager.reads).toEqual([]);
+    expect(installed.calls).toEqual([]);
+  });
+
   it('signs the App JWT itself and returns only GitHub’s installation token', async () => {
     const installed = fake();
     const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];

@@ -18,9 +18,9 @@ import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
 import { useModelPickerPick } from '@/lib/hooks/use-model-picker-pick';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { favoriteToggleAction } from '@kilocode/app-shared/model-variants';
 import {
   buildModelPickerRows,
-  favoriteToggleAction,
   type ModelPickerRow,
   prepareModelPickerCatalog as prepareCatalog,
 } from '@/lib/model-picker-rows';

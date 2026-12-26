@@ -540,6 +540,7 @@ const GetCreditSummaryInputSchema = z.object({});
 const GetCreditSummaryOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   expiringCreditGroups: z.array(ExpiringCreditGroupSchema),
+  isFirstPurchase: z.boolean(),
 });
 
 const CreditGrantHistoryOutputSchema = z.object({
@@ -2087,13 +2088,38 @@ export const userRouter = createTRPCRouter({
     .output(GetCreditSummaryOutputSchema)
     .query(async ({ ctx }) => {
       const now = new Date();
-      const transactions = await loadOpenExpiringCreditTransactions({
-        type: 'user',
-        id: ctx.user.id,
-      });
+      const [transactions, paidPurchases] = await Promise.all([
+        loadOpenExpiringCreditTransactions({
+          type: 'user',
+          id: ctx.user.id,
+        }),
+        db
+          .select({ id: credit_transactions.id })
+          .from(credit_transactions)
+          .where(
+            and(
+              eq(credit_transactions.kilo_user_id, ctx.user.id),
+              isNull(credit_transactions.organization_id),
+              gt(credit_transactions.amount_microdollars, 0),
+              or(
+                eq(credit_transactions.is_free, false),
+                isNotNull(credit_transactions.paid_credit_policy)
+              ),
+              or(
+                isNull(credit_transactions.paid_credit_policy),
+                ne(credit_transactions.paid_credit_policy, 'settlement')
+              ),
+              isNull(credit_transactions.source_transaction_id)
+            )
+          )
+          // Same first-purchase predicate as getCreditBlocks, answered by a
+          // single existence row on the positive-expiry partial index.
+          .limit(1),
+      ]);
       return {
         totalBalance_mUsd: ctx.user.total_microdollars_acquired - ctx.user.microdollars_used,
         expiringCreditGroups: computeExpiringCreditGroups(transactions, ctx.user, now),
+        isFirstPurchase: paidPurchases.length === 0,
       };
     }),
 

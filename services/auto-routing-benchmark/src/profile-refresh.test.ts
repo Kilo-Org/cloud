@@ -532,9 +532,8 @@ describe('targeted benchmark refresh', () => {
   it('clears a permanent verdict at another repetition count of this engine on re-admit', async () => {
     seedProfile('vendor/selected');
     // A previous config measured this pair at another repetition count and marked it
-    // permanently unavailable. Current config selects repetitions=1, so that row is not
-    // current and cannot veto today's plan — but it must not return as a veto if the
-    // repetition count changes back after an explicit re-admission.
+    // permanently unavailable. The pair-level verdict blocks today's plan until an explicit
+    // re-admission clears it, and it must stay cleared at every repetition count afterward.
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,

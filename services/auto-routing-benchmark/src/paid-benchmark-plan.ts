@@ -37,6 +37,7 @@ import { getBenchmarkConfig } from './config';
 import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
 import { hasMeasuringRun } from './profile-readiness';
+import { permanentProfileFailureMatchSql } from './profile-failure';
 import { activePlatformRequestedProfileSql } from './db-schema';
 import {
   deciderRunScopeSql,
@@ -867,11 +868,12 @@ export async function readTerminalPairReasons(
       `SELECT profile.model, profile.variant, profile.failure_reason
       FROM json_each(?) AS wanted
       JOIN benchmark_profiles AS profile
-        ON profile.router = ?
-        AND profile.model = wanted.value ->> 0
-        AND profile.variant = wanted.value ->> 1
-        AND profile.engine_identity = ?
-      WHERE profile.status = 'unavailable'`
+        ON ${permanentProfileFailureMatchSql('profile', {
+          router: '?',
+          model: 'wanted.value ->> 0',
+          variant: 'wanted.value ->> 1',
+          engineIdentity: '?',
+        })}`
     )
     .bind(JSON.stringify(pairs), input.router, input.engineIdentity)
     .all<{ model: string; variant: string; failure_reason: string | null }>();

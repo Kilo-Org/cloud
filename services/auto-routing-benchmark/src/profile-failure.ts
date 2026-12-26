@@ -60,6 +60,36 @@ export function parseFailureClass(value: string | null): BenchmarkProfileFailure
   return parsed.success ? parsed.data : 'unknown';
 }
 
+/** Stored profile status of a permanent failure. */
+export const PERMANENT_PROFILE_FAILURE_STATUS: BenchmarkProfileRowStatus = 'unavailable';
+
+/** Whether a stored profile row carries a permanent failure verdict. */
+export function isPermanentProfileFailure(row: { status: string | null }): boolean {
+  return row.status === PERMANENT_PROFILE_FAILURE_STATUS;
+}
+
+/** SQL predicate: the `alias` profile row is permanently failed. */
+export function permanentProfileFailureSql(alias: string): string {
+  return `${alias}.status = '${PERMANENT_PROFILE_FAILURE_STATUS}'`;
+}
+
+/**
+ * Canonical pair-level permanent-failure predicate. A permanent verdict belongs to
+ * `(router, model, variant, engine_identity)` at every repetition count of that engine, so
+ * repetition columns are never part of the match. Scope values are SQL expressions over
+ * the profile row or its join partner.
+ */
+export function permanentProfileFailureMatchSql(
+  alias: string,
+  scope: { router: string; model: string; variant: string; engineIdentity: string }
+): string {
+  return `${alias}.router = ${scope.router}
+    AND ${alias}.model = ${scope.model}
+    AND ${alias}.variant = ${scope.variant}
+    AND ${alias}.engine_identity = ${scope.engineIdentity}
+    AND ${permanentProfileFailureSql(alias)}`;
+}
+
 /** The class that says most about the model: a dead lane caused by the model outranks an outage. */
 export function mostSevereFailureClass(
   classes: readonly BenchmarkProfileFailureClass[]

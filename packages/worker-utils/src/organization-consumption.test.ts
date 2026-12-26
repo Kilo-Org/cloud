@@ -1,5 +1,6 @@
+import { credit_transactions } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN,
@@ -36,6 +37,29 @@ describe('organization consumption credit category filter', () => {
 
     expect(rendered.sql).toBe('(credit_category is null or credit_category not like $1)');
     expect(rendered.params).toEqual([ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN]);
+  });
+
+  it('matches the partial index predicate for the visible organization ledger', () => {
+    const ledgerIndex = getTableConfig(credit_transactions).indexes.find(
+      candidate => candidate.config.name === 'IDX_credit_transactions_org_visible_created_id'
+    );
+    expect(ledgerIndex).toBeDefined();
+    const where = ledgerIndex?.config.where;
+    if (!where) throw new Error('missing visible organization ledger index predicate');
+    const indexPredicate = dialect.sqlToQuery(where);
+
+    const queryPredicate = excludeOrganizationConsumptionTransactionsSql(
+      credit_transactions.credit_category
+    );
+    const renderedQuery = dialect.sqlToQuery(queryPredicate);
+    const queryPredicateSql = renderedQuery.sql.replace(
+      '$1',
+      `'${String(renderedQuery.params[0])}'`
+    );
+    const normalize = (query: string) => query.replace(/\s+/g, ' ').toLowerCase();
+    expect(normalize(indexPredicate.sql)).toBe(
+      normalize(`"credit_transactions"."organization_id" IS NOT NULL AND ${queryPredicateSql}`)
+    );
   });
 });
 

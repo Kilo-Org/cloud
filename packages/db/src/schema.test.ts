@@ -412,13 +412,45 @@ it('migration 0579 adds retry-safe concurrent visible organization ledger index'
   });
 });
 
+type LedgerRow = {
+  id: string;
+  organization_id: string;
+  credit_category: string | null;
+  created_at: number;
+};
+
+function sqlLikeToRegExp(pattern: string): RegExp {
+  const escaped = pattern
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/%/g, '.*')
+    .replace(/_/g, '.');
+  return new RegExp(`^${escaped}$`);
+}
+
+function matchesDeclaredLedgerPredicate(whereSql: string | null, row: LedgerRow): boolean {
+  if (!whereSql) return true;
+  const outer = /^(.*) AND \((.*)\)$/.exec(whereSql);
+  if (!outer) throw new Error(`Unsupported index predicate: ${whereSql}`);
+  const [, organizationClause, visibilityClause] = outer;
+  if (organizationClause !== '"credit_transactions"."organization_id" IS NOT NULL') {
+    throw new Error(`Unsupported organization predicate: ${organizationClause}`);
+  }
+  const visibilityMatches = (visibilityClause ?? '').split(' OR ').some(clause => {
+    if (clause === '"credit_transactions"."credit_category" IS NULL') {
+      return row.credit_category === null;
+    }
+    const notLike = /^"credit_transactions"\."credit_category" NOT LIKE '([^']*)'$/.exec(clause);
+    if (notLike) {
+      return (
+        row.credit_category !== null && !sqlLikeToRegExp(notLike[1] ?? '').test(row.credit_category)
+      );
+    }
+    throw new Error(`Unsupported visibility predicate clause: ${clause}`);
+  });
+  return row.organization_id !== null && visibilityMatches;
+}
+
 it('migration 0579 partial index prunes consumption rows from visible organization ledger work', () => {
-  type LedgerRow = {
-    id: string;
-    organization_id: string;
-    credit_category: string | null;
-    created_at: number;
-  };
   const organizationId = '00000000-0000-4000-8000-000000000001';
   const rows: LedgerRow[] = [];
   for (let index = 0; index < 1200; index++) {
@@ -437,42 +469,43 @@ it('migration 0579 partial index prunes consumption rows from visible organizati
       created_at: index,
     });
   }
-  const isVisible = (row: LedgerRow) =>
-    row.organization_id === organizationId &&
-    (row.credit_category === null || !row.credit_category.startsWith('kpo:consumption:'));
-  const visible = rows
-    .filter(isVisible)
-    .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id));
+  const newestFirst = (a: LedgerRow, b: LedgerRow) =>
+    b.created_at - a.created_at || b.id.localeCompare(a.id);
+  // The paged organization ledger filters to the organization and excludes
+  // internal consumption bookkeeping before ordering and taking page + 1.
+  const queryVisible = rows
+    .filter(
+      row =>
+        row.organization_id === organizationId &&
+        (row.credit_category === null || !row.credit_category.startsWith('kpo:consumption:'))
+    )
+    .sort(newestFirst);
   const pageSize = 50;
-  const expectedEntries = visible.slice(0, pageSize + 1);
+  const expectedEntries = queryVisible.slice(0, pageSize + 1);
 
   const indexes = creditTransactionIndexDefinitions(schema.credit_transactions);
   const declared = indexes.get(ORG_VISIBLE_LEDGER_INDEX);
-  const hasCoveringPartialIndex =
-    declared !== undefined &&
-    declared.concurrently === true &&
-    declared.unique === false &&
-    declared.where?.sql === ORG_VISIBLE_LEDGER_PREDICATE &&
-    declared.columns.join(',') === 'organization_id,created_at,id';
+  expect(declared).toBeDefined();
+  if (!declared) throw new Error('missing visible organization ledger index');
+  expect(declared.columns).toEqual(['organization_id', 'created_at', 'id']);
+  expect(declared.unique).toBe(false);
+  expect(declared.concurrently).toBe(true);
 
-  const scanEntries = rows
-    .filter(isVisible)
-    .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id))
+  const indexEntries = rows
+    .filter(row => matchesDeclaredLedgerPredicate(declared.where?.sql ?? null, row))
+    .filter(row => row.organization_id === organizationId)
+    .sort(newestFirst)
     .slice(0, pageSize + 1);
-  expect(scanEntries).toEqual(expectedEntries);
+  expect(indexEntries).toEqual(expectedEntries);
+  // Consumption rows must never enter the partial index.
+  expect(
+    rows
+      .filter(row => matchesDeclaredLedgerPredicate(declared.where?.sql ?? null, row))
+      .filter(row => row.credit_category?.startsWith('kpo:consumption:'))
+  ).toEqual([]);
 
-  const scannedRows = hasCoveringPartialIndex && declared ? declared.columns.length : rows.length;
-  const scannedVisible = hasCoveringPartialIndex ? pageSize + 1 : visible.length;
-  const sortWork = hasCoveringPartialIndex
-    ? 0
-    : visible.length <= 1
-      ? 0
-      : visible.length * Math.ceil(Math.log2(visible.length));
-  const indexedWork = scannedRows + scannedVisible + sortWork;
-  const fullScanWork = rows.length + visible.length + sortWork;
-  const indexEntries = pageSize + 1;
-  expect(hasCoveringPartialIndex).toBe(true);
-  expect(indexEntries).toBeLessThan(visible.length);
+  const indexedWork = indexEntries.length;
+  const fullScanWork = rows.length + queryVisible.length;
   expect(indexedWork * 2).toBeLessThan(fullScanWork);
 });
 

@@ -14,6 +14,7 @@ import { useTRPC } from '@/lib/trpc';
 
 import {
   clampWindowToCoverage,
+  endOfUtcDay,
   fillDailySeries,
   isSameUtcDay,
   type UsageRange,
@@ -69,6 +70,19 @@ function scopeFilters(scope: UsageScope, window: UsageWindow) {
   };
 }
 
+type DashboardWidgetFailure = { code: string; message: string };
+
+/**
+ * Wrap a per-widget failure from the consolidated dashboard response in the
+ * tRPC client error envelope the usage error selector reads.
+ */
+function dashboardWidgetError(failure: DashboardWidgetFailure | undefined) {
+  if (failure === undefined) {
+    return null;
+  }
+  return { data: { code: failure.code, message: failure.message } };
+}
+
 function coverageHistoryPartial(
   window: UsageWindow,
   coverage: { startDate: string | null; historyIncomplete: boolean } | undefined
@@ -94,10 +108,10 @@ function coverageHistoryPartial(
  */
 export function useUsageNow(): Date {
   const { isActive } = useAppLifecycle();
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => endOfUtcDay(new Date()));
 
   const moveToCurrentDay = useCallback(() => {
-    setNow(previous => (isSameUtcDay(previous, new Date()) ? previous : new Date()));
+    setNow(previous => (isSameUtcDay(previous, new Date()) ? previous : endOfUtcDay(new Date())));
   }, []);
 
   // A resume can cross the day boundary while the midnight timer was suspended.
@@ -192,32 +206,14 @@ export function useUsageAnalytics(
   const trpc = useTRPC();
   const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
 
-  const summary = useQuery({
-    ...trpc.usageAnalytics.getSummary.queryOptions(filters),
-    ...SETTLE_WHILE_OFFLINE,
-    enabled,
-  });
-  const timeseries = useQuery({
-    ...trpc.usageAnalytics.getTimeseries.queryOptions({ ...filters, metric }),
-    ...SETTLE_WHILE_OFFLINE,
-    enabled,
-  });
-  const models = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
+  const dashboard = useQuery({
+    ...trpc.usageAnalytics.getDashboard.queryOptions({
       ...filters,
-      dimension: 'model',
-      metric: 'cost',
-      limit: 10,
-    }),
-    ...SETTLE_WHILE_OFFLINE,
-    enabled,
-  });
-  const features = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      ...filters,
-      dimension: 'feature',
-      metric: 'cost',
-      limit: 20,
+      metric,
+      modelLimit: 10,
+      featureLimit: 20,
+      includeProjectBreakdown: false,
+      includeBenchmarkCharges: false,
     }),
     ...SETTLE_WHILE_OFFLINE,
     enabled,
@@ -228,22 +224,34 @@ export function useUsageAnalytics(
     window,
     enabled
   );
-  const queries = [summary, timeseries, models, features, coverage];
+  const queries = [dashboard, coverage];
+  const data = dashboard.data;
+  const errors = data?.errors;
+  // A widget that failed carries empty placeholder data in the consolidated
+  // response; surface it as absent so each section shows its own error state.
+  const summary = errors?.summary === undefined ? data?.summary : undefined;
+  const timeseries = errors?.timeseries === undefined ? data?.timeseries : undefined;
+  const models = errors?.modelBreakdown === undefined ? data?.modelBreakdown.breakdown : undefined;
+  const features =
+    errors?.featureBreakdown === undefined ? data?.featureBreakdown.breakdown : undefined;
 
   return {
-    summary: summary.data,
+    summary,
     // The chart, and the sum of the two lists' failures, each report on their
     // own: a screen whose totals loaded can still say which section failed.
     points:
-      timeseries.data &&
-      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.data.timeseries)),
+      timeseries &&
+      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
     coverageStart,
     historyPartial,
-    models: models.data?.breakdown,
-    features: features.data?.breakdown,
-    summaryError: summary.error,
-    seriesError: timeseries.error,
-    breakdownError: models.error ?? features.error,
+    models,
+    features,
+    summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
+    seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
+    breakdownError:
+      dashboard.error ??
+      dashboardWidgetError(errors?.modelBreakdown ?? errors?.featureBreakdown) ??
+      null,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {

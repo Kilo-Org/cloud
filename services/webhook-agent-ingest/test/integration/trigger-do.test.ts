@@ -2415,6 +2415,7 @@ describe('enqueue pending recovery', () => {
       idempotencyKey?: string | null;
       triggerSource?: 'webhook' | 'scheduled';
       createdAt?: number;
+      timestamp?: string;
     }
   ): Promise<void> {
     await runInDurableObject(stub, async (_instance, state) => {
@@ -2422,7 +2423,7 @@ describe('enqueue pending recovery', () => {
         .insert(requests)
         .values({
           id: row.id,
-          timestamp: '2026-01-01T00:00:00.000Z',
+          timestamp: row.timestamp ?? '2026-01-01T00:00:00.000Z',
           created_at: row.createdAt ?? Math.floor(Date.now() / 1000),
           method: 'POST',
           path: '/webhook',
@@ -3025,5 +3026,58 @@ describe('enqueue pending recovery', () => {
       process_status: 'captured',
       enqueue_pending: 0,
     });
+  });
+
+  it('captures the next scheduled occurrence when an older completed row is still pending enqueue', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-stale-orphan';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    const completedTimestamp = '2026-01-01T00:00:00.000Z';
+    await seedRequest(stub, {
+      id: 'orphan-scheduled-completed',
+      enqueuePending: 1,
+      triggerSource: 'scheduled',
+      timestamp: completedTimestamp,
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({ last_scheduled_at: completedTimestamp })
+        .where(eq(triggerConfig.trigger_id, triggerId))
+        .run();
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-scheduled-completed')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    const scheduledRows = rows.filter(row => row.trigger_source === 'scheduled');
+    expect(scheduledRows).toHaveLength(2);
+    const next = scheduledRows.find(row => row.id !== 'orphan-scheduled-completed');
+    expect(next).toBeDefined();
+    expect(next?.method).toBe('SCHEDULED');
+    expect(next).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+      trigger_source: 'scheduled',
+    });
+    expect((await stub.getConfig())?.lastScheduledAt).toBe(next?.timestamp);
+    expect((await stub.getConfig())?.lastScheduledAt).not.toBe(completedTimestamp);
   });
 });

@@ -1491,8 +1491,16 @@ export class TriggerDO extends DurableObject<Env> {
     const orphanedEnqueues = this.getOrphanedPendingEnqueues();
     let recoveredScheduledRequestIds: string[] = [];
     if (orphanedEnqueues.length > 0) {
+      // Only a scheduled row from the occurrence this alarm is handling proves an interrupted
+      // retry. A row left pending after its alarm completed has a timestamp already recorded in
+      // `lastScheduledAt`, so the next occurrence must still be captured.
+      const lastScheduledAt = config.lastScheduledAt;
       recoveredScheduledRequestIds = orphanedEnqueues
-        .filter(row => row.triggerSource === 'scheduled')
+        .filter(
+          row =>
+            row.triggerSource === 'scheduled' &&
+            (lastScheduledAt == null || row.timestamp > lastScheduledAt)
+        )
         .map(row => row.id);
       await this.recoverPendingEnqueues(config, generation, orphanedEnqueues);
       if (this.wasDeletedSince(generation)) {
@@ -1746,9 +1754,17 @@ export class TriggerDO extends DurableObject<Env> {
     return deferred.promise;
   }
 
-  private getOrphanedPendingEnqueues(): Array<{ id: string; triggerSource: string }> {
+  private getOrphanedPendingEnqueues(): Array<{
+    id: string;
+    triggerSource: string;
+    timestamp: string;
+  }> {
     const rows = this.db
-      .select({ id: requestsTable.id, triggerSource: requestsTable.trigger_source })
+      .select({
+        id: requestsTable.id,
+        triggerSource: requestsTable.trigger_source,
+        timestamp: requestsTable.timestamp,
+      })
       .from(requestsTable)
       .where(
         and(eq(requestsTable.process_status, 'captured'), eq(requestsTable.enqueue_pending, 1))
@@ -1760,7 +1776,7 @@ export class TriggerDO extends DurableObject<Env> {
   private async recoverPendingEnqueues(
     config: TriggerConfig,
     generation: number,
-    orphaned: readonly { id: string; triggerSource: string }[]
+    orphaned: readonly { id: string; triggerSource: string; timestamp: string }[]
   ): Promise<void> {
     for (const { id: requestId } of orphaned) {
       if (this.wasDeletedSince(generation)) {

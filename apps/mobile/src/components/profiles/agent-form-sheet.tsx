@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the agent form keeps its validation, dirty check, and every field group in one sheet, so Save and the fields it saves stay together */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -113,7 +113,12 @@ export function AgentFormSheet({
   const insets = useSafeAreaInsets();
   // A slug the server already has shows on the slug field like a validation error.
   const slugConflictFromServer = saveFailure?.kind === 'slug-conflict';
-  const initial = initialAgentFormState(agent ?? undefined);
+  // The fields are seeded once at mount while the inputs stay uncontrolled, so
+  // the edit source and baseline belong to the open sheet, not the live query:
+  // a background refetch must not rewrite the title, permission notes, dirty
+  // baseline, or config merged into Save.
+  const [source] = useState(agent);
+  const [initial] = useState(() => initialAgentFormState(source ?? undefined));
   const scope = draftScope;
   const slugRef = useFormDraftRef(scope, 'slug', initial.slug);
   const nameRef = useFormDraftRef(scope, 'name', initial.name);
@@ -123,9 +128,9 @@ export function AgentFormSheet({
   const stepsRef = useFormDraftRef(scope, 'steps', initial.steps);
   const temperatureRef = useFormDraftRef(scope, 'temperature', initial.temperature);
   const topPRef = useFormDraftRef(scope, 'topP', initial.topP);
-  // The typed model is text in `modelRef`; this state exists only to derive the
-  // variant options the catalogue publishes for it.
-  const [modelValue, setModelValue] = useFormDraftState(scope, 'modelValue', initial.model);
+  // The typed model lives only in `modelRef`; this revision exists to re-derive
+  // the variant options the catalogue publishes for it after an edit.
+  const [modelRevision, setModelRevision] = useState(0);
   const [visibility, setVisibility] = useFormDraftState<AgentVisibility>(
     scope,
     'visibility',
@@ -140,10 +145,10 @@ export function AgentFormSheet({
   const [error, setError] = useState<AgentFormError | null>(null);
   // A whole-agent rule applies to every tool at once, so the per-tool switches
   // below cannot express a change to it; they render the loaded state instead.
-  const wholeToolAction = readWholeToolAction(agent?.config.permission);
+  const wholeToolAction = readWholeToolAction(source?.config.permission);
   // A switch can only say "off", so a stored per-tool `ask` or per-pattern map is
   // the only rule the row cannot show through its switch; the note names it.
-  const toolRules = readToolRules(agent?.config.permission);
+  const toolRules = readToolRules(source?.config.permission);
   const { models } = useAvailableModels(organizationId);
   const { scrollRef, fieldLayout, scrollToField } = useFormFieldScroll<
     'slug' | 'name' | 'description'
@@ -151,7 +156,13 @@ export function AgentFormSheet({
 
   const variantsFor = (model: string): readonly string[] =>
     models.find(option => option.id === model.trim())?.variants ?? [];
-  const variants = variantsFor(modelValue);
+  const variants = useMemo(
+    () => variantsFor(modelRef.current),
+    // `modelRevision` re-derives the options after each edit to the model draft;
+    // `modelRef` rebinds when `draftScope` changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- model text lives in a ref, not state
+    [models, modelRevision, modelRef]
+  );
 
   const hasUnsavedEdits = () =>
     slugRef.current !== initial.slug ||
@@ -208,7 +219,7 @@ export function AgentFormSheet({
     }
     setError(null);
     // The admission rides the save; see `instruction-form-sheet.tsx`.
-    await settleSaveAttempt(attempt, () => onSave(buildAgentPayload(state, agent?.config)));
+    await settleSaveAttempt(attempt, () => onSave(buildAgentPayload(state, source?.config)));
   };
 
   // The one refusal line: a create past the cap names the cap as a warning, and
@@ -225,7 +236,7 @@ export function AgentFormSheet({
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>
       <SheetHeader
-        title={agent === null ? t('profiles.agents.add') : agent.name}
+        title={source === null ? t('profiles.agents.add') : source.name}
         onDone={submit}
         onCancel={requestClose}
         doneLabel={t('common.save')}
@@ -310,7 +321,7 @@ export function AgentFormSheet({
           placeholder={t('profiles.agents.modelPlaceholder')}
           onChangeText={value => {
             modelRef.current = value;
-            setModelValue(value);
+            setModelRevision(revision => revision + 1);
             // Drop a stale effort value whenever the new model does not offer it.
             const next = variantsFor(value);
             setVariant(current => (next.includes(current) ? current : ''));

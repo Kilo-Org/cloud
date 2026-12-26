@@ -105,6 +105,7 @@ import {
   addSlackReactionByAccessToken,
   clearSlackBotTokenCache,
   deleteInstallationByTeamId,
+  deleteSlackAdapterInstallation,
   ensureSlackAdapterInstallation,
   getMissingSlackScopes,
   getSlackBotToken,
@@ -125,6 +126,7 @@ import {
   uninstallApp,
   upsertSlackInstallation,
   type SlackAdapterStoredInstallation,
+  type SlackCleanupContext,
 } from './slack-service';
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
@@ -213,8 +215,8 @@ describe('slack-service uninstallApp', () => {
       success: true,
     });
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
-    expect(deleteChatSdkIdentityCache).toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123', expect.any(Object));
+    expect(deleteChatSdkIdentityCache).toHaveBeenCalledWith('T123', expect.any(Object));
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
     expect(deleteChatSdkInstallation.mock.invocationCallOrder[0]).toBeLessThan(
       deleteChatSdkIdentityCache.mock.invocationCallOrder[0]
@@ -248,7 +250,7 @@ describe('slack-service uninstallApp', () => {
       uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
     ).rejects.toThrow('redis unavailable');
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123', expect.any(Object));
     expect(mockDeleteWhere).not.toHaveBeenCalled();
   });
 
@@ -260,7 +262,7 @@ describe('slack-service uninstallApp', () => {
     ).toBeLessThan(INSTALLATION_LOCK_WAIT_MS);
   });
 
-  it('bounds Chat SDK cleanup inside the locked disconnect section', async () => {
+  it('bounds Chat SDK cleanup inside the locked disconnect section and aborts it', async () => {
     jest.useFakeTimers();
     try {
       mockLimit.mockResolvedValue([buildSlackIntegration()]);
@@ -268,10 +270,14 @@ describe('slack-service uninstallApp', () => {
       const started = new Promise<void>(resolve => {
         cleanupStarted = resolve;
       });
-      const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {
-        cleanupStarted();
-        await new Promise<void>(() => {});
-      });
+      let capturedContext: SlackCleanupContext | undefined;
+      const deleteChatSdkInstallation = jest.fn(
+        async (_teamId: string, context?: SlackCleanupContext): Promise<void> => {
+          capturedContext = context;
+          cleanupStarted();
+          await new Promise<void>(() => {});
+        }
+      );
 
       const pending = uninstallApp(owner, { deleteChatSdkInstallation });
       const outcome = pending.then(
@@ -281,10 +287,13 @@ describe('slack-service uninstallApp', () => {
         (error: Error) => error
       );
       await started;
+      expect(capturedContext?.signal.aborted).toBe(false);
       await jest.advanceTimersByTimeAsync(SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS);
       const error = await outcome;
 
       expect(error.message).toBe('Slack Chat SDK cleanup exceeded its time budget');
+      expect(capturedContext?.signal.aborted).toBe(true);
+      expect(capturedContext?.deadlineMs).toEqual(expect.any(Number));
       expect(mockDeleteWhere).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
@@ -299,7 +308,7 @@ describe('slack-service uninstallApp', () => {
 
     await uninstallApp(owner, { deleteChatSdkInstallation });
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456');
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456', expect.any(Object));
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
   });
 
@@ -468,8 +477,8 @@ describe('slack-service uninstallApp', () => {
 
     await uninstallApp(owner, { deleteChatSdkInstallation });
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456');
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456', expect.any(Object));
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalledWith('T123', expect.anything());
 
     const locks = advisoryLockTexts();
     expect(locks).toHaveLength(4);
@@ -549,6 +558,87 @@ describe('slack-service uninstallApp', () => {
 
     expect(mockAuthRevoke).not.toHaveBeenCalled();
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('slack-service deleteSlackAdapterInstallation', () => {
+  const createAdapter = (stored: SlackAdapterStoredInstallation | null = null) => ({
+    getInstallation: jest.fn(async (_installationId: string) => stored),
+    setInstallation: jest.fn(async (_installationId: string, _installation: unknown) => {}),
+    deleteInstallation: jest.fn(async (_installationId: string) => {}),
+  });
+
+  beforeEach(() => {
+    clearSlackBotTokenCache();
+    mockLimit.mockReset();
+    mockTransaction.mockClear();
+    mockGetSlackCredentialByIntegrationId.mockReset();
+    mockDecryptSlackBotToken.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+      id: 'credential-1',
+      credential_version: 1,
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: null,
+      is_enterprise_install: false,
+    });
+    mockDecryptSlackBotToken.mockReturnValue('test-bot-token');
+  });
+
+  it('skips the adapter deletion when cleanup is already aborted', async () => {
+    const adapter = createAdapter();
+    const controller = new AbortController();
+    controller.abort();
+
+    await deleteSlackAdapterInstallation('T123', adapter, { signal: controller.signal });
+
+    expect(adapter.deleteInstallation).not.toHaveBeenCalled();
+    expect(adapter.getInstallation).not.toHaveBeenCalled();
+    expect(adapter.setInstallation).not.toHaveBeenCalled();
+  });
+
+  it('reconciles against the current row when an aborted deletion settles', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const deletePending = Promise.withResolvers<void>();
+    let stored: SlackAdapterStoredInstallation | null = { botToken: 'test-bot-token' };
+    const adapter = createAdapter();
+    adapter.getInstallation.mockImplementation(async () => stored);
+    adapter.setInstallation.mockImplementation(async (_installationId, installation) => {
+      stored = installation as SlackAdapterStoredInstallation;
+    });
+    adapter.deleteInstallation.mockImplementation(async () => {
+      await deletePending.promise;
+      stored = null;
+    });
+    const controller = new AbortController();
+
+    const cleanup = deleteSlackAdapterInstallation('T123', adapter, { signal: controller.signal });
+    controller.abort();
+    deletePending.resolve();
+    await cleanup;
+
+    expect(adapter.deleteInstallation).toHaveBeenCalledTimes(1);
+    expect(adapter.setInstallation).toHaveBeenCalledWith('T123', {
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+    expect(stored).toMatchObject({ botToken: 'test-bot-token', botUserId: 'U_BOT' });
+  });
+
+  it('does not reconcile when the adapter deletion finishes within the budget', async () => {
+    const adapter = createAdapter();
+
+    await deleteSlackAdapterInstallation('T123', adapter, { signal: new AbortController().signal });
+
+    expect(adapter.deleteInstallation).toHaveBeenCalledWith('T123');
+    expect(adapter.getInstallation).not.toHaveBeenCalled();
+    expect(adapter.setInstallation).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
   });
 });
 
@@ -957,7 +1047,7 @@ describe('slack-service Slack bot token cache', () => {
 
     await removeDbRowOnly(owner, { deleteChatSdkInstallation });
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123', expect.any(Object));
     expect(deleteChatSdkInstallation.mock.invocationCallOrder[0]).toBeLessThan(
       mockDeleteWhere.mock.invocationCallOrder[0]!
     );
@@ -1036,8 +1126,8 @@ describe('slack-service Slack bot token cache', () => {
 
     await removeDbRowOnly(owner, { deleteChatSdkInstallation });
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456');
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456', expect.any(Object));
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalledWith('T123', expect.anything());
 
     const locks = advisoryLockTexts();
     expect(locks).toHaveLength(4);
@@ -1271,7 +1361,7 @@ describe('slack-service deleteInstallationByTeamId', () => {
     });
 
     expect(advisoryLockTexts()).toHaveLength(1);
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123', expect.any(Object));
     expect(cleanupDepths).toEqual([1]);
     expect(lockDepth).toBe(0);
     expect(Math.max(...mockTxExecute.mock.invocationCallOrder)).toBeLessThan(

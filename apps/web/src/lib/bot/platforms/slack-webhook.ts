@@ -5,6 +5,7 @@ import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import {
   deleteInstallationByTeamId,
+  deleteSlackAdapterInstallation,
   ensureSlackAdapterInstallation,
 } from '@/lib/integrations/slack-service';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -167,7 +168,8 @@ export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter
       if (isSlackAppUninstalledPayload(payload)) {
         try {
           await deleteInstallationByTeamId(payload.team_id, {
-            deleteChatSdkInstallation: teamId => slackAdapter.deleteInstallation(teamId),
+            deleteChatSdkInstallation: (teamId, context) =>
+              deleteSlackAdapterInstallation(teamId, slackAdapter, context),
           });
           await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, payload.team_id);
         } catch (error) {

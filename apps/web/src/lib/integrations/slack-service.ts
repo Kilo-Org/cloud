@@ -86,9 +86,20 @@ export function getMissingSlackScopes(installedScopes: string[] | null): string[
 
 const SLACK_REDIRECT_URI = getPlatformOAuthCallbackUrl(PLATFORM.SLACK);
 
+/**
+ * Budget and cancellation context for one disconnect's external cleanup. The
+ * signal aborts when the cleanup deadline expires or an earlier cleanup step
+ * fails, so callbacks can stop before starting work that would outlive the
+ * locked section and reconcile anything already in flight.
+ */
+export type SlackCleanupContext = {
+  signal: AbortSignal;
+  deadlineMs: number;
+};
+
 type SlackUninstallOptions = {
-  deleteChatSdkInstallation?: (teamId: string) => Promise<void>;
-  deleteChatSdkIdentityCache?: (teamId: string) => Promise<void>;
+  deleteChatSdkInstallation?: (teamId: string, context?: SlackCleanupContext) => Promise<void>;
+  deleteChatSdkIdentityCache?: (teamId: string, context?: SlackCleanupContext) => Promise<void>;
 };
 
 function getOwnershipConditions(owner: Owner) {
@@ -972,6 +983,35 @@ export async function reconcileSlackAdapterInstallation(
 }
 
 /**
+ * Delete a workspace's Chat SDK installation for disconnect cleanup.
+ *
+ * A disconnect timeout aborts the signal and lets the database transaction roll
+ * back and release its advisory locks before an adapter deletion that was
+ * already in flight has settled. Once such an aborted deletion settles, reconcile
+ * the adapter store with the current Postgres row: a rollback row or a workspace
+ * reconnected in the meantime is restored, and an absent workspace stays removed.
+ */
+export async function deleteSlackAdapterInstallation(
+  installationId: string,
+  adapter: SlackAdapterInstallationStore,
+  context: { signal?: AbortSignal } = {}
+): Promise<void> {
+  if (context.signal?.aborted) return;
+  try {
+    await adapter.deleteInstallation(installationId);
+  } finally {
+    if (context.signal?.aborted) {
+      await reconcileSlackAdapterInstallation(installationId, adapter).catch(error => {
+        captureException(error, {
+          tags: { component: 'slack-service', op: 'reconcile-aborted-uninstall' },
+          extra: { installationId },
+        });
+      });
+    }
+  }
+}
+
+/**
  * Repair a missing or stale Chat SDK installation only when it differs from Postgres.
  * The unlocked fast path avoids a per-workspace advisory lock for the common case
  * where the adapter store already carries the current installation.
@@ -1243,7 +1283,9 @@ async function writeSlackInstallation(
  * delete), each capped at the server statement budget (1s), plus this cleanup
  * (1.5s): 2 x 1s + 1.5s = 3.5s < `INSTALLATION_LOCK_WAIT_MS` (5s), so a slow
  * state store cannot hold the pooled connection and advisory locks past a
- * concurrent caller's lock timeout.
+ * concurrent caller's lock timeout. Expiry aborts the cleanup context; callbacks
+ * stop starting new destructive work, and adapter deletions that already issued
+ * a request reconcile against the current row once they settle.
  */
 export const SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS = 1_500;
 const SLACK_UNINSTALL_CLEANUP_TIMEOUT_MESSAGE = 'Slack Chat SDK cleanup exceeded its time budget';
@@ -1254,22 +1296,31 @@ async function cleanupSlackState(
 ): Promise<void> {
   if (!options.deleteChatSdkInstallation && !options.deleteChatSdkIdentityCache) return;
 
-  const deadline = Date.now() + SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS;
+  const deadlineMs = Date.now() + SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS;
+  const controller = new AbortController();
+  const context: SlackCleanupContext = { signal: controller.signal, deadlineMs };
   const run = async (operation: () => Promise<void>): Promise<void> => {
-    const remaining = deadline - Date.now();
+    const remaining = deadlineMs - Date.now();
     if (remaining <= 0) {
       throw new Error(SLACK_UNINSTALL_CLEANUP_TIMEOUT_MESSAGE);
     }
-    await withTimeout(operation(), remaining, SLACK_UNINSTALL_CLEANUP_TIMEOUT_MESSAGE);
+    await withTimeout(operation(), remaining, SLACK_UNINSTALL_CLEANUP_TIMEOUT_MESSAGE, () =>
+      controller.abort()
+    );
   };
 
-  if (options.deleteChatSdkInstallation) {
-    const deleteInstallation = options.deleteChatSdkInstallation;
-    await run(() => deleteInstallation(teamId));
-  }
-  if (options.deleteChatSdkIdentityCache) {
-    const deleteIdentityCache = options.deleteChatSdkIdentityCache;
-    await run(() => deleteIdentityCache(teamId));
+  try {
+    if (options.deleteChatSdkInstallation) {
+      const deleteInstallation = options.deleteChatSdkInstallation;
+      await run(() => deleteInstallation(teamId, context));
+    }
+    if (options.deleteChatSdkIdentityCache) {
+      const deleteIdentityCache = options.deleteChatSdkIdentityCache;
+      await run(() => deleteIdentityCache(teamId, context));
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) controller.abort();
+    throw error;
   }
 }
 

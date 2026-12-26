@@ -12,10 +12,25 @@ jest.mock('@/lib/integrations/slack-service', () => ({
   deleteInstallationByTeamId: jest.fn(
     async (
       teamId: string,
-      options?: { deleteChatSdkInstallation?: (teamId: string) => Promise<void> }
+      options?: {
+        deleteChatSdkInstallation?: (
+          teamId: string,
+          context?: { signal: AbortSignal; deadlineMs: number }
+        ) => Promise<void>;
+      }
     ) => {
       await options?.deleteChatSdkInstallation?.(teamId);
       return { success: true, deleted: true };
+    }
+  ),
+  deleteSlackAdapterInstallation: jest.fn(
+    async (
+      teamId: string,
+      adapter: { deleteInstallation: (teamId: string) => Promise<void> },
+      context?: { signal: AbortSignal }
+    ) => {
+      if (context?.signal.aborted) return;
+      await adapter.deleteInstallation(teamId);
     }
   ),
   ensureSlackAdapterInstallation: jest.fn(async () => 'unchanged'),
@@ -29,6 +44,7 @@ import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import {
   deleteInstallationByTeamId,
+  deleteSlackAdapterInstallation,
   ensureSlackAdapterInstallation,
 } from '@/lib/integrations/slack-service';
 import { createSlackWebhookHandler } from './slack-webhook';
@@ -142,6 +158,24 @@ describe('createSlackWebhookHandler', () => {
     });
     expect(unlinkTeamKiloUsers).toHaveBeenCalled();
     expect(slackAdapter.handleWebhook).not.toHaveBeenCalled();
+  });
+
+  test('passes the cleanup context through to the adapter deletion helper', async () => {
+    const context = { signal: new AbortController().signal, deadlineMs: Date.now() + 1_500 };
+    jest.mocked(deleteInstallationByTeamId).mockImplementationOnce(async (_teamId, options) => {
+      await options?.deleteChatSdkInstallation?.('T123', context);
+      return { success: true, deleted: true };
+    });
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      event: { type: 'app_uninstalled' },
+    });
+
+    const response = await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(response.status).toBe(200);
+    expect(deleteSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter, context);
   });
 
   test('repairs the Chat SDK installation before forwarding an event', async () => {

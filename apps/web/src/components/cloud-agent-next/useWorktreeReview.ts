@@ -291,18 +291,22 @@ export function useWorktreeReview({
     retry: false,
   });
   const authoritativeSessions = sessions.isError ? [] : (sessions.data?.cliSessions ?? []);
+  const isEligibleSession = (
+    session: (typeof authoritativeSessions)[number],
+    sessionId: string | null
+  ) =>
+    session.session_id === sessionId &&
+    session.organization_id === (organizationId ?? null) &&
+    session.cloud_agent_worktree_id === worktreeId &&
+    isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
+    session.created_on_platform === 'cloud-agent-web' &&
+    !session.parent_session_id;
   const destinations = useMemo<WorktreeReviewDestination[]>(
     () =>
       enabled
         ? worktreeChats.flatMap(chat => {
-            const saved = authoritativeSessions.find(
-              session =>
-                session.session_id === chat.sessionId &&
-                session.organization_id === (organizationId ?? null) &&
-                session.cloud_agent_worktree_id === worktreeId &&
-                isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
-                session.created_on_platform === 'cloud-agent-web' &&
-                !session.parent_session_id
+            const saved = authoritativeSessions.find(session =>
+              isEligibleSession(session, chat.sessionId)
             );
             return saved?.cloud_agent_session_id && !deletingSessionIds.includes(chat.sessionId)
               ? [
@@ -841,14 +845,8 @@ export function useWorktreeReview({
         ]);
         const target =
           latestSessions.isSuccess &&
-          latestSessions.data?.cliSessions.find(
-            session =>
-              session.session_id === frozenDraft.destinationKiloSessionId &&
-              session.organization_id === (organizationId ?? null) &&
-              session.cloud_agent_worktree_id === worktreeId &&
-              isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
-              session.created_on_platform === 'cloud-agent-web' &&
-              !session.parent_session_id
+          latestSessions.data?.cliSessions.find(session =>
+            isEligibleSession(session, frozenDraft.destinationKiloSessionId)
           );
         if (!target || deletingRef.current.includes(target.session_id)) {
           return {

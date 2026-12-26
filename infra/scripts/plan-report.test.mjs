@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { UNREPORTED_ATTRIBUTES } from './plan-report.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./plan-report.mjs', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -319,8 +320,29 @@ test('undeclared drift is listed without changing state, counts, or exit code', 
             name: 'jobs',
             change: {
               actions: ['update'],
-              before: { etag: `${CANARY}_old`, untouched: CANARY },
-              after: { etag: `${CANARY}_new`, untouched: CANARY },
+              before: {
+                etag: `${CANARY}_old`,
+                password_protection: CANARY,
+                untouched: CANARY,
+              },
+              after: {
+                etag: `${CANARY}_new`,
+                password_protection: `${CANARY}_new`,
+                untouched: CANARY,
+              },
+              before_unknown: {},
+              after_unknown: {},
+            },
+          },
+          {
+            address: 'vercel_project.private',
+            mode: 'managed',
+            type: 'vercel_project',
+            name: 'private',
+            change: {
+              actions: ['update'],
+              before: { password_protection: `${CANARY}_old` },
+              after: { password_protection: `${CANARY}_new` },
               before_unknown: {},
               after_unknown: {},
             },
@@ -381,10 +403,26 @@ test('undeclared drift is listed without changing state, counts, or exit code', 
     assert.match(result.stdout, /^undeclared: 2$/m);
     assert.match(result.stdout, /^cloudflare_queue\.jobs: update \[etag\]$/m);
     assert.match(result.stdout, /^terraform_data\.gone: delete \[input\]$/m);
+    assert.equal(result.stdout.includes('password_protection'), false);
     assert.equal(result.stdout.includes(CANARY), false);
     assertNoLogsLeft(fixture);
   } finally {
     cleanup(fixture);
+  }
+});
+
+test('every Vercel ignore_changes attribute is excluded from undeclared drift', () => {
+  const dir = join(REPO_ROOT, 'infra/vercel');
+  const found = [];
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.tf'))) {
+    const text = readFileSync(join(dir, file), 'utf8').replace(/#.*$/gm, '');
+    for (const match of text.matchAll(/ignore_changes\s*=\s*\[([^\]]*)\]/g)) {
+      for (const name of match[1].split(/[,\s]+/).filter(Boolean)) found.push(name);
+    }
+  }
+  assert.ok(found.length > 0);
+  for (const name of found) {
+    assert.ok(UNREPORTED_ATTRIBUTES.has(name), `${name} missing from UNREPORTED_ATTRIBUTES`);
   }
 });
 
@@ -701,21 +739,23 @@ locals {
   }
 });
 
+const PROVIDER_OLD = `${CANARY}_provider_old`;
+const PROVIDER_NEW = `${CANARY}_provider_new`;
 const PROVIDER_SERVER = `
 const http = require('node:http');
-let object = { id: '1', name: 'x', etag: 'v1' };
+let object = { id: '1', name: 'x', etag: ${JSON.stringify(PROVIDER_OLD)} };
 http
   .createServer((req, res) => {
     let body = '';
     req.on('data', chunk => (body += chunk));
     req.on('end', () => {
       if (req.url === '/mutate') {
-        object = { ...object, etag: 'v2' };
+        object = { ...object, etag: ${JSON.stringify(PROVIDER_NEW)} };
         res.end('ok');
         return;
       }
       if (req.method === 'POST' || req.method === 'PUT') {
-        object = { ...JSON.parse(body || '{}'), id: '1', etag: 'v1' };
+        object = { ...JSON.parse(body || '{}'), id: '1', etag: ${JSON.stringify(PROVIDER_OLD)} };
       }
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify(object));
@@ -788,8 +828,7 @@ resource "restapi_object" "f" {
       );
       assert.match(result.stdout, /^undeclared: 1$/m);
       assert.match(result.stdout, /^restapi_object\.f: update \[api_data, api_response\]$/m);
-      assert.equal(result.stdout.includes('v1'), false);
-      assert.equal(result.stdout.includes('v2'), false);
+      assert.equal(result.stdout.includes(CANARY), false);
       assertNoLogsLeft(fixture);
     } finally {
       server.kill();

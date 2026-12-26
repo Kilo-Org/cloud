@@ -203,6 +203,19 @@ function printReport({ root, state, counts, lines, undeclared }) {
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+// infra/README.md promises that the Vercel access settings are never reported; infra/vercel/*.tf
+// lists these in ignore_changes, which hides the planned change but not the refresh drift.
+export const UNREPORTED_ATTRIBUTES = new Set([
+  'default_deployment_protection',
+  'options_allowlist',
+  'passport',
+  'password_protection',
+  'skew_protection',
+  'trusted_ips',
+  'trusted_sources',
+  'vercel_authentication',
+]);
+
 /** Known objects and lists appear in `after_unknown` as containers, so only a `true` leaf counts. */
 function hasUnknown(value) {
   return value === true || (Boolean(value) && Object.values(value).some(hasUnknown));
@@ -289,10 +302,14 @@ function summarizePlan(plan, keys) {
         : change.actions.filter(action => action !== 'no-op' && action !== 'read');
     if (!labels.some(label => label === 'update' || label === 'delete' || label === 'replace'))
       continue;
+    const attributes = changedAttributeNames(change).filter(
+      name => !UNREPORTED_ATTRIBUTES.has(name)
+    );
+    if (attributes.length === 0) continue;
     undeclared.push({
       address: sanitizeAddress(resource.address, keys),
       actions: labels,
-      attributes: changedAttributeNames(change),
+      attributes,
     });
   }
   if (plan.output_changes != null && !isObject(plan.output_changes))

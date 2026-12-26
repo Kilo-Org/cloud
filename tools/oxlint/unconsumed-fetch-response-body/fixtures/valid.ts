@@ -298,9 +298,72 @@ async function throwsCaughtByHandlingCatch(err: Error) {
   }
 }
 
+async function conditionalTestConsumesBody() {
+  const response = await fetch(url);
+  if (!response.ok) return (await response.text()) ? 'has-body' : 'empty';
+  return response;
+}
+
+async function guardsBodyWithImplicitElse() {
+  const response = await fetch(url);
+  if (response.body) {
+    await response.body.cancel();
+  }
+  return 'ok';
+}
+
+async function passesBodyThroughNullishCoalescing() {
+  const response = await fetch(url);
+  if (!response.ok) return readBoundedJson(response.body ?? null);
+  return response;
+}
+
+async function passesBodyThroughLogicalOr() {
+  const response = await fetch(url);
+  if (!response.ok) return readBoundedJson(response.body || null);
+  return response;
+}
+
+async function sequenceFetchesThenCancelsInDeclaration() {
+  let response: Response;
+  const done = ((response = await fetch(url)), await response.body?.cancel());
+  if (done) return 'ok';
+  return response;
+}
+
+async function labeledBreakAfterCancel(cond: boolean) {
+  const response = await fetch(url);
+  done: {
+    if (cond) {
+      await response.body?.cancel();
+      break done;
+    }
+    await response.body?.cancel();
+  }
+  return 'ok';
+}
+
+async function finalizerPureStatementBeforeCancel() {
+  const response = await fetch(url);
+  try {
+    if (!response.ok) return 'error';
+  } finally {
+    const cleanup = response.status;
+    await response.body?.cancel();
+  }
+  return response;
+}
+
 export {
   assignsResponseBeforeExit,
   cancelsBeforeEveryExit,
+  conditionalTestConsumesBody,
+  finalizerPureStatementBeforeCancel,
+  guardsBodyWithImplicitElse,
+  labeledBreakAfterCancel,
+  passesBodyThroughLogicalOr,
+  passesBodyThroughNullishCoalescing,
+  sequenceFetchesThenCancelsInDeclaration,
   cancelsOnceInDoWhileBody,
   cancelsBestEffortBeforeThrow,
   cancelsInFinallyAfterDeclaration,

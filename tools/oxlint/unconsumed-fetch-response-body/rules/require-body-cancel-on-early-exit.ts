@@ -5,24 +5,36 @@ const CONSUMED_BODY_METHODS = new Set(['json', 'text', 'arrayBuffer', 'blob', 'f
 const STREAM_CONSUME_METHODS = new Set(['pipeTo', 'pipeThrough']);
 const READER_CONSUME_METHODS = new Set(['read', 'cancel']);
 
-function unwrap(expression: ESTree.Expression): ESTree.Expression {
-  let current = expression;
+function unwrapNode(node: ESTree.Node): ESTree.Node {
+  let current = node;
   for (;;) {
     switch (current.type) {
       case 'ParenthesizedExpression':
       case 'ChainExpression':
-        current = current.expression;
+        current = (current as { expression: ESTree.Node }).expression;
         continue;
       case 'TSAsExpression':
       case 'TSTypeAssertion':
       case 'TSNonNullExpression':
       case 'TSSatisfiesExpression':
-        current = (current as { expression: ESTree.Expression }).expression;
+        current = (current as { expression: ESTree.Node }).expression;
         continue;
       default:
         return current;
     }
   }
+}
+
+function unwrap(expression: ESTree.Expression): ESTree.Expression {
+  return unwrapNode(expression) as ESTree.Expression;
+}
+
+function isOptionalMember(member: ESTree.MemberExpression): boolean {
+  return (member as { optional?: boolean }).optional === true;
+}
+
+function isOptionalCall(call: ESTree.CallExpression): boolean {
+  return (call as { optional?: boolean }).optional === true;
 }
 
 function isNode(value: unknown): value is ESTree.Node {
@@ -213,9 +225,19 @@ function argumentPassesResponse(
     );
   }
   if (target.type === 'LogicalExpression') {
-    return (
-      argumentPassesResponse(target.left, context) && argumentPassesResponse(target.right, context)
-    );
+    if (target.operator === '&&') {
+      return (
+        argumentPassesResponse(target.left, context) &&
+        argumentPassesResponse(target.right, context)
+      );
+    }
+    // `response.body ?? fallback` and `response.body || fallback` pass the
+    // body whenever it exists and only use the fallback when it is absent.
+    if (argumentPassesResponse(target.left, context)) return true;
+    if (isNullishLiteral(target.left)) {
+      return argumentPassesResponse(target.right, context);
+    }
+    return false;
   }
   if (target.type === 'SequenceExpression') {
     const last = target.expressions[target.expressions.length - 1];
@@ -239,20 +261,60 @@ function callHandlesResponse(call: ESTree.CallExpression, context: AnalysisConte
   return call.arguments.some(argument => argumentPassesResponse(argument, context));
 }
 
-/**
- * Whether evaluating the node handles the response body on every path.
- * Conditional branches require both sides and logical right-hand sides only
- * run conditionally, so neither can make a subtree safe on its own.
- */
-function nodeHandlesResponse(
-  node: ESTree.Node,
-  context: AnalysisContext,
-  seen: Set<object>
-): boolean {
-  if (isFunctionNode(node) || isClassNode(node) || seen.has(node)) return false;
-  seen.add(node);
+type ExpressionFlow = {
+  readonly unhandled: boolean;
+  readonly threwUnhandled: boolean;
+};
 
-  if (node.type === 'CallExpression' && callHandlesResponse(node, context)) return true;
+type OptionalGuardState = 'none' | 'safe' | 'unsafe';
+
+function mergeOptionalGuardState(
+  first: OptionalGuardState,
+  second: OptionalGuardState
+): OptionalGuardState {
+  if (first === 'unsafe' || second === 'unsafe') return 'unsafe';
+  if (first === 'safe' || second === 'safe') return 'safe';
+  return 'none';
+}
+
+function optionalGuardState(node: ESTree.Node, context: AnalysisContext): OptionalGuardState {
+  const target = unwrapNode(node);
+  if (target.type === 'MemberExpression') {
+    const member = target as ESTree.MemberExpression;
+    const objectState = optionalGuardState(member.object, context);
+    const selfState: OptionalGuardState = isOptionalMember(member)
+      ? isResponseValue(member.object as ESTree.Expression, context)
+        ? 'safe'
+        : 'unsafe'
+      : 'none';
+    return mergeOptionalGuardState(objectState, selfState);
+  }
+  if (target.type === 'CallExpression') {
+    const call = target as ESTree.CallExpression;
+    const calleeState = optionalGuardState(call.callee, context);
+    const selfState: OptionalGuardState = isOptionalCall(call)
+      ? isResponseValue(call.callee, context)
+        ? 'safe'
+        : 'unsafe'
+      : 'none';
+    return mergeOptionalGuardState(calleeState, selfState);
+  }
+  return 'none';
+}
+
+/**
+ * Evaluate an expression in JavaScript evaluation order, tracking whether the
+ * response body is still unhandled on normal completion and whether evaluation
+ * can throw while the body is unhandled.
+ */
+function evaluateNodeFlow(
+  node: ESTree.Node,
+  unhandled: boolean,
+  context: AnalysisContext
+): ExpressionFlow {
+  if (isFunctionNode(node) || isClassNode(node)) {
+    return { unhandled, threwUnhandled: false };
+  }
 
   switch (node.type) {
     case 'ParenthesizedExpression':
@@ -261,51 +323,249 @@ function nodeHandlesResponse(
     case 'TSTypeAssertion':
     case 'TSNonNullExpression':
     case 'TSSatisfiesExpression':
-      return nodeHandlesResponse(
-        (node as { expression: ESTree.Expression }).expression,
-        context,
-        seen
-      );
+      return evaluateNodeFlow((node as { expression: ESTree.Node }).expression, unhandled, context);
+    case 'Identifier':
+    case 'Literal':
+    case 'ThisExpression':
+    case 'Super':
+    case 'MetaProperty':
+    case 'PrivateIdentifier':
+    case 'TemplateElement':
+    case 'EmptyStatement':
+    case 'DebuggerStatement':
+      return { unhandled, threwUnhandled: false };
+    case 'SequenceExpression': {
+      const sequence = node as ESTree.SequenceExpression;
+      let state = unhandled;
+      let threw = false;
+      for (const expression of sequence.expressions) {
+        const flow = evaluateNodeFlow(expression, state, context);
+        threw = threw || flow.threwUnhandled;
+        state = flow.unhandled;
+      }
+      return { unhandled: state, threwUnhandled: threw };
+    }
     case 'ConditionalExpression': {
       const conditional = node as ESTree.ConditionalExpression;
-      return (
-        nodeHandlesResponse(conditional.consequent, context, seen) &&
-        nodeHandlesResponse(conditional.alternate, context, seen)
-      );
+      const testFlow = evaluateNodeFlow(conditional.test, unhandled, context);
+      const consequentFlow = evaluateNodeFlow(conditional.consequent, testFlow.unhandled, context);
+      const alternateFlow = evaluateNodeFlow(conditional.alternate, testFlow.unhandled, context);
+      return {
+        unhandled: consequentFlow.unhandled || alternateFlow.unhandled,
+        threwUnhandled:
+          testFlow.threwUnhandled || consequentFlow.threwUnhandled || alternateFlow.threwUnhandled,
+      };
     }
     case 'LogicalExpression': {
       const logical = node as ESTree.LogicalExpression;
-      if (nodeHandlesResponse(logical.left, context, seen)) return true;
-      if (logical.operator === '&&' && isResponseValue(logical.left, context)) {
-        return nodeHandlesResponse(logical.right, context, seen);
-      }
-      return false;
-    }
-    case 'SequenceExpression': {
-      const sequence = node as ESTree.SequenceExpression;
-      return sequence.expressions.some(expression =>
-        nodeHandlesResponse(expression, context, seen)
-      );
+      const leftFlow = evaluateNodeFlow(logical.left, unhandled, context);
+      const skipUnhandled =
+        logical.operator === '&&' && isResponseValue(logical.left, context)
+          ? false
+          : leftFlow.unhandled;
+      const rightFlow = evaluateNodeFlow(logical.right, leftFlow.unhandled, context);
+      return {
+        unhandled: skipUnhandled || rightFlow.unhandled,
+        threwUnhandled: leftFlow.threwUnhandled || rightFlow.threwUnhandled,
+      };
     }
     case 'AssignmentExpression': {
       const assignment = node as ESTree.AssignmentExpression;
-      return nodeHandlesResponse(assignment.right, context, seen);
+      const leftFlow = evaluateNodeFlow(assignment.left, unhandled, context);
+      const rightFlow = evaluateNodeFlow(assignment.right, leftFlow.unhandled, context);
+      const isLogical =
+        assignment.operator === '&&=' ||
+        assignment.operator === '||=' ||
+        assignment.operator === '??=';
+      const unhandledAfter = isLogical
+        ? leftFlow.unhandled || rightFlow.unhandled
+        : rightFlow.unhandled;
+      return {
+        unhandled: node === context.targetNode ? true : unhandledAfter,
+        threwUnhandled: leftFlow.threwUnhandled || rightFlow.threwUnhandled,
+      };
     }
-  }
-
-  const keys = context.sourceCode.visitorKeys[node.type] ?? [];
-  const record = node as unknown as Record<string, unknown>;
-  for (const key of keys) {
-    const child = record[key];
-    if (Array.isArray(child)) {
-      for (const item of child) {
-        if (isNode(item) && nodeHandlesResponse(item, context, seen)) return true;
+    case 'AwaitExpression': {
+      const argumentFlow = evaluateNodeFlow(
+        (node as ESTree.AwaitExpression).argument,
+        unhandled,
+        context
+      );
+      return {
+        unhandled: argumentFlow.unhandled,
+        threwUnhandled: argumentFlow.threwUnhandled || argumentFlow.unhandled,
+      };
+    }
+    case 'UnaryExpression':
+      return evaluateNodeFlow((node as ESTree.UnaryExpression).argument, unhandled, context);
+    case 'UpdateExpression':
+      return evaluateNodeFlow((node as ESTree.UpdateExpression).argument, unhandled, context);
+    case 'SpreadElement':
+      return evaluateNodeFlow((node as ESTree.SpreadElement).argument, unhandled, context);
+    case 'YieldExpression': {
+      const yieldExpression = node as ESTree.YieldExpression;
+      if (yieldExpression.argument === null) {
+        return { unhandled, threwUnhandled: false };
       }
-      continue;
+      return evaluateNodeFlow(yieldExpression.argument, unhandled, context);
     }
-    if (isNode(child) && nodeHandlesResponse(child, context, seen)) return true;
+    case 'Property': {
+      const property = node as ESTree.Property;
+      let state = unhandled;
+      let threw = false;
+      if (property.computed) {
+        const keyFlow = evaluateNodeFlow(property.key, state, context);
+        threw = threw || keyFlow.threwUnhandled;
+        state = keyFlow.unhandled;
+      }
+      const valueFlow = evaluateNodeFlow(property.value, state, context);
+      return {
+        unhandled: valueFlow.unhandled,
+        threwUnhandled: threw || valueFlow.threwUnhandled,
+      };
+    }
+    case 'BinaryExpression': {
+      const binary = node as ESTree.BinaryExpression;
+      const leftFlow = evaluateNodeFlow(binary.left, unhandled, context);
+      const rightFlow = evaluateNodeFlow(binary.right, leftFlow.unhandled, context);
+      return {
+        unhandled: rightFlow.unhandled,
+        threwUnhandled: leftFlow.threwUnhandled || rightFlow.threwUnhandled,
+      };
+    }
+    case 'TemplateLiteral': {
+      const template = node as ESTree.TemplateLiteral;
+      let state = unhandled;
+      let threw = false;
+      for (const expression of template.expressions) {
+        const flow = evaluateNodeFlow(expression, state, context);
+        threw = threw || flow.threwUnhandled;
+        state = flow.unhandled;
+      }
+      return { unhandled: state, threwUnhandled: threw };
+    }
+    case 'TaggedTemplateExpression': {
+      const tagged = node as ESTree.TaggedTemplateExpression;
+      const tagFlow = evaluateNodeFlow(tagged.tag, unhandled, context);
+      const templateFlow = evaluateNodeFlow(tagged.quasi, tagFlow.unhandled, context);
+      return {
+        unhandled: templateFlow.unhandled,
+        threwUnhandled:
+          tagFlow.threwUnhandled || templateFlow.threwUnhandled || templateFlow.unhandled,
+      };
+    }
+    case 'ArrayExpression': {
+      const array = node as ESTree.ArrayExpression;
+      let state = unhandled;
+      let threw = false;
+      for (const element of array.elements) {
+        if (element === null) continue;
+        const flow = evaluateNodeFlow(element, state, context);
+        threw = threw || flow.threwUnhandled;
+        state = flow.unhandled;
+      }
+      return { unhandled: state, threwUnhandled: threw };
+    }
+    case 'ObjectExpression': {
+      const object = node as ESTree.ObjectExpression;
+      let state = unhandled;
+      let threw = false;
+      for (const property of object.properties) {
+        const flow = evaluateNodeFlow(property, state, context);
+        threw = threw || flow.threwUnhandled;
+        state = flow.unhandled;
+      }
+      return { unhandled: state, threwUnhandled: threw };
+    }
+    case 'MemberExpression': {
+      const member = node as ESTree.MemberExpression;
+      const objectFlow = evaluateNodeFlow(member.object, unhandled, context);
+      const guardState: OptionalGuardState = isOptionalMember(member)
+        ? isResponseValue(member.object as ESTree.Expression, context)
+          ? 'safe'
+          : 'unsafe'
+        : 'none';
+      let propertyFlow: ExpressionFlow = {
+        unhandled: objectFlow.unhandled,
+        threwUnhandled: false,
+      };
+      if (member.computed) {
+        propertyFlow = evaluateNodeFlow(member.property, objectFlow.unhandled, context);
+      }
+      const threwUnhandled = objectFlow.threwUnhandled || propertyFlow.threwUnhandled;
+      if (guardState === 'none') {
+        return { unhandled: propertyFlow.unhandled, threwUnhandled };
+      }
+      const skipUnhandled = guardState === 'safe' ? false : objectFlow.unhandled;
+      return { unhandled: skipUnhandled || propertyFlow.unhandled, threwUnhandled };
+    }
+    case 'CallExpression': {
+      const call = node as ESTree.CallExpression;
+      const calleeFlow = evaluateNodeFlow(call.callee, unhandled, context);
+      let guardState = optionalGuardState(call.callee, context);
+      if (isOptionalCall(call)) {
+        const selfState: OptionalGuardState = isResponseValue(call.callee, context)
+          ? 'safe'
+          : 'unsafe';
+        guardState = mergeOptionalGuardState(guardState, selfState);
+      }
+      let argsState = calleeFlow.unhandled;
+      let argsThrew = false;
+      for (const argument of call.arguments) {
+        const argumentFlow = evaluateNodeFlow(argument, argsState, context);
+        argsThrew = argsThrew || argumentFlow.threwUnhandled;
+        argsState = argumentFlow.unhandled;
+      }
+      const handles = callHandlesResponse(call, context);
+      const continueUnhandled = handles ? false : argsState;
+      const threwUnhandled = calleeFlow.threwUnhandled || argsThrew || (!handles && argsState);
+      if (guardState === 'none') {
+        return { unhandled: continueUnhandled, threwUnhandled };
+      }
+      const skipUnhandled = guardState === 'safe' ? false : calleeFlow.unhandled;
+      return {
+        unhandled: skipUnhandled || continueUnhandled,
+        threwUnhandled,
+      };
+    }
+    case 'NewExpression': {
+      const newExpression = node as ESTree.NewExpression;
+      const calleeFlow = evaluateNodeFlow(newExpression.callee, unhandled, context);
+      let state = calleeFlow.unhandled;
+      let threw = calleeFlow.threwUnhandled;
+      for (const argument of newExpression.arguments) {
+        const flow = evaluateNodeFlow(argument, state, context);
+        threw = threw || flow.threwUnhandled;
+        state = flow.unhandled;
+      }
+      return { unhandled: state, threwUnhandled: threw || state };
+    }
+    case 'ImportExpression': {
+      const importExpression = node as unknown as { source: ESTree.Node };
+      const sourceFlow = evaluateNodeFlow(importExpression.source, unhandled, context);
+      return {
+        unhandled: sourceFlow.unhandled,
+        threwUnhandled: sourceFlow.threwUnhandled || sourceFlow.unhandled,
+      };
+    }
+    default: {
+      const keys = context.sourceCode.visitorKeys[node.type] ?? [];
+      const record = node as unknown as Record<string, unknown>;
+      let state = unhandled;
+      let threw = false;
+      for (const key of keys) {
+        const child = record[key];
+        const items = Array.isArray(child) ? child : [child];
+        for (const item of items) {
+          if (!isNode(item)) continue;
+          const flow = evaluateNodeFlow(item, state, context);
+          threw = threw || flow.threwUnhandled;
+          state = flow.unhandled;
+        }
+      }
+      return { unhandled: state, threwUnhandled: threw };
+    }
   }
-  return false;
 }
 
 function expressionHandlesResponse(
@@ -316,30 +576,22 @@ function expressionHandlesResponse(
   if (target.type === 'FunctionExpression' || target.type === 'ArrowFunctionExpression') {
     return false;
   }
-  return nodeHandlesResponse(target, context, new Set());
+  return !evaluateNodeFlow(target, true, context).unhandled;
 }
 
-function nodeContainsTarget(
-  node: ESTree.Node,
-  context: AnalysisContext,
-  seen: Set<object> = new Set()
+function expressionAlwaysHandlesWithoutThrow(
+  expression: ESTree.Expression,
+  context: AnalysisContext
 ): boolean {
-  if (node === context.targetNode) return true;
-  if (isFunctionNode(node) || isClassNode(node) || seen.has(node)) return false;
-  seen.add(node);
-  const keys = context.sourceCode.visitorKeys[node.type] ?? [];
-  const record = node as unknown as Record<string, unknown>;
-  for (const key of keys) {
-    const child = record[key];
-    if (Array.isArray(child)) {
-      for (const item of child) {
-        if (isNode(item) && nodeContainsTarget(item, context, seen)) return true;
-      }
-      continue;
-    }
-    if (isNode(child) && nodeContainsTarget(child, context, seen)) return true;
-  }
-  return false;
+  const flow = evaluateNodeFlow(unwrap(expression), true, context);
+  return !flow.unhandled && !flow.threwUnhandled;
+}
+
+function expressionMayThrowWhileUnhandled(
+  expression: ESTree.Expression,
+  context: AnalysisContext
+): boolean {
+  return evaluateNodeFlow(unwrap(expression), true, context).threwUnhandled;
 }
 
 function registerReaderDeclaration(
@@ -358,12 +610,22 @@ function registerReaderDeclaration(
 
 function registerReaderAssignment(expression: ESTree.Expression, context: AnalysisContext): void {
   const target = unwrap(expression);
-  if (target.type !== 'AssignmentExpression' || target.operator !== '=') return;
+  if (target.type !== 'AssignmentExpression') return;
   if (target.left.type !== 'Identifier') return;
-  const right = unwrap(target.right);
-  if (right.type !== 'CallExpression' || !isGetReaderCall(right, context)) return;
   const variable = resolveVariable(context.sourceCode, target.left as ESTree.IdentifierReference);
-  if (variable !== null) context.readerVariables.add(variable);
+  if (variable === null) return;
+  const right = unwrap(target.right);
+  if (
+    target.operator === '=' &&
+    right.type === 'CallExpression' &&
+    isGetReaderCall(right, context)
+  ) {
+    context.readerVariables.add(variable);
+    return;
+  }
+  // Reassigning a reader variable to another stream's reader (or any other
+  // value) means later reads/cancels no longer touch the response body.
+  context.readerVariables.delete(variable);
 }
 
 function expressionReturnsResponse(
@@ -473,16 +735,48 @@ function conditionBodyPresence(
   return 'unknown';
 }
 
+type LabeledBreak = {
+  readonly label: string;
+  readonly unhandled: boolean;
+};
+
 type FlowResult = {
   readonly unhandled: boolean;
   readonly fallsThrough: boolean;
   readonly breakUnhandled: boolean | null;
+  readonly continueUnhandled?: boolean;
+  readonly labeledBreaks?: readonly LabeledBreak[];
 };
 
 function mergeBreak(first: boolean | null, second: boolean | null): boolean | null {
   if (first === null) return second;
   if (second === null) return first;
   return first || second;
+}
+
+function mergeContinue(
+  first: boolean | undefined,
+  second: boolean | undefined
+): boolean | undefined {
+  if (first === undefined) return second;
+  if (second === undefined) return first;
+  return first || second;
+}
+
+function mergeLabeledBreaks(
+  first: readonly LabeledBreak[] | undefined,
+  second: readonly LabeledBreak[] | undefined
+): readonly LabeledBreak[] | undefined {
+  if (first === undefined || first.length === 0) return second;
+  if (second === undefined || second.length === 0) return first;
+  const merged = new Map<string, boolean>();
+  for (const entry of first) {
+    merged.set(entry.label, (merged.get(entry.label) ?? false) || entry.unhandled);
+  }
+  for (const entry of second) {
+    merged.set(entry.label, (merged.get(entry.label) ?? false) || entry.unhandled);
+  }
+  return [...merged.entries()].map(([label, unhandled]) => ({ label, unhandled }));
 }
 
 function mergeBranches(first: FlowResult, second: FlowResult): FlowResult {
@@ -492,6 +786,8 @@ function mergeBranches(first: FlowResult, second: FlowResult): FlowResult {
       (second.fallsThrough ? second.unhandled : false),
     fallsThrough: first.fallsThrough || second.fallsThrough,
     breakUnhandled: mergeBreak(first.breakUnhandled, second.breakUnhandled),
+    continueUnhandled: mergeContinue(first.continueUnhandled, second.continueUnhandled),
+    labeledBreaks: mergeLabeledBreaks(first.labeledBreaks, second.labeledBreaks),
   };
 }
 
@@ -503,14 +799,24 @@ function analyzeBlock(
   let currentUnhandled = unhandled;
   let fallsThrough = true;
   let breakUnhandled: boolean | null = null;
+  let continueUnhandled: boolean | undefined;
+  let labeledBreaks: readonly LabeledBreak[] | undefined;
   for (const statement of statements) {
     if (!fallsThrough) break;
     const result = analyzeStatement(statement, currentUnhandled, context);
     currentUnhandled = result.unhandled;
     fallsThrough = result.fallsThrough;
     breakUnhandled = mergeBreak(breakUnhandled, result.breakUnhandled);
+    continueUnhandled = mergeContinue(continueUnhandled, result.continueUnhandled);
+    labeledBreaks = mergeLabeledBreaks(labeledBreaks, result.labeledBreaks);
   }
-  return { unhandled: currentUnhandled, fallsThrough, breakUnhandled };
+  return {
+    unhandled: currentUnhandled,
+    fallsThrough,
+    breakUnhandled,
+    continueUnhandled,
+    labeledBreaks,
+  };
 }
 
 function stripAwait(expression: ESTree.Expression): ESTree.Expression {
@@ -540,61 +846,6 @@ function isNarrowBestEffortTry(
   // The best-effort exception handling only covers failures from the handling
   // call itself, not arguments that can throw before it runs.
   return target.arguments.every(argument => !nodeMayThrow(argument, context.sourceCode));
-}
-
-function expressionMayThrowWhileUnhandled(
-  expression: ESTree.Expression,
-  context: AnalysisContext
-): boolean {
-  const target = unwrap(expression);
-  if (!expressionHandlesResponse(target, context)) {
-    return nodeMayThrow(target, context.sourceCode);
-  }
-  switch (target.type) {
-    case 'SequenceExpression': {
-      for (const subExpression of target.expressions) {
-        if (expressionMayThrowWhileUnhandled(subExpression, context)) return true;
-        if (expressionHandlesResponse(subExpression, context)) return false;
-      }
-      return false;
-    }
-    case 'ConditionalExpression':
-      return (
-        nodeMayThrow(target.test, context.sourceCode) ||
-        expressionMayThrowWhileUnhandled(target.consequent, context) ||
-        expressionMayThrowWhileUnhandled(target.alternate, context)
-      );
-    case 'LogicalExpression': {
-      if (expressionHandlesResponse(target.left, context)) {
-        return expressionMayThrowWhileUnhandled(target.left, context);
-      }
-      return (
-        nodeMayThrow(target.left, context.sourceCode) ||
-        expressionMayThrowWhileUnhandled(target.right, context)
-      );
-    }
-    case 'AwaitExpression':
-      return expressionMayThrowWhileUnhandled(target.argument, context);
-    case 'AssignmentExpression':
-      return expressionMayThrowWhileUnhandled(target.right, context);
-    case 'CallExpression': {
-      const callee = unwrap(target.callee);
-      const calleeMayThrow =
-        callee.type === 'MemberExpression'
-          ? expressionMayThrowWhileUnhandled(unwrap(callee.object as ESTree.Expression), context) ||
-            (callee.computed && nodeMayThrow(callee.property, context.sourceCode))
-          : callee.type !== 'Identifier' && nodeMayThrow(callee, context.sourceCode);
-      if (calleeMayThrow) return true;
-      return target.arguments.some(argument =>
-        expressionMayThrowWhileUnhandled(
-          argument.type === 'SpreadElement' ? argument.argument : argument,
-          context
-        )
-      );
-    }
-    default:
-      return false;
-  }
 }
 
 function nodeMayThrow(node: ESTree.Node, sourceCode: SourceCode): boolean {
@@ -676,11 +927,9 @@ function statementAlwaysFallsThrough(node: ESTree.Node, context: AnalysisContext
       return statementAlwaysFallsThrough((node as ESTree.LabeledStatement).body, context);
     case 'IfStatement': {
       const statement = node as ESTree.IfStatement;
-      if (statement.alternate === null) return true;
-      return (
-        statementAlwaysFallsThrough(statement.consequent, context) ||
-        statementAlwaysFallsThrough(statement.alternate, context)
-      );
+      const consequentFalls = statementAlwaysFallsThrough(statement.consequent, context);
+      if (statement.alternate === null) return consequentFalls;
+      return consequentFalls && statementAlwaysFallsThrough(statement.alternate, context);
     }
     case 'TryStatement': {
       const statement = node as ESTree.TryStatement;
@@ -691,12 +940,95 @@ function statementAlwaysFallsThrough(node: ESTree.Node, context: AnalysisContext
         return false;
       }
       const blockFalls = statementAlwaysFallsThrough(statement.block, context);
-      const handlerFalls =
-        statement.handler !== null && statementAlwaysFallsThrough(statement.handler.body, context);
-      return blockFalls || handlerFalls;
+      if (statement.handler === null) return blockFalls;
+      return blockFalls && statementAlwaysFallsThrough(statement.handler.body, context);
     }
     default:
       return true;
+  }
+}
+
+function statementMayThrow(node: ESTree.Node, context: AnalysisContext): boolean {
+  switch (node.type) {
+    case 'ExpressionStatement':
+      return nodeMayThrow((node as ESTree.ExpressionStatement).expression, context.sourceCode);
+    case 'VariableDeclaration':
+      return (node as ESTree.VariableDeclaration).declarations.some(
+        declarator => declarator.init !== null && nodeMayThrow(declarator.init, context.sourceCode)
+      );
+    case 'BlockStatement':
+      return (node as ESTree.BlockStatement).body.some(statement =>
+        statementMayThrow(statement, context)
+      );
+    case 'IfStatement': {
+      const statement = node as ESTree.IfStatement;
+      return (
+        nodeMayThrow(statement.test, context.sourceCode) ||
+        statementMayThrow(statement.consequent, context) ||
+        (statement.alternate !== null && statementMayThrow(statement.alternate, context))
+      );
+    }
+    case 'LabeledStatement':
+      return statementMayThrow((node as ESTree.LabeledStatement).body, context);
+    case 'TryStatement': {
+      const statement = node as ESTree.TryStatement;
+      const finalizerThrows =
+        statement.finalizer !== null && statementMayThrow(statement.finalizer, context);
+      if (statement.handler === null) {
+        return statementMayThrow(statement.block, context) || finalizerThrows;
+      }
+      return statementMayThrow(statement.handler.body, context) || finalizerThrows;
+    }
+    case 'ReturnStatement': {
+      const argument = (node as ESTree.ReturnStatement).argument;
+      return argument !== null && nodeMayThrow(argument, context.sourceCode);
+    }
+    case 'ThrowStatement':
+      return true;
+    case 'SwitchStatement': {
+      const statement = node as ESTree.SwitchStatement;
+      return (
+        nodeMayThrow(statement.discriminant, context.sourceCode) ||
+        statement.cases.some(
+          switchCase =>
+            (switchCase.test !== null && nodeMayThrow(switchCase.test, context.sourceCode)) ||
+            switchCase.consequent.some(child => statementMayThrow(child, context))
+        )
+      );
+    }
+    case 'WhileStatement':
+    case 'DoWhileStatement': {
+      const statement = node as ESTree.WhileStatement | ESTree.DoWhileStatement;
+      return (
+        nodeMayThrow(statement.test, context.sourceCode) ||
+        statementMayThrow(statement.body, context)
+      );
+    }
+    case 'ForStatement': {
+      const statement = node as ESTree.ForStatement;
+      return (
+        (statement.init !== null &&
+          (statement.init.type === 'VariableDeclaration'
+            ? statementMayThrow(statement.init, context)
+            : nodeMayThrow(statement.init, context.sourceCode))) ||
+        (statement.test !== null && nodeMayThrow(statement.test, context.sourceCode)) ||
+        (statement.update !== null && nodeMayThrow(statement.update, context.sourceCode)) ||
+        statementMayThrow(statement.body, context)
+      );
+    }
+    case 'ForInStatement':
+    case 'ForOfStatement': {
+      const statement = node as ESTree.ForInStatement | ESTree.ForOfStatement;
+      return (
+        nodeMayThrow(statement.right, context.sourceCode) ||
+        statementMayThrow(statement.body, context)
+      );
+    }
+    case 'FunctionDeclaration':
+    case 'ClassDeclaration':
+      return false;
+    default:
+      return nodeMayThrow(node, context.sourceCode);
   }
 }
 
@@ -707,6 +1039,7 @@ function blockAlwaysHandles(
   for (const statement of statements) {
     if (statementAlwaysHandles(statement, context)) return true;
     if (!statementAlwaysFallsThrough(statement, context)) return false;
+    if (statementMayThrow(statement, context)) return false;
   }
   return false;
 }
@@ -716,22 +1049,30 @@ function statementAlwaysHandles(node: ESTree.Node, context: AnalysisContext): bo
     case 'BlockStatement':
       return blockAlwaysHandles((node as ESTree.BlockStatement).body, context);
     case 'ExpressionStatement':
-      return expressionHandlesResponse((node as ESTree.ExpressionStatement).expression, context);
+      return expressionAlwaysHandlesWithoutThrow(
+        (node as ESTree.ExpressionStatement).expression,
+        context
+      );
     case 'VariableDeclaration': {
       const declaration = node as ESTree.VariableDeclaration;
-      return declaration.declarations.some(
-        declarator =>
-          declarator.init !== null && expressionHandlesResponse(declarator.init, context)
-      );
+      for (const declarator of declaration.declarations) {
+        if (declarator.init === null) continue;
+        if (expressionAlwaysHandlesWithoutThrow(declarator.init, context)) return true;
+        if (nodeMayThrow(declarator.init, context.sourceCode)) return false;
+      }
+      return false;
     }
     case 'IfStatement': {
       const statement = node as ESTree.IfStatement;
-      if (expressionHandlesResponse(statement.test, context)) return true;
-      if (statement.alternate === null) return false;
-      return (
-        statementAlwaysHandles(statement.consequent, context) &&
-        statementAlwaysHandles(statement.alternate, context)
-      );
+      if (expressionAlwaysHandlesWithoutThrow(statement.test, context)) return true;
+      if (expressionMayThrowWhileUnhandled(statement.test, context)) return false;
+      const presence = conditionBodyPresence(statement.test, context);
+      const consequentOk =
+        presence === 'absent' || statementAlwaysHandles(statement.consequent, context);
+      const alternateOk =
+        presence === 'present' ||
+        (statement.alternate !== null && statementAlwaysHandles(statement.alternate, context));
+      return consequentOk && alternateOk;
     }
     case 'TryStatement': {
       const statement = node as ESTree.TryStatement;
@@ -748,7 +1089,11 @@ function statementAlwaysHandles(node: ESTree.Node, context: AnalysisContext): bo
     case 'ReturnStatement':
     case 'ThrowStatement': {
       const statement = node as ESTree.ReturnStatement | ESTree.ThrowStatement;
-      return statement.argument !== null && exitHandlesResponse(statement.argument, context);
+      if (statement.argument === null || !exitHandlesResponse(statement.argument, context)) {
+        return false;
+      }
+      const argumentFlow = evaluateNodeFlow(statement.argument, true, context);
+      return !argumentFlow.threwUnhandled;
     }
     case 'LabeledStatement':
       return statementAlwaysHandles((node as ESTree.LabeledStatement).body, context);
@@ -795,6 +1140,8 @@ function analyzeTryStatement(
         unhandled: false,
         fallsThrough: finalizerResult.fallsThrough,
         breakUnhandled: finalizerResult.breakUnhandled,
+        continueUnhandled: finalizerResult.continueUnhandled,
+        labeledBreaks: finalizerResult.labeledBreaks,
       };
     } finally {
       context.suppression.depth--;
@@ -821,12 +1168,22 @@ function analyzeTryStatement(
   if (node.finalizer === null) return merged;
 
   const finalizerResult = analyzeBlock(node.finalizer.body, merged.unhandled, context);
+  const finalizerFallsThrough = merged.fallsThrough && finalizerResult.fallsThrough;
   return {
     unhandled: finalizerResult.unhandled,
-    fallsThrough: merged.fallsThrough ? finalizerResult.fallsThrough : false,
-    breakUnhandled:
-      finalizerResult.breakUnhandled ??
-      (finalizerResult.fallsThrough ? merged.breakUnhandled : null),
+    fallsThrough: finalizerFallsThrough,
+    breakUnhandled: mergeBreak(
+      finalizerResult.breakUnhandled,
+      finalizerFallsThrough ? merged.breakUnhandled : null
+    ),
+    continueUnhandled: mergeContinue(
+      finalizerResult.continueUnhandled,
+      finalizerFallsThrough ? merged.continueUnhandled : undefined
+    ),
+    labeledBreaks: mergeLabeledBreaks(
+      finalizerResult.labeledBreaks,
+      finalizerFallsThrough ? merged.labeledBreaks : undefined
+    ),
   };
 }
 
@@ -835,21 +1192,34 @@ function analyzeSwitchStatement(
   unhandled: boolean,
   context: AnalysisContext
 ): FlowResult {
-  let base = unhandled;
-  if (nodeContainsTarget(node.discriminant, context)) base = true;
-  if (expressionHandlesResponse(node.discriminant, context)) base = false;
+  const discriminantFlow = evaluateNodeFlow(node.discriminant, unhandled, context);
+  if (context.throwTracking.active && discriminantFlow.threwUnhandled) {
+    context.throwTracking.hit = true;
+  }
+  let state = discriminantFlow.unhandled;
 
   const hasDefault = node.cases.some(switchCase => switchCase.test === null);
   let fallthrough: boolean | null = null;
   let afterReachable = false;
   let afterUnhandled = false;
+  let continueUnhandled: boolean | undefined;
+  let labeledBreaks: readonly LabeledBreak[] | undefined;
   for (const switchCase of node.cases) {
-    const entry = base || (fallthrough ?? false);
+    if (switchCase.test !== null) {
+      const testFlow = evaluateNodeFlow(switchCase.test, state, context);
+      if (context.throwTracking.active && testFlow.threwUnhandled) {
+        context.throwTracking.hit = true;
+      }
+      state = testFlow.unhandled;
+    }
+    const entry = state || (fallthrough ?? false);
     const result = analyzeBlock(switchCase.consequent, entry, context);
     if (result.breakUnhandled !== null) {
       afterReachable = true;
       afterUnhandled = afterUnhandled || result.breakUnhandled;
     }
+    continueUnhandled = mergeContinue(continueUnhandled, result.continueUnhandled);
+    labeledBreaks = mergeLabeledBreaks(labeledBreaks, result.labeledBreaks);
     fallthrough = result.fallsThrough ? result.unhandled : null;
   }
   if (fallthrough !== null) {
@@ -858,9 +1228,15 @@ function analyzeSwitchStatement(
   }
   if (!hasDefault) {
     afterReachable = true;
-    afterUnhandled = afterUnhandled || base;
+    afterUnhandled = afterUnhandled || state;
   }
-  return { unhandled: afterUnhandled, fallsThrough: afterReachable, breakUnhandled: null };
+  return {
+    unhandled: afterUnhandled,
+    fallsThrough: afterReachable,
+    breakUnhandled: null,
+    continueUnhandled,
+    labeledBreaks,
+  };
 }
 
 function analyzeStatement(
@@ -873,53 +1249,40 @@ function analyzeStatement(
       return analyzeBlock((node as ESTree.BlockStatement).body, unhandled, context);
     case 'ExpressionStatement': {
       const expression = (node as ESTree.ExpressionStatement).expression;
-      if (
-        context.throwTracking.active &&
-        unhandled &&
-        expressionMayThrowWhileUnhandled(expression, context)
-      ) {
+      registerReaderAssignment(expression, context);
+      const flow = evaluateNodeFlow(expression, unhandled, context);
+      if (context.throwTracking.active && flow.threwUnhandled) {
         context.throwTracking.hit = true;
       }
-      let current = unhandled;
-      registerReaderAssignment(expression, context);
-      if (nodeContainsTarget(expression, context)) current = true;
-      if (expressionHandlesResponse(expression, context)) current = false;
-      return { unhandled: current, fallsThrough: true, breakUnhandled: null };
+      return { unhandled: flow.unhandled, fallsThrough: true, breakUnhandled: null };
     }
     case 'VariableDeclaration': {
       const declaration = node as ESTree.VariableDeclaration;
       let current = unhandled;
       for (const declarator of declaration.declarations) {
-        if (declarator.init !== null) {
-          if (
-            context.throwTracking.active &&
-            current &&
-            declarator !== context.targetNode &&
-            expressionMayThrowWhileUnhandled(declarator.init, context)
-          ) {
-            context.throwTracking.hit = true;
-          }
-          registerReaderDeclaration(declarator, context);
-          if (declarator === context.targetNode || nodeContainsTarget(declarator.init, context)) {
-            current = true;
-          } else if (expressionHandlesResponse(declarator.init, context)) {
-            current = false;
-          }
+        if (declarator.init === null) continue;
+        registerReaderDeclaration(declarator, context);
+        const flow = evaluateNodeFlow(declarator.init, current, context);
+        if (context.throwTracking.active && flow.threwUnhandled) {
+          context.throwTracking.hit = true;
         }
+        current = declarator === context.targetNode ? true : flow.unhandled;
       }
       return { unhandled: current, fallsThrough: true, breakUnhandled: null };
     }
     case 'ReturnStatement':
     case 'ThrowStatement': {
-      const argument = (node as ESTree.ReturnStatement | ESTree.ThrowStatement).argument;
+      const statement = node as ESTree.ReturnStatement | ESTree.ThrowStatement;
+      const argument = statement.argument;
       const argumentHandlesResponse = exitHandlesResponse(argument, context);
-      if (
-        context.throwTracking.active &&
-        unhandled &&
-        !argumentHandlesResponse &&
-        (node.type === 'ThrowStatement' ||
-          (argument !== null && nodeMayThrow(argument, context.sourceCode)))
-      ) {
+      const argumentFlow =
+        argument !== null
+          ? evaluateNodeFlow(argument, unhandled, context)
+          : { unhandled, threwUnhandled: false };
+      const throwsWhileUnhandled =
+        argumentFlow.threwUnhandled ||
+        (node.type === 'ThrowStatement' && argumentFlow.unhandled && !argumentHandlesResponse);
+      if (context.throwTracking.active && throwsWhileUnhandled) {
         context.throwTracking.hit = true;
       }
       if (unhandled && !argumentHandlesResponse) {
@@ -931,16 +1294,11 @@ function analyzeStatement(
     }
     case 'IfStatement': {
       const statement = node as ESTree.IfStatement;
-      if (
-        context.throwTracking.active &&
-        unhandled &&
-        expressionMayThrowWhileUnhandled(statement.test, context)
-      ) {
+      const testFlow = evaluateNodeFlow(statement.test, unhandled, context);
+      if (context.throwTracking.active && testFlow.threwUnhandled) {
         context.throwTracking.hit = true;
       }
-      let base = unhandled;
-      if (nodeContainsTarget(statement.test, context)) base = true;
-      if (expressionHandlesResponse(statement.test, context)) base = false;
+      const base = testFlow.unhandled;
       const presence = conditionBodyPresence(statement.test, context);
       const consequent = analyzeStatement(
         statement.consequent,
@@ -950,54 +1308,101 @@ function analyzeStatement(
       const alternate =
         statement.alternate !== null
           ? analyzeStatement(statement.alternate, presence === 'present' ? false : base, context)
-          : { unhandled: base, fallsThrough: true, breakUnhandled: null };
+          : {
+              unhandled: presence === 'present' ? false : base,
+              fallsThrough: true,
+              breakUnhandled: null,
+            };
       return mergeBranches(consequent, alternate);
     }
     case 'TryStatement':
       return analyzeTryStatement(node as ESTree.TryStatement, unhandled, context);
-    case 'LabeledStatement':
-      return analyzeStatement((node as ESTree.LabeledStatement).body, unhandled, context);
+    case 'LabeledStatement': {
+      const labeled = node as ESTree.LabeledStatement;
+      const result = analyzeStatement(labeled.body, unhandled, context);
+      let breakUnhandled: boolean | null = null;
+      let hasBreak = false;
+      const remaining: LabeledBreak[] = [];
+      for (const entry of result.labeledBreaks ?? []) {
+        if (entry.label === labeled.label.name) {
+          hasBreak = true;
+          breakUnhandled = mergeBreak(breakUnhandled, entry.unhandled);
+        } else {
+          remaining.push(entry);
+        }
+      }
+      const bodyFallsThrough = result.fallsThrough;
+      return {
+        unhandled: (bodyFallsThrough ? result.unhandled : false) || breakUnhandled === true,
+        fallsThrough: bodyFallsThrough || hasBreak,
+        breakUnhandled: result.breakUnhandled,
+        continueUnhandled: result.continueUnhandled,
+        labeledBreaks: remaining.length > 0 ? remaining : undefined,
+      };
+    }
     case 'WhileStatement': {
       const statement = node as ESTree.WhileStatement;
-      if (
-        context.throwTracking.active &&
-        unhandled &&
-        expressionMayThrowWhileUnhandled(statement.test, context)
-      ) {
+      const initialTestFlow = evaluateNodeFlow(statement.test, unhandled, context);
+      if (context.throwTracking.active && initialTestFlow.threwUnhandled) {
         context.throwTracking.hit = true;
       }
-      let afterTest = unhandled;
-      if (nodeContainsTarget(statement.test, context)) afterTest = true;
+      const afterTest = initialTestFlow.unhandled;
       const testHandled = expressionHandlesResponse(statement.test, context);
-      if (testHandled) afterTest = false;
       const bodyResult = analyzeStatement(statement.body, afterTest, context);
-      const normalExit =
-        afterTest || (bodyResult.fallsThrough && !testHandled ? bodyResult.unhandled : false);
-      const after = normalExit || (bodyResult.breakUnhandled ?? false);
-      return { unhandled: after, fallsThrough: true, breakUnhandled: null };
+      let reachesTest = false;
+      let beforeTest = false;
+      if (bodyResult.fallsThrough) {
+        reachesTest = true;
+        beforeTest = beforeTest || bodyResult.unhandled;
+      }
+      if (bodyResult.continueUnhandled !== undefined) {
+        reachesTest = true;
+        beforeTest = beforeTest || bodyResult.continueUnhandled;
+      }
+      let backExit = false;
+      if (reachesTest && !testHandled) {
+        const backTestFlow = evaluateNodeFlow(statement.test, beforeTest, context);
+        if (context.throwTracking.active && backTestFlow.threwUnhandled) {
+          context.throwTracking.hit = true;
+        }
+        backExit = backTestFlow.unhandled;
+      }
+      const after = afterTest || backExit || (bodyResult.breakUnhandled ?? false);
+      return {
+        unhandled: after,
+        fallsThrough: true,
+        breakUnhandled: null,
+        labeledBreaks: bodyResult.labeledBreaks,
+      };
     }
     case 'DoWhileStatement': {
       const statement = node as ESTree.DoWhileStatement;
       const bodyResult = analyzeStatement(statement.body, unhandled, context);
-      const testHandled = expressionHandlesResponse(statement.test, context);
-      let conditionExit = false;
+      let reachesTest = false;
+      let beforeTest = false;
       if (bodyResult.fallsThrough) {
-        let afterBody = bodyResult.unhandled;
-        if (nodeContainsTarget(statement.test, context)) afterBody = true;
-        if (testHandled) afterBody = false;
-        if (
-          context.throwTracking.active &&
-          afterBody &&
-          !testHandled &&
-          nodeMayThrow(statement.test, context.sourceCode)
-        ) {
+        reachesTest = true;
+        beforeTest = beforeTest || bodyResult.unhandled;
+      }
+      if (bodyResult.continueUnhandled !== undefined) {
+        reachesTest = true;
+        beforeTest = beforeTest || bodyResult.continueUnhandled;
+      }
+      let conditionExit = false;
+      if (reachesTest) {
+        const testFlow = evaluateNodeFlow(statement.test, beforeTest, context);
+        if (context.throwTracking.active && testFlow.threwUnhandled) {
           context.throwTracking.hit = true;
         }
-        conditionExit = afterBody;
+        conditionExit = testFlow.unhandled;
       }
       const after = conditionExit || (bodyResult.breakUnhandled ?? false);
-      const fallsThrough = bodyResult.fallsThrough || bodyResult.breakUnhandled !== null;
-      return { unhandled: after, fallsThrough, breakUnhandled: null };
+      return {
+        unhandled: after,
+        fallsThrough: reachesTest || bodyResult.breakUnhandled !== null,
+        breakUnhandled: null,
+        labeledBreaks: bodyResult.labeledBreaks,
+      };
     }
     case 'ForStatement': {
       const statement = node as ESTree.ForStatement;
@@ -1007,98 +1412,101 @@ function analyzeStatement(
           const initResult = analyzeStatement(statement.init, state, context);
           state = initResult.unhandled;
         } else {
-          if (
-            context.throwTracking.active &&
-            state &&
-            expressionMayThrowWhileUnhandled(statement.init, context)
-          ) {
+          const initFlow = evaluateNodeFlow(statement.init, state, context);
+          if (context.throwTracking.active && initFlow.threwUnhandled) {
             context.throwTracking.hit = true;
           }
-          if (nodeContainsTarget(statement.init, context)) state = true;
-          if (expressionHandlesResponse(statement.init, context)) state = false;
+          state = initFlow.unhandled;
         }
       }
       let afterTest = state;
       let testHandled = false;
       if (statement.test !== null) {
-        if (
-          context.throwTracking.active &&
-          state &&
-          expressionMayThrowWhileUnhandled(statement.test, context)
-        ) {
+        const testFlow = evaluateNodeFlow(statement.test, state, context);
+        if (context.throwTracking.active && testFlow.threwUnhandled) {
           context.throwTracking.hit = true;
         }
-        if (nodeContainsTarget(statement.test, context)) afterTest = true;
+        afterTest = testFlow.unhandled;
         testHandled = expressionHandlesResponse(statement.test, context);
-        if (testHandled) afterTest = false;
       }
       const bodyResult = analyzeStatement(statement.body, afterTest, context);
-      let updateHandled = false;
-      let stateAfterUpdate = bodyResult.unhandled;
-      if (statement.update !== null) {
-        if (
-          context.throwTracking.active &&
-          bodyResult.fallsThrough &&
-          stateAfterUpdate &&
-          expressionMayThrowWhileUnhandled(statement.update, context)
-        ) {
+      let reachesUpdate = false;
+      let beforeUpdate = false;
+      if (bodyResult.fallsThrough) {
+        reachesUpdate = true;
+        beforeUpdate = beforeUpdate || bodyResult.unhandled;
+      }
+      if (bodyResult.continueUnhandled !== undefined) {
+        reachesUpdate = true;
+        beforeUpdate = beforeUpdate || bodyResult.continueUnhandled;
+      }
+      let afterUpdate = beforeUpdate;
+      if (reachesUpdate && statement.update !== null) {
+        const updateFlow = evaluateNodeFlow(statement.update, beforeUpdate, context);
+        if (context.throwTracking.active && updateFlow.threwUnhandled) {
           context.throwTracking.hit = true;
         }
-        if (nodeContainsTarget(statement.update, context)) stateAfterUpdate = true;
-        updateHandled = expressionHandlesResponse(statement.update, context);
-        if (updateHandled) stateAfterUpdate = false;
+        afterUpdate = updateFlow.unhandled;
       }
       let normalExit = false;
       if (statement.test !== null) {
-        normalExit = testHandled
-          ? false
-          : state || (bodyResult.fallsThrough ? stateAfterUpdate : false);
+        normalExit = afterTest || (reachesUpdate && !testHandled ? afterUpdate : false);
       }
       const after = normalExit || (bodyResult.breakUnhandled ?? false);
-      const fallsThrough = statement.test !== null || bodyResult.breakUnhandled !== null;
-      return { unhandled: after, fallsThrough, breakUnhandled: null };
+      return {
+        unhandled: after,
+        fallsThrough: statement.test !== null || bodyResult.breakUnhandled !== null,
+        breakUnhandled: null,
+        labeledBreaks: bodyResult.labeledBreaks,
+      };
     }
     case 'ForInStatement':
     case 'ForOfStatement': {
       const statement = node as ESTree.ForInStatement | ESTree.ForOfStatement;
-      if (
-        context.throwTracking.active &&
-        unhandled &&
-        expressionMayThrowWhileUnhandled(statement.right, context)
-      ) {
+      const rightFlow = evaluateNodeFlow(statement.right, unhandled, context);
+      if (context.throwTracking.active && rightFlow.threwUnhandled) {
         context.throwTracking.hit = true;
       }
-      let state = unhandled;
+      let state = rightFlow.unhandled;
       const isAsyncBodyIteration =
         node.type === 'ForOfStatement' &&
         (node as { await?: boolean }).await === true &&
         isResponseBodyMember(statement.right, context);
-      if (isAsyncBodyIteration) {
-        state = false;
-      } else {
-        if (nodeContainsTarget(statement.right, context)) state = true;
-        if (expressionHandlesResponse(statement.right, context)) state = false;
-      }
+      if (isAsyncBodyIteration) state = false;
       const bodyResult = analyzeStatement(statement.body, state, context);
-      const normalExit = state || (bodyResult.fallsThrough ? bodyResult.unhandled : false);
+      const normalExit =
+        state ||
+        (bodyResult.fallsThrough ? bodyResult.unhandled : false) ||
+        (bodyResult.continueUnhandled ?? false);
       const after = normalExit || (bodyResult.breakUnhandled ?? false);
-      return { unhandled: after, fallsThrough: true, breakUnhandled: null };
+      return {
+        unhandled: after,
+        fallsThrough: true,
+        breakUnhandled: null,
+        labeledBreaks: bodyResult.labeledBreaks,
+      };
     }
-    case 'SwitchStatement': {
-      const statement = node as ESTree.SwitchStatement;
-      if (
-        context.throwTracking.active &&
-        unhandled &&
-        expressionMayThrowWhileUnhandled(statement.discriminant, context)
-      ) {
-        context.throwTracking.hit = true;
+    case 'SwitchStatement':
+      return analyzeSwitchStatement(node as ESTree.SwitchStatement, unhandled, context);
+    case 'BreakStatement': {
+      const breakStatement = node as ESTree.BreakStatement;
+      if (breakStatement.label !== null) {
+        return {
+          unhandled,
+          fallsThrough: false,
+          breakUnhandled: null,
+          labeledBreaks: [{ label: breakStatement.label.name, unhandled }],
+        };
       }
-      return analyzeSwitchStatement(statement, unhandled, context);
-    }
-    case 'BreakStatement':
       return { unhandled, fallsThrough: false, breakUnhandled: unhandled };
+    }
     case 'ContinueStatement':
-      return { unhandled, fallsThrough: false, breakUnhandled: null };
+      return {
+        unhandled,
+        fallsThrough: false,
+        breakUnhandled: null,
+        continueUnhandled: unhandled,
+      };
     case 'FunctionDeclaration':
     case 'ClassDeclaration':
       return { unhandled, fallsThrough: true, breakUnhandled: null };

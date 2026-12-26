@@ -230,6 +230,140 @@ async function cancelArgumentThrowsBeforeCancel() {
   return 'ok';
 }
 
+async function finalizerStatementThrowsBeforeCancel() {
+  const response = await fetch(url);
+  try {
+    if (!response.ok) return 'error'; // reported
+  } finally {
+    recordAttempt();
+    await response.body?.cancel();
+  }
+  return response;
+}
+
+async function doWhileContinueSkipsCancel(skip: boolean, cond: boolean) {
+  const response = await fetch(url);
+  do {
+    if (skip) continue;
+    await response.body?.cancel();
+  } while (cond);
+  return 'failed'; // reported
+}
+
+async function forContinueSkipsCancel(skip: boolean, cond: boolean) {
+  const response = await fetch(url);
+  for (; cond;) {
+    if (skip) continue;
+    await response.body?.cancel();
+  }
+  return 'failed'; // reported
+}
+
+async function logicalAssignmentOnlyCancelsConditionally(cached: unknown) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cached ||= await response.body?.cancel();
+    return 'failed'; // reported
+  }
+  return response;
+}
+
+async function optionalCalleeSkipsHandling(helper?: (response: Response) => unknown) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    helper?.(response);
+    return 'failed'; // reported
+  }
+  return response;
+}
+
+async function optionalMemberSkipsHandling(maybe?: Record<string, unknown>) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    maybe?.[await response.body!.cancel()];
+    return 'failed'; // reported
+  }
+  return response;
+}
+
+async function arrayElementThrowsBeforeCancel() {
+  const response = await fetch(url);
+  try {
+    await Promise.all([log(response.status), response.body?.cancel()]);
+  } catch {
+    return 'fallback'; // reported
+  }
+  return 'ok';
+}
+
+async function reassignedReaderReadsOtherStream(otherStream: ReadableStream<Uint8Array>) {
+  const response = await fetch(url);
+  let reader = response.body!.getReader();
+  reader = otherStream.getReader();
+  await reader.read();
+  if (!response.ok) return 'failed'; // reported
+  return response;
+}
+
+async function switchCaseTestThrowsBeforeCancel(kind: string) {
+  const response = await fetch(url);
+  try {
+    switch (kind) {
+      case validate(kind):
+        await response.body?.cancel();
+        break;
+      default:
+        break;
+    }
+    await response.text();
+  } catch {
+    return 'fallback'; // reported
+  }
+  return 'ok';
+}
+
+async function sequenceThrowsAfterFetchAssignment() {
+  let response: Response;
+  try {
+    ((response = await fetch(url)), mayThrow());
+  } catch {
+    return 'fallback'; // reported
+  }
+  return response;
+}
+
+async function helperCalledBeforeFetchAssignment(flag: boolean) {
+  let response: Response | undefined;
+  (notify(response), (response = await fetch(url)));
+  if (flag) return 'ok'; // reported
+  return response;
+}
+
+async function labeledBreakSkipsCancel(cond: boolean) {
+  const response = await fetch(url);
+  done: {
+    if (cond) break done;
+    await response.body?.cancel();
+  }
+  return 'done'; // reported
+}
+
+async function finalizerConditionalBreakKeepsUnhandledBreak(cond: boolean, other: boolean) {
+  for (let i = 0; i < 1; i++) {
+    const response = await fetch(url);
+    try {
+      if (cond) break;
+      await response.body!.cancel();
+    } finally {
+      if (other) {
+        await response.body!.cancel();
+        break;
+      }
+    }
+  }
+  return 'done'; // reported
+}
+
 function recordAttempt() {}
 function notify(value: unknown) {}
 function log(value: unknown) {}
@@ -241,6 +375,19 @@ function formatStatus(status: number) {
 }
 
 export {
+  arrayElementThrowsBeforeCancel,
+  doWhileContinueSkipsCancel,
+  finalizerConditionalBreakKeepsUnhandledBreak,
+  finalizerStatementThrowsBeforeCancel,
+  forContinueSkipsCancel,
+  helperCalledBeforeFetchAssignment,
+  labeledBreakSkipsCancel,
+  logicalAssignmentOnlyCancelsConditionally,
+  optionalCalleeSkipsHandling,
+  optionalMemberSkipsHandling,
+  reassignedReaderReadsOtherStream,
+  sequenceThrowsAfterFetchAssignment,
+  switchCaseTestThrowsBeforeCancel,
   cancelsOnlyOneBranch,
   assignmentFormEarlyExit,
   cancelsOnlyWhenRetry,

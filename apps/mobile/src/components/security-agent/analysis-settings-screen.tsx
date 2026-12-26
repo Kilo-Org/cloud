@@ -1,4 +1,5 @@
 import {
+  type AnalysisMode,
   getSettingsDirtyState,
   isPersonalSecurityScope,
 } from '@kilocode/app-shared/security-agent';
@@ -7,10 +8,7 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import {
-  ANALYSIS_MODE_OPTIONS,
-  type AnalysisMode,
-} from '@/components/security-agent/analysis-mode-keys';
+import { ANALYSIS_MODE_OPTIONS } from '@/components/security-agent/analysis-mode-keys';
 import { SettingsRecoveryStatus } from '@/components/security-agent/settings-recovery-status';
 import { SettingsSaveButton } from '@/components/security-agent/settings-save-button';
 import { useSettingsSaveFeedback } from '@/components/security-agent/settings-save-feedback';

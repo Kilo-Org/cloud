@@ -124,7 +124,8 @@ describe('handleFactoryData', () => {
     envRestore = jest.replaceProperty(process, 'env', {
       ...process.env,
       FACTORY_ENABLED: 'false',
-      FACTORY_DATABASE_URL: 'factory-deletion-test',
+      FACTORY_DATABASE_URL: 'factory-runtime-test',
+      FACTORY_DELETION_DATABASE_URL: 'factory-deletion-test',
       FACTORY_BLOB_STORE_ID: 'store_fixture',
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool });
@@ -506,7 +507,7 @@ describe('handleFactoryData', () => {
     expect(openKFactoryDatabase).not.toHaveBeenCalled();
 
     process.env.FACTORY_BLOB_STORE_ID = 'store_fixture';
-    process.env.FACTORY_DATABASE_URL = '';
+    process.env.FACTORY_DELETION_DATABASE_URL = '';
     await expect(
       handleFactoryData({ request: requestFor(ownerId), step: step(), context: handlerContext() })
     ).resolves.toEqual({ kind: 'needs_attention', errorCode: 'configuration_missing' });
@@ -580,7 +581,7 @@ describe('handleFactoryData', () => {
     }
   });
 
-  it('keeps all rows when a blob delete fails and completes on retry', async () => {
+  it('keeps blob metadata rows when a blob delete fails and completes on retry', async () => {
     const owner = await seedOwner(`retry-${randomUUID()}`);
     const firstKey = owner.blobKeys[0];
     if (!firstKey) throw new Error('Expected a Factory blob key');
@@ -599,26 +600,35 @@ describe('handleFactoryData', () => {
     jest.mocked(kfactoryBlobStore).mockResolvedValue(memory.store);
     const before = await countOwnerRows(owner);
 
+    const beforeRows = Object.values(before).reduce((sum, count) => sum + count, 0);
     const first = await handleFactoryData({
       request: requestFor(owner.ownerId),
       step: step(),
       context: handlerContext(),
     });
-    expect(first).toEqual({
+    expect(first).toMatchObject({
       kind: 'retry',
       errorCode: 'factory_blob_delete_failed',
       httpStatusClass: 'error',
     });
+    if (first.kind !== 'retry') throw new Error('Expected retry outcome');
+    expect(first.progress?.processed_count ?? 0).toBeGreaterThan(0);
     expect(JSON.stringify(first)).not.toContain(owner.ownerId);
     expect(memory.objects.has(firstKey)).toBe(false);
-    await expect(countOwnerRows(owner)).resolves.toEqual(before);
+    const afterFailure = await countOwnerRows(owner);
+    expect(afterFailure.instruction_versions).toBe(0);
+    expect(afterFailure.attempt_instructions).toBe(0);
+    expect(afterFailure.content_versions).toBeGreaterThan(0);
 
     const retry = await handleFactoryData({
       request: requestFor(owner.ownerId),
-      step: step(),
+      step: step(first.progress ?? {}),
       context: handlerContext(),
     });
-    expect(retry.kind).toBe('succeeded');
+    expect(retry).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: beforeRows },
+    });
     await expect(countOwnerRows(owner)).resolves.toEqual(
       Object.fromEntries(FACTORY_TABLES.map(table => [table, 0]))
     );
@@ -656,7 +666,6 @@ describe('handleFactoryData', () => {
       },
     });
     jest.mocked(kfactoryBlobStore).mockResolvedValue(memory.store);
-    const before = await countOwnerRows(owner);
 
     const outcome = await handleFactoryData({
       request: requestFor(owner.ownerId),
@@ -664,12 +673,65 @@ describe('handleFactoryData', () => {
       context: handlerContext(),
     });
 
-    expect(outcome).toEqual({
+    expect(outcome).toMatchObject({
       kind: 'retry',
       errorCode: 'factory_blob_delete_failed',
       httpStatusClass: 'error',
     });
-    await expect(countOwnerRows(owner)).resolves.toEqual(before);
+    if (outcome.kind !== 'retry') throw new Error('Expected retry outcome');
+    expect(outcome.progress?.processed_count ?? 0).toBeGreaterThan(0);
+    const afterFailure = await countOwnerRows(owner);
+    expect(afterFailure.content_versions).toBeGreaterThan(0);
+    expect(afterFailure.instruction_versions).toBeGreaterThan(0);
+  });
+
+  it('commits bounded batches and continues when the handler signal fires', async () => {
+    const owner = await seedOwner(`batching-${randomUUID()}`);
+    const allBlobKeys = [...owner.blobKeys];
+    for (let index = 0; index < 100; index++) {
+      await insertContent(owner.ownerId, randomUUID(), allBlobKeys);
+    }
+    const memory = memoryStore();
+    for (const key of allBlobKeys) memory.objects.set(key, 'sensitive factory content');
+    jest.mocked(kfactoryBlobStore).mockResolvedValue(memory.store);
+    const before = await countOwnerRows(owner);
+    const beforeRows = Object.values(before).reduce((sum, count) => sum + count, 0);
+
+    const controller = new AbortController();
+    let deleteCalls = 0;
+    const originalDelete = memory.store.delete;
+    memory.store.delete = async key => {
+      await originalDelete(key);
+      deleteCalls++;
+      if (deleteCalls === 100) controller.abort();
+    };
+
+    const first = await handleFactoryData({
+      request: requestFor(owner.ownerId),
+      step: step(),
+      context: handlerContext({ signal: controller.signal }),
+    });
+    expect(first).toMatchObject({ kind: 'continue' });
+    if (first.kind !== 'continue') throw new Error('Expected continue outcome');
+    expect(first.progress?.processed_count ?? 0).toBeGreaterThan(0);
+    expect(first.progress?.processed_count ?? 0).toBeLessThan(beforeRows);
+    expect(JSON.stringify(first)).not.toContain(owner.ownerId);
+
+    const retry = await handleFactoryData({
+      request: requestFor(owner.ownerId),
+      step: step(first.progress ?? {}),
+      context: handlerContext(),
+    });
+    expect(retry).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: beforeRows },
+    });
+    await expect(countOwnerRows(owner)).resolves.toEqual(
+      Object.fromEntries(FACTORY_TABLES.map(table => [table, 0]))
+    );
+    for (const key of allBlobKeys) {
+      expect(memory.objects.has(key)).toBe(false);
+    }
   });
 
   it('returns not_applicable when the user has no Factory data', async () => {

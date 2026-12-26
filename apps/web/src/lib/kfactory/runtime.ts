@@ -16,7 +16,11 @@ import * as kfactoryTasks from './tasks';
 import * as kfactoryTransitions from './transitions';
 import { readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
-import { eraseKFactoryOwner, type KFactoryOwnerErasureResult } from './erase-owner';
+import {
+  eraseKFactoryOwner,
+  type KFactoryOwnerErasureOptions,
+  type KFactoryOwnerErasureResult,
+} from './erase-owner';
 import {
   artifactAcknowledgments,
   artifactAcceptances,
@@ -82,19 +86,26 @@ type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
   activeOperations: number;
 };
 
-let database: KFactoryDatabasePool | undefined;
+type KFactoryDatabasePoolSlot = {
+  pool?: KFactoryDatabasePool;
+};
 
-function closeRetiredPool(retired: KFactoryDatabasePool) {
-  if (retired === database || retired.activeOperations > 0) return;
+const runtimeDatabasePool: KFactoryDatabasePoolSlot = {};
+const deletionDatabasePool: KFactoryDatabasePoolSlot = {};
+
+function closeRetiredPool(slot: KFactoryDatabasePoolSlot, retired: KFactoryDatabasePool) {
+  if (retired === slot.pool || retired.activeOperations > 0) return;
   void retired.pool
     .end()
     .catch(() => console.warn('Could not close retired KFactory database pool'));
 }
 
-async function readKFactoryDatabaseUrl(): Promise<string> {
+type KFactoryDatabaseSecretName = 'FACTORY_DATABASE_URL' | 'FACTORY_DELETION_DATABASE_URL';
+
+async function readKFactoryDatabaseUrl(secretName: KFactoryDatabaseSecretName): Promise<string> {
   let connectionString: string;
   try {
-    connectionString = await readServerSecret('FACTORY_DATABASE_URL');
+    connectionString = await readServerSecret(secretName);
   } catch (error) {
     const missingConfiguration =
       error instanceof Error && /missing|not[_ ]granted|denied|not configured/i.test(error.message);
@@ -112,12 +123,14 @@ async function readKFactoryDatabaseUrl(): Promise<string> {
   return connectionString;
 }
 
-async function withKFactoryDatabaseUrl<T>(
+async function withKFactoryDatabasePool<T>(
+  slot: KFactoryDatabasePoolSlot,
   connectionString: string,
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
-  if (database?.connectionString !== connectionString) {
-    const previous = database;
+  let current = slot.pool;
+  if (!current || current.connectionString !== connectionString) {
+    const previous = current;
     let opened: ReturnType<typeof openKFactoryDatabase>;
     try {
       opened = openKFactoryDatabase(connectionString);
@@ -125,24 +138,29 @@ async function withKFactoryDatabaseUrl<T>(
       throw new KFactoryConfigurationError('KFactory database is not configured', { cause: error });
     }
     if (process.env.VERCEL === '1') attachDatabasePool(opened.pool);
-    database = { ...opened, connectionString, activeOperations: 0 };
-    if (previous) closeRetiredPool(previous);
+    current = { ...opened, connectionString, activeOperations: 0 };
+    slot.pool = current;
+    if (previous) closeRetiredPool(slot, previous);
   }
 
-  const current = database;
-  current.activeOperations++;
+  const active = current;
+  active.activeOperations++;
   try {
-    return await operation(current.db);
+    return await operation(active.db);
   } finally {
-    current.activeOperations--;
-    closeRetiredPool(current);
+    active.activeOperations--;
+    closeRetiredPool(slot, active);
   }
 }
 
 async function withKFactoryDatabaseConnection<T>(
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
-  return withKFactoryDatabaseUrl(await readKFactoryDatabaseUrl(), operation);
+  return withKFactoryDatabasePool(
+    runtimeDatabasePool,
+    await readKFactoryDatabaseUrl('FACTORY_DATABASE_URL'),
+    operation
+  );
 }
 
 export async function withKFactoryDatabase<T>(
@@ -165,9 +183,9 @@ function isKFactoryBlobConfigurationError(error: unknown): boolean {
  */
 export async function eraseKFactoryOwnerData(
   ownerId: string,
-  options: { signal?: AbortSignal } = {}
+  options: KFactoryOwnerErasureOptions = {}
 ): Promise<KFactoryOwnerErasureResult> {
-  const connectionString = await readKFactoryDatabaseUrl();
+  const connectionString = await readKFactoryDatabaseUrl('FACTORY_DELETION_DATABASE_URL');
   let store: Awaited<ReturnType<typeof kfactoryBlobStore>>;
   try {
     store = await kfactoryBlobStore();
@@ -177,7 +195,7 @@ export async function eraseKFactoryOwnerData(
     }
     throw error;
   }
-  return withKFactoryDatabaseUrl(connectionString, db =>
+  return withKFactoryDatabasePool(deletionDatabasePool, connectionString, db =>
     eraseKFactoryOwner(db, store, ownerId, options)
   );
 }

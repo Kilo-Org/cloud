@@ -5815,6 +5815,95 @@ describe('KFactory storage with real PostgreSQL', () => {
       await client!.query(`DROP ROLE ${role}`);
     }
   });
+
+  it('applies the documented factory_deletion grants for bounded owner erasure', async () => {
+    const docs = readFileSync(
+      path.resolve(__dirname, '../../../../..', 'docs/kfactory-operations.md'),
+      'utf8'
+    );
+    const block = [...docs.matchAll(/```sql\n([\s\S]*?)```/g)]
+      .map(match => match[1] ?? '')
+      .find(sqlBlock => sqlBlock.includes('factory_deletion'));
+    if (!block) throw new Error('KFactory deletion grants SQL block is missing');
+    const role = `factory_deletion_test_${randomUUID().replaceAll('-', '')}`;
+    const statements = block
+      .split(';')
+      .map(statement => statement.trim())
+      .filter(Boolean)
+      .filter(statement => !statement.includes('DATABASE'))
+      .filter(statement => !statement.includes('SCHEMA public'))
+      .map(statement => statement.replaceAll('factory_deletion', role));
+    expect(statements.length).toBeGreaterThan(20);
+
+    await client!.query(`CREATE ROLE ${role} NOLOGIN`);
+    try {
+      for (const statement of statements) await client!.query(statement);
+      const tables = await client!.query<{ table_name: string }>(
+        "select table_name from information_schema.tables where table_schema = 'factory' and table_type = 'BASE TABLE' order by table_name"
+      );
+      expect(tables.rows.length).toBeGreaterThanOrEqual(30);
+      for (const { table_name: tableName } of tables.rows) {
+        const privileges = await client!.query<{
+          can_select: boolean;
+          can_delete: boolean;
+          can_insert: boolean;
+          can_update: boolean;
+        }>(
+          `select has_table_privilege($1, $2, 'SELECT') as can_select,
+                  has_table_privilege($1, $2, 'DELETE') as can_delete,
+                  has_table_privilege($1, $2, 'INSERT') as can_insert,
+                  has_table_privilege($1, $2, 'UPDATE') as can_update`,
+          [role, `factory.${tableName}`]
+        );
+        expect(privileges.rows[0]).toEqual({
+          can_select: true,
+          can_delete: true,
+          can_insert: false,
+          can_update: false,
+        });
+      }
+      await expect(
+        client!.query(
+          "select has_table_privilege($1, 'factory_migrations.__drizzle_migrations', 'SELECT') as allowed",
+          [role]
+        )
+      ).resolves.toMatchObject({ rows: [{ allowed: false }] });
+
+      const contentId = randomUUID();
+      await client!.query(
+        "insert into factory.access_grants (user_id, role) values ('deletion-owner', 'factory_user')"
+      );
+      await client!.query(
+        'insert into factory.content_versions (id, owner_id, object_key) values ($1, $2, $3)',
+        [contentId, 'deletion-owner', `content/${contentId}`]
+      );
+      await client!.query(`SET ROLE ${role}`);
+      try {
+        await client!.query("delete from factory.access_grants where user_id = 'deletion-owner'");
+        await client!.query('delete from factory.content_versions where id = $1', [contentId]);
+        await expect(
+          client!.query(
+            "insert into factory.access_grants (user_id, role) values ('deletion-owner', 'factory_user')"
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query(
+            "update factory.access_grants set role = 'factory_user' where user_id = 'deletion-owner'"
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('create table factory.deletion_unauthorized_test (id int)')
+        ).rejects.toThrow(/permission denied/);
+      } finally {
+        await client!.query('RESET ROLE');
+      }
+    } finally {
+      await client!.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM ${role}`);
+      await client!.query(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA factory FROM ${role}`);
+      await client!.query(`REVOKE ALL PRIVILEGES ON SCHEMA factory FROM ${role}`);
+      await client!.query(`DROP ROLE ${role}`);
+    }
+  });
 });
 
 it('uses verified TLS remotely without trusting parameters that can redirect the KFactory connection', () => {

@@ -52,6 +52,12 @@ function erasureErrorCode(error: unknown): string | undefined {
   return typeof error.code === 'string' ? error.code : undefined;
 }
 
+function partialDeletedRows(error: unknown): number {
+  if (!error || typeof error !== 'object' || !('deletedRows' in error)) return 0;
+  const value = (error as { deletedRows?: unknown }).deletedRows;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function erasureFailureOutcome(
   error: unknown,
   progress: UserDeletionTaskProgress | undefined
@@ -94,12 +100,20 @@ export const handleFactoryData: DeletionHandler = async ({ request, step, contex
 
   const priorProgress = startedProgress(persistedProgress);
   try {
-    const result = await eraseKFactoryOwnerData(userId, { signal: context.signal });
+    const result = await eraseKFactoryOwnerData(userId, {
+      signal: context.signal,
+      remainingMs: context.remainingMs,
+    });
+    const progress =
+      result.deletedRows > 0
+        ? incrementProcessed(persistedProgress, result.deletedRows)
+        : persistedProgress;
+    if (!result.completed) {
+      const started = startedProgress(progress);
+      return started ? { kind: 'continue', progress: started } : { kind: 'continue' };
+    }
     if (result.deletedRows > 0) {
-      return {
-        kind: 'succeeded',
-        progress: incrementProcessed(persistedProgress, result.deletedRows),
-      };
+      return { kind: 'succeeded', progress };
     }
     if (result.deletedBlobs > 0) {
       return (persistedProgress.processed_count ?? 0) > 0
@@ -110,6 +124,9 @@ export const handleFactoryData: DeletionHandler = async ({ request, step, contex
       ? { kind: 'succeeded', progress: persistedProgress }
       : { kind: 'not_applicable' };
   } catch (error) {
-    return erasureFailureOutcome(error, priorProgress);
+    const partialRows = partialDeletedRows(error);
+    const progress =
+      partialRows > 0 ? incrementProcessed(persistedProgress, partialRows) : priorProgress;
+    return erasureFailureOutcome(error, progress);
   }
 };

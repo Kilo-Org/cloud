@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- sorting, query parsing and breakdown href contracts share one suite */
 import { describe, expect, it } from 'vitest';
 
 import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
@@ -279,6 +280,14 @@ describe('usage breakdown query params', () => {
     }
   });
 
+  it('round-trips an optional scope token and keeps defaults clean', () => {
+    expect(serializeUsageBreakdownQuery(params)).not.toContain('scope=');
+    const withScope = { ...params, scope: 'org-1' };
+    expect(parseSerialized(serializeUsageBreakdownQuery(withScope))).toEqual(withScope);
+    expect(parseUsageBreakdownQuery({ scope: ['org-1', 'org-2'] }).scope).toBe('org-1');
+    expect(parseUsageBreakdownQuery({ scope: [''] })).toEqual(defaults);
+  });
+
   it('builds personal and organization hrefs carrying the organization scope', () => {
     expect(buildUsageBreakdownHref({ kind: 'personal' }, params)).toContain(
       '/(app)/usage-breakdown?range=7d&dimension=model'
@@ -289,6 +298,49 @@ describe('usage breakdown query params', () => {
     );
     expect(orgHref).toContain('/(app)/(tabs)/(3_profile)/organization/usage-breakdown?');
     expect(orgHref).toContain('&org=org%201');
+    expect(orgHref).not.toContain('scope=');
+  });
+
+  it('preserves non-default personal selections on the personal breakdown route', () => {
+    const allUsage = buildUsageBreakdownHref({ kind: 'personal', includeOrgs: true }, params);
+    expect(allUsage).toContain('/(app)/usage-breakdown?');
+    expect(allUsage).toContain('&scope=all-usage');
+    expect(allUsage).not.toContain('org=');
+    const organization = buildUsageBreakdownHref(
+      { kind: 'personal', includeOrgs: true, organizationId: 'org-2' },
+      params
+    );
+    expect(organization).toContain('/(app)/usage-breakdown?');
+    expect(organization).toContain('&scope=org-2');
+    expect(organization).not.toContain('org=');
+  });
+
+  it('keeps &org= anchored to the page organization while carrying the selected scope', () => {
+    const self = buildUsageBreakdownHref(
+      { kind: 'organization', organizationId: 'org-page', orgWide: false },
+      params,
+      { pageOrganizationId: 'org-page' }
+    );
+    expect(self).toContain('&scope=self');
+    expect(self).toContain('&org=org-page');
+
+    const child = buildUsageBreakdownHref(
+      { kind: 'organization', organizationId: 'org-child', orgWide: true },
+      params,
+      { pageOrganizationId: 'org-page' }
+    );
+    expect(child).toContain('&scope=org-child');
+    expect(child).toContain('&org=org-page');
+    expect(child).not.toContain('org=org-child');
+
+    const allOrganizations = buildUsageBreakdownHref(
+      { kind: 'all-organizations', organizationIds: ['org-page', 'org-child'] },
+      params,
+      { pageOrganizationId: 'org-page' }
+    );
+    expect(allOrganizations).toContain('&scope=all-orgs');
+    expect(allOrganizations).toContain('&org=org-page');
+    expect(allOrganizations).not.toContain('org=org-child');
   });
 });
 

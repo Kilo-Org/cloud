@@ -4974,7 +4974,8 @@
       "unassignedMember": "Ikke tilordnet",
       "page": "Side {{page}} · Opptil 100 rader",
       "previous": "Forrige",
-      "next": "Neste"
+      "next": "Neste",
+      "selectOneOrg": "Velg én organisasjon for å undersøke compute-kostnadene."
     },
     "filters": {
       "title": "Filtrer forbruket",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kostnad (USD)",
       "rowSummary": "{{requests}} forespørsler · {{tokens}}",
       "emptyTitle": "Ingen forbruksdata"
+    },
+    "scope": {
+      "title": "Omfang",
+      "allUsage": "Alt forbruk",
+      "myUsage": "Mitt forbruk",
+      "allOrganizations": "Alle organisasjoner",
+      "myUsageNotice": "Du ser Mitt forbruk i {{organization}}.",
+      "thisOrganization": "denne organisasjonen",
+      "viewOrgWide": "Vis forbruk for hele organisasjonen"
     }
   },
   "integrations": {

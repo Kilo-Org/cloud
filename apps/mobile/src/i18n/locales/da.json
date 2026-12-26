@@ -4974,7 +4974,8 @@
       "unassignedMember": "Ikke tildelt",
       "page": "Side {{page}} · Op til 100 rækker",
       "previous": "Forrige",
-      "next": "Næste"
+      "next": "Næste",
+      "selectOneOrg": "Vælg én organisation for at se dens beregningsudgifter."
     },
     "filters": {
       "title": "Filtrér forbrug",
@@ -5013,6 +5014,15 @@
       "csvCost": "Pris (USD)",
       "rowSummary": "{{requests}} anmodninger · {{tokens}}",
       "emptyTitle": "Ingen forbrugsdata"
+    },
+    "scope": {
+      "title": "Omfang",
+      "allUsage": "Alt forbrug",
+      "myUsage": "Mit forbrug",
+      "allOrganizations": "Alle organisationer",
+      "myUsageNotice": "Du ser Mit forbrug i {{organization}}.",
+      "thisOrganization": "denne organisation",
+      "viewOrgWide": "Se forbrug for hele organisationen"
     }
   },
   "integrations": {

@@ -4974,7 +4974,8 @@
       "unassignedMember": "E pacaktuar",
       "page": "Faqja {{page}} · Deri në 100 rreshta",
       "previous": "E mëparshme",
-      "next": "Tjetra"
+      "next": "Tjetra",
+      "selectOneOrg": "Zgjidhni një organizatë për të inspektuar tarifat e saj të llogaritjes."
     },
     "filters": {
       "title": "Filtro përdorimin",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kosto (USD)",
       "rowSummary": "{{requests}} kërkesa · {{tokens}}",
       "emptyTitle": "Nuk ka të dhëna përdorimi"
+    },
+    "scope": {
+      "title": "Shtrirja",
+      "allUsage": "I gjithë përdorimi",
+      "myUsage": "Përdorimi im",
+      "allOrganizations": "Të gjitha organizatat",
+      "myUsageNotice": "Po shihni Përdorimin tim në {{organization}}.",
+      "thisOrganization": "këtë organizatë",
+      "viewOrgWide": "Shiko përdorimin e të gjithë organizatës"
     }
   },
   "integrations": {

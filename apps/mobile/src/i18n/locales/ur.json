@@ -4974,7 +4974,8 @@
       "unassignedMember": "غیر مختص",
       "page": "صفحہ {{page}} · زیادہ سے زیادہ 100 قطاریں",
       "previous": "پچھلا",
-      "next": "اگلا"
+      "next": "اگلا",
+      "selectOneOrg": "اس کے کمپیوٹ چارجز دیکھنے کے لیے ایک تنظیم منتخب کریں۔"
     },
     "filters": {
       "title": "استعمال فلٹر کریں",
@@ -5013,6 +5014,15 @@
       "csvCost": "لاگت (USD)",
       "rowSummary": "{{requests}} درخواستیں · {{tokens}}",
       "emptyTitle": "کوئی استعمال کا ڈیٹا نہیں"
+    },
+    "scope": {
+      "title": "دائرہ",
+      "allUsage": "تمام استعمال",
+      "myUsage": "میرا استعمال",
+      "allOrganizations": "تمام تنظیمیں",
+      "myUsageNotice": "آپ {{organization}} میں میرا استعمال دیکھ رہے ہیں۔",
+      "thisOrganization": "یہ تنظیم",
+      "viewOrgWide": "تنظیم بھر کا استعمال دیکھیں"
     }
   },
   "integrations": {

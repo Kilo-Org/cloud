@@ -4975,7 +4975,8 @@
       "unassignedMember": "असाइन नहीं किया गया",
       "page": "पृष्ठ {{page}} · अधिकतम 100 पंक्तियाँ",
       "previous": "पिछला",
-      "next": "अगला"
+      "next": "अगला",
+      "selectOneOrg": "इसके कंप्यूट शुल्क देखने के लिए एक संगठन चुनें।"
     },
     "filters": {
       "title": "उपयोग फ़िल्टर करें",
@@ -5014,6 +5015,15 @@
       "csvCost": "लागत (USD)",
       "rowSummary": "{{requests}} अनुरोध · {{tokens}}",
       "emptyTitle": "कोई उपयोग डेटा नहीं"
+    },
+    "scope": {
+      "title": "दायरा",
+      "allUsage": "सभी उपयोग",
+      "myUsage": "मेरा उपयोग",
+      "allOrganizations": "सभी संगठन",
+      "myUsageNotice": "आप {{organization}} में अपना उपयोग देख रहे हैं।",
+      "thisOrganization": "इस संगठन",
+      "viewOrgWide": "संगठन-व्यापी उपयोग देखें"
     }
   },
   "integrations": {

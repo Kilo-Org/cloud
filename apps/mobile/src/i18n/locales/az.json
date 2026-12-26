@@ -4974,7 +4974,8 @@
       "unassignedMember": "Təyin edilməyib",
       "page": "Səhifə {{page}} · 100 sətirə qədər",
       "previous": "Əvvəlki",
-      "next": "Növbəti"
+      "next": "Növbəti",
+      "selectOneOrg": "Hesablama xərclərini yoxlamaq üçün bir təşkilat seçin."
     },
     "filters": {
       "title": "İstifadəni filtrlə",
@@ -5013,6 +5014,15 @@
       "csvCost": "Xərc (USD)",
       "rowSummary": "{{requests}} sorğu · {{tokens}}",
       "emptyTitle": "İstifadə məlumatı yoxdur"
+    },
+    "scope": {
+      "title": "Əhatə",
+      "allUsage": "Bütün istifadə",
+      "myUsage": "Mənim istifadəm",
+      "allOrganizations": "Bütün təşkilatlar",
+      "myUsageNotice": "Siz {{organization}} təşkilatında Mənim istifadəm görünüşünə baxırsınız.",
+      "thisOrganization": "bu təşkilat",
+      "viewOrgWide": "Təşkilat üzrə istifadəyə baxın"
     }
   },
   "integrations": {

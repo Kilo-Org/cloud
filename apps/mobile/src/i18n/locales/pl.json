@@ -5162,7 +5162,8 @@
       "unassignedMember": "Nieprzypisany",
       "page": "Strona {{page}} · Do 100 wierszy",
       "previous": "Poprzednia",
-      "next": "Następna"
+      "next": "Następna",
+      "selectOneOrg": "Wybierz jedną organizację, aby sprawdzić jej opłaty za obliczenia."
     },
     "filters": {
       "title": "Filtry użycia",
@@ -5201,6 +5202,15 @@
       "csvCost": "Koszt (USD)",
       "rowSummary": "{{requests}} żądań · {{tokens}}",
       "emptyTitle": "Brak danych o użyciu"
+    },
+    "scope": {
+      "title": "Zakres",
+      "allUsage": "Całe użycie",
+      "myUsage": "Moje użycie",
+      "allOrganizations": "Wszystkie organizacje",
+      "myUsageNotice": "Widzisz swoje użycie w {{organization}}.",
+      "thisOrganization": "tej organizacji",
+      "viewOrgWide": "Wyświetl użycie całej organizacji"
     }
   },
   "integrations": {

@@ -33,6 +33,7 @@ import { tabEntryA11y } from '@/lib/a11y/tab-entry';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
+import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import {
   isMoneyRole,
   useOrgBoundary,
@@ -71,6 +72,14 @@ import {
   usageScopeKey,
 } from './usage-filters';
 import {
+  orgUsageScopeForSelection,
+  PERSONAL_VIEW_ALL_USAGE,
+  PERSONAL_VIEW_PERSONAL_ONLY,
+  personalUsageScopeForSelection,
+  singleOrgIdForUserLabels,
+  type UsageScopeOrganization,
+} from './usage-scope';
+import {
   DEFAULT_USAGE_TABLE_SORT,
   formatUsageTableDimensionValue,
   normalizeUsageTableSort,
@@ -93,6 +102,8 @@ const SKELETON_ROWS = [0, 1, 2, 3, 4] as const;
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
 const PERSONAL_SCOPE: UsageScope = { kind: 'personal' };
+const PERSONAL_ALL_USAGE_SCOPE: UsageScope = { kind: 'personal', includeOrgs: true };
+const EMPTY_ORGANIZATION_CHILDREN: readonly UsageScopeOrganization[] = [];
 
 /**
  * One horizontal row of chips. The row bleeds past the body's gutter and paints
@@ -518,10 +529,9 @@ function UsageBreakdownScreenContent({
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>(initial.range);
   const [dimension, setDimension] = useState<UsageBreakdownDimension>(initial.dimension);
+  const allowsUserFilters = dimensionsForScope(scope).includes('user');
   const [filters, setFilters] = useState<UsageFilters>(() =>
-    scope.kind === 'organization' && scope.orgWide
-      ? initial.filters
-      : clearUsageUserFilters(initial.filters)
+    allowsUserFilters ? initial.filters : clearUsageUserFilters(initial.filters)
   );
   const scopeKey = usageScopeKey(scope);
   const [filtersScopeKey, setFiltersScopeKey] = useState(scopeKey);
@@ -531,9 +541,7 @@ function UsageBreakdownScreenContent({
     setFilters(current => clearUsageUserFilters(current));
   }
   const activeFilters =
-    scope.kind === 'organization' && scope.orgWide && !scopeChanged
-      ? filters
-      : clearUsageUserFilters(filters);
+    allowsUserFilters && !scopeChanged ? filters : clearUsageUserFilters(filters);
   const removeFilter = (filter: ActiveUsageFilter) => {
     setFilters(current =>
       removeUsageFilter(current, filter.dimension, filter.direction, filter.value)
@@ -548,12 +556,9 @@ function UsageBreakdownScreenContent({
   const table = useUsageTable(scope, range, effectiveDimension, activeFilters);
   const hasUserFilter =
     activeFilters.userIds.length > 0 || activeFilters.excludedUserIds.length > 0;
+  const singleOrgId = singleOrgIdForUserLabels(scope);
   const labelsOrgId =
-    scope.kind === 'organization' &&
-    scope.orgWide &&
-    (effectiveDimension === 'user' || hasUserFilter)
-      ? scope.organizationId
-      : null;
+    singleOrgId !== null && (effectiveDimension === 'user' || hasUserFilter) ? singleOrgId : null;
   const orgWithMembers = useOrgWithMembers(labelsOrgId);
   const userLabels = useMemo(
     () => buildUsageUserLabelMap(orgWithMembers.data?.members),
@@ -641,19 +646,51 @@ function UsageBreakdownScreenContent({
   );
 }
 
-/** The account's own detailed usage breakdown. */
-export function PersonalUsageBreakdownScreen({
+function PersonalOrganizationUsageBreakdownScreen({
   initial,
 }: Readonly<{ initial: UsageBreakdownParams }>) {
   const { t } = useTranslation();
+  const organizations = useOrganizationsList();
+  const scope = useMemo(
+    () => personalUsageScopeForSelection(initial.scope, organizations.data ?? []),
+    [initial.scope, organizations.data]
+  );
   return (
     <UsageBreakdownScreenContent
-      scope={PERSONAL_SCOPE}
+      scope={scope}
       initial={initial}
       title={t('usage.breakdown.title')}
       backFallback={'/(app)/usage' as Href}
     />
   );
+}
+
+/** The account's own detailed usage breakdown. */
+export function PersonalUsageBreakdownScreen({
+  initial,
+}: Readonly<{ initial: UsageBreakdownParams }>) {
+  const { t } = useTranslation();
+  if (initial.scope === undefined || initial.scope === PERSONAL_VIEW_PERSONAL_ONLY) {
+    return (
+      <UsageBreakdownScreenContent
+        scope={PERSONAL_SCOPE}
+        initial={initial}
+        title={t('usage.breakdown.title')}
+        backFallback={'/(app)/usage' as Href}
+      />
+    );
+  }
+  if (initial.scope === PERSONAL_VIEW_ALL_USAGE) {
+    return (
+      <UsageBreakdownScreenContent
+        scope={PERSONAL_ALL_USAGE_SCOPE}
+        initial={initial}
+        title={t('usage.breakdown.title')}
+        backFallback={'/(app)/usage' as Href}
+      />
+    );
+  }
+  return <PersonalOrganizationUsageBreakdownScreen initial={initial} />;
 }
 
 type OrganizationUsageBreakdownScreenProps = Readonly<{
@@ -679,10 +716,19 @@ export function OrganizationUsageBreakdownScreen({
     orgs,
     isOrgListLoading: isLoading,
   });
-  const orgWide = isMoneyRole(role);
+  const isOrgAdmin = isMoneyRole(role);
+  const children = org?.inheritedChildren ?? EMPTY_ORGANIZATION_CHILDREN;
   const scope = useMemo<UsageScope | null>(
-    () => (organizationId == null ? null : { kind: 'organization', organizationId, orgWide }),
-    [organizationId, orgWide]
+    () =>
+      organizationId == null || org == null
+        ? null
+        : orgUsageScopeForSelection(initial.scope, {
+            pageOrganizationId: organizationId,
+            pageOrganizationName: org.organizationName,
+            children,
+            isOrgAdmin,
+          }),
+    [organizationId, org, children, isOrgAdmin, initial.scope]
   );
 
   if (isResolving || organizationId == null || org == null || scope == null) {

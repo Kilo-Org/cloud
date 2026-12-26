@@ -5068,7 +5068,8 @@
       "unassignedMember": "No assignat",
       "page": "Pàgina {{page}} · Fins a 100 files",
       "previous": "Anterior",
-      "next": "Següent"
+      "next": "Següent",
+      "selectOneOrg": "Selecciona una organització per inspeccionar-ne els càrrecs de còmput."
     },
     "filters": {
       "title": "Filtra l'ús",
@@ -5107,6 +5108,15 @@
       "csvCost": "Cost (USD)",
       "rowSummary": "{{requests}} sol·licituds · {{tokens}}",
       "emptyTitle": "Cap dada d'ús"
+    },
+    "scope": {
+      "title": "Àmbit",
+      "allUsage": "Tot l'ús",
+      "myUsage": "El meu ús",
+      "allOrganizations": "Totes les organitzacions",
+      "myUsageNotice": "Estàs veient el meu ús a {{organization}}.",
+      "thisOrganization": "aquesta organització",
+      "viewOrgWide": "Mostra l'ús de tota l'organització"
     }
   },
   "integrations": {

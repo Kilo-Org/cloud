@@ -10,7 +10,7 @@ import {
   type UsageUiDimension,
 } from '@kilocode/app-shared/utils';
 
-import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
+import { scopeIncludesUserDimension, type UsageScope } from './usage-scope';
 
 import { foldForSearch } from '../../i18n/fold-for-search';
 
@@ -39,14 +39,21 @@ export type ActiveUsageFilter = {
 
 /** Whether the scope may filter by the user dimension at all. */
 export function dimensionsForScope(scope: UsageScope): readonly UsageDimension[] {
-  return scope.kind === 'organization' && scope.orgWide ? ORG_WIDE_DIMENSIONS : PERSONAL_DIMENSIONS;
+  return scopeIncludesUserDimension(scope) ? ORG_WIDE_DIMENSIONS : PERSONAL_DIMENSIONS;
 }
 
 /** Stable identity of a usage scope, for resetting UI state that belongs to it. */
 export function usageScopeKey(scope: UsageScope): string {
-  return scope.kind === 'personal'
-    ? 'personal'
-    : `organization:${scope.organizationId}:${scope.orgWide ? 'all' : 'self'}`;
+  if (scope.kind === 'personal') {
+    if (scope.organizationId !== undefined) {
+      return `personal:org:${scope.organizationId}`;
+    }
+    return scope.includeOrgs === true ? 'personal:all-usage' : 'personal';
+  }
+  if (scope.kind === 'all-organizations') {
+    return `all-organizations:${[...scope.organizationIds].sort().join(',')}`;
+  }
+  return `organization:${scope.organizationId}:${scope.orgWide ? 'all' : 'self'}`;
 }
 
 /** The filter lists the server accepts for the active dimension filters. */

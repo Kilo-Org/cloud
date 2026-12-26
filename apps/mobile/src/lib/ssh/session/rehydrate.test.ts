@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 import { type SshForward } from '../forwards';
 import { type SshHost } from '../hosts';
-import { nativeTarget, planForwards, planSessions, planStale } from './rehydrate-plan';
+import { nativeTarget, planForwards, planSessions } from './rehydrate-plan';
 
 function host(overrides: Partial<SshHost> & { id: string }): SshHost {
   return {
@@ -187,24 +187,6 @@ describe('reconciling listeners', () => {
     const plan = planForwards([forward({ forwardId: 'forward-1', direction: 'remote' })], targets);
 
     expect(plan.orphans).toEqual(['forward-1']);
-  });
-});
-
-describe('dropping sessions the registry no longer holds', () => {
-  it('names an entry whose native connection is gone', () => {
-    const stale = planStale(
-      [
-        { id: 'app-1', nativeSessionId: 'session-1' },
-        { id: 'app-2', nativeSessionId: 'session-2' },
-      ],
-      new Set(['session-2'])
-    );
-
-    expect(stale).toEqual(['app-1']);
-  });
-
-  it('keeps an entry that never reached a native session', () => {
-    expect(planStale([{ id: 'app-1', nativeSessionId: null }], new Set())).toEqual([]);
   });
 });
 

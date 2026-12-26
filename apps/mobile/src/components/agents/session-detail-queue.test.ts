@@ -341,9 +341,11 @@ vi.mock('@/lib/hooks/use-hide-thinking-preference', () => ({
 vi.mock('@/lib/hooks/use-reasoning-preference', () => ({
   useReasoningPreference: () => ({ defaultExpanded: false }),
 }));
-vi.mock('@/lib/hooks/use-session-model-options', () => ({
+vi.mock('@kilocode/cloud-agent-sdk/session-model-options', () => ({
   createRemoteModelOverride: vi.fn(),
   revalidateLegacyGatewayOverride: vi.fn(),
+}));
+vi.mock('@/lib/hooks/use-session-model-options', () => ({
   useSessionModelOptions: () => ({ options: [], selectedValue: null, selectedVariant: null }),
 }));
 vi.mock('@/lib/hooks/use-remote-model-catalog-retry', () => ({

@@ -10,6 +10,31 @@ const exec = promisify(execFile);
 
 const ANCESTOR_CACHE_LIMIT = 4096;
 const ANCESTOR_CACHE_TTL_MS = 1_000;
+const ISOLATED_GIT_ENV_KEYS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_EXEC_PATH',
+  'GIT_PREFIX',
+  'GIT_NAMESPACE',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  'GIT_SHALLOW_FILE',
+]);
+
+function isolatedGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const isolated: NodeJS.ProcessEnv = { ...env };
+  for (const name of Object.keys(isolated)) {
+    if (ISOLATED_GIT_ENV_KEYS.has(name) || name.startsWith('GIT_CONFIG_')) delete isolated[name];
+  }
+  isolated.GIT_CONFIG_NOSYSTEM = '1';
+  isolated.GIT_CONFIG_GLOBAL = '/dev/null';
+  return isolated;
+}
 
 class SkipError extends Error {
   constructor(readonly reason: RestoreDiffSkip['reason']) {
@@ -44,10 +69,11 @@ export async function restoreWorktreeRecovery(
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-worktree-recovery-'));
   const patchFile = path.join(temporary, 'change.patch');
   const batchFile = path.join(temporary, 'batch.patch');
+  const gitEnv = isolatedGitEnvironment(env);
   const git = (args: string[]) =>
     exec('git', args, {
       cwd: root,
-      env,
+      env: gitEnv,
       signal,
       timeout: 5_000,
       maxBuffer: 1024 * 1024,

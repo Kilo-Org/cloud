@@ -1,3 +1,4 @@
+import * as Sentry from '@sentry/react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 
@@ -13,6 +14,7 @@ import {
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { isSecurityTrialRefusalCopyKey } from '@/lib/security-agent-ledger';
+import { reportableError } from '@/lib/telemetry/reportable-error';
 import { trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 
 /**
@@ -261,11 +263,18 @@ export function useSecurityDismissFailures(scope: string) {
       return;
     }
     void (async () => {
-      const found = await listSecurityDismissFailures(userId, scope);
-      if (generationRef.current !== generation) {
-        return;
+      try {
+        const found = await listSecurityDismissFailures(userId, scope);
+        if (generationRef.current !== generation) {
+          return;
+        }
+        setState({ targetKey, failures: found });
+      } catch (error) {
+        Sentry.captureException(reportableError(error), {
+          level: 'warning',
+          tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
+        });
       }
-      setState({ targetKey, failures: found });
     })();
   }, [userId, scope, targetKey]);
 

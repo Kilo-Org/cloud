@@ -5,6 +5,7 @@
 // clears it on clear, and re-hydrates the stored value on remount — so a
 // pre-accept failure survives navigation and an accepted dismissal does not.
 
+import * as Sentry from '@sentry/react-native';
 import { createElement, useEffect } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -807,6 +808,34 @@ describe('useSecurityDismissFailures refresh', () => {
       { findingId: 'f1', lastError: 'boom', lastErrorKey: null, retryable: true },
       { findingId: 'f2', lastError: 'other', lastErrorKey: null, retryable: false },
     ]);
+  });
+
+  it('reports a storage rejection on refresh and preserves the existing failures', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
+    );
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+    await waitFor(() => latestFailures?.failures.length === 1);
+    const preserved = latestFailures?.failures;
+
+    kvMock.listEntries.mockRejectedValueOnce(new Error('storage read failed'));
+    act(() => {
+      latestFailures?.refresh();
+    });
+    await waitFor(() => vi.mocked(Sentry.captureException).mock.calls.length > 0);
+
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
+    });
+    expect(latestFailures?.failures).toEqual(preserved);
   });
 
   it('re-translates a stored failure through its recorded catalog key', async () => {

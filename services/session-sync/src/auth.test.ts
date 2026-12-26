@@ -345,6 +345,44 @@ describe('exchange', () => {
       'unsupported_credential',
     ],
     [
+      'a non-exchangeable human-api credential',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: 3600,
+            audience: 'kilo-api',
+            tokenPurpose: 'human-api',
+            credentialExchange: false,
+          })
+        ).token,
+      403,
+      'unsupported_credential',
+    ],
+    [
+      'a human-api credential bound to a device session',
+      () =>
+        new SignJWT({
+          version: 3,
+          kiloUserId: USER,
+          apiTokenPepper: PEPPER,
+          env: 'development',
+          aud: 'kilo-api',
+          tokenPurpose: 'human-api',
+          credentialExchange: true,
+          deviceSessionId: '00000000-0000-4000-8000-000000000002',
+          iat: nowSeconds(),
+          exp: nowSeconds() + THIRTY_DAYS,
+        })
+          .setProtectedHeader({ alg: 'HS256' })
+          .sign(new TextEncoder().encode(NEXTAUTH_SECRET)),
+      403,
+      'unsupported_credential',
+    ],
+    [
       'a service credential without a pepper',
       async () =>
         (
@@ -418,6 +456,39 @@ describe('exchange', () => {
             secret: NEXTAUTH_SECRET,
             expiresInSeconds: THIRTY_DAYS,
             env: 'development',
+            extra: { deviceAuthRequestCode: 'SYNTH-0001' },
+          })
+        ).token,
+    ],
+    [
+      'an exchangeable modern human API credential with a singleton audience array',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: THIRTY_DAYS,
+            audience: ['kilo-api'],
+            tokenPurpose: 'human-api',
+            credentialExchange: true,
+          })
+        ).token,
+    ],
+    [
+      'an exchangeable modern human API credential with a device authorization request code',
+      async () =>
+        (
+          await signModernKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            env: 'development',
+            expiresInSeconds: THIRTY_DAYS,
+            audience: 'kilo-api',
+            tokenPurpose: 'human-api',
+            credentialExchange: true,
             extra: { deviceAuthRequestCode: 'SYNTH-0001' },
           })
         ).token,

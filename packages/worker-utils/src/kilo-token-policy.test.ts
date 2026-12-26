@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeProtectedHeader, jwtVerify, SignJWT } from 'jose';
 import {
+  KILO_DEVICE_ACCESS_CLAIM_NAMES,
+  KILO_EXCHANGE_SAFE_CLAIM_NAMES,
+  KILO_LEGACY_CREDENTIAL_CLAIM_NAMES,
   LEGACY_API_TOKEN_LIFETIMES_SECONDS,
   LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
+  classifyKiloDelegationCredential,
   isKiloCredentialExchangeEligible,
   isKiloResourceAudienceAllowed,
   isVerifiedKiloBearerContext,
@@ -1459,5 +1463,280 @@ describe('signModernKiloToken', () => {
     ],
   ])('readVerifiedControlTokenSsoOrganizationId ignores %s', (_name, claims) => {
     expect(readVerifiedControlTokenSsoOrganizationId(claims, 'cloud-agent-next')).toBeUndefined();
+  });
+});
+
+describe('classifyKiloDelegationCredential', () => {
+  const humanApiClaims = (extra: Record<string, unknown> = {}) =>
+    legacyClaims({
+      aud: 'kilo-api',
+      tokenPurpose: 'human-api',
+      credentialExchange: true,
+      ...extra,
+    });
+  const deviceAccessClaims = (extra: Record<string, unknown> = {}) =>
+    legacyClaims({
+      aud: 'kilo-api',
+      tokenPurpose: 'device-access',
+      credentialExchange: false,
+      deviceSessionId: '00000000-0000-4000-8000-000000000002',
+      ...extra,
+    });
+
+  it('preserves the exported claim allowlists', () => {
+    expect([...KILO_EXCHANGE_SAFE_CLAIM_NAMES].sort()).toEqual(
+      [
+        'version',
+        'kiloUserId',
+        'apiTokenPepper',
+        'env',
+        'iat',
+        'exp',
+        'aud',
+        'tokenPurpose',
+        'credentialExchange',
+        'deviceAuthRequestCode',
+      ].sort()
+    );
+    expect([...KILO_LEGACY_CREDENTIAL_CLAIM_NAMES].sort()).toEqual(
+      [
+        'version',
+        'kiloUserId',
+        'apiTokenPepper',
+        'env',
+        'iat',
+        'exp',
+        'deviceAuthRequestCode',
+        'deviceSessionId',
+      ].sort()
+    );
+    expect([...KILO_DEVICE_ACCESS_CLAIM_NAMES].sort()).toEqual(
+      [
+        'version',
+        'kiloUserId',
+        'apiTokenPepper',
+        'env',
+        'iat',
+        'exp',
+        'aud',
+        'tokenPurpose',
+        'credentialExchange',
+        'deviceSessionId',
+      ].sort()
+    );
+  });
+
+  it('rejects contexts the policy verifier did not create', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const bearer = await verifyKiloTokenForPolicy(
+      await sign(legacyClaims()),
+      SECRET,
+      LEGACY_POLICY
+    );
+    expect(classifyKiloDelegationCredential({ ...bearer } as never)).toEqual({
+      eligible: false,
+      reason: 'unverified',
+    });
+    const session = await verifyKiloSessionForPolicy(async () => ({
+      userId: 'synthetic-session-user',
+    }));
+    expect(classifyKiloDelegationCredential(session as never)).toEqual({
+      eligible: false,
+      reason: 'unverified',
+    });
+    expect(classifyKiloDelegationCredential(null as never)).toEqual({
+      eligible: false,
+      reason: 'unverified',
+    });
+  });
+
+  it('rechecks expiry at decision time and requires a pepper', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const shortLived = await verifyKiloTokenForPolicy(
+      await sign(
+        humanApiClaims({
+          iat: NOW_SECONDS,
+          exp: NOW_SECONDS + 1,
+        })
+      ),
+      SECRET,
+      API_POLICY
+    );
+    expect(classifyKiloDelegationCredential(shortLived)).toEqual({
+      eligible: true,
+      credentialKind: 'human-api',
+      legacy: false,
+    });
+    vi.setSystemTime(new Date((NOW_SECONDS + 1) * 1000));
+    expect(classifyKiloDelegationCredential(shortLived)).toEqual({
+      eligible: false,
+      reason: 'expired',
+    });
+
+    vi.setSystemTime(NOW);
+    const pepperless = await verifyKiloTokenForPolicy(
+      await sign(legacyClaims({ apiTokenPepper: undefined })),
+      SECRET,
+      LEGACY_POLICY
+    );
+    expect(classifyKiloDelegationCredential(pepperless)).toEqual({
+      eligible: false,
+      reason: 'missing_pepper',
+    });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['string audience', {}],
+    ['singleton audience array', { aud: ['kilo-api'] }],
+    ['device authorization request code', { deviceAuthRequestCode: 'synthetic-request-code' }],
+  ])('accepts exchangeable modern human-api credentials with %s', async (_name, extra) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(humanApiClaims(extra)),
+      SECRET,
+      API_POLICY
+    );
+    expect(classifyKiloDelegationCredential(context)).toEqual({
+      eligible: true,
+      credentialKind: 'human-api',
+      legacy: false,
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ['not exchangeable', { credentialExchange: false }, 'not_exchangeable'],
+    [
+      'device session bound',
+      { deviceSessionId: '00000000-0000-4000-8000-000000000002' },
+      'not_exchangeable',
+    ],
+    ['restricted token source', { tokenSource: 'automation' }, 'restricted_claims'],
+    [
+      'restricted token source on a non-exchangeable token',
+      { credentialExchange: false, tokenSource: 'automation' },
+      'restricted_claims',
+    ],
+    ['multi-audience', { aud: ['kilo-api', 'kilo-gateway'] }, 'invalid_audience'],
+    [
+      'delegated workload purpose',
+      { tokenPurpose: 'delegated-workload', credentialExchange: false },
+      'unsupported_purpose',
+    ],
+  ])('rejects modern human-api credentials with %s', async (_name, extra, reason) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(humanApiClaims(extra)),
+      SECRET,
+      API_POLICY
+    );
+    expect(classifyKiloDelegationCredential(context)).toEqual({ eligible: false, reason });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['string audience', {}],
+    ['singleton audience array', { aud: ['kilo-api'] }],
+  ])('accepts modern device-access credentials with %s', async (_name, extra) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(deviceAccessClaims(extra)),
+      SECRET,
+      API_POLICY
+    );
+    expect(classifyKiloDelegationCredential(context)).toEqual({
+      eligible: true,
+      credentialKind: 'device-access',
+      legacy: false,
+      deviceSessionId: '00000000-0000-4000-8000-000000000002',
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ['missing device session', { deviceSessionId: undefined }, 'missing_device_session'],
+    ['empty device session', { deviceSessionId: '' }, 'missing_device_session'],
+    [
+      'device authorization request code',
+      { deviceAuthRequestCode: 'request' },
+      'restricted_claims',
+    ],
+    ['restricted token source', { tokenSource: 'automation' }, 'restricted_claims'],
+    ['wrong audience', { aud: 'kilo-gateway' }, 'invalid_audience'],
+  ])('rejects modern device-access credentials with %s', async (_name, extra, reason) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const claims = deviceAccessClaims(extra);
+    const policy =
+      extra.aud === 'kilo-gateway'
+        ? { audience: 'kilo-gateway', mode: 'required' as const }
+        : API_POLICY;
+    const context = await verifyKiloTokenForPolicy(await sign(claims), SECRET, policy);
+    expect(classifyKiloDelegationCredential(context)).toEqual({ eligible: false, reason });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['five-year API credential', {}],
+    ['30-day API credential', { exp: NOW_SECONDS + THIRTY_DAYS }],
+    ['device authorization request code', { deviceAuthRequestCode: 'synthetic-request-code' }],
+  ])('accepts %s', async (_name, extra) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(legacyClaims(extra)),
+      SECRET,
+      LEGACY_POLICY
+    );
+    expect(classifyKiloDelegationCredential(context)).toEqual({
+      eligible: true,
+      credentialKind: 'human-api',
+      legacy: true,
+    });
+  });
+
+  it.each(LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS)(
+    'accepts %i-second legacy device credentials',
+    async lifetime => {
+      vi.useFakeTimers();
+      vi.setSystemTime(NOW);
+      const deviceSessionId = '00000000-0000-4000-8000-000000000002';
+      const context = await verifyKiloTokenForPolicy(
+        await sign(
+          legacyClaims({
+            deviceSessionId,
+            exp: NOW_SECONDS + lifetime,
+          })
+        ),
+        SECRET,
+        LEGACY_POLICY
+      );
+      expect(classifyKiloDelegationCredential(context)).toEqual({
+        eligible: true,
+        credentialKind: 'device-access',
+        legacy: true,
+        deviceSessionId,
+      });
+    }
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ['short-lived API credential', { exp: NOW_SECONDS + 6 * 60 * 60 }],
+    ['unapproved device lifetime', { deviceSessionId: 'sid', exp: NOW_SECONDS + 7 * 24 * 3600 }],
+    ['audience-only legacy credential', { aud: 'kilo-api' }],
+    ['restricted legacy credential', { tokenSource: 'automation' }],
+  ])('rejects %s as unsupported legacy', async (_name, extra) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(legacyClaims(extra)),
+      SECRET,
+      extra.aud === undefined ? LEGACY_POLICY : API_POLICY
+    );
+    expect(classifyKiloDelegationCredential(context)).toEqual({
+      eligible: false,
+      reason: 'unsupported_legacy',
+    });
   });
 });

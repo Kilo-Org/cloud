@@ -384,8 +384,33 @@ export const MAX_INSTRUCTION_COUNT = 50;
 export const MAX_INSTRUCTION_NAME_LENGTH = 100;
 export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
 
+/** Instruction name shape shared by profile storage, import, and clients. */
+export const INSTRUCTION_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
 /** Instruction names the Cloud-Agent-owned rules file reserves. */
 export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
+
+export type InstructionNameError = 'empty' | 'too-long' | 'bad-name' | 'reserved';
+
+/**
+ * Validate an instruction name in the order the server contracts and clients
+ * both apply: empty, over the length bound, not a slug, then reserved.
+ */
+export function validateInstructionName(name: string): InstructionNameError | null {
+  if (name.length === 0) {
+    return 'empty';
+  }
+  if (name.length > MAX_INSTRUCTION_NAME_LENGTH) {
+    return 'too-long';
+  }
+  if (!INSTRUCTION_NAME_PATTERN.test(name)) {
+    return 'bad-name';
+  }
+  if (RESERVED_INSTRUCTION_NAMES.has(name)) {
+    return 'reserved';
+  }
+  return null;
+}
 
 /**
  * Environment keys the sandbox runtime owns, mirrored from

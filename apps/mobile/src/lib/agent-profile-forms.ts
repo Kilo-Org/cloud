@@ -25,8 +25,8 @@ import {
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   parseSkillFrontmatter as parseSharedSkillFrontmatter,
-  RESERVED_INSTRUCTION_NAMES,
   SKILL_NAME_PATTERN,
+  validateInstructionName,
 } from '@kilocode/app-shared/agent-profile';
 
 import { foldForSearch } from '@/i18n/fold-for-search';
@@ -217,11 +217,12 @@ export function validateInstructionInput(input: {
     return 'empty';
   }
   const name = cleanInstructionName(typed);
-  if (name.length === 0) {
+  const nameError = validateInstructionName(name);
+  if (nameError === 'empty' || nameError === 'bad-name') {
     return 'bad-name';
   }
-  if (RESERVED_INSTRUCTION_NAMES.has(name)) {
-    return 'reserved';
+  if (nameError !== null) {
+    return nameError;
   }
   if (input.content.trim().length === 0) {
     return 'no-content';

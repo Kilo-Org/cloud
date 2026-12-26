@@ -99,6 +99,39 @@ describe.each([
   );
 });
 
+describe('instruction name catalog schema', () => {
+  const profileId = '00000000-0000-4000-8000-000000000001';
+
+  it.each(['agentProfiles.createInstruction', 'agentProfiles.updateInstruction'])(
+    'keeps the length and slug constraints on %s input names',
+    path => {
+      const row = catalog[path];
+      const properties = row.inputSchema.properties as Record<string, unknown>;
+      expect(properties.name).toEqual({
+        type: 'string',
+        minLength: 1,
+        maxLength: 100,
+        pattern: '^[a-z0-9][a-z0-9-]*$',
+      });
+
+      const validator = new Validator(row.inputSchema as Schema, '2020-12');
+      const base = {
+        profileId,
+        ...(path.endsWith('.updateInstruction')
+          ? { instructionId: '00000000-0000-4000-8000-000000000002' }
+          : {}),
+        name: 'rules-2024',
+        content: '# Rules',
+      };
+      expect(validator.validate(base).valid).toBe(true);
+
+      for (const name of ['', 'a'.repeat(101), 'Rules', 'path/like']) {
+        expect(validator.validate({ ...base, name }).valid).toBe(false);
+      }
+    }
+  );
+});
+
 describe('byok catalog', () => {
   const auth: ForwardedAuth = {
     credential: 'legacy',

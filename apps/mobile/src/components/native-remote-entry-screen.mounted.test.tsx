@@ -40,7 +40,13 @@ vi.mock('@/lib/native-remote/use-native-session', () => ({
   useNativeSession: () => ({ conversation: undefined }),
 }));
 vi.mock('@/components/native-remote/native-remote-demo', () => ({ NativeRemoteDemo: mocks.demo }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => mocks }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({
+    authEpoch: mocks.authEpoch,
+    isSigningOut: mocks.isSigningOut,
+    hasSession: mocks.token != null || mocks.utsUserId != null,
+  }),
+}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => mocks }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: () => null }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));

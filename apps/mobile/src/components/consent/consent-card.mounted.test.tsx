@@ -29,7 +29,7 @@ vi.mock('@/lib/consent', () => ({
   revokeConsent: mockedRevokeConsent,
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ signOut: mockedSignOut, token: 'fake-token' }),
+  useAuth: () => ({ signOut: mockedSignOut, hasSession: true }),
 }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({

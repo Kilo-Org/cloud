@@ -122,7 +122,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ signOut: signOutFn, token: authState.token }),
+  useAuth: () => ({ signOut: signOutFn, hasSession: authState.token != null }),
 }));
 
 vi.mock('@/lib/config', () => ({ SESSION_SYNC_URL: 'http://localhost:8817' }));

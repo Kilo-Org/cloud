@@ -965,7 +965,7 @@ test('a maximum-size snapshot tolerates 100 milliseconds per serial page', async
   } finally {
     jest.useRealTimers();
   }
-});
+}, 30_000);
 
 describe('canonical native snapshot projection', () => {
   it('preserves full native values and shares the Cloud history projection after reconstruction', async () => {

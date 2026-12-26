@@ -35,6 +35,8 @@ export type DiffSelection = PrIdentity & {
   side: DiffSelectionSide;
   line: number;
   startLine?: number;
+  /** Hunk identity for extending a selection range across taps. */
+  hunkKey?: string;
   selectedText: string;
 };
 
@@ -63,4 +65,12 @@ export function getDiffSelection(pr: PrIdentity): DiffSelection | null {
  */
 export function clearDiffSelection(pr: PrIdentity) {
   prDiffSelectionSlot.clear(prBridgeRouteKey(pr));
+}
+
+/**
+ * Observe changes to any diff selection slot. Consumers re-read their own
+ * selection with `getDiffSelection`, so unrelated PR updates are harmless.
+ */
+export function subscribeDiffSelection(listener: () => void): () => void {
+  return prDiffSelectionSlot.subscribe(listener);
 }

@@ -26,6 +26,7 @@ import type * as ReactQuery from '@tanstack/react-query';
 import type * as ReactI18nextModule from 'react-i18next';
 
 import type * as OperationKeyModule from '@/lib/operation-key';
+import type * as SecurityAgentCommandsModule from './use-security-agent-commands';
 import {
   isSecuritySyncInProgress,
   isSecuritySyncRetryable,
@@ -94,9 +95,10 @@ vi.mock('@kilocode/app-shared/security-agent', async importOriginal => ({
   isPersonalSecurityScope: (scope: string) => scope === 'personal',
 }));
 
-vi.mock('@/lib/hooks/use-security-agent-commands', () => ({
-  trackSecurityAgentCommand: trackCommandMock,
-}));
+vi.mock('@/lib/hooks/use-security-agent-commands', async importOriginal => {
+  const actual = await importOriginal<typeof SecurityAgentCommandsModule>();
+  return { ...actual, trackSecurityAgentCommand: trackCommandMock };
+});
 
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;

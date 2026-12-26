@@ -127,7 +127,10 @@ vi.mock('expo-router', () => ({
   useFocusEffect: vi.fn(),
   useLocalSearchParams: () => ({ scope: 'personal' }),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
 vi.mock('@/components/ui/icons', () => ({
   ShieldCheck: 'ShieldCheck',

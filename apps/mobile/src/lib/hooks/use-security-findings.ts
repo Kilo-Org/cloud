@@ -6,7 +6,10 @@ import {
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
-import { trackSecurityAgentCommand } from '@/lib/hooks/use-security-agent-commands';
+import {
+  invalidateSecurityQueryScopes,
+  trackSecurityAgentCommand,
+} from '@/lib/hooks/use-security-agent-commands';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
 import {
@@ -21,7 +24,6 @@ import {
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
 import { usePausedReadRetry } from '@/lib/query/retry-paused-read';
-import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { type SecurityAnalysis } from '@/lib/security-agent';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
@@ -273,40 +275,11 @@ export function useStartSecurityAnalysis(scope: string) {
       if (result.commandId) {
         trackSecurityAgentCommand(queryClient, scope, result.commandId);
       }
-      if (isPersonalSecurityScope(scope)) {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: trpc.securityAgent.getAnalysis.queryKey({ findingId: vars.findingId }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: trpc.securityAgent.getFinding.queryKey({ id: vars.findingId }),
-          }),
-        ]);
-        scheduleCacheMaintenance(() => {
-          void reconcileFirstPage(queryClient, trpc.securityAgent.listFindings.queryKey());
-        });
-        return;
-      }
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getAnalysis.queryKey({
-            organizationId: scope,
-            findingId: vars.findingId,
-          }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getFinding.queryKey({
-            organizationId: scope,
-            id: vars.findingId,
-          }),
-        }),
-      ]);
-      scheduleCacheMaintenance(() => {
-        void reconcileFirstPage(
-          queryClient,
-          trpc.organizations.securityAgent.listFindings.queryKey({ organizationId: scope })
-        );
-      });
+      await invalidateSecurityQueryScopes(
+        { trpc, queryClient, findingId: vars.findingId, deferFindingsReconcile: true },
+        scope,
+        ['findings', 'findingDetails', 'analysis']
+      );
     },
   });
 }

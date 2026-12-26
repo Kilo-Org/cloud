@@ -31,6 +31,8 @@ const fixture = vi.hoisted(() => ({
     autoApproveWorkflowChanges: true,
     autoApproveWorkflowRuns: true,
   })),
+  memoriesLoadError: false,
+  memoriesLoaded: true,
   onCreateConversation: undefined as (() => void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   snapshotActiveTabId: 2 as number | undefined,
@@ -40,6 +42,8 @@ const fixture = vi.hoisted(() => ({
   workflowToolCallArgs: undefined as readonly unknown[] | undefined,
   workflowToolResult: { ok: true, value: { done: true } } as EvalTabResult,
   workflows: [] as AgentWorkflow[],
+  workflowsLoadError: false,
+  workflowsLoaded: true,
 }));
 
 vi.mock('#imports', () => ({
@@ -164,8 +168,8 @@ vi.mock('./remote-mcp-client', () => ({
 
 vi.mock('./use-agent-memories', () => ({
   useAgentMemories: () => ({
-    isLoaded: true,
-    loadError: false,
+    isLoaded: fixture.memoriesLoaded,
+    loadError: fixture.memoriesLoadError,
     memories: [],
     pendingDraft: undefined,
     reload: vi.fn(),
@@ -174,8 +178,8 @@ vi.mock('./use-agent-memories', () => ({
 
 vi.mock('./use-agent-workflows', () => ({
   useAgentWorkflows: () => ({
-    isLoaded: true,
-    loadError: false,
+    isLoaded: fixture.workflowsLoaded,
+    loadError: fixture.workflowsLoadError,
     reload: vi.fn(),
     workflows: fixture.workflows,
   }),
@@ -183,6 +187,7 @@ vi.mock('./use-agent-workflows', () => ({
 
 vi.mock('./use-gateway-models', () => ({
   useGatewayModels: () => ({
+    isLoaded: true,
     isLoading: false,
     modelLoadError: undefined,
     modelOptions: [
@@ -268,11 +273,11 @@ const createConversationStore = (
   openConversationIds: ['conversation-1'],
 });
 
-const renderPanel = () =>
+const renderPanel = (isVisible = true) =>
   render(
     createElement(AgentChatPanel, {
       auth: { email: 'test@example.test', identity: 'identity-1' },
-      isVisible: true,
+      isVisible,
       organizationId: undefined,
     })
   );
@@ -286,6 +291,8 @@ describe('panel workflow runs', () => {
     fixture.inspectableTabs = [];
     fixture.loadWebMcpSettings.mockClear();
     fixture.loadWorkflowSettings.mockClear();
+    fixture.memoriesLoadError = false;
+    fixture.memoriesLoaded = true;
     fixture.onCreateConversation = undefined;
     fixture.runAgentOptions = undefined;
     fixture.snapshotActiveTabId = 2;
@@ -295,6 +302,8 @@ describe('panel workflow runs', () => {
     fixture.workflowToolCallArgs = undefined;
     fixture.workflowToolResult = { ok: true, value: { done: true } };
     fixture.workflows = [workflow];
+    fixture.workflowsLoadError = false;
+    fixture.workflowsLoaded = true;
 
     const store = getDefaultStore();
     store.set(workflowRunRequestAtom, undefined);
@@ -304,6 +313,24 @@ describe('panel workflow runs', () => {
 
   afterEach(() => {
     getDefaultStore().set(workflowRunRequestAtom, undefined);
+  });
+
+  it('starts a hidden workflow run once memories and workflows settle with a load error', async () => {
+    fixture.memoriesLoadError = true;
+    fixture.memoriesLoaded = false;
+    fixture.workflowsLoadError = true;
+    fixture.workflowsLoaded = false;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel(false);
+
+    await waitFor(() => {
+      expect(fixture.runAgentOptions).toBeDefined();
+    });
+    expect({
+      request: getDefaultStore().get(workflowRunRequestAtom),
+      workflowToolCallArgsDefined: fixture.workflowToolCallArgs !== undefined,
+    }).toStrictEqual({ request: undefined, workflowToolCallArgsDefined: true });
   });
 
   it('passes the fresh snapshot tab to the started turn', async () => {

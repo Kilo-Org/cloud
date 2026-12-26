@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-/* eslint-disable consistent-type-imports, import/max-dependencies, init-declarations, max-expects, max-lines, jest/no-hooks, jest/no-untyped-mock-factory, no-useless-undefined, react/globals, require-await, sort-keys, vitest/prefer-import-in-mock -- panel rendering tests share the streaming fixture */
+/* eslint-disable consistent-type-imports, import/max-dependencies, init-declarations, max-expects, max-lines, jest/no-hooks, jest/no-untyped-mock-factory, no-useless-undefined, react/globals, require-await, sort-keys, vitest/prefer-called-times, vitest/prefer-import-in-mock -- panel rendering tests share the streaming fixture */
 import { createElement } from 'react';
 import { getDefaultStore } from 'jotai';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
@@ -30,8 +30,12 @@ interface CapturedRunOptions {
 
 const panelFixture = vi.hoisted(() => ({
   composer: undefined as { readonly onStop: () => void; readonly onSubmit: () => void } | undefined,
+  conversationHookEnabled: false,
   conversationStore: undefined as StoredAgentConversationStore | undefined,
+  conversationStoreLoaded: true,
   flushCalls: 0,
+  gatewayModelsEnabled: false,
+  gatewayModelsLoaded: true,
   footerRenders: 0,
   inspectableTabs: [] as InspectableTab[],
   listRenders: 0,
@@ -72,13 +76,14 @@ vi.mock('./account-credential-context', () => ({
 
 vi.mock('./agent-conversation-storage', async importOriginal => {
   const actual = await importOriginal<typeof import('./agent-conversation-storage')>();
-  const { useCallback, useState } = await import('react');
+  const { useCallback, useEffect, useState } = await import('react');
   const { getDefaultStore: getJotaiStore } = await import('jotai');
   const { conversationStoreAtom: storeAtom } = await import('./agent-chat-atoms');
 
   return {
     ...actual,
-    useStoredAgentConversations: () => {
+    useStoredAgentConversations: ({ enabled = true }: { readonly enabled?: boolean } = {}) => {
+      panelFixture.conversationHookEnabled = enabled;
       const [storeState, setStoreState] = useState<StoredAgentConversationStore>(
         () =>
           panelFixture.conversationStore ?? {
@@ -87,6 +92,22 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
             openConversationIds: [],
           }
       );
+      const [isLoaded, setIsLoaded] = useState(panelFixture.conversationStoreLoaded);
+      useEffect(() => {
+        if (!enabled || isLoaded) {
+          return;
+        }
+        let cancelled = false;
+        void (async () => {
+          await Promise.resolve();
+          if (!cancelled) {
+            setIsLoaded(true);
+          }
+        })();
+        return () => {
+          cancelled = true;
+        };
+      }, [enabled, isLoaded]);
       const setStore = useCallback(
         (
           update:
@@ -110,7 +131,7 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
         panelFixture.flushCalls += 1;
       }, []);
 
-      return [storeState, setStore, true, true, () => {}, flush] as const;
+      return [storeState, setStore, isLoaded, true, () => {}, flush] as const;
     },
   };
 });
@@ -181,7 +202,8 @@ vi.mock('./remote-mcp-client', () => ({
   refreshRemoteMcpServersOnMount: panelFixture.refreshRemoteMcpServersOnMount,
 }));
 
-vi.mock('./use-gateway-models', () => {
+vi.mock('./use-gateway-models', async () => {
+  const { useEffect, useState } = await import('react');
   const modelOptions = [
     {
       contextLength: 128_000,
@@ -194,12 +216,32 @@ vi.mock('./use-gateway-models', () => {
   const refetchModels = vi.fn(async () => ({}));
 
   return {
-    useGatewayModels: () => ({
-      isLoading: false,
-      modelLoadError: undefined,
-      modelOptions,
-      refetchModels,
-    }),
+    useGatewayModels: ({ enabled = true }: { readonly enabled?: boolean } = {}) => {
+      panelFixture.gatewayModelsEnabled = enabled;
+      const [isLoaded, setIsLoaded] = useState(panelFixture.gatewayModelsLoaded);
+      useEffect(() => {
+        if (!enabled || isLoaded) {
+          return;
+        }
+        let cancelled = false;
+        void (async () => {
+          await Promise.resolve();
+          if (!cancelled) {
+            setIsLoaded(true);
+          }
+        })();
+        return () => {
+          cancelled = true;
+        };
+      }, [enabled, isLoaded]);
+      return {
+        isLoaded,
+        isLoading: !isLoaded,
+        modelLoadError: undefined,
+        modelOptions: isLoaded ? modelOptions : [],
+        refetchModels,
+      };
+    },
   };
 });
 
@@ -268,6 +310,8 @@ import {
 } from './agent-chat-atoms';
 // eslint-disable-next-line import/first
 import { AgentConversationItemView } from './agent-conversation-events';
+// eslint-disable-next-line import/first
+import { workflowRunRequestAtom } from './workflow-settings-state';
 // eslint-disable-next-line import/first
 import {
   AgentChatPanel,
@@ -1214,8 +1258,12 @@ describe('hidden panel idle work', () => {
   beforeEach(() => {
     clearPerConversationAtoms();
     panelFixture.composer = undefined;
+    panelFixture.conversationHookEnabled = false;
     panelFixture.conversationStore = createPanelConversationStore();
+    panelFixture.conversationStoreLoaded = true;
     panelFixture.flushCalls = 0;
+    panelFixture.gatewayModelsEnabled = false;
+    panelFixture.gatewayModelsLoaded = true;
     panelFixture.inspectableTabs = [{ id: 2, title: 'Tab', url: 'https://example.test/' }];
     panelFixture.runAgentHandler = undefined;
     panelFixture.runAgentOptions = undefined;
@@ -1230,6 +1278,7 @@ describe('hidden panel idle work', () => {
 
   afterEach(() => {
     cleanup();
+    getDefaultStore().set(workflowRunRequestAtom, undefined);
   });
 
   it('skips watchers, pagehide listeners, draft hydration, and remote MCP refresh while hidden', async () => {
@@ -1274,7 +1323,7 @@ describe('hidden panel idle work', () => {
     await waitFor(() => {
       expect(signals).toHaveLength(1);
     });
-    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+    expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledOnce();
 
     view.rerender(renderPanelWithVisibility(false));
     expect(signals[0]?.aborted).toBe(true);
@@ -1285,7 +1334,7 @@ describe('hidden panel idle work', () => {
       expect(signals).toHaveLength(2);
     });
     expect(signals[1]?.aborted).toBe(false);
-    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+    expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledOnce();
 
     await act(async () => {
       secondRefresh.resolve(undefined);
@@ -1297,18 +1346,18 @@ describe('hidden panel idle work', () => {
       await Promise.resolve();
     });
     expect(signals).toHaveLength(2);
-    expect(panelFixture.refreshRemoteMcpServersOnMount.mock.calls).toHaveLength(2);
-    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+    expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledTimes(2);
+    expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledOnce();
   });
 
   it('retries draft hydration on show when hidden before it completes', async () => {
     const firstHydration = Promise.withResolvers<Record<string, string>>();
-    panelFixture.hydrateStoredDrafts.mockImplementationOnce(() => firstHydration.promise);
-    panelFixture.hydrateStoredDrafts.mockImplementationOnce(async () => ({}));
+    panelFixture.hydrateStoredDrafts.mockReturnValueOnce(firstHydration.promise);
+    panelFixture.hydrateStoredDrafts.mockResolvedValueOnce({});
 
     const view = render(renderPanelWithVisibility(true));
     await waitFor(() => {
-      expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+      expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledOnce();
     });
     view.rerender(renderPanelWithVisibility(false));
     await act(async () => {
@@ -1318,7 +1367,7 @@ describe('hidden panel idle work', () => {
 
     view.rerender(renderPanelWithVisibility(true));
     await waitFor(() => {
-      expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(2);
+      expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledTimes(2);
     });
     await act(async () => {
       await Promise.resolve();
@@ -1328,7 +1377,7 @@ describe('hidden panel idle work', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(2);
+    expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledTimes(2);
   });
 
   it('keeps an active run and pagehide flushing alive while hidden', async () => {
@@ -1382,5 +1431,80 @@ describe('hidden panel idle work', () => {
     await act(async () => {
       await Promise.resolve();
     });
+  });
+
+  it('starts a hidden workflow run after the conversation store and model catalog load', async () => {
+    panelFixture.conversationStoreLoaded = false;
+    panelFixture.gatewayModelsLoaded = false;
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      ok: true,
+      tabs: [{ id: 2, title: 'Tab', url: 'https://example.test/' }],
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    const activeTabQuery = Promise.withResolvers<readonly { readonly id?: number }[]>();
+    fixture.query.mockReset().mockReturnValueOnce(activeTabQuery.promise);
+    const finishRun = Promise.withResolvers<void>();
+    panelFixture.runAgentHandler = async () => {
+      await finishRun.promise;
+    };
+
+    const view = render(renderPanelWithVisibility(false));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect({
+      conversationHookEnabled: panelFixture.conversationHookEnabled,
+      gatewayModelsEnabled: panelFixture.gatewayModelsEnabled,
+      runStarted: panelFixture.runAgentOptions !== undefined,
+    }).toStrictEqual({
+      conversationHookEnabled: false,
+      gatewayModelsEnabled: false,
+      runStarted: false,
+    });
+
+    act(() => {
+      store.set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+    });
+
+    await waitFor(() => {
+      expect(store.get(workflowRunRequestAtom)).toBeUndefined();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect({
+      conversationHookEnabled: panelFixture.conversationHookEnabled,
+      gatewayModelsEnabled: panelFixture.gatewayModelsEnabled,
+      runStarted: panelFixture.runAgentOptions !== undefined,
+    }).toStrictEqual({
+      conversationHookEnabled: true,
+      gatewayModelsEnabled: true,
+      runStarted: false,
+    });
+
+    await act(async () => {
+      activeTabQuery.resolve([{ id: 2 }]);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(panelFixture.runAgentOptions).toBeDefined();
+    });
+    expect({
+      conversationHookEnabled: panelFixture.conversationHookEnabled,
+      gatewayModelsEnabled: panelFixture.gatewayModelsEnabled,
+      request: store.get(workflowRunRequestAtom),
+      running: store.get(runningConversationIdsAtom),
+    }).toStrictEqual({
+      conversationHookEnabled: true,
+      gatewayModelsEnabled: true,
+      request: undefined,
+      running: ['conversation-1'],
+    });
+
+    finishRun.resolve();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    view.unmount();
   });
 });

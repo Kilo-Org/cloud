@@ -38,8 +38,7 @@ export const useWatchedStorage = <TValue>({
   const [loadError, setLoadError] = useState(false);
   const refreshControlRef = useRef(createLatestOnlyRefresh());
   const initialRetryUsedRef = useRef(false);
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  const effectGenerationRef = useRef(0);
 
   const refresh = useCallback(async (): Promise<'applied' | 'failed' | 'stale'> => {
     const result = await refreshControlRef.current.run(load);
@@ -60,6 +59,7 @@ export const useWatchedStorage = <TValue>({
 
   const refreshWithFailureHandling = useCallback(
     async ({ isInitialLoad }: { isInitialLoad: boolean }): Promise<void> => {
+      const generation = effectGenerationRef.current;
       const outcome = await refresh();
 
       if (outcome === 'applied' || outcome === 'stale') {
@@ -69,7 +69,7 @@ export const useWatchedStorage = <TValue>({
       if (isInitialLoad && !initialRetryUsedRef.current) {
         initialRetryUsedRef.current = true;
         await waitMs(INITIAL_LOAD_RETRY_MS);
-        if (!enabledRef.current) {
+        if (generation !== effectGenerationRef.current) {
           return;
         }
         const retryOutcome = await refresh();
@@ -90,12 +90,21 @@ export const useWatchedStorage = <TValue>({
     void refreshWithFailureHandling({ isInitialLoad: false });
   }, [refreshWithFailureHandling]);
 
+  const invalidateEffectGeneration = useCallback(() => {
+    effectGenerationRef.current += 1;
+  }, []);
+  const cancelRefreshes = useCallback(() => {
+    refreshControlRef.current.begin();
+  }, []);
+
   useEffect(() => {
+    invalidateEffectGeneration();
     if (!enabled) {
-      refreshControlRef.current.begin();
-      return;
+      cancelRefreshes();
+      return invalidateEffectGeneration;
     }
 
+    initialRetryUsedRef.current = false;
     void refreshWithFailureHandling({ isInitialLoad: true });
 
     const unwatchCallbacks = getWatchKeys().map(key =>
@@ -105,12 +114,19 @@ export const useWatchedStorage = <TValue>({
     );
 
     return () => {
+      invalidateEffectGeneration();
       for (const unwatch of unwatchCallbacks) {
         unwatch();
       }
-      refreshControlRef.current.begin();
+      cancelRefreshes();
     };
-  }, [enabled, getWatchKeys, refreshWithFailureHandling]);
+  }, [
+    cancelRefreshes,
+    enabled,
+    getWatchKeys,
+    invalidateEffectGeneration,
+    refreshWithFailureHandling,
+  ]);
 
   return {
     isLoaded,

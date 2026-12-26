@@ -1047,7 +1047,7 @@ export const useStoredAgentConversations = ({
     isError,
     isSuccess,
   } = useQuery({
-    enabled: enabled && !isLoaded,
+    enabled: !isLoaded,
     gcTime: 0,
     queryFn: () => loadStoredConversationStore(),
     queryKey: conversationStoreQueryKey,
@@ -1061,11 +1061,21 @@ export const useStoredAgentConversations = ({
   const pendingPersistRef = useRef(false);
   const pendingTransientRef = useRef(false);
   const isMountedRef = useRef(true);
+  const enabledRef = useRef(enabled);
+  const hydrationGenerationRef = useRef(0);
   const hydrationInFlightRef = useRef(new Set<string>());
   const hydrationRetriesRef = useRef(new Map<string, number>());
   const hydrationTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const [hydrationRetryTick, setHydrationRetryTick] = useState(0);
   const setConversationStoreAtom = useSetAtom(conversationStoreAtom);
+
+  useEffect(() => {
+    if (enabledRef.current === enabled) {
+      return;
+    }
+    enabledRef.current = enabled;
+    hydrationGenerationRef.current += 1;
+  }, [enabled]);
 
   const enqueueWrite = useCallback((snapshot: StoredAgentConversationStore): void => {
     if (!isLoadedRef.current) {
@@ -1153,9 +1163,10 @@ export const useStoredAgentConversations = ({
   }, [isSuccess, loadedStore, setConversationStoreAtom]);
 
   useEffect(() => {
-    if (!isLoaded) {
+    if (!enabled || !isLoaded) {
       return;
     }
+    const hydrationGeneration = hydrationGenerationRef.current;
     const scope = scopeRef.current;
     if (scope === null || accountScopeGeneration() !== scope.generation) {
       return;
@@ -1217,7 +1228,9 @@ export const useStoredAgentConversations = ({
           if (
             accountScopeGeneration() !== scope.generation ||
             !isLoadedRef.current ||
-            !isMountedRef.current
+            !isMountedRef.current ||
+            !enabledRef.current ||
+            hydrationGeneration !== hydrationGenerationRef.current
           ) {
             return;
           }
@@ -1320,7 +1333,9 @@ export const useStoredAgentConversations = ({
           if (
             accountScopeGeneration() !== scope.generation ||
             !isLoadedRef.current ||
-            !isMountedRef.current
+            !isMountedRef.current ||
+            !enabledRef.current ||
+            hydrationGeneration !== hydrationGenerationRef.current
           ) {
             return;
           }
@@ -1329,17 +1344,38 @@ export const useStoredAgentConversations = ({
           hydrationRetriesRef.current.set(hydrationKey, nextAttempt);
           const timer = setTimeout(() => {
             hydrationTimersRef.current.delete(hydrationKey);
-            if (isMountedRef.current) {
+            if (
+              isMountedRef.current &&
+              enabledRef.current &&
+              hydrationGeneration === hydrationGenerationRef.current
+            ) {
               setHydrationRetryTick(value => value + 1);
             }
           }, hydrationRetryDelayMs(nextAttempt));
           hydrationTimersRef.current.set(hydrationKey, timer);
         } finally {
           hydrationInFlightRef.current.delete(hydrationKey);
+          if (
+            isMountedRef.current &&
+            enabledRef.current &&
+            hydrationGeneration !== hydrationGenerationRef.current
+          ) {
+            setHydrationRetryTick(value => value + 1);
+          }
         }
       })();
     }
-  }, [applyUpdate, hydrationRetryTick, isLoaded, storeState]);
+  }, [applyUpdate, enabled, hydrationRetryTick, isLoaded, storeState]);
+
+  useEffect(() => {
+    if (enabled) {
+      return;
+    }
+    for (const timer of hydrationTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    hydrationTimersRef.current.clear();
+  }, [enabled]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1365,7 +1401,7 @@ export const useStoredAgentConversations = ({
   }, [setConversationStoreAtom]);
 
   useEffect(() => {
-    if (!isLoaded) {
+    if (!enabled || !isLoaded) {
       return;
     }
     if (!pendingPersistRef.current) {
@@ -1375,7 +1411,7 @@ export const useStoredAgentConversations = ({
     pendingPersistRef.current = false;
     pendingTransientRef.current = false;
     enqueueWrite(storeRef.current);
-  }, [enqueueWrite, isLoaded, storeState]);
+  }, [enabled, enqueueWrite, isLoaded, storeState]);
 
   useEffect(() => {
     if (!enabled) {

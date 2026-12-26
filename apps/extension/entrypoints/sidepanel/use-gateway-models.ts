@@ -14,6 +14,7 @@ const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =
   fetch(input, init);
 
 interface UseGatewayModelsResult {
+  readonly isLoaded: boolean;
   readonly modelLoadError: string | undefined;
   readonly isLoading: boolean;
   readonly modelOptions: KiloGatewayModelOption[];
@@ -50,6 +51,7 @@ export const useGatewayModels = ({
   });
 
   return {
+    isLoaded: query.isSuccess || query.isError,
     isLoading: query.isLoading,
     modelLoadError: query.isError ? 'Could not load models.' : undefined,
     modelOptions: query.data ?? emptyModelOptions,

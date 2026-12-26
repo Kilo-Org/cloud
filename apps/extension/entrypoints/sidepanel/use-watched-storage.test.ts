@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-hooks, jest/no-untyped-mock-factory, no-unsafe-type-assertion, promise/avoid-new, vitest/prefer-import-in-mock -- controlled deferred fixtures for out-of-order resolutions */
+/* eslint-disable jest/no-hooks, jest/no-untyped-mock-factory, no-unsafe-type-assertion, promise/avoid-new, vitest/prefer-called-times, vitest/prefer-import-in-mock -- controlled deferred fixtures for out-of-order resolutions */
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -87,7 +87,7 @@ describe('useWatchedStorage hook', () => {
   });
 
   it('skips loading and watching while disabled and reloads on enable', async () => {
-    const load = vi.fn(async () => 'loaded');
+    const load = vi.fn(() => Promise.resolve('loaded'));
     const { result, rerender, unmount } = renderHook(
       ({ enabled }: { readonly enabled: boolean }) =>
         useWatchedStorage({ enabled, getWatchKeys, initialValue: 'initial', load }),
@@ -97,28 +97,32 @@ describe('useWatchedStorage hook', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(load).not.toHaveBeenCalled();
-    expect(storageMock.watch).not.toHaveBeenCalled();
-    expect(result.current.value).toBe('initial');
+    expect({
+      loadCalls: load.mock.calls.length,
+      value: result.current.value,
+      watchCalls: storageMock.watch.mock.calls.length,
+    }).toStrictEqual({ loadCalls: 0, value: 'initial', watchCalls: 0 });
 
     rerender({ enabled: true });
     await waitFor(() => {
       expect(result.current.value).toBe('loaded');
     });
-    expect(storageMock.watch.mock.calls).toHaveLength(WATCH_KEYS.length);
+    expect(storageMock.watch).toHaveBeenCalledTimes(WATCH_KEYS.length);
 
     rerender({ enabled: false });
     await waitFor(() => {
       expect(storageMock.unwatchCount()).toBe(WATCH_KEYS.length);
     });
-    expect(result.current.value).toBe('loaded');
-    expect(load.mock.calls).toHaveLength(1);
+    expect({
+      loadCalls: load.mock.calls.length,
+      value: result.current.value,
+    }).toStrictEqual({ loadCalls: 1, value: 'loaded' });
 
     rerender({ enabled: true });
     await waitFor(() => {
-      expect(load.mock.calls).toHaveLength(2);
+      expect(load).toHaveBeenCalledTimes(2);
     });
-    expect(storageMock.watch.mock.calls).toHaveLength(WATCH_KEYS.length * 2);
+    expect(storageMock.watch).toHaveBeenCalledTimes(WATCH_KEYS.length * 2);
     unmount();
   });
 
@@ -163,9 +167,7 @@ describe('useWatchedStorage hook', () => {
   it('does not retry an initial load after being disabled during the retry delay', async () => {
     vi.useFakeTimers();
     try {
-      const load = vi.fn(async () => {
-        throw new Error('load failed');
-      });
+      const load = vi.fn(() => Promise.reject(new Error('load failed')));
       const { result, rerender, unmount } = renderHook(
         ({ enabled }: { readonly enabled: boolean }) =>
           useWatchedStorage({ enabled, getWatchKeys, initialValue: 'initial', load }),
@@ -175,15 +177,71 @@ describe('useWatchedStorage hook', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(load.mock.calls).toHaveLength(1);
+      expect(load).toHaveBeenCalledOnce();
 
       rerender({ enabled: false });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1000);
       });
-      expect(load.mock.calls).toHaveLength(1);
+      expect(load).toHaveBeenCalledOnce();
       expect(result.current.isLoaded).toBe(false);
       expect(result.current.loadError).toBe(false);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a pending initial retry across hide/show and gives the next enable its own retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const load = vi
+        .fn<() => Promise<string>>()
+        .mockRejectedValueOnce(new Error('first failure'))
+        .mockRejectedValueOnce(new Error('second failure'))
+        .mockResolvedValueOnce('recovered');
+      const { result, rerender, unmount } = renderHook(
+        ({ enabled }: { readonly enabled: boolean }) =>
+          useWatchedStorage({ enabled, getWatchKeys, initialValue: 'initial', load }),
+        { initialProps: { enabled: true } }
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledOnce();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      rerender({ enabled: false });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      rerender({ enabled: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+
+      // The original retry timer fires at t=1000 and must not start another load.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect({
+        calls: load.mock.calls.length,
+        loadError: result.current.loadError,
+      }).toStrictEqual({ calls: 2, loadError: false });
+
+      // The re-enabled attempt scheduled its own retry at t=1500.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect({
+        calls: load.mock.calls.length,
+        isLoaded: result.current.isLoaded,
+        value: result.current.value,
+      }).toStrictEqual({ calls: 3, isLoaded: true, value: 'recovered' });
       unmount();
     } finally {
       vi.useRealTimers();

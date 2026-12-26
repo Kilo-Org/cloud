@@ -135,7 +135,10 @@ describe('useGatewayModels hook', () => {
     await waitFor(() => {
       expect(result.current.modelLoadError).toBe('Could not load models.');
     });
-    expect(result.current.modelOptions).toStrictEqual([]);
+    expect({
+      isLoaded: result.current.isLoaded,
+      modelOptions: result.current.modelOptions,
+    }).toStrictEqual({ isLoaded: true, modelOptions: [] });
   });
 
   it('does not refetch on reconnect after the catalog becomes stale', async () => {
@@ -232,10 +235,12 @@ describe('useGatewayModels hook', () => {
       await Promise.resolve();
     });
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.isLoaded).toBe(false);
     expect(result.current.modelOptions).toStrictEqual([]);
 
     rerender({ enabled: true });
     await waitFor(() => {
+      expect(result.current.isLoaded).toBe(true);
       expect(result.current.modelOptions).toHaveLength(1);
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);

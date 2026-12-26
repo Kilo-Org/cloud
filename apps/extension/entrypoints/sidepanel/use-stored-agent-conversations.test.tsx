@@ -1799,13 +1799,14 @@ describe('useStoredAgentConversations persistence', () => {
     expect(atomStore.get(conversationModeAtom)).toBe('dangerous');
   });
 
-  it('skips loading and pagehide listeners while disabled and flushes pending writes on hide', async () => {
+  it('hydrates and publishes the conversation store atom while disabled, pausing listeners and writes until shown', async () => {
     const streamingStore: StoredAgentConversationStore = {
       activeConversationId: 'stored',
       conversations: [
         {
           events: [{ id: 'assistant-1', role: 'assistant', text: '', type: 'message' }],
           id: 'stored',
+          mode: 'dangerous',
           title: 'Stored',
           updatedAt: '2026-01-01T00:00:00.000Z',
         },
@@ -1813,6 +1814,7 @@ describe('useStoredAgentConversations persistence', () => {
       openConversationIds: ['stored'],
     };
     seedPartitionedStore(streamingStore);
+    const atomStore = getDefaultStore();
     const addEventListener = vi.spyOn(globalThis, 'addEventListener');
     const client = new QueryClient({
       defaultOptions: { queries: { gcTime: 0, retry: false } },
@@ -1827,17 +1829,29 @@ describe('useStoredAgentConversations persistence', () => {
 
     try {
       const view = render(tree(false));
-      await act(async () => {
-        await Promise.resolve();
+      await waitFor(() => {
+        expect(hook?.[2]).toBe(true);
       });
-      expect(mockGetItem).not.toHaveBeenCalled();
-      expect(mockGetItems).not.toHaveBeenCalled();
-      expect(pageHideAdds()).toBe(0);
+      expect({
+        activeConversationId: atomStore.get(activeConversationIdAtom),
+        conversationMode: atomStore.get(conversationModeAtom),
+        conversationStore: atomStore.get(conversationStoreAtom),
+        pageHideAdds: pageHideAdds(),
+        removeItemCalls: mockRemoveItem.mock.calls.length,
+        setItemsCalls: mockSetItems.mock.calls.length,
+      }).toStrictEqual({
+        activeConversationId: 'stored',
+        conversationMode: 'dangerous',
+        conversationStore: hook![0],
+        pageHideAdds: 0,
+        removeItemCalls: 0,
+        setItemsCalls: 0,
+      });
 
       view.rerender(tree(true));
       await waitForInitialSync();
-      clearWrites();
       expect(pageHideAdds()).toBe(1);
+      clearWrites();
       mockGetItem.mockClear();
       mockGetItems.mockClear();
 
@@ -1850,18 +1864,188 @@ describe('useStoredAgentConversations persistence', () => {
           events: [expect.objectContaining({ text: 'dirty' })],
         });
       });
-      expect(pageHideAdds()).toBe(1);
+      expect({
+        getItemCalls: mockGetItem.mock.calls.length,
+        getItemsCalls: mockGetItems.mock.calls.length,
+        pageHideAdds: pageHideAdds(),
+      }).toStrictEqual({ getItemCalls: 0, getItemsCalls: 0, pageHideAdds: 1 });
 
       view.rerender(tree(true));
       await act(async () => {
         await Promise.resolve();
       });
-      expect(mockGetItem).not.toHaveBeenCalled();
-      expect(mockGetItems).not.toHaveBeenCalled();
-      expect(pageHideAdds()).toBe(2);
+      expect({
+        getItemCalls: mockGetItem.mock.calls.length,
+        getItemsCalls: mockGetItems.mock.calls.length,
+        pageHideAdds: pageHideAdds(),
+      }).toStrictEqual({ getItemCalls: 0, getItemsCalls: 0, pageHideAdds: 2 });
       view.unmount();
     } finally {
       addEventListener.mockRestore();
     }
+  });
+
+  it('pauses on-demand hydration while disabled and resumes on enable', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'stored',
+      conversations: [
+        {
+          hasUserMessage: true,
+          id: 'stored',
+          mode: 'dangerous',
+          title: 'Stored',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          hasUserMessage: true,
+          id: 'closed',
+          mode: 'safe',
+          title: 'Closed',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['stored'],
+      version: 2,
+    });
+    storedValues.set(itemKey('stored'), {
+      events: [{ id: 'stored-1', role: 'user', text: 'active', type: 'message' }],
+    });
+    storedValues.set(itemKey('closed'), {
+      events: [{ id: 'closed-1', role: 'user', text: 'closed', type: 'message' }],
+    });
+    const closedKey = itemKey('closed');
+    const closedItemRead = () => mockGetItems.mock.calls.some(([keys]) => keys.includes(closedKey));
+    const atomStore = getDefaultStore();
+    const client = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    });
+    const tree = (enabled: boolean) => (
+      <QueryClientProvider client={client}>
+        <Harness enabled={enabled} />
+      </QueryClientProvider>
+    );
+
+    const closedConversation = () =>
+      hook![0].conversations.find(conversation => conversation.id === 'closed');
+    const view = render(tree(false));
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect({
+      closedEventsLoaded: closedConversation()?.eventsLoaded,
+      closedRead: closedItemRead(),
+      mode: atomStore.get(conversationModeAtom),
+    }).toStrictEqual({ closedEventsLoaded: false, closedRead: false, mode: 'dangerous' });
+
+    await act(async () => {
+      hook![1](current =>
+        openStoredConversation({
+          conversationId: 'closed',
+          isActiveConversationEmpty: false,
+          store: current,
+        })
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect({
+      closedEventsLoaded: closedConversation()?.eventsLoaded,
+      closedRead: closedItemRead(),
+    }).toStrictEqual({ closedEventsLoaded: false, closedRead: false });
+
+    view.rerender(tree(true));
+    await waitFor(() => {
+      expect(closedConversation()?.eventsLoaded).toBe(true);
+    });
+    expect({
+      activeConversationId: atomStore.get(activeConversationIdAtom),
+      closedRead: closedItemRead(),
+    }).toStrictEqual({ activeConversationId: 'closed', closedRead: true });
+    view.unmount();
+  });
+
+  it('discards an in-flight hydration read across hide/show and resumes hydration', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'stored',
+      conversations: [
+        {
+          hasUserMessage: true,
+          id: 'stored',
+          mode: 'dangerous',
+          title: 'Stored',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          hasUserMessage: true,
+          id: 'closed',
+          mode: 'safe',
+          title: 'Closed',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['stored'],
+      version: 2,
+    });
+    storedValues.set(itemKey('stored'), {
+      events: [{ id: 'stored-1', role: 'user', text: 'active', type: 'message' }],
+    });
+    storedValues.set(itemKey('closed'), {
+      events: [{ id: 'closed-1', role: 'user', text: 'closed', type: 'message' }],
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    });
+    const tree = (enabled: boolean) => (
+      <QueryClientProvider client={client}>
+        <Harness enabled={enabled} />
+      </QueryClientProvider>
+    );
+
+    const view = render(tree(true));
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+
+    const pendingRead = Promise.withResolvers<readonly StoredItem[]>();
+    const readKeys: (readonly string[])[] = [];
+    mockGetItems.mockImplementation(keys => {
+      readKeys.push(keys);
+      if (readKeys.length === 1) {
+        return pendingRead.promise;
+      }
+      return Promise.resolve(keys.map(key => ({ key, value: storedValues.get(key) ?? null })));
+    });
+    await act(async () => {
+      hook![1](current =>
+        openStoredConversation({
+          conversationId: 'closed',
+          isActiveConversationEmpty: false,
+          store: current,
+        })
+      );
+    });
+    await waitFor(() => {
+      expect(readKeys).toHaveLength(1);
+    });
+
+    view.rerender(tree(false));
+    view.rerender(tree(true));
+    await act(async () => {
+      const keys = readKeys[0] ?? [];
+      pendingRead.resolve(keys.map(key => ({ key, value: storedValues.get(key) ?? null })));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        hook![0].conversations.find(conversation => conversation.id === 'closed')?.eventsLoaded
+      ).toBe(true);
+    });
+    expect(readKeys).toHaveLength(2);
+    view.unmount();
   });
 });

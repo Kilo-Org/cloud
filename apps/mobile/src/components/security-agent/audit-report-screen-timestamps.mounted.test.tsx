@@ -15,6 +15,7 @@ import {
   renderScreen,
   resetQueryMocks,
   setQueryState,
+  unmountScreens,
 } from './audit-report-screen.test-helpers';
 
 const FINDING = makeAuditFinding();
@@ -70,6 +71,7 @@ describe('AuditReportScreen timestamps and actor labels', () => {
   beforeEach(resetQueryMocks);
 
   afterEach(async () => {
+    unmountScreens();
     await i18n.changeLanguage('en');
   });
 

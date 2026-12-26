@@ -2,7 +2,7 @@
 // confidence its events recorded, and every summary figure is one accessible
 // element whose label reads the count with what it counts.
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   findByType,
@@ -13,6 +13,7 @@ import {
   renderScreen,
   resetQueryMocks,
   setQueryState,
+  unmountScreens,
 } from './audit-report-screen.test-helpers';
 
 const FINDING = makeAuditFinding({
@@ -79,6 +80,8 @@ beforeEach(() => {
   resetQueryMocks();
   setQueryState({ data: { status: 'ok', report: evidenceReport() } });
 });
+
+afterEach(unmountScreens);
 
 describe('AuditReportScreen evidence', () => {
   it('shows the reason and the confidence an auto-dismissal recorded', () => {

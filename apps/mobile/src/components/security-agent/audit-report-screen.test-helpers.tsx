@@ -241,6 +241,8 @@ export function setQueryState(state: {
   });
 }
 
+const mountedRenderers: R[] = [];
+
 export function renderScreen(scope: string): R {
   const ref: { current: R | undefined } = { current: undefined };
   act(() => {
@@ -250,7 +252,16 @@ export function renderScreen(scope: string): R {
   if (!r) {
     throw new Error('renderer was not created');
   }
+  mountedRenderers.push(r);
   return r;
+}
+
+export function unmountScreens(): void {
+  for (const renderer of mountedRenderers.splice(0)) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
 }
 
 export function findByType(root: I, type: string): I[] {

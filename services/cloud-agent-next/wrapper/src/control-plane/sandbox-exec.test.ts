@@ -17,6 +17,7 @@ import {
   controlPlaneWrapperFrameSchema,
   type ControlPlaneSandboxProcessOutputFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { processIdentity } from '../control/owned-processes.js';
 
 let root: string;
 let workspace: string;
@@ -332,86 +333,190 @@ describe('processes', () => {
     }
   });
 
-  it('terminates a new-session descendant on root exit without signaling the root group', async () => {
-    const test = harness();
-    const marker = path.join(workspace, 'escaped');
-    const negativeKills: number[] = [];
-    const realKill = process.kill.bind(process);
-    const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
-      if (typeof pid === 'number' && pid < 0) negativeKills.push(pid);
-      return realKill(pid, signal);
-    });
-    try {
-      expect(
-        start(test, [
-          'sh',
-          '-c',
-          'setsid sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
-          'sh',
-          marker,
-        ]).ok
-      ).toBe(true);
-      await waitFor(() => test.exits.length === 1);
-      await Bun.sleep(800);
-      expect(fsSync.existsSync(marker)).toBe(false);
-      expect(negativeKills).toEqual([]);
-    } finally {
-      killSpy.mockRestore();
-      await test.exec.abortAll();
-    }
-  }, 15_000);
-
-  it('terminates a new-session descendant on a graceful signal', async () => {
-    const test = harness();
-    let descendant: number | undefined;
-    try {
-      expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(true);
-      await waitFor(() => /^\d+\n/.test(test.text()));
-      descendant = Number(test.text().trim().split('\n')[0]);
-      expect(descendant).toBeGreaterThan(1);
-      test.exec.signal({
-        type: 'sandbox.process.signal',
-        requestId: 's',
-        processId: 'p1',
-        signal: 'TERM',
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a new-session descendant on root exit without signaling the root group',
+    async () => {
+      const test = harness();
+      const marker = path.join(workspace, 'escaped');
+      const negativeKills: number[] = [];
+      const realKill = process.kill.bind(process);
+      const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (typeof pid === 'number' && pid < 0) negativeKills.push(pid);
+        return realKill(pid, signal);
       });
-      await waitFor(() => test.exits.length === 1, 15_000);
-      expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
-      await waitFor(() => !processLive(descendant as number), 2_000);
-      expect(processLive(descendant)).toBe(false);
-    } finally {
-      if (descendant !== undefined && processLive(descendant)) {
-        try {
-          process.kill(descendant, 'SIGKILL');
-        } catch {
-          // Already gone.
-        }
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            'setsid sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
+            'sh',
+            marker,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        await Bun.sleep(800);
+        expect(fsSync.existsSync(marker)).toBe(false);
+        expect(negativeKills).toEqual([]);
+      } finally {
+        killSpy.mockRestore();
+        await test.exec.abortAll();
       }
-      await test.exec.abortAll();
-    }
-  }, 20_000);
+    },
+    15_000
+  );
 
-  it('terminates a new-session descendant on abortAll', async () => {
-    const test = harness();
-    let descendant: number | undefined;
-    try {
-      expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(true);
-      await waitFor(() => /^\d+\n/.test(test.text()));
-      descendant = Number(test.text().trim().split('\n')[0]);
-      expect(processLive(descendant)).toBe(true);
-      await test.exec.abortAll();
-      expect(processLive(descendant)).toBe(false);
-    } finally {
-      if (descendant !== undefined && processLive(descendant)) {
-        try {
-          process.kill(descendant, 'SIGKILL');
-        } catch {
-          // Already gone.
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a new-session descendant on a graceful signal',
+    async () => {
+      const test = harness();
+      let descendant: number | undefined;
+      try {
+        expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(
+          true
+        );
+        await waitFor(() => /^\d+\n/.test(test.text()));
+        descendant = Number(test.text().trim().split('\n')[0]);
+        expect(descendant).toBeGreaterThan(1);
+        test.exec.signal({
+          type: 'sandbox.process.signal',
+          requestId: 's',
+          processId: 'p1',
+          signal: 'TERM',
+        });
+        await waitFor(() => test.exits.length === 1, 15_000);
+        expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
+        await waitFor(() => !processLive(descendant as number), 2_000);
+        expect(processLive(descendant)).toBe(false);
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
         }
+        await test.exec.abortAll();
       }
-      await test.exec.abortAll();
-    }
-  }, 15_000);
+    },
+    20_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a new-session descendant on abortAll',
+    async () => {
+      const test = harness();
+      let descendant: number | undefined;
+      try {
+        expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(
+          true
+        );
+        await waitFor(() => /^\d+\n/.test(test.text()));
+        descendant = Number(test.text().trim().split('\n')[0]);
+        expect(processLive(descendant)).toBe(true);
+        await test.exec.abortAll();
+        expect(processLive(descendant)).toBe(false);
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a descendant that cleared its token in the root group on root exit',
+    async () => {
+      const test = harness();
+      const marker = path.join(workspace, 'cleared');
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            'env -i PATH=/usr/bin:/bin sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
+            'sh',
+            marker,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        await Bun.sleep(800);
+        expect(fsSync.existsSync(marker)).toBe(false);
+      } finally {
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'does not seed an inherited root group or session during fallback signaling',
+    async () => {
+      const test = harness();
+      const outsider = Bun.spawn(['sleep', '30'], {
+        detached: true,
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+      try {
+        const identity = processIdentity(
+          outsider.pid,
+          fsSync.readFileSync(`/proc/${outsider.pid}/stat`, 'utf8')
+        );
+        expect(identity.group).toBe(outsider.pid);
+        expect(identity.session).toBe(outsider.pid);
+        const scan = {
+          entries: new Map([[outsider.pid, identity]]),
+          environs: new Map<number, Buffer>(),
+          ownGroup: 1,
+          ownSession: 1,
+          scannedAt: Date.now(),
+        };
+        const rootPid = 2_147_483_000;
+        const state = {
+          child: { pid: rootPid },
+          execToken: null,
+          rootIdentity: {
+            pid: rootPid + 1,
+            parent: 1,
+            group: outsider.pid,
+            session: outsider.pid,
+            identity: 'fabricated-root',
+            state: 'S',
+            flags: 0,
+          },
+        };
+        const signaled = (
+          test.exec as unknown as {
+            signalFallbackDescendantsFromScan(
+              state: unknown,
+              signal: NodeJS.Signals,
+              scan: unknown
+            ): boolean;
+          }
+        ).signalFallbackDescendantsFromScan(state, 'SIGTERM', scan);
+        expect(signaled).toBe(false);
+        expect(processLive(outsider.pid)).toBe(true);
+      } finally {
+        if (processLive(outsider.pid)) {
+          try {
+            process.kill(outsider.pid, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await outsider.exited.catch(() => undefined);
+        await test.exec.abortAll();
+      }
+    },
+    10_000
+  );
 
   it('sets a per-process token that caller environment cannot override', async () => {
     const test = harness();

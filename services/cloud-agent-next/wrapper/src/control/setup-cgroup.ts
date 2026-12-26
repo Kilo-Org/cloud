@@ -6,10 +6,8 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   rmdirSync,
-  unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
@@ -17,7 +15,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import type { ProcessSpawn } from '../utils.js';
 import { releaseGate, spawnGated } from './gated-spawn.js';
-import { isKernelThread, processIdentity } from './owned-processes.js';
+import { isKernelThread, processIdentity, type ProcessIdentity } from './owned-processes.js';
 import {
   admitControlWorkload,
   type ControlWorkload,
@@ -42,6 +40,7 @@ export type ExecCgroupLeaf = {
   ino: number;
   descriptors: number[];
   kill?: number;
+  closed?: boolean;
 };
 
 /**
@@ -182,18 +181,7 @@ function removeDirectoryIfIdentity(
     const stat = lstatSync(directory);
     if (!stat.isDirectory()) return;
     if (expected !== undefined && (stat.dev !== expected.dev || stat.ino !== expected.ino)) return;
-    try {
-      rmdirSync(directory);
-    } catch (error) {
-      if (!isErrno(error, 'ENOTEMPTY')) return;
-      for (const name of readdirSync(directory)) {
-        const target = path.join(directory, name);
-        const entry = lstatSync(target);
-        if (!entry.isFile()) return;
-        unlinkSync(target);
-      }
-      rmdirSync(directory);
-    }
+    rmdirSync(directory);
   } catch {
     // Best-effort cleanup; identity was checked before touching the directory.
   }
@@ -204,6 +192,7 @@ function isErrno(error: unknown, code: string): boolean {
 }
 
 function directoryMatches(leaf: ExecCgroupLeaf): boolean {
+  if (leaf.closed === true) return false;
   try {
     const stat = lstatSync(leaf.directory);
     return stat.isDirectory() && stat.dev === leaf.dev && stat.ino === leaf.ino;
@@ -213,6 +202,7 @@ function directoryMatches(leaf: ExecCgroupLeaf): boolean {
 }
 
 function readLeafPids(leaf: ExecCgroupLeaf): number[] {
+  if (leaf.closed === true) return [];
   try {
     return readFileSync(leaf.procsPath, 'utf8')
       .split('\n')
@@ -246,14 +236,32 @@ export function execCgroupHasLiveMembers(leaf: ExecCgroupLeaf): boolean {
 /** Signals verified live members that are still listed by the leaf. */
 export function signalExecCgroupMembers(leaf: ExecCgroupLeaf, signal: NodeJS.Signals): void {
   if (!directoryMatches(leaf)) return;
+  const before = new Map<number, ProcessIdentity>();
   for (const pid of readLeafPids(leaf)) {
     if (pid <= 1 || pid === process.pid) continue;
     try {
-      const before = processIdentity(pid, readFileSync(`/proc/${pid}/stat`, 'utf8'));
-      if (isKernelThread(before) || !isLiveState(before.state)) continue;
-      if (!readLeafPids(leaf).includes(pid)) continue;
+      const identity = processIdentity(pid, readFileSync(`/proc/${pid}/stat`, 'utf8'));
+      if (isKernelThread(identity) || !isLiveState(identity.state)) continue;
+      before.set(pid, identity);
+    } catch {
+      // The member is gone or unreadable.
+    }
+  }
+  if (before.size === 0) return;
+  // Re-read membership once after capturing identities: a PID that left the
+  // leaf, and was reused, between the two reads is never signaled.
+  const members = new Set(readLeafPids(leaf));
+  for (const [pid, original] of before) {
+    if (!members.has(pid)) continue;
+    try {
       const fresh = processIdentity(pid, readFileSync(`/proc/${pid}/stat`, 'utf8'));
-      if (fresh.identity !== before.identity || !isLiveState(fresh.state)) continue;
+      if (
+        fresh.identity !== original.identity ||
+        isKernelThread(fresh) ||
+        !isLiveState(fresh.state)
+      ) {
+        continue;
+      }
       try {
         process.kill(pid, signal);
       } catch {
@@ -267,7 +275,7 @@ export function signalExecCgroupMembers(leaf: ExecCgroupLeaf, signal: NodeJS.Sig
 
 /** Kills the leaf through cgroup.kill when available, else verified members. */
 export function killExecCgroupLeaf(leaf: ExecCgroupLeaf, signal: NodeJS.Signals): void {
-  if (signal === 'SIGKILL' && leaf.kill !== undefined && directoryMatches(leaf)) {
+  if (signal === 'SIGKILL' && leaf.kill !== undefined && leaf.kill >= 0 && directoryMatches(leaf)) {
     try {
       writeSync(leaf.kill, '1', 0, 'utf8');
       return;
@@ -288,21 +296,7 @@ export function removeExecCgroupLeaf(leaf: ExecCgroupLeaf): boolean {
       closeExecCgroupLeaf(leaf);
       return true;
     }
-    if (!isErrno(error, 'ENOTEMPTY')) return false;
-    try {
-      if (!directoryMatches(leaf)) return false;
-      for (const name of readdirSync(leaf.directory)) {
-        if (!directoryMatches(leaf)) return false;
-        const target = path.join(leaf.directory, name);
-        const stat = lstatSync(target);
-        if (!stat.isFile()) return false;
-        unlinkSync(target);
-      }
-      if (!directoryMatches(leaf)) return false;
-      rmdirSync(leaf.directory);
-    } catch {
-      return false;
-    }
+    return false;
   }
   closeExecCgroupLeaf(leaf);
   return true;
@@ -310,6 +304,8 @@ export function removeExecCgroupLeaf(leaf: ExecCgroupLeaf): boolean {
 
 /** Closes an exec leaf's descriptors exactly once. */
 export function closeExecCgroupLeaf(leaf: ExecCgroupLeaf): void {
+  if (leaf.closed === true) return;
+  leaf.closed = true;
   if (leaf.descriptors.length > 0) {
     closeDescriptors(leaf.descriptors);
   } else {

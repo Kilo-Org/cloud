@@ -9,6 +9,7 @@ import {
   type AwsCredentials,
   type AwsFetch,
 } from './aws-client';
+import { withTimeoutSignal } from './fetch-timeout';
 
 /** KMS key ARNs only: a key alias, key id, or foreign partition is never accepted. */
 const KMS_KEY_ARN_PATTERN =
@@ -157,17 +158,20 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
     body: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<unknown> {
-    const response = await request(region, {
-      method: 'POST',
-      headers: {
-        'content-type': KMS_CONTENT_TYPE,
-        accept: 'application/json',
-        'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
-      },
-      body: JSON.stringify(body),
-      signal: signal ?? AbortSignal.timeout(10_000),
-    });
-    const text = await readAwsResponse(response, MAX_RESPONSE_BYTES);
+    const read = async (requestSignal: AbortSignal | undefined) => {
+      const response = await request(region, {
+        method: 'POST',
+        headers: {
+          'content-type': KMS_CONTENT_TYPE,
+          accept: 'application/json',
+          'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
+        },
+        body: JSON.stringify(body),
+        signal: requestSignal,
+      });
+      return readAwsResponse(response, MAX_RESPONSE_BYTES);
+    };
+    const text = signal === undefined ? await withTimeoutSignal(10_000, read) : await read(signal);
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);

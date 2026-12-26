@@ -72,6 +72,22 @@ function setup() {
     );
   return { fetch, logs, processingLogs };
 }
+/** Runs the writer's 160-second timeout timer immediately, optionally only for one call. */
+function interceptWriterTimeouts(abortOnCall: (call: number) => boolean = () => true) {
+  const realSetTimeout = globalThis.setTimeout;
+  let calls = 0;
+  return vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+    handler: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay === 160_000 && abortOnCall(++calls)) {
+      handler();
+      return 0;
+    }
+    return realSetTimeout(handler, delay, ...args);
+  }) as unknown as typeof setTimeout);
+}
 afterEach(() => {
   credentialTest.onCall = undefined;
   vi.unstubAllGlobals();
@@ -540,8 +556,7 @@ describe('usage consumer', () => {
         .mockReturnValueOnce(100)
         .mockReturnValueOnce(140);
       if (failure === 'transport' || failure === 'timeout') {
-        if (failure === 'timeout')
-          vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
+        if (failure === 'timeout') interceptWriterTimeouts();
         fetch.mockRejectedValue(new Error('sensitive-exception'));
       } else
         fetch.mockResolvedValue(
@@ -1268,11 +1283,7 @@ describe('native retry classification and launch budget', () => {
           : Response.json({ status: 'recorded', usageId: 'wrong-id' });
       });
       if (failure === 'timeout') {
-        const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-        let signals = 0;
-        vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
-          ++signals === 3 ? AbortSignal.abort() : nativeTimeout(ms)
-        );
+        interceptWriterTimeouts(call => call === 3);
       }
       const messages = [
         { ...message(firstEvent), id: 'queue-0' },
@@ -1353,7 +1364,7 @@ describe('native retry classification and launch budget', () => {
     const { fetch, processingLogs } = setup();
     let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
-    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
     fetch.mockImplementation(async (_url, options) => {
       const body = JSON.parse(options?.body as string) as {
         records?: { core: { id: string } }[];
@@ -1383,7 +1394,8 @@ describe('native retry classification and launch budget', () => {
     });
     await worker.queue(batch(messages), env);
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(timeout.mock.calls).toEqual([[160_000]]);
+    const writerTimeouts = timeout.mock.calls.filter(call => call[1] === 160_000);
+    expect(writerTimeouts).toHaveLength(1);
     expect(now).toBe(700_000);
     for (const msg of messages.slice(0, 32)) {
       expect(msg.ack).toHaveBeenCalledExactlyOnceWith();

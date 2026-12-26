@@ -24,6 +24,19 @@ const result = {
 };
 const fetchMock = vi.fn<typeof fetch>();
 
+/** Shortens the writer's shared timeout so timeout paths settle without waiting 160 seconds. */
+function shortenWriterTimeout() {
+  const realSetTimeout = globalThis.setTimeout;
+  return vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+    handler: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    const timeout = delay === USAGE_WRITER_TIMEOUT_MS ? 5 : delay;
+    return realSetTimeout(handler, timeout, ...args);
+  }) as unknown as typeof setTimeout);
+}
+
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -145,11 +158,7 @@ describe('usage writer client', () => {
   it.each(['abort', 'truncate'] as const)(
     'keeps HTTP429 feedback after a slow/%s body fails',
     async failure => {
-      const timeout = AbortSignal.timeout.bind(AbortSignal);
-      vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
-        expect(ms).toBe(160_000);
-        return timeout(5);
-      });
+      const setTimeoutSpy = shortenWriterTimeout();
       fetchMock.mockImplementation(async (_url, options) => {
         const signal = options?.signal;
         if (!signal) throw new Error('Expected signal');
@@ -174,6 +183,8 @@ describe('usage writer client', () => {
         status: 429,
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      const delays = setTimeoutSpy.mock.calls.map(([, delay]) => delay);
+      expect(delays).toContain(160_000);
     }
   );
 
@@ -424,11 +435,7 @@ describe('usage writer client', () => {
   });
 
   it.each(['request', 'body'])('times out while waiting for the %s', async phase => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
-      expect(ms).toBe(USAGE_WRITER_TIMEOUT_MS);
-      return timeout(5);
-    });
+    const setTimeoutSpy = shortenWriterTimeout();
     fetchMock.mockImplementation(async (_url, options) => {
       const signal = options?.signal;
       if (!signal) throw new Error('Expected abort signal');
@@ -447,6 +454,8 @@ describe('usage writer client', () => {
     });
     expect(await recordLlmUsage(usage, config)).toEqual({ kind: 'unavailable', reason: 'timeout' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    const delays = setTimeoutSpy.mock.calls.map(([, delay]) => delay);
+    expect(delays).toContain(USAGE_WRITER_TIMEOUT_MS);
   });
 
   it('contains transport failures and logs only the usage ID, safe outcome and error name', async () => {
@@ -554,11 +563,7 @@ describe('Enkrypt usage writer client', () => {
   });
 
   it('times out with the shared writer timeout', async () => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
-      expect(ms).toBe(USAGE_WRITER_TIMEOUT_MS);
-      return timeout(5);
-    });
+    const setTimeoutSpy = shortenWriterTimeout();
     fetchMock.mockImplementation(
       (_url, options) =>
         new Promise((_resolve, reject) => {
@@ -571,6 +576,8 @@ describe('Enkrypt usage writer client', () => {
       kind: 'unavailable',
       reason: 'timeout',
     });
+    const delays = setTimeoutSpy.mock.calls.map(([, delay]) => delay);
+    expect(delays).toContain(USAGE_WRITER_TIMEOUT_MS);
   });
 });
 

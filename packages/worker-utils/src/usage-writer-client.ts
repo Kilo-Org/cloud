@@ -23,6 +23,7 @@ import {
   type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
 import { readBoundedStream } from './bounded-stream-reader';
+import { withTimeoutSignal } from './fetch-timeout';
 
 type AdmissionReason = UsageWriterAdmissionRejectionReason;
 
@@ -134,96 +135,98 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
   };
 
   if (!config.url) return unavailable('missing_config');
+  const url = config.url;
   const bearer = config.serviceToken !== undefined;
   const credential = bearer ? config.serviceToken : config.secret;
   if (!credential || (bearer && config.secret !== undefined)) return unavailable('missing_config');
 
-  const signal = AbortSignal.timeout(USAGE_WRITER_TIMEOUT_MS);
-  let response: Response | undefined;
-  try {
-    response = await fetchWriter(config.url, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        'content-type': 'application/json',
-        [bearer ? 'authorization' : 'x-internal-api-key']: bearer
-          ? `Bearer ${credential}`
-          : credential,
-        ...(config.source ? { [USAGE_WRITE_SOURCE_HEADER]: config.source } : {}),
-        ...(config.protectionBypass
-          ? { 'x-vercel-protection-bypass': config.protectionBypass }
-          : {}),
-        ...(config.traceparent ? { traceparent: config.traceparent } : {}),
-        ...(config.tracestate ? { tracestate: config.tracestate } : {}),
-      },
-      body: JSON.stringify(request.body),
-      signal,
-    });
-    if (response.status === 429) {
-      let admissionReason: AdmissionReason | undefined;
-      let bodyError: string | undefined;
-      try {
-        if (response.body) {
-          const body = await readBoundedStream(response.body, MAX_WRITER_RESPONSE_BYTES);
-          if (body.ok) {
-            const value: unknown = JSON.parse(
-              new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body.bytes)
-            );
-            const parsed = UsageWriterAdmissionRejectionSchema.safeParse(value);
-            if (parsed.success) admissionReason = parsed.data.reason;
-          }
-        }
-      } catch (error) {
-        // A partial, slow or malformed rejection remains generic HTTP 429 overload.
-        bodyError = errorName(error);
-      }
-      const rejection = unavailable('http_error', 429, admissionReason, bodyError);
-      if (
-        request.usageKind !== undefined &&
-        admissionReason === 'queue_limit' &&
-        response.headers.get(USAGE_CLASS_LIMIT_HEADER) === 'non_llm'
-      )
-        return { ...rejection, classOnly: true };
-      return rejection;
-    }
-    if (!response.ok) return unavailable('http_error', response.status);
-    if (!response.body) return unavailable('invalid_response');
-
-    const body = await readBoundedStream(response.body, MAX_WRITER_RESPONSE_BYTES);
-    if (!body.ok) return unavailable('invalid_response');
-    const value: unknown = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body.bytes)
-    );
-    const acknowledgement = request.acknowledge(value);
-    if (acknowledgement === 'not_recorded') return unavailable('not_recorded');
-    if (acknowledgement === 'invalid') return unavailable('invalid_response');
-
-    if (config.source !== USAGE_WRITE_SOURCES.QUEUE)
-      console.info('usage writer acknowledged', {
-        usageId: request.usageId,
-        ...kindField,
-        outcome: acknowledgement.kind,
+  return await withTimeoutSignal(USAGE_WRITER_TIMEOUT_MS, async signal => {
+    let response: Response | undefined;
+    try {
+      response = await fetchWriter(url, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          'content-type': 'application/json',
+          [bearer ? 'authorization' : 'x-internal-api-key']: bearer
+            ? `Bearer ${credential}`
+            : credential,
+          ...(config.source ? { [USAGE_WRITE_SOURCE_HEADER]: config.source } : {}),
+          ...(config.protectionBypass
+            ? { 'x-vercel-protection-bypass': config.protectionBypass }
+            : {}),
+          ...(config.traceparent ? { traceparent: config.traceparent } : {}),
+          ...(config.tracestate ? { tracestate: config.tracestate } : {}),
+        },
+        body: JSON.stringify(request.body),
+        signal,
       });
-    return acknowledgement;
-  } catch (error) {
-    return unavailable(
-      signal.aborted ? 'timeout' : response ? 'invalid_response' : 'request_failed',
-      undefined,
-      undefined,
-      errorName(error)
-    );
-  } finally {
-    // Release unread error bodies without letting cleanup alter the write outcome. A read body is
-    // already closed, cancelled or errored, and cancelling an errored stream rejects again.
-    if (response && !response.bodyUsed)
-      void response.body?.cancel().catch((error: unknown) => {
-        console.warn('usage writer response release failed', {
+      if (response.status === 429) {
+        let admissionReason: AdmissionReason | undefined;
+        let bodyError: string | undefined;
+        try {
+          if (response.body) {
+            const body = await readBoundedStream(response.body, MAX_WRITER_RESPONSE_BYTES);
+            if (body.ok) {
+              const value: unknown = JSON.parse(
+                new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body.bytes)
+              );
+              const parsed = UsageWriterAdmissionRejectionSchema.safeParse(value);
+              if (parsed.success) admissionReason = parsed.data.reason;
+            }
+          }
+        } catch (error) {
+          // A partial, slow or malformed rejection remains generic HTTP 429 overload.
+          bodyError = errorName(error);
+        }
+        const rejection = unavailable('http_error', 429, admissionReason, bodyError);
+        if (
+          request.usageKind !== undefined &&
+          admissionReason === 'queue_limit' &&
+          response.headers.get(USAGE_CLASS_LIMIT_HEADER) === 'non_llm'
+        )
+          return { ...rejection, classOnly: true };
+        return rejection;
+      }
+      if (!response.ok) return unavailable('http_error', response.status);
+      if (!response.body) return unavailable('invalid_response');
+
+      const body = await readBoundedStream(response.body, MAX_WRITER_RESPONSE_BYTES);
+      if (!body.ok) return unavailable('invalid_response');
+      const value: unknown = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body.bytes)
+      );
+      const acknowledgement = request.acknowledge(value);
+      if (acknowledgement === 'not_recorded') return unavailable('not_recorded');
+      if (acknowledgement === 'invalid') return unavailable('invalid_response');
+
+      if (config.source !== USAGE_WRITE_SOURCES.QUEUE)
+        console.info('usage writer acknowledged', {
           usageId: request.usageId,
           ...kindField,
-          error: errorName(error),
+          outcome: acknowledgement.kind,
         });
-      });
-  }
+      return acknowledgement;
+    } catch (error) {
+      return unavailable(
+        signal.aborted ? 'timeout' : response ? 'invalid_response' : 'request_failed',
+        undefined,
+        undefined,
+        errorName(error)
+      );
+    } finally {
+      // Release unread error bodies without letting cleanup alter the write outcome. A read body is
+      // already closed, cancelled or errored, and cancelling an errored stream rejects again.
+      if (response && !response.bodyUsed)
+        void response.body?.cancel().catch((error: unknown) => {
+          console.warn('usage writer response release failed', {
+            usageId: request.usageId,
+            ...kindField,
+            error: errorName(error),
+          });
+        });
+    }
+  });
 }
 
 export function recordLlmUsage(

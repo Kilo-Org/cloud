@@ -4,7 +4,8 @@
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
-    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" }
+    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    { "name": "cancellable-timeout", "specifier": "./tools/oxlint/cancellable-timeout/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -190,6 +191,22 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // AbortSignal.timeout() timers cannot be cancelled and stay pinned in workerd
+      // until they fire, so worker utilities must use the cancellable helpers instead.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/__tests__/**/*.ts",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "cancellable-timeout/no-abortsignal-timeout": "error"
       }
     },
     {

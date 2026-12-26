@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "cancellable-timeout", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "cancellable-timeout/no-abortsignal-timeout": "error"
+  }
+}

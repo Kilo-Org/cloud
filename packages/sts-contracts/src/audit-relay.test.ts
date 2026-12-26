@@ -10,6 +10,12 @@ import {
   type AuditEvent,
 } from './audit';
 import {
+  AUDIT_RELAY_ALL_SIGNAL_EVENTS,
+  AUDIT_RELAY_HOLE_SWEEP_EVENT,
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS,
+  AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS,
+  AUDIT_RELAY_SIGNAL_EVENTS,
+  AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
   AuditEventInvalidError,
   AuditEventTooLargeError,
   assertRelayable,
@@ -441,5 +447,52 @@ describe('audit relay', () => {
     await expect(assertRelayableSerialized(stream, invalid, { prevalidated: true })).resolves.toBe(
       JSON.stringify(invalid)
     );
+  });
+});
+
+describe('audit relay delete-gate contract', () => {
+  it('pins the signal event wire names and window ordering', () => {
+    expect(AUDIT_RELAY_SIGNAL_EVENTS).toEqual({
+      deadLetterAxiomOwed: 'audit_relay.dead_letter_axiom_owed',
+      sequenceHole: 'audit_relay.sequence_hole',
+      holeCheckFailed: 'audit_relay.hole_check_failed',
+      batchDeliveryLost: 'audit_relay.batch_delivery_lost',
+      deadLetterArchived: 'audit_relay.dead_letter_archived',
+      deadLetterBackupHeld: 'audit_relay.dead_letter_backup_held',
+      custodyRegisterFailed: 'audit_relay.custody_register_failed',
+    });
+    expect(AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS).toEqual([
+      'audit_relay.dead_letter_axiom_owed',
+      'audit_relay.sequence_hole',
+      'audit_relay.hole_check_failed',
+      'audit_relay.batch_delivery_lost',
+      'audit_relay.dead_letter_archived',
+      'audit_relay.dead_letter_backup_held',
+    ]);
+    expect(AUDIT_RELAY_ALL_SIGNAL_EVENTS).toEqual([
+      ...AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
+      'audit_relay.custody_register_failed',
+    ]);
+  });
+
+  it('pins the hole-sweep event, field keys, and zero-checked order', () => {
+    expect(AUDIT_RELAY_HOLE_SWEEP_EVENT).toBe('audit_relay.hole_sweep');
+    expect(AUDIT_RELAY_HOLE_SWEEP_FIELDS).toEqual({
+      failures: 'failures',
+      hotCopyParked: 'hot_copy_parked',
+      deadLetterAxiomOwed: 'dead_letter_axiom_owed',
+      directAxiomPending: 'direct_axiom_pending',
+      incompleteScans: 'incomplete_scans',
+      sequenceHoles: 'sequence_holes',
+      stsBundleStreams: 'sts_bundle_streams',
+    });
+    expect(AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS).toEqual([
+      'failures',
+      'hot_copy_parked',
+      'dead_letter_axiom_owed',
+      'direct_axiom_pending',
+      'incomplete_scans',
+      'sequence_holes',
+    ]);
   });
 });

@@ -1,4 +1,11 @@
-import type { StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  AUDIT_RELAY_ALL_SIGNAL_EVENTS,
+  AUDIT_RELAY_HOLE_SWEEP_EVENT,
+  AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS,
+  AUDIT_RELAY_SIGNAL_EVENTS,
+  AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
@@ -100,16 +107,6 @@ export function deleteGateApl(
   ].join(' ');
 }
 
-const SIGNAL_EVENTS = [
-  'audit_relay.dead_letter_axiom_owed',
-  'audit_relay.sequence_hole',
-  'audit_relay.hole_check_failed',
-  'audit_relay.batch_delivery_lost',
-  'audit_relay.dead_letter_archived',
-  'audit_relay.dead_letter_backup_held',
-  'audit_relay.custody_register_failed',
-] as const;
-
 /**
  * Relay Worker logs that make zero Axiom reads inconclusive: terminal delivery and hole
  * signals across the 744 h audit window, plus custody registration failures in the last
@@ -129,10 +126,10 @@ export function relaySignalsApl(
     `| mv-expand Logs`,
     `| extend raw_message = tostring(Logs.Message[0]), log_time = _time`,
     `| where contains_cs(raw_message, '${bundleStreamPrefix}')`,
-    `| where ${SIGNAL_EVENTS.map(event => `contains_cs(raw_message, '${event}')`).join(' or ')}`,
+    `| where ${AUDIT_RELAY_ALL_SIGNAL_EVENTS.map(event => `contains_cs(raw_message, '${event}')`).join(' or ')}`,
     `| extend event = parse_json(raw_message)`,
     `| where tostring(event.stream) startswith '${bundleStreamPrefix}'`,
-    `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost', 'audit_relay.dead_letter_archived', 'audit_relay.dead_letter_backup_held') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
+    `| summarize signals = countif(tostring(event.event) in (${AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS.map(event => `'${event}'`).join(', ')}) or (tostring(event.event) == '${AUDIT_RELAY_SIGNAL_EVENTS.custodyRegisterFailed}' and log_time > ago(3h)))`,
   ].join(' ');
 }
 
@@ -157,12 +154,12 @@ export function relaySweepApl(
     `| project Logs`,
     `| mv-expand Logs`,
     `| extend raw_message = tostring(Logs.Message[0]), sweep_ms = tolong(Logs.TimestampMs)`,
-    `| where contains_cs(raw_message, 'audit_relay.hole_sweep')`,
+    `| where contains_cs(raw_message, '${AUDIT_RELAY_HOLE_SWEEP_EVENT}')`,
     `| extend event = parse_json(raw_message)`,
-    `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
+    `| where tostring(event.event) == '${AUDIT_RELAY_HOLE_SWEEP_EVENT}'`,
     `| where isnotnull(sweep_ms)`,
     `| top 1 by sweep_ms desc`,
-    `| extend clean = sweep_ms >= ${minSweepMs} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
+    `| extend clean = sweep_ms >= ${minSweepMs} and ${AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS.map(field => `toint(event.${field}) == 0`).join(' and ')}`,
     `| summarize fresh_clean_sweeps = countif(clean)`,
   ].join(' ');
 }

@@ -2506,7 +2506,7 @@ describe('organization credential binding', () => {
     interactiveProofSpy.mockClear();
     browserProofSpy.mockClear();
 
-    // A UTS bearer minted before interactive SSO provenance was recorded.
+    // A non-interactive UTS credential without interactive SSO provenance.
     await expect(
       ensureOrganizationsAccess(utsCtx(user), [organization.id])
     ).resolves.toBeUndefined();

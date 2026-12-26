@@ -4,16 +4,29 @@ import { trackSshForwardFailed, trackSshForwardStarted } from './analytics';
 import { type SshForward } from './forwards';
 import { nativeErrorCode, sshPackage } from './native';
 
-/** What a stored forward is doing right now. */
-export type ForwardStatus =
+type ForwardBaseStatus =
   | { readonly kind: 'stopped' }
   | { readonly kind: 'starting' }
-  | { readonly kind: 'listening'; readonly port: number }
   | { readonly kind: 'failed'; readonly code: string | null };
 
+/** What a stored forward is doing right now. */
+export type ForwardStatus =
+  | ForwardBaseStatus
+  | { readonly kind: 'listening'; readonly port: number };
+
+/** What a stored forward is doing right now, including its native handle. */
+type ForwardRecord =
+  | ForwardBaseStatus
+  | {
+      readonly kind: 'listening';
+      readonly port: number;
+      readonly handle: Forward;
+      /** Native listener id when adopted from a previous runtime; null for handles started here. */
+      readonly adoptedNativeForwardId: string | null;
+    };
+
 type SessionForwards = {
-  statuses: Map<string, ForwardStatus>;
-  handles: Map<string, Forward>;
+  records: Map<string, ForwardRecord>;
   nativeSessionId: string | null;
 };
 
@@ -35,12 +48,23 @@ export function forwardsSnapshot(): ReadonlyMap<string, ReadonlyMap<string, Forw
   return snapshot;
 }
 
-const STOPPED: ForwardStatus = { kind: 'stopped' };
+const STOPPED: ForwardRecord = { kind: 'stopped' };
+
+function statusOf(record: ForwardRecord): ForwardStatus {
+  if (record.kind === 'listening') {
+    return { kind: 'listening', port: record.port };
+  }
+  return record;
+}
 
 function publish(): void {
   const next = new Map<string, ReadonlyMap<string, ForwardStatus>>();
   for (const [sessionId, entry] of sessions) {
-    next.set(sessionId, new Map(entry.statuses));
+    const statuses = new Map<string, ForwardStatus>();
+    for (const [forwardId, record] of entry.records) {
+      statuses.set(forwardId, statusOf(record));
+    }
+    next.set(sessionId, statuses);
   }
   snapshot = next;
   for (const listener of listeners) {
@@ -54,17 +78,26 @@ function entryFor(sessionId: string): SessionForwards {
     return existing;
   }
   const created: SessionForwards = {
-    statuses: new Map(),
-    handles: new Map(),
+    records: new Map(),
     nativeSessionId: null,
   };
   sessions.set(sessionId, created);
   return created;
 }
 
-function setStatus(sessionId: string, forwardId: string, status: ForwardStatus): void {
-  entryFor(sessionId).statuses.set(forwardId, status);
+function setRecord(sessionId: string, forwardId: string, record: ForwardRecord): void {
+  entryFor(sessionId).records.set(forwardId, record);
   publish();
+}
+
+function listeningHandles(entry: SessionForwards): Forward[] {
+  const handles: Forward[] = [];
+  for (const record of entry.records.values()) {
+    if (record.kind === 'listening') {
+      handles.push(record.handle);
+    }
+  }
+  return handles;
 }
 
 /**
@@ -79,13 +112,13 @@ export async function startForward(
 ): Promise<void> {
   const entry = entryFor(sessionId);
   entry.nativeSessionId = nativeSessionId;
-  const current = entry.statuses.get(forward.id) ?? STOPPED;
+  const current = entry.records.get(forward.id) ?? STOPPED;
   if (current.kind === 'starting' || current.kind === 'listening') {
     return;
   }
-  const starting: ForwardStatus = { kind: 'starting' };
+  const starting: ForwardRecord = { kind: 'starting' };
   const generation = clearGeneration;
-  setStatus(sessionId, forward.id, starting);
+  setRecord(sessionId, forward.id, starting);
   try {
     const ssh = await sshPackage();
     const config = {
@@ -101,34 +134,36 @@ export async function startForward(
     if (
       generation !== clearGeneration ||
       sessions.get(sessionId) !== entry ||
-      entry.statuses.get(forward.id) !== starting
+      entry.records.get(forward.id) !== starting
     ) {
       await stopQuietly(handle);
       return;
     }
-    entry.handles.set(forward.id, handle);
-    setStatus(sessionId, forward.id, { kind: 'listening', port: handle.port });
+    setRecord(sessionId, forward.id, {
+      kind: 'listening',
+      port: handle.port,
+      handle,
+      adoptedNativeForwardId: null,
+    });
     trackSshForwardStarted(forward.direction);
   } catch (error) {
     if (
       generation !== clearGeneration ||
       sessions.get(sessionId) !== entry ||
-      entry.statuses.get(forward.id) !== starting
+      entry.records.get(forward.id) !== starting
     ) {
       return;
     }
-    setStatus(sessionId, forward.id, { kind: 'failed', code: nativeErrorCode(error) });
+    setRecord(sessionId, forward.id, { kind: 'failed', code: nativeErrorCode(error) });
     trackSshForwardFailed(forward.direction, nativeErrorCode(error));
   }
 }
 
 export async function stopForward(sessionId: string, forwardId: string): Promise<void> {
-  const entry = sessions.get(sessionId);
-  const handle = entry?.handles.get(forwardId);
-  entry?.handles.delete(forwardId);
-  setStatus(sessionId, forwardId, STOPPED);
-  if (handle) {
-    await stopQuietly(handle);
+  const record = sessions.get(sessionId)?.records.get(forwardId);
+  setRecord(sessionId, forwardId, STOPPED);
+  if (record?.kind === 'listening') {
+    await stopQuietly(record.handle);
   }
 }
 
@@ -168,11 +203,13 @@ export async function handleForwardError(nativeSessionId: string): Promise<void>
   if (entry === undefined) {
     return;
   }
-  const handles = [...entry.handles.values()];
-  entry.handles.clear();
-  for (const [forwardId, status] of entry.statuses) {
-    if (status.kind === 'listening' || status.kind === 'starting') {
-      entry.statuses.set(forwardId, { kind: 'failed', code: 'Forwarding' });
+  const handles: Forward[] = [];
+  for (const [forwardId, record] of entry.records) {
+    if (record.kind === 'listening' || record.kind === 'starting') {
+      if (record.kind === 'listening') {
+        handles.push(record.handle);
+      }
+      entry.records.set(forwardId, { kind: 'failed', code: 'Forwarding' });
     }
   }
   publish();
@@ -202,11 +239,23 @@ export function adoptForwards(
   const entry = entryFor(sessionId);
   entry.nativeSessionId = nativeSessionId;
   for (const forward of forwards) {
-    entry.handles.set(forward.forwardId, {
-      port: forward.port,
-      stop: () => stopById(forward.nativeForwardId),
-    });
-    entry.statuses.set(forward.forwardId, { kind: 'listening', port: forward.port });
+    const previous = entry.records.get(forward.forwardId);
+    const sameAdopted =
+      previous?.kind === 'listening' && previous.adoptedNativeForwardId === forward.nativeForwardId;
+    if (!sameAdopted) {
+      if (previous?.kind === 'listening') {
+        void stopQuietly(previous.handle);
+      }
+      entry.records.set(forward.forwardId, {
+        kind: 'listening',
+        port: forward.port,
+        handle: {
+          port: forward.port,
+          stop: () => stopById(forward.nativeForwardId),
+        },
+        adoptedNativeForwardId: forward.nativeForwardId,
+      });
+    }
   }
   publish();
 }
@@ -228,7 +277,7 @@ export async function resetSessionForwards(sessionId: string): Promise<void> {
   }
   sessions.delete(sessionId);
   publish();
-  await Promise.all([...entry.handles.values()].map(handle => stopQuietly(handle)));
+  await Promise.all(listeningHandles(entry).map(handle => stopQuietly(handle)));
 }
 
 /**
@@ -240,7 +289,7 @@ export async function clearAllSessionForwards(): Promise<void> {
   clearGeneration += 1;
   const handles: Forward[] = [];
   for (const entry of sessions.values()) {
-    for (const handle of entry.handles.values()) {
+    for (const handle of listeningHandles(entry)) {
       handles.push(handle);
     }
   }

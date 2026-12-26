@@ -56,7 +56,12 @@ import { sendOrganizationInviteEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
 import type * as MemberRemovalModule from '@/lib/organizations/organization-member-removal';
-import { resetInviteEmailForResend } from '@kilocode/db/external-side-effect-outbox';
+import {
+  cleanupInviteEmailOutbox,
+  markInviteEmailFailed,
+  markInviteEmailRetry,
+  resetInviteEmailForResend,
+} from '@kilocode/db/external-side-effect-outbox';
 import {
   assertInviteSeatCapacity,
   getOrganizationSeatUsage,
@@ -3811,6 +3816,7 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
       expect(outboxRow.status).toBe('delivered');
+      expect(outboxRow.payload).toEqual({ invitationId: result.invitationId, redacted: true });
       expect(sendInviteEmail).toHaveBeenCalledWith(expect.objectContaining({ to: email }));
     });
 
@@ -3834,7 +3840,7 @@ describe('organizations members trpc router', () => {
         .set({ accepted_at: sql`NOW()` })
         .where(eq(organization_invitations.id, result.invitationId));
 
-      await dispatchQueuedInviteEmails();
+      await dispatchQueuedInviteEmails({ limit: 5000 });
 
       expect(sendInviteEmail).not.toHaveBeenCalled();
 
@@ -3842,7 +3848,9 @@ describe('organizations members trpc router', () => {
         .select()
         .from(external_side_effect_outbox)
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
-      expect(outboxRow.status).toBe('pending');
+      expect(outboxRow.status).toBe('failed');
+      expect(outboxRow.last_error).toBe('expired_or_accepted');
+      expect(outboxRow.payload).toEqual({ invitationId: result.invitationId, redacted: true });
     });
 
     it('resendInvite resets the same outbox row without inserting a second', async () => {
@@ -3855,10 +3863,15 @@ describe('organizations members trpc router', () => {
         role: 'member',
       });
 
-      // Simulate a terminal failure after 8 attempts.
+      // Simulate a terminal failure after 8 attempts with the details already redacted.
       await db
         .update(external_side_effect_outbox)
-        .set({ status: 'failed', attempts: 8, last_error: 'send failed' })
+        .set({
+          status: 'failed',
+          attempts: 8,
+          last_error: 'send failed',
+          payload: { invitationId: result.invitationId, redacted: true },
+        })
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
       const resendResult = await caller.organizations.members.resendInvite({
@@ -3877,9 +3890,28 @@ describe('organizations members trpc router', () => {
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].attempts).toBe(0);
       expect(outboxRows[0].last_error).toBeNull();
+      expect(outboxRows[0].payload).toMatchObject({
+        invitationId: result.invitationId,
+        to: email,
+        organizationName: testOrganization.name,
+        inviterName: regularUser.google_user_name,
+      });
       expect((outboxRows[0].payload as { acceptInviteUrl: string }).acceptInviteUrl).toMatch(
         /\/users\/accept-invite\/.+/
       );
+
+      // Resending a redacted row queues a complete message again; delivering it
+      // re-redacts the stored details.
+      await dispatchQueuedInviteEmails({ limit: 5000 });
+      const [deliveredRow] = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
+      expect(deliveredRow.status).toBe('delivered');
+      expect(deliveredRow.payload).toEqual({
+        invitationId: result.invitationId,
+        redacted: true,
+      });
 
       // A resend starts a fresh link: the invitation carries the new raw token
       // and its digest during the rolling release.
@@ -3920,6 +3952,7 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
       expect(outboxRow.status).toBe('failed');
       expect(outboxRow.last_error).toBe('revoked');
+      expect(outboxRow.payload).toEqual({ invitationId: result.invitationId, redacted: true });
     });
 
     it('resetInviteEmailForResend does not re-arm a revoked invitation outbox row', async () => {
@@ -3941,11 +3974,13 @@ describe('organizations members trpc router', () => {
 
       // Call the DB reset directly, bypassing the router-level guard, to prove
       // the fence itself refuses a revoked invitation.
-      const reset = await resetInviteEmailForResend(
-        db,
-        result.invitationId,
-        'https://app.kilo.ai/users/accept-invite/test-token'
-      );
+      const reset = await resetInviteEmailForResend(db, result.invitationId, {
+        invitationId: result.invitationId,
+        to: email,
+        organizationName: testOrganization.name,
+        inviterName: regularUser.google_user_name,
+        acceptInviteUrl: 'https://app.kilo.ai/users/accept-invite/test-token',
+      });
 
       expect(reset).toBeNull();
 
@@ -3955,6 +3990,7 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
       expect(outboxRow.status).toBe('failed');
       expect(outboxRow.last_error).toBe('revoked');
+      expect(outboxRow.payload).toEqual({ invitationId: result.invitationId, redacted: true });
     });
 
     it('resetInviteEmailForResend returns null when the outbox row is sending', async () => {
@@ -3973,11 +4009,13 @@ describe('organizations members trpc router', () => {
         .set({ status: 'sending', claimed_at: sql`NOW()` })
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
-      const reset = await resetInviteEmailForResend(
-        db,
-        result.invitationId,
-        'https://app.kilo.ai/users/accept-invite/test-token'
-      );
+      const reset = await resetInviteEmailForResend(db, result.invitationId, {
+        invitationId: result.invitationId,
+        to: email,
+        organizationName: testOrganization.name,
+        inviterName: regularUser.google_user_name,
+        acceptInviteUrl: 'https://app.kilo.ai/users/accept-invite/test-token',
+      });
 
       expect(reset).toBeNull();
 
@@ -4079,6 +4117,10 @@ describe('organizations members trpc router', () => {
 
         expect(outboxRow.status).toBe('failed');
         expect(outboxRow.attempts).toBe(8);
+        expect(outboxRow.payload).toEqual({
+          invitationId: result.invitationId,
+          redacted: true,
+        });
 
         // The invitation row is untouched: still pending, not accepted, not expired.
         const [invitation] = await db
@@ -4090,6 +4132,211 @@ describe('organizations members trpc router', () => {
       } finally {
         sendInviteEmail.mockResolvedValue({ sent: true });
       }
+    });
+
+    it('redacts invite details on force-fail and terminal retry', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const email = `${crypto.randomUUID()}@force-failed-invite.example.com`;
+      const invite = await caller.organizations.members.invite({
+        organizationId: testOrganization.id,
+        email,
+        role: 'member',
+      });
+
+      const [claimed] = await db
+        .update(external_side_effect_outbox)
+        .set({ status: 'sending', claimed_at: sql`NOW()` })
+        .where(eq(external_side_effect_outbox.invitation_id, invite.invitationId))
+        .returning();
+      const forced = await markInviteEmailFailed(db, {
+        id: claimed.id,
+        claimedAt: claimed.claimed_at!,
+        error: 'definitive_failure',
+      });
+      expect(forced?.status).toBe('failed');
+      expect(forced?.last_error).toBe('definitive_failure');
+      expect(forced?.payload).toEqual({ invitationId: invite.invitationId, redacted: true });
+
+      const retryEmail = `${crypto.randomUUID()}@retry-terminal-invite.example.com`;
+      const retryInvite = await caller.organizations.members.invite({
+        organizationId: testOrganization.id,
+        email: retryEmail,
+        role: 'member',
+      });
+
+      const [retryClaimed] = await db
+        .update(external_side_effect_outbox)
+        .set({ status: 'sending', claimed_at: sql`NOW()`, attempts: 1 })
+        .where(eq(external_side_effect_outbox.invitation_id, retryInvite.invitationId))
+        .returning();
+      const retried = await markInviteEmailRetry(db, {
+        id: retryClaimed.id,
+        claimedAt: retryClaimed.claimed_at!,
+        error: 'temporary_failure',
+      });
+      expect(retried?.outcome).toBe('retried');
+      expect(retried?.row.payload).toMatchObject({ to: retryEmail });
+
+      const [finalClaim] = await db
+        .update(external_side_effect_outbox)
+        .set({ status: 'sending', claimed_at: sql`NOW()`, attempts: 7 })
+        .where(eq(external_side_effect_outbox.id, retryClaimed.id))
+        .returning();
+      const terminal = await markInviteEmailRetry(db, {
+        id: finalClaim.id,
+        claimedAt: finalClaim.claimed_at!,
+        error: 'terminal_failure',
+      });
+      expect(terminal?.outcome).toBe('failed');
+      expect(terminal?.row.payload).toEqual({
+        invitationId: retryInvite.invitationId,
+        redacted: true,
+      });
+
+      const purgeUserId = crypto.randomUUID();
+      const [botPurge] = await db
+        .insert(external_side_effect_outbox)
+        .values({
+          operation: 'purge_bot_identity_links',
+          invitation_id: crypto.randomUUID(),
+          payload: { userId: purgeUserId },
+          status: 'sending',
+          claimed_at: sql`NOW()`,
+        })
+        .returning();
+      const failedPurge = await markInviteEmailFailed(db, {
+        id: botPurge.id,
+        claimedAt: botPurge.claimed_at!,
+        error: 'retry_later',
+      });
+      expect(failedPurge?.payload).toEqual({ userId: purgeUserId });
+
+      const webhookUserId = crypto.randomUUID();
+      const webhookPayload = {
+        userId: webhookUserId,
+        personalTriggerIds: ['trigger-1'],
+        organizationTriggers: [],
+      };
+      const [webhookErasure] = await db
+        .insert(external_side_effect_outbox)
+        .values({
+          operation: 'purge_webhook_triggers',
+          invitation_id: crypto.randomUUID(),
+          payload: webhookPayload,
+          status: 'sending',
+          attempts: 7,
+          claimed_at: sql`NOW()`,
+        })
+        .returning();
+      const failedWebhook = await markInviteEmailRetry(db, {
+        id: webhookErasure.id,
+        claimedAt: webhookErasure.claimed_at!,
+        error: 'retry_later',
+      });
+      expect(failedWebhook?.outcome).toBe('failed');
+      expect(failedWebhook?.row.payload).toEqual(webhookPayload);
+    });
+
+    it('cleanup deletes terminal non-live rows and redacts legacy rows', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const inviteFor = async (local: string) => {
+        const email = `${crypto.randomUUID()}@${local}.example.com`;
+        const result = await caller.organizations.members.invite({
+          organizationId: testOrganization.id,
+          email,
+          role: 'member',
+        });
+        return { email, invitationId: result.invitationId };
+      };
+
+      // Live delivered invitation with legacy unredacted details: keep the row
+      // and status, redact the stored fields.
+      const liveDelivered = await inviteFor('cleanup-live-delivered');
+      await db
+        .update(external_side_effect_outbox)
+        .set({ status: 'delivered' })
+        .where(eq(external_side_effect_outbox.invitation_id, liveDelivered.invitationId));
+
+      // Terminal rows whose invitation is accepted, expired, or deleted.
+      const accepted = await inviteFor('cleanup-accepted');
+      await db
+        .update(organization_invitations)
+        .set({ accepted_at: sql`NOW()` })
+        .where(eq(organization_invitations.id, accepted.invitationId));
+      await db
+        .update(external_side_effect_outbox)
+        .set({ status: 'delivered' })
+        .where(eq(external_side_effect_outbox.invitation_id, accepted.invitationId));
+
+      const expired = await inviteFor('cleanup-expired');
+      await db
+        .update(organization_invitations)
+        .set({ expires_at: sql`NOW() - interval '1 hour'` })
+        .where(eq(organization_invitations.id, expired.invitationId));
+      await db
+        .update(external_side_effect_outbox)
+        .set({ status: 'failed' })
+        .where(eq(external_side_effect_outbox.invitation_id, expired.invitationId));
+
+      const deleted = await inviteFor('cleanup-deleted');
+      await db
+        .delete(organization_invitations)
+        .where(eq(organization_invitations.id, deleted.invitationId));
+      await db
+        .update(external_side_effect_outbox)
+        .set({ status: 'failed' })
+        .where(eq(external_side_effect_outbox.invitation_id, deleted.invitationId));
+
+      // Pending row whose invitation expired: terminate as failed and redact.
+      const unclaimablePending = await inviteFor('cleanup-unclaimable-pending');
+      await db
+        .update(organization_invitations)
+        .set({ expires_at: sql`NOW() - interval '1 hour'` })
+        .where(eq(organization_invitations.id, unclaimablePending.invitationId));
+
+      // Live pending invitation: untouched.
+      const livePending = await inviteFor('cleanup-live-pending');
+
+      const result = await cleanupInviteEmailOutbox(db, 5000);
+      expect(result.deleted).toBeGreaterThanOrEqual(3);
+      expect(result.redacted).toBeGreaterThanOrEqual(1);
+      expect(result.failed).toBeGreaterThanOrEqual(1);
+
+      const [liveDeliveredRow] = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.invitation_id, liveDelivered.invitationId));
+      expect(liveDeliveredRow.status).toBe('delivered');
+      expect(liveDeliveredRow.payload).toEqual({
+        invitationId: liveDelivered.invitationId,
+        redacted: true,
+      });
+
+      for (const gone of [accepted, expired, deleted]) {
+        const rows = await db
+          .select()
+          .from(external_side_effect_outbox)
+          .where(eq(external_side_effect_outbox.invitation_id, gone.invitationId));
+        expect(rows).toHaveLength(0);
+      }
+
+      const [pendingRow] = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.invitation_id, unclaimablePending.invitationId));
+      expect(pendingRow.status).toBe('failed');
+      expect(pendingRow.last_error).toBe('expired_or_accepted');
+      expect(pendingRow.payload).toEqual({
+        invitationId: unclaimablePending.invitationId,
+        redacted: true,
+      });
+
+      const [livePendingRow] = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.invitation_id, livePending.invitationId));
+      expect(livePendingRow.status).toBe('pending');
+      expect(livePendingRow.payload).toMatchObject({ to: livePending.email });
     });
 
     it('should allow owner to invite owner', async () => {
@@ -4381,18 +4628,18 @@ describe('organizations members trpc router', () => {
         inviteId: result.invitationId,
       });
 
-      await dispatchQueuedInviteEmails();
+      await dispatchQueuedInviteEmails({ limit: 5000 });
 
       // The revoked invitation's email must never be sent, even though the drain
-      // may still deliver other pending rows.
+      // may still deliver other pending rows. The expired invitation's terminal
+      // outbox row is pruned by the same drain.
       expect(sendInviteEmail).not.toHaveBeenCalledWith(expect.objectContaining({ to: email }));
 
-      const [outboxRow] = await db
+      const remainingOutbox = await db
         .select()
         .from(external_side_effect_outbox)
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
-      expect(outboxRow.status).toBe('failed');
-      expect(outboxRow.last_error).toBe('revoked');
+      expect(remainingOutbox).toHaveLength(0);
     });
 
     it('should allow admin to delete member invitation', async () => {

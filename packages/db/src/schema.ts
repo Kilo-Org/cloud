@@ -14685,12 +14685,18 @@ export type InviteEmailOutboxPayload = {
   to: string;
   organizationName: string;
   inviterName: string;
-  /**
-   * The accept URL, which carries the invite bearer. Present from enqueue and
-   * on every resend; a later contract phase redacts it once delivery or
-   * revocation has finished with it.
-   */
+  /** The accept URL carrying the invite bearer; present only while the email is still owed. */
   acceptInviteUrl: string;
+};
+
+/**
+ * The fields retained after an invite email reaches a terminal state. The
+ * recipient address, inviter name, organization name and invite bearer URL are
+ * removed as soon as the email is delivered, fails terminally, or is revoked.
+ */
+export type RedactedInviteEmailOutboxPayload = {
+  invitationId: string;
+  redacted?: true;
 };
 
 export type BotIdentityLinkPurgeOutboxPayload = {
@@ -14705,9 +14711,9 @@ export type WebhookTriggerErasureOutboxPayload = {
 
 export type ExternalSideEffectOutboxPayload =
   | InviteEmailOutboxPayload
+  | RedactedInviteEmailOutboxPayload
   | BotIdentityLinkPurgeOutboxPayload
   | WebhookTriggerErasureOutboxPayload;
-
 export type ExternalSideEffectOutboxOperation =
   | 'send_org_invite_email'
   | 'purge_bot_identity_links'

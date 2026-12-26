@@ -13,7 +13,9 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   claimDueInviteEmails: jest.fn(),
+  cleanupInviteEmailOutbox: jest.fn(),
   markInviteEmailDelivered: jest.fn(),
+  markInviteEmailFailed: jest.fn(),
   markInviteEmailRetry: jest.fn(),
   reclaimStaleInviteEmails: jest.fn(),
 }));
@@ -26,17 +28,29 @@ const { sendOrganizationInviteEmail } = jest.requireMock<typeof EmailModule>(
 );
 const {
   claimDueInviteEmails,
+  cleanupInviteEmailOutbox,
   markInviteEmailDelivered,
+  markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleInviteEmails,
 } = jest.requireMock<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox');
+const { sentryLogger } = jest.requireMock<{ sentryLogger: jest.Mock }>(
+  '@kilocode/web-shared/lib/utils.server'
+);
 const { dispatchQueuedInviteEmails } = jest.requireActual<typeof DispatcherModule>(
   './dispatch-invite-email-outbox'
 );
+// Capture the logger functions created when the dispatcher module loaded, before
+// `jest.resetAllMocks()` clears the factory's recorded results.
+const sentryLoggers = jest
+  .mocked(sentryLogger)
+  .mock.results.map(result => result.value as jest.Mock);
 
 const sendEmail = jest.mocked(sendOrganizationInviteEmail);
 const claim = jest.mocked(claimDueInviteEmails);
+const cleanup = jest.mocked(cleanupInviteEmailOutbox);
 const markDelivered = jest.mocked(markInviteEmailDelivered);
+const markFailed = jest.mocked(markInviteEmailFailed);
 const markRetry = jest.mocked(markInviteEmailRetry);
 const reclaim = jest.mocked(reclaimStaleInviteEmails);
 
@@ -75,8 +89,18 @@ function claimToken(row: ExternalSideEffectOutboxRow): string {
 function resetMocks() {
   jest.resetAllMocks();
   reclaim.mockResolvedValue([]);
+  cleanup.mockResolvedValue({ deleted: 0, redacted: 0, failed: 0 });
   markDelivered.mockImplementation(async (_db, { id }) => makeRow(0, { id, status: 'delivered' }));
+  markFailed.mockImplementation(async (_db, { id }) => makeRow(0, { id, status: 'failed' }));
   markRetry.mockResolvedValue({ outcome: 'retried', row: makeRow(0) });
+}
+
+function loggedText(): string {
+  return sentryLoggers
+    .flatMap(logger => logger.mock.calls)
+    .flat()
+    .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+    .join('\n');
 }
 
 async function flush() {
@@ -202,6 +226,70 @@ describe('dispatchQueuedInviteEmails', () => {
       retried: 1,
       failed: 1,
     });
+  });
+
+  test('fails redacted or incomplete invite rows without sending', async () => {
+    resetMocks();
+    const redacted = makeRow(1, {
+      payload: { invitationId: '00000000-0000-4000-8000-000000000001', redacted: true },
+    });
+    claim.mockResolvedValueOnce([redacted]).mockResolvedValue([]);
+    sendEmail.mockResolvedValue({ sent: true });
+
+    await expect(dispatchQueuedInviteEmails({ limit: 1 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 1,
+      delivered: 0,
+      retried: 0,
+      failed: 1,
+    });
+
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(markFailed).toHaveBeenCalledWith(expect.anything(), {
+      id: redacted.id,
+      claimedAt: claimToken(redacted),
+      error: 'invite_payload_incomplete',
+    });
+  });
+
+  test('redacts recipient, inviter, and invite bearer markers from send errors', async () => {
+    resetMocks();
+    const row = makeRow(1);
+    const canary = {
+      recipient: 'canary-recipient-7f3a@example.com',
+      otherAddress: 'canary-other-9b2d@example.com',
+      inviter: 'Canary Inviter 5e6f',
+      token: 'canary-invite-token-8c1d',
+    };
+    row.payload.to = canary.recipient;
+    row.payload.inviterName = canary.inviter;
+    row.payload.acceptInviteUrl = `https://app.kilo.ai/users/accept-invite/${canary.token}`;
+    claim.mockResolvedValueOnce([row]).mockResolvedValue([]);
+    sendEmail.mockRejectedValue(
+      new Error(
+        `delivery failed to ${canary.recipient} from ${canary.inviter} for ` +
+          `${row.payload.acceptInviteUrl} (also ${canary.otherAddress}; token ${canary.token})`
+      )
+    );
+
+    await expect(dispatchQueuedInviteEmails({ limit: 1 })).resolves.toMatchObject({
+      claimed: 1,
+      retried: 1,
+    });
+
+    const retryError = markRetry.mock.calls[0]?.[1]?.error ?? '';
+    expect(retryError).not.toContain(canary.recipient);
+    expect(retryError).not.toContain(canary.otherAddress);
+    expect(retryError).not.toContain(canary.inviter);
+    expect(retryError).not.toContain(canary.token);
+    expect(retryError).not.toContain('/users/accept-invite/');
+
+    const logged = loggedText();
+    expect(logged).not.toContain(canary.recipient);
+    expect(logged).not.toContain(canary.otherAddress);
+    expect(logged).not.toContain(canary.inviter);
+    expect(logged).not.toContain(canary.token);
+    expect(logged).not.toContain('/users/accept-invite/');
   });
 
   test('fails unclaimed rows without sending and clamps concurrency to one', async () => {

@@ -1478,6 +1478,7 @@ describe('removeUserFromOrganization', () => {
     expect(outboxRow.last_error).toBe('revoked');
     expect(outboxRow.claimed_at).toBeNull();
     expect(outboxRow.next_attempt_at).toBeNull();
+    expect(outboxRow.payload).toEqual({ invitationId: invitation.id, redacted: true });
   });
 
   test('deletes a pending invitation whose stored email only differs in case or aliases from the member address', async () => {
@@ -1522,6 +1523,7 @@ describe('removeUserFromOrganization', () => {
       .where(eq(external_side_effect_outbox.invitation_id, invitation.id));
     expect(outboxRow.status).toBe('failed');
     expect(outboxRow.last_error).toBe('revoked');
+    expect(outboxRow.payload).toEqual({ invitationId: invitation.id, redacted: true });
   });
 
   test('keeps accepted, expired, and other-organization invitations during removal', async () => {

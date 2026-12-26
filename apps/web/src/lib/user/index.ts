@@ -2290,6 +2290,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - organization_memberships (removed from all orgs)
  * - organization_membership_removals (tombstones deleted; removed_by anonymized)
  * - organization_invitations (sent by user + addressed to user's email)
+ * - external_side_effect_outbox invite-email rows (all statuses, including orphans)
  * - organization_user_limits/usage
  * - personal byoc_connections rows (organization-owned
  *   credentials are retained)
@@ -2697,24 +2698,27 @@ export async function anonymizeCloudUserData(
     .update(organization_recommendation_dismissals)
     .set({ dismissed_by_user_id: null })
     .where(eq(organization_recommendation_dismissals.dismissed_by_user_id, userId));
-  // Delete pending/sending invite-email outbox rows for invitations sent BY
-  // this user or addressed TO this user's email. Runs before the invitation
-  // rows are deleted below so the subquery can still resolve them.
+  // Delete invite-email outbox rows for invitations sent BY this user or
+  // addressed TO this user's email across every delivery status, plus
+  // orphaned rows whose stored details still name the recipient. Runs before
+  // the invitation rows are deleted below so the subquery can resolve them.
   await tx.delete(external_side_effect_outbox).where(
     and(
       eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
-      inArray(external_side_effect_outbox.status, ['pending', 'sending']),
-      inArray(
-        external_side_effect_outbox.invitation_id,
-        tx
-          .select({ id: organization_invitations.id })
-          .from(organization_invitations)
-          .where(
-            or(
-              eq(organization_invitations.invited_by, userId),
-              eq(organization_invitations.email, originalEmail)
+      or(
+        inArray(
+          external_side_effect_outbox.invitation_id,
+          tx
+            .select({ id: organization_invitations.id })
+            .from(organization_invitations)
+            .where(
+              or(
+                eq(organization_invitations.invited_by, userId),
+                sql`lower(${organization_invitations.email}) = lower(${originalEmail})`
+              )
             )
-          )
+        ),
+        sql`lower(${external_side_effect_outbox.payload}->>'to') = lower(${originalEmail})`
       )
     )
   );
@@ -2722,7 +2726,7 @@ export async function anonymizeCloudUserData(
   await tx.delete(organization_invitations).where(eq(organization_invitations.invited_by, userId));
   await tx
     .delete(organization_invitations)
-    .where(eq(organization_invitations.email, originalEmail));
+    .where(sql`lower(${organization_invitations.email}) = lower(${originalEmail})`);
   await tx
     .delete(organization_user_limits)
     .where(eq(organization_user_limits.kilo_user_id, userId));

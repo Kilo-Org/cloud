@@ -3417,7 +3417,7 @@ describe('User', () => {
       expect(remaining[0].email).toBe(user2.google_user_email);
     });
 
-    it('deletes pending and sending invite-email outbox rows for the user', async () => {
+    it('deletes invite-email outbox rows for the user across all delivery statuses', async () => {
       const user1 = await insertTestUser({ google_user_email: 'outbox-invitee@example.com' });
       const user2 = await insertTestUser();
 
@@ -3431,7 +3431,7 @@ describe('User', () => {
 
       const futureDate = new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString();
 
-      // Invitation sent BY user1
+      // Invitation sent BY user1 (pending outbox row)
       const [byUser1] = await db
         .insert(organization_invitations)
         .values({
@@ -3444,7 +3444,20 @@ describe('User', () => {
         })
         .returning();
 
-      // Invitation sent TO user1's email
+      // Invitation sent BY user1 (delivered outbox row)
+      const [byUser1Delivered] = await db
+        .insert(organization_invitations)
+        .values({
+          organization_id: orgId,
+          email: 'someone-delivered@example.com',
+          role: 'member',
+          invited_by: user1.id,
+          token: 'outbox-token-from-user1-delivered',
+          expires_at: futureDate,
+        })
+        .returning();
+
+      // Invitation sent TO user1's email (sending outbox row)
       const [toUser1] = await db
         .insert(organization_invitations)
         .values({
@@ -3453,6 +3466,19 @@ describe('User', () => {
           role: 'member',
           invited_by: user2.id,
           token: 'outbox-token-to-user1',
+          expires_at: futureDate,
+        })
+        .returning();
+
+      // Invitation sent TO user1's email with different case (failed outbox row)
+      const [toUser1CaseVariant] = await db
+        .insert(organization_invitations)
+        .values({
+          organization_id: orgId,
+          email: 'Outbox-Invitee@Example.com',
+          role: 'member',
+          invited_by: user2.id,
+          token: 'outbox-token-to-user1-case-variant',
           expires_at: futureDate,
         })
         .returning();
@@ -3485,11 +3511,34 @@ describe('User', () => {
         status: 'pending',
       });
 
+      // delivered outbox row for the invitation sent BY user1
+      await db.insert(external_side_effect_outbox).values({
+        invitation_id: byUser1Delivered.id,
+        payload: payload(byUser1Delivered.id, 'someone-delivered@example.com'),
+        status: 'delivered',
+      });
+
       // sending outbox row for the invitation sent TO user1's email
       await db.insert(external_side_effect_outbox).values({
         invitation_id: toUser1.id,
         payload: payload(toUser1.id, 'outbox-invitee@example.com'),
         status: 'sending',
+      });
+
+      // failed outbox row for the case-variant invitation sent TO user1
+      await db.insert(external_side_effect_outbox).values({
+        invitation_id: toUser1CaseVariant.id,
+        payload: payload(toUser1CaseVariant.id, 'Outbox-Invitee@Example.com'),
+        status: 'failed',
+      });
+
+      // orphaned outbox row whose invitation was already deleted, addressed to
+      // user1's email with different case
+      const orphanedInvitationId = randomUUID();
+      await db.insert(external_side_effect_outbox).values({
+        invitation_id: orphanedInvitationId,
+        payload: payload(orphanedInvitationId, 'OUTBOX-INVITEE@example.com'),
+        status: 'delivered',
       });
 
       // pending outbox row for user2's invitation (unaffected)
@@ -3504,6 +3553,10 @@ describe('User', () => {
       const remainingOutbox = await db.select().from(external_side_effect_outbox);
       expect(remainingOutbox).toHaveLength(1);
       expect(remainingOutbox[0].invitation_id).toBe(forUser2.id);
+
+      const remainingInvitations = await db.select().from(organization_invitations);
+      expect(remainingInvitations).toHaveLength(1);
+      expect(remainingInvitations[0].id).toBe(forUser2.id);
     });
 
     it("deletes the user's partitioned webhook events, which no foreign key cascades into", async () => {

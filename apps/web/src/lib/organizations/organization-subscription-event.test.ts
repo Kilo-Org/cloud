@@ -2195,6 +2195,7 @@ describe('H2: Membership removal tombstone', () => {
     expect(outboxRow.last_error).toBe('revoked');
     expect(outboxRow.claimed_at).toBeNull();
     expect(outboxRow.next_attempt_at).toBeNull();
+    expect(outboxRow.payload).toEqual({ invitationId: invitation.id, redacted: true });
   });
 
   test('should reject an invitation created at the same instant as the removal record', async () => {

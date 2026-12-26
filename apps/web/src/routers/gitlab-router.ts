@@ -3,8 +3,8 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
+import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 import * as gitlabService from '@/lib/integrations/gitlab-service';
-import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   assertOrganizationSso,
@@ -21,17 +21,8 @@ import { validateGitLabInstance } from '@/lib/integrations/platforms/gitlab/adap
 import { validatePersonalAccessToken } from '@/lib/integrations/platforms/gitlab/adapter';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { requireNumericPlatformRepositories } from '@/lib/integrations/core/types';
-import {
-  getIntegrationForOwner,
-  updateIntegrationMetadataForOwner,
-} from '@/lib/integrations/db/platform-integrations';
-import {
-  parseGitLabWebhookMetadata,
-  syncWebhooksForRepositories,
-  type ConfiguredWebhook,
-} from '@/lib/integrations/platforms/gitlab/webhook-sync';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { randomBytes } from 'node:crypto';
+import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
+import { rotateGitLabWebhookSecretAndReconcile } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 
 const getInstallationInput = z
   .object({
@@ -63,7 +54,7 @@ export const gitlabRouter = createTRPCRouter({
     .input(
       z.object({
         token: z.string().min(1, 'Token is required'),
-        instanceUrl: z.string().url().optional().default('https://gitlab.com'),
+        instanceUrl: z.string().url().optional().default(DEFAULT_GITLAB_INSTANCE_URL),
       })
     )
     .mutation(async ({ input }) => {
@@ -78,7 +69,7 @@ export const gitlabRouter = createTRPCRouter({
     .input(
       z.object({
         token: z.string().min(1, 'Token is required'),
-        instanceUrl: z.string().url().optional().default('https://gitlab.com'),
+        instanceUrl: z.string().url().optional().default(DEFAULT_GITLAB_INSTANCE_URL),
         organizationId: z.string().uuid().optional(),
       })
     )
@@ -268,12 +259,6 @@ export const gitlabRouter = createTRPCRouter({
     assertSignedOrganizationScope(ctx, undefined);
     const owner = { type: 'user' as const, id: ctx.user.id };
 
-    // Generate the new secret here so we can re-sync the Kilo-managed
-    // webhooks against the SAME secret in a single operation. The
-    // underlying service-level regen would leave the live webhooks
-    // carrying the old secret, breaking the integration.
-    const newSecret = randomBytes(32).toString('hex');
-
     const integration = await getIntegrationForOwner(owner, 'gitlab');
     if (!integration) {
       throw new TRPCError({
@@ -282,109 +267,9 @@ export const gitlabRouter = createTRPCRouter({
       });
     }
 
-    const { instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(integration.metadata);
-
-    // No Kilo-managed webhooks → skip the network round-trip and just
-    // persist + return the new secret for manual reconfiguration.
-    if (Object.keys(configuredWebhooks).length === 0) {
-      await updateIntegrationMetadataForOwner(
-        owner,
-        'gitlab',
-        {
-          webhook_secret: newSecret,
-        },
-        integration.id
-      );
-      return {
-        webhookSecret: newSecret,
-        webhookSync: {
-          created: 0,
-          updated: 0,
-          deleted: 0,
-          errors: [] as Array<{ projectId: number; error: string; operation: string }>,
-        },
-        configuredWebhookCount: 0,
-      };
-    }
-
-    let webhookSyncResult: {
-      created: number;
-      updated: number;
-      deleted: number;
-      errors: Array<{ projectId: number; error: string; operation: string }>;
-    } = { created: 0, updated: 0, deleted: 0, errors: [] };
-    let updatedWebhooks: Record<string, ConfiguredWebhook> = configuredWebhooks;
-
-    try {
-      const accessToken = await getValidGitLabToken(integration, { userId: ctx.user.id });
-      const configuredRepoIds = Object.keys(configuredWebhooks)
-        .map(id => Number.parseInt(id, 10))
-        .filter(id => Number.isFinite(id));
-
-      // previous=[] → every currently-configured repo is treated as
-      // "added" by the sync helper, so the existing Kilo webhook is
-      // UPDATED in place with the new secret (nothing is deleted).
-      const syncOutcome = await syncWebhooksForRepositories(
-        accessToken,
-        { secret: newSecret, integrationId: integration.id },
-        configuredRepoIds,
-        [],
-        configuredWebhooks,
-        instanceUrl
-      );
-      updatedWebhooks = syncOutcome.updatedWebhooks;
-      webhookSyncResult = {
-        created: syncOutcome.result.created.length,
-        updated: syncOutcome.result.updated.length,
-        deleted: syncOutcome.result.deleted.length,
-        errors: syncOutcome.result.errors,
-      };
-      logExceptInTest('[gitlab.regenerateWebhookSecret] Webhook re-sync completed', {
-        created: webhookSyncResult.created,
-        updated: webhookSyncResult.updated,
-        deleted: webhookSyncResult.deleted,
-        errorCount: webhookSyncResult.errors.length,
-      });
-    } catch (webhookError) {
-      updatedWebhooks = Object.fromEntries(
-        Object.entries(configuredWebhooks).map(([id, hook]) => [
-          id,
-          { ...hook, signing_key_version: undefined },
-        ])
-      );
-      // Re-sync failure MUST NOT lose the new secret: persist it
-      // anyway so the operator can recover via manual reconfiguration.
-      logExceptInTest('[gitlab.regenerateWebhookSecret] Webhook re-sync failed', {
-        error: webhookError instanceof Error ? webhookError.message : String(webhookError),
-      });
-      webhookSyncResult = {
-        created: 0,
-        updated: 0,
-        deleted: 0,
-        errors: [
-          {
-            projectId: 0,
-            error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-            operation: 'create',
-          },
-        ],
-      };
-    }
-
-    await updateIntegrationMetadataForOwner(
-      owner,
-      'gitlab',
-      {
-        webhook_secret: newSecret,
-        configured_webhooks: updatedWebhooks,
-      },
-      integration.id
-    );
-
-    return {
-      webhookSecret: newSecret,
-      webhookSync: webhookSyncResult,
-      configuredWebhookCount: Object.keys(updatedWebhooks).length,
-    };
+    return rotateGitLabWebhookSecretAndReconcile({
+      integration,
+      userId: ctx.user.id,
+    });
   }),
 });

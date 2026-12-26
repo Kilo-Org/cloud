@@ -13,6 +13,7 @@ import {
   cleanupManagedGitLabWebhooksForOwner,
   reconcileStoredGitLabWebhooks,
   removeManagedGitLabWebhooks,
+  rotateGitLabWebhookSecretAndReconcile,
 } from './reconcile-stored-webhooks';
 import { readGitLabProjectWebhookSigningKey } from './project-webhook-auth';
 import { KILO_GITLAB_WEBHOOK_URL } from './webhook-sync';
@@ -707,6 +708,182 @@ describe('removeManagedGitLabWebhooks', () => {
         '505': { hook_id: 66 },
       },
     });
+  });
+});
+
+describe('rotateGitLabWebhookSecretAndReconcile', () => {
+  beforeEach(() => {
+    installServerSecretRead(Object.assign(async () => 'a'.repeat(64), { fromSts: () => true }));
+    jest.clearAllMocks();
+    mockFetch.mockReset();
+    mockGetValidGitLabToken.mockResolvedValue('token');
+    mockFetch.mockResolvedValue(hookListResponse([]));
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  it('preserves concurrently added webhooks and does not resurrect concurrently removed ones', async () => {
+    const user = await insertTestUser();
+    const { version: currentSigningKeyVersion } = await readGitLabProjectWebhookSigningKey();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '101',
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '101': {
+              hook_id: 7,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+            '202': {
+              hook_id: 8,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    let concurrentChangeApplied = false;
+    mockUpdateProjectWebhook.mockImplementation(async (_token, projectId, hookId, url) => {
+      if (!concurrentChangeApplied) {
+        concurrentChangeApplied = true;
+        await db
+          .update(platform_integrations)
+          .set({
+            metadata: {
+              webhook_secret: 'old-secret',
+              configured_webhooks: {
+                '101': {
+                  hook_id: 7,
+                  created_at: '2026-01-01T00:00:00.000Z',
+                  signing_key_version: currentSigningKeyVersion,
+                },
+                '303': {
+                  hook_id: 9,
+                  created_at: '2026-01-02T00:00:00.000Z',
+                  signing_key_version: currentSigningKeyVersion,
+                },
+              },
+            },
+          })
+          .where(eq(platform_integrations.id, integration.id));
+      }
+      return makeWebhook(hookId, Number(projectId), url);
+    });
+
+    const result = await rotateGitLabWebhookSecretAndReconcile({
+      integration: {
+        id: integration.id,
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '101': {
+              hook_id: 7,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+            '202': {
+              hook_id: 8,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+          },
+        },
+      },
+      userId: user.id,
+    });
+
+    expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.webhookSync).toEqual({ created: 0, updated: 2, deleted: 0, errors: [] });
+    expect(result.configuredWebhookCount).toBe(2);
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toMatchObject({
+      webhook_secret: result.webhookSecret,
+      configured_webhooks: {
+        '101': { hook_id: 7, signing_key_version: currentSigningKeyVersion },
+        '303': { hook_id: 9, signing_key_version: currentSigningKeyVersion },
+      },
+    });
+    expect(
+      (stored.metadata as { configured_webhooks?: Record<string, unknown> }).configured_webhooks
+    ).not.toHaveProperty('202');
+  });
+
+  it('persists the new secret and reports sync failures with the canonical sync operation', async () => {
+    const user = await insertTestUser();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '505',
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '505': {
+              hook_id: 9,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: 'old',
+            },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+    mockGetValidGitLabToken.mockRejectedValueOnce(new Error('token expired'));
+
+    const result = await rotateGitLabWebhookSecretAndReconcile({
+      integration: {
+        id: integration.id,
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '505': {
+              hook_id: 9,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: 'old',
+            },
+          },
+        },
+      },
+      userId: user.id,
+    });
+
+    expect(result.webhookSync).toEqual({
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [{ projectId: 0, error: 'token expired', operation: 'sync' }],
+    });
+    expect(result.configuredWebhookCount).toBe(1);
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toMatchObject({
+      webhook_secret: result.webhookSecret,
+      configured_webhooks: { '505': { hook_id: 9 } },
+    });
+    expect(
+      (stored.metadata as { configured_webhooks?: { '505'?: Record<string, unknown> } })
+        .configured_webhooks?.['505']
+    ).not.toHaveProperty('signing_key_version');
   });
 });
 

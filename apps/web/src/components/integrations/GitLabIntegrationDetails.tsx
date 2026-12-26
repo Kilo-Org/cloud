@@ -30,6 +30,7 @@ import {
 import { useConfirm } from '@/components/ui/confirm';
 import { resolveConnectionErrorMessage } from '@/components/integrations/connection-error-message';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
+import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 
 const gitlabConnectionErrorMessages: Record<string, string> = {
   missing_code: 'Authorization code missing from GitLab',
@@ -91,7 +92,7 @@ export function GitLabIntegrationDetails({
   shell = false,
 }: GitLabIntegrationDetailsProps) {
   // Shared state between OAuth and PAT
-  const [instanceUrl, setInstanceUrl] = useState('https://gitlab.com');
+  const [instanceUrl, setInstanceUrl] = useState(DEFAULT_GITLAB_INSTANCE_URL);
   const [showSelfHosted, setShowSelfHosted] = useState(false);
   const [instanceValidation, setInstanceValidation] = useState<InstanceValidationState>({
     status: 'idle',
@@ -117,7 +118,10 @@ export function GitLabIntegrationDetails({
   const gitLabOAuthCallbackPath = getPlatformOAuthCallbackPath(PLATFORM.GITLAB);
 
   const isSelfHostedInput = Boolean(
-    showSelfHosted && instanceUrl && instanceUrl !== 'https://gitlab.com' && instanceUrl !== ''
+    showSelfHosted &&
+    instanceUrl &&
+    instanceUrl !== DEFAULT_GITLAB_INSTANCE_URL &&
+    instanceUrl !== ''
   );
 
   const input = organizationId ? { organizationId } : undefined;
@@ -321,7 +325,7 @@ export function GitLabIntegrationDetails({
     if (organizationId) {
       params.set('organizationId', organizationId);
     }
-    if (instanceUrl && instanceUrl !== 'https://gitlab.com') {
+    if (instanceUrl && instanceUrl !== DEFAULT_GITLAB_INSTANCE_URL) {
       params.set('instanceUrl', instanceUrl);
     }
 
@@ -431,9 +435,9 @@ export function GitLabIntegrationDetails({
 
   const isConnected = installationData?.installed;
   const installation = installationData?.installation;
-  const gitlabInstanceUrl = installation?.instanceUrl || 'https://gitlab.com';
-  const isSelfHosted = gitlabInstanceUrl !== 'https://gitlab.com';
-  const authType = (installation as { authType?: 'oauth' | 'pat' } | null)?.authType ?? 'oauth';
+  const gitlabInstanceUrl = installation?.instanceUrl || DEFAULT_GITLAB_INSTANCE_URL;
+  const isSelfHosted = gitlabInstanceUrl !== DEFAULT_GITLAB_INSTANCE_URL;
+  const authType = installation?.authType ?? 'oauth';
   const repositoryCount = installation?.repositoryCount ?? installation?.repositories?.length ?? 0;
 
   return (
@@ -624,7 +628,7 @@ export function GitLabIntegrationDetails({
                       onClick={() => {
                         setShowSelfHosted(!showSelfHosted);
                         if (showSelfHosted) {
-                          setInstanceUrl('https://gitlab.com');
+                          setInstanceUrl(DEFAULT_GITLAB_INSTANCE_URL);
                           setInstanceValidation({ status: 'idle' });
                         }
                       }}

@@ -6,6 +6,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { randomBytes } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
@@ -29,6 +30,119 @@ export type GitLabWebhookSyncSummary = {
     operation: 'create' | 'update' | 'delete' | 'sync';
   }>;
 };
+
+export type RotateGitLabWebhookSecretResult = {
+  webhookSecret: string;
+  webhookSync: GitLabWebhookSyncSummary;
+  configuredWebhookCount: number;
+};
+
+/**
+ * Generates a new GitLab webhook secret and re-syncs every Kilo-managed
+ * webhook against it. The new secret is persisted even when token lookup or
+ * webhook re-sync fails so the operator can recover manually. Reconciled
+ * entries are merged under the GitLab metadata lifecycle lock against freshly
+ * read `configured_webhooks`, preserving concurrent additions and never
+ * resurrecting concurrent removals.
+ */
+export async function rotateGitLabWebhookSecretAndReconcile(input: {
+  integration: { id: string; metadata: unknown };
+  userId: string;
+  organizationId?: string;
+}): Promise<RotateGitLabWebhookSecretResult> {
+  const newSecret = randomBytes(32).toString('hex');
+  const { instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
+    input.integration.metadata
+  );
+  const configuredRepoIds = Object.keys(configuredWebhooks)
+    .map(id => Number.parseInt(id, 10))
+    .filter(id => Number.isFinite(id));
+
+  if (configuredRepoIds.length === 0) {
+    await mutateGitLabMetadata(input.integration.id, {
+      set: { webhook_secret: newSecret },
+    });
+    return {
+      webhookSecret: newSecret,
+      webhookSync: { created: 0, updated: 0, deleted: 0, errors: [] },
+      configuredWebhookCount: 0,
+    };
+  }
+
+  let webhookSync: GitLabWebhookSyncSummary = { created: 0, updated: 0, deleted: 0, errors: [] };
+  let reconciledWebhooks: Record<string, ConfiguredWebhook> = configuredWebhooks;
+
+  try {
+    const accessToken = await getValidGitLabToken(input.integration, {
+      userId: input.userId,
+      organizationId: input.organizationId,
+    });
+    // previous=[] makes every currently-configured repo an "added" repo, so
+    // each existing Kilo webhook is UPDATED in place with the new secret.
+    const syncOutcome = await syncWebhooksForRepositories(
+      accessToken,
+      { secret: newSecret, integrationId: input.integration.id },
+      configuredRepoIds,
+      [],
+      configuredWebhooks,
+      instanceUrl
+    );
+    reconciledWebhooks = syncOutcome.updatedWebhooks;
+    webhookSync = {
+      created: syncOutcome.result.created.length,
+      updated: syncOutcome.result.updated.length,
+      deleted: syncOutcome.result.deleted.length,
+      errors: syncOutcome.result.errors,
+    };
+    logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Webhook re-sync completed', {
+      integrationId: input.integration.id,
+      created: webhookSync.created,
+      updated: webhookSync.updated,
+      deleted: webhookSync.deleted,
+      errorCount: webhookSync.errors.length,
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Webhook re-sync failed', {
+      integrationId: input.integration.id,
+      error: errorMessage,
+    });
+    reconciledWebhooks = Object.fromEntries(
+      Object.entries(configuredWebhooks).map(([id, hook]) => [
+        id,
+        { ...hook, signing_key_version: undefined },
+      ])
+    );
+    webhookSync = {
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [{ projectId: 0, error: errorMessage, operation: 'sync' }],
+    };
+  }
+
+  let configuredWebhookCount = 0;
+  await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+    const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+    const merged: Record<string, ConfiguredWebhook> = { ...currentWebhooks };
+    for (const [projectId, entry] of Object.entries(reconciledWebhooks)) {
+      // Only update entries that still exist: a concurrent addition is
+      // preserved, and a concurrent removal is not resurrected.
+      if (projectId in currentWebhooks) {
+        merged[projectId] = entry;
+      }
+    }
+    configuredWebhookCount = Object.keys(merged).length;
+    return {
+      set: {
+        webhook_secret: newSecret,
+        configured_webhooks: merged,
+      },
+    };
+  });
+
+  return { webhookSecret: newSecret, webhookSync, configuredWebhookCount };
+}
 
 type ReconcileStoredGitLabWebhooksInput = {
   integration: { id: string; metadata: unknown };

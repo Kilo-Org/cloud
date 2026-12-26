@@ -67,9 +67,11 @@ import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import {
   parseGitLabWebhookMetadata,
   syncWebhooksForRepositories,
-  type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
-import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
+import {
+  reconcileStoredGitLabWebhooks,
+  rotateGitLabWebhookSecretAndReconcile,
+} from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
 import {
   enrollSelectedGitLabProjects,
@@ -80,7 +82,6 @@ import {
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
 import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
-import { randomBytes } from 'node:crypto';
 import {
   createManualCodeReviewJob,
   ManualCodeReviewJobInputSchema,
@@ -1829,111 +1830,15 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         });
       }
 
-      const { instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(integration.metadata);
-
-      // Persist a brand-new secret. We generate it here (rather than via
-      // gitlab-service.regenerateWebhookSecret) so the re-sync and the
-      // metadata write happen against a single secret in a single
-      // operation. Never log the secret or the full metadata.
-      const newSecret = randomBytes(32).toString('hex');
-
-      // If no Kilo-managed webhooks are configured, skip the network
-      // round-trip entirely and just persist + return the new secret.
-      if (Object.keys(configuredWebhooks).length === 0) {
-        await mutateGitLabMetadata(integration.id, {
-          set: { webhook_secret: newSecret },
-        });
-        await createAuditLog({
-          organization_id: organizationId,
-          action: 'organization.settings.change',
-          actor_id: ctx.user.id,
-          actor_email: ctx.user.google_user_email,
-          actor_name: ctx.user.google_user_name,
-          details: { id: 'reviewAgent.secretRotated', updated: 0, errors: 0 },
-          message: 'Rotated GitLab webhook secret (no Kilo-managed webhooks to re-sync)',
-        });
-        return {
-          webhookSecret: newSecret,
-          webhookSync: {
-            created: 0,
-            updated: 0,
-            deleted: 0,
-            errors: [] as Array<{ projectId: number; error: string; operation: string }>,
-          },
-          configuredWebhookCount: 0,
-        };
-      }
-
-      let webhookSyncResult: {
-        created: number;
-        updated: number;
-        deleted: number;
-        errors: Array<{ projectId: number; error: string; operation: string }>;
-      } = { created: 0, updated: 0, deleted: 0, errors: [] };
-      let updatedWebhooks: Record<string, ConfiguredWebhook> = configuredWebhooks;
-
-      try {
-        const accessToken = await getValidGitLabToken(integration, {
-          userId: ctx.user.id,
-          organizationId,
-        });
-        const configuredRepoIds = Object.keys(configuredWebhooks)
-          .map(id => Number.parseInt(id, 10))
-          .filter(id => Number.isFinite(id));
-
-        // Pass `previous = []` so the sync helper treats every currently
-        // configured repo as newly added and UPDATES its existing Kilo
-        // webhook in place with the new secret — nothing is deleted.
-        const syncOutcome = await syncWebhooksForRepositories(
-          accessToken,
-          { secret: newSecret, integrationId: integration.id },
-          configuredRepoIds,
-          [],
-          configuredWebhooks,
-          instanceUrl
-        );
-        updatedWebhooks = syncOutcome.updatedWebhooks;
-        webhookSyncResult = {
-          created: syncOutcome.result.created.length,
-          updated: syncOutcome.result.updated.length,
-          deleted: syncOutcome.result.deleted.length,
-          errors: syncOutcome.result.errors,
-        };
-        logExceptInTest('[rotateGitLabWebhookSecret] Webhook re-sync completed for organization', {
-          created: webhookSyncResult.created,
-          updated: webhookSyncResult.updated,
-          deleted: webhookSyncResult.deleted,
-          errorCount: webhookSyncResult.errors.length,
-        });
-      } catch (webhookError) {
-        updatedWebhooks = Object.fromEntries(
-          Object.entries(configuredWebhooks).map(([id, hook]) => [
-            id,
-            { ...hook, signing_key_version: undefined },
-          ])
-        );
-        // Re-sync failure MUST NOT lose the new secret: persist it
-        // anyway so the operator can recover via manual reconfiguration.
-        logExceptInTest('[rotateGitLabWebhookSecret] Webhook re-sync failed for organization', {
-          error: webhookError instanceof Error ? webhookError.message : String(webhookError),
-        });
-        webhookSyncResult = {
-          created: 0,
-          updated: 0,
-          deleted: 0,
-          errors: [
-            {
-              projectId: 0,
-              error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-              operation: 'sync' as const,
-            },
-          ],
-        };
-      }
-
-      await mutateGitLabMetadata(integration.id, {
-        set: { webhook_secret: newSecret, configured_webhooks: updatedWebhooks },
+      const result = await rotateGitLabWebhookSecretAndReconcile({
+        integration,
+        userId: ctx.user.id,
+        organizationId,
       });
+      const hadNoManagedWebhooks =
+        result.configuredWebhookCount === 0 &&
+        result.webhookSync.updated === 0 &&
+        result.webhookSync.errors.length === 0;
 
       await createAuditLog({
         organization_id: organizationId,
@@ -1943,16 +1848,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         actor_name: ctx.user.google_user_name,
         details: {
           id: 'reviewAgent.secretRotated',
-          updated: webhookSyncResult.updated,
-          errors: webhookSyncResult.errors.length,
+          updated: result.webhookSync.updated,
+          errors: result.webhookSync.errors.length,
         },
-        message: `Rotated GitLab webhook secret (webhooks: ${webhookSyncResult.updated} updated, ${webhookSyncResult.errors.length} errors)`,
+        message: hadNoManagedWebhooks
+          ? 'Rotated GitLab webhook secret (no Kilo-managed webhooks to re-sync)'
+          : `Rotated GitLab webhook secret (webhooks: ${result.webhookSync.updated} updated, ${result.webhookSync.errors.length} errors)`,
       });
 
-      return {
-        webhookSecret: newSecret,
-        webhookSync: webhookSyncResult,
-        configuredWebhookCount: Object.keys(updatedWebhooks).length,
-      };
+      return result;
     }),
 });

@@ -1,8 +1,11 @@
 const mockListWorkerAdminRequestSummaries = jest.fn();
+const mockGetWorkerTrigger = jest.fn();
 
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   listWorkerAdminRequestSummaries: (...args: unknown[]) =>
     mockListWorkerAdminRequestSummaries(...args),
+  getWorkerTrigger: (...args: unknown[]) => mockGetWorkerTrigger(...args),
+  buildInboundUrl: () => 'https://gateway.example/inbound/trigger',
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -24,7 +27,10 @@ import { maskHeaderValue } from '@/lib/webhook-agent/request-projection';
 const createCaller = createCallerFactory(adminWebhookTriggersRouter);
 
 describe('admin webhook request policy', () => {
-  beforeEach(() => mockListWorkerAdminRequestSummaries.mockReset());
+  beforeEach(() => {
+    mockListWorkerAdminRequestSummaries.mockReset();
+    mockGetWorkerTrigger.mockReset();
+  });
 
   test.each(['user', 'organization'] as const)(
     '%s request access and payload projection follow admin policy',
@@ -219,5 +225,93 @@ describe('admin webhook request policy', () => {
         bodyByteLength: new TextEncoder().encode(fullRequest.body).byteLength,
       },
     ]);
+  });
+
+  it('maps worker not found to NOT_FOUND without querying a local trigger row', async () => {
+    const viewer = await insertTestUser({ is_admin: true, can_view_sessions: true });
+    mockListWorkerAdminRequestSummaries.mockResolvedValueOnce({
+      success: false,
+      isNotFound: true,
+      error: 'Trigger not found',
+      status: 404,
+    });
+
+    await expect(
+      createCaller({
+        user: viewer,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).listRequests({
+        scope: 'user',
+        userId: viewer.id,
+        triggerId: 'missing-trigger',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Trigger not found' });
+  });
+
+  it('maps non-404 worker errors to INTERNAL_SERVER_ERROR', async () => {
+    const viewer = await insertTestUser({ is_admin: true, can_view_sessions: true });
+    mockListWorkerAdminRequestSummaries.mockResolvedValueOnce({
+      success: false,
+      isNotFound: false,
+      error: 'Worker unavailable',
+      status: 503,
+    });
+
+    await expect(
+      createCaller({
+        user: viewer,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).listRequests({
+        scope: 'user',
+        userId: viewer.id,
+        triggerId: 'missing-trigger',
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to list requests',
+    });
+  });
+
+  it('maps worker trigger not found to NOT_FOUND without querying a local trigger row', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: false });
+
+    await expect(
+      createCaller({
+        user: admin,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).get({
+        scope: 'user',
+        userId: admin.id,
+        triggerId: 'missing-trigger',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Trigger not found' });
+  });
+
+  it('maps worker trigger errors to INTERNAL_SERVER_ERROR', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: 'error',
+      error: 'Worker unavailable',
+      status: 503,
+    });
+
+    await expect(
+      createCaller({
+        user: admin,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).get({
+        scope: 'user',
+        userId: admin.id,
+        triggerId: 'missing-trigger',
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to fetch trigger configuration',
+    });
   });
 });

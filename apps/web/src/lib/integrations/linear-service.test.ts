@@ -296,6 +296,43 @@ describe('upsertLinearInstallation', () => {
     expect(integrations).toEqual([]);
   });
 
+  test('maps a wrapped unique-constraint violation to the workspace conflict error', async () => {
+    const database = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: () => ({
+          returning: async () => {
+            throw new Error('Failed query', {
+              cause: {
+                code: '23505',
+                constraint: 'UQ_platform_integrations_linear_platform_inst',
+              },
+            });
+          },
+        }),
+      }),
+    } as unknown as typeof db;
+
+    await expect(
+      upsertLinearInstallation(
+        {
+          owner: { type: 'user', id: user.id },
+          organizationId: 'workspace-wrapped-conflict',
+          organizationName: 'Wrapped Workspace',
+          botUserId: 'bot-1',
+        },
+        {},
+        database
+      )
+    ).rejects.toBeInstanceOf(LinearWorkspaceAlreadyConnectedError);
+  });
+
   test('rejects when another owner already holds the same Linear workspace', async () => {
     await upsertLinearInstallation({
       owner: { type: 'user', id: user.id },

@@ -6,7 +6,6 @@ import {
   kilocode_users,
   organization_memberships,
   organization_seats_purchases,
-  organization_service_accounts,
   organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
@@ -19,8 +18,8 @@ import {
   ORGANIZATION_TRIAL_DURATION_DAYS,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
-import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm';
-import { alias, type PgSelect } from 'drizzle-orm/pg-core';
+import { and, eq, inArray, isNotNull, isNull, notInArray, sql, type SQL } from 'drizzle-orm';
+import { alias, type AnyPgColumn, type PgSelect } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -235,6 +234,90 @@ export async function findOrganizationPayerFamily(
 const monthlyUserLimits = alias(organization_user_limits, 'monthly_organization_user_limits');
 const monthlyUserUsage = alias(organization_user_usage, 'monthly_organization_user_usage');
 
+const MEMBER_BALANCE_INELIGIBLE_ROLES: readonly OrganizationRole[] = ['billing_manager'];
+
+/**
+ * Whether a direct membership role spends within the member allowance. Billing managers manage
+ * organization credits but cannot spend them, so they read the organization ledger balance.
+ * Membership joins must already exclude inactive and soft-deleted service accounts.
+ */
+export function isMemberBalanceEligibleRole(role: OrganizationRole | null | undefined): boolean {
+  return role != null && !MEMBER_BALANCE_INELIGIBLE_ROLES.includes(role);
+}
+
+/** The membership role half of the member-balance eligibility predicate, for SQL readers. */
+export function memberBalanceEligibilityCondition(role: AnyPgColumn): SQL {
+  return and(isNotNull(role), notInArray(role, [...MEMBER_BALANCE_INELIGIBLE_ROLES])) ?? sql`false`;
+}
+
+type AllowanceLimitTable = {
+  organization_id: AnyPgColumn;
+  kilo_user_id: AnyPgColumn;
+  limit_type: AnyPgColumn;
+};
+type AllowanceUsageTable = {
+  organization_id: AnyPgColumn;
+  kilo_user_id: AnyPgColumn;
+  limit_type: AnyPgColumn;
+  usage_date: AnyPgColumn;
+};
+
+const currentUtcTimestamp = sql`now() AT TIME ZONE 'UTC'`;
+const currentUtcUsageDate = sql`(${currentUtcTimestamp})::date`;
+const currentUtcMonthStart = sql`date_trunc('month', ${currentUtcTimestamp})::date`;
+
+/** Joins the caller's daily allowance limit for the row's organization. */
+export function dailyAllowanceLimitJoinCondition(limit: AllowanceLimitTable, userId: string): SQL {
+  return (
+    and(
+      eq(limit.organization_id, organizations.id),
+      eq(limit.kilo_user_id, userId),
+      eq(limit.limit_type, 'daily')
+    ) ?? sql`false`
+  );
+}
+
+/** Joins the caller's daily allowance usage for the current UTC date. */
+export function dailyAllowanceUsageJoinCondition(usage: AllowanceUsageTable, userId: string): SQL {
+  return (
+    and(
+      eq(usage.organization_id, organizations.id),
+      eq(usage.kilo_user_id, userId),
+      eq(usage.limit_type, 'daily'),
+      eq(usage.usage_date, currentUtcUsageDate)
+    ) ?? sql`false`
+  );
+}
+
+/** Joins the caller's monthly allowance limit for the row's organization. */
+export function monthlyAllowanceLimitJoinCondition(
+  limit: AllowanceLimitTable,
+  userId: string
+): SQL {
+  return (
+    and(
+      eq(limit.organization_id, organizations.id),
+      eq(limit.kilo_user_id, userId),
+      eq(limit.limit_type, 'monthly')
+    ) ?? sql`false`
+  );
+}
+
+/** Joins the caller's monthly allowance usage for the current UTC month. */
+export function monthlyAllowanceUsageJoinCondition(
+  usage: AllowanceUsageTable,
+  userId: string
+): SQL {
+  return (
+    and(
+      eq(usage.organization_id, organizations.id),
+      eq(usage.kilo_user_id, userId),
+      eq(usage.limit_type, 'monthly'),
+      eq(usage.usage_date, currentUtcMonthStart)
+    ) ?? sql`false`
+  );
+}
+
 export type OrganizationMemberBalanceRow = Pick<
   Organization,
   | 'total_microdollars_acquired'
@@ -301,52 +384,20 @@ function withMemberBalanceEligibility<TQuery extends PgSelect>(
     )
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
     .leftJoin(
-      organization_service_accounts,
-      and(
-        eq(organization_service_accounts.kilo_user_id, organization_memberships.kilo_user_id),
-        eq(organization_service_accounts.organization_id, organization_memberships.organization_id)
-      )
-    )
-    .leftJoin(
       organization_user_limits,
-      and(
-        eq(organization_user_limits.organization_id, organizations.id),
-        eq(organization_user_limits.kilo_user_id, userId),
-        eq(organization_user_limits.limit_type, 'daily')
-      )
+      dailyAllowanceLimitJoinCondition(organization_user_limits, userId)
     )
     .leftJoin(
       organization_user_usage,
-      and(
-        eq(organization_user_usage.organization_id, organizations.id),
-        eq(organization_user_usage.kilo_user_id, userId),
-        eq(organization_user_usage.limit_type, 'daily'),
-        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
-      )
+      dailyAllowanceUsageJoinCondition(organization_user_usage, userId)
     )
-    .leftJoin(
-      monthlyUserLimits,
-      and(
-        eq(monthlyUserLimits.organization_id, organizations.id),
-        eq(monthlyUserLimits.kilo_user_id, userId),
-        eq(monthlyUserLimits.limit_type, 'monthly')
-      )
-    )
-    .leftJoin(
-      monthlyUserUsage,
-      and(
-        eq(monthlyUserUsage.organization_id, organizations.id),
-        eq(monthlyUserUsage.kilo_user_id, userId),
-        eq(monthlyUserUsage.limit_type, 'monthly'),
-        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
-      )
-    )
+    .leftJoin(monthlyUserLimits, monthlyAllowanceLimitJoinCondition(monthlyUserLimits, userId))
+    .leftJoin(monthlyUserUsage, monthlyAllowanceUsageJoinCondition(monthlyUserUsage, userId))
     .where(
       and(
         directOrganizationMembershipCondition({ organizationId, kiloUserId: userId }),
         isNull(organizations.deleted_at),
-        not(eq(organization_memberships.role, 'billing_manager')),
-        sql`(${organization_service_accounts.id} IS NULL OR (${organization_service_accounts.status} = 'active' AND ${organization_service_accounts.deleted_at} IS NULL))`
+        memberBalanceEligibilityCondition(organization_memberships.role)
       )
     )
     .limit(1);
@@ -448,45 +499,18 @@ export async function findOrganizationMemberDisplayBalanceWithAccessRow(
     .leftJoin(parentOrganizationMembershipsTable, parentOrganizationMembershipJoinCondition(userId))
     .leftJoin(
       organization_user_limits,
-      and(
-        eq(organization_user_limits.organization_id, organizations.id),
-        eq(organization_user_limits.kilo_user_id, userId),
-        eq(organization_user_limits.limit_type, 'daily')
-      )
+      dailyAllowanceLimitJoinCondition(organization_user_limits, userId)
     )
     .leftJoin(
       organization_user_usage,
-      and(
-        eq(organization_user_usage.organization_id, organizations.id),
-        eq(organization_user_usage.kilo_user_id, userId),
-        eq(organization_user_usage.limit_type, 'daily'),
-        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
-      )
+      dailyAllowanceUsageJoinCondition(organization_user_usage, userId)
     )
     .$dynamic();
 
   const query = isBot
     ? base
-        .leftJoin(
-          monthlyUserLimits,
-          and(
-            eq(monthlyUserLimits.organization_id, organizations.id),
-            eq(monthlyUserLimits.kilo_user_id, userId),
-            eq(monthlyUserLimits.limit_type, 'monthly')
-          )
-        )
-        .leftJoin(
-          monthlyUserUsage,
-          and(
-            eq(monthlyUserUsage.organization_id, organizations.id),
-            eq(monthlyUserUsage.kilo_user_id, userId),
-            eq(monthlyUserUsage.limit_type, 'monthly'),
-            eq(
-              monthlyUserUsage.usage_date,
-              sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`
-            )
-          )
-        )
+        .leftJoin(monthlyUserLimits, monthlyAllowanceLimitJoinCondition(monthlyUserLimits, userId))
+        .leftJoin(monthlyUserUsage, monthlyAllowanceUsageJoinCondition(monthlyUserUsage, userId))
     : base;
 
   const [row] = await query
@@ -497,7 +521,7 @@ export async function findOrganizationMemberDisplayBalanceWithAccessRow(
   const hasAccess = row.directRole !== null || row.inheritedRole !== null;
   if (!hasAccess) return { hasAccess: false, displayBalanceRow: null };
 
-  const hasDisplayBalance = row.directRole !== null && row.directRole !== 'billing_manager';
+  const hasDisplayBalance = isMemberBalanceEligibleRole(row.directRole);
   if (!hasDisplayBalance) return { hasAccess: true, displayBalanceRow: null };
 
   return {

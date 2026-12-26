@@ -129,6 +129,7 @@ export async function invalidateSecurityQueryScopes(
     invalidate('dashboardStats', () => agent.getDashboardStats.queryKey());
     invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey());
     invalidate('repositories', () => agent.getRepositories.queryKey());
+    invalidate('repositories', () => agent.getRepositoryCount.queryKey());
     invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey());
     invalidate('config', () => agent.getConfig.queryKey());
   } else {
@@ -155,6 +156,7 @@ export async function invalidateSecurityQueryScopes(
     invalidate('dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput));
     invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput));
     invalidate('repositories', () => agent.getRepositories.queryKey(ownerInput));
+    invalidate('repositories', () => agent.getRepositoryCount.queryKey(ownerInput));
     invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput));
     invalidate('config', () => agent.getConfig.queryKey(ownerInput));
   }

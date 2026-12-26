@@ -127,8 +127,8 @@ const CodebaseIndexingProjectFilesRequestSchema = z.object({
   projectId: z.string(),
   gitBranch: z.string().optional(),
   fileSearch: z.string().optional(),
-  page: z.number().min(1).default(1),
-  pageSize: z.number().min(1).max(50).default(20),
+  page: z.number().int().min(1).default(1),
+  pageSize: z.number().int().min(1).max(50).default(20),
   overrideUser: z.string().optional(),
 });
 

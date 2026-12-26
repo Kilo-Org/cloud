@@ -71,7 +71,23 @@ export function useSecurityAgentRepositories(scope: string) {
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
-export function useRetrySecurityAgentSettings(scope: string) {
+export function useSecurityAgentRepositoryCount(scope: string) {
+  const trpc = useTRPC();
+  const personal = useQuery({
+    ...trpc.securityAgent.getRepositoryCount.queryOptions(),
+    enabled: isPersonalSecurityScope(scope),
+  });
+  const organization = useQuery({
+    ...trpc.organizations.securityAgent.getRepositoryCount.queryOptions({ organizationId: scope }),
+    enabled: !isPersonalSecurityScope(scope),
+  });
+  return isPersonalSecurityScope(scope) ? personal : organization;
+}
+
+export function useRetrySecurityAgentSettings(
+  scope: string,
+  options: { repositories?: 'list' | 'count' } = {}
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [isRetrying, setIsRetrying] = useState(false);
@@ -80,6 +96,7 @@ export function useRetrySecurityAgentSettings(scope: string) {
   // identical error screen after a retry is indistinguishable from a retry
   // that never ran.
   const [lastAttemptFailed, setLastAttemptFailed] = useState(false);
+  const repositoriesMode = options.repositories ?? 'list';
   const retry = async () => {
     if (isRetrying) {
       return;
@@ -90,18 +107,22 @@ export function useRetrySecurityAgentSettings(scope: string) {
       ? [
           trpc.securityAgent.getPermissionStatus.queryKey(),
           trpc.securityAgent.getConfig.queryKey(),
-          trpc.securityAgent.getRepositories.queryKey(),
+          repositoriesMode === 'count'
+            ? trpc.securityAgent.getRepositoryCount.queryKey()
+            : trpc.securityAgent.getRepositories.queryKey(),
         ]
       : [
           trpc.organizations.securityAgent.getPermissionStatus.queryKey({ organizationId: scope }),
           trpc.organizations.securityAgent.getConfig.queryKey({ organizationId: scope }),
-          trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope }),
+          repositoriesMode === 'count'
+            ? trpc.organizations.securityAgent.getRepositoryCount.queryKey({
+                organizationId: scope,
+              })
+            : trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope }),
           trpc.organizations.list.queryKey(),
         ];
     const attempts = await Promise.allSettled(
-      keys.map(async queryKey => {
-        await retryPausedRead(queryClient, queryKey);
-      })
+      keys.map(queryKey => retryPausedRead(queryClient, queryKey))
     );
     // Each query retains its own error; wait for every request to settle before
     // allowing another attempt. The existing tRPC transport bounds request time.

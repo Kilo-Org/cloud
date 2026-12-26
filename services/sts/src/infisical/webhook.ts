@@ -134,7 +134,12 @@ export class WebhookGate {
   private loadedSeq = 0;
   constructor(private readonly options: { now: () => number }) {}
 
-  /** Throws when the secret cannot be loaded and none is held; the caller answers 503. */
+  /**
+   * Throws when verification cannot decide whether the signature is valid, and the caller answers
+   * 503: when no secret is held and the load fails or is cooling down; when a bad-signature reload
+   * fails; or on a signature mismatch while a newer load is in flight or has failed, or the held
+   * key is past its TTL.
+   */
   async verify(
     body: string,
     signature: string | null,

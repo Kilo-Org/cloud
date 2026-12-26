@@ -7,10 +7,12 @@ import {
   buildProfileConfigIndicatorState,
   buildProfileSelectorModel,
   CLOUD_AGENT_MODES,
+  cleanInstructionName,
   COMMAND_NAME_PATTERN,
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
+  INSTRUCTION_NAME_PATTERN,
   INTERNAL_CLOUD_AGENT_MODES,
   isBuiltinAgentMode,
   isRedundantAgentSlug,
@@ -20,6 +22,7 @@ import {
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_INSTRUCTION_NAME_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
@@ -44,6 +47,8 @@ import {
   RESERVED_ENVIRONMENT_KEY_PREFIXES,
   SKILL_NAME_PATTERN,
   skillCompanionFileSegments,
+  validateInstructionInput,
+  validateInstructionName,
   type PermissionTool,
   type ProfileSelectorProfile,
 } from './agent-profile';
@@ -441,6 +446,41 @@ function selectorProfile(
     ...overrides,
   };
 }
+
+describe('instruction name contract', () => {
+  it('uses the digit-leading lowercase slug pattern', () => {
+    expect(INSTRUCTION_NAME_PATTERN.source).toBe('^[a-z0-9][a-z0-9-]*$');
+    expect(INSTRUCTION_NAME_PATTERN.test('1-rules')).toBe(true);
+    expect(INSTRUCTION_NAME_PATTERN.test('release-notes')).toBe(true);
+    expect(INSTRUCTION_NAME_PATTERN.test('-rules')).toBe(false);
+    expect(INSTRUCTION_NAME_PATTERN.test('Rules')).toBe(false);
+  });
+
+  it('checks empty, length, slug pattern, then reserved names in order', () => {
+    expect(validateInstructionName('')).toBe('empty');
+    expect(validateInstructionName('a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1))).toBe('too-long');
+    expect(validateInstructionName(`${'a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1)}!`)).toBe(
+      'too-long'
+    );
+    expect(validateInstructionName('Bad Name')).toBe('bad-name');
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+    expect(validateInstructionName('1-rules')).toBeNull();
+  });
+
+  it('reports name errors before content errors', () => {
+    expect(validateInstructionInput({ name: '!!!', content: '' })).toBe('bad-name');
+    expect(validateInstructionInput({ name: 'cloud-agent', content: '' })).toBe('reserved');
+  });
+
+  it('normalizes typed names and truncates them to the stored bound', () => {
+    expect(cleanInstructionName('Release Notes')).toBe('release-notes');
+    expect(cleanInstructionName('Café Notes')).toBe('cafe-notes');
+    expect(cleanInstructionName('規則')).toBe('');
+    expect(validateInstructionInput({ name: 'Release Notes', content: 'x' })).toBeNull();
+    expect(validateInstructionInput({ name: '!!!', content: 'x' })).toBe('bad-name');
+    expect(validateInstructionInput({ name: 'a'.repeat(300), content: 'x' })).toBeNull();
+  });
+});
 
 describe('buildProfileSelectorModel', () => {
   const orgProfile = selectorProfile({

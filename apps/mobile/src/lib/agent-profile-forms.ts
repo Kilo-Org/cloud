@@ -8,6 +8,8 @@
  */
 
 import {
+  cleanInstructionName,
+  type InstructionInputError,
   isReservedEnvironmentKey,
   MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_INSTRUCTION_CONTENT_LENGTH,
@@ -25,8 +27,8 @@ import {
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   parseSkillFrontmatter as parseSharedSkillFrontmatter,
-  RESERVED_INSTRUCTION_NAMES,
   SKILL_NAME_PATTERN,
+  validateInstructionInput,
 } from '@kilocode/app-shared/agent-profile';
 
 import { foldForSearch } from '@/i18n/fold-for-search';
@@ -174,63 +176,9 @@ export const INSTRUCTION_NAME_MAX_LENGTH = MAX_INSTRUCTION_NAME_LENGTH;
 /** Server bound shared with profile instruction storage and import. */
 export const INSTRUCTION_CONTENT_MAX_LENGTH = MAX_INSTRUCTION_CONTENT_LENGTH;
 
-export type InstructionInputError =
-  | 'empty'
-  | 'too-long'
-  | 'bad-name'
-  | 'reserved'
-  | 'no-content'
-  | 'content-too-long';
+export { cleanInstructionName, validateInstructionInput };
 
-/**
- * Reduce a typed instruction name to the server's slug shape: ASCII lower case
- * with diacritics and compatibility forms folded, each run outside `[a-z0-9]`
- * becomes one dash, and edge dashes are dropped, so `Release Notes` becomes
- * `release-notes`. A name with nothing left in ASCII stays empty, because a
- * substituted value would be a different file name than the reader typed.
- */
-export function cleanInstructionName(value: string): string {
-  return foldForSearch(value)
-    .replaceAll(/[^a-z0-9]+/g, '-')
-    .replace(/^-+/, '')
-    .replace(/-+$/, '')
-    .slice(0, INSTRUCTION_NAME_MAX_LENGTH)
-    .replace(/-+$/, '');
-}
-
-/**
- * Validate the instruction name the reader typed against the server's create
- * schema: the slug shape, the reserved file name, and the content bounds, in
- * the order the server applies them, so a save it would refuse is refused here
- * with the rule that covers it. A field that is not empty but has nothing the
- * server's slug accepts is `bad-name`, not `empty`. This function checks the
- * stored slug, which `cleanInstructionName` already cuts to
- * `INSTRUCTION_NAME_MAX_LENGTH`, so a long typed name is stored cut and never
- * refused: it returns no `'too-long'` code.
- */
-export function validateInstructionInput(input: {
-  name: string;
-  content: string;
-}): InstructionInputError | null {
-  const typed = input.name.trim();
-  if (typed.length === 0) {
-    return 'empty';
-  }
-  const name = cleanInstructionName(typed);
-  if (name.length === 0) {
-    return 'bad-name';
-  }
-  if (RESERVED_INSTRUCTION_NAMES.has(name)) {
-    return 'reserved';
-  }
-  if (input.content.trim().length === 0) {
-    return 'no-content';
-  }
-  if (input.content.length > INSTRUCTION_CONTENT_MAX_LENGTH) {
-    return 'content-too-long';
-  }
-  return null;
-}
+export type { InstructionInputError };
 
 /**
  * Normalize a typed environment variable key to the shape the server stores:

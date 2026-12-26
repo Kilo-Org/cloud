@@ -223,6 +223,82 @@ export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
 /** Instruction names the Cloud-Agent-owned rules file reserves. */
 export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
 
+/** Instruction name shape shared by server validation and client editors. */
+export const INSTRUCTION_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+export type InstructionNameError = 'empty' | 'too-long' | 'bad-name' | 'reserved';
+
+export type InstructionInputError = InstructionNameError | 'no-content' | 'content-too-long';
+
+/**
+ * Validate a stored instruction name: empty, length, slug shape, then the
+ * reserved rules file, matching the server schema's rule order.
+ */
+export function validateInstructionName(name: string): InstructionNameError | null {
+  if (name.length === 0) {
+    return 'empty';
+  }
+  if (name.length > MAX_INSTRUCTION_NAME_LENGTH) {
+    return 'too-long';
+  }
+  if (!INSTRUCTION_NAME_PATTERN.test(name)) {
+    return 'bad-name';
+  }
+  if (RESERVED_INSTRUCTION_NAMES.has(name)) {
+    return 'reserved';
+  }
+  return null;
+}
+
+/**
+ * Reduce a typed instruction name to the stored slug shape: ASCII lower case
+ * with diacritics and compatibility forms folded, each run outside `[a-z0-9]`
+ * becomes one dash, and edge dashes are dropped, so `Release Notes` becomes
+ * `release-notes`. A name with nothing left in ASCII stays empty.
+ */
+export function cleanInstructionName(value: string): string {
+  return value
+    .normalize('NFKD')
+    .replaceAll(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .replace(/-+$/, '')
+    .slice(0, MAX_INSTRUCTION_NAME_LENGTH)
+    .replace(/-+$/, '');
+}
+
+/**
+ * Validate a typed instruction input against the server's create schema: the
+ * cleaned slug shape and reserved name, then the content bounds. Name errors
+ * win over content errors, and a long typed name is stored truncated rather
+ * than refused, so it never returns `'too-long'`.
+ */
+export function validateInstructionInput(input: {
+  name: string;
+  content: string;
+}): InstructionInputError | null {
+  const typed = input.name.trim();
+  if (typed.length === 0) {
+    return 'empty';
+  }
+  const name = cleanInstructionName(typed);
+  if (name.length === 0) {
+    return 'bad-name';
+  }
+  const nameError = validateInstructionName(name);
+  if (nameError !== null) {
+    return nameError;
+  }
+  if (input.content.trim().length === 0) {
+    return 'no-content';
+  }
+  if (input.content.length > MAX_INSTRUCTION_CONTENT_LENGTH) {
+    return 'content-too-long';
+  }
+  return null;
+}
+
 /**
  * Environment keys the sandbox runtime owns, mirrored from
  * `RESERVED_ENV_VARS` and `CONTROL_RUNTIME_RESERVED_ENV_VARS` in the Cloud Agent

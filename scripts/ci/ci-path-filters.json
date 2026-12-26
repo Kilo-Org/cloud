@@ -34,7 +34,16 @@
     "packages/worker-utils/**",
     "services/session-ingest/**",
     "tools/admin-audit/**",
-    "tools/lib/**"
+    "tools/lib/**",
+    ".kilo/skills/kilo-mcp/SKILL.md",
+    "docs/kfactory-operations.md",
+    "docs/kfactory-messages-api.md",
+    "docs/kfactory-configurations-api.md",
+    "docs/kfactory-local-planning.md",
+    "docs/kfactory-examples/**",
+    "docs/kfactory-skills/**",
+    "packages/usage-contracts/routing-metadata.md",
+    ".github/workflows/ci.yml"
   ],
   "cloud_agent_next": ["services/cloud-agent-next/**", ".github/workflows/ci.yml"],
   "ai_gateway": [

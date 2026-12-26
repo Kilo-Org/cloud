@@ -22,6 +22,7 @@ import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
 import { forgetMcpState, waitForMcpStateClears } from '@/lib/chat/sign-out';
 import { clearSettingsToolsEnabled } from '@/lib/chat/settings-tools-switch';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
+import { clearDocumentPreviewCache } from '@/lib/document-preview';
 import { clearFormDrafts } from '@/lib/form-draft';
 import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
@@ -229,6 +230,7 @@ export async function clearSessionScopedState(): Promise<void> {
     clearLiveSessionFilterCache,
     clearToolCardImageCache,
     clearFilePartCache,
+    clearDocumentPreviewCache,
     // The condensed transcript prefix cache strongly retains the previous
     // account's message and part graphs until dropped, so the boundary clears
     // it with the other in-memory read caches.

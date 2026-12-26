@@ -11,6 +11,7 @@ import type * as UrlAuthority from '@/lib/url-authority';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { __resetDocumentPreviewCacheForTests } from '@/lib/document-preview';
 import { FilePartRenderer } from './file-part-renderer';
 import {
   __resetFilePartCacheForTests,
@@ -102,6 +103,11 @@ vi.mock('expo-file-system', () => ({
   Directory: expoFileSystemMock.Directory,
   File: expoFileSystemMock.File,
   Paths: expoFileSystemMock.Paths,
+}));
+
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+  digestStringAsync: vi.fn((_algorithm: string, value: string) => Promise.resolve(value)),
 }));
 
 const shareRemoteFileMock = vi.hoisted(() => ({
@@ -229,6 +235,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
   setSignOutActive(false);
+  __resetDocumentPreviewCacheForTests();
   __resetFilePartCacheForTests();
   __resetFilePartUrlResolverForTests();
   reactNativeMock.Platform.OS = 'ios';
@@ -1314,6 +1321,40 @@ describe('FilePartRenderer mounted', () => {
     expect(toastMock.error).not.toHaveBeenCalled();
 
     await unmount(renderer);
+  });
+
+  it('isolates untrusted document preview copies from trusted copies', async () => {
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'application/pdf',
+      filename: 'shared.pdf',
+      url: `${R2_URL}/shared.pdf`,
+    });
+    const trustedRenderer = await mount(part);
+    await press(first(pressableByLabel(trustedRenderer.root, 'Open shared.pdf')));
+    await selectActionSheetOption('Preview shared.pdf');
+    await flushAsync();
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    const trustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[0]?.[0] as {
+      cacheFilename: string;
+    };
+    await unmount(trustedRenderer);
+    showActionSheetWithOptions.mockClear();
+
+    const untrustedRenderer = await mount(part, undefined, true);
+    await press(first(pressableByLabel(untrustedRenderer.root, 'Open shared.pdf')));
+    await selectActionSheetOption('Preview shared.pdf');
+    await flushAsync();
+
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    const untrustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(trustedArgs.cacheFilename).toBe('doc-private-part-1-shared.pdf');
+    expect(untrustedArgs.cacheFilename).toBe('doc-public-part-1-shared.pdf');
+    expect(untrustedArgs.cacheFilename).not.toBe(trustedArgs.cacheFilename);
+
+    await unmount(untrustedRenderer);
   });
 
   it('toasts "Preview unavailable" and drops the preview choice when no viewer handles the document', async () => {

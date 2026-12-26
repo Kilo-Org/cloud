@@ -253,12 +253,35 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     }
     return out;
   };
+  // Mirrors the shared parseTimestamp() helper: this layout is stringified
+  // whole, so it cannot import the shared normalizer.
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- the 'widget' layout is stringified whole; a helper outside it is an undefined global in the widget process
+  const parseTimestamp = (value: string | null | undefined): Date => {
+    if (value == null || value.length === 0) {
+      return new Date(Number.NaN);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    // eslint-disable-next-line unicorn/prefer-string-replace-all -- replaceAll failed in the widget process; the shared parser uses the same replace sequence
+    const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(iso);
+  };
   // eslint-disable-next-line unicorn/consistent-function-scoping -- see above
   const usableDate = (value: string | null | undefined) => {
     if (value == null) {
       return null;
     }
-    const date = new Date(value);
+    const date = parseTimestamp(value);
     return Number.isFinite(date.getTime()) ? date : null;
   };
   const since = usableDate(props.statusSince);

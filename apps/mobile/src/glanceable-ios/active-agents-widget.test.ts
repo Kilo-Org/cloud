@@ -628,6 +628,51 @@ describe('scheduled', () => {
     ]);
   });
 
+  it('parses PostgreSQL and date-only backend timestamps from raw widget props', () => {
+    const base = toWidgetProps(propsFor([scheduled('Usage report', NOW)]));
+    const withRawDates = (value: string) =>
+      ({
+        ...base,
+        home: {
+          ...base.home,
+          status: 'content',
+          primaryKind: 'scheduled',
+          primaryTitle: 'Usage report',
+          primaryCount: 1,
+          checkedAt: value,
+          scheduledAt: value,
+          scheduledAgents: [],
+          waitingAgents: [],
+          secondaryCounts: [],
+          awaitingUpdate: false,
+        },
+      }) as unknown as GlanceableWidgetProps;
+    const datesIn = (props: GlanceableWidgetProps, at: number) =>
+      collect(render(props, 'systemLarge', { at }))
+        .filter(node => node.kind === 'Text' && node.props.date instanceof Date)
+        .map(node => (node.props.date as Date).getTime());
+
+    const postgresExpected = new Date(Date.UTC(2026, 2, 16, 15, 21, 40, 957));
+    const postgresDates = datesIn(
+      withRawDates('2026-03-16 15:21:40.957+00'),
+      new Date(
+        postgresExpected.getFullYear(),
+        postgresExpected.getMonth(),
+        postgresExpected.getDate(),
+        12
+      ).getTime()
+    );
+    expect(postgresDates.length).toBeGreaterThan(0);
+    expect(postgresDates.every(value => value === postgresExpected.getTime())).toBe(true);
+
+    const dateOnlyDates = datesIn(
+      withRawDates('2026-09-26'),
+      new Date(2026, 8, 26, 12, 0, 0).getTime()
+    );
+    expect(dateOnlyDates.length).toBeGreaterThan(0);
+    expect(dateOnlyDates.every(value => value === new Date(2026, 8, 26).getTime())).toBe(true);
+  });
+
   it('adds a locale date on a later day, with no Today or Tomorrow word', () => {
     const tree = render(propsFor([scheduled('Dependency audit', later(3))]), 'systemMedium');
     const line = texts(tree).find(text => /\d/.test(text) && text !== '1');

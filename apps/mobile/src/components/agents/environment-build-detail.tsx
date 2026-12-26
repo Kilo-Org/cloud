@@ -18,6 +18,7 @@ import {
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 import { formatDate } from '@/lib/format';
 import { useTRPC } from '@/lib/trpc';
+import { epochMsToDate } from '@/lib/utils';
 
 import {
   BuildControl,
@@ -213,7 +214,7 @@ export function EnvironmentBuildDetail({
             {status.published === null ? null : (
               <Text className="text-sm text-muted-foreground">
                 {t('agentChat.environment.snapshotCaptured', {
-                  when: formatDate(new Date(status.published.capturedAt), i18n.language, {
+                  when: formatDate(epochMsToDate(status.published.capturedAt), i18n.language, {
                     dateStyle: 'medium',
                     timeStyle: 'short',
                   }),

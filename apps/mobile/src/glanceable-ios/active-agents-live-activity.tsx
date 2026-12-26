@@ -82,6 +82,30 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
 
+  // Mirrors the shared parseTimestamp() helper: this layout is stringified
+  // whole, so it cannot import the shared normalizer.
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- the 'widget' layout is stringified whole; a helper outside it is an undefined global in the widget process
+  const parseTimestamp = (value: string | null | undefined): Date => {
+    if (value == null || value.length === 0) {
+      return new Date(Number.NaN);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    // eslint-disable-next-line unicorn/prefer-string-replace-all -- replaceAll failed in the widget process; the shared parser uses the same replace sequence
+    const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(iso);
+  };
+
   // The counts are stringified here, not formatted: a pushed content state
   // carries raw numbers and this process has no formatter. `COPY.digits` is the
   // language's own ten (empty when `String` already writes them) and
@@ -236,9 +260,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const notice = approving ? null : (props.notice ?? null);
   const scheduledAt =
     primary?.kind === 'scheduled' && others.length === 0 && props.scheduledAt != null
-      ? new Date(props.scheduledAt)
+      ? parseTimestamp(props.scheduledAt)
       : null;
-  const updatedAt = props.updatedAt == null ? null : new Date(props.updatedAt);
+  const updatedAt = props.updatedAt == null ? null : parseTimestamp(props.updatedAt);
   const checkedAt = updatedAt !== null && Number.isFinite(updatedAt.getTime()) ? updatedAt : null;
   const lastKnown =
     status === 'stale' || status === 'expired' || activityEnvironment.isStale === true;

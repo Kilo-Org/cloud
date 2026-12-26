@@ -44,6 +44,11 @@ const runOxlint = (fixture: string) => {
   return promise;
 };
 
+const lineNumbers = (source: string, diagnostics: OxlintOutput['diagnostics']) =>
+  diagnostics
+    .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
+    .sort((left, right) => left - right);
+
 test('reports every direct Date.parse call form', async () => {
   const fixture = 'invalid.ts';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
@@ -53,26 +58,47 @@ test('reports every direct Date.parse call form', async () => {
   );
   const { exitCode, stdout } = await runOxlint(fixture);
   const report = JSON.parse(stdout) as OxlintOutput;
+  const diagnostics = report.diagnostics.filter(
+    diagnostic => diagnostic.code === 'no-date-parse(no-date-parse)'
+  );
 
   assert.ok(
-    report.diagnostics.every(
+    diagnostics.every(
       diagnostic =>
-        diagnostic.code === 'no-date-parse(no-date-parse)' &&
-        diagnostic.message.includes('parseTimestamp') &&
-        diagnostic.message.includes('timestampMs')
+        diagnostic.message.includes('parseTimestamp') && diagnostic.message.includes('timestampMs')
     )
   );
-  assert.deepEqual(
-    report.diagnostics
-      .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
-      .sort((left, right) => left - right),
-    expected
-  );
+  assert.deepEqual(lineNumbers(source, diagnostics), expected);
   assert.equal(expected.length, 6);
   assert.equal(exitCode, 1);
 });
 
-test('accepts shared timestamp helpers and other Date or parse methods', async () => {
+test('reports direct Date construction from backend timestamp strings', async () => {
+  const fixture = 'invalid.ts';
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const expected = lines.flatMap((line, index) =>
+    line.endsWith('// reported require-parse-timestamp') ? [index + 1] : []
+  );
+  const { exitCode, stdout } = await runOxlint(fixture);
+  const report = JSON.parse(stdout) as OxlintOutput;
+  const diagnostics = report.diagnostics.filter(
+    diagnostic => diagnostic.code === 'no-date-parse(require-parse-timestamp)'
+  );
+
+  assert.ok(
+    diagnostics.every(
+      diagnostic =>
+        diagnostic.message.includes('parseTimestamp') &&
+        diagnostic.message.includes('epochMsToDate')
+    )
+  );
+  assert.deepEqual(lineNumbers(source, diagnostics), expected);
+  assert.equal(expected.length, 8);
+  assert.equal(exitCode, 1);
+});
+
+test('accepts timestamp helpers, numeric values, Date objects, and normalized forms', async () => {
   const { exitCode, stdout } = await runOxlint('valid.ts');
   const report = JSON.parse(stdout) as OxlintOutput;
 

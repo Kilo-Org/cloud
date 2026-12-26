@@ -170,6 +170,22 @@ describe('session card layout: states', () => {
     expect(shown).toContain('Reading auth.ts');
   });
 
+  it('parses PostgreSQL and date-only backend timestamps', () => {
+    const elapsedDate = (state: State): Date => {
+      const elapsed = collect(render(state).banner).find(
+        item => item.kind === 'Text' && item.props.dateStyle === 'elapsed'
+      );
+      if (elapsed === undefined) {
+        throw new Error('missing elapsed timestamp');
+      }
+      return elapsed.props.date as Date;
+    };
+    const postgres = elapsedDate({ ...BASE, statusSince: '2026-10-12 09:48:00+00' });
+    expect(postgres.getTime()).toBe(Date.UTC(2026, 9, 12, 9, 48));
+    const dateOnly = elapsedDate({ ...BASE, statusSince: '2026-10-12' });
+    expect(dateOnly.getTime()).toBe(new Date(2026, 9, 12).getTime());
+  });
+
   it('names the state time of a scheduled and a finished card once', () => {
     const times = (state: State) =>
       collect(render(state).banner).filter(item => item.props.dateStyle === 'time');

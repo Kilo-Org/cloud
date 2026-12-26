@@ -27,6 +27,7 @@ import { ScreenFooter } from '@/components/ui/screen-footer';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
+import { epochMsToDate, parseTimestamp } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { clearDraft, saveDraft, sessionChangesReviewDraftKey } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
@@ -276,12 +277,14 @@ function SessionChangesScreenContent({
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
-        time: formatDate(new Date(snapshot.capturedAt), i18n.language, { timeStyle: 'short' }),
+        time: formatDate(parseTimestamp(snapshot.capturedAt), i18n.language, {
+          timeStyle: 'short',
+        }),
       });
     }
     if (diffHasCapture) {
       return t('agentChat.sessionChanges.asOf', {
-        time: formatDate(new Date(legacyDiffQuery.dataUpdatedAt), i18n.language, {
+        time: formatDate(epochMsToDate(legacyDiffQuery.dataUpdatedAt), i18n.language, {
           timeStyle: 'short',
         }),
       });

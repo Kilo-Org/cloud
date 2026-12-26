@@ -11,6 +11,11 @@ function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Build a Date from a backend epoch-millisecond value. */
+function epochMsToDate(epochMs: number): Date {
+  return new Date(epochMs);
+}
+
 /**
  * Returns a human-readable relative time string like "3 days ago" or "in 2
  * hours". Uses `Intl.RelativeTimeFormat` with the active i18n language (or the
@@ -97,6 +102,7 @@ export {
   asyncNoop,
   capitalize,
   cn,
+  epochMsToDate,
   firstNonEmpty,
   lookup,
   parseTimestamp,

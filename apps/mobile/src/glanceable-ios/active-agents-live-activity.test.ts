@@ -163,6 +163,47 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     expect(texts(legacy)).not.toContain('Checked');
   });
 
+  it('parses PostgreSQL and date-only backend timestamps', () => {
+    const datesIn = (node: unknown) =>
+      collect(node)
+        .filter(item => item.kind === 'Text' && item.props.date instanceof Date)
+        .map(item => (item.props.date as Date).getTime());
+    vi.useFakeTimers();
+    try {
+      const postgresExpected = new Date(Date.UTC(2026, 2, 16, 15, 21, 40, 957));
+      vi.setSystemTime(
+        new Date(
+          postgresExpected.getFullYear(),
+          postgresExpected.getMonth(),
+          postgresExpected.getDate(),
+          12
+        )
+      );
+      const postgres = render({
+        status: 'happy',
+        scheduled: 1,
+        scheduledAt: '2026-03-16 15:21:40.957+00',
+        updatedAt: '2026-03-16 15:21:40.957+00',
+      }).banner;
+      const postgresDates = datesIn(postgres);
+      expect(postgresDates).toHaveLength(2);
+      expect(postgresDates.every(value => value === postgresExpected.getTime())).toBe(true);
+
+      vi.setSystemTime(new Date(2026, 8, 26, 12, 0, 0));
+      const dateOnly = render({
+        status: 'happy',
+        scheduled: 1,
+        scheduledAt: '2026-09-26',
+        updatedAt: '2026-09-26',
+      }).banner;
+      const dateOnlyDates = datesIn(dateOnly);
+      expect(dateOnlyDates).toHaveLength(2);
+      expect(dateOnlyDates.every(value => value === new Date(2026, 8, 26).getTime())).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the spoken count block apart from the Approve control', () => {
     const combined = collect(render(PERMISSION).banner).filter(item =>
       (Array.isArray(item.props.modifiers) ? item.props.modifiers : []).some(

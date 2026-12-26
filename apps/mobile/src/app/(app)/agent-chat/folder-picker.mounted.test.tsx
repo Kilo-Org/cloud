@@ -11,7 +11,7 @@ import {
   resetFolderPickerHarness,
   router,
   settle,
-} from './folder-picker.mounted.test-helpers';
+} from './__tests__/folder-picker.mounted.test-helpers';
 
 describe('FolderPickerScreen body', () => {
   beforeEach(() => {

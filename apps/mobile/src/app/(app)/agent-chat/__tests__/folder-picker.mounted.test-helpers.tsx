@@ -10,7 +10,7 @@ import { vi } from 'vitest';
 
 import { listDirectoriesOnConnection } from '@kilocode/cloud-agent-sdk/list-directories';
 
-import FolderPickerScreen from './folder-picker';
+import FolderPickerScreen from '../folder-picker';
 import { NavigationContext } from '@/lib/navigation/navigation-context';
 
 const connection = vi.hoisted(() => ({

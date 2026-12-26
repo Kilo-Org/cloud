@@ -469,6 +469,98 @@ async function finalizerClassHeritageThrows() {
   return response;
 }
 
+async function switchFallthroughReaderState(
+  kind: string,
+  flag: boolean,
+  otherStream: ReadableStream<Uint8Array>
+) {
+  const response = await fetch(url);
+  let reader = otherStream.getReader();
+  switch (kind) {
+    case 'a':
+      reader = response.body!.getReader();
+    // falls through
+    case 'b':
+      await reader.read();
+      break;
+    default:
+      await response.body?.cancel();
+  }
+  if (flag) return 'failed'; // reported
+  return response;
+}
+
+async function patternDefaultThrowsBeforeCancel(options: { timeout?: number }) {
+  const response = await fetch(url);
+  try {
+    const { timeout = mayThrow() } = options;
+    await response.body?.cancel();
+  } catch {
+    return 'fallback'; // reported
+  }
+  return response;
+}
+
+async function loopBindingPatternThrowsBeforeCancel(items: { timeout?: number }[]) {
+  const response = await fetch(url);
+  try {
+    for (const { timeout = mayThrow() } of items) {
+      await response.body?.cancel();
+    }
+  } catch {
+    return 'fallback'; // reported
+  }
+  return response;
+}
+
+async function whileReaderReassignmentMissesZeroIteration(
+  cond: boolean,
+  flag: boolean,
+  otherStream: ReadableStream<Uint8Array>
+) {
+  const response = await fetch(url);
+  let reader = otherStream.getReader();
+  while (cond) {
+    reader = response.body!.getReader();
+    await reader.read();
+  }
+  await reader.read();
+  if (flag) return 'failed'; // reported
+  return response;
+}
+
+async function forOfReaderReassignmentMissesZeroIteration(
+  items: string[],
+  flag: boolean,
+  otherStream: ReadableStream<Uint8Array>
+) {
+  const response = await fetch(url);
+  let reader = otherStream.getReader();
+  for (const item of items) {
+    reader = response.body!.getReader();
+    await reader.read();
+    notify(item);
+  }
+  await reader.read();
+  if (flag) return 'failed'; // reported
+  return response;
+}
+
+async function classStaticBlockThrowsBeforeCancel() {
+  const response = await fetch(url);
+  try {
+    class Cleanup {
+      static {
+        mayThrow();
+      }
+    }
+    await response.body?.cancel();
+  } catch {
+    return 'fallback'; // reported
+  }
+  return response;
+}
+
 function recordAttempt() {}
 function notify(value: unknown) {}
 function log(value: unknown) {}
@@ -483,6 +575,12 @@ function formatStatus(status: number) {
 }
 
 export {
+  classStaticBlockThrowsBeforeCancel,
+  forOfReaderReassignmentMissesZeroIteration,
+  loopBindingPatternThrowsBeforeCancel,
+  patternDefaultThrowsBeforeCancel,
+  switchFallthroughReaderState,
+  whileReaderReassignmentMissesZeroIteration,
   arrayElementThrowsBeforeCancel,
   finalizerFallsThroughPreservesBreak,
   finalizerPatternDefaultThrows,

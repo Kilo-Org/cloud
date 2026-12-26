@@ -335,8 +335,15 @@ function evaluateNodeFlow(
   context: AnalysisContext,
   readers: ReaderState
 ): ExpressionFlow {
-  if (isFunctionNode(node) || isClassNode(node)) {
+  if (isFunctionNode(node)) {
     return { unhandled, threwUnhandled: false, readers };
+  }
+  if (isClassNode(node)) {
+    return {
+      unhandled,
+      threwUnhandled: unhandled && nodeMayThrow(node, context.sourceCode),
+      readers,
+    };
   }
 
   switch (node.type) {
@@ -867,13 +874,16 @@ function conditionBodyPresence(
 type LabeledBreak = {
   readonly label: string;
   readonly unhandled: boolean;
+  readonly readers: ReaderState;
 };
 
 type FlowResult = {
   readonly unhandled: boolean;
   readonly fallsThrough: boolean;
   readonly breakUnhandled: boolean | null;
+  readonly breakReaders?: ReaderState | null;
   readonly continueUnhandled?: boolean;
+  readonly continueReaders?: ReaderState;
   readonly labeledBreaks?: readonly LabeledBreak[];
   readonly labeledContinues?: readonly LabeledBreak[];
   readonly readers: ReaderState;
@@ -885,6 +895,15 @@ function mergeBreak(first: boolean | null, second: boolean | null): boolean | nu
   return first || second;
 }
 
+function mergeBreakReaders(
+  first: ReaderState | null | undefined,
+  second: ReaderState | null | undefined
+): ReaderState | null {
+  if (first === null || first === undefined) return second ?? null;
+  if (second === null || second === undefined) return first;
+  return mergeReaderStates([first, second]);
+}
+
 function mergeContinue(
   first: boolean | undefined,
   second: boolean | undefined
@@ -894,20 +913,38 @@ function mergeContinue(
   return first || second;
 }
 
+function mergeContinueReaders(
+  first: ReaderState | undefined,
+  second: ReaderState | undefined
+): ReaderState | undefined {
+  if (first === undefined) return second;
+  if (second === undefined) return first;
+  return mergeReaderStates([first, second]);
+}
+
 function mergeLabeledBreaks(
   first: readonly LabeledBreak[] | undefined,
   second: readonly LabeledBreak[] | undefined
 ): readonly LabeledBreak[] | undefined {
   if (first === undefined || first.length === 0) return second;
   if (second === undefined || second.length === 0) return first;
-  const merged = new Map<string, boolean>();
-  for (const entry of first) {
-    merged.set(entry.label, (merged.get(entry.label) ?? false) || entry.unhandled);
+  const merged = new Map<string, { unhandled: boolean; readers: ReaderState }>();
+  for (const entry of [...first, ...second]) {
+    const existing = merged.get(entry.label);
+    if (existing === undefined) {
+      merged.set(entry.label, { unhandled: entry.unhandled, readers: entry.readers });
+    } else {
+      merged.set(entry.label, {
+        unhandled: existing.unhandled || entry.unhandled,
+        readers: mergeReaderStates([existing.readers, entry.readers]),
+      });
+    }
   }
-  for (const entry of second) {
-    merged.set(entry.label, (merged.get(entry.label) ?? false) || entry.unhandled);
-  }
-  return [...merged.entries()].map(([label, unhandled]) => ({ label, unhandled }));
+  return [...merged.entries()].map(([label, value]) => ({
+    label,
+    unhandled: value.unhandled,
+    readers: value.readers,
+  }));
 }
 
 function mergeBranches(first: FlowResult, second: FlowResult): FlowResult {
@@ -920,7 +957,9 @@ function mergeBranches(first: FlowResult, second: FlowResult): FlowResult {
       (second.fallsThrough ? second.unhandled : false),
     fallsThrough: first.fallsThrough || second.fallsThrough,
     breakUnhandled: mergeBreak(first.breakUnhandled, second.breakUnhandled),
+    breakReaders: mergeBreakReaders(first.breakReaders, second.breakReaders),
     continueUnhandled: mergeContinue(first.continueUnhandled, second.continueUnhandled),
+    continueReaders: mergeContinueReaders(first.continueReaders, second.continueReaders),
     labeledBreaks: mergeLabeledBreaks(first.labeledBreaks, second.labeledBreaks),
     labeledContinues: mergeLabeledBreaks(first.labeledContinues, second.labeledContinues),
     readers: mergeReaderStates(readerStates),
@@ -930,20 +969,30 @@ function mergeBranches(first: FlowResult, second: FlowResult): FlowResult {
 function consumeLabeledContinues(
   entries: readonly LabeledBreak[] | undefined,
   labels: readonly string[]
-): { matching: boolean | undefined; remaining: readonly LabeledBreak[] | undefined } {
+): {
+  matching: boolean | undefined;
+  matchingReaders: ReaderState | undefined;
+  remaining: readonly LabeledBreak[] | undefined;
+} {
   if (entries === undefined || entries.length === 0) {
-    return { matching: undefined, remaining: undefined };
+    return { matching: undefined, matchingReaders: undefined, remaining: undefined };
   }
   let matching: boolean | undefined;
+  let matchingReaders: ReaderState | undefined;
   const remaining: LabeledBreak[] = [];
   for (const entry of entries) {
     if (labels.includes(entry.label)) {
       matching = mergeContinue(matching, entry.unhandled);
+      matchingReaders = mergeContinueReaders(matchingReaders, entry.readers);
     } else {
       remaining.push(entry);
     }
   }
-  return { matching, remaining: remaining.length > 0 ? remaining : undefined };
+  return {
+    matching,
+    matchingReaders,
+    remaining: remaining.length > 0 ? remaining : undefined,
+  };
 }
 
 function analyzeBlock(
@@ -956,7 +1005,9 @@ function analyzeBlock(
   let currentReaders = readers;
   let fallsThrough = true;
   let breakUnhandled: boolean | null = null;
+  let breakReaders: ReaderState | null = null;
   let continueUnhandled: boolean | undefined;
+  let continueReaders: ReaderState | undefined;
   let labeledBreaks: readonly LabeledBreak[] | undefined;
   let labeledContinues: readonly LabeledBreak[] | undefined;
   for (const statement of statements) {
@@ -966,7 +1017,9 @@ function analyzeBlock(
     currentReaders = result.readers;
     fallsThrough = result.fallsThrough;
     breakUnhandled = mergeBreak(breakUnhandled, result.breakUnhandled);
+    breakReaders = mergeBreakReaders(breakReaders, result.breakReaders);
     continueUnhandled = mergeContinue(continueUnhandled, result.continueUnhandled);
+    continueReaders = mergeContinueReaders(continueReaders, result.continueReaders);
     labeledBreaks = mergeLabeledBreaks(labeledBreaks, result.labeledBreaks);
     labeledContinues = mergeLabeledBreaks(labeledContinues, result.labeledContinues);
   }
@@ -974,7 +1027,9 @@ function analyzeBlock(
     unhandled: currentUnhandled,
     fallsThrough,
     breakUnhandled,
+    breakReaders,
     continueUnhandled,
+    continueReaders,
     labeledBreaks,
     labeledContinues,
     readers: currentReaders,
@@ -1231,6 +1286,7 @@ function statementMayThrow(node: ESTree.Node, context: AnalysisContext): boolean
       const statement = node as ESTree.ForInStatement | ESTree.ForOfStatement;
       return (
         nodeMayThrow(statement.right, context.sourceCode) ||
+        nodeMayThrow(statement.left, context.sourceCode) ||
         statementMayThrow(statement.body, context)
       );
     }
@@ -1418,7 +1474,9 @@ function analyzeTryStatement(
         unhandled: false,
         fallsThrough: finalizerResult.fallsThrough,
         breakUnhandled: finalizerResult.breakUnhandled,
+        breakReaders: finalizerResult.breakReaders,
         continueUnhandled: finalizerResult.continueUnhandled,
+        continueReaders: finalizerResult.continueReaders,
         labeledBreaks: finalizerResult.labeledBreaks,
         labeledContinues: finalizerResult.labeledContinues,
         readers: finalizerResult.readers,
@@ -1462,9 +1520,17 @@ function analyzeTryStatement(
       finalizerResult.breakUnhandled,
       finalizerContinues ? merged.breakUnhandled : null
     ),
+    breakReaders: mergeBreakReaders(
+      finalizerResult.breakReaders,
+      finalizerContinues ? merged.breakReaders : null
+    ),
     continueUnhandled: mergeContinue(
       finalizerResult.continueUnhandled,
       finalizerContinues ? merged.continueUnhandled : undefined
+    ),
+    continueReaders: mergeContinueReaders(
+      finalizerResult.continueReaders,
+      finalizerContinues ? merged.continueReaders : undefined
     ),
     labeledBreaks: mergeLabeledBreaks(
       finalizerResult.labeledBreaks,
@@ -1494,23 +1560,34 @@ function isIterationStatementChain(node: ESTree.Node): boolean {
 
 function loopContinuation(
   result: FlowResult,
-  matchingLabeledContinue: boolean | undefined
-): { reaches: boolean; before: boolean } {
+  matchingLabeledContinue: boolean | undefined,
+  matchingLabeledContinueReaders: ReaderState | undefined
+): { reaches: boolean; before: boolean; readers: ReaderState } {
   let reaches = false;
   let before = false;
+  const readerStates: ReaderState[] = [];
   if (result.fallsThrough) {
     reaches = true;
     before = before || result.unhandled;
+    readerStates.push(result.readers);
   }
   if (result.continueUnhandled !== undefined) {
     reaches = true;
     before = before || result.continueUnhandled;
+    if (result.continueReaders !== undefined) readerStates.push(result.continueReaders);
   }
   if (matchingLabeledContinue !== undefined) {
     reaches = true;
     before = before || matchingLabeledContinue;
+    if (matchingLabeledContinueReaders !== undefined) {
+      readerStates.push(matchingLabeledContinueReaders);
+    }
   }
-  return { reaches, before };
+  return {
+    reaches,
+    before,
+    readers: readerStates.length > 0 ? mergeReaderStates(readerStates) : result.readers,
+  };
 }
 
 function analyzeSwitchStatement(
@@ -1533,6 +1610,7 @@ function analyzeSwitchStatement(
   let afterReachable = false;
   let afterUnhandled = false;
   let continueUnhandled: boolean | undefined;
+  let continueReaders: ReaderState | undefined;
   let labeledBreaks: readonly LabeledBreak[] | undefined;
   let labeledContinues: readonly LabeledBreak[] | undefined;
   for (const switchCase of node.cases) {
@@ -1545,14 +1623,18 @@ function analyzeSwitchStatement(
       testReaders = testFlow.readers;
     }
     const entry = state || (fallthrough ?? false);
-    const entryReaders = fallthroughReaders ?? testReaders;
+    const entryReaders =
+      fallthroughReaders === null
+        ? testReaders
+        : mergeReaderStates([testReaders, fallthroughReaders]);
     const result = analyzeBlock(switchCase.consequent, entry, entryReaders, context);
     if (result.breakUnhandled !== null) {
       afterReachable = true;
       afterUnhandled = afterUnhandled || result.breakUnhandled;
-      exitReaderStates.push(result.readers);
+      exitReaderStates.push(result.breakReaders ?? result.readers);
     }
     continueUnhandled = mergeContinue(continueUnhandled, result.continueUnhandled);
+    continueReaders = mergeContinueReaders(continueReaders, result.continueReaders);
     labeledBreaks = mergeLabeledBreaks(labeledBreaks, result.labeledBreaks);
     labeledContinues = mergeLabeledBreaks(labeledContinues, result.labeledContinues);
     fallthrough = result.fallsThrough ? result.unhandled : null;
@@ -1573,6 +1655,7 @@ function analyzeSwitchStatement(
     fallsThrough: afterReachable,
     breakUnhandled: null,
     continueUnhandled,
+    continueReaders,
     labeledBreaks,
     labeledContinues,
     readers: exitReaderStates.length > 0 ? mergeReaderStates(exitReaderStates) : testReaders,
@@ -1607,13 +1690,22 @@ function analyzeStatement(
       let current = unhandled;
       let currentReaders = readers;
       for (const declarator of declaration.declarations) {
-        if (declarator.init === null) continue;
-        const flow = evaluateNodeFlow(declarator.init, current, context, currentReaders);
-        if (context.throwTracking.active && flow.threwUnhandled) {
-          context.throwTracking.hit = true;
+        if (declarator.init !== null) {
+          const flow = evaluateNodeFlow(declarator.init, current, context, currentReaders);
+          if (context.throwTracking.active && flow.threwUnhandled) {
+            context.throwTracking.hit = true;
+          }
+          current = declarator === context.targetNode ? true : flow.unhandled;
+          currentReaders = readersAfterDeclaration(declarator, context, flow.readers);
         }
-        current = declarator === context.targetNode ? true : flow.unhandled;
-        currentReaders = readersAfterDeclaration(declarator, context, flow.readers);
+        if (declarator.id.type !== 'Identifier') {
+          const idFlow = evaluateNodeFlow(declarator.id, current, context, currentReaders);
+          if (context.throwTracking.active && idFlow.threwUnhandled) {
+            context.throwTracking.hit = true;
+          }
+          current = idFlow.unhandled;
+          currentReaders = idFlow.readers;
+        }
       }
       return {
         unhandled: current,
@@ -1689,25 +1781,32 @@ function analyzeStatement(
         : loopLabels;
       const result = analyzeStatement(labeled.body, unhandled, readers, context, bodyLabels);
       let breakUnhandled: boolean | null = null;
+      let breakReaders: ReaderState | null = null;
       let hasBreak = false;
       const remaining: LabeledBreak[] = [];
       for (const entry of result.labeledBreaks ?? []) {
         if (entry.label === labeled.label.name) {
           hasBreak = true;
           breakUnhandled = mergeBreak(breakUnhandled, entry.unhandled);
+          breakReaders = mergeBreakReaders(breakReaders, entry.readers);
         } else {
           remaining.push(entry);
         }
       }
       const bodyFallsThrough = result.fallsThrough;
+      const exitReaderStates: ReaderState[] = [];
+      if (bodyFallsThrough) exitReaderStates.push(result.readers);
+      if (breakReaders !== null) exitReaderStates.push(breakReaders);
       return {
         unhandled: (bodyFallsThrough ? result.unhandled : false) || breakUnhandled === true,
         fallsThrough: bodyFallsThrough || hasBreak,
         breakUnhandled: result.breakUnhandled,
+        breakReaders: result.breakReaders,
         continueUnhandled: result.continueUnhandled,
+        continueReaders: result.continueReaders,
         labeledBreaks: remaining.length > 0 ? remaining : undefined,
         labeledContinues: result.labeledContinues,
-        readers: result.readers,
+        readers: exitReaderStates.length > 0 ? mergeReaderStates(exitReaderStates) : result.readers,
       };
     }
     case 'WhileStatement': {
@@ -1721,16 +1820,18 @@ function analyzeStatement(
       const testHandled = expressionHandlesResponse(statement.test, context, readers);
       const bodyResult = analyzeStatement(statement.body, afterTest, testReaders, context);
       const match = consumeLabeledContinues(bodyResult.labeledContinues, loopLabels);
-      const continuation = loopContinuation(bodyResult, match.matching);
+      const continuation = loopContinuation(bodyResult, match.matching, match.matchingReaders);
+      const exitReaderStates: ReaderState[] = [testReaders];
+      if (bodyResult.breakReaders != null) exitReaderStates.push(bodyResult.breakReaders);
       let backExit = false;
       let nextEntry = false;
-      let nextReaders = bodyResult.readers;
+      let nextReaders = continuation.reaches ? continuation.readers : testReaders;
       if (continuation.reaches && !testHandled) {
         const backTestFlow = evaluateNodeFlow(
           statement.test,
           continuation.before,
           context,
-          bodyResult.readers
+          continuation.readers
         );
         if (context.throwTracking.active && backTestFlow.threwUnhandled) {
           context.throwTracking.hit = true;
@@ -1738,6 +1839,9 @@ function analyzeStatement(
         backExit = backTestFlow.unhandled;
         nextEntry = backTestFlow.unhandled;
         nextReaders = backTestFlow.readers;
+        exitReaderStates.push(backTestFlow.readers);
+      } else if (continuation.reaches) {
+        exitReaderStates.push(continuation.readers);
       }
       let after = afterTest || backExit || (bodyResult.breakUnhandled ?? false);
       let labeledBreaks = bodyResult.labeledBreaks;
@@ -1745,18 +1849,26 @@ function analyzeStatement(
       if (continuation.reaches && nextEntry && !afterTest) {
         const secondBody = analyzeStatement(statement.body, true, nextReaders, context);
         const secondMatch = consumeLabeledContinues(secondBody.labeledContinues, loopLabels);
-        const secondContinuation = loopContinuation(secondBody, secondMatch.matching);
+        const secondContinuation = loopContinuation(
+          secondBody,
+          secondMatch.matching,
+          secondMatch.matchingReaders
+        );
+        if (secondBody.breakReaders != null) exitReaderStates.push(secondBody.breakReaders);
         if (secondContinuation.reaches && !testHandled) {
           const secondBackTestFlow = evaluateNodeFlow(
             statement.test,
             secondContinuation.before,
             context,
-            secondBody.readers
+            secondContinuation.readers
           );
           if (context.throwTracking.active && secondBackTestFlow.threwUnhandled) {
             context.throwTracking.hit = true;
           }
           after = after || secondBackTestFlow.unhandled;
+          exitReaderStates.push(secondBackTestFlow.readers);
+        } else if (secondContinuation.reaches) {
+          exitReaderStates.push(secondContinuation.readers);
         }
         after = after || (secondBody.breakUnhandled ?? false);
         labeledBreaks = mergeLabeledBreaks(labeledBreaks, secondBody.labeledBreaks);
@@ -1768,23 +1880,25 @@ function analyzeStatement(
         breakUnhandled: null,
         labeledBreaks,
         labeledContinues,
-        readers: nextReaders,
+        readers: mergeReaderStates(exitReaderStates),
       };
     }
     case 'DoWhileStatement': {
       const statement = node as ESTree.DoWhileStatement;
       const bodyResult = analyzeStatement(statement.body, unhandled, readers, context);
       const match = consumeLabeledContinues(bodyResult.labeledContinues, loopLabels);
-      const continuation = loopContinuation(bodyResult, match.matching);
+      const continuation = loopContinuation(bodyResult, match.matching, match.matchingReaders);
+      const exitReaderStates: ReaderState[] = [];
+      if (bodyResult.breakReaders != null) exitReaderStates.push(bodyResult.breakReaders);
       let conditionExit = false;
       let nextEntry = false;
-      let nextReaders = bodyResult.readers;
+      let nextReaders = continuation.reaches ? continuation.readers : bodyResult.readers;
       if (continuation.reaches) {
         const testFlow = evaluateNodeFlow(
           statement.test,
           continuation.before,
           context,
-          bodyResult.readers
+          continuation.readers
         );
         if (context.throwTracking.active && testFlow.threwUnhandled) {
           context.throwTracking.hit = true;
@@ -1792,6 +1906,7 @@ function analyzeStatement(
         conditionExit = testFlow.unhandled;
         nextEntry = testFlow.unhandled;
         nextReaders = testFlow.readers;
+        exitReaderStates.push(testFlow.readers);
       }
       let after = conditionExit || (bodyResult.breakUnhandled ?? false);
       let labeledBreaks = bodyResult.labeledBreaks;
@@ -1800,19 +1915,25 @@ function analyzeStatement(
       if (continuation.reaches && nextEntry && !unhandled) {
         const secondBody = analyzeStatement(statement.body, true, nextReaders, context);
         const secondMatch = consumeLabeledContinues(secondBody.labeledContinues, loopLabels);
-        const secondContinuation = loopContinuation(secondBody, secondMatch.matching);
+        const secondContinuation = loopContinuation(
+          secondBody,
+          secondMatch.matching,
+          secondMatch.matchingReaders
+        );
         reachesTest = reachesTest || secondContinuation.reaches;
+        if (secondBody.breakReaders != null) exitReaderStates.push(secondBody.breakReaders);
         if (secondContinuation.reaches) {
           const secondTestFlow = evaluateNodeFlow(
             statement.test,
             secondContinuation.before,
             context,
-            secondBody.readers
+            secondContinuation.readers
           );
           if (context.throwTracking.active && secondTestFlow.threwUnhandled) {
             context.throwTracking.hit = true;
           }
           after = after || secondTestFlow.unhandled;
+          exitReaderStates.push(secondTestFlow.readers);
         }
         after = after || (secondBody.breakUnhandled ?? false);
         labeledBreaks = mergeLabeledBreaks(labeledBreaks, secondBody.labeledBreaks);
@@ -1824,7 +1945,8 @@ function analyzeStatement(
         breakUnhandled: null,
         labeledBreaks,
         labeledContinues,
-        readers: nextReaders,
+        readers:
+          exitReaderStates.length > 0 ? mergeReaderStates(exitReaderStates) : bodyResult.readers,
       };
     }
     case 'ForStatement': {
@@ -1859,9 +1981,12 @@ function analyzeStatement(
       }
       const bodyResult = analyzeStatement(statement.body, afterTest, testReaders, context);
       const match = consumeLabeledContinues(bodyResult.labeledContinues, loopLabels);
-      const continuation = loopContinuation(bodyResult, match.matching);
+      const continuation = loopContinuation(bodyResult, match.matching, match.matchingReaders);
+      const exitReaderStates: ReaderState[] = [];
+      if (statement.test !== null) exitReaderStates.push(testReaders);
+      if (bodyResult.breakReaders != null) exitReaderStates.push(bodyResult.breakReaders);
       let afterUpdate = continuation.before;
-      let afterUpdateReaders = bodyResult.readers;
+      let afterUpdateReaders = continuation.readers;
       if (continuation.reaches && statement.update !== null) {
         const updateFlow = evaluateNodeFlow(
           statement.update,
@@ -1892,6 +2017,9 @@ function analyzeStatement(
           backTestExit = backTestFlow.unhandled;
           nextEntry = backTestFlow.unhandled;
           nextEntryReaders = backTestFlow.readers;
+          exitReaderStates.push(backTestFlow.readers);
+        } else if (continuation.reaches) {
+          exitReaderStates.push(afterUpdateReaders);
         }
       } else if (continuation.reaches) {
         nextEntry = afterUpdate;
@@ -1903,9 +2031,14 @@ function analyzeStatement(
       if (continuation.reaches && nextEntry && !afterTest) {
         const secondBody = analyzeStatement(statement.body, nextEntry, nextEntryReaders, context);
         const secondMatch = consumeLabeledContinues(secondBody.labeledContinues, loopLabels);
-        const secondContinuation = loopContinuation(secondBody, secondMatch.matching);
+        const secondContinuation = loopContinuation(
+          secondBody,
+          secondMatch.matching,
+          secondMatch.matchingReaders
+        );
+        if (secondBody.breakReaders != null) exitReaderStates.push(secondBody.breakReaders);
         let secondAfterUpdate = secondContinuation.before;
-        let secondReaders = secondBody.readers;
+        let secondReaders = secondContinuation.readers;
         if (secondContinuation.reaches && statement.update !== null) {
           const secondUpdateFlow = evaluateNodeFlow(
             statement.update,
@@ -1931,6 +2064,9 @@ function analyzeStatement(
               context.throwTracking.hit = true;
             }
             after = after || secondBackTestFlow.unhandled;
+            exitReaderStates.push(secondBackTestFlow.readers);
+          } else if (secondContinuation.reaches) {
+            exitReaderStates.push(secondReaders);
           }
         } else if (secondContinuation.reaches) {
           after = after || secondAfterUpdate;
@@ -1945,7 +2081,8 @@ function analyzeStatement(
         breakUnhandled: null,
         labeledBreaks,
         labeledContinues,
-        readers: nextEntryReaders,
+        readers:
+          exitReaderStates.length > 0 ? mergeReaderStates(exitReaderStates) : nextEntryReaders,
       };
     }
     case 'ForInStatement':
@@ -1961,9 +2098,18 @@ function analyzeStatement(
         (node as { await?: boolean }).await === true &&
         isResponseBodyMember(statement.right, context);
       if (isAsyncBodyIteration) state = false;
-      const bodyResult = analyzeStatement(statement.body, state, rightFlow.readers, context);
+      const leftFlow = evaluateNodeFlow(statement.left, state, context, rightFlow.readers);
+      if (context.throwTracking.active && leftFlow.threwUnhandled) {
+        context.throwTracking.hit = true;
+      }
+      state = leftFlow.unhandled;
+      const bodyResult = analyzeStatement(statement.body, state, leftFlow.readers, context);
       const match = consumeLabeledContinues(bodyResult.labeledContinues, loopLabels);
-      const continuation = loopContinuation(bodyResult, match.matching);
+      const continuation = loopContinuation(bodyResult, match.matching, match.matchingReaders);
+      const exitReaderStates: ReaderState[] = [rightFlow.readers];
+      if (bodyResult.fallsThrough) exitReaderStates.push(bodyResult.readers);
+      if (continuation.reaches) exitReaderStates.push(continuation.readers);
+      if (bodyResult.breakReaders != null) exitReaderStates.push(bodyResult.breakReaders);
       let after =
         state ||
         (continuation.reaches ? continuation.before : false) ||
@@ -1971,9 +2117,16 @@ function analyzeStatement(
       let labeledBreaks = bodyResult.labeledBreaks;
       let labeledContinues = match.remaining;
       if (continuation.reaches && continuation.before && !state) {
-        const secondBody = analyzeStatement(statement.body, true, bodyResult.readers, context);
+        const secondBody = analyzeStatement(statement.body, true, continuation.readers, context);
         const secondMatch = consumeLabeledContinues(secondBody.labeledContinues, loopLabels);
-        const secondContinuation = loopContinuation(secondBody, secondMatch.matching);
+        const secondContinuation = loopContinuation(
+          secondBody,
+          secondMatch.matching,
+          secondMatch.matchingReaders
+        );
+        if (secondBody.fallsThrough) exitReaderStates.push(secondBody.readers);
+        if (secondContinuation.reaches) exitReaderStates.push(secondContinuation.readers);
+        if (secondBody.breakReaders != null) exitReaderStates.push(secondBody.breakReaders);
         after =
           after ||
           (secondContinuation.reaches ? secondContinuation.before : false) ||
@@ -1987,7 +2140,7 @@ function analyzeStatement(
         breakUnhandled: null,
         labeledBreaks,
         labeledContinues,
-        readers: bodyResult.readers,
+        readers: mergeReaderStates(exitReaderStates),
       };
     }
     case 'SwitchStatement':
@@ -1999,7 +2152,7 @@ function analyzeStatement(
           unhandled,
           fallsThrough: false,
           breakUnhandled: null,
-          labeledBreaks: [{ label: breakStatement.label.name, unhandled }],
+          labeledBreaks: [{ label: breakStatement.label.name, unhandled, readers }],
           readers,
         };
       }
@@ -2007,6 +2160,7 @@ function analyzeStatement(
         unhandled,
         fallsThrough: false,
         breakUnhandled: unhandled,
+        breakReaders: readers,
         readers,
       };
     }
@@ -2017,7 +2171,7 @@ function analyzeStatement(
           unhandled,
           fallsThrough: false,
           breakUnhandled: null,
-          labeledContinues: [{ label: continueStatement.label.name, unhandled }],
+          labeledContinues: [{ label: continueStatement.label.name, unhandled, readers }],
           readers,
         };
       }
@@ -2026,12 +2180,24 @@ function analyzeStatement(
         fallsThrough: false,
         breakUnhandled: null,
         continueUnhandled: unhandled,
+        continueReaders: readers,
         readers,
       };
     }
     case 'FunctionDeclaration':
-    case 'ClassDeclaration':
       return { unhandled, fallsThrough: true, breakUnhandled: null, readers };
+    case 'ClassDeclaration': {
+      const flow = evaluateNodeFlow(node, unhandled, context, readers);
+      if (context.throwTracking.active && flow.threwUnhandled) {
+        context.throwTracking.hit = true;
+      }
+      return {
+        unhandled: flow.unhandled,
+        fallsThrough: true,
+        breakUnhandled: null,
+        readers: flow.readers,
+      };
+    }
     default:
       return { unhandled, fallsThrough: true, breakUnhandled: null, readers };
   }

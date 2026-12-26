@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "bounded-response-body", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "bounded-response-body/require-bounded-read": "error"
+  }
+}

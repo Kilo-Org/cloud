@@ -3,7 +3,11 @@
   "plugins": ["typescript", "nextjs"],
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
-    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" }
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
+    {
+      "name": "bounded-response-body",
+      "specifier": "./tools/oxlint/bounded-response-body/index.ts"
+    }
   ],
   "options": {
     "typeAware": true
@@ -173,6 +177,26 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // AI-gateway inspection paths clone upstream responses so the original body
+      // still streams to the caller. Reading the clone with an unbounded
+      // deserializer can buffer a huge or stalled error body; tests and fixtures
+      // construct tiny local Response clones, so the rule stays off for them.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "apps/ai-gateway/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "bounded-response-body/require-bounded-read": "error"
       }
     },
     {

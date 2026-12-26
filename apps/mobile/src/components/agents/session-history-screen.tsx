@@ -16,6 +16,7 @@ import { useNewSessionNavigator } from '@/components/agents/use-new-session-navi
 import { useSessionSearchInput } from '@/components/agents/use-session-search-input';
 import { useOwnedKeyboard } from '@/components/agents/use-owned-keyboard';
 import { OwnedKeyboardLift, useKeyboardLiftPad } from '@/components/agents/owned-keyboard-lift';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { shouldLoadMoreSessions } from '@/lib/agent-session-pages';
 import { usePersistedAgentSessionFilters } from '@/lib/hooks/use-persisted-agent-session-filters';
 import { SESSION_FILTERS_KEY } from '@/lib/storage-keys';
@@ -254,7 +255,7 @@ export function SessionHistoryScreen() {
       <SessionListHeader
         title={t('agents.sessionList.pastSessions')}
         showBackButton
-        backFallback="/(app)/(tabs)/(2_agents)"
+        backFallback={AGENTS_SESSIONS_HREF}
         searchOpen
         activeFilterCount={activeFilterCount}
         onOpenFilters={() => {

@@ -179,6 +179,17 @@ async function reconstruct(
   });
 }
 
+/** Rate-limit windows are minute buckets, so pin the clock to avoid crossing a boundary mid-test. */
+async function withFrozenNow<T>(callback: (now: number) => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    return await callback(now);
+  } finally {
+    clock.mockRestore();
+  }
+}
+
 async function headlessHost(principal = personal(`usr-${crypto.randomUUID()}`)) {
   const stub = getPresenceStub(testEnv, principal.userID);
   const runner = await connect(principal, 'runner');
@@ -1141,30 +1152,32 @@ describe('live instance commands', () => {
   });
 
   it('schedules rate cleanup after offline HTTP rejection even with no sockets', async () => {
-    const principal = personal(`usr-${crypto.randomUUID()}`);
-    const stub = getPresenceStub(testEnv, principal.userID);
-    const response = await commandResult(
-      stub.command({
-        ticket: await ticket(principal, 'controller'),
-        command: instanceCommand('offline-host'),
-      })
-    );
-    expect(response.status).toBe(409);
-    await runInDurableObject(stub, async (_instance, state) => {
-      expect(state.getWebSockets()).toEqual([]);
-      const db = drizzle(state.storage);
-      const rate = db.select().from(presenceCommandRates).get();
-      if (!rate) throw new Error('Missing rejected-command rate metadata');
-      expect(await state.storage.getAlarm()).toBe((rate.window + 1) * 60_000);
-      db.update(presenceCommandRates)
-        .set({ window: Math.floor(Date.now() / 60_000) - 1 })
-        .where(eq(presenceCommandRates.key, rate.key))
-        .run();
-    });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await runInDurableObject(stub, async (_instance, state) => {
-      expect(drizzle(state.storage).select().from(presenceCommandRates).all()).toEqual([]);
-      expect(await state.storage.getAlarm()).toBeNull();
+    await withFrozenNow(async now => {
+      const principal = personal(`usr-${crypto.randomUUID()}`);
+      const stub = getPresenceStub(testEnv, principal.userID);
+      const response = await commandResult(
+        stub.command({
+          ticket: await ticket(principal, 'controller'),
+          command: instanceCommand('offline-host'),
+        })
+      );
+      expect(response.status).toBe(409);
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(state.getWebSockets()).toEqual([]);
+        const db = drizzle(state.storage);
+        const rate = db.select().from(presenceCommandRates).get();
+        if (!rate) throw new Error('Missing rejected-command rate metadata');
+        expect(await state.storage.getAlarm()).toBe((rate.window + 1) * 60_000);
+        db.update(presenceCommandRates)
+          .set({ window: Math.floor(now / 60_000) - 1 })
+          .where(eq(presenceCommandRates.key, rate.key))
+          .run();
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(drizzle(state.storage).select().from(presenceCommandRates).all()).toEqual([]);
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
     });
   });
 
@@ -1333,46 +1346,48 @@ describe('live instance commands', () => {
   });
 
   it('shares the persistent per-principal tenant command budget across sockets and HTTP', async () => {
-    const { principal, stub, runner, controller, instanceID } = await headlessHost();
-    const token = await ticket(principal, 'controller');
-    const key = JSON.stringify([principal.userID, principal.tenant.type, principal.tenant.id]);
-    await runInDurableObject(stub, (_instance, state) => {
-      drizzle(state.storage)
-        .insert(presenceCommandRates)
-        .values({
-          key,
-          window: Math.floor(Date.now() / 60_000),
-          count: 118,
-        })
-        .run();
-    });
-    const socketCommand = instanceCommand(instanceID, 'list_agents');
-    controller.ws.send(JSON.stringify(socketCommand));
-    await runner.next('list_agents');
-    await controller.next('command_status');
-    runner.ws.send(JSON.stringify({ type: 'reply', commandID: socketCommand.commandID }));
-    await controller.next('reply');
-    const httpCommand = instanceCommand(instanceID, 'list_models');
-    const pending = commandResult(stub.command({ ticket: token, command: httpCommand }));
-    await runner.next('list_models');
-    runner.ws.send(JSON.stringify({ type: 'reply', commandID: httpCommand.commandID }));
-    expect((await pending).status).toBe(200);
-    const denied = await commandResult(
-      stub.command({ ticket: token, command: instanceCommand(instanceID) })
-    );
-    expect(denied.status).toBe(429);
-    expect(Number(denied.headers.get('retry-after'))).toBeGreaterThan(0);
-    const reconnected = await connect(principal, 'controller');
-    reconnected.ws.send(JSON.stringify(instanceCommand(instanceID)));
-    expect((await reconnected.next('error')).body).toMatchObject({ code: 'rate_limit_exceeded' });
-    await runInDurableObject(stub, (_instance, state) => {
-      expect(
+    await withFrozenNow(async now => {
+      const { principal, stub, runner, controller, instanceID } = await headlessHost();
+      const token = await ticket(principal, 'controller');
+      const key = JSON.stringify([principal.userID, principal.tenant.type, principal.tenant.id]);
+      await runInDurableObject(stub, (_instance, state) => {
         drizzle(state.storage)
-          .select()
-          .from(presenceCommandRates)
-          .where(eq(presenceCommandRates.key, key))
-          .get()?.count
-      ).toBe(120);
+          .insert(presenceCommandRates)
+          .values({
+            key,
+            window: Math.floor(now / 60_000),
+            count: 118,
+          })
+          .run();
+      });
+      const socketCommand = instanceCommand(instanceID, 'list_agents');
+      controller.ws.send(JSON.stringify(socketCommand));
+      await runner.next('list_agents');
+      await controller.next('command_status');
+      runner.ws.send(JSON.stringify({ type: 'reply', commandID: socketCommand.commandID }));
+      await controller.next('reply');
+      const httpCommand = instanceCommand(instanceID, 'list_models');
+      const pending = commandResult(stub.command({ ticket: token, command: httpCommand }));
+      await runner.next('list_models');
+      runner.ws.send(JSON.stringify({ type: 'reply', commandID: httpCommand.commandID }));
+      expect((await pending).status).toBe(200);
+      const denied = await commandResult(
+        stub.command({ ticket: token, command: instanceCommand(instanceID) })
+      );
+      expect(denied.status).toBe(429);
+      expect(Number(denied.headers.get('retry-after'))).toBeGreaterThan(0);
+      const reconnected = await connect(principal, 'controller');
+      reconnected.ws.send(JSON.stringify(instanceCommand(instanceID)));
+      expect((await reconnected.next('error')).body).toMatchObject({ code: 'rate_limit_exceeded' });
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(
+          drizzle(state.storage)
+            .select()
+            .from(presenceCommandRates)
+            .where(eq(presenceCommandRates.key, key))
+            .get()?.count
+        ).toBe(120);
+      });
     });
   });
 
@@ -1449,36 +1464,38 @@ describe('live instance commands', () => {
   });
 
   it('keeps controller rate budgets separate between tenants', async () => {
-    const userID = `usr-${crypto.randomUUID()}`;
-    const a = member(userID, crypto.randomUUID());
-    const b = member(userID, crypto.randomUUID());
-    const { stub, runner, controller, instanceID } = await headlessHost(b);
-    await runInDurableObject(stub, (_instance, state) => {
-      drizzle(state.storage)
-        .insert(presenceCommandRates)
-        .values({
-          key: JSON.stringify([a.userID, a.tenant.type, a.tenant.id]),
-          window: Math.floor(Date.now() / 60_000),
-          count: 120,
-        })
-        .run();
-    });
-    expect(
-      (
-        await commandResult(
-          stub.command({
-            ticket: await ticket(a, 'controller'),
-            command: instanceCommand(instanceID),
+    await withFrozenNow(async now => {
+      const userID = `usr-${crypto.randomUUID()}`;
+      const a = member(userID, crypto.randomUUID());
+      const b = member(userID, crypto.randomUUID());
+      const { stub, runner, controller, instanceID } = await headlessHost(b);
+      await runInDurableObject(stub, (_instance, state) => {
+        drizzle(state.storage)
+          .insert(presenceCommandRates)
+          .values({
+            key: JSON.stringify([a.userID, a.tenant.type, a.tenant.id]),
+            window: Math.floor(now / 60_000),
+            count: 120,
           })
-        )
-      ).status
-    ).toBe(429);
-    const command = instanceCommand(instanceID);
-    controller.ws.send(JSON.stringify(command));
-    await runner.next('create_session');
-    await controller.next('command_status');
-    runner.ws.send(JSON.stringify({ type: 'reply', commandID: command.commandID }));
-    await controller.next('reply');
+          .run();
+      });
+      expect(
+        (
+          await commandResult(
+            stub.command({
+              ticket: await ticket(a, 'controller'),
+              command: instanceCommand(instanceID),
+            })
+          )
+        ).status
+      ).toBe(429);
+      const command = instanceCommand(instanceID);
+      controller.ws.send(JSON.stringify(command));
+      await runner.next('create_session');
+      await controller.next('command_status');
+      runner.ws.send(JSON.stringify({ type: 'reply', commandID: command.commandID }));
+      await controller.next('reply');
+    });
   });
 
   it('bounds the forwarded command and reply envelopes, not just incoming payloads', async () => {

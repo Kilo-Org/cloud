@@ -10,6 +10,14 @@ describe('share-link redaction', () => {
     ['/(app)/shared/fake-share-token', '/(app)/shared/[redacted]'],
     ['Navigation to shared/fake-share-token', 'Navigation to shared/[redacted]'],
     ['https://app.kilo.ai/s/[redacted]', 'https://app.kilo.ai/s/[redacted]'],
+    ['https://app.kilo.ai/%2Fs%2Ffake.share.jwt', 'https://app.kilo.ai/%2Fs%2F[redacted]'],
+    ['https://app.kilo.ai/%2fshare%2ffake-share-id', 'https://app.kilo.ai/%2fshare%2f[redacted]'],
+    [
+      'https://app.kilo.ai/%252Fshared%252Ffake-share-token',
+      'https://app.kilo.ai/%252Fshared%252F[redacted]',
+    ],
+    ['/%73hared/fake-share-token', '/%73hared/[redacted]'],
+    ['%2Fs%2Ffake-token%3Ftab=usage', '%2Fs%2F[redacted]%3Ftab=usage'],
   ])('redacts the credential in %s', (input, expected) => {
     expect(redactSharePaths(input)).toBe(expected);
   });

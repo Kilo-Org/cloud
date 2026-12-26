@@ -3,6 +3,7 @@ import {
   isAgentPermissionAction,
   type AgentPermissionAction,
 } from '@kilocode/session-ingest-contracts';
+import * as z from 'zod';
 
 export { AGENT_PERMISSION_ACTIONS, isAgentPermissionAction };
 
@@ -40,6 +41,88 @@ const RESERVED_AGENT_SLUG_SET: ReadonlySet<string> = new Set(RESERVED_AGENT_SLUG
 /** True when an agent id belongs to the CLI's own agents. */
 export function isReservedAgentSlug(slug: string): boolean {
   return RESERVED_AGENT_SLUG_SET.has(slug);
+}
+
+/** Minimal agent shape whose flags determine picker visibility. */
+export type AgentPickerVisibilityEntry = Readonly<{
+  slug?: string;
+  config: Readonly<{
+    disable?: boolean | null;
+    hidden?: boolean | null;
+    mode?: string | null;
+  }>;
+}>;
+
+/**
+ * Shared picker visibility predicate: disabled, hidden, and subagent-only
+ * agents never surface in the mode picker. Profile agents additionally hide
+ * reserved slugs; runtime agents are already filtered by profile reads.
+ */
+export function isAgentVisibleInPicker(agent: Pick<AgentPickerVisibilityEntry, 'config'>): boolean {
+  return !agent.config.disable && !agent.config.hidden && agent.config.mode !== 'subagent';
+}
+
+/** Profile agent visibility: the shared picker rule plus reserved-slug exclusion. */
+export function isProfileAgentVisibleInPicker(
+  agent: AgentPickerVisibilityEntry & Readonly<{ slug: string }>
+): boolean {
+  return isAgentVisibleInPicker(agent) && !isReservedAgentSlug(agent.slug);
+}
+
+/** Structural profile-agent shape accepted by the shared pin resolver. */
+export type PinnedProfileAgent = Readonly<{
+  slug: string;
+  name?: string | null;
+  config: Readonly<{
+    model?: string | null;
+    variant?: string | null;
+  }>;
+}>;
+
+/** Structural runtime-agent shape accepted by the shared pin resolver. */
+export type PinnedRuntimeAgent = Readonly<{
+  slug: string;
+  name?: string | null;
+  model?: string | null;
+  variant?: string | null;
+}>;
+
+export type PinnedAgentSelection = {
+  model?: string;
+  variant?: string;
+  agentName?: string;
+};
+
+function trimPinnedValue(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * Resolve the model + variant pinned by the agent whose slug matches, plus the
+ * agent's display name. Profile agents win over runtime agents on the same
+ * slug. A variant is only honored when a model is pinned (variants are
+ * model-specific).
+ */
+export function resolvePinnedAgentModel(input: {
+  slug: string;
+  profileAgents?: readonly PinnedProfileAgent[];
+  runtimeAgents?: readonly PinnedRuntimeAgent[];
+}): PinnedAgentSelection {
+  const profileAgent = input.profileAgents?.find(agent => agent.slug === input.slug);
+  const runtimeAgent = input.runtimeAgents?.find(agent => agent.slug === input.slug);
+
+  const rawModel = profileAgent ? profileAgent.config.model : runtimeAgent?.model;
+  const model = trimPinnedValue(rawModel);
+  const rawVariant = profileAgent ? profileAgent.config.variant : runtimeAgent?.variant;
+  const variant = model ? trimPinnedValue(rawVariant) : undefined;
+  const agentName = profileAgent?.name ?? runtimeAgent?.name;
+
+  return {
+    ...(model ? { model } : {}),
+    ...(variant ? { variant } : {}),
+    ...(agentName ? { agentName } : {}),
+  };
 }
 
 /** Built-in agent mode slugs shown in the web and mobile pickers, in picker order. */
@@ -193,9 +276,82 @@ export const MAX_PROFILE_COMMANDS = 20;
 export const MAX_PROFILE_COMMAND_LENGTH = 500;
 export const MAX_PROFILE_VARS = 50;
 
+/** Profile MCP server input bounds shared by server contracts and client editors. */
+export const MAX_MCP_SERVER_NAME_LENGTH = 100;
+export const MAX_MCP_ENV_OR_HEADERS = 50;
+export const MCP_SERVER_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
+export const MIN_MCP_TIMEOUT_MS = 1;
+export const MAX_MCP_TIMEOUT_MS = 3_600_000;
+export const MAX_MCP_URL_LENGTH = 2048;
+export const MAX_MCP_COMMAND_ARGS = 50;
+export const MAX_MCP_COMMAND_ARG_LENGTH = 500;
+export const MAX_MCP_ENV_OR_HEADER_KEY_LENGTH = 128;
+export const MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH = 4096;
+
+/** User-supplied local MCP config: env values are plaintext strings, encrypted at-rest on write. */
+export const mcpLocalConfigInputSchema = z.object({
+  command: z.array(z.string().max(MAX_MCP_COMMAND_ARG_LENGTH)).min(1).max(MAX_MCP_COMMAND_ARGS),
+  environment: z
+    .record(
+      z.string().max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH),
+      z.string().max(MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH)
+    )
+    .refine(
+      obj => Object.keys(obj).length <= MAX_MCP_ENV_OR_HEADERS,
+      `Maximum ${MAX_MCP_ENV_OR_HEADERS} environment entries per MCP server`
+    )
+    .optional(),
+});
+
+export const mcpRemoteConfigInputSchema = z.object({
+  url: z.string().url().max(MAX_MCP_URL_LENGTH),
+  headers: z
+    .record(
+      z.string().max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH),
+      z.string().max(MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH)
+    )
+    .refine(
+      obj => Object.keys(obj).length <= MAX_MCP_ENV_OR_HEADERS,
+      `Maximum ${MAX_MCP_ENV_OR_HEADERS} header entries per MCP server`
+    )
+    .optional(),
+});
+
+const mcpServerInputBase = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(MAX_MCP_SERVER_NAME_LENGTH)
+    .regex(
+      MCP_SERVER_NAME_PATTERN,
+      'Name must contain only letters, numbers, underscores, and dashes'
+    ),
+  enabled: z.boolean().optional(),
+  timeout: z.number().int().min(MIN_MCP_TIMEOUT_MS).max(MAX_MCP_TIMEOUT_MS).optional(),
+});
+
+export const mcpLocalServerInputSchema = mcpServerInputBase.extend({
+  type: z.literal('local'),
+  config: mcpLocalConfigInputSchema,
+});
+
+export const mcpRemoteServerInputSchema = mcpServerInputBase.extend({
+  type: z.literal('remote'),
+  config: mcpRemoteConfigInputSchema,
+});
+
+export const mcpServerFullInputSchema = z.discriminatedUnion('type', [
+  mcpLocalServerInputSchema,
+  mcpRemoteServerInputSchema,
+]);
+
+export type McpServerInput = z.infer<typeof mcpServerFullInputSchema>;
+
 /** Profile metadata bounds shared by server contracts and client editors. */
 export const MAX_PROFILE_NAME_LENGTH = 100;
 export const MAX_PROFILE_DESCRIPTION_LENGTH = 500;
+
+export const PROFILE_NAME_TAKEN_MESSAGE = 'A profile with this name already exists';
 
 /** Environment variable key and prepare-session value bounds shared by contracts and clients. */
 export const MAX_ENVIRONMENT_KEY_LENGTH = 128;
@@ -228,8 +384,33 @@ export const MAX_INSTRUCTION_COUNT = 50;
 export const MAX_INSTRUCTION_NAME_LENGTH = 100;
 export const MAX_INSTRUCTION_CONTENT_LENGTH = 100_000;
 
+/** Instruction name shape shared by profile storage, import, and clients. */
+export const INSTRUCTION_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
 /** Instruction names the Cloud-Agent-owned rules file reserves. */
 export const RESERVED_INSTRUCTION_NAMES: Set<string> = new Set(['cloud-agent']);
+
+export type InstructionNameError = 'empty' | 'too-long' | 'bad-name' | 'reserved';
+
+/**
+ * Validate an instruction name in the order the server contracts and clients
+ * both apply: empty, over the length bound, not a slug, then reserved.
+ */
+export function validateInstructionName(name: string): InstructionNameError | null {
+  if (name.length === 0) {
+    return 'empty';
+  }
+  if (name.length > MAX_INSTRUCTION_NAME_LENGTH) {
+    return 'too-long';
+  }
+  if (!INSTRUCTION_NAME_PATTERN.test(name)) {
+    return 'bad-name';
+  }
+  if (RESERVED_INSTRUCTION_NAMES.has(name)) {
+    return 'reserved';
+  }
+  return null;
+}
 
 /**
  * Environment keys the sandbox runtime owns, mirrored from

@@ -42,26 +42,26 @@ import { createWidget, type WidgetEnvironment } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
 
+import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
 import { withGlanceableCopy } from './layout-copy';
 import {
   buildGalleryPreviewProps,
   buildWidgetPlaceholderProps,
-  type GlanceableWidgetAction,
   type GlanceableWidgetProps,
 } from './view-props';
 import { withWidgetLogo } from './widget-logo';
 
 export type WidgetProps = GlanceableWidgetProps;
+/**
+ * A press marker record keyed by the shared widget contract. When the press
+ * happened (ms since epoch) is stored alongside the action: the extension
+ * carries the marker across timeline rebuilds only while it is younger than the
+ * TTL, so a marker that outlives a rebuild keeps the time it was pressed with,
+ * and a fresh press always resets it.
+ */
 type WidgetPressPatch = {
-  pendingAction: GlanceableWidgetAction;
-  pendingApprovalKey?: string;
-  /**
-   * When the press happened (ms since epoch). The extension carries the marker
-   * across timeline rebuilds only while it is younger than the TTL, so the
-   * press records its own time: a marker that outlives a rebuild keeps the time
-   * it was pressed with, and a fresh press always resets it.
-   */
-  pendingActionAt: number;
+  pendingAction?: string;
+  [key: string]: string | number | undefined;
 };
 type WidgetButtonProps = Omit<ButtonProps, 'onPress'> & {
   onPress?: () => WidgetPressPatch;
@@ -86,6 +86,22 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  const pressMarker = {
+    actionKey: COPY.widgetPressActionKey ?? 'pendingAction',
+    approvalKey: COPY.widgetPressApprovalKey ?? 'pendingApprovalKey',
+    actionAtKey: COPY.widgetPressActionAtKey ?? 'pendingActionAt',
+    approve: COPY.widgetApproveAction ?? 'approve',
+    newAgent: COPY.widgetNewAgentAction ?? 'new-agent',
+  };
+  const approvePress = (approvalKey?: string | null) => ({
+    [pressMarker.actionKey]: pressMarker.approve,
+    [pressMarker.approvalKey]: approvalKey ?? undefined,
+    [pressMarker.actionAtKey]: Date.now(),
+  });
+  const createPress = () => ({
+    [pressMarker.actionKey]: pressMarker.newAgent,
+    [pressMarker.actionAtKey]: Date.now(),
+  });
   const digits = COPY.digits ?? '';
   const groupSeparator = COPY.group ?? ',';
   const count = (value: number) => {
@@ -592,11 +608,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const approveButton = (child: React.JSX.Element) => (
     <WidgetButton
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      onPress={() => ({
-        pendingAction: 'approve',
-        pendingApprovalKey: approvalKey ?? undefined,
-        pendingActionAt: Date.now(),
-      })}
+      onPress={() => approvePress(approvalKey)}
     >
       {child}
     </WidgetButton>
@@ -618,7 +630,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
     <WidgetButton
       openAppWhenRun
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.newAgent ?? 'New agent')]}
-      onPress={() => ({ pendingAction: 'new-agent', pendingActionAt: Date.now() })}
+      onPress={createPress}
     >
       {child}
     </WidgetButton>
@@ -1250,7 +1262,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   );
 };
 
-export const WIDGET_NAME = 'ActiveAgentsWidget';
+export const WIDGET_NAME = HOME_WIDGET_CONTRACT.widgetName;
 export const activeAgentsWidgetLayout = layout;
 const registerLayout = () =>
   createWidget<WidgetProps>(

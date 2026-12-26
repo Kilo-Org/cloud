@@ -1,4 +1,4 @@
-import { readAwsResponseBytes } from './aws-client';
+import { checkAwsResponse, readAwsResponseBytes } from './aws-client';
 import { describe, expect, it } from 'vitest';
 import { assumeAwsRole, createAwsClient, readAwsResponse } from './aws-client';
 
@@ -53,6 +53,22 @@ describe('AWS signed transport', () => {
         expect(String(error)).not.toContain('private-value');
       }
     }
+  });
+
+  it('preserves the AWS error when cancelling an error response body rejects', async () => {
+    const response = new Response(
+      new ReadableStream({
+        cancel: async () => {
+          throw new Error('cancel failed');
+        },
+      }),
+      { status: 403, headers: { 'x-amzn-errortype': 'AccessDeniedException' } }
+    );
+    await expect(checkAwsResponse(response)).rejects.toMatchObject({
+      name: 'AwsRequestError',
+      status: 403,
+      code: 'AccessDeniedException',
+    });
   });
 
   it('rejects an oversized streamed AWS response and cancels its source', async () => {

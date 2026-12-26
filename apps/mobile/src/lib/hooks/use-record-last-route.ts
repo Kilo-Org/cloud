@@ -1,8 +1,9 @@
 import { usePathname, useSegments, useUnstableGlobalHref } from 'expo-router';
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
 import {
   getLastRouteHydrationVersion,
+  getLastRouteSnapshot,
   isLastRouteHydrated,
   recordLastRoute,
   subscribeLastRoute,
@@ -35,7 +36,6 @@ export function useRecordLastRoute({ userId }: RecordLastRouteInput): void {
   const pathname = usePathname();
   const segments = useSegments();
   const globalHref = useUnstableGlobalHref();
-  const lastRecorded = useRef<string | null>(null);
   const hydrationVersion = useSyncExternalStore(subscribeLastRoute, getLastRouteHydrationVersion);
 
   useEffect(() => {
@@ -46,17 +46,17 @@ export function useRecordLastRoute({ userId }: RecordLastRouteInput): void {
       return;
     }
     const href = lastRouteHrefFrom(globalHref, pathname, segments);
-    if (href === null || lastRecorded.current === href) {
+    if (href === null) {
       return;
     }
-    // Advance the ref only when the store accepted the write. Before the
-    // relaunch repair consumes the restored record the store drops writes, so
-    // advancing here would mark the process's first real route as recorded
-    // without anything persisted, and the route the person actually focused
-    // would never reach the mirror.
-    if (!recordLastRoute(href, userId)) {
+    // Deduplicate against the canonical store rather than a hook-local cache,
+    // so a clear or an account switch invalidates the comparison and a route
+    // that was rejected (for example before the relaunch repair latches) is
+    // retried on the next commit.
+    const existing = getLastRouteSnapshot();
+    if (existing?.userId === userId && existing.href === href) {
       return;
     }
-    lastRecorded.current = href;
+    recordLastRoute(href, userId);
   }, [pathname, segments, globalHref, userId, hydrationVersion]);
 }

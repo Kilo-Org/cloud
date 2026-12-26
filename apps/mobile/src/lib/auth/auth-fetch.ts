@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ADMISSION_REQUIRED } from '@kilocode/app-shared/auth';
 
 import { API_BASE_URL } from '@/lib/config';
 import { clearAttestKeyOnRefusal, getAdmission, persistAttestKey } from '@/lib/auth/admission';
@@ -180,7 +181,7 @@ async function sendAuthAttempt(
         // Only the 403 the route writes for a refused device proof may name a
         // recovery; any other status carrying the field is not repairable here.
         unknownKeyHint:
-          response.status === 403 && parsed?.code === 'ADMISSION_REQUIRED'
+          response.status === 403 && parsed?.code === ADMISSION_REQUIRED
             ? parsed.recovery
             : undefined,
       };

@@ -4,6 +4,7 @@ import {
   type AuditDetail,
   type AuditModeField,
   type AuditPlatformTag,
+  type AuditRegionTag,
   type AuditRoleTag,
   parseAuditDetail,
 } from '@kilocode/app-shared/organizations';
@@ -85,7 +86,7 @@ type AuditTemplates = {
 };
 
 type AuditPlatform = AuditPlatformTag;
-type AuditRegion = 'us' | 'eu' | 'au' | 'jp';
+type AuditRegion = AuditRegionTag;
 type AuditDataCollection = 'allowed' | 'denied' | 'followSetting';
 type AuditBrowserPolicy = AuditBrowserPolicyTag;
 type AuditIntegration = 'byok' | 'discord' | 'linear' | 'slack' | 'github';

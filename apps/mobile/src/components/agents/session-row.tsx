@@ -181,8 +181,6 @@ export function StoredSessionRow({
       initialRenameValue: renameInitialValue,
       onOpen: onPress,
       live,
-      statusKind,
-      needsInput,
       status: session.status,
       statusUpdatedAt: session.status_updated_at,
       totalCostMicrodollars: session.total_cost_microdollars,

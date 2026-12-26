@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   friendlyModelName,
+  resolveModelDisplay,
   resolveModelProviderName,
   resolveSelectionModelDisplay,
 } from './session-model-display';
@@ -79,6 +80,55 @@ describe('friendlyModelName', () => {
 
   it('strips the date suffix when the id is unresolvable and no options match', () => {
     expect(friendlyModelName('kilo', 'claude-sonnet-4-20260101', [])).toBe('claude-sonnet-4');
+  });
+});
+
+describe('resolveModelDisplay', () => {
+  const catalogOption: SessionModelOption = {
+    id: 'anthropic/claude-sonnet-4',
+    name: 'Claude Sonnet 4',
+    displayId: 'claude-sonnet-4',
+    variants: [],
+    isPreferred: false,
+    showGatewayMetadata: false,
+    provider: { id: 'anthropic', name: 'Anthropic' },
+    modelRef: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+  };
+
+  const kiloAutoOption: SessionModelOption = {
+    id: 'kilo-auto/efficient',
+    name: 'Kilo Auto (efficient)',
+    displayId: 'kilo-auto/efficient',
+    variants: [],
+    isPreferred: true,
+    showGatewayMetadata: true,
+    provider: { id: 'kilo', name: 'Kilo' },
+  };
+
+  it('resolves the catalog name and provider on a modelRef match', () => {
+    expect(
+      resolveModelDisplay('anthropic', 'claude-sonnet-4', [catalogOption, kiloAutoOption])
+    ).toEqual({ model: 'Claude Sonnet 4', provider: 'Anthropic' });
+  });
+
+  it('resolves the kilo-auto catalog name via option.id', () => {
+    expect(
+      resolveModelDisplay('kilo', 'kilo-auto/efficient', [catalogOption, kiloAutoOption])
+    ).toEqual({ model: 'Kilo Auto (efficient)', provider: 'Kilo' });
+  });
+
+  it('cleans an unmatched date-suffixed model ID and uses the Kilo provider fallback', () => {
+    expect(resolveModelDisplay('kilo', 'claude-sonnet-4-20260101', [kiloAutoOption])).toEqual({
+      model: 'claude-sonnet-4',
+      provider: 'Kilo',
+    });
+  });
+
+  it('cleans an unmatched date-suffixed model ID for a non-Kilo provider', () => {
+    expect(resolveModelDisplay('openrouter', 'claude-sonnet-4-2026-01-15', [])).toEqual({
+      model: 'claude-sonnet-4',
+      provider: 'openrouter',
+    });
   });
 });
 

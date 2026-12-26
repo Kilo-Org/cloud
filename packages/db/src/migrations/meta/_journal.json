@@ -4089,6 +4089,20 @@
       "when": 1798239000000,
       "tag": "0583_platform_access_token_credentials_integration_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 584,
+      "version": "7",
+      "when": 1798240000000,
+      "tag": "0584_cli_sessions_fork_and_org_cloud_agent_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 585,
+      "version": "7",
+      "when": 1798241000000,
+      "tag": "0585_impact_outbox_active_created_at_indexes",
+      "breakpoints": true
     }
   ]
 }

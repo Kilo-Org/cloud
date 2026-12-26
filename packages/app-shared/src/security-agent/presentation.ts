@@ -71,6 +71,24 @@ export type SecurityFindingAnalysis = {
   };
 };
 
+// Structural shapes for the remediation fields the row and analysis action
+// helpers read. Optional so both web's decorated DB row and mobile's tRPC
+// finding/analysis responses satisfy them.
+export type SecurityFindingRemediationSummary = {
+  status?: string | null;
+  prUrl?: string | null;
+  latestAttemptId?: string | null;
+  latestAttempt?: { id?: string | null } | null;
+};
+
+export type SecurityFindingRemediationCapability = {
+  canStart?: boolean | null;
+  canRetry?: boolean | null;
+  canCancel?: boolean | null;
+  startReason?: string | null;
+  retryReason?: string | null;
+};
+
 // Structural shape of a security finding — only the fields this module
 // reads, kept permissive so both web's DB row type and mobile's tRPC output
 // type satisfy it.
@@ -83,6 +101,8 @@ export type SecurityFinding = {
   fixed_at: string | null;
   sla_due_at: string | null;
   updated_at: string;
+  remediationSummary?: SecurityFindingRemediationSummary | null;
+  remediationCapability?: SecurityFindingRemediationCapability | null;
 };
 
 export type SecurityFindingAnalysisState =
@@ -533,6 +553,124 @@ export function getSecurityAnalysisDetailPresentation(
 }
 
 // ---------------------------------------------------------------------------
+// Finding row next action and analysis eligibility.
+// ---------------------------------------------------------------------------
+
+/**
+ * The URL of an opened remediation PR, or null when remediation has not opened
+ * a PR (or the summary has no URL yet). Shared so an open PR suppresses
+ * analysis start across row and detail surfaces.
+ */
+export function getOpenRemediationPrUrl(
+  finding: Pick<SecurityFinding, 'remediationSummary'>
+): string | null {
+  const summary = finding.remediationSummary;
+  return summary?.status === 'pr_opened' && summary.prUrl ? summary.prUrl : null;
+}
+
+export type SecurityFindingAnalysisEligibility = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status' | 'remediationSummary'
+>;
+
+/**
+ * Whether the finding may start (or retry) codebase analysis: an open finding
+ * that was never analyzed or whose analysis failed, with no open remediation PR
+ * (those rows offer View PR instead).
+ */
+export function canStartSecurityAnalysis(finding: SecurityFindingAnalysisEligibility): boolean {
+  return (
+    !getOpenRemediationPrUrl(finding) &&
+    finding.status === 'open' &&
+    (!finding.analysis_status || finding.analysis_status === 'failed')
+  );
+}
+
+/**
+ * Whether a running analysis may be restarted: only an open finding's active
+ * analysis can be restarted.
+ */
+export function canRestartSecurityAnalysis(
+  findingStatus: string | null | undefined,
+  analysisStatus: string | null | undefined
+): boolean {
+  return findingStatus === 'open' && analysisStatus === 'running';
+}
+
+export type SecurityFindingNextActionInput = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status' | 'analysis' | 'remediationSummary' | 'remediationCapability'
+>;
+
+export type SecurityFindingNextActionOptions = {
+  /** Defaults to true for every action; callers clear a flag when no handler is wired. */
+  canViewRemediationPr?: boolean;
+  canCancelRemediation?: boolean;
+  canRetryRemediation?: boolean;
+  canStartRemediation?: boolean;
+  canStartAnalysis?: boolean;
+  canManualReview?: boolean;
+  canViewDetails?: boolean;
+};
+
+export type SecurityFindingNextAction =
+  | { kind: 'view-pr'; prUrl: string }
+  | { kind: 'cancel-remediation' }
+  | { kind: 'retry-remediation' }
+  | { kind: 'start-remediation' }
+  | { kind: 'retry-analysis' }
+  | { kind: 'start-analysis' }
+  | { kind: 'manual-review' }
+  | { kind: 'view-details' };
+
+/**
+ * Single source of the finding row's next-action precedence. Runtime-neutral so
+ * web and mobile map the returned kind to their own controls and labels while
+ * keeping app-specific availability (transient states and handlers) local.
+ */
+export function getSecurityFindingNextAction(
+  finding: SecurityFindingNextActionInput,
+  options: SecurityFindingNextActionOptions = {}
+): SecurityFindingNextAction | null {
+  const prUrl = getOpenRemediationPrUrl(finding);
+  if ((options.canViewRemediationPr ?? true) && prUrl) {
+    return { kind: 'view-pr', prUrl };
+  }
+
+  const capability = finding.remediationCapability;
+  if ((options.canCancelRemediation ?? true) && capability?.canCancel) {
+    return { kind: 'cancel-remediation' };
+  }
+  if ((options.canRetryRemediation ?? true) && capability?.canRetry) {
+    return { kind: 'retry-remediation' };
+  }
+  if ((options.canStartRemediation ?? true) && capability?.canStart) {
+    return { kind: 'start-remediation' };
+  }
+
+  if ((options.canStartAnalysis ?? true) && canStartSecurityAnalysis(finding)) {
+    return { kind: finding.analysis_status === 'failed' ? 'retry-analysis' : 'start-analysis' };
+  }
+
+  if (
+    (options.canManualReview ?? true) &&
+    finding.status === 'open' &&
+    finding.analysis?.triage?.suggestedAction === 'manual_review'
+  ) {
+    return { kind: 'manual-review' };
+  }
+
+  if (
+    (options.canViewDetails ?? true) &&
+    (finding.status === 'fixed' || finding.status === 'ignored')
+  ) {
+    return { kind: 'view-details' };
+  }
+
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Remediation panel (ported from FindingDetailDialog.tsx:1849).
 // ---------------------------------------------------------------------------
 
@@ -540,11 +678,8 @@ export function getSecurityAnalysisDetailPresentation(
  *  web's finding/analysis response and mobile's getAnalysis output satisfy it. */
 export type SecurityRemediationSignal = {
   remediationAttempts: readonly unknown[];
-  remediationCapability?: { startReason: string | null; retryReason: string | null } | null;
-  remediationSummary?: {
-    latestAttemptId?: string | null;
-    latestAttempt?: { id?: string | null } | null;
-  } | null;
+  remediationCapability?: SecurityFindingRemediationCapability | null;
+  remediationSummary?: SecurityFindingRemediationSummary | null;
 };
 
 /** The server's own record that a remediation attempt already exists. */

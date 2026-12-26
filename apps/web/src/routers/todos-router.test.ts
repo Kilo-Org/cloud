@@ -22,6 +22,12 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
 
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import {
+  TODO_LIST_EMOJI_MAX_LENGTH,
+  TODO_LIST_NAME_MAX_LENGTH,
+  TODO_NOTES_MAX_LENGTH,
+  TODO_TITLE_MAX_LENGTH,
+} from '@kilocode/app-shared/utils';
+import {
   cli_sessions_v2,
   organization_memberships,
   organizations,
@@ -45,6 +51,43 @@ const FOREIGN_ORGANIZATION_ID = '4c384401-b75d-4375-a1ba-e319a02e18b7';
 
 let user: User;
 let otherUser: User;
+
+describe('todos input limits', () => {
+  it('accepts values exactly at the shared limits and rejects over-limit values', async () => {
+    expect(TODO_TITLE_MAX_LENGTH).toBe(500);
+    expect(TODO_NOTES_MAX_LENGTH).toBe(10_000);
+    expect(TODO_LIST_NAME_MAX_LENGTH).toBe(100);
+    expect(TODO_LIST_EMOJI_MAX_LENGTH).toBe(16);
+
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'limits' });
+
+    await expect(
+      caller.items.create({ listId: list.id, title: 't'.repeat(500) })
+    ).resolves.toMatchObject({ title: 't'.repeat(500) });
+    await expect(
+      caller.items.create({ listId: list.id, title: 't'.repeat(501) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const item = await caller.items.create({ listId: list.id, title: 'notes' });
+    await expect(
+      caller.items.update({ id: item.id, notes: 'n'.repeat(10_000) })
+    ).resolves.toMatchObject({ notes: 'n'.repeat(10_000) });
+    await expect(
+      caller.items.update({ id: item.id, notes: 'n'.repeat(10_001) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.lists.create({ name: 'l'.repeat(100), emoji: 'e'.repeat(16) })
+    ).resolves.toMatchObject({ name: 'l'.repeat(100), emoji: 'e'.repeat(16) });
+    await expect(caller.lists.create({ name: 'l'.repeat(101) })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(
+      caller.lists.create({ name: 'emoji', emoji: 'e'.repeat(17) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
 
 function callerFor(account = user) {
   return todosRouter.createCaller({ user: account });

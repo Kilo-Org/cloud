@@ -14,7 +14,7 @@ import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } fro
 import { useTranslation } from 'react-i18next';
 
 import { SessionRow } from '@/components/ui/session-row';
-import { refreshActiveSessionsNow } from '@/lib/active-sessions-live-sync';
+import { refreshActiveSessionsWithFallback } from '@/lib/active-sessions-live-sync';
 import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { useRelativeTimeBucketNow } from '@/lib/hooks/use-now-ticker';
@@ -221,15 +221,10 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
       isCurrentAuthEpoch(refreshScope.authEpoch) &&
       !isSignOutActive() &&
       query === queryClient.getQueryCache().find({ queryKey, exact: true });
-    if (!isCurrent()) {
-      return;
-    }
-    if (await refreshActiveSessionsNow(queryKey)) {
-      return;
-    }
-    if (isCurrent()) {
-      await queryClient.invalidateQueries({ queryKey, exact: true });
-    }
+    await refreshActiveSessionsWithFallback(queryKey, {
+      isCurrent,
+      fallback: () => queryClient.invalidateQueries({ queryKey, exact: true }),
+    });
   };
 
   const handleExit = () => {
@@ -260,8 +255,6 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
         onPress(session);
       },
       live: true,
-      statusKind: glanceableStatusKind(session.status),
-      needsInput,
       status: session.status,
       statusUpdatedAt: session.statusUpdatedAt,
       totalCostMicrodollars: session.totalCostMicrodollars ?? null,

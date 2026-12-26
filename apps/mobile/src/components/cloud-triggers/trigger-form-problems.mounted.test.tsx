@@ -188,6 +188,48 @@ describe('trigger secret helper copy', () => {
   });
 });
 
+describe('trigger form legacy built-in agent modes', () => {
+  it.each([
+    ['build', 'code'],
+    ['architect', 'plan'],
+  ] as const)(
+    'treats saved %s as the built-in %s mode without a custom slug field',
+    async (legacy, canonical) => {
+      const view = await renderWithProviders(
+        createElement(TriggerFormAgent, {
+          draft: { ...createTriggerDraft('UTC'), agent: legacy },
+          problems: {},
+          onDraftChange: noop,
+          openSheet: 'agent',
+          onOpenSheetChange: noop,
+        })
+      );
+      const root = view.renderer.root;
+      try {
+        const slugFields = root.findAll(
+          node => Object.is(node.type, FIELD) && node.props.label === i18n.t('profiles.agents.slug')
+        );
+        expect(slugFields).toHaveLength(0);
+
+        const agentRow = root.findAll(
+          node =>
+            Object.is(node.type, 'TriggerSelectRow') && node.props.label === i18n.t('common.agent')
+        )[0];
+        expect(agentRow?.props.value).toBe(i18n.t(`mode:${canonical}`));
+
+        const agentSheet = root.findAll(
+          node => Object.is(node.type, 'TriggerChoiceSheet') && node.props.visible === true
+        )[0];
+        expect(agentSheet?.props.selected).toBe(canonical);
+      } finally {
+        act(() => {
+          view.renderer.unmount();
+        });
+      }
+    }
+  );
+});
+
 describe('trigger form gated problems', () => {
   it('keeps untouched fields quiet and shows each problem after its own visit', async () => {
     const view = await renderWithProviders(

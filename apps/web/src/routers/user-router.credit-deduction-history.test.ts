@@ -19,8 +19,10 @@ type TransactionRow = typeof credit_transactions.$inferInsert;
 async function captureQueryValues<T>(run: () => Promise<T>): Promise<{
   result: T;
   values: unknown[];
+  texts: string[];
 }> {
   const values: unknown[] = [];
+  const texts: string[] = [];
   const original = Client.prototype.query as unknown as (
     this: InstanceType<typeof Client>,
     ...args: unknown[]
@@ -30,6 +32,12 @@ async function captureQueryValues<T>(run: () => Promise<T>): Promise<{
     ...args: unknown[]
   ) {
     const [config, params] = args;
+    if (typeof config === 'string') {
+      texts.push(config);
+    } else if (config && typeof config === 'object' && 'text' in config) {
+      const configText = (config as { text?: unknown }).text;
+      if (typeof configText === 'string') texts.push(configText);
+    }
     if (Array.isArray(params)) {
       values.push(...params);
     } else if (config && typeof config === 'object' && 'values' in config) {
@@ -40,7 +48,7 @@ async function captureQueryValues<T>(run: () => Promise<T>): Promise<{
   } as unknown as typeof Client.prototype.query);
 
   try {
-    return { result: await run(), values };
+    return { result: await run(), values, texts };
   } finally {
     spy.mockRestore();
   }
@@ -138,10 +146,10 @@ describe('user router - credit deduction history', () => {
       }),
     ]);
 
-    // 27 deductions paginating at 25: the first page ends on item25 inside a
+    // 28 deductions paginating at 25: the first page ends on item25 inside a
     // millisecond tie with item26 on the next page, so the id tie-breaker must
-    // carry the page boundary; item24 sits below the tie.
-    for (let index = 0; index < 23; index += 1) {
+    // carry the page boundary; the expiry rows sit below the tie.
+    for (let index = 0; index < 24; index += 1) {
       pageIds.push(crypto.randomUUID());
     }
     item23Id = crypto.randomUUID();
@@ -192,7 +200,8 @@ describe('user router - credit deduction history', () => {
         is_free: true,
         description: 'First grant',
         credit_category: 'welcome-grant',
-        created_at: '2026-07-29T10:00:00.000Z',
+        // Older grant whose expiry row was written later than sourceB's.
+        created_at: '2026-07-29T09:00:00.000Z',
       },
       {
         id: sourceBId,
@@ -201,7 +210,8 @@ describe('user router - credit deduction history', () => {
         is_free: true,
         description: 'Second grant',
         credit_category: 'welcome-grant',
-        created_at: '2026-07-29T10:00:00.000Z',
+        // Newer grant whose expiry row was written earlier than sourceA's.
+        created_at: '2026-07-30T10:00:00.000Z',
       },
       {
         id: item23Id,
@@ -340,9 +350,11 @@ describe('user router - credit deduction history', () => {
     expect(history.hasMore).toBe(false);
   });
 
-  it('pages newest first by (created_at, id) without skipping or duplicating rows', async () => {
+  it('pages newest first by rendered date and id without skipping or duplicating rows', async () => {
     const pageCaller = await createCallerForUser(pageUser.id);
-    const expectedIds = [...pageIds, item23Id, item25Id, item26Id, item24Id];
+    // item24's grant is newer than item23's, so its expiry row renders above
+    // item23 even though item23's deduction row was created later.
+    const expectedIds = [...pageIds, item25Id, item26Id, item24Id, item23Id];
 
     const first = await captureQueryValues(() => pageCaller.user.getCreditDeductionHistory({}));
 
@@ -354,10 +366,10 @@ describe('user router - credit deduction history', () => {
       id: item25Id,
     });
 
-    // The source grant and instance name for a later page are not read while
+    // The source grants and instance name for a later page are not read while
     // loading this page; only rows the page references are enriched.
-    expect(first.values).toContain(sourceAId);
     expect(first.values).toContain(instanceAId);
+    expect(first.values).not.toContain(sourceAId);
     expect(first.values).not.toContain(sourceBId);
     expect(first.values).not.toContain(instanceBId);
 
@@ -367,19 +379,19 @@ describe('user router - credit deduction history', () => {
       })
     );
 
-    expect(second.result.deductions.map(row => row.id)).toEqual([item26Id, item24Id]);
+    expect(second.result.deductions.map(row => row.id)).toEqual([item26Id, item24Id, item23Id]);
     expect(second.result.hasMore).toBe(false);
     expect(second.result.nextCursor).toBeNull();
+    expect(second.values).toContain(sourceAId);
     expect(second.values).toContain(sourceBId);
     expect(second.values).toContain(instanceBId);
-    expect(second.values).not.toContain(sourceAId);
     expect(second.values).not.toContain(instanceAId);
 
     const combined = [...first.result.deductions, ...second.result.deductions];
     expect(combined.map(row => row.id)).toEqual(expectedIds);
     expect(new Set(combined.map(row => row.id)).size).toBe(expectedIds.length);
 
-    const expiryA = first.result.deductions.find(row => row.id === item23Id);
+    const expiryA = second.result.deductions.find(row => row.id === item23Id);
     expect(expiryA?.purchase).toMatchObject({ id: sourceAId, amount_mUsd: 1_000_000 });
     const instanceARow = first.result.deductions.find(row => row.id === pageIds[22]);
     expect(instanceARow?.description).toBe(
@@ -391,5 +403,122 @@ describe('user router - credit deduction history', () => {
       'KiloClaw Hosting - Standard: Enrollment (Page Two Instance)'
     );
     expect(expiryB?.purchase).toMatchObject({ id: sourceBId, amount_mUsd: 1_000_000 });
+  });
+});
+
+describe('user router - credit summary first purchase', () => {
+  type FirstPurchaseCase = { label: string; user: User; expected: boolean };
+  const cases: FirstPurchaseCase[] = [];
+  const userIds: string[] = [];
+
+  beforeAll(async () => {
+    const addUser = async (label: string, expected: boolean) => {
+      const user = await insertTestUser();
+      userIds.push(user.id);
+      cases.push({ label, user, expected });
+      return user;
+    };
+
+    const freeOnly = await addUser('only free credits', true);
+    const settlement = await addUser('settlement deposit', true);
+    const sourceLinked = await addUser('source-linked grant', true);
+    const freeWithPolicy = await addUser('policy-backed free grant', false);
+    const paid = await addUser('paid purchase', false);
+    const organizationScoped = await addUser('organization purchase', true);
+
+    await db.insert(credit_transactions).values([
+      {
+        kilo_user_id: freeOnly.id,
+        amount_microdollars: 5_000_000,
+        is_free: true,
+        description: 'Welcome credits',
+        credit_category: 'welcome',
+      },
+      {
+        kilo_user_id: settlement.id,
+        amount_microdollars: 1_000_000,
+        is_free: false,
+        paid_credit_policy: 'settlement',
+        description: 'Hosting settlement deposit',
+      },
+      {
+        kilo_user_id: sourceLinked.id,
+        amount_microdollars: 1_000_000,
+        is_free: false,
+        source_transaction_id: crypto.randomUUID(),
+        description: 'Linked grant',
+      },
+      {
+        kilo_user_id: freeWithPolicy.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        paid_credit_policy: 'one_year',
+        description: 'Policy-backed grant',
+      },
+      {
+        kilo_user_id: paid.id,
+        amount_microdollars: 1_000_000,
+        is_free: false,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        description: 'Paid top-up',
+      },
+      {
+        kilo_user_id: organizationScoped.id,
+        organization_id: crypto.randomUUID(),
+        amount_microdollars: 1_000_000,
+        is_free: false,
+        description: 'Organization top-up',
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    if (userIds.length === 0) return;
+    await db.delete(credit_transactions).where(inArray(credit_transactions.kilo_user_id, userIds));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
+  });
+
+  it('matches the credit-blocks first-purchase predicate for every personal row shape', async () => {
+    for (const testCase of cases) {
+      const caller = await createCallerForUser(testCase.user.id);
+      const [summary, blocks] = await Promise.all([
+        caller.user.getCreditSummary({}),
+        caller.user.getCreditBlocks({}),
+      ]);
+
+      expect({ label: testCase.label, value: summary.isFirstPurchase }).toEqual({
+        label: testCase.label,
+        value: blocks.isFirstPurchase,
+      });
+      expect({ label: testCase.label, value: summary.isFirstPurchase }).toEqual({
+        label: testCase.label,
+        value: testCase.expected,
+      });
+    }
+  });
+
+  it('answers the summary with the open-expiring read and one LIMIT 1 purchase check', async () => {
+    const paidCase = cases.find(testCase => !testCase.expected);
+    expect(paidCase).toBeDefined();
+    const caller = await createCallerForUser(paidCase!.user.id);
+
+    const { result, texts, values } = await captureQueryValues(() =>
+      caller.user.getCreditSummary({})
+    );
+
+    expect(result.isFirstPurchase).toBe(false);
+    expect(texts).toHaveLength(2);
+    const existenceQuery = texts.find(text => !/left join lateral/i.test(text));
+    expect(existenceQuery).toBeDefined();
+    const lower = existenceQuery!.toLowerCase();
+    expect(lower).toContain('limit');
+    expect(lower).toContain('paid_credit_policy');
+    expect(lower).toContain('"organization_id" is null');
+    expect(lower).toContain('"source_transaction_id" is null');
+    expect(lower).toContain('amount_microdollars');
+    expect(lower).toContain('is_free');
+    expect(values).toContain(paidCase!.user.id);
+    expect(values).toContain('settlement');
   });
 });

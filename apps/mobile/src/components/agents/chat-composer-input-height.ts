@@ -73,16 +73,22 @@ export const COMPOSER_INPUT_MAX_HEIGHT = 124;
  * the frame the prompt actually renders instead of re-declaring the numbers.
  */
 export const NEW_SESSION_PROMPT_LINE_HEIGHT = 24;
-const NEW_SESSION_PROMPT_VERTICAL_PADDING = 16;
+/**
+ * The input's `py-2` in dp per side: NativeWind's native rem is 14, so the
+ * utility is 7, which the design-gate dump reports as `paddingBlock: 7`.
+ * Shared with the prompt's clip-edge math so the rendered padding and the
+ * height model cannot drift apart.
+ */
+export const NEW_SESSION_PROMPT_VERTICAL_INSET = 7;
 export const NEW_SESSION_PROMPT_DEFAULT_LINES = 3;
 
 /**
  * Rendered height of `lineCount` prompt lines: the (font-scaled) line box plus
- * the input's vertical padding. The new-session prompt's minimum height uses
- * this with `NEW_SESSION_PROMPT_DEFAULT_LINES`.
+ * the input's vertical padding (one inset per side). The new-session prompt's
+ * minimum height uses this with `NEW_SESSION_PROMPT_DEFAULT_LINES`.
  */
 export function resolveNewSessionPromptHeight(lineHeight: number, lineCount: number): number {
-  return lineHeight * lineCount + NEW_SESSION_PROMPT_VERTICAL_PADDING;
+  return lineHeight * lineCount + NEW_SESSION_PROMPT_VERTICAL_INSET * 2;
 }
 
 /**

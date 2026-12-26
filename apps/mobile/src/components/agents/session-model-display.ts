@@ -4,6 +4,24 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 const KILO_PROVIDER_ID = 'kilo';
 
 /**
+ * Resolve the display name and provider of a reported (providerID, modelID)
+ * pair using the session's catalog options. Unmatched model IDs fall back to
+ * the raw ID with trailing date suffixes stripped (a port of kilocode
+ * `KiloRoutedModel.display`).
+ */
+export function resolveModelDisplay(
+  providerID: string,
+  modelID: string,
+  options: SessionModelOption[]
+) {
+  const match = findMatchingOption(providerID, modelID, options);
+  return {
+    model: match ? match.name : stripDateSuffix(modelID),
+    provider: match?.provider?.name ?? (providerID === KILO_PROVIDER_ID ? 'Kilo' : providerID),
+  };
+}
+
+/**
  * Resolve a human-friendly model name for a (providerID, modelID) pair using
  * the session's catalog options. Falls back to the raw modelID with trailing
  * date suffixes stripped (a port of kilocode `KiloRoutedModel.display`).
@@ -13,11 +31,7 @@ export function friendlyModelName(
   modelID: string,
   options: SessionModelOption[]
 ): string {
-  const match = findMatchingOption(providerID, modelID, options);
-  if (match) {
-    return match.name;
-  }
-  return stripDateSuffix(modelID);
+  return resolveModelDisplay(providerID, modelID, options).model;
 }
 
 /**
@@ -30,11 +44,7 @@ export function resolveModelProviderName(
   modelID: string,
   options: SessionModelOption[]
 ): string {
-  const match = findMatchingOption(providerID, modelID, options);
-  if (match?.provider?.name) {
-    return match.provider.name;
-  }
-  return providerID === KILO_PROVIDER_ID ? 'Kilo' : providerID;
+  return resolveModelDisplay(providerID, modelID, options).provider;
 }
 
 /**

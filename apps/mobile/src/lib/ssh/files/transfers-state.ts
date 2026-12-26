@@ -25,21 +25,25 @@ export type SshTransfer = {
   readonly code: SshErrorCode | null;
 };
 
-export type TransferCall = Readonly<{
-  sessionId: string;
-  kind: TransferKind;
-  name: string;
-  remotePath: string;
+/** The SFTP channel and local path a retry repeats the transfer with. */
+export type TransferTarget = Readonly<{
   sftpId: string;
   /** The app-sandbox file an upload reads or a download writes. */
   localUri: string;
 }>;
 
-type TransferJob = { controller: AbortController };
+/**
+ * All per-transfer state shares one entry: identity and display fields live on
+ * `transfer`, the retry target stays alongside it, and `controller` exists only
+ * while the transfer is active.
+ */
+export type TransferRecord = {
+  transfer: SshTransfer;
+  target: TransferTarget;
+  controller: AbortController | null;
+};
 
-export const transfers = new Map<string, SshTransfer>();
-export const jobs = new Map<string, TransferJob>();
-export const calls = new Map<string, TransferCall>();
+export const transfers = new Map<string, TransferRecord>();
 
 const listeners = new Set<() => void>();
 let snapshot: readonly SshTransfer[] = [];
@@ -52,7 +56,7 @@ export function setClearTransfersHook(hook: () => void): void {
 
 export function publishTransfers(): void {
   // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
-  snapshot = [...transfers.values()].reverse();
+  snapshot = [...transfers.values()].map(record => record.transfer).reverse();
   for (const listener of listeners) {
     listener();
   }
@@ -76,11 +80,9 @@ export function transfersSnapshot(): readonly SshTransfer[] {
  */
 export function clearAllTransfers(): void {
   clearTransfersHook?.();
-  for (const job of jobs.values()) {
-    job.controller.abort();
+  for (const record of transfers.values()) {
+    record.controller?.abort();
   }
-  jobs.clear();
-  calls.clear();
   if (transfers.size === 0) {
     return;
   }

@@ -12,8 +12,9 @@ import {
   dedupeCustomModeOptions as dedupeCustomModeOptionsShared,
   ensureSelectedCustomModeOption,
   isBuiltinAgentMode,
-  isReservedAgentSlug,
+  isProfileAgentVisibleInPicker,
   normalizeLegacyAgentMode,
+  resolvePinnedAgentModel as resolvePinnedAgentModelShared,
 } from '@kilocode/app-shared/agent-profile';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -86,13 +87,7 @@ export function normalizeAgentMode(mode: string | null | undefined): AgentMode {
  * Matches web's `NewSessionPanel` filter.
  */
 export function visibleProfileAgents(agents: ProfileAgent[]): ProfileAgent[] {
-  return agents.filter(
-    a =>
-      !a.config.disable &&
-      !a.config.hidden &&
-      a.config.mode !== 'subagent' &&
-      !isReservedAgentSlug(a.slug)
-  );
+  return agents.filter(agent => isProfileAgentVisibleInPicker(agent));
 }
 
 /** Map profile agents to picker options. */
@@ -145,15 +140,6 @@ export function ensureSelectedCustomOption(
   }));
 }
 
-/** Trim a possibly-null model/variant to `undefined` when empty. */
-function trimToUndefined(value: string | null | undefined): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return trimmed;
-}
-
 /**
  * Resolve the model + variant pinned by the agent whose slug matches, plus the
  * agent's display name. Profile agents win over session `runtimeAgents`. A
@@ -164,20 +150,7 @@ export function resolvePinnedAgentModel(input: {
   profileAgents?: ProfileAgent[];
   runtimeAgents?: RuntimeAgent[];
 }) {
-  const profileAgent = input.profileAgents?.find(a => a.slug === input.slug);
-  const runtimeAgent = input.runtimeAgents?.find(a => a.slug === input.slug);
-
-  const rawModel = profileAgent ? profileAgent.config.model : runtimeAgent?.model;
-  const model = trimToUndefined(rawModel);
-  const rawVariant = profileAgent ? profileAgent.config.variant : runtimeAgent?.variant;
-  const variant = model ? trimToUndefined(rawVariant) : undefined;
-  const agentName = profileAgent?.name ?? runtimeAgent?.name;
-
-  return {
-    ...(model ? { model } : {}),
-    ...(variant ? { variant } : {}),
-    ...(agentName ? { agentName } : {}),
-  };
+  return resolvePinnedAgentModelShared(input);
 }
 
 /** The session kinds whose role view is resolved here. */

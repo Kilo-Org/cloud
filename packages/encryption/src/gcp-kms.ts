@@ -515,6 +515,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
       }
 
       if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
         throw new GcpKmsRejectedError(
           `Cloud KMS ${operation} redirected the request`,
           response.status
@@ -526,6 +527,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
         try {
           text = await response.text();
         } catch {
+          void response.body?.cancel().catch(() => undefined);
           if (attempt < maxAttempts) {
             await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
             continue;
@@ -534,6 +536,8 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
         }
         return parseJsonText(text, operation);
       }
+
+      void response.body?.cancel().catch(() => undefined);
 
       if (response.status === 401 || response.status === 403) {
         throw new GcpKmsAuthError(`Cloud KMS ${operation} was refused`, response.status);

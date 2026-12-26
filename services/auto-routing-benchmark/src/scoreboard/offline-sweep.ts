@@ -289,6 +289,7 @@ export async function runOfflineSweep(
                 [BENCHMARK_CONTROL_TOKEN_HEADER]: controlToken,
               },
               body,
+              redirect: 'manual',
               signal: AbortSignal.timeout(195_000 * agenticConcurrency),
             });
             if (!response.ok) {

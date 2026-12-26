@@ -38,6 +38,7 @@ import {
   type KFactoryDatabase,
   type KFactoryTransaction,
 } from './database';
+import { kfactoryDocumentSummarySchema, type KFactoryDocumentSummary } from './documents';
 import {
   kfactoryIdempotencyKeySchema,
   hashKFactoryRequest,
@@ -191,7 +192,7 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 11 }]);
+    expect(result.rows).toEqual([{ count: 12 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -265,13 +266,14 @@ describe('KFactory storage with real PostgreSQL', () => {
       { column_name: 'version' },
     ]);
     const indexes = await client!.query<{ indexname: string; indexdef: string }>(
-      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_document_revisions_content_idx', 'factory_documents_owner_task_list_idx', 'factory_documents_task_name_unique', 'factory_documents_unit_name_unique', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
+      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_document_revisions_content_idx', 'factory_documents_milestone_name_unique', 'factory_documents_owner_task_list_idx', 'factory_documents_task_name_unique', 'factory_documents_unit_name_unique', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
     );
     expect(indexes.rows.map(row => row.indexname)).toEqual([
       'factory_configuration_profile_publications_revision_idx',
       'factory_configuration_revisions_prompt_content_idx',
       'factory_configuration_skills_content_idx',
       'factory_document_revisions_content_idx',
+      'factory_documents_milestone_name_unique',
       'factory_documents_owner_task_list_idx',
       'factory_documents_task_name_unique',
       'factory_documents_unit_name_unique',
@@ -291,7 +293,13 @@ describe('KFactory storage with real PostgreSQL', () => {
       row => row.indexname === 'factory_documents_task_name_unique'
     );
     expect(documentTaskNameIndex?.indexdef).toMatch(
-      /unique index .*\(task_id, name\) where .*unit_id is null/i
+      /unique index .*\(task_id, name\) where .*unit_id is null.*and .*milestone_id is null/i
+    );
+    const documentMilestoneNameIndex = indexes.rows.find(
+      row => row.indexname === 'factory_documents_milestone_name_unique'
+    );
+    expect(documentMilestoneNameIndex?.indexdef).toMatch(
+      /unique index .*\(task_id, milestone_id, name\) where .*milestone_id is not null/i
     );
     const documentUnitNameIndex = indexes.rows.find(
       row => row.indexname === 'factory_documents_unit_name_unique'
@@ -5031,6 +5039,200 @@ describe('KFactory storage with real PostgreSQL', () => {
     }
   });
 
+  it('keeps outline milestone files separate from task, unit and other milestone files through the API', async () => {
+    const { store, objects } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(kfactoryBlobStore).mockResolvedValue(store);
+    try {
+      const access = { is_admin: true, can_access_factory: true };
+      const owner = await insertTestUser(access);
+      const token = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(await insertTestUser(access));
+      const config = await createKFactoryConfiguration(db, store, {
+        ownerId: owner.id,
+        idempotencyKey: 'milestone-config',
+        workflow: prdDrivenWorkflow,
+      });
+      if (config.status !== 'applied') throw new Error('Expected configuration');
+      const tasks = await import('@/app/api/kfactory/tasks/route');
+      const taskUrl = 'https://app.kilo.ai/api/kfactory/tasks';
+      const task = await tasks.POST(
+        kfactoryApiRequest(token, taskUrl, {
+          method: 'POST',
+          idempotencyKey: 'milestone-task',
+          body: {
+            configurationId: config.response.id,
+            configurationRevisionId: config.response.currentRevisionId,
+            prompt: 'Plan two milestones.',
+            milestones: [
+              { id: 'A', outline: true },
+              { id: 'B', plan: 'Build.' },
+            ],
+            units: [{ id: 'A', milestoneId: 'B', description: 'Build unit.' }],
+          },
+        })
+      );
+      expect(task.status).toBe(201);
+      const { id: taskId } = z.object({ id: z.uuid() }).parse(await task.json());
+      const base = `${taskUrl}/${taskId}`;
+      const url = `${base}/documents`;
+      const context = { params: Promise.resolve({ taskId }) };
+      const collection = await import('@/app/api/kfactory/tasks/[taskId]/documents/route');
+      const create = (idempotencyKey: string, body: unknown, bearer = token) =>
+        collection.POST(
+          kfactoryApiRequest(bearer, url, { method: 'POST', idempotencyKey, body }),
+          context
+        );
+      const list = (query = '', bearer = token) =>
+        collection.GET(kfactoryApiRequest(bearer, `${url}${query}`), context);
+      const createSummary = async (key: string, body: unknown) => {
+        const response = await create(key, body);
+        expect(response.status).toBe(201);
+        return kfactoryDocumentSummarySchema.parse(await response.json());
+      };
+      const expectPage = async (
+        query: string,
+        documents: KFactoryDocumentSummary[],
+        nextCursor: string | null = null
+      ) => {
+        const response = await list(query);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ documents, nextCursor });
+      };
+      const expectError = async (response: Response, status: number, error: string) => {
+        expect(response.status).toBe(status);
+        expect(await response.json()).toEqual({ error });
+      };
+      const file = {
+        name: 'docs/plan.md',
+        content: 'Outline plan.',
+        role: 'prd',
+        milestoneId: 'A',
+      };
+      const before = objects.size;
+      for (const milestoneId of ['', 'bad/id', 'x'.repeat(101)]) {
+        await expectError(
+          await create('invalid', { ...file, milestoneId }),
+          400,
+          'invalid_request'
+        );
+        await expectError(await list(`?milestoneId=${milestoneId}`), 400, 'invalid_request');
+      }
+      await expectError(
+        await create('unknown', { ...file, milestoneId: 'missing' }),
+        400,
+        'invalid_request'
+      );
+      await expectError(await list('?milestoneId=missing'), 404, 'not_found');
+      await expectError(await create('mixed', { ...file, unitId: 'A' }), 400, 'invalid_request');
+      await expectError(await list('?milestoneId=A&unitId=A'), 400, 'invalid_request');
+      await expectError(await create('foreign', file, otherToken), 404, 'not_found');
+      await expectError(await list('?milestoneId=A', otherToken), 404, 'not_found');
+      expect(objects.size).toBe(before);
+
+      const outline = await createSummary('outline', file);
+      const scope = { scope: 'milestone', milestoneId: 'A', unitId: null };
+      expect(outline).toMatchObject({ ...scope, name: file.name, taskId, version: 1 });
+      await expectError(
+        await create('outline', { ...file, milestoneId: 'B' }),
+        409,
+        'idempotency_conflict'
+      );
+      await expectError(await create('duplicate', file), 409, 'name_conflict');
+      const transitions = await import('@/app/api/kfactory/tasks/[taskId]/transitions/route');
+      const state = await transitions.GET(
+        kfactoryApiRequest(token, `${base}/transitions`),
+        context
+      );
+      const missing = {
+        waitingReasons: [{ conditionId: 'prd-present', reason: 'document_role_missing' }],
+      };
+      expect(await state.json()).toMatchObject({ task: missing, units: [missing] });
+      const artifacts = await import('@/app/api/kfactory/tasks/[taskId]/artifacts/route');
+      const publish = await artifacts.POST(
+        kfactoryApiRequest(token, `${base}/artifacts`, {
+          method: 'POST',
+          idempotencyKey: 'publish-outline',
+          body: { producerUnitId: 'A', documentRevisionId: outline.currentRevision.id },
+        }),
+        context
+      );
+      await expectError(publish, 400, 'invalid_request');
+
+      const sameName = { name: file.name, content: 'Separate plan.' };
+      const taskFile = await createSummary('task', sameName);
+      const unit = await createSummary('unit', { ...sameName, unitId: 'A' });
+      const other = await createSummary('other', { ...file, milestoneId: 'B' });
+      const second = await createSummary('second', { ...file, name: 'notes.md' });
+      expect(taskFile).not.toHaveProperty('milestoneId');
+      expect(unit).not.toHaveProperty('milestoneId');
+      expect(await (await list()).json()).toEqual({
+        documents: expect.arrayContaining([taskFile, unit, outline, other, second]),
+        nextCursor: null,
+      });
+      await expectPage('?unitId=A', [unit]);
+      await expectPage('?milestoneId=B', [other]);
+      await expectPage('?milestoneId=A&role=prd&limit=1', [outline], outline.id);
+      await expectPage(`?milestoneId=A&cursor=${outline.id}`, [second]);
+      await expectError(await list(`?milestoneId=B&cursor=${outline.id}`), 400, 'invalid_cursor');
+      await expectError(await list(`?milestoneId=A&cursor=${taskFile.id}`), 400, 'invalid_cursor');
+
+      const item = await import('@/app/api/kfactory/tasks/[taskId]/documents/[documentId]/route');
+      const retire =
+        await import('@/app/api/kfactory/tasks/[taskId]/documents/[documentId]/retire/route');
+      const download =
+        await import('@/app/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download/route');
+      const itemUrl = `${url}/${outline.id}`;
+      const revisionId = outline.currentRevision.id;
+      const params = { params: Promise.resolve({ taskId, documentId: outline.id, revisionId }) };
+      const revised = await item.PATCH(
+        kfactoryApiRequest(token, itemUrl, {
+          method: 'PATCH',
+          idempotencyKey: 'revise',
+          body: { expectedVersion: 1, content: 'Updated plan.' },
+        }),
+        params
+      );
+      expect(await revised.json()).toMatchObject({ ...scope, version: 2 });
+      const retired = await retire.POST(
+        kfactoryApiRequest(token, `${itemUrl}/retire`, {
+          method: 'POST',
+          idempotencyKey: 'retire',
+          body: { expectedVersion: 2 },
+        }),
+        params
+      );
+      const summary = kfactoryDocumentSummarySchema.parse(await retired.json());
+      expect(summary).toMatchObject({ ...scope, version: 3, retiredAt: expect.any(String) });
+      await expectPage('?milestoneId=A', [second]);
+      await expectPage('?milestoneId=A&status=retired', [summary]);
+      await expectError(await create('reserved', file), 409, 'name_conflict');
+      const replay = await create('outline', { ...file, unitId: null });
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toEqual(outline);
+      const detail = await item.GET(kfactoryApiRequest(token, itemUrl), params);
+      expect(await detail.json()).toEqual({
+        ...summary,
+        content: 'Updated plan.',
+        revisions: [outline.currentRevision, summary.currentRevision],
+      });
+      const downloadUrl = `${itemUrl}/revisions/${revisionId}/download`;
+      expect(
+        await (await download.GET(kfactoryApiRequest(token, downloadUrl), params)).text()
+      ).toBe(file.content);
+      expect((await download.GET(kfactoryApiRequest(otherToken, downloadUrl), params)).status).toBe(
+        404
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
   it('applies the documented factory_app grants with least privilege', async () => {
     const docs = readFileSync(
       path.resolve(__dirname, '../../../../..', 'docs/kfactory-operations.md'),
@@ -5571,6 +5773,9 @@ describe('KFactory storage with real PostgreSQL', () => {
         ).rejects.toThrow(/permission denied/);
         await expect(
           client!.query("update factory.documents set unit_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.documents set milestone_id = 'changed'")
         ).rejects.toThrow(/permission denied/);
         await expect(
           client!.query("update factory.documents set name = 'changed.md'")

@@ -1,3 +1,22 @@
+import * as z from 'zod';
+
+/**
+ * The `/api/app/min-version` response contract shared by the server producer
+ * and the mobile consumer. Both platforms are required strings.
+ */
+export const AppMinimumVersionsSchema = z.object({
+  ios: z.string(),
+  android: z.string(),
+});
+
+export type AppMinimumVersions = z.infer<typeof AppMinimumVersionsSchema>;
+
+/**
+ * The upstream error code the server attaches when it refuses a request that
+ * requires an app update, and the exact value the mobile client listens for.
+ */
+export const APP_UPDATE_REQUIRED_UPSTREAM_CODE = 'app_update_required';
+
 /**
  * Compare two dotted version strings up to three segments (major.minor.patch).
  *

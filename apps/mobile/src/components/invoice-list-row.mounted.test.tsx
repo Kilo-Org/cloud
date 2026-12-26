@@ -101,6 +101,30 @@ function paintedFacts(renderer: TestRenderer.ReactTestRenderer): {
   return { title, amount, date, status };
 }
 
+function statusBadgeClasses(renderer: TestRenderer.ReactTestRenderer): {
+  pillClass: string;
+  textClass: string;
+} {
+  const statusTexts = renderer.root.findAll(
+    node =>
+      String(node.type) === 'Text' &&
+      typeof node.props.className === 'string' &&
+      node.props.className.includes('text-xs font-medium')
+  );
+  const pills = renderer.root.findAll(
+    node =>
+      String(node.type) === 'View' &&
+      typeof node.props.className === 'string' &&
+      node.props.className.includes('rounded-full')
+  );
+  expect(statusTexts).toHaveLength(1);
+  expect(pills).toHaveLength(1);
+  return {
+    pillClass: String(pills[0]?.props.className),
+    textClass: String(statusTexts[0]?.props.className),
+  };
+}
+
 /** The row's accessible name, which is the whole row's own pressable. */
 function rowLabelOf(renderer: TestRenderer.ReactTestRenderer): string {
   const pressables = renderer.root.findAll(node => String(node.type) === 'Pressable');
@@ -159,6 +183,24 @@ describe('InvoiceRow', () => {
     expect(facts.title).toBe('KL-0001');
     expect(facts.date.length).toBeGreaterThan(0);
     expect(facts.status.length).toBeGreaterThan(0);
+    renderer.unmount();
+  });
+});
+
+describe('InvoiceRow status tones', () => {
+  it.each([
+    { status: 'paid', pill: 'bg-good', text: 'text-good-foreground' },
+    { status: 'open', pill: 'bg-warn', text: 'text-warn-foreground' },
+    { status: 'void', pill: 'bg-destructive', text: 'text-destructive-foreground' },
+    { status: 'uncollectible', pill: 'bg-destructive', text: 'text-destructive-foreground' },
+    { status: 'draft', pill: 'bg-neutral-200', text: 'text-ink2' },
+    { status: 'unknown', pill: 'bg-neutral-200', text: 'text-ink2' },
+  ])('paints $status with its semantic tone', async ({ status, pill, text }) => {
+    const renderer = await render(invoice({ status }));
+
+    const classes = statusBadgeClasses(renderer);
+    expect(classes.pillClass).toContain(pill);
+    expect(classes.textClass).toContain(text);
     renderer.unmount();
   });
 });

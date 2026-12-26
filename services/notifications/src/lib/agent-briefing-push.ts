@@ -1,4 +1,5 @@
 import { briefingFactsHaveActivity } from '@kilocode/app-shared/agent-briefing';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   agent_briefing_preferences,
@@ -11,7 +12,7 @@ import {
   type DispatchPushInput,
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
-import { and, eq, gt, isNotNull, isNull, lte, ne, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
 
 export async function agentBriefingDispatchGate(
   db: WorkerDb,
@@ -55,7 +56,7 @@ export async function agentBriefingDispatchGate(
         and(
           eq(organization_memberships.organization_id, agent_briefing_snapshots.organization_id),
           eq(organization_memberships.kilo_user_id, input.userId),
-          ne(organization_memberships.role, 'billing_manager')
+          inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
         )
       )
       .where(

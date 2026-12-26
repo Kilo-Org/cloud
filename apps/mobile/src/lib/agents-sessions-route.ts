@@ -1,13 +1,25 @@
 import { type Href } from 'expo-router';
 
 /**
+ * The single source of truth for the Agents tab's sessions route path. Every
+ * consumer that links to, compares against, or falls back to the sessions list
+ * derives from this literal.
+ */
+export const AGENTS_SESSIONS_PATH = '/(app)/(tabs)/(2_agents)';
+
+/**
  * The Agents tab's sessions list. Actions whose label promises the sessions
  * list ("Back to sessions", the Home sessions section) navigate here. The
  * group's own path is its `index` route, so this names the sessions list
  * itself rather than wherever the `(2_agents)` stack happens to sit (its other
  * route is the stored-session history page).
+ *
+ * @alias AGENTS_SESSIONS_PATH
  */
-export const AGENTS_SESSIONS_HREF: Href = '/(app)/(tabs)/(2_agents)';
+export const AGENTS_SESSIONS_HREF: Href = AGENTS_SESSIONS_PATH;
+
+/** The stored-session history page pushed from the sessions list. */
+export const AGENTS_SESSIONS_HISTORY_HREF: Href = `${AGENTS_SESSIONS_PATH}/history`;
 
 /**
  * The same sessions list, reached with an object href and an empty `params`.
@@ -20,7 +32,7 @@ export const AGENTS_SESSIONS_HREF: Href = '/(app)/(tabs)/(2_agents)';
  * actions that must preserve the route's params.
  */
 export const AGENTS_SESSIONS_INDEX_HREF = {
-  pathname: '/(app)/(tabs)/(2_agents)',
+  pathname: AGENTS_SESSIONS_PATH,
   params: {},
 } as const satisfies Href;
 

@@ -5,6 +5,7 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import { PROFILE_NAME_TAKEN_MESSAGE } from '@kilocode/app-shared/agent-profile';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import * as profileService from '@kilocode/cloud-agent-profile';
@@ -402,7 +403,7 @@ export const agentProfilesRouter = createTRPCRouter({
         if (isProfileNameUniqueConstraint(constraint)) {
           throw new TRPCError({
             code: 'CONFLICT',
-            message: 'A profile with this name already exists',
+            message: PROFILE_NAME_TAKEN_MESSAGE,
           });
         }
         if (isUniqueViolation(error)) {

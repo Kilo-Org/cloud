@@ -9,16 +9,39 @@ const {
 } = require('expo/config-plugins');
 
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+const HOME_WIDGET_CONTRACT = require('./home-widget-contract.json');
 const TARGET = 'ExpoWidgetsTarget';
 const GROUP = IOS_APP_CONTRACT.appGroupIdentifier;
 const KEYCHAIN = '$(AppIdentifierPrefix)com.kilocode.kiloapp.home-widget-refresh';
+const CONTRACT_FILE = 'HomeWidgetContract.swift';
 const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',
+  CONTRACT_FILE,
   'HomeWidgetAccessibilityLabel.swift',
   'HomeWidgetUts.swift',
   'HomeWidgetUtsPolicy.swift',
 ];
 const PROVIDER_FILE = 'HomeWidgetTimelineProvider.swift';
+
+function generateHomeWidgetContractSwift(contract = HOME_WIDGET_CONTRACT) {
+  const { widgetName, press } = contract;
+  return [
+    'import Foundation',
+    '',
+    '/// Generated from plugins/home-widget-contract.json by withHomeWidgetRefresh.js.',
+    '/// Keep the checked-in copy in sync; prebuild rewrites the widget target copy.',
+    'enum HomeWidgetContract {',
+    `  static let widgetName = ${JSON.stringify(widgetName)}`,
+    `  static let pendingActionKey = ${JSON.stringify(press.keys.action)}`,
+    `  static let pendingApprovalKey = ${JSON.stringify(press.keys.approval)}`,
+    `  static let pendingActionAtKey = ${JSON.stringify(press.keys.at)}`,
+    `  static let approveAction = ${JSON.stringify(press.actions.approve)}`,
+    `  static let newAgentAction = ${JSON.stringify(press.actions.newAgent)}`,
+    `  static let pendingActionTTL: Double = ${press.ttlMs}`,
+    '}',
+    '',
+  ].join('\n');
+}
 
 function integrateProvider(source) {
   if (source.includes('HomeWidgetTimelineProvider(name: name)')) return source;
@@ -93,16 +116,20 @@ module.exports = function withHomeWidgetRefresh(config) {
     cfg => {
       const root = path.join(cfg.modRequest.platformProjectRoot, TARGET);
       const module = path.join(cfg.modRequest.projectRoot, 'modules/home-widget-refresh/ios');
-      if (!fs.existsSync(path.join(root, 'ActiveAgentsWidget.swift')))
+      const widgetPath = path.join(root, `${HOME_WIDGET_CONTRACT.widgetName}.swift`);
+      if (!fs.existsSync(widgetPath))
         throw new Error('expo-widgets must generate its target before Home refresh');
       for (const file of MODULE_FILES) {
-        fs.copyFileSync(path.join(module, file), path.join(root, file));
+        if (file === CONTRACT_FILE) {
+          fs.writeFileSync(path.join(root, file), generateHomeWidgetContractSwift());
+        } else {
+          fs.copyFileSync(path.join(module, file), path.join(root, file));
+        }
       }
       fs.copyFileSync(
         path.join(module, 'WidgetExtension', PROVIDER_FILE),
         path.join(root, PROVIDER_FILE)
       );
-      const widgetPath = path.join(root, 'ActiveAgentsWidget.swift');
       fs.writeFileSync(widgetPath, integrateProvider(fs.readFileSync(widgetPath, 'utf8')));
       const infoPath = path.join(root, 'Info.plist');
       const info = plist.parse(fs.readFileSync(infoPath, 'utf8'));
@@ -141,3 +168,4 @@ module.exports = function withHomeWidgetRefresh(config) {
   });
 };
 module.exports.integrateProvider = integrateProvider;
+module.exports.generateHomeWidgetContractSwift = generateHomeWidgetContractSwift;

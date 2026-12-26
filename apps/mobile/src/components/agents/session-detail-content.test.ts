@@ -15,6 +15,7 @@ import { type Pressable } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  type AssistantMessage,
   type AssociatedPrData,
   type CloudAgentSessionId,
   type CloudStatus,
@@ -4073,6 +4074,49 @@ describe('session detail per-session auto-approve', () => {
     const contextSheet = view.renderer.root.findByType(SessionContextSheet);
     expect(contextSheet.props.info).toBeUndefined();
     expect(contextSheet.props.modelDisplay).toBe('DeepSeek V4.1 Flash 1017');
+    expect(contextSheet.props.providerDisplay).toBe('Kilo');
+  });
+
+  it('cleans an unmatched date-suffixed reported model id on the sheet', async () => {
+    goalMountOptions = { resolvedType: 'remote' };
+    const usageInfo: AssistantMessage = {
+      id: 'msg-usage',
+      sessionID: ROOT_ID,
+      role: 'assistant',
+      time: { created: 1_761_000_000_000 },
+      parentID: 'msg-usage-parent',
+      modelID: 'claude-sonnet-4-20260101',
+      providerID: 'kilo',
+      mode: 'code',
+      agent: 'build',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: {
+        total: 1024,
+        input: 1000,
+        output: 24,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    };
+    const usageMessage: StoredMessage = {
+      info: usageInfo,
+      parts: [],
+    };
+    const view = await mountDetails([usageMessage]);
+    await act(async () => {
+      view.store.set(view.manager.atoms.activeSessionType, 'remote');
+      view.store.set(view.manager.atoms.isReadOnly, false);
+      await Promise.resolve();
+    });
+    const metrics = view.renderer.root.findByProps({ testID: 'session-context-metrics' });
+    const metricsProps = metrics.props as { onPress: () => void };
+    await act(async () => {
+      metricsProps.onPress();
+      await Promise.resolve();
+    });
+    const contextSheet = view.renderer.root.findByType(SessionContextSheet);
+    expect(contextSheet.props.modelDisplay).toBe('claude-sonnet-4');
     expect(contextSheet.props.providerDisplay).toBe('Kilo');
   });
 

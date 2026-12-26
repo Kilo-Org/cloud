@@ -1,10 +1,11 @@
+import { EMAIL_VERIFICATION_CODE_LENGTH } from '@kilocode/app-shared/auth';
 import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/web-shared/lib/auth/constants';
 import { EMAIL_CODE_POLICY_DEFAULTS } from '@kilocode/web-shared/lib/auth/email-code-policy';
 
 export { SIGN_IN_METHOD_SSO_REQUIRED_ERROR };
 
 /** The number of digits in the code emailed before a sign-in method change. */
-export const SIGN_IN_METHOD_CHANGE_CODE_LENGTH = 6;
+export const SIGN_IN_METHOD_CHANGE_CODE_LENGTH = EMAIL_VERIFICATION_CODE_LENGTH;
 /** How long an account stays locked after too many wrong codes. */
 export const SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES = EMAIL_CODE_POLICY_DEFAULTS.lockoutMinutes;
 

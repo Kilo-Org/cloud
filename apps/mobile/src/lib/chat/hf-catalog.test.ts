@@ -193,6 +193,17 @@ describe('a Hugging Face model detail', () => {
     expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_K_M']);
   });
 
+  it('recognizes FP32 labels and filters files smaller than 4 bytes per parameter', () => {
+    const tree = [
+      file('Model-1B-FP32.gguf', 4_000_000_000, '1'),
+      file('Tiny-1B-FP32.gguf', 1_000_000_000, '2'),
+    ];
+    const detail = readModelDetail(info({ gguf: { total: 1_000_000_000 } }), tree);
+    expect(detail.quants.map(quant => quant.label)).toEqual(['FP32']);
+    expect(detail.quants[0]?.path).toBe('Model-1B-FP32.gguf');
+    expect(smallestDownloadBytes(tree, 1_000_000_000)).toBe(4_000_000_000);
+  });
+
   it('keeps every quantization of a repository that states no parameter count', () => {
     const detail = readModelDetail(info({ gguf: { context_length: 32_768 } }), [
       file('Model-Q4_0.gguf', 1_610_000_000, '1'),

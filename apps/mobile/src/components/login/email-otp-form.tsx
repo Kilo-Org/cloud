@@ -1,6 +1,10 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type TextInput, View } from 'react-native';
+import {
+  EMAIL_VERIFICATION_CODE_LENGTH,
+  EMAIL_VERIFICATION_CODE_PATTERN,
+} from '@kilocode/app-shared/auth';
 
 import { Button } from '@/components/ui/button';
 import { formFieldA11y } from '@/components/ui/form-field-a11y';
@@ -132,7 +136,7 @@ export function EmailOtpForm({
         keyboardType="number-pad"
         autoComplete="one-time-code"
         textContentType="oneTimeCode"
-        maxLength={6}
+        maxLength={EMAIL_VERIFICATION_CODE_LENGTH}
         onChangeText={value => {
           // The field keeps what was typed, but validation and the code sent to
           // the server work on ASCII: the sign-in code is issued in ASCII, and a
@@ -142,7 +146,7 @@ export function EmailOtpForm({
           // code that resend's reply did not replace.
           resendAttemptRef.current += 1;
           codeRef.current = digits;
-          setHasCompleteCode(/^\d{6}$/.test(digits));
+          setHasCompleteCode(EMAIL_VERIFICATION_CODE_PATTERN.test(digits));
           onCodeChange?.();
         }}
         accessibilityLabel={formFieldA11y({ label: t('login.signInCodeField'), required: true })}

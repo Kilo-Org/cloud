@@ -72,9 +72,9 @@ import {
   type InsightsRangeDays,
 } from '@/lib/coding-plans/admin-contract';
 import {
+  formatCodingPlanBillingDate,
   formatCodingPlanPrice,
   formatDateLabel,
-  formatLocalDateTimeLabel,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
 } from '@/components/subscriptions/helpers';
@@ -1289,10 +1289,10 @@ function SubscriptionsTable({
                 items.map(item => {
                   const displayStatus = getCodingPlanDisplayStatus(item);
                   const billingDate = getCodingPlanBillingDate(item);
-                  const formattedBillingDate =
-                    item.status === 'past_due'
-                      ? formatLocalDateTimeLabel(billingDate.date)
-                      : formatDateLabel(billingDate.date);
+                  const formattedBillingDate = formatCodingPlanBillingDate({
+                    status: item.status,
+                    date: billingDate.date,
+                  });
                   const canCancel = item.status === 'active' && !item.cancelAtPeriodEnd;
                   const canTerminate = item.status === 'active' || item.status === 'past_due';
                   const canExtend = item.status === 'active';

@@ -130,6 +130,13 @@ describe('audit report permission errors', () => {
     expect(isAuditReportPermissionError(null)).toBe(false);
   });
 
+  it('classifies serialized shape.data permission codes', () => {
+    const shaped = Object.assign(new TRPCClientError('Forbidden'), {
+      shape: { data: { code: 'FORBIDDEN' } },
+    });
+    expect(isAuditReportPermissionError(shaped)).toBe(true);
+  });
+
   it('never retries permission errors while retaining retries for transient failures', () => {
     expect(shouldRetryAuditReportQuery(0, clientError('UNAUTHORIZED'))).toBe(false);
     expect(shouldRetryAuditReportQuery(0, clientError('FORBIDDEN'))).toBe(false);

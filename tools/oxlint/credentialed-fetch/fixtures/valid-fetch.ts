@@ -1,5 +1,6 @@
 const url = 'https://example.test/resource';
 const token = 'test-token';
+const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
 const init: RequestInit = {};
 const baseHeaders = { accept: 'application/json' };
 
@@ -15,6 +16,7 @@ export async function safeFetches() {
   await fetch(url, { credentials: 'omit' });
   await fetch(url, { headers: { authorization: `Bearer ${token}` }, redirect: 'error' });
   await fetch(url, { headers: { authorization: `Bearer ${token}` }, redirect: 'manual' });
+  await fetch(url, { headers: { [CONTROL_TOKEN_HEADER]: token }, redirect: 'manual' });
   await fetch(url, {
     headers: { authorization: `Bearer ${token}` },
     redirect: token ? 'error' : 'manual',

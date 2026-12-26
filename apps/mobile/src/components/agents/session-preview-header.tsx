@@ -53,25 +53,18 @@ export function SessionPreviewHeaderMeta({
   /* Which status this header decides from. A live row is re-read every poll and
      wins outright, including when it reports no status: a finished row has no
      raise, so the header must not fall back to the status the target was opened
-     with. A preview that outlives its row carries the row's own status and
-     status time, and re-derives from those: the flag it was opened with may be
-     the `false` a held store reported, which would otherwise keep the state
-     label hidden after the store hydrated. A target that carries no status has
-     nothing to re-derive from and keeps its flag. */
+     with. A preview that outlives its row carries the row's own raw status and
+     status time, and re-derives its labels from those. */
   const previewStatus = liveRow ? liveRow.status : target.status;
   // The same raise identity the row uses: its own status time when it has one,
   // so an ack naming that exact raise is honoured here too.
-  const previewRaiseId = liveRow ? raiseId : (target.statusUpdatedAt ?? target.status ?? null);
+  const previewRaiseId = liveRow ? raiseId : (target.statusUpdatedAt ?? target.status);
   /* Derive the state kind and liveness once from the authoritative raw status.
      A finished status (terminal or null) means the session is no longer live
-     and shows no state label at all, so it never falls back to the status kind
-     or live flag the preview was opened with. A non-live preview keeps its
-     live flag, so a stored row never draws Working or Idle. A target that
-     carries no raw status keeps its open-time fields. */
+     and shows no state label at all, so it never falls back to the live flag
+     the preview was opened with. A non-live preview keeps its live flag, so a
+     stored row never draws Working or Idle. */
   const { needsInput, statusKind, live } = (() => {
-    if (previewStatus === undefined) {
-      return { needsInput: target.needsInput, statusKind: target.statusKind, live: target.live };
-    }
     if (previewStatus === null || isTerminalSessionStatus(previewStatus)) {
       return { needsInput: false, statusKind: null, live: false };
     }

@@ -854,6 +854,7 @@ export class BenchRunnerContainer extends Container<Env> {
           accept: 'text/event-stream',
         },
         body,
+        redirect: 'manual',
         signal: controller.signal,
       });
       const read = await readCapped(response, controller.signal);

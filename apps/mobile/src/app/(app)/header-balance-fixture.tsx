@@ -13,10 +13,11 @@ import { cn } from '@/lib/utils';
  * `?variant=cluster|back-only|no-back` (default `cluster`).
  *
  * `cluster` reproduces the Security Agent settings shape — a centered title
- * beside a Save-style 140dp trailing button and a back control — the
- * combination the fixed `centeredControls` mirror never covered. `back-only`
- * is the shipped combination the old mirror covered (regression guard);
- * `no-back` runs the row with no leading control at all.
+ * beside a back control and a two-control `SaveCluster` trailing cluster
+ * (compact icon slot plus fixed-width primary button, `headerRightWidth={110}`)
+ * — the combination the fixed `centeredControls` mirror never covered.
+ * `back-only` is the shipped combination the old mirror covered (regression
+ * guard); `no-back` runs the row with no leading control at all.
  *
  * The route stays reachable only through the dev fixture deep link (mapped in
  * `src/app/+native-intent.tsx`), and a release build redirects.

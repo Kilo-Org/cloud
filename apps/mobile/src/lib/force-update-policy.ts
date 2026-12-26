@@ -1,15 +1,13 @@
-import * as z from 'zod';
-
-import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import {
+  type AppMinimumVersions,
+  AppMinimumVersionsSchema,
+  isVersionBelow,
+} from '@kilocode/app-shared/app-version';
 
 export type ForceUpdateCheck = { ok: boolean; data: unknown };
 
-type MinVersionBody = { ios: string; android: string };
-
-const minVersionBodySchema = z.object({ ios: z.string(), android: z.string() });
-
-function parseMinVersionBody(data: unknown): MinVersionBody | undefined {
-  const result = minVersionBodySchema.safeParse(data);
+function parseMinVersionBody(data: unknown): AppMinimumVersions | undefined {
+  const result = AppMinimumVersionsSchema.safeParse(data);
   return result.success ? result.data : undefined;
 }
 

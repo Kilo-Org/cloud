@@ -4,6 +4,7 @@ import {
   ADMISSION_PLATFORMS,
   ADMISSION_RECOVERY_HINTS,
   ADMISSION_RECOVERY_UNKNOWN_KEY,
+  ADMISSION_REQUIRED,
   AdmissionChallengeRequestSchema,
   AdmissionChallengeResponseSchema,
   DEV_SENTINEL_PAYLOAD,
@@ -16,6 +17,10 @@ import {
 } from './native-auth-contract';
 
 describe('admission wire contract', () => {
+  it('keeps the admission-required wire error code literal', () => {
+    expect(ADMISSION_REQUIRED).toBe('ADMISSION_REQUIRED');
+  });
+
   it('keeps the wire dev sentinel literal', () => {
     expect(DEV_SENTINEL_PAYLOAD).toBe('native-admission-dev-sentinel');
   });

@@ -2,7 +2,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
 import { TriggersListScreen } from '@/components/cloud-triggers/triggers-list-screen';
-import { triggerScopeFromParam } from '@/lib/cloud-triggers/trigger-scope';
+import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 
 export default function TriggersRoute() {
   const { org } = useLocalSearchParams<{ org?: string }>();
@@ -13,5 +13,5 @@ export default function TriggersRoute() {
   // until the user leaves and re-enters the screen. Only the list carries the
   // key: the create and detail screens hold unsaved form state, which an
   // in-place language change would silently discard.
-  return <TriggersListScreen key={i18n.language} organizationId={triggerScopeFromParam(org)} />;
+  return <TriggersListScreen key={i18n.language} organizationId={normalizeOrgQueryParam(org)} />;
 }

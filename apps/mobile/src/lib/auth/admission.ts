@@ -4,6 +4,7 @@ import * as SecureStore from '@/lib/auth/secure-store';
 import { Platform } from 'react-native';
 import * as z from 'zod';
 import {
+  ADMISSION_REQUIRED,
   AdmissionChallengeResponseSchema,
   type AdmissionPayload,
   DEV_SENTINEL_PAYLOAD,
@@ -295,7 +296,7 @@ async function getAndroidAdmission(challenge: string): Promise<AdmissionPayload>
  * nothing.
  */
 export async function clearAttestKeyOnRefusal(errorCode: string | undefined): Promise<void> {
-  if (errorCode === 'ADMISSION_REQUIRED' && Platform.OS === 'ios') {
+  if (errorCode === ADMISSION_REQUIRED && Platform.OS === 'ios') {
     await SecureStore.deleteItemAsync(ATTEST_KEY_ID_KEY);
   }
 }

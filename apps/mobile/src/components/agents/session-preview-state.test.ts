@@ -21,8 +21,7 @@ const targetA: SessionPreviewTarget = {
   title: 'Fix login',
   initialRenameValue: 'Fix login',
   live: false,
-  statusKind: null,
-  needsInput: false,
+  status: null,
   totalCostMicrodollars: null,
 };
 
@@ -31,7 +30,7 @@ const targetB: SessionPreviewTarget = {
   sessionId: 'ses-b',
   title: 'Ship the preview',
   live: true,
-  statusKind: 'running',
+  status: 'running',
   totalCostMicrodollars: 12_345,
 };
 

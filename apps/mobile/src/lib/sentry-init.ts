@@ -3,7 +3,7 @@ import { isRunningInExpoGo } from 'expo';
 import { Platform } from 'react-native';
 
 import { API_BASE_URL, SENTRY_ENVIRONMENT, WEB_BASE_URL } from '@/lib/config';
-import { SENTRY_DSN } from '@/lib/sentry-dsn';
+import { SENTRY_BASE_OPTIONS } from '@/lib/sentry-dsn';
 import { sentryOptionsForConsent } from '@/lib/sentry-consent';
 import { applySentryContext } from '@/lib/sentry-context';
 import { resolveSentryEnvironment } from '@/lib/sentry-environment';
@@ -96,12 +96,10 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
   // takes a screenshot.
 
   Sentry.init({
-    dsn: SENTRY_DSN,
+    ...SENTRY_BASE_OPTIONS,
 
     enabled: true,
 
-    sendDefaultPii: false,
-    enableTombstone: true,
     // The tombstone integration covers native crashes on Android 12+ and the
     // NDK in-process handler duplicates it there. The handler's unwinder aborts
     // with std::bad_alloc on some devices while parsing /proc/self/maps
@@ -112,12 +110,6 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
     // source. The re-init closes the previous client, which closes the NDK
     // integration (sentry-java NdkIntegration.close -> SentryNdk.close).
     ...(Platform.OS === 'android' ? { enableNdk: androidApiLevel() < 31 } : {}),
-    enableMetricKit: true,
-    enableAppHangTracking: false,
-    // JS init restarts the native SDK with these options, so the native-only
-    // key of SENTRY_NATIVE_OPTIONS that keeps request URLs out of native crash
-    // events repeats here. View trees stay off through sentryOptionsForConsent.
-    enableNetworkBreadcrumbs: false,
 
     environment: resolveSentryEnvironment(SENTRY_ENVIRONMENT, __DEV__),
     ...sentryOptionsForConsent(optionalConsented),

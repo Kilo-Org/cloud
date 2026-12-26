@@ -4,9 +4,9 @@ import { TRIGGERS_LIST_ROUTE_NAME } from '@/lib/profile-route-stack';
 import { useRetireCoveredSource } from '@/lib/navigation/retire-covered-source';
 
 import { TriggerDetailScreen } from '@/components/cloud-triggers/trigger-detail-screen';
-import { triggerScopeFromParam } from '@/lib/cloud-triggers/trigger-scope';
 import { triggerDetailHref, triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
 import { useRepairTriggerRouteStack } from '@/lib/hooks/use-repair-trigger-route-stack';
+import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 import { parseParam } from '@/lib/route-params';
 
 export default function TriggerDetailRoute() {
@@ -15,7 +15,7 @@ export default function TriggerDetailRoute() {
     org?: string;
   }>();
   const triggerId = parseParam(rawTriggerId);
-  const organizationId = triggerScopeFromParam(org);
+  const organizationId = normalizeOrgQueryParam(org);
   if (triggerId === null) {
     return <InvalidRouteState backTo={triggersListHref(organizationId)} />;
   }

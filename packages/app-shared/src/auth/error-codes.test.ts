@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AUTH_ERROR_CODES, isAuthErrorCode } from './error-codes';
-import { PENDING_LINK_FAILURES } from './native-auth-contract';
+import { ADMISSION_REQUIRED, PENDING_LINK_FAILURES } from './native-auth-contract';
 import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from './sign-in-methods';
 
 describe('AUTH_ERROR_CODES', () => {
@@ -13,6 +13,7 @@ describe('AUTH_ERROR_CODES', () => {
   it('includes the pending-link failures and SSO-required wire code', () => {
     expect(AUTH_ERROR_CODES).toEqual(
       expect.arrayContaining([
+        ADMISSION_REQUIRED,
         PENDING_LINK_FAILURES.accountAlreadyLinked,
         PENDING_LINK_FAILURES.providerAlreadyLinked,
         PENDING_LINK_FAILURES.linkingFailed,

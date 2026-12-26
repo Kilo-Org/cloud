@@ -57,6 +57,13 @@ export const FEED_DO_RPC_MINT_TIMEOUT_MS = 500;
  */
 export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 650;
 
+/**
+ * Minimum time reserved for a list or lists object call and its native retry window
+ * (`MIN_STUB_RETRY_TIMEOUT_MS`) before an uncached DO RPC token mint may consume the object
+ * budget.
+ */
+export const FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS = 500;
+
 type Refused = { status: 'refused' };
 
 type Prepared =
@@ -156,9 +163,11 @@ async function mintDoRpcToken(
   const cached = doRpcTokens.get(key, startedAt);
   if (cached !== undefined) return cached;
   const remainingMs = totalDeadlineAt - Date.now();
-  if (remainingMs <= 0) return 'unavailable';
-  const mintBudgetMs =
-    target.method === 'head' ? remainingMs - FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS : remainingMs;
+  const reserveMs =
+    target.method === 'head'
+      ? FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS
+      : FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS;
+  const mintBudgetMs = remainingMs - reserveMs;
   if (mintBudgetMs <= 0) return 'unavailable';
   const minted = await mintDoRpcAuth(env, config, ctx, target, {
     nowMs: startedAt,

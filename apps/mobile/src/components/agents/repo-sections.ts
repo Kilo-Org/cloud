@@ -16,7 +16,7 @@ export type RepoOption = {
   repositoryUuid?: string;
 };
 
-export function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
+function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
   return {
     platform: repo.platform ?? 'github',
     fullName: repo.fullName,

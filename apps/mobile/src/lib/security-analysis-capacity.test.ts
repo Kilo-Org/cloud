@@ -21,6 +21,39 @@ describe('Security Agent analysis capacity state', () => {
     ).toBe('full');
   });
 
+  it('prefers the server decision over the raw counters when both are present', () => {
+    expect(
+      getSecurityAnalysisCapacityState({
+        ...idle,
+        canStartAnalysis: true,
+        runningCount: 3,
+        concurrencyLimit: 3,
+      })
+    ).toBe('available');
+    expect(
+      getSecurityAnalysisCapacityState({
+        ...idle,
+        canStartAnalysis: false,
+        runningCount: 0,
+        concurrencyLimit: 3,
+      })
+    ).toBe('full');
+  });
+
+  it('accepts a server decision without both counters', () => {
+    expect(getSecurityAnalysisCapacityState({ ...idle, canStartAnalysis: true })).toBe('available');
+    expect(getSecurityAnalysisCapacityState({ ...idle, canStartAnalysis: false })).toBe('full');
+  });
+
+  it('falls back to the counters when an older server omits the decision', () => {
+    expect(
+      getSecurityAnalysisCapacityState({ ...idle, runningCount: 0, concurrencyLimit: 3 })
+    ).toBe('available');
+    expect(
+      getSecurityAnalysisCapacityState({ ...idle, runningCount: 3, concurrencyLimit: 3 })
+    ).toBe('full');
+  });
+
   it('reports full when the owner already exceeds the limit', () => {
     // A lowered limit (or a cap change mid-flight) can leave more analyses
     // running than the limit allows; the action must stay blocked either way.

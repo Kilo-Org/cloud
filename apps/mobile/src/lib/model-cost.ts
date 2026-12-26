@@ -1,7 +1,7 @@
+import { type OpenRouterCatalogPricing } from '@kilocode/app-shared/model-variants';
+
 import { i18n } from '@/i18n';
 import { formatNumber, formatPrefixedMoney } from '@/lib/format';
-
-export type ModelPricing = { prompt?: string; completion?: string };
 
 function formatSide(pricePerTokenStr: string | undefined): string | null {
   if (pricePerTokenStr === undefined) {
@@ -26,7 +26,7 @@ function formatSide(pricePerTokenStr: string | undefined): string | null {
 }
 
 /** Visible per-1M-token cost for picker rows. null = hide the cost line. */
-export function formatModelCostPer1M(pricing: ModelPricing | undefined): string | null {
+export function formatModelCostPer1M(pricing: OpenRouterCatalogPricing | undefined): string | null {
   if (!pricing) {
     return null;
   }
@@ -54,7 +54,7 @@ export function formatModelCostPer1M(pricing: ModelPricing | undefined): string 
 export function modelPickerCostLabel(option: {
   isFree?: boolean;
   hasUserByokAvailable?: boolean;
-  pricing?: ModelPricing;
+  pricing?: OpenRouterCatalogPricing;
 }): string | null {
   if (option.isFree === true || option.hasUserByokAvailable === true) {
     return null;

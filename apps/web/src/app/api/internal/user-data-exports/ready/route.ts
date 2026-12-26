@@ -6,10 +6,9 @@ import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendUserDataExportReadyEmail } from '@kilocode/web-shared/lib/email';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
-import { markDelivery, markRetryableDelivery } from './delivery-state';
+import { markDelivery, markRetryableDelivery, MAX_EMAIL_ATTEMPTS } from './delivery-state';
 
 const BodySchema = z.object({ exportId: z.string().uuid() }).strict();
-const MAX_EMAIL_ATTEMPTS = 4;
 const executeDeliveryState = (query: ReturnType<typeof sql>) =>
   db.execute<{ id: string }>(query).then(result => ({ rows: result.rows }));
 

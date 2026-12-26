@@ -1097,7 +1097,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `PAGES_SLACK_TEAM_ID` | `worker:pages` | — | `TB84ZLMDM` | Cloudflare Worker Wrangler non-secret variable `PAGES_SLACK_TEAM_ID`. |
 | `PAGES_SOCIAL_CARD` | `worker:pages` | — | `brand/social-card-bd333d89160d.png` | Cloudflare Worker Wrangler non-secret variable `PAGES_SOCIAL_CARD`. |
 | `PAT_LOOKUP_CONNECTIONS` | `worker:uts` | — | `32` | Cloudflare Worker Wrangler non-secret variable `PAT_LOOKUP_CONNECTIONS`. |
-| `POSTGRES_CONNECT_TIMEOUT` | `vercel:kilocode-ai-gateway` | — | `10000` | Production non-secret Vercel config for POSTGRES_CONNECT_TIMEOUT. |
+| `POSTGRES_CONNECT_TIMEOUT` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `10000` | Production non-secret Vercel config for POSTGRES_CONNECT_TIMEOUT. |
 | `POSTHOG_API_KEY` | `eas:shared` | — | `phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z` | Public PostHog project key for mobile analytics ingestion. |
 | `POSTHOG_ENVIRONMENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `141915` | Production non-secret Vercel config for POSTHOG_ENVIRONMENT_ID. |
 | `PREVIEW_HOST_SUFFIX` | `worker:cloud-agent-next` | — | `cloud-agent.kiloapps.ai` | Cloudflare Worker Wrangler non-secret variable `PREVIEW_HOST_SUFFIX`. |

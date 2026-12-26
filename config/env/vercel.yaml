@@ -708,6 +708,7 @@ vars:
     production: '10000'
     targets:
       - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
   POSTHOG_ENVIRONMENT_ID:
     description: Production non-secret Vercel config for POSTHOG_ENVIRONMENT_ID.
     production: '141915'

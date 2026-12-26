@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadManifest, ManifestLoadError } from './load';
 
@@ -602,5 +603,26 @@ vars:
     expect(() => loadManifest(path.join(repoOverLimitDir, 'env.yaml'))).toThrow(
       /500-variable quota/
     );
+  });
+});
+
+describe('committed web env parity', () => {
+  it('does not duplicate variables managed for vercel:kilocode-app', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    const manifest = loadManifest(path.join(repoRoot, 'config/env'));
+    const managedKeys = new Set(
+      manifest.targets.get('vercel:kilocode-app')?.production.keys() ?? []
+    );
+    expect(managedKeys.size).toBeGreaterThan(0);
+
+    const envFile = fs.readFileSync(path.join(repoRoot, 'apps/web/.env'), 'utf8');
+    const duplicateKeys = envFile
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line.length > 0 && !line.startsWith('#'))
+      .map(line => line.split('=', 1)[0]?.trim() ?? '')
+      .filter(key => key.length > 0 && managedKeys.has(key));
+
+    expect(duplicateKeys).toEqual([]);
   });
 });

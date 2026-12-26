@@ -242,13 +242,49 @@ describe('buildGitHubInstallOutcomeAlert (C13 outcome states)', () => {
       'install_state_user_mismatch',
       'not_installation_admin',
       'installation_already_claimed',
+      'shared_installation_disabled',
+      'incompatible_workflow',
       'installation_unavailable',
       'multiple_installations_disabled',
+      'installation_start_refused',
     ] as const) {
       const alert = buildGitHubInstallOutcomeAlert({ kind: 'error', code }, () => undefined);
       expect(alert?.buttons).toEqual([{ text: 'Back' }]);
       expect(alert?.buttons[0]?.onPress).toBeUndefined();
     }
+    expect(
+      buildGitHubInstallOutcomeAlert(
+        { kind: 'error', code: 'shared_installation_disabled' },
+        () => undefined
+      )
+    ).toEqual({
+      title: 'Cannot complete installation',
+      message:
+        'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
+      buttons: [{ text: 'Back' }],
+    });
+    expect(
+      buildGitHubInstallOutcomeAlert(
+        { kind: 'error', code: 'incompatible_workflow' },
+        () => undefined
+      )
+    ).toEqual({
+      title: 'Cannot complete installation',
+      message:
+        'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
+      buttons: [{ text: 'Back' }],
+    });
+    expect(
+      buildGitHubInstallOutcomeAlert(
+        { kind: 'error', code: 'installation_start_refused' },
+        () => undefined
+      )
+    ).toEqual({
+      title: 'Cannot complete installation',
+      message:
+        'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.',
+      buttons: [{ text: 'Back' }],
+    });
     expect(
       buildGitHubInstallOutcomeAlert(
         { kind: 'error', code: 'install_state_user_mismatch' },
@@ -424,6 +460,26 @@ describe('Agents tab return-outcome rendering', () => {
     expect(alertMock).toHaveBeenCalledWith(
       'Cannot complete installation',
       'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.',
+      [{ text: 'Back' }],
+      { cancelable: true }
+    );
+    const backButton = lastAlertButtons()?.[0];
+    expect(backButton?.text).toBe('Back');
+    expect(backButton?.onPress).toBeUndefined();
+    expect(getGitHubInstallReturnOutcome()).toBeNull();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('shared refusal state: mounted alert offers Back and never retry', () => {
+    setGitHubInstallReturnOutcome({ kind: 'error', code: 'shared_installation_disabled' });
+    const renderer = mountRoute();
+
+    expect(alertMock).toHaveBeenCalledTimes(1);
+    expect(alertMock).toHaveBeenCalledWith(
+      'Cannot complete installation',
+      'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
       [{ text: 'Back' }],
       { cancelable: true }
     );

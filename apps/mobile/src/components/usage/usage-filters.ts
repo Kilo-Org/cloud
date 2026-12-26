@@ -1,109 +1,35 @@
 import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
+import {
+  createEmptyUsageFilters,
+  pickUsageFiltersInput,
+  USAGE_FILTER_KEYS,
+  USAGE_UI_DIMENSIONS,
+  type UsageFilterDirection,
+  usageFilterKeyFor,
+  type UsageFilters,
+  type UsageUiDimension,
+} from '@kilocode/app-shared/utils';
 
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
 
 import { foldForSearch } from '../../i18n/fold-for-search';
+
+export type { UsageFilterDirection, UsageFilters };
 
 /**
  * The dimensions the usage analytics dashboard can filter by. User filtering is
  * only meaningful for an organization-wide reader; `dimensionsForScope` keeps
  * it out of personal and self views.
  */
-export type UsageDimension =
-  | 'feature'
-  | 'model'
-  | 'mode'
-  | 'inferenceProvider'
-  | 'project'
-  | 'user';
+export type UsageDimension = UsageUiDimension;
 
-export type UsageFilterDirection = 'include' | 'exclude';
+export { EMPTY_USAGE_FILTERS } from '@kilocode/app-shared/utils';
 
-/** The same twelve filter lists the web dashboard forwards to tRPC. */
-export type UsageFilters = {
-  features: string[];
-  excludedFeatures: string[];
-  models: string[];
-  excludedModels: string[];
-  modes: string[];
-  excludedModes: string[];
-  userIds: string[];
-  excludedUserIds: string[];
-  inferenceProviders: string[];
-  excludedInferenceProviders: string[];
-  projects: string[];
-  excludedProjects: string[];
-};
+const PERSONAL_DIMENSIONS: readonly UsageDimension[] = USAGE_UI_DIMENSIONS.filter(
+  dimension => dimension !== 'user'
+);
 
-type FilterKey = keyof UsageFilters;
-
-type UsageAnalyticsFilterInput = Partial<Record<FilterKey, string[]>>;
-
-const DIMENSION_FILTER_KEYS = {
-  feature: { include: 'features', exclude: 'excludedFeatures' },
-  model: { include: 'models', exclude: 'excludedModels' },
-  mode: { include: 'modes', exclude: 'excludedModes' },
-  user: { include: 'userIds', exclude: 'excludedUserIds' },
-  inferenceProvider: { include: 'inferenceProviders', exclude: 'excludedInferenceProviders' },
-  project: { include: 'projects', exclude: 'excludedProjects' },
-} as const satisfies Record<UsageDimension, Readonly<{ include: FilterKey; exclude: FilterKey }>>;
-
-const FILTER_KEYS = [
-  'features',
-  'excludedFeatures',
-  'models',
-  'excludedModels',
-  'modes',
-  'excludedModes',
-  'userIds',
-  'excludedUserIds',
-  'inferenceProviders',
-  'excludedInferenceProviders',
-  'projects',
-  'excludedProjects',
-] as const satisfies readonly FilterKey[];
-
-/** Chip order: the web dashboard's field order, with include before exclude. */
-const DIMENSION_ORDER: readonly UsageDimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'inferenceProvider',
-  'project',
-];
-
-const PERSONAL_DIMENSIONS: readonly UsageDimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'inferenceProvider',
-  'project',
-];
-
-const ORG_WIDE_DIMENSIONS: readonly UsageDimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'inferenceProvider',
-  'project',
-];
-
-export const EMPTY_USAGE_FILTERS: UsageFilters = {
-  features: [],
-  excludedFeatures: [],
-  models: [],
-  excludedModels: [],
-  modes: [],
-  excludedModes: [],
-  userIds: [],
-  excludedUserIds: [],
-  inferenceProviders: [],
-  excludedInferenceProviders: [],
-  projects: [],
-  excludedProjects: [],
-};
+const ORG_WIDE_DIMENSIONS: readonly UsageDimension[] = USAGE_UI_DIMENSIONS;
 
 export type ActiveUsageFilter = {
   dimension: UsageDimension;
@@ -123,40 +49,28 @@ export function usageScopeKey(scope: UsageScope): string {
     : `organization:${scope.organizationId}:${scope.orgWide ? 'all' : 'self'}`;
 }
 
-/** The filter-list key one dimension and direction writes into. */
-function filterKeyFor(dimension: UsageDimension, direction: UsageFilterDirection): FilterKey {
-  return DIMENSION_FILTER_KEYS[dimension][direction];
-}
-
 /** The filter lists the server accepts for the active dimension filters. */
 export function filterValuesFor(
   filters: UsageFilters,
   dimension: UsageDimension,
   direction: UsageFilterDirection
 ): readonly string[] {
-  return filters[filterKeyFor(dimension, direction)];
+  return filters[usageFilterKeyFor(dimension, direction)];
 }
 
 /** The tRPC input fragment for the active filters, omitting empty lists. */
 export function toUsageAnalyticsFilterInput(filters: UsageFilters) {
-  const input: UsageAnalyticsFilterInput = {};
-  for (const key of FILTER_KEYS) {
-    const values = filters[key];
-    if (values.length > 0) {
-      input[key] = values;
-    }
-  }
-  return input;
+  return pickUsageFiltersInput(filters);
 }
 
 export function hasActiveUsageFilters(filters: UsageFilters): boolean {
-  return FILTER_KEYS.some(key => filters[key].length > 0);
+  return USAGE_FILTER_KEYS.some(key => filters[key].length > 0);
 }
 
 /** Every active filter in stable order, for the active chip row. */
 export function activeUsageFilters(filters: UsageFilters): ActiveUsageFilter[] {
   const active: ActiveUsageFilter[] = [];
-  for (const dimension of DIMENSION_ORDER) {
+  for (const dimension of USAGE_UI_DIMENSIONS) {
     for (const direction of ['include', 'exclude'] as const) {
       for (const value of filterValuesFor(filters, dimension, direction)) {
         active.push({ dimension, direction, value });
@@ -174,7 +88,7 @@ export function addUsageFilter(
   direction: UsageFilterDirection,
   value: string
 ): UsageFilters {
-  const key = filterKeyFor(dimension, direction);
+  const key = usageFilterKeyFor(dimension, direction);
   const existing = filters[key];
   if (existing.includes(value)) {
     return filters;
@@ -193,7 +107,7 @@ export function removeUsageFilter(
   direction: UsageFilterDirection,
   value: string
 ): UsageFilters {
-  const key = filterKeyFor(dimension, direction);
+  const key = usageFilterKeyFor(dimension, direction);
   const existing = filters[key];
   if (!existing.includes(value)) {
     return filters;
@@ -206,20 +120,7 @@ export function removeUsageFilter(
 }
 
 export function clearUsageFilters(): UsageFilters {
-  return {
-    features: [],
-    excludedFeatures: [],
-    models: [],
-    excludedModels: [],
-    modes: [],
-    excludedModes: [],
-    userIds: [],
-    excludedUserIds: [],
-    inferenceProviders: [],
-    excludedInferenceProviders: [],
-    projects: [],
-    excludedProjects: [],
-  };
+  return createEmptyUsageFilters();
 }
 
 /**

@@ -1,5 +1,7 @@
 import * as z from 'zod';
 
+import { USAGE_DIMENSION_FILTER_FIELDS } from '@kilocode/app-shared/utils';
+
 /**
  * Upper bound on the orgs in an "All Organizations" aggregate (a parent plus
  * its children). Bounds this caller-controlled input so it cannot generate an
@@ -170,22 +172,10 @@ const FiltersShape = {
 
 /**
  * The include/exclude filter field names on `UsageAnalyticsFiltersSchema` for
- * every router dimension. Readers and writers of usage filters derive their
- * keys from this mapping so a new dimension cannot leave one surface behind.
+ * every router dimension, re-exported from the shared mapping. The `satisfies`
+ * check keeps the router schema aligned with every shared dimension.
  */
-export const DIMENSION_FILTER_FIELDS = {
-  feature: { include: 'features', exclude: 'excludedFeatures' },
-  model: { include: 'models', exclude: 'excludedModels' },
-  autoModel: { include: 'autoModels', exclude: 'excludedAutoModels' },
-  mode: { include: 'modes', exclude: 'excludedModes' },
-  provider: { include: 'providers', exclude: 'excludedProviders' },
-  inferenceProvider: {
-    include: 'inferenceProviders',
-    exclude: 'excludedInferenceProviders',
-  },
-  project: { include: 'projects', exclude: 'excludedProjects' },
-  user: { include: 'userIds', exclude: 'excludedUserIds' },
-} as const satisfies Record<
+export const DIMENSION_FILTER_FIELDS = USAGE_DIMENSION_FILTER_FIELDS satisfies Record<
   Dimension,
   {
     include: keyof typeof FiltersShape;

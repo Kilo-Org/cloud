@@ -1,4 +1,9 @@
 import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
+import {
+  createEmptyUsageFilters,
+  USAGE_FILTER_KEYS,
+  USAGE_UI_DIMENSIONS,
+} from '@kilocode/app-shared/utils';
 import { type Href } from 'expo-router';
 import { z } from 'zod';
 
@@ -54,15 +59,6 @@ export const DEFAULT_USAGE_TABLE_SORT: UsageTableSort = {
 /** The server's row cap for one table read; reaching it means the result may be truncated. */
 export const USAGE_TABLE_ROW_LIMIT = 10_000;
 
-const USAGE_DIMENSIONS: readonly UsageDimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'inferenceProvider',
-  'project',
-];
-
 const EncodedUsageFiltersSchema = z.record(z.string(), z.array(z.string()));
 
 function firstQueryValue(value: string | string[] | undefined): string | undefined {
@@ -84,24 +80,18 @@ function parseDimension(value: string | undefined): UsageBreakdownDimension {
   if (value === 'provider') {
     return 'inferenceProvider';
   }
-  return USAGE_DIMENSIONS.find(candidate => candidate === value) ?? 'none';
+  return USAGE_UI_DIMENSIONS.find(candidate => candidate === value) ?? 'none';
 }
 
 function filtersFromRecord(record: Record<string, string[]>): UsageFilters {
-  return {
-    features: record.features ?? [],
-    excludedFeatures: record.excludedFeatures ?? [],
-    models: record.models ?? [],
-    excludedModels: record.excludedModels ?? [],
-    modes: record.modes ?? [],
-    excludedModes: record.excludedModes ?? [],
-    userIds: record.userIds ?? [],
-    excludedUserIds: record.excludedUserIds ?? [],
-    inferenceProviders: record.inferenceProviders ?? [],
-    excludedInferenceProviders: record.excludedInferenceProviders ?? [],
-    projects: record.projects ?? [],
-    excludedProjects: record.excludedProjects ?? [],
-  };
+  const filters = createEmptyUsageFilters();
+  for (const key of USAGE_FILTER_KEYS) {
+    const values = record[key];
+    if (values !== undefined) {
+      filters[key] = values;
+    }
+  }
+  return filters;
 }
 
 function parseFiltersJson(candidate: string): UsageFilters | null {

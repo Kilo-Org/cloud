@@ -1,7 +1,13 @@
-import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
+import {
+  createEmptyUsageFilters,
+  pickUsageFiltersInput,
+  usageFilterKeyFor,
+  type UsageFilterKey,
+  type UsageFilters,
+} from '@kilocode/app-shared/utils';
+
 import type { DateRange } from './date-range';
 import {
-  USAGE_DIMENSIONS,
   type AccountFilter,
   type CostSource,
   type Dimension,
@@ -10,31 +16,16 @@ import {
   type MetricKey,
 } from './types';
 
-export type UsageFilterKey = {
-  [D in Dimension]:
-    | (typeof DIMENSION_FILTER_FIELDS)[D]['include']
-    | (typeof DIMENSION_FILTER_FIELDS)[D]['exclude'];
-}[Dimension];
+export type { UsageFilterKey, UsageFilters };
 
-export type UsageFilters = { [K in UsageFilterKey]: string[] };
-
-export const EMPTY_FILTERS: UsageFilters = Object.fromEntries(
-  USAGE_DIMENSIONS.flatMap((dimension): [UsageFilterKey, string[]][] => {
-    const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
-    return [
-      [include, []],
-      [exclude, []],
-    ];
-  })
-) as UsageFilters;
+export const EMPTY_FILTERS: UsageFilters = createEmptyUsageFilters();
 
 /** The filter key a dimension and direction read or write. */
 export function filterKeyForDimension(
   dimension: Dimension,
   direction: FilterDirection
 ): UsageFilterKey {
-  const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
-  return direction === 'include' ? include : exclude;
+  return usageFilterKeyFor(dimension, direction);
 }
 
 export type PersonalScope = 'personal-only' | 'include-orgs';
@@ -90,16 +81,7 @@ export function accountTypeOf(filter: AccountFilter | undefined) {
 
 /** The non-empty filter lists in the shape the usageAnalytics inputs accept. */
 export function pickFiltersInput(filters: UsageFilters) {
-  const nonEmpty = (arr: string[]) => (arr.length > 0 ? arr : undefined);
-  return Object.fromEntries(
-    USAGE_DIMENSIONS.flatMap((dimension): [UsageFilterKey, string[] | undefined][] => {
-      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
-      return [
-        [include, nonEmpty(filters[include])],
-        [exclude, nonEmpty(filters[exclude])],
-      ];
-    })
-  ) as { [K in UsageFilterKey]?: string[] };
+  return pickUsageFiltersInput(filters);
 }
 
 /**

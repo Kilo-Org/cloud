@@ -15,6 +15,7 @@ import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
 } from '@/components/agents/new-session-repository-state';
+import { findRepositoryBySelectionKey } from '@/lib/repo-key';
 import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
 import {
@@ -535,11 +536,7 @@ export function NewSessionScreenBody() {
     if (!selectedRepo) {
       return null;
     }
-    return (
-      repositories.find(
-        repository => `${repository.platform}:${repository.fullName}` === selectedRepo
-      ) ?? null
-    );
+    return findRepositoryBySelectionKey(repositories, selectedRepo) ?? null;
   }, [repositories, selectedRepo]);
 
   // The cloud environment of this repository: the environments that contain

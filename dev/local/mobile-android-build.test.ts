@@ -85,6 +85,7 @@ test('Android fingerprint skips only Expo extra beyond defaults', () => {
     'modules/**/*.test.ts',
     'modules/kilo-ssh/rust/target/**',
     'modules/kilo-ssh/android/src/main/jniLibs/**',
+    'modules/kilo-ssh/android/src/generated/java/**',
     'modules/kilo-ssh/android/src/main/java/ai/kilo/reactnativessh/uniffi/**',
     'modules/kilo-ssh/ios/Generated/**',
     'modules/kilo-ssh/ios/Frameworks/**',

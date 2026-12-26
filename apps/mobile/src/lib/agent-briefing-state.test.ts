@@ -1,5 +1,9 @@
 /* eslint-disable max-lines -- the briefing state helpers and their safeguards share one contract suite. */
 import { type BriefingReport } from '@kilocode/app-shared/agent-briefing';
+import {
+  ORGANIZATION_ROLES,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -98,6 +102,13 @@ describe('visibleHomeBriefing', () => {
 });
 
 describe('briefing context access', () => {
+  it('keeps readable organizations aligned with the shared session access roles', () => {
+    const memberships = ORGANIZATION_ROLES.map(role => ({ organizationId: role, role }));
+    expect(readableBriefingOrganizationIds(memberships)).toEqual([
+      ...ORGANIZATION_SESSION_ACCESS_ROLES,
+    ]);
+  });
+
   it('rejects billing-only membership after a role downgrade while the organization ID remains', () => {
     const before = readableBriefingOrganizationIds([{ organizationId: 'org-1', role: 'member' }]);
     const after = readableBriefingOrganizationIds([
@@ -107,6 +118,13 @@ describe('briefing context access', () => {
     expect(after).toEqual([]);
     expect(canReadBriefingContext('org-1', true, after)).toBe(false);
     expect(before.some(id => !after.includes(id))).toBe(true);
+  });
+
+  it('excludes organization roles outside the shared session access allow-list', () => {
+    const futureRole = 'future_role' as (typeof ORGANIZATION_ROLES)[number];
+    expect(
+      readableBriefingOrganizationIds([{ organizationId: 'org-1', role: futureRole }])
+    ).toEqual([]);
   });
 
   it('refuses cached personal and organization content during sign-out', () => {

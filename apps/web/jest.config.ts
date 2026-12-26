@@ -10,6 +10,7 @@ const isDevLocalTestRun = process.argv.some(arg => arg.includes('/dev/local/'));
 // Only node:test files that use the subset emulated by the Jest node:test mock.
 const devLocalJestCompatibleTests = [
   '<rootDir>/../../dev/local/env-sync/parse.test.ts',
+  '<rootDir>/../../dev/local/mobile-android-build.test.ts',
   '<rootDir>/../../dev/local/mobile-env.test.ts',
   '<rootDir>/../../dev/local/runner-compose-env.test.ts',
   '<rootDir>/../../dev/local/tunnel-health.test.ts',

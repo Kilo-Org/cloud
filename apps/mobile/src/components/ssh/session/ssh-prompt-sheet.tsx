@@ -18,6 +18,7 @@ import {
 } from '@/lib/ssh/session/manager';
 import { needsPrompt, type SshSessionPhase } from '@/lib/ssh/session/types';
 import { useSshSession } from '@/lib/ssh/session/use-sessions';
+import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 
@@ -93,11 +94,12 @@ function HostKeyForm({
   phase: Extract<SshSessionPhase, { kind: 'awaiting-host-key' }>;
 }>) {
   const { t } = useTranslation();
+  const headerTopInset = useFormSheetHeaderTopInset();
   const { hostKey } = phase;
 
   return (
     <PickerSheet
-      topInset="android-window-top"
+      topInset={headerTopInset}
       title={t('ssh.session.hostKeyTitle')}
       // The header carries no decision here: both answers are body buttons, so
       // a header submit, if one is ever rendered, refuses the key.
@@ -162,6 +164,7 @@ function SecretForm({
   phase: Extract<SshSessionPhase, { kind: 'awaiting-password' | 'awaiting-passphrase' }>;
 }>) {
   const { t } = useTranslation();
+  const headerTopInset = useFormSheetHeaderTopInset();
   const value = useRef('');
   const password = phase.kind === 'awaiting-password';
   const title = password ? t('ssh.editor.password') : t('ssh.session.passphraseTitle');
@@ -181,7 +184,7 @@ function SecretForm({
 
   return (
     <PickerSheet
-      topInset="android-window-top"
+      topInset={headerTopInset}
       title={title}
       doneLabel={password ? t('common.connect') : t('ssh.session.unlock')}
       onDone={submit}
@@ -234,6 +237,7 @@ function PromptsForm({
   hostLabel: string;
 }>) {
   const { t } = useTranslation();
+  const headerTopInset = useFormSheetHeaderTopInset();
   const answers = useRef<string[]>(phase.prompts.prompts.map(() => ''));
   const serverName = phase.prompts.name.trim();
   const serverInstructions = phase.prompts.instructions.trim();
@@ -256,7 +260,7 @@ function PromptsForm({
 
   return (
     <PickerSheet
-      topInset="android-window-top"
+      topInset={headerTopInset}
       title={t('ssh.session.promptTitle')}
       eyebrow={attribution}
       doneLabel={t('ssh.session.promptsSubmit')}

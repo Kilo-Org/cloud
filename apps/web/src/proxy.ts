@@ -76,8 +76,9 @@ function isValidFlightSegment(segment: unknown): boolean {
 
 /**
  * Mirrors Next's `flightRouterStateSchema` (`next/dist/server/app-render/types.js`), which
- * Next validates for an RSC request's `next-router-state-tree` header and throws on
- * mismatch, so a malformed header would otherwise surface as an unhandled HTTP 500.
+ * Next validates whenever a request carries a `next-router-state-tree` header (not only
+ * when `rsc` is `1`) and throws on mismatch, so a malformed header would otherwise
+ * surface as an unhandled HTTP 500.
  * Array parallel routes are rejected too: a FlightRouterState parallelRoutes map is a
  * keyed object, never an array.
  */
@@ -161,12 +162,14 @@ function hasForeignReferer(request: NextRequest, secFetchSite: string | null): b
 }
 
 function isForeignOrMalformedRscRequest(request: NextRequest): boolean {
+  const routerStateHeader = request.headers.get('next-router-state-tree');
+  if (routerStateHeader !== null && !isValidFlightRouterStateHeader(routerStateHeader)) {
+    return true;
+  }
   if (request.headers.get('rsc') !== '1') return false;
   const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? null;
   if (secFetchSite === 'same-site' || secFetchSite === 'cross-site') return true;
-  if (hasForeignReferer(request, secFetchSite)) return true;
-  const routerStateHeader = request.headers.get('next-router-state-tree');
-  return routerStateHeader !== null && !isValidFlightRouterStateHeader(routerStateHeader);
+  return hasForeignReferer(request, secFetchSite);
 }
 
 export function baseProxy(request: NextRequest) {

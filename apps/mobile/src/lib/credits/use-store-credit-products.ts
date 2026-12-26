@@ -12,9 +12,8 @@ import {
 } from './store-products';
 import {
   getAuthoredProductsErrorMessageKey,
+  getStoreUnavailableCopyKeys,
   loadStoreCreditProducts,
-  STORE_FAILURE_KEY,
-  STORE_FAILURE_PLAY_KEY,
 } from './store-products-loader';
 
 const STORE_CREDIT_PRODUCTS_STALE_TIME_MS = 5 * 60 * 1000;
@@ -107,8 +106,7 @@ export function useStoreCreditProducts(options: StoreCreditProductsOptions) {
   // screen read, so the storefront the loader asks and the store name the
   // banner shows can never come from two different platform branches.
   const storefront = getCreditStorefront();
-  const storeConnectionTimeoutKey =
-    storefront === 'play' ? STORE_FAILURE_PLAY_KEY : STORE_FAILURE_KEY;
+  const storeConnectionTimeoutKey = getStoreUnavailableCopyKeys(storefront).failureBodyKey;
 
   const productsQuery = useQuery({
     queryKey: creditStoreProductsKey(userId),

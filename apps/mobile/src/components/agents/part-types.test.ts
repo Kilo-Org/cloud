@@ -15,7 +15,6 @@ import {
   humanTextParts,
   isPartStreaming,
   isPatchPart,
-  isSnapshotProgressPart,
   shouldRenderReasoningPart,
   withoutReasoningParts,
 } from './part-types';
@@ -79,28 +78,6 @@ function makeFilePart(): FilePart {
 function storedMessage(id: string, parts: StoredMessage['parts']): StoredMessage {
   return { info: assistantMessage(id).info, parts };
 }
-
-describe('isSnapshotProgressPart', () => {
-  it('is true for a synthetic text part whose text includes Initializing snapshot', () => {
-    const part = makeTextPart('⠋ Initializing snapshot…', true);
-    expect(isSnapshotProgressPart(part)).toBe(true);
-  });
-
-  it('is false for the same text when not synthetic', () => {
-    const part = makeTextPart('⠋ Initializing snapshot…', false);
-    expect(isSnapshotProgressPart(part)).toBe(false);
-  });
-
-  it('is false for a synthetic text part with other content', () => {
-    const part = makeTextPart('Hello from the agent', true);
-    expect(isSnapshotProgressPart(part)).toBe(false);
-  });
-
-  it('is false for non-text parts', () => {
-    const part = makeReasoningPart('thinking');
-    expect(isSnapshotProgressPart(part)).toBe(false);
-  });
-});
 
 describe('humanTextParts', () => {
   const contextText =

@@ -19,9 +19,10 @@ import {
   reviseKFactoryDocument,
   reviseKFactoryDocumentInputSchema,
 } from './documents';
+import { hashKFactoryRequest } from './idempotency';
 import { readKFactoryJournalPage } from './journal';
 import { applyKFactoryMigrations } from './migrate';
-import { contentVersions, documents } from './schema';
+import { contentVersions, documents, idempotencyRecords } from './schema';
 import { createKFactoryTask, reviseKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
 import { prdDrivenWorkflow, quickFixWorkflow } from './workflows.fixture';
@@ -1163,11 +1164,18 @@ describe('KFactory task documents with real PostgreSQL', () => {
       input: createInput,
     });
     if (firstCreate.status !== 'applied') throw new Error('Expected applied create');
+    const [stored] = await db
+      .select({ requestHash: idempotencyRecords.requestHash })
+      .from(idempotencyRecords)
+      .where(eq(idempotencyRecords.key, createKey));
+    expect(stored.requestHash).toBe(
+      hashKFactoryRequest({ ...createInput, taskId: task.id, unitId: null })
+    );
     const replayCreate = await createKFactoryDocument(db, store, {
       ownerId,
       taskId: task.id,
       idempotencyKey: createKey,
-      input: createInput,
+      input: { ...createInput, milestoneId: null },
     });
     expect(replayCreate).toEqual({ status: 'replayed', response: firstCreate.response });
     expect(
@@ -1517,6 +1525,63 @@ describe('KFactory task documents with real PostgreSQL', () => {
     expect([...objects.values()]).not.toContain('Stale role content.');
     const contentRows = await contentStates(db, ownerId);
     expect(contentRows.filter(row => row.state !== 'ready')).toEqual([]);
+  });
+
+  it('rechecks milestone membership under the task lock but preserves existing history and replays', async () => {
+    const { store, objects } = memoryStore();
+    const ownerId = `doc-owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId, prdDrivenWorkflow);
+    const task = await createKFactoryTask(db, store, {
+      ownerId,
+      idempotencyKey: 'outline-task',
+      input: { ...pin, prompt: 'Plan.', milestones: [{ id: 'M.1', outline: true }] },
+    });
+    if (task.status !== 'applied') throw new Error('Expected task');
+    const taskId = task.response.id;
+    const input = { name: 'plan.md', content: 'Plan v1.', milestoneId: 'M.1' };
+    const original = await appliedCreate(db, store, ownerId, taskId, input, 'plan');
+    await expect(
+      client!.query("update factory.documents set unit_id = 'A' where id = $1", [original.id])
+    ).rejects.toThrow(/factory_document_milestone/);
+    const raced = await createKFactoryDocument(
+      db,
+      {
+        ...store,
+        put: async (key, text) => {
+          await store.put(key, text);
+          const edit = await reviseKFactoryTask(db, store, {
+            ownerId,
+            taskId,
+            idempotencyKey: 'remove',
+            input: { expectedVersion: 1, milestones: [] },
+          });
+          expect(edit.status).toBe('applied');
+        },
+      },
+      {
+        ownerId,
+        taskId,
+        idempotencyKey: 'race',
+        input: { ...input, name: 'race.md', content: 'Stale scope.' },
+      }
+    );
+    expect(raced).toEqual({ status: 'invalid_request' });
+    expect([...objects.values()]).not.toContain('Stale scope.');
+    expect(await listKFactoryDocuments(db, ownerId, taskId, { milestoneId: 'M.1' })).toEqual({
+      status: 'not_found',
+    });
+    expect(await listKFactoryDocuments(db, ownerId, taskId)).toEqual({
+      status: 'ok',
+      documents: [original],
+      nextCursor: null,
+    });
+    expect(
+      await createKFactoryDocument(db, store, { ownerId, taskId, input, idempotencyKey: 'plan' })
+    ).toEqual({ status: 'replayed', response: original });
+    expect(await getKFactoryDocument(db, store, ownerId, taskId, original.id)).toMatchObject({
+      ...original,
+      content: input.content,
+    });
   });
 
   it('enforces per-unit and per-task document count limits including retired documents', async () => {

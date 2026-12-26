@@ -9,11 +9,11 @@ import { FIELD_TRIGGER_BODY_CLASS, FIELD_TRIGGER_FRAME_CLASS } from '@/lib/a11y/
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { REPO_PLATFORM_LABEL_KEYS, type RepoPlatform } from '@/lib/picker-bridge';
-import { isProviderPrPlatform } from '@/lib/pr-review/provider-pr-ref';
+import { parseRepositorySelectionKey } from '@/lib/repo-key';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { cn } from '@/lib/utils';
 
-import { buildRepoSections, type RepoOption, toBridgeRepo } from './repo-sections';
+import { buildRepoSections, type RepoOption } from './repo-sections';
 
 type RepoSelectorProps = {
   value: string;
@@ -50,13 +50,10 @@ export function RepoSelector({
   // the fullName so two same-name repos on different providers stay distinct in
   // the closed state. A bare fullName (legacy prefill) falls back to the
   // matching row's platform.
-  const colonIndex = value.indexOf(':');
-  const rawPlatform = colonIndex !== -1 ? value.slice(0, colonIndex) : '';
+  const parsedSelection = parseRepositorySelectionKey(value);
   const selectedPlatform: RepoPlatform | undefined =
-    colonIndex !== -1 && isProviderPrPlatform(rawPlatform)
-      ? rawPlatform
-      : repositories.find(repo => repo.fullName === value)?.platform;
-  const displayValue = colonIndex !== -1 ? value.slice(colonIndex + 1) : value;
+    parsedSelection?.platform ?? repositories.find(repo => repo.fullName === value)?.platform;
+  const displayValue = parsedSelection?.fullName ?? value;
 
   // The list owns the placeholder, so an empty field is loading until it
   // settles. A chosen repository keeps its name while a refetch runs, and stays
@@ -95,9 +92,7 @@ export function RepoSelector({
     if (effectivelyDisabled) {
       return;
     }
-    const bridgeRepositories = repositories.map(repo => toBridgeRepo(repo));
     repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-      repositories: bridgeRepositories,
       sections: buildRepoSections({ repositories, recents }),
       currentValue: value,
       organizationId,

@@ -1,8 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
 import { canLinkExternalPurchase } from '@/lib/billing/external-purchase-rule';
-import { cachedStorefrontCountry, readStorefrontCountry } from '@/lib/billing/storefront-country';
+import {
+  cachedStorefrontCountry,
+  readStorefrontCountry,
+  subscribeStorefrontCountry,
+} from '@/lib/billing/storefront-country';
+
+const noopUnsubscribe = () => undefined;
+function noopSubscribe(): () => void {
+  return noopUnsubscribe;
+}
+function noopSnapshot(): null {
+  return null;
+}
 
 /**
  * The storefront rule for a rendered surface, with the read it needs.
@@ -17,26 +29,18 @@ import { cachedStorefrontCountry, readStorefrontCountry } from '@/lib/billing/st
  */
 export function useCanLinkExternalPurchase(): boolean {
   const platformOS = Platform.OS;
-  const [storefrontCountry, setStorefrontCountry] = useState<string | null>(() =>
-    platformOS === 'ios' ? cachedStorefrontCountry() : null
+  const isIOS = platformOS === 'ios';
+  const storefrontCountry = useSyncExternalStore(
+    isIOS ? subscribeStorefrontCountry : noopSubscribe,
+    isIOS ? cachedStorefrontCountry : noopSnapshot
   );
 
   useEffect(() => {
-    if (platformOS !== 'ios' || storefrontCountry != null) {
-      return undefined;
+    if (!isIOS || storefrontCountry != null) {
+      return;
     }
-    let active = true;
-    const read = async () => {
-      const country = await readStorefrontCountry();
-      if (active && country != null) {
-        setStorefrontCountry(country);
-      }
-    };
-    void read();
-    return () => {
-      active = false;
-    };
-  }, [platformOS, storefrontCountry]);
+    void readStorefrontCountry();
+  }, [isIOS, storefrontCountry]);
 
   return canLinkExternalPurchase(platformOS, storefrontCountry);
 }

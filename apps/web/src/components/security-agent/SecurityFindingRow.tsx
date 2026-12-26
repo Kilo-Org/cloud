@@ -13,7 +13,11 @@ import {
 import { Button } from '@/components/ui/button';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { cn } from '@/lib/utils';
-import { isSecuritySeverity, type SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import {
+  getSecurityFindingNextAction,
+  isSecuritySeverity,
+  type SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 import { SeverityBadge } from './SeverityBadge';
 import {
   isAwaitingManualAnalysisAdmission,
@@ -117,11 +121,6 @@ export function SecurityFindingRow({
   const severity: SecuritySeverity = isSecuritySeverity(finding.severity)
     ? finding.severity
     : 'medium';
-  const showAnalysisAction =
-    finding.status === 'open' &&
-    (!finding.analysis_status || finding.analysis_status === 'failed') &&
-    Boolean(onStartAnalysis) &&
-    !isStartingAnalysis;
   const isAwaitingAnalysisAdmission = isAwaitingManualAnalysisAdmission(
     Boolean(isStartingAnalysis),
     finding.analysis_status
@@ -130,10 +129,13 @@ export function SecurityFindingRow({
   const deadline = getDeadlinePresentation(finding);
   const remediation = finding.remediationSummary;
   const capability = finding.remediationCapability;
-  const remediationStatus = remediation?.status ?? null;
   const remediationAttemptId = capability.cancelAttemptId ?? remediation?.latestAttemptId;
-  const openRemediationPrUrl =
-    remediationStatus === 'pr_opened' && remediation?.prUrl ? remediation.prUrl : null;
+  const nextAction = getSecurityFindingNextAction(finding, {
+    canCancelRemediation: Boolean(remediationAttemptId && onCancelRemediation),
+    canRetryRemediation: Boolean(onRetryRemediation),
+    canStartRemediation: Boolean(onStartRemediation),
+    canStartAnalysis: Boolean(onStartAnalysis) && !isStartingAnalysis,
+  });
   const showSla = slaDisplay === 'visible';
 
   const startAnalysis = () => {
@@ -185,13 +187,13 @@ export function SecurityFindingRow({
       )}
 
       <div className="relative z-10 flex items-center justify-end gap-2 pointer-events-auto sm:col-span-2 xl:col-span-2 xl:grid xl:grid-cols-[minmax(9rem,auto)_2.25rem]">
-        {openRemediationPrUrl ? (
+        {nextAction?.kind === 'view-pr' ? (
           <Button
             variant="outline"
             asChild
             className="min-h-control-touch w-full sm:h-control-default sm:min-h-0 sm:w-auto xl:justify-self-end"
           >
-            <a href={openRemediationPrUrl} target="_blank" rel="noopener noreferrer">
+            <a href={nextAction.prUrl} target="_blank" rel="noopener noreferrer">
               <ExternalLink aria-hidden="true" />
               View PR
             </a>
@@ -205,7 +207,9 @@ export function SecurityFindingRow({
             <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
             Queueing
           </Button>
-        ) : capability.canCancel && remediationAttemptId && onCancelRemediation ? (
+        ) : nextAction?.kind === 'cancel-remediation' &&
+          remediationAttemptId &&
+          onCancelRemediation ? (
           <Button
             variant="outline"
             onClick={cancelRemediation}
@@ -219,7 +223,7 @@ export function SecurityFindingRow({
             )}
             Cancel
           </Button>
-        ) : capability.canRetry && onRetryRemediation ? (
+        ) : nextAction?.kind === 'retry-remediation' && onRetryRemediation ? (
           <Button
             variant="outline"
             onClick={() => onRetryRemediation(finding.id)}
@@ -228,7 +232,7 @@ export function SecurityFindingRow({
             <RotateCw aria-hidden="true" />
             Retry fix
           </Button>
-        ) : capability.canStart && onStartRemediation ? (
+        ) : nextAction?.kind === 'start-remediation' && onStartRemediation ? (
           <Button
             variant="outline"
             onClick={() => onStartRemediation(finding.id)}
@@ -237,7 +241,7 @@ export function SecurityFindingRow({
             <GitPullRequest aria-hidden="true" />
             Fix
           </Button>
-        ) : showAnalysisAction ? (
+        ) : nextAction?.kind === 'retry-analysis' || nextAction?.kind === 'start-analysis' ? (
           <Button
             variant="outline"
             onClick={startAnalysis}
@@ -246,7 +250,7 @@ export function SecurityFindingRow({
             className="min-h-control-touch w-full sm:h-control-default sm:min-h-0 sm:w-auto xl:justify-self-end"
           >
             <Brain aria-hidden="true" />
-            {finding.analysis_status === 'failed' ? 'Retry' : 'Analyze'}
+            {nextAction.kind === 'retry-analysis' ? 'Retry' : 'Analyze'}
           </Button>
         ) : isAwaitingAnalysisAdmission ? (
           <Button
@@ -257,8 +261,7 @@ export function SecurityFindingRow({
             <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
             {manualAnalysisAdmissionCopy.pendingLabel}
           </Button>
-        ) : finding.analysis?.triage?.suggestedAction === 'manual_review' &&
-          finding.status === 'open' ? (
+        ) : nextAction?.kind === 'manual-review' ? (
           <Button
             variant="outline"
             onClick={onClick}
@@ -267,7 +270,7 @@ export function SecurityFindingRow({
             <Eye aria-hidden="true" />
             Review
           </Button>
-        ) : finding.status === 'fixed' || finding.status === 'ignored' ? (
+        ) : nextAction?.kind === 'view-details' ? (
           <Button
             variant="outline"
             onClick={onClick}

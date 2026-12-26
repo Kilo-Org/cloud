@@ -1,14 +1,14 @@
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { formatNumber } from '@/lib/format';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getDirectoryName, getFilename, truncateText } from './tool-card-utils';
-import { listPatchFilePaths } from './tool-patch-model';
-import { toolPartInput } from './tool-part-input';
+import { toolInputFields } from './tool-input-fields';
 import { countResultRows } from './tool-list-model';
+import { toolPartInput } from './tool-part-input';
+import { listPatchFilePaths } from './tool-patch-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
 import {
   agentNoticeDisplay,
@@ -20,36 +20,6 @@ import {
 
 export type { ToolDisplay } from './tool-display-rows';
 
-/** Zod's validation `.catch()` fallback, not a Promise catch. */
-function tolerant<T>(schema: z.ZodType<T>, fallback: T): z.ZodType<T> {
-  // oxlint-disable-next-line promise/prefer-await-to-then -- zod schema fallback, not a Promise
-  return schema.catch(fallback);
-}
-
-const optionalString = tolerant(z.string().optional(), undefined);
-const optionalNumber = tolerant(z.number().optional(), undefined);
-
-/**
- * Tool input arrives as arbitrary, tool-defined JSON. Each field below is
- * independently tolerant: a wrong-typed or missing value falls back to
- * `undefined` rather than rejecting the whole payload.
- */
-const toolInputSchema = z.object({
-  filePath: optionalString,
-  path: optionalString,
-  offset: optionalNumber,
-  limit: optionalNumber,
-  command: optionalString,
-  description: optionalString,
-  pattern: optionalString,
-  include: optionalString,
-  patchText: optionalString,
-  query: optionalString,
-  url: optionalString,
-  prompt: optionalString,
-  suggest: optionalString,
-});
-
 /**
  * Pure row projection for a tool part. The strings and badge rules are copied
  * verbatim from the tool-card bodies so the fixed row renders exactly what the
@@ -58,7 +28,7 @@ const toolInputSchema = z.object({
 export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolean }): ToolDisplay {
   const status = part.state.status;
   const includeBadge = options?.includeBadge !== false;
-  const fields = toolInputSchema.parse(toolPartInput(part));
+  const fields = toolInputFields(part);
 
   switch (part.tool) {
     case 'read': {

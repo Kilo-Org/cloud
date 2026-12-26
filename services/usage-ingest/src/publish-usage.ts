@@ -4,6 +4,7 @@ import {
   USAGE_INGEST_EXA_USAGE_PATH,
   USAGE_INGEST_USAGE_PATH,
   UsageRecordRequestSchema,
+  parseUsageRecordWireBody,
   toUsageRecordWireBody,
   type EnkryptUsageBatchQueueMessage,
   type EnkryptUsageQueueMessage,
@@ -23,7 +24,7 @@ import { handlePublishExaUsage } from './publish-exa-usage';
 import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import { schemaRejectionDetails } from './rejection-diagnostics';
 import { RESOURCE_METADATA_PATH } from './sts';
-import { parseTraceContext, toQueueTraceCarrier } from './trace';
+import { parseTraceContext, type QueueTraceCarrier } from './trace';
 
 export type Env = Omit<
   CloudflareEnv,
@@ -99,35 +100,47 @@ async function handlePublishUsage(
     logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }))
   );
   if (!body.ok) return body.response;
-  const result = UsageRecordRequestSchema.safeParse(body.value);
-  if (!result.success) {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_rejected',
-      category: 'schema_failure',
-      ...schemaRejectionDetails(result.error, body.value),
-    }));
-    return errorResponse('Invalid usage payload', 400);
-  }
 
-  const needsSerializationCheck =
-    body.byteLength > FAST_PATH_MAX_RAW_BYTES || result.data.bouncer_usage_event != null;
-  if (needsSerializationCheck) {
-    try {
-      if (exceedsUtf8ByteLimit(JSON.stringify(result.data), MAX_USAGE_BYTES)) {
+  let usage: LlmUsageQueueMessage & QueueTraceCarrier;
+  const fastWireBody =
+    body.byteLength <= FAST_PATH_MAX_RAW_BYTES ? parseUsageRecordWireBody(body.value) : null;
+  if (fastWireBody !== null) {
+    usage = fastWireBody;
+  } else {
+    const result = UsageRecordRequestSchema.safeParse(body.value);
+    if (!result.success) {
+      logSafely('warn', () => ({
+        event: 'usage_ingest_rejected',
+        category: 'schema_failure',
+        ...schemaRejectionDetails(result.error, body.value),
+      }));
+      return errorResponse('Invalid usage payload', 400);
+    }
+
+    const needsSerializationCheck =
+      body.byteLength > FAST_PATH_MAX_RAW_BYTES || result.data.bouncer_usage_event != null;
+    if (needsSerializationCheck) {
+      try {
+        if (exceedsUtf8ByteLimit(JSON.stringify(result.data), MAX_USAGE_BYTES)) {
+          return errorResponse('Usage payload too large', 413);
+        }
+      } catch {
         return errorResponse('Usage payload too large', 413);
       }
-    } catch {
-      return errorResponse('Usage payload too large', 413);
     }
+
+    // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.
+    // They are measured outside the limit: their fixed size fits the queue headroom, and counting
+    // them could reject a record that fit before the padding.
+    usage = toUsageRecordWireBody(result.data);
   }
 
-  // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.
-  // They are measured outside the limit: their fixed size fits the queue headroom, and counting
-  // them could reject a record that fit before the padding.
-  const usage: LlmUsageQueueMessage = {
-    ...toUsageRecordWireBody(result.data),
-    ...toQueueTraceCarrier(trace),
-  };
+  if (trace) {
+    usage.trace_context =
+      trace.tracestate === undefined
+        ? { traceparent: trace.traceparent }
+        : { traceparent: trace.traceparent, tracestate: trace.tracestate };
+  }
 
   return publishWithHedge(usage, env, entryAtMs, auth, trace?.traceId, ctx);
 }

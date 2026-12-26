@@ -215,6 +215,7 @@ export async function requestDirectSweepCompletion(input: {
           'Content-Type': 'application/json',
         },
         body,
+        redirect: 'manual',
         signal: AbortSignal.timeout(170_000),
       }
     );

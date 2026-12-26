@@ -1,4 +1,5 @@
 import { act, createElement } from 'react';
+import { type TextInput } from 'react-native';
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -32,6 +33,33 @@ async function mountField() {
     }
     return field;
   };
+}
+
+/**
+ * A native input whose text was last set programmatically (paste or restored
+ * draft), the state in which Android drops `clear()`.
+ */
+function makeProgrammaticNativeInput(): {
+  text: string;
+  focused: boolean;
+  clear: () => void;
+  setNativeProps: (props: { text: string; selection: { start: number; end: number } }) => void;
+  focus: () => void;
+} {
+  const input = {
+    text: '',
+    focused: false,
+    clear: () => {
+      /* Android ignores clear() once a programmatic write moved the text. */
+    },
+    setNativeProps: (props: { text: string; selection: { start: number; end: number } }) => {
+      input.text = props.text;
+    },
+    focus: () => {
+      input.focused = true;
+    },
+  };
+  return input;
 }
 
 describe('the PR-link field', () => {
@@ -75,6 +103,28 @@ describe('the PR-link field', () => {
       kind: 'open',
       ref: { platform: 'github', owner: 'o', repo: 'r', number: 7 },
     });
+  });
+
+  it('empties a pasted or restored link even when clear() is ignored', async () => {
+    const field = await mountField();
+    const input = makeProgrammaticNativeInput();
+    field().inputRef.current = input as unknown as TextInput;
+
+    act(() => {
+      field().writeField('https://github.com/o/r/pull/9');
+    });
+    expect(input.text).toBe('https://github.com/o/r/pull/9');
+
+    act(() => {
+      field().clearField();
+    });
+
+    expect(input.text).toBe('');
+    expect(input.focused).toBe(true);
+    expect(prLinkDraft.text).toBe('');
+    expect(field().hasInput).toBe(false);
+    expect(field().linkState).toBe('empty');
+    expect(field().submitDecision()).toEqual({ kind: 'invalid' });
   });
 
   it('ignores the echo of its own write', async () => {

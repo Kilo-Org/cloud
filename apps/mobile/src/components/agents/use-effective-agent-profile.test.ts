@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useQuery } from '@tanstack/react-query';
 
 import { useEffectiveAgentProfile } from './use-effective-agent-profile';
@@ -11,8 +11,8 @@ import { useEffectiveAgentProfile } from './use-effective-agent-profile';
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentProfiles: {
-      list: { queryOptions: () => ({}) },
-      listCombined: { queryOptions: () => ({}) },
+      list: { queryOptions: () => ({ queryKey: ['agentProfiles.list'] }) },
+      listCombined: { queryOptions: () => ({ queryKey: ['agentProfiles.listCombined'] }) },
     },
   }),
   trpcClient: {},
@@ -20,6 +20,14 @@ vi.mock('@/lib/trpc', () => ({
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: vi.fn(),
+}));
+
+// The canonical list hook shares its module with the mutation hooks, which
+// import `sonner-native`; its external entry pulls in React Native's Flow
+// source, so stub the toast to keep this suite in the DOM-free `mobile-pure`
+// environment.
+vi.mock('sonner-native', () => ({
+  toast: {},
 }));
 
 type ProfileSummary = {
@@ -91,6 +99,34 @@ function mountProfile(organizationId?: string, overrideProfileId?: string | null
 }
 
 describe('useEffectiveAgentProfile', () => {
+  beforeEach(() => {
+    vi.mocked(useQuery).mockClear();
+  });
+
+  it('reads canonical profile list options with offline and reconnect tolerance', () => {
+    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- partial query result; the hook reads only data/isPending/isFetching/isRefetching/isError/refetch
+    vi.mocked(useQuery).mockReturnValue({
+      data: [profile({ id: 'default', isDefault: true })],
+      isPending: false,
+      isFetching: false,
+      isRefetching: false,
+      isError: false,
+      refetch: vi.fn(),
+    } as never);
+
+    mountProfile();
+
+    const calls = vi.mocked(useQuery).mock.calls;
+    expect(calls).toHaveLength(2);
+    for (const [options] of calls) {
+      expect(options).toMatchObject({
+        networkMode: 'always',
+        refetchOnReconnect: 'always',
+        placeholderData: expect.any(Function),
+      });
+    }
+  });
+
   it.each([false, true])(
     'omits cached profileId and gates Start only during retry (isFetching: %s)',
     isFetching => {
@@ -103,6 +139,7 @@ describe('useEffectiveAgentProfile', () => {
         data: [profile({ id: 'cached-default', isDefault: true })],
         isPending: false,
         isFetching,
+        isRefetching: isFetching,
         isError: true,
         refetch: vi.fn(),
       } as never);
@@ -136,6 +173,7 @@ describe('useEffectiveAgentProfile', () => {
       ],
       isPending: false,
       isFetching: false,
+      isRefetching: false,
       isError: true,
       refetch: vi.fn(),
     } as never);

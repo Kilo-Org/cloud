@@ -4,7 +4,7 @@ import { createSessionManager, createUserWebConnection } from '@kilocode/cloud-a
 import React, { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type * as CloudAgentSdk from '@kilocode/cloud-agent-sdk';
-import { CloudAgentProvider, useManager } from './CloudAgentProvider';
+import { CloudAgentProvider, useAuthRecovery, useManager } from './CloudAgentProvider';
 
 jest.mock('@kilocode/cloud-agent-sdk', () => {
   const actual = jest.requireActual<typeof CloudAgentSdk>('@kilocode/cloud-agent-sdk');
@@ -16,8 +16,10 @@ jest.mock('@kilocode/cloud-agent-sdk', () => {
   };
 });
 const mockPrepareSessionMutate = jest.fn();
+const mockCreateWebTicketMutate = jest.fn();
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({
+    activeSessions: { createWebTicket: { mutate: mockCreateWebTicketMutate } },
     cloudAgentNext: { prepareSession: { mutate: mockPrepareSessionMutate } },
   }),
   useTRPC: () => ({
@@ -71,9 +73,11 @@ jest.mock('./markdown-parse-cache', () => ({
 }));
 
 let seenManager: ReturnType<typeof useManager> | null = null;
+let seenAuthFailureAt: number | undefined;
 
 function Probe() {
   seenManager = useManager();
+  seenAuthFailureAt = useAuthRecovery().authFailureAt;
   return null;
 }
 
@@ -85,11 +89,14 @@ describe('CloudAgentProvider lifecycle', () => {
   let retain: jest.Mock;
   let release: jest.Mock;
   let managerConfig: Parameters<typeof createSessionManager>[0] | null;
+  let userWebConnectionConfig: Parameters<typeof createUserWebConnection>[0] | null;
 
   beforeEach(() => {
     jest.clearAllMocks();
     seenManager = null;
+    seenAuthFailureAt = undefined;
     managerConfig = null;
+    userWebConnectionConfig = null;
     const requireFromHere = createRequire(__filename);
     let linkedom: string;
     try {
@@ -121,7 +128,10 @@ describe('CloudAgentProvider lifecycle', () => {
       managerConfig = config;
       return { destroy } as never;
     });
-    jest.mocked(createUserWebConnection).mockReturnValue({ retain } as never);
+    jest.mocked(createUserWebConnection).mockImplementation(config => {
+      userWebConnectionConfig = config;
+      return { retain } as never;
+    });
   });
 
   afterEach(() => {
@@ -160,6 +170,27 @@ describe('CloudAgentProvider lifecycle', () => {
     await act(async () => {});
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('advances auth failure state on a shape-envelope 401 ticket refusal', async () => {
+    mount();
+    const config = userWebConnectionConfig;
+    if (!config) {
+      throw new Error('Missing user web connection config');
+    }
+    expect(seenAuthFailureAt).toBe(0);
+
+    mockCreateWebTicketMutate.mockRejectedValueOnce({ shape: { data: { httpStatus: 500 } } });
+    await act(async () => {
+      await expect(config.getAuthToken()).rejects.toEqual({ shape: { data: { httpStatus: 500 } } });
+    });
+    expect(seenAuthFailureAt).toBe(0);
+
+    mockCreateWebTicketMutate.mockRejectedValueOnce({ shape: { data: { httpStatus: 401 } } });
+    await act(async () => {
+      await expect(config.getAuthToken()).rejects.toEqual({ shape: { data: { httpStatus: 401 } } });
+    });
+    expect(seenAuthFailureAt).toBeGreaterThan(0);
   });
 
   it('normalizes prepare command payloads through the shared SDK normalizer', async () => {

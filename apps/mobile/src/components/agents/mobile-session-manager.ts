@@ -12,7 +12,7 @@ import {
   type SessionSnapshotPageOutcome,
   type UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
-import { RequestDeadlineError } from '@kilocode/event-service';
+
 import {
   fetchMobileSessionSnapshotPage,
   readMobileSessionSnapshotPage,
@@ -33,6 +33,7 @@ import { trpcClient } from '@/lib/trpc';
 import { CREATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
 import { answerSessionPermission } from '@/lib/glanceable/approve-ask';
 import { PermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
@@ -151,14 +152,7 @@ export function readFetchSessionErrorCode(error: unknown): string | undefined {
  * carries it, so the walk is bounded against malformed chains.
  */
 export function isStalledTransportError(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
-    if (current instanceof RequestDeadlineError) {
-      return true;
-    }
-    current = (current as Error & { cause?: unknown }).cause;
-  }
-  return false;
+  return isRequestDeadlineError(error);
 }
 
 /**

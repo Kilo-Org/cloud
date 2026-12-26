@@ -1,43 +1,85 @@
-declare const error: {
-  data?: { code?: string; message?: string; upstreamCode?: string; httpStatus?: number };
-  shape?: {
-    data?: { code?: string; message?: string; upstreamCode?: string; httpStatus?: number };
-  };
-};
-declare const stored: { error?: { data?: { code?: string } } };
-declare const query: {
-  error?: { data?: { message?: string; upstreamCode?: string; httpStatus?: number } };
-};
-declare const branchQuery: { error?: unknown };
-type ErrorCast = { data?: { code?: string } } | null;
+import { isTRPCClientError, TRPCClientError } from '@trpc/client';
 
-export const optionalCode = error?.data?.code; // reported
-export const optionalMessage = error?.data?.message; // reported
-export const optionalUpstreamCode = error?.data?.upstreamCode; // reported
-export const optionalHttpStatus = error?.data?.httpStatus; // reported
-export const nonOptional = error.data.message; // reported
-export const computedField = error.data['code']; // reported
-export const castReceiver = (error as { data?: { code?: string } } | null)?.data?.code; // reported
-export const nonNullReceiver = error!.data?.message; // reported
-export const castError = (error as Error).data?.upstreamCode; // reported
-export const castErrorStatus = (error as Error).data?.httpStatus; // reported
-export const shapedCode = error.shape?.data?.code; // reported
-export const nonOptionalShapedCode = error.shape.data.code; // reported
-export const shapedMessage = error.shape?.data?.message; // reported
-export const shapedUpstreamCode = error.shape.data.upstreamCode; // reported
-export const shapedHttpStatus = error.shape?.data?.httpStatus; // reported
-export const computedShaped = error.shape.data['httpStatus']; // reported
-export const memberReceiver = query.error?.data?.code; // reported
-export const nestedMemberReceiver = stored.error?.data?.code; // reported
-export const castMemberReceiver = (branchQuery.error as ErrorCast)?.data?.code; // reported
-export const computedMemberReceiver = query['error']?.data?.message; // reported
-export function readFromParameter(err: { data?: { code?: string; httpStatus?: number } }) {
-  return err?.data?.httpStatus; // reported
+declare const query: {
+  state: { error?: { data?: { code?: string }; shape?: { data?: { code?: string } } } };
+};
+
+function isAccessError(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    ['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND'].includes(error.data?.code) // reported
+  );
 }
-export function readFromCatch() {
-  try {
-    return undefined;
-  } catch (caught) {
-    return (caught as { data?: { httpStatus?: number } })?.data?.httpStatus; // reported
-  }
+
+function isGuardedAccessError(error: unknown): boolean {
+  if (!isTRPCClientError(error)) return false;
+  return error.data?.code === 'UNAUTHORIZED'; // reported
 }
+
+function isTypedConflictError(error: TRPCClientError): boolean {
+  return error.data?.code === 'CONFLICT'; // reported
+}
+
+function isConflictError(error: unknown): boolean {
+  if (!(error instanceof TRPCClientError)) return false;
+  const code = error.data?.code; // reported
+  return code === 'CONFLICT';
+}
+
+const isNotFoundError = (error: unknown): boolean =>
+  error instanceof TRPCClientError && error.data?.code === 'NOT_FOUND'; // reported
+
+const isComputedError = (error: unknown) =>
+  error instanceof TRPCClientError && error.data?.['code'] === 'BAD_REQUEST'; // reported
+
+function isOptionalError(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    (error.data?.code === 'UNAUTHORIZED' || // reported
+      error.data?.code === 'FORBIDDEN') // reported
+  );
+}
+
+const retryOptions = {
+  retry: (failureCount: number, error: unknown) =>
+    failureCount < 3 && (error as { data?: { code?: string } }).data?.code !== 'CONFLICT', // reported
+};
+
+const pollingOptions = {
+  refetchInterval: (current: typeof query) =>
+    current.state.error?.data?.code === 'FORBIDDEN' ? false : 3000, // reported
+};
+
+function isTypedServerError(error: TRPCClientError): boolean {
+  return error.data?.httpStatus === 500; // reported
+}
+
+function isPreviewRetryable(error: unknown): boolean {
+  const data = error.data; // reported
+  return data?.code === 'SERVICE_UNAVAILABLE';
+}
+
+function isTicketUnauthorized(error: unknown): boolean {
+  return error.data?.httpStatus === 401; // reported
+}
+
+function isTicketRefused(error: unknown): boolean {
+  return error['data']?.httpStatus === 403; // reported
+}
+
+function isShapeMutatingError(error: TRPCClientError): boolean {
+  error.shape!.data!.code = 'CONFLICT';
+  return error.data?.code === 'CONFLICT'; // reported
+}
+
+function isShapeDeletingError(error: TRPCClientError): boolean {
+  delete error.shape?.data?.code;
+  return error.data?.code === 'CONFLICT'; // reported
+}
+
+const queryRetryWithStatus = {
+  retry: (failureCount: number, error: unknown) => {
+    const data = 'data' in error ? error.data : undefined; // reported
+    return failureCount < 3 && (data as { httpStatus?: number } | undefined)?.httpStatus === 503;
+  },
+};

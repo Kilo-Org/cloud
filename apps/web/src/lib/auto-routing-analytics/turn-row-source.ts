@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
-import * as z from 'zod';
 
 import { MANUAL_REQUEST_LABEL_STATUS_CODES } from '@kilocode/db/schema';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
@@ -702,9 +702,9 @@ export class InvalidOrganizationIdError extends Error {
  * not a uuid.
  */
 export function canonicalOrganizationId(organizationId: string): string {
-  const parsed = z.uuid().safeParse(organizationId);
+  const parsed = canonicalOrganizationIdSchema.safeParse(organizationId);
   if (!parsed.success) throw new InvalidOrganizationIdError();
-  return parsed.data.toLowerCase();
+  return parsed.data;
 }
 
 /**

@@ -1,6 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import {
+  MAX_AUTHORIZATION_LENGTH,
+  NO_STORE_HEADERS,
+  bearerChallengeHeader,
+} from '@kilocode/verify';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -9,11 +13,12 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
 const admissionPayerFields = {
-  organizationId: z.uuid().toLowerCase().nullable(),
+  organizationId: canonicalOrganizationIdSchema.nullable(),
   requiresBalance: z.boolean(),
   modelId: z.string().min(1).max(255).optional(),
 };
@@ -33,10 +38,17 @@ function tagRequired<Result>(result: Result) {
   return { required: true as const, result };
 }
 
+function unauthorizedResponse(): Response {
+  return new Response(null, {
+    status: 401,
+    headers: { ...NO_STORE_HEADERS, 'www-authenticate': bearerChallengeHeader() },
+  });
+}
+
 export async function POST(request: Request): Promise<Response> {
   const authorization = request.headers.get('authorization');
   if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) {
-    return new Response(null, { status: 401 });
+    return unauthorizedResponse();
   }
   const organizationId = await utsSignedOrganizationId(authorization);
   const auth = await getUserFromAuth({
@@ -45,7 +57,7 @@ export async function POST(request: Request): Promise<Response> {
     uts: { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId },
   });
   if (auth.authFailedResponse) return auth.authFailedResponse;
-  if (auth.userBearerFamily !== 'uts') return new Response(null, { status: 401 });
+  if (auth.userBearerFamily !== 'uts') return unauthorizedResponse();
 
   const parsed = admissionInput.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return new Response(null, { status: 400 });

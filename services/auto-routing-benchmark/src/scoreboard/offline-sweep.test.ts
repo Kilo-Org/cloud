@@ -246,10 +246,12 @@ it('sends the configured control token on agentic container runs', async () => {
       );
       expect(fetchSpy).toHaveBeenCalledOnce();
       const [url, init] = fetchSpy.mock.calls[0];
+      if (!init) throw new Error('expected container request options');
       if (!(url instanceof URL)) throw new Error('expected a URL request target');
       expect(url.href).toBe('https://container.example.test/run');
-      expect(init?.method).toBe('POST');
-      expect(init?.headers).toMatchObject({
+      expect(init.method).toBe('POST');
+      expect(init.redirect).toBe('manual');
+      expect(init.headers).toMatchObject({
         'Content-Type': 'application/json',
         'x-kilo-benchmark-control-token': 'fixture-control-token',
       });

@@ -12,7 +12,7 @@
  * body, so both the fetch boundary and the node test environment can import it.
  */
 
-import * as z from 'zod';
+import { ADMISSION_REQUIRED, RefreshRefusalBodySchema } from '@kilocode/app-shared/auth';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
@@ -31,21 +31,6 @@ import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-
  * and clearing one on a mistyped code would sign out a healthy device.
  */
 const STORED_CREDENTIAL_ROUTE = '/api/auth/native/refresh';
-
-/**
- * The refusal bodies the frozen native refresh contract lets that route write
- * beside a refusal of the *stored* credential:
- * `401 { error: 'INVALID_REFRESH_TOKEN' | 'SESSION_REVOKED' | 'USER_BLOCKED' }`.
- * The route's fourth body, `400 { error: 'INVALID_REQUEST' }`, is its
- * unreadable-body answer: it says nothing about a stored pair, and a 400 is
- * already terminal here, so it has no place in a 403 discriminator — a gateway
- * that answers 403 with the same generic word would otherwise end a session the
- * route never refused. The route has no other status, so a body outside this
- * schema did not come from it.
- */
-const RefreshRefusalBodySchema = z.object({
-  error: z.enum(['INVALID_REFRESH_TOKEN', 'SESSION_REVOKED', 'USER_BLOCKED']),
-});
 
 /** True when a response body is one the native refresh route writes for a refusal. */
 function isRefreshRefusalBody(body: unknown): boolean {
@@ -200,8 +185,6 @@ type AuthRefusalClass =
 /** What the answer itself names: its parsed body, its server error code, or both. */
 export type AuthRefusalAnswer = { readonly body?: unknown; readonly code?: string };
 
-/** The 403 code an attempt route writes for a refused device admission. */
-const ADMISSION_REQUIRED_CODE = 'ADMISSION_REQUIRED';
 /** The 403 code the sign-in routes write for a blocked account. */
 const ATTEMPT_BLOCKED_CODE = 'BLOCKED';
 
@@ -250,7 +233,7 @@ function refusalClassOf(
   if (status === 403 && answer?.code === ATTEMPT_BLOCKED_CODE) {
     return 'attempt_blocked';
   }
-  if (status === 403 && answer?.code === ADMISSION_REQUIRED_CODE) {
+  if (status === 403 && answer?.code === ADMISSION_REQUIRED) {
     return 'admission_required';
   }
   return undefined;

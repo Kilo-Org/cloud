@@ -1,8 +1,10 @@
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import {
+  getCodingPlanBillingDate as getSharedCodingPlanBillingDate,
   getKiloPassTierDisplayName,
   isKiloPassSubscriptionEndedStatus,
   isTerminalOrganizationSeatPurchaseStatus,
+  type CodingPlanBillingDateKind,
 } from '@kilocode/app-shared/commerce';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { KiloPassCadence, type KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -17,11 +19,14 @@ export function isKiloclawTerminal(status: string): boolean {
   return status === 'canceled';
 }
 
-export function isCodingPlanTerminal(status: string): boolean {
-  return status === 'canceled';
-}
+export { getCodingPlanDisplayStatus, isCodingPlanTerminal } from '@kilocode/app-shared/commerce';
 
-export { getCodingPlanDisplayStatus } from '@/lib/coding-plans/admin-contract';
+const CODING_PLAN_BILLING_DATE_LABELS = {
+  ended: 'Ended at',
+  grace: 'Grace expires',
+  'access-ends': 'Access ends',
+  renews: 'Renews at',
+} satisfies Record<CodingPlanBillingDateKind, string>;
 
 export function getCodingPlanBillingDate(params: {
   status: string;
@@ -31,22 +36,8 @@ export function getCodingPlanBillingDate(params: {
   paymentGraceExpiresAt: string | null;
   canceledAt: string | null;
 }): { label: string; date: string } {
-  if (params.status === 'canceled') {
-    return { label: 'Ended at', date: params.canceledAt ?? params.currentPeriodEnd };
-  }
-
-  if (params.status === 'past_due') {
-    return {
-      label: 'Grace expires',
-      date: params.paymentGraceExpiresAt ?? params.currentPeriodEnd,
-    };
-  }
-
-  if (params.cancelAtPeriodEnd) {
-    return { label: 'Access ends', date: params.currentPeriodEnd };
-  }
-
-  return { label: 'Renews at', date: params.creditRenewalAt };
+  const { kind, date } = getSharedCodingPlanBillingDate(params);
+  return { label: CODING_PLAN_BILLING_DATE_LABELS[kind], date };
 }
 
 export function getCodingPlanPriceParts(

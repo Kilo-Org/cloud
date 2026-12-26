@@ -33,6 +33,7 @@ import {
 } from './src/lib/splash-branding';
 import { UNIVERSAL_LINK_PATH_PATTERNS } from './src/lib/universal-link-paths';
 import {
+  APP_HOST,
   assertProductionHost,
   assertUrlScheme,
   PRODUCTION_HOSTS,
@@ -228,7 +229,7 @@ const config: ExpoConfig = {
     // share the one relying-party id, the one hosted association, and the one
     // credential set; only the declaration's location differs. `applinks` keeps
     // universal links.
-    associatedDomains: ['applinks:app.kilo.ai', 'webcredentials:app.kilo.ai'],
+    associatedDomains: [`applinks:${APP_HOST}`, `webcredentials:${APP_HOST}`],
     entitlements: {
       // App Attest, used by @expo/app-integrity for native admission. `production`
       // is required for App Store builds; a development build against the
@@ -327,7 +328,7 @@ const config: ExpoConfig = {
         autoVerify: true,
         data: UNIVERSAL_LINK_PATH_PATTERNS.map(pathPattern => ({
           scheme: 'https',
-          host: 'app.kilo.ai',
+          host: APP_HOST,
           pathPattern,
         })),
         category: ['BROWSABLE', 'DEFAULT'],
@@ -640,7 +641,7 @@ const config: ExpoConfig = {
     // domain in `ios.associatedDomains`, asserted in
     // scripts/assert-expo-config.mjs so the requirement is checked rather than
     // remembered.
-    router: { headOrigin: 'https://app.kilo.ai' },
+    router: { headOrigin: `https://${APP_HOST}` },
     isProductionBuild,
     eas: {
       projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',

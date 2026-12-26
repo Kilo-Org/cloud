@@ -17,6 +17,7 @@ import {
   readBackgroundResult,
   type BackgroundResult,
 } from '@kilocode/cloud-agent-sdk/background-result';
+import { isSnapshotProgressPart } from '@kilocode/cloud-agent-sdk/part-utils';
 import { NATIVE_PART_ID_FILE_SUFFIX } from '@kilocode/session-ingest-contracts';
 
 export type SharedTranscriptSegment =
@@ -77,10 +78,6 @@ export function readKiloV1BackgroundTaskResult(part: Part): BackgroundResult | u
     description: part.text.slice(prefix.length, summaryEnd),
     output: part.text.slice(summaryEnd + separator.length, -suffix.length),
   };
-}
-
-function isSnapshotProgressPart(part: Part): boolean {
-  return isTextPart(part) && part.synthetic === true && part.text.includes('Initializing snapshot');
 }
 
 function isHiddenSharedPart(part: Part): boolean {

@@ -52,6 +52,9 @@ export const AdmissionChallengeRequestSchema = z.object({
   platform: z.enum(ADMISSION_PLATFORMS),
 });
 
+/** The wire error code for a request that lacks an accepted native admission proof. */
+export const ADMISSION_REQUIRED = 'ADMISSION_REQUIRED' as const;
+
 /**
  * The one refused-admission recovery the client may run itself: this device
  * asserted with a key id the server has never stored, so dropping the stored id
@@ -111,3 +114,17 @@ export function parsePendingLinkFailureReason(value: unknown): PendingLinkFailur
     PENDING_LINK_FAILURE_REASONS.find(reason => reason === value) ?? PENDING_LINK_FAILURE_FALLBACK
   );
 }
+
+/** The refusal codes the frozen native refresh route returns with HTTP 401. */
+export const REFRESH_REFUSAL_CODES = [
+  'INVALID_REFRESH_TOKEN',
+  'SESSION_REVOKED',
+  'USER_BLOCKED',
+] as const;
+
+export type RefreshRefusalCode = (typeof REFRESH_REFUSAL_CODES)[number];
+
+/** Wire shape of a native refresh 401 refusal body. */
+export const RefreshRefusalBodySchema = z.object({
+  error: z.enum(REFRESH_REFUSAL_CODES),
+});

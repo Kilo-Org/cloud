@@ -79,6 +79,36 @@ export function isAbortError(error: unknown): boolean {
   }
 }
 
+/** The deepest `cause` chain walked when looking for a request deadline. */
+const MAX_REQUEST_DEADLINE_CAUSE_DEPTH = 5;
+
+/**
+ * True when the value is a `RequestDeadlineError`, including when it is wrapped
+ * in a `cause` chain (tRPC wraps the thrown deadline abort). Matching keys on
+ * the error `name` so cross-bundle instances classify the same, walks at most
+ * {@link MAX_REQUEST_DEADLINE_CAUSE_DEPTH} levels, terminates on cycles, and
+ * never throws.
+ */
 export function isRequestDeadlineError(error: unknown): boolean {
-  return hasErrorName(error, REQUEST_DEADLINE_NAME);
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_REQUEST_DEADLINE_CAUSE_DEPTH; depth += 1) {
+    try {
+      if (hasErrorName(current, REQUEST_DEADLINE_NAME)) {
+        return true;
+      }
+      if (current === null || current === undefined || seen.has(current)) {
+        return false;
+      }
+      seen.add(current);
+      const parsed = ErrorCauseSchema.safeParse(current);
+      if (!parsed.success || parsed.data.cause === undefined) {
+        return false;
+      }
+      current = parsed.data.cause;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }

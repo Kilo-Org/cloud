@@ -10,6 +10,7 @@
  */
 
 import { foldForSearch } from '@/i18n/fold-for-search';
+import { toRepositorySelectionKey } from '@/lib/repo-key';
 import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
 
 /** The two providers a binding can name; Bitbucket has no profile bindings. */
@@ -61,7 +62,7 @@ export function mergeRepositoryOptions(
 
 /** The stable identity of a picker row: platform plus full name. */
 export function repositoryOptionKey(repo: RepoOption): string {
-  return `${repo.platform}:${repo.fullName}`;
+  return toRepositorySelectionKey(repo);
 }
 
 /** Case- and diacritic-insensitive full-name search; a blank query returns every option. */

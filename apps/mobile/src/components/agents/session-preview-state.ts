@@ -1,4 +1,3 @@
-import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { useSyncExternalStore } from 'react';
 
 /**
@@ -12,20 +11,18 @@ export type SessionPreviewTarget = {
   title: string;
   /** The row's `renameInitialValue`, seeded into the rename prompt. */
   initialRenameValue: string;
-  /** Tray row / activeSessionIds member. */
+  /** Tray row / activeSessionIds member. Not derived from `status`. */
   live: boolean;
-  statusKind: GlanceableStatusKind | null;
-  needsInput: boolean;
   /**
-   * The row's own status at open time, so a preview that outlives the row can
-   * settle its state label once the ack store hydrates. Absent on a target that
-   * has no server status, which keeps `needsInput` as the answer.
+   * The row's raw status at open time, so a preview that outlives the row can
+   * derive its state label and needs-input attention once the ack store
+   * hydrates. The header always re-derives from this (or a polled live row), so
+   * derived state is never stored on the target.
    */
-  status?: string | null;
+  status: string | null;
   /**
    * The row's own raise time, so a preview that outlives the row reads the same
-   * raise identity its row used (`statusUpdatedAt ?? status`). Absent on a
-   * target that carries no status time, and on one that carries no status.
+   * raise identity its row used (`statusUpdatedAt ?? status`).
    */
   statusUpdatedAt?: string | null;
   totalCostMicrodollars: number | null;

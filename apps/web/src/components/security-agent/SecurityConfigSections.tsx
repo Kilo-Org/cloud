@@ -13,6 +13,7 @@ import {
   Settings,
 } from 'lucide-react';
 import {
+  ANALYSIS_MODES,
   MAX_SLA_DAYS,
   MIN_SLA_DAYS,
   SECURITY_AUTOMATION_MIN_SEVERITIES,
@@ -256,23 +257,25 @@ function OptionGrid<Value extends string>({
   );
 }
 
-const ANALYSIS_MODE_OPTIONS: RadioOption<AnalysisMode>[] = [
-  {
-    value: 'auto',
+const ANALYSIS_MODE_OPTION_COPY: Record<AnalysisMode, Omit<RadioOption<AnalysisMode>, 'value'>> = {
+  auto: {
     label: 'Auto',
     description: 'Run triage first, then sandbox analysis only when needed (default).',
   },
-  {
-    value: 'shallow',
+  shallow: {
     label: 'Shallow (triage only)',
     description: 'Run quick triage without sandbox analysis to save time and credits.',
   },
-  {
-    value: 'deep',
+  deep: {
     label: 'Deep (always sandbox)',
     description: 'Run full sandbox analysis for every finding.',
   },
-];
+};
+
+const ANALYSIS_MODE_OPTIONS: RadioOption<AnalysisMode>[] = ANALYSIS_MODES.map(value => ({
+  value,
+  ...ANALYSIS_MODE_OPTION_COPY[value],
+}));
 
 type AutomationSeverityOptionCopy = Omit<RadioOption<AutoAnalysisMinSeverity>, 'value'>;
 

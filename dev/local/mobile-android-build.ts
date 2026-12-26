@@ -81,6 +81,9 @@ export function buildAndroidFingerprintOptions(): {
       // the versions of those bytes depend on the host that built them.
       'modules/kilo-ssh/rust/target/**',
       'modules/kilo-ssh/android/src/main/jniLibs/**',
+      'modules/kilo-ssh/android/src/generated/java/**',
+      // Legacy generated bindings location, still present in existing checkouts
+      // until build-android.sh runs and removes it.
       'modules/kilo-ssh/android/src/main/java/ai/kilo/reactnativessh/uniffi/**',
       // The same module's iOS artifacts, which the Android hash covers because
       // it hashes the whole modules/ tree: only a Mac that ran the iOS build
@@ -380,5 +383,5 @@ export function pruneAndroidCache(
 }
 
 function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code;
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }

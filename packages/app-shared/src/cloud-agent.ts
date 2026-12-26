@@ -280,4 +280,5 @@ export * from './cloud-agent-attachments';
 export * from './cloud-agent-commits';
 export * from './pr-observations';
 export * from './session-associated-pr';
+export * from './workspace-snapshot-recovery';
 export * from './worktree-changes';

@@ -1,12 +1,13 @@
 import {
   isValidDayCount,
   SECURITY_SEVERITIES,
-  SecuritySeverity,
+  type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { SECURITY_SEVERITY_LABEL_KEYS } from '@/components/security-agent/finding-label-keys';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
@@ -17,20 +18,20 @@ import { cn } from '@/lib/utils';
 
 /** One severity's deadline copy: its label, the sentence that explains it, and its field. */
 const SLA_ROW_COPY = {
-  [SecuritySeverity.CRITICAL]: {
-    labelKey: 'common.critical',
+  critical: {
+    labelKey: SECURITY_SEVERITY_LABEL_KEYS.critical,
     descriptionKey: 'securityAgent.sla.criticalDescription',
   },
-  [SecuritySeverity.HIGH]: {
-    labelKey: 'securityAgent.sla.high',
+  high: {
+    labelKey: SECURITY_SEVERITY_LABEL_KEYS.high,
     descriptionKey: 'securityAgent.sla.highDescription',
   },
-  [SecuritySeverity.MEDIUM]: {
-    labelKey: 'securityAgent.sla.medium',
+  medium: {
+    labelKey: SECURITY_SEVERITY_LABEL_KEYS.medium,
     descriptionKey: 'securityAgent.sla.mediumDescription',
   },
-  [SecuritySeverity.LOW]: {
-    labelKey: 'securityAgent.sla.low',
+  low: {
+    labelKey: SECURITY_SEVERITY_LABEL_KEYS.low,
     descriptionKey: 'securityAgent.sla.lowDescription',
   },
 } as const satisfies Record<SecuritySeverity, { labelKey: string; descriptionKey: string }>;

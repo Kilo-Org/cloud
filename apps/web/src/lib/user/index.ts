@@ -215,7 +215,6 @@ import {
   pending_auth_links,
   uts_auth_import_handoffs,
   uts_account_import_outbox,
-  uts_mailbox_proof_corrections,
   uts_web_authority_versions,
   model_eval_ingestions,
   stripe_dispute_actions,
@@ -315,6 +314,7 @@ import {
   type MailboxHandoffReceipt,
   type MailboxMethod,
 } from '@/lib/user/verified-address';
+import { readMailboxProofQuarantineState } from '@/lib/user/mailbox-proof-quarantine';
 import {
   deleteAllOwnedByUserIdPages,
   OWNED_BY_USER_DELETE_PAGE_SIZE,
@@ -853,51 +853,15 @@ export async function readMailboxProofQuarantine(
   executor: typeof db | DrizzleTransaction,
   userId: string
 ): Promise<MailboxProofQuarantine> {
-  const { rows } = await executor.execute<{
-    authority_quarantined: boolean | null;
-    correction_pending: boolean;
-    handoff_hold: boolean;
-    handoff_receipts: MailboxHandoffReceipt[] | null;
-  }>(sql`
-    SELECT
-      EXISTS (
-        SELECT 1 FROM ${uts_web_authority_versions}
-        WHERE ${uts_web_authority_versions.stream} = 'user'
-          AND ${uts_web_authority_versions.subject} = ${userId}
-          AND (
-            ${uts_web_authority_versions.deleted}
-            OR ${uts_web_authority_versions.mailbox_unconfirmed}
-            OR ${uts_web_authority_versions.hold_required}
-          )
-      ) AS authority_quarantined,
-      EXISTS (
-        SELECT 1 FROM ${uts_mailbox_proof_corrections}
-        WHERE ${uts_mailbox_proof_corrections.user_id} = ${userId}
-      ) AS correction_pending,
-      EXISTS (
-        SELECT 1 FROM ${uts_auth_import_handoffs}
-        WHERE ${uts_auth_import_handoffs.user_id} = ${userId}
-          AND ${uts_auth_import_handoffs.cancelled} = false
-          AND ${uts_auth_import_handoffs.hold_until} > now()
-      ) AS handoff_hold,
-      coalesce((
-        SELECT jsonb_agg(jsonb_build_object(
-          'provider', ${uts_auth_import_handoffs.receipt_provider},
-          'providerAccountId', ${uts_auth_import_handoffs.receipt_method},
-          'receiptAt', cast(${uts_auth_import_handoffs.receipt_at} as text)
-        ))
-        FROM ${uts_auth_import_handoffs}
-        WHERE ${uts_auth_import_handoffs.user_id} = ${userId}
-          AND ${uts_auth_import_handoffs.cancelled} = false
-          AND ${uts_auth_import_handoffs.receipt_at} IS NOT NULL
-      ), '[]'::jsonb) AS handoff_receipts
-  `);
-  const row = rows[0];
+  const state = await readMailboxProofQuarantineState(executor, userId);
   return {
-    quarantined: Boolean(
-      row?.authority_quarantined || row?.correction_pending || row?.handoff_hold
-    ),
-    handoffReceipts: row?.handoff_receipts ?? [],
+    quarantined:
+      state.authDeleted ||
+      state.authMailboxUnconfirmed ||
+      state.authHoldRequired ||
+      state.correctionPending ||
+      state.handoffHold,
+    handoffReceipts: state.handoffReceipts,
   };
 }
 

@@ -55,6 +55,10 @@ import {
   type PrecomputedDeletionHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
+import {
+  authorityVersionDeletedSql,
+  authorityVersionMailboxUnconfirmedSql,
+} from '@/lib/user/mailbox-proof-quarantine';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
 export type MirrorSettlement =
@@ -300,8 +304,8 @@ export async function deliverSnapshot(
             : sql`false`
         } AS deletion_active,
         ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
-        ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
-        ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
+        ${authorityOn ? authorityVersionDeletedSql(subject) : sql`NULL::boolean`} AS auth_deleted,
+        ${authorityOn ? authorityVersionMailboxUnconfirmedSql(subject) : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
         ${hasPendingWebAuthorityEffectsSql(subject)} AS pending_authority,
         ${
           ssoOrgId === null

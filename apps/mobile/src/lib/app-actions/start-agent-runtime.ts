@@ -14,7 +14,7 @@ import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
 import { i18n } from '@/i18n';
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { getKey, rotateKey } from '@/lib/app-actions/start-agent-operation-key';
 import {
   readStoredAgentModelPreference,
   type StoredModelPreference,
@@ -24,7 +24,6 @@ import {
   OpenRouterModelsResponseSchema,
   toModelOptions,
 } from '@/lib/hooks/use-available-models';
-import { createHoistedOperationKey } from '@/lib/operation-key';
 import {
   listOutboxRows,
   type OutboxRow,
@@ -73,40 +72,9 @@ export type StartAgentOutbox = {
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
 };
 
-// ── Operation key ─────────────────────────────────────────────────────
-
-/**
- * In-process hoisted key, sharing the same state machine as
- * `useHoistedOperationKey`: one key per intent fingerprint, kept across a
- * retryable failure so a second action run in the same process replays the
- * same key, and rotated when the fingerprint changes. The persisted safe-retry
- * row is what carries the key across launches.
- */
-const intentKey = createHoistedOperationKey();
-let intentKeyEpoch = currentAuthEpoch();
-
-/**
- * Drops a key minted under a prior auth epoch, so a key from one account can
- * never be reused after a sign-out or an account switch.
- */
-function syncIntentKeyEpoch(): void {
-  const epoch = currentAuthEpoch();
-  if (epoch !== intentKeyEpoch) {
-    intentKeyEpoch = epoch;
-    intentKey.rotateKey();
-  }
-}
-
-export function getKey(fingerprint: string): string {
-  syncIntentKeyEpoch();
-  return intentKey.getKey(fingerprint);
-}
-
-/** Ends the current intent, so the next submit mints a fresh key. */
-export function rotateKey(): void {
-  intentKeyEpoch = currentAuthEpoch();
-  intentKey.rotateKey();
-}
+// The operation key lives in `start-agent-operation-key.ts`, which the account
+// boundary also imports without loading this runtime's native graph.
+export { getKey, rotateKey };
 
 // ── Identity ──────────────────────────────────────────────────────────
 

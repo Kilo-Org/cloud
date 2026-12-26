@@ -12,7 +12,7 @@ import { clearCondenseTranscriptCache } from '@/components/agents/session-transc
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
 import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
-import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-runtime';
+import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-operation-key';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';

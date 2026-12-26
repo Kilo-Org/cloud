@@ -6,6 +6,18 @@ import {
 } from './tool-card-attachments';
 
 import { resolveHtmlImageAspectRatio } from './markdown-html-image';
+import { classifyMarkdownImageUri } from './markdown-image-src';
+
+describe('classifyMarkdownImageUri', () => {
+  it('accepts only the shared image URI schemes', () => {
+    expect(classifyMarkdownImageUri('https://example.com/a.png')).toBe('https');
+    expect(classifyMarkdownImageUri('http://example.com/a.png')).toBe('http');
+    expect(classifyMarkdownImageUri('data:image/png;base64,AAAA')).toBe('data');
+    expect(classifyMarkdownImageUri('data:text/html,AAAA')).toBeNull();
+    expect(classifyMarkdownImageUri('file:///a.png')).toBeNull();
+    expect(classifyMarkdownImageUri(['javascript', 'alert(1)'].join(':'))).toBeNull();
+  });
+});
 
 describe('resolveHtmlImageAspectRatio', () => {
   it('returns the clamped preview ratio when both attributes parse as positive finite numbers', () => {

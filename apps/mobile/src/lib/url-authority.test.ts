@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  formatHttpUrlHost,
   isAllowedArtifactUrl,
   isPublicHttpsUrl,
   parseHttpUrlAuthority,
@@ -41,6 +42,43 @@ describe('parseHttpUrlAuthority', () => {
     expect(parseHttpUrlAuthority(`https://example.com#a${backslash}`)?.hostname).toBe(
       'example.com'
     );
+  });
+});
+
+describe('formatHttpUrlHost', () => {
+  const base = { hasUserInfo: false };
+
+  it('drops protocol default ports and keeps non-default ports', () => {
+    expect(
+      formatHttpUrlHost({ ...base, protocol: 'https', hostname: 'example.com', port: '443' })
+    ).toBe('example.com');
+    expect(
+      formatHttpUrlHost({ ...base, protocol: 'http', hostname: 'example.com', port: '80' })
+    ).toBe('example.com');
+    expect(
+      formatHttpUrlHost({ ...base, protocol: 'https', hostname: 'example.com', port: '8443' })
+    ).toBe('example.com:8443');
+    expect(
+      formatHttpUrlHost({ ...base, protocol: 'http', hostname: 'example.com', port: '443' })
+    ).toBe('example.com:443');
+  });
+
+  it('keeps a bracketed IPv6 host and its non-default port', () => {
+    const hostname = `[${['2001', 'db8', '', '1'].join(':')}]`;
+    expect(
+      formatHttpUrlHost({
+        ...base,
+        protocol: 'https',
+        hostname,
+        port: '8443',
+      })
+    ).toBe(`${hostname}:8443`);
+  });
+
+  it('returns the hostname when the authority carries no port', () => {
+    expect(
+      formatHttpUrlHost({ ...base, protocol: 'https', hostname: 'example.com', port: '' })
+    ).toBe('example.com');
   });
 });
 

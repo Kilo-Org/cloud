@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { TRUSTED_IMAGE_HOSTS_KEY } from '@/lib/storage-keys';
-import { parseHttpUrlAuthority } from '@/lib/url-authority';
+import { formatHttpUrlHost, parseHttpUrlAuthority } from '@/lib/url-authority';
 
 /**
  * Parses the stored trusted-image-host key array. Malformed JSON, a non-array
@@ -41,15 +41,7 @@ function parseTrustedImageHosts(raw: string | null): string[] {
  */
 export function formatTrustedImageHost(uri: string): string | null {
   const authority = parseHttpUrlAuthority(uri);
-  if (authority === null) {
-    return null;
-  }
-  // `:0443` and `:443` name the same endpoint, so neither is a distinct host.
-  const isDefaultPort =
-    authority.port === '' ||
-    (authority.protocol === 'http' && authority.port === '80') ||
-    (authority.protocol === 'https' && authority.port === '443');
-  return isDefaultPort ? authority.hostname : `${authority.hostname}:${authority.port}`;
+  return authority === null ? null : formatHttpUrlHost(authority);
 }
 
 // A JSON string array of host keys (lowercased hostname plus a non-default

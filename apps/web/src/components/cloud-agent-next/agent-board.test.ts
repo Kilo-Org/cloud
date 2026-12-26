@@ -1,5 +1,12 @@
 import type { AgentBoard } from '@kilocode/session-ingest-contracts';
-import { agentAvatarIdentity, projectAgentBoard, type AgentBoardParticipant } from './agent-board';
+import {
+  AGENT_AVATAR_COLOR_CLASSES,
+  AGENT_AVATAR_GRID,
+  AGENT_AVATAR_GRID_SIZE,
+  agentAvatarIdentity,
+  projectAgentBoard,
+  type AgentBoardParticipant,
+} from './agent-board';
 
 const message = (
   id: string,
@@ -24,6 +31,18 @@ describe('agent avatar identity', () => {
       color: 7,
       cells: [7, 11, 12, 13, 15, 16, 17, 18, 19],
     });
+  });
+
+  it('keeps every glyph cell and color within the shared avatar contract', () => {
+    const grid = new Set(AGENT_AVATAR_GRID);
+    expect(AGENT_AVATAR_GRID).toHaveLength(AGENT_AVATAR_GRID_SIZE ** 2 - 4);
+    expect([0, AGENT_AVATAR_GRID_SIZE - 1, 20, 24].some(cell => grid.has(cell))).toBe(false);
+    for (const id of ['ses_alpha', 'ses_beta', 'ses_gamma']) {
+      const identity = agentAvatarIdentity(id);
+      expect(identity.color).toBeGreaterThanOrEqual(0);
+      expect(identity.color).toBeLessThan(AGENT_AVATAR_COLOR_CLASSES.length);
+      expect(identity.cells.every(cell => grid.has(cell))).toBe(true);
+    }
   });
 });
 

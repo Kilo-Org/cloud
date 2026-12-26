@@ -10,7 +10,6 @@ describe('parseAgentSessionSortBy', () => {
   it('accepts every option', () => {
     expect(parseAgentSessionSortBy('updated_at')).toBe<AgentSessionSortBy>('updated_at');
     expect(parseAgentSessionSortBy('created_at')).toBe<AgentSessionSortBy>('created_at');
-    expect(parseAgentSessionSortBy('activity')).toBe<AgentSessionSortBy>('activity');
   });
 
   it('defaults to updated_at for missing, empty, or non-string values', () => {
@@ -25,6 +24,10 @@ describe('parseAgentSessionSortBy', () => {
     expect(parseAgentSessionSortBy('title')).toBe('updated_at');
     expect(parseAgentSessionSortBy('updatedAt')).toBe('updated_at');
     expect(parseAgentSessionSortBy('createdAt')).toBe('updated_at');
+  });
+
+  it('falls back to updated_at for activity, which mobile timestamp helpers do not support', () => {
+    expect(parseAgentSessionSortBy('activity')).toBe<AgentSessionSortBy>('updated_at');
   });
 });
 

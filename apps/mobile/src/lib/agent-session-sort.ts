@@ -1,11 +1,16 @@
 import {
   DEFAULT_SESSION_SORT,
-  type SessionSortBy,
-  sessionSortBySchema,
+  type TimestampSessionSortBy,
+  timestampSessionSortBySchema,
 } from '@kilocode/session-ingest-contracts';
 
-/** The fields the agent-sessions list/search endpoints accept as `orderBy`. */
-export type AgentSessionSortBy = SessionSortBy;
+/**
+ * The timestamp fields the mobile agent-sessions list/search helpers support as
+ * `orderBy`. `activity` is intentionally excluded: the mobile client re-sorts
+ * and date-groups loaded pages with `getAgentSessionTimestamp`, which only
+ * knows `created_at` and `updated_at`.
+ */
+export type AgentSessionSortBy = TimestampSessionSortBy;
 
 export const DEFAULT_AGENT_SESSION_SORT: AgentSessionSortBy = DEFAULT_SESSION_SORT;
 
@@ -22,7 +27,7 @@ export const SESSION_LIST_SORT: AgentSessionSortBy = 'created_at';
  * SecureStore record can never crash the list.
  */
 export function parseAgentSessionSortBy(value: unknown): AgentSessionSortBy {
-  const result = sessionSortBySchema.safeParse(value);
+  const result = timestampSessionSortBySchema.safeParse(value);
   return result.success ? result.data : DEFAULT_AGENT_SESSION_SORT;
 }
 

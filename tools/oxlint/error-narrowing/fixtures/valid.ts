@@ -34,6 +34,9 @@ export const acceptsNegatedConjunction = !(error instanceof Error) && error.name
 export const acceptsDisjunction = error instanceof Error || error.name === 'TimeoutError';
 export const acceptsNegatedConditional =
   (!(error instanceof Error) ? error.name : '') === 'TimeoutError';
+export const acceptsSiblingDOMExceptionBranch =
+  (error instanceof DOMException && error.name === 'TimeoutError') ||
+  (error instanceof Error ? error.name : '') === 'TimeoutError';
 
 export function shadowedError(error: { name?: string }) {
   class Error {

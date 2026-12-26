@@ -22,3 +22,10 @@ export const v14 =
   error.name !== 'TimeoutError';
 export const v15 = error.name !== 'TimeoutError' || !(error instanceof Error); // reported
 export const v16 = !(error instanceof Error) || error?.name !== 'AbortError'; // reported
+export const v17 =
+  (error instanceof Error && error.name === 'TimeoutError') || // reported
+  (error instanceof DOMException && error.name === 'AbortError');
+export const v18 =
+  error instanceof Error && // reported
+  !(error instanceof DOMException) &&
+  error.name === 'TimeoutError';

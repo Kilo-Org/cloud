@@ -31,10 +31,18 @@ type NameComparison = {
 };
 
 type TargetAtoms = {
-  errorNode: ESTree.BinaryExpression | null;
-  readonly nameNodes: ESTree.Node[];
+  readonly nameLiterals: Set<string>;
   readonly opaqueNodes: ESTree.Node[];
 };
+
+type EvaluationScenario = {
+  readonly errorValue: boolean;
+  readonly domValue: boolean;
+  readonly nameValue: string;
+  readonly values: ReadonlyMap<ESTree.Node, boolean>;
+};
+
+type EvaluatedValue = boolean | string | undefined;
 
 function unwrap(expression: ESTree.Expression): ESTree.Expression {
   let current = expression;
@@ -203,69 +211,6 @@ function isTransparentWrapper(parent: ESTree.Node, child: ESTree.Node): boolean 
   }
 }
 
-function expressionContainsDOMExceptionCheck(
-  sourceCode: SourceCode,
-  expression: ESTree.Expression,
-  targetKey: string
-): boolean {
-  const target = unwrap(expression);
-  if (target.type === 'LogicalExpression') {
-    if (target.operator !== '&&' && target.operator !== '||') return false;
-    return (
-      expressionContainsDOMExceptionCheck(
-        sourceCode,
-        target.left as ESTree.Expression,
-        targetKey
-      ) ||
-      expressionContainsDOMExceptionCheck(sourceCode, target.right as ESTree.Expression, targetKey)
-    );
-  }
-  if (target.type === 'UnaryExpression') {
-    return (
-      target.operator === '!' &&
-      expressionContainsDOMExceptionCheck(
-        sourceCode,
-        target.argument as ESTree.Expression,
-        targetKey
-      )
-    );
-  }
-  if (target.type === 'ConditionalExpression') {
-    return (
-      expressionContainsDOMExceptionCheck(
-        sourceCode,
-        target.test as ESTree.Expression,
-        targetKey
-      ) ||
-      expressionContainsDOMExceptionCheck(
-        sourceCode,
-        target.consequent as ESTree.Expression,
-        targetKey
-      ) ||
-      expressionContainsDOMExceptionCheck(
-        sourceCode,
-        target.alternate as ESTree.Expression,
-        targetKey
-      )
-    );
-  }
-  if (target.type === 'BinaryExpression') {
-    const check = getInstanceofCheck(sourceCode, target);
-    if (check !== null) {
-      return check.constructorName === 'DOMException' && check.targetKey === targetKey;
-    }
-    return (
-      expressionContainsDOMExceptionCheck(
-        sourceCode,
-        target.left as ESTree.Expression,
-        targetKey
-      ) ||
-      expressionContainsDOMExceptionCheck(sourceCode, target.right as ESTree.Expression, targetKey)
-    );
-  }
-  return false;
-}
-
 function collectErrorTargets(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
@@ -316,121 +261,190 @@ function collectTargetAtoms(
     collectTargetAtoms(sourceCode, target.argument as ESTree.Expression, targetKey, atoms);
     return;
   }
-  if (target.type === 'Literal' && typeof target.value === 'boolean') return;
+  if (target.type === 'Literal') {
+    if (typeof target.value === 'string' || typeof target.value === 'boolean') return;
+    atoms.opaqueNodes.push(target);
+    return;
+  }
+  if (target.type === 'TemplateLiteral') {
+    if (stringLiteralValue(target as unknown as ESTree.Expression) !== null) return;
+    atoms.opaqueNodes.push(target);
+    return;
+  }
+  if (target.type === 'ConditionalExpression') {
+    collectTargetAtoms(sourceCode, target.test as ESTree.Expression, targetKey, atoms);
+    collectTargetAtoms(sourceCode, target.consequent as ESTree.Expression, targetKey, atoms);
+    collectTargetAtoms(sourceCode, target.alternate as ESTree.Expression, targetKey, atoms);
+    return;
+  }
+  if (target.type === 'MemberExpression') {
+    const access = getNameAccess(sourceCode, target as unknown as ESTree.Expression);
+    if (access !== null && access.targetKey === targetKey) return;
+    atoms.opaqueNodes.push(target);
+    return;
+  }
   const check = getInstanceofCheck(sourceCode, target);
   if (check !== null) {
-    if (check.constructorName === 'Error' && check.targetKey === targetKey) {
-      atoms.errorNode ??= check.node;
-    } else {
-      atoms.opaqueNodes.push(target);
-    }
+    if (check.targetKey === targetKey) return;
+    atoms.opaqueNodes.push(target);
     return;
   }
   const comparison = getNameComparison(sourceCode, target);
   if (comparison !== null && comparison.targetKey === targetKey) {
-    atoms.nameNodes.push(target);
+    atoms.nameLiterals.add(comparison.errorName);
     return;
+  }
+  if (target.type === 'BinaryExpression' && EQUALITY_OPERATORS.has(target.operator)) {
+    const left = unwrap(target.left as ESTree.Expression);
+    const right = unwrap(target.right as ESTree.Expression);
+    if (left.type === 'ConditionalExpression' || right.type === 'ConditionalExpression') {
+      collectTargetAtoms(sourceCode, left, targetKey, atoms);
+      collectTargetAtoms(sourceCode, right, targetKey, atoms);
+      return;
+    }
   }
   atoms.opaqueNodes.push(target);
 }
 
-type Assignment = {
-  readonly errorValue: boolean;
-  readonly values: ReadonlyMap<ESTree.Node, boolean>;
-};
+function toBoolean(value: EvaluatedValue): boolean {
+  return typeof value === 'string' ? value.length > 0 : Boolean(value);
+}
 
-function evaluateExpression(
+function evaluateValue(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
   targetKey: string,
-  assignment: Assignment
-): boolean {
+  scenario: EvaluationScenario
+): EvaluatedValue {
   const target = unwrap(expression);
   if (target.type === 'LogicalExpression') {
-    if (target.operator === '&&') {
-      return (
-        evaluateExpression(sourceCode, target.left as ESTree.Expression, targetKey, assignment) &&
-        evaluateExpression(sourceCode, target.right as ESTree.Expression, targetKey, assignment)
-      );
+    if (target.operator !== '&&' && target.operator !== '||') {
+      return scenario.values.get(target) ?? false;
     }
-    if (target.operator === '||') {
-      return (
-        evaluateExpression(sourceCode, target.left as ESTree.Expression, targetKey, assignment) ||
-        evaluateExpression(sourceCode, target.right as ESTree.Expression, targetKey, assignment)
-      );
-    }
-    return assignment.values.get(target) ?? false;
-  }
-  if (target.type === 'UnaryExpression' && target.operator === '!') {
-    return !evaluateExpression(
-      sourceCode,
-      target.argument as ESTree.Expression,
-      targetKey,
-      assignment
+    const left = toBoolean(
+      evaluateValue(sourceCode, target.left as ESTree.Expression, targetKey, scenario)
+    );
+    if (target.operator === '&&' && !left) return false;
+    if (target.operator === '||' && left) return true;
+    return toBoolean(
+      evaluateValue(sourceCode, target.right as ESTree.Expression, targetKey, scenario)
     );
   }
-  if (target.type === 'Literal' && typeof target.value === 'boolean') {
-    return target.value;
+  if (target.type === 'UnaryExpression' && target.operator === '!') {
+    return !toBoolean(
+      evaluateValue(sourceCode, target.argument as ESTree.Expression, targetKey, scenario)
+    );
   }
-  const check = getInstanceofCheck(sourceCode, target);
-  if (check !== null) {
-    if (check.constructorName === 'Error' && check.targetKey === targetKey) {
-      return assignment.errorValue;
+  if (target.type === 'Literal') {
+    if (typeof target.value === 'string' || typeof target.value === 'boolean') {
+      return target.value;
     }
-    return assignment.values.get(target) ?? false;
+    return scenario.values.get(target) ?? false;
   }
-  const comparison = getNameComparison(sourceCode, target);
-  if (comparison !== null && comparison.targetKey === targetKey) {
-    return assignment.values.get(target) ?? false;
+  if (target.type === 'TemplateLiteral') {
+    const value = stringLiteralValue(target as unknown as ESTree.Expression);
+    if (value !== null) return value;
+    return scenario.values.get(target) ?? false;
   }
-  return assignment.values.get(target) ?? false;
+  if (target.type === 'ConditionalExpression') {
+    const test = toBoolean(
+      evaluateValue(sourceCode, target.test as ESTree.Expression, targetKey, scenario)
+    );
+    return evaluateValue(
+      sourceCode,
+      (test ? target.consequent : target.alternate) as ESTree.Expression,
+      targetKey,
+      scenario
+    );
+  }
+  if (target.type === 'MemberExpression') {
+    const access = getNameAccess(sourceCode, target as unknown as ESTree.Expression);
+    if (access !== null && access.targetKey === targetKey) return scenario.nameValue;
+    return scenario.values.get(target) ?? false;
+  }
+  if (target.type === 'BinaryExpression') {
+    const check = getInstanceofCheck(sourceCode, target as unknown as ESTree.Expression);
+    if (check !== null) {
+      if (check.targetKey !== targetKey) return scenario.values.get(target) ?? false;
+      return check.constructorName === 'Error' ? scenario.errorValue : scenario.domValue;
+    }
+    if (EQUALITY_OPERATORS.has(target.operator)) {
+      const left = evaluateValue(sourceCode, target.left as ESTree.Expression, targetKey, scenario);
+      const right = evaluateValue(
+        sourceCode,
+        target.right as ESTree.Expression,
+        targetKey,
+        scenario
+      );
+      if (
+        (typeof left === 'string' && typeof right === 'string') ||
+        (typeof left === 'boolean' && typeof right === 'boolean')
+      ) {
+        const equal = left === right;
+        return target.operator === '===' || target.operator === '==' ? equal : !equal;
+      }
+      return scenario.values.get(target) ?? false;
+    }
+    return scenario.values.get(target) ?? false;
+  }
+  return scenario.values.get(target) ?? false;
 }
 
-function findBlockedNameCheck(
+function evaluateBooleanScenario(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  targetKey: string,
+  errorValue: boolean,
+  domValue: boolean,
+  nameValue: string,
+  values: ReadonlyMap<ESTree.Node, boolean>
+): boolean {
+  const value = evaluateValue(sourceCode, expression, targetKey, {
+    errorValue,
+    domValue,
+    nameValue,
+    values,
+  });
+  return toBoolean(value);
+}
+
+function expressionHasErrorOnlyNameCheck(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
   targetKey: string,
   atoms: TargetAtoms
 ): boolean {
-  for (let index = 0; index < atoms.nameNodes.length; index += 1) {
-    const nameNode = atoms.nameNodes[index];
-    if (nameNode === undefined) continue;
-    const variableNodes: ESTree.Node[] = [];
-    for (let other = 0; other < atoms.nameNodes.length; other += 1) {
-      if (other === index) continue;
-      const otherNode = atoms.nameNodes[other];
-      if (otherNode !== undefined) variableNodes.push(otherNode);
-    }
-    variableNodes.push(...atoms.opaqueNodes);
-    if (variableNodes.length > MAX_TRUTH_TABLE_ATOMS) continue;
-    const totalAssignments = 1 << variableNodes.length;
-    for (let mask = 0; mask < totalAssignments; mask += 1) {
-      const values = new Map<ESTree.Node, boolean>();
-      variableNodes.forEach((node, atomIndex) => {
-        values.set(node, (mask & (1 << atomIndex)) !== 0);
-      });
-      values.set(nameNode, false);
-      const errorFalseNameFalse = evaluateExpression(sourceCode, expression, targetKey, {
-        errorValue: false,
-        values,
-      });
-      values.set(nameNode, true);
-      const errorFalseNameTrue = evaluateExpression(sourceCode, expression, targetKey, {
-        errorValue: false,
-        values,
-      });
-      if (errorFalseNameFalse !== errorFalseNameTrue) continue;
-      values.set(nameNode, false);
-      const errorTrueNameFalse = evaluateExpression(sourceCode, expression, targetKey, {
-        errorValue: true,
-        values,
-      });
-      values.set(nameNode, true);
-      const errorTrueNameTrue = evaluateExpression(sourceCode, expression, targetKey, {
-        errorValue: true,
-        values,
-      });
-      if (errorTrueNameFalse !== errorTrueNameTrue) return true;
+  if (atoms.nameLiterals.size === 0) return false;
+  if (atoms.opaqueNodes.length > MAX_TRUTH_TABLE_ATOMS) return false;
+  const nameValues = [...atoms.nameLiterals];
+  let otherName = '';
+  while (atoms.nameLiterals.has(otherName)) otherName += '_';
+  nameValues.push(otherName);
+  const totalAssignments = 1 << atoms.opaqueNodes.length;
+  for (let mask = 0; mask < totalAssignments; mask += 1) {
+    const values = new Map<ESTree.Node, boolean>();
+    atoms.opaqueNodes.forEach((node, atomIndex) => {
+      values.set(node, (mask & (1 << atomIndex)) !== 0);
+    });
+    const domResults = nameValues.map(nameValue =>
+      evaluateBooleanScenario(sourceCode, expression, targetKey, false, true, nameValue, values)
+    );
+    for (const errorDomValue of [false, true]) {
+      const errorResults = nameValues.map(nameValue =>
+        evaluateBooleanScenario(
+          sourceCode,
+          expression,
+          targetKey,
+          true,
+          errorDomValue,
+          nameValue,
+          values
+        )
+      );
+      if (errorResults.every(result => result === errorResults[0])) continue;
+      for (let index = 0; index < nameValues.length; index += 1) {
+        if (errorResults[index] !== domResults[index]) return true;
+      }
     }
   }
   return false;
@@ -456,25 +470,62 @@ function hasEnclosingLogicalExpression(node: ESTree.Node): boolean {
   }
 }
 
-function parentComparesConditionalToTarget(node: ESTree.ConditionalExpression): boolean {
+type ConditionalComparison = {
+  readonly comparisonNode: ESTree.BinaryExpression;
+  readonly errorName: string;
+};
+
+function findConditionalComparison(
+  node: ESTree.ConditionalExpression
+): ConditionalComparison | null {
   let current: ESTree.Node = node;
   let parent = node.parent;
   while (parent !== undefined && isTransparentWrapper(parent, current)) {
     current = parent;
     parent = parent.parent;
   }
-  if (parent === undefined || parent.type !== 'BinaryExpression') return false;
+  if (parent === undefined || parent.type !== 'BinaryExpression') return null;
   const binary = parent as ESTree.BinaryExpression;
-  if (!EQUALITY_OPERATORS.has(binary.operator)) return false;
+  if (!EQUALITY_OPERATORS.has(binary.operator)) return null;
   const other =
     binary.left === current
       ? (binary.right as ESTree.Expression)
       : binary.right === current
         ? (binary.left as ESTree.Expression)
         : null;
-  if (other === null) return false;
+  if (other === null) return null;
   const value = stringLiteralValue(other);
-  return value !== null && ABORT_TIMEOUT_ERROR_NAMES.has(value);
+  if (value === null || !ABORT_TIMEOUT_ERROR_NAMES.has(value)) return null;
+  return { comparisonNode: binary, errorName: value };
+}
+
+function findEnclosingBooleanExpression(start: ESTree.Expression): ESTree.Expression {
+  let current = start;
+  for (;;) {
+    const parent = current.parent;
+    if (parent === undefined) return current;
+    if (
+      parent.type === 'LogicalExpression' &&
+      (parent.operator === '&&' || parent.operator === '||') &&
+      ((parent.left as ESTree.Node) === current || (parent.right as ESTree.Node) === current)
+    ) {
+      current = parent as ESTree.Expression;
+      continue;
+    }
+    if (
+      parent.type === 'UnaryExpression' &&
+      (parent as ESTree.UnaryExpression).operator === '!' &&
+      (parent.argument as ESTree.Node) === current
+    ) {
+      current = parent as ESTree.Expression;
+      continue;
+    }
+    if (isTransparentWrapper(parent, current)) {
+      current = parent as ESTree.Expression;
+      continue;
+    }
+    return current;
+  }
 }
 
 /**
@@ -503,28 +554,35 @@ export const noErrorOnlyAbortTimeoutCheckRule = defineRule({
         const errorTargets = new Map<string, ESTree.BinaryExpression>();
         collectErrorTargets(sourceCode, expression, errorTargets, true);
         for (const [targetKey, errorNode] of errorTargets) {
-          if (expressionContainsDOMExceptionCheck(sourceCode, expression, targetKey)) continue;
-          const atoms: TargetAtoms = { errorNode: null, nameNodes: [], opaqueNodes: [] };
+          const atoms: TargetAtoms = { nameLiterals: new Set(), opaqueNodes: [] };
           collectTargetAtoms(sourceCode, expression, targetKey, atoms);
-          if (atoms.errorNode === null || atoms.nameNodes.length === 0) continue;
-          if (findBlockedNameCheck(sourceCode, expression, targetKey, atoms)) {
-            context.report({ node: errorNode, messageId: 'noErrorOnlyAbortTimeoutCheck' });
-          }
+          if (!expressionHasErrorOnlyNameCheck(sourceCode, expression, targetKey, atoms)) continue;
+          context.report({ node: errorNode, messageId: 'noErrorOnlyAbortTimeoutCheck' });
         }
       },
       ConditionalExpression(node) {
         const sourceCode = context.sourceCode;
+        const consequent = node.consequent as ESTree.Expression;
+        const nameAccess = getNameAccess(sourceCode, consequent);
+        if (nameAccess === null) return;
+        const comparison = findConditionalComparison(node);
+        if (comparison === null) return;
+        const targetKey = nameAccess.targetKey;
         const test = node.test as ESTree.Expression;
         const errorTargets = new Map<string, ESTree.BinaryExpression>();
         collectErrorTargets(sourceCode, test, errorTargets, false);
-        for (const [targetKey, errorNode] of errorTargets) {
-          if (expressionContainsDOMExceptionCheck(sourceCode, node, targetKey)) continue;
-          const consequent = node.consequent as ESTree.Expression;
-          const nameAccess = getNameAccess(sourceCode, consequent);
-          if (nameAccess === null || nameAccess.targetKey !== targetKey) continue;
-          if (!parentComparesConditionalToTarget(node)) continue;
-          context.report({ node: errorNode, messageId: 'noErrorOnlyAbortTimeoutCheck' });
-        }
+        const errorNode = errorTargets.get(targetKey);
+        if (errorNode === undefined) return;
+        const enclosing = findEnclosingBooleanExpression(
+          comparison.comparisonNode as ESTree.Expression
+        );
+        const atoms: TargetAtoms = {
+          nameLiterals: new Set([comparison.errorName]),
+          opaqueNodes: [],
+        };
+        collectTargetAtoms(sourceCode, enclosing, targetKey, atoms);
+        if (!expressionHasErrorOnlyNameCheck(sourceCode, enclosing, targetKey, atoms)) return;
+        context.report({ node: errorNode, messageId: 'noErrorOnlyAbortTimeoutCheck' });
       },
     };
   },

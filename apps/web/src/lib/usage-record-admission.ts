@@ -1,45 +1,63 @@
 import 'server-only';
-
 import { NextResponse } from 'next/server';
-import type { NextRequest } from 'next/server';
 import {
   USAGE_CLASS_LIMIT_HEADER,
+  USAGE_CLASS_LIMIT_NON_LLM,
   USAGE_WRITE_SOURCE_HEADER,
   USAGE_WRITE_SOURCES,
   USAGE_WRITER_OVERLOADED_ERROR,
+  type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
-import type { createQueueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 
-const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
+export const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
 
-type AdmissionGate = Pick<ReturnType<typeof createQueueWriterAdmission>, 'acquire'>;
-type AdmissionResult = Awaited<ReturnType<AdmissionGate['acquire']>>;
-type UsageRecordAdmission = Extract<AdmissionResult, { admitted: true }>;
+type WriterAdmission =
+  | { admitted: true; release: () => void }
+  | { admitted: false; reason: UsageWriterAdmissionRejectionReason; classOnly?: true };
+
+export type QueueAdmission =
+  | { admitted: true; release: () => void }
+  | { admitted: false; response: NextResponse };
+
+export type QueueAdmissionGate = {
+  acquire(
+    source: typeof USAGE_WRITE_SOURCES.QUEUE,
+    usageId: string,
+    options: { maxWaitMs: number; signal?: AbortSignal }
+  ): Promise<WriterAdmission>;
+};
+
+export function readUsageWriteSource(request: Request): string | null {
+  return request.headers.get(USAGE_WRITE_SOURCE_HEADER);
+}
 
 /**
- * Admits a queue writer for `usageId`, or returns the HTTP 429 rejection response.
- * Non-queue sources (including an absent header) skip admission and return null.
+ * Acquires queue admission for a queued write, or returns null for any other source. A rejection
+ * carries the shared HTTP 429 response, including the `x-usage-class-limit` header when the gate
+ * reports class-only pressure.
  */
-export async function acquireQueueWriterAdmission(
-  request: NextRequest,
-  gate: AdmissionGate,
-  usageId: string
-): Promise<UsageRecordAdmission | Response | null> {
-  const admission =
-    request.headers.get(USAGE_WRITE_SOURCE_HEADER) === USAGE_WRITE_SOURCES.QUEUE
-      ? await gate.acquire(USAGE_WRITE_SOURCES.QUEUE, usageId, {
-          maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
-          signal: request.signal,
-        })
-      : null;
-  if (admission && !admission.admitted) {
-    return NextResponse.json(
+export async function acquireQueueUsageAdmission(
+  request: Request,
+  gate: QueueAdmissionGate,
+  usageId: string,
+  source: string | null = readUsageWriteSource(request)
+): Promise<QueueAdmission | null> {
+  if (source !== USAGE_WRITE_SOURCES.QUEUE) return null;
+  const admission = await gate.acquire(USAGE_WRITE_SOURCES.QUEUE, usageId, {
+    maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
+    signal: request.signal,
+  });
+  if (admission.admitted) return admission;
+  return {
+    admitted: false,
+    response: NextResponse.json(
       { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
       {
         status: 429,
-        headers: admission.classOnly ? { [USAGE_CLASS_LIMIT_HEADER]: 'non_llm' } : undefined,
+        headers: admission.classOnly
+          ? { [USAGE_CLASS_LIMIT_HEADER]: USAGE_CLASS_LIMIT_NON_LLM }
+          : undefined,
       }
-    );
-  }
-  return admission;
+    ),
+  };
 }

@@ -2,7 +2,7 @@ import { taggedWriterDb } from '@kilocode/web-shared/lib/drizzle';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
-import { acquireQueueWriterAdmission } from '@/lib/usage-record-admission';
+import { acquireQueueUsageAdmission } from '@/lib/usage-record-admission';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import {
@@ -65,8 +65,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
   const usageId = records[0].id;
 
-  const admission = await acquireQueueWriterAdmission(request, taggedWriterAdmission, usageId);
-  if (admission instanceof Response) return admission;
+  const admission = await acquireQueueUsageAdmission(request, taggedWriterAdmission, usageId);
+  if (admission && !admission.admitted) return admission.response;
 
   try {
     if (batch) {

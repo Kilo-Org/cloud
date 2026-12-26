@@ -16,6 +16,7 @@ import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { and, desc, eq } from 'drizzle-orm';
 import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
+import { MAX_MCP_IDENTITY_KEY_LENGTH } from '@/lib/organizations/guardrails/guardrails-policy';
 import {
   MAX_ORGANIZATION_GUARDRAILS,
   organizationGuardrailLockKey,
@@ -31,6 +32,15 @@ jest.mock('@/lib/organizations/guardrails/catalog', () => ({
   browseMcpCatalog: (...args: unknown[]) => mockBrowse(...args),
   resolveMcpCatalogItem: (...args: unknown[]) => mockResolve(...args),
   findMcpCatalogMatch: (...args: unknown[]) => mockFindMatch(...args),
+}));
+
+// Exercise the policy limit through a non-default value so the router schemas
+// cannot silently drift back to a hardcoded 500.
+jest.mock('@/lib/organizations/guardrails/guardrails-policy', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/organizations/guardrails/guardrails-policy'
+  ),
+  MAX_MCP_IDENTITY_KEY_LENGTH: 300,
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -2081,6 +2091,99 @@ describe('organization guardrails router', () => {
       });
 
       expect(result.guardrail.name).toBe('left-pad-mcp');
+    });
+
+    describe('identityKey length boundary', () => {
+      const atLimit = `npm:${'a'.repeat(MAX_MCP_IDENTITY_KEY_LENGTH - 'npm:'.length)}`;
+      const overLimit = `npm:${'a'.repeat(MAX_MCP_IDENTITY_KEY_LENGTH - 'npm:'.length + 1)}`;
+
+      it('accepts an identityKey at the policy limit for registry add', async () => {
+        mockResolve.mockResolvedValue({
+          ...registryItem,
+          variants: [
+            {
+              eligible: true,
+              label: 'npm',
+              identityKey: atLimit,
+              target: {
+                kind: 'package',
+                ecosystem: 'npm',
+                identifier: atLimit.slice('npm:'.length),
+              },
+              versionSpecHint: null,
+            },
+          ],
+        });
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.mcpGuardrails.add({
+            organizationId,
+            type: 'mcp',
+            source: 'mcp_registry',
+            sourceId: 'io.example/server',
+            identityKey: atLimit,
+          })
+        ).resolves.toMatchObject({ identityKey: atLimit });
+      });
+
+      it('rejects an identityKey beyond the policy limit for registry add', async () => {
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.mcpGuardrails.add({
+            organizationId,
+            type: 'mcp',
+            source: 'mcp_registry',
+            sourceId: 'io.example/server',
+            identityKey: overLimit,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      });
+
+      it('accepts an identityKey at the policy limit for connectionUsers', async () => {
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.mcpGuardrails.connectionUsers({
+            organizationId,
+            identityKey: atLimit,
+          })
+        ).resolves.toEqual({ users: [] });
+      });
+
+      it('rejects an identityKey beyond the policy limit for connectionUsers', async () => {
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.mcpGuardrails.connectionUsers({
+            organizationId,
+            identityKey: overLimit,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      });
+
+      it('accepts an identityKey at the policy limit for approveConnection', async () => {
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.mcpGuardrails.approveConnection({
+            organizationId,
+            identityKey: atLimit,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      });
+
+      it('rejects an identityKey beyond the policy limit for approveConnection', async () => {
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.organizations.mcpGuardrails.approveConnection({
+            organizationId,
+            identityKey: overLimit,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      });
     });
 
     it('rejects approving an unknown or already allowed server', async () => {

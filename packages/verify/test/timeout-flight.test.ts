@@ -208,6 +208,11 @@ describe('the key-set fetch failure log', () => {
       { failure: 'malformed', status: null },
     ],
     [
+      'a body that is not UTF-8',
+      () => new Response(new Uint8Array([0x7b, 0xff, 0x7d]), { status: 200 }),
+      { failure: 'malformed', status: null },
+    ],
+    [
       'a malformed Age header',
       () => new Response('{"keys":[]}', { status: 200, headers: { age: 'soon' } }),
       { failure: 'malformed', status: null },

@@ -1,5 +1,4 @@
 export { SeverityBadge } from './SeverityBadge';
-export { SecurityStatsSummary } from './SecurityStatsSummary';
 export { SecurityFindingRow } from './SecurityFindingRow';
 export { SecurityFindingsCard } from './SecurityFindingsCard';
 export { FindingDetailDialog } from './FindingDetailDialog';

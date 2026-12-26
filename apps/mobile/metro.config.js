@@ -1,9 +1,13 @@
 // Learn more https://docs.expo.io/guides/customizing-metro
+const fs = require('node:fs');
 const path = require('node:path');
 const { getSentryExpoConfig } = require('@sentry/react-native/metro');
 const { withNativewind } = require('nativewind/metro');
+const { syncI18nCatalogAssets } = require('./scripts/sync-i18n-assets.mjs');
 
 const monorepoRoot = path.resolve(__dirname, '../..');
+
+syncI18nCatalogAssets();
 
 /** @type {import('expo/metro-config').MetroConfig} */
 const config = getSentryExpoConfig(__dirname, {
@@ -23,9 +27,29 @@ config.resolver.nodeModulesPaths = [
 // `drizzle/migrations.js` imports and babel-plugin-inline-import inlines.
 config.resolver.sourceExts.push('sql');
 
-// Bundle vendored text assets (the Mermaid script in `assets/vendor/`) as files,
-// not as modules: the diagram page reads and inlines it at runtime.
+// Bundle vendored text assets (the Mermaid script in `assets/vendor/` and the
+// generated localization catalogs in `assets/generated/i18n/`) as files, not as
+// modules: both are read from disk at runtime.
 config.resolver.assetExts.push('txt');
+
+const CATALOGS_MODULE = path.join(__dirname, 'src', 'i18n', 'catalogs.ts');
+const GENERATED_I18N_ASSETS_DIR = path.join(__dirname, 'assets', 'generated', 'i18n');
+const LOCALE_CATALOG_SPECIFIER = /^\.\/locales\/([A-Za-z0-9-]+)\.json$/;
+
+/**
+ * Resolve non-English catalog requires originating from `src/i18n/catalogs.ts`
+ * to minified `.txt` file assets, keeping all 86 translations out of the main
+ * JS bundle. `en.json` stays a module, and other importers (tests, tooling)
+ * keep resolving the JSON source files.
+ */
+function resolveCatalogAsset(context, moduleName) {
+  if (path.resolve(context.originModulePath) !== CATALOGS_MODULE) return null;
+  const match = LOCALE_CATALOG_SPECIFIER.exec(moduleName);
+  if (!match || match[1] === 'en') return null;
+  const assetPath = path.join(GENERATED_I18N_ASSETS_DIR, `${match[1]}.txt`);
+  if (!fs.existsSync(assetPath)) return null;
+  return { type: 'sourceFile', filePath: assetPath };
+}
 
 // Keep colocated tests out of the app bundle. Expo Router's require.context matches
 // every `.tsx` under `src/app`, so a `*.test.tsx` next to a route registers as a route
@@ -84,6 +108,8 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   ) {
     return { type: 'empty' };
   }
+  const catalogAsset = resolveCatalogAsset(context, moduleName);
+  if (catalogAsset) return catalogAsset;
   const resolve = upstreamResolveRequest || context.resolveRequest;
   const resolution = resolve(context, moduleName, platform);
   if (

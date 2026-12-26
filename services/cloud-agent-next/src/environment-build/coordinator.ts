@@ -683,18 +683,6 @@ export class EnvironmentBuildCoordinator {
     if (this.deps.unsupportedReason(reference.owner) !== null) {
       return { status: 'skipped', reason: 'unsupported' };
     }
-    const active = store.activeBuild();
-    if (active !== null) {
-      if (active.state === 'stopping') return { status: 'skipped', reason: 'cleanup_pending' };
-      return active.revision === reference.configurationRevision
-        ? { status: 'active', buildId: active.id }
-        : { status: 'skipped', reason: 'build_in_progress' };
-    }
-    const backoff = automaticAdmission(
-      store.autoAttempt(reference.configurationRevision),
-      this.deps.now()
-    );
-    if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
     const current = await this.currentReference();
     if (current === null) {
       store.markDeleted(this.deps.now());
@@ -707,6 +695,21 @@ export class EnvironmentBuildCoordinator {
     ) {
       return { status: 'skipped', reason: 'revision_superseded' };
     }
+    const active = store.activeBuild();
+    if (active !== null) {
+      if (active.state === 'stopping') return { status: 'skipped', reason: 'cleanup_pending' };
+      if (active.revision === reference.configurationRevision) {
+        return sameEnvironmentScope(parseBuildInput(active).reference, reference)
+          ? { status: 'active', buildId: active.id }
+          : { status: 'skipped', reason: 'revision_superseded' };
+      }
+      return { status: 'skipped', reason: 'build_in_progress' };
+    }
+    const backoff = automaticAdmission(
+      store.autoAttempt(reference.configurationRevision),
+      this.deps.now()
+    );
+    if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
     const input = await this.deps.environment.buildInput(this.environmentId);
     if (
       input === null ||

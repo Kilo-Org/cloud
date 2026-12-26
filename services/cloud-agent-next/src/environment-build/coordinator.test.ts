@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { environmentSnapshotDecision } from '../control-plane/sandbox/environment-snapshot-launch.js';
 import type { EnvironmentBuildEvents } from '../shared/environment-build-protocol.js';
 import { RUNTIME_BASE_ABI } from '../sandbox-control/runtime-release.js';
 import {
@@ -649,5 +650,294 @@ describe('admission transaction re-checks', () => {
       buildId: OTHER_BUILD_ID,
     });
     expect(harness.store.activeBuild()?.id).toBe(OTHER_BUILD_ID);
+  });
+
+  it('returns revision_superseded instead of backoff for a superseded revision after a scope change', async () => {
+    const scopeV2: EnvironmentScope = {
+      ...SCOPE,
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'acme/gadgets' },
+    };
+    const harness = await createHarness({
+      environment: {
+        reference: async () => scopeV2,
+        buildInput: async () => ({
+          ...BUILD_INPUT,
+          reference: scopeV2,
+          repoFullName: 'acme/gadgets',
+        }),
+      },
+    });
+    harness.store.recordAutoFailure(1, NOW);
+    harness.store.publish({
+      buildId: OTHER_BUILD_ID,
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      revision: 2,
+      provider: 'cloudflare-containers',
+      baseImage: 'registry.example/app:1',
+      runtimeAbi: RUNTIME_BASE_ABI,
+      runtimeRelease: 'release-1',
+      builderInstance: 'standard-3',
+      snapshotId: 'snap-v2',
+      capturedAt: NOW,
+      publishedAt: NOW,
+      setupDurationMs: 1_000,
+      repository: scopeV2.repository,
+      sourceCommit: 'a'.repeat(40),
+      sourceBranch: 'main',
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: SCOPE,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+    expect(resolution).toMatchObject({
+      snapshot: null,
+      reason: 'scope_mismatch',
+      admission: { status: 'skipped', reason: 'revision_superseded' },
+    });
+    expect(
+      environmentSnapshotDecision(
+        { reference: SCOPE, actorUserId: ACTOR_USER_ID, buildCommands: 1 },
+        { kind: 'resolved', resolution }
+      )
+    ).toMatchObject({
+      kind: 'blocked',
+      block: {
+        reason: 'environment_snapshot_unavailable',
+        detail: 'This session cannot use the environment snapshot. Start a new session.',
+      },
+    });
+  });
+
+  it('reports building for a current session waiting on an older active build after a scope change', async () => {
+    const scopeV2: EnvironmentScope = {
+      ...SCOPE,
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'acme/gadgets' },
+    };
+    const harness = await createHarness({
+      environment: {
+        reference: async () => scopeV2,
+        buildInput: async () => ({
+          ...BUILD_INPUT,
+          reference: scopeV2,
+          repoFullName: 'acme/gadgets',
+        }),
+      },
+    });
+    harness.store.publish({
+      buildId: BUILD_ID,
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      revision: 1,
+      provider: 'cloudflare-containers',
+      baseImage: 'registry.example/app:1',
+      runtimeAbi: RUNTIME_BASE_ABI,
+      runtimeRelease: 'release-1',
+      builderInstance: 'standard-3',
+      snapshotId: 'snap-v1',
+      capturedAt: NOW,
+      publishedAt: NOW,
+      setupDurationMs: 1_000,
+      repository: SCOPE.repository,
+      sourceCommit: 'a'.repeat(40),
+      sourceBranch: 'main',
+    });
+    seedBuild(harness.store, {
+      id: OTHER_BUILD_ID,
+      request_id: REQUEST_ID,
+      revision: 1,
+      state: 'capturing',
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: scopeV2,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+    expect(resolution).toMatchObject({
+      snapshot: null,
+      reason: 'scope_mismatch',
+      admission: { status: 'skipped', reason: 'build_in_progress' },
+    });
+    expect(
+      environmentSnapshotDecision(
+        { reference: scopeV2, actorUserId: ACTOR_USER_ID, buildCommands: 1 },
+        { kind: 'resolved', resolution }
+      )
+    ).toEqual({
+      kind: 'blocked',
+      block: {
+        reason: 'environment_building',
+        detail: 'Environment is building. Retry when it finishes.',
+        environmentId: ENVIRONMENT_ID,
+        buildId: OTHER_BUILD_ID,
+      },
+    });
+  });
+
+  it.each(['preparing', 'stopping'] as const)(
+    'returns revision_superseded for a superseded session while a newer build is %s',
+    async state => {
+      const scopeV2: EnvironmentScope = {
+        ...SCOPE,
+        configurationRevision: 2,
+        repository: { platform: 'github', repoFullName: 'acme/gadgets' },
+      };
+      const harness = await createHarness({
+        environment: {
+          reference: async () => scopeV2,
+          buildInput: async () => ({
+            ...BUILD_INPUT,
+            reference: scopeV2,
+            repoFullName: 'acme/gadgets',
+          }),
+        },
+      });
+      seedBuild(harness.store, {
+        id: OTHER_BUILD_ID,
+        request_id: REQUEST_ID,
+        revision: 2,
+        state,
+        input: JSON.stringify({
+          reference: scopeV2,
+          repoFullName: 'acme/gadgets',
+          commands: [],
+          plainVars: {},
+          target: TARGET,
+        }),
+      });
+
+      const resolution = await harness.coordinator.resolveSnapshot({
+        reference: SCOPE,
+        actorUserId: ACTOR_USER_ID,
+        provider: 'cloudflare-containers',
+      });
+      expect(resolution).toMatchObject({
+        snapshot: null,
+        admission: { status: 'skipped', reason: 'revision_superseded' },
+      });
+      expect(
+        environmentSnapshotDecision(
+          { reference: SCOPE, actorUserId: ACTOR_USER_ID, buildCommands: 1 },
+          { kind: 'resolved', resolution }
+        )
+      ).toMatchObject({
+        kind: 'blocked',
+        block: {
+          reason: 'environment_snapshot_unavailable',
+          detail: 'This session cannot use the environment snapshot. Start a new session.',
+        },
+      });
+    }
+  );
+
+  it('does not return active when the active same-revision build has a different repository scope', async () => {
+    const otherScope: EnvironmentScope = {
+      ...SCOPE,
+      repository: { platform: 'github', repoFullName: 'acme/gadgets' },
+    };
+    const harness = await createHarness();
+    seedBuild(harness.store, {
+      id: OTHER_BUILD_ID,
+      request_id: REQUEST_ID,
+      revision: 1,
+      state: 'preparing',
+      input: JSON.stringify({
+        reference: otherScope,
+        repoFullName: 'acme/gadgets',
+        commands: [],
+        plainVars: {},
+        target: TARGET,
+      }),
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: SCOPE,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+    expect(resolution).toMatchObject({
+      snapshot: null,
+      admission: { status: 'skipped', reason: 'revision_superseded' },
+    });
+    expect(
+      environmentSnapshotDecision(
+        { reference: SCOPE, actorUserId: ACTOR_USER_ID, buildCommands: 1 },
+        { kind: 'resolved', resolution }
+      )
+    ).toMatchObject({
+      kind: 'blocked',
+      block: {
+        reason: 'environment_snapshot_unavailable',
+        detail: 'This session cannot use the environment snapshot. Start a new session.',
+      },
+    });
+  });
+
+  it('admits and reports a replacement build when a current session hits scope_mismatch on an older snapshot', async () => {
+    const scopeV2: EnvironmentScope = {
+      ...SCOPE,
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'acme/gadgets' },
+    };
+    const harness = await createHarness({
+      environment: {
+        reference: async () => scopeV2,
+        buildInput: async () => ({
+          ...BUILD_INPUT,
+          reference: scopeV2,
+          repoFullName: 'acme/gadgets',
+        }),
+      },
+    });
+    harness.store.publish({
+      buildId: OTHER_BUILD_ID,
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      revision: 1,
+      provider: 'cloudflare-containers',
+      baseImage: 'registry.example/app:1',
+      runtimeAbi: RUNTIME_BASE_ABI,
+      runtimeRelease: 'release-1',
+      builderInstance: 'standard-3',
+      snapshotId: 'snap-v1',
+      capturedAt: NOW,
+      publishedAt: NOW,
+      setupDurationMs: 1_000,
+      repository: SCOPE.repository,
+      sourceCommit: 'a'.repeat(40),
+      sourceBranch: 'main',
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: scopeV2,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+    const admittedBuildId = harness.store.activeBuild()?.id;
+    expect(admittedBuildId).toBeDefined();
+    expect(resolution).toMatchObject({
+      snapshot: null,
+      reason: 'scope_mismatch',
+      admission: { status: 'admitted', buildId: admittedBuildId },
+    });
+    expect(
+      environmentSnapshotDecision(
+        { reference: scopeV2, actorUserId: ACTOR_USER_ID, buildCommands: 1 },
+        { kind: 'resolved', resolution }
+      )
+    ).toEqual({
+      kind: 'blocked',
+      block: {
+        reason: 'environment_building',
+        detail: 'Environment is building. Retry when it finishes.',
+        environmentId: ENVIRONMENT_ID,
+        buildId: admittedBuildId,
+      },
+    });
   });
 });

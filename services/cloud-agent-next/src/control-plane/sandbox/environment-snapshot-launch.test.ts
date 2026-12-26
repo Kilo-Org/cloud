@@ -303,24 +303,9 @@ describe('environmentSnapshotDecision', () => {
       'This environment was deleted. Choose another environment.',
     ],
     [
-      'scope_mismatch',
-      'environment_snapshot_unavailable',
-      'This session cannot use the environment snapshot. Start a new session.',
-    ],
-    [
       'newer_than_session',
       'environment_snapshot_unavailable',
       'This session cannot use the environment snapshot. Start a new session.',
-    ],
-    [
-      'expired',
-      'environment_snapshot_expired',
-      'Environment snapshot is unavailable. Rebuild the environment.',
-    ],
-    [
-      'incompatible',
-      'environment_snapshot_incompatible',
-      'Environment snapshot is unavailable. Rebuild the environment.',
     ],
     [
       'provider_mismatch',
@@ -334,6 +319,205 @@ describe('environmentSnapshotDecision', () => {
         environmentSnapshotDecision(
           { ...CANDIDATE, buildCommands: 1 },
           { kind: 'resolved', resolution: { ...RESOLVED, snapshot: null, reason } }
+        )
+      ).toEqual({
+        kind: 'blocked',
+        block: {
+          reason: blockReason,
+          detail,
+          environmentId: REFERENCE.environmentId,
+          buildId: BUILD_ID,
+        },
+      });
+    }
+  );
+
+  it.each([
+    { status: 'not_needed' as const },
+    { status: 'skipped' as const, reason: 'revision_superseded' as const },
+  ])('asks for a new session on scope_mismatch when admission is $status', admission => {
+    expect(
+      environmentSnapshotDecision(
+        { ...CANDIDATE, buildCommands: 1 },
+        {
+          kind: 'resolved',
+          resolution: {
+            ...RESOLVED,
+            snapshot: null,
+            reason: 'scope_mismatch',
+            admission,
+          },
+        }
+      )
+    ).toEqual({
+      kind: 'blocked',
+      block: {
+        reason: 'environment_snapshot_unavailable',
+        detail: 'This session cannot use the environment snapshot. Start a new session.',
+        environmentId: REFERENCE.environmentId,
+        buildId: BUILD_ID,
+      },
+    });
+  });
+
+  it.each([
+    [
+      'expired',
+      'environment_snapshot_expired',
+      'Environment snapshot is unavailable. Rebuild the environment.',
+    ],
+    [
+      'incompatible',
+      'environment_snapshot_incompatible',
+      'Environment snapshot is unavailable. Rebuild the environment.',
+    ],
+  ] as const)(
+    'asks to rebuild a %s snapshot when no replacement build was admitted',
+    (reason, blockReason, detail) => {
+      expect(
+        environmentSnapshotDecision(
+          { ...CANDIDATE, buildCommands: 1 },
+          {
+            kind: 'resolved',
+            resolution: {
+              ...RESOLVED,
+              snapshot: null,
+              reason,
+              admission: { status: 'not_needed' },
+            },
+          }
+        )
+      ).toEqual({
+        kind: 'blocked',
+        block: {
+          reason: blockReason,
+          detail,
+          environmentId: REFERENCE.environmentId,
+          buildId: BUILD_ID,
+        },
+      });
+    }
+  );
+
+  it.each([
+    ['expired', 'admitted'],
+    ['expired', 'active'],
+    ['incompatible', 'admitted'],
+    ['incompatible', 'active'],
+    ['scope_mismatch', 'admitted'],
+    ['scope_mismatch', 'active'],
+  ] as const)(
+    'reports building when a %s snapshot has a %s replacement build',
+    (reason, status) => {
+      expect(
+        environmentSnapshotDecision(
+          { ...CANDIDATE, buildCommands: 1 },
+          {
+            kind: 'resolved',
+            resolution: {
+              ...RESOLVED,
+              snapshot: null,
+              reason,
+              admission: { status, buildId: BUILD_ID },
+            },
+          }
+        )
+      ).toEqual({
+        kind: 'blocked',
+        block: {
+          reason: 'environment_building',
+          detail: 'Environment is building. Retry when it finishes.',
+          environmentId: REFERENCE.environmentId,
+          buildId: BUILD_ID,
+        },
+      });
+    }
+  );
+
+  it.each([
+    [
+      'expired',
+      'failed',
+      'failed',
+      'environment_build_failed',
+      'Environment build failed. Check the build logs and rebuild.',
+    ],
+    [
+      'incompatible',
+      'failed',
+      'failed',
+      'environment_build_failed',
+      'Environment build failed. Check the build logs and rebuild.',
+    ],
+    [
+      'expired',
+      'preparing',
+      null,
+      'environment_building',
+      'Environment is building. Retry when it finishes.',
+    ],
+    [
+      'incompatible',
+      'capturing',
+      null,
+      'environment_building',
+      'Environment is building. Retry when it finishes.',
+    ],
+    [
+      'expired',
+      'canceled',
+      'canceled',
+      'environment_build_backoff',
+      'Environment build paused after failures. Try again later.',
+    ],
+    [
+      'incompatible',
+      'canceled',
+      'canceled',
+      'environment_build_backoff',
+      'Environment build paused after failures. Try again later.',
+    ],
+    [
+      'scope_mismatch',
+      'failed',
+      'failed',
+      'environment_build_failed',
+      'Environment build failed. Check the build logs and rebuild.',
+    ],
+    [
+      'scope_mismatch',
+      'preparing',
+      null,
+      'environment_building',
+      'Environment is building. Retry when it finishes.',
+    ],
+    [
+      'scope_mismatch',
+      'canceled',
+      'canceled',
+      'environment_build_backoff',
+      'Environment build paused after failures. Try again later.',
+    ],
+  ] as const)(
+    'reports backoff build status for a %s snapshot when latest build is %s',
+    (reason, state, outcome, blockReason, detail) => {
+      expect(
+        environmentSnapshotDecision(
+          { ...CANDIDATE, buildCommands: 1 },
+          {
+            kind: 'resolved',
+            resolution: {
+              snapshot: null,
+              reason,
+              admission: { status: 'skipped', reason: 'backoff', retryAt: 5 },
+              build: {
+                buildId: BUILD_ID,
+                state,
+                outcome,
+                failureReason: outcome === 'failed' ? 'setup_failed' : null,
+              },
+            },
+          }
         )
       ).toEqual({
         kind: 'blocked',
@@ -380,39 +564,49 @@ describe('environmentSnapshotDecision', () => {
       'Environment snapshots are not supported for this session.',
     ],
     [
+      'network_secret_configuration_invalid',
+      'environment_build_failed',
+      'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
+    ],
+    [
       'unavailable',
       'environment_build_unavailable',
       'Environment snapshot is temporarily unavailable. Try again.',
     ],
-  ] as const)('explains a build skipped for %s', (reason, blockReason, detail) => {
-    expect(
-      environmentSnapshotDecision(
-        { ...CANDIDATE, buildCommands: 1 },
-        {
-          kind: 'resolved',
-          resolution: {
-            snapshot: null,
-            reason: 'missing',
-            admission: { status: 'skipped', reason },
-            build: {
-              buildId: BUILD_ID,
-              state: 'canceled',
-              outcome: 'canceled',
-              failureReason: null,
-            },
+  ] as const)(
+    'explains a build skipped for %s across replaceable snapshot reasons',
+    (skipReason, blockReason, detail) => {
+      for (const reason of ['missing', 'expired', 'incompatible', 'scope_mismatch'] as const) {
+        expect(
+          environmentSnapshotDecision(
+            { ...CANDIDATE, buildCommands: 1 },
+            {
+              kind: 'resolved',
+              resolution: {
+                snapshot: null,
+                reason,
+                admission: { status: 'skipped', reason: skipReason },
+                build: {
+                  buildId: BUILD_ID,
+                  state: 'canceled',
+                  outcome: 'canceled',
+                  failureReason: null,
+                },
+              },
+            }
+          )
+        ).toEqual({
+          kind: 'blocked',
+          block: {
+            reason: blockReason,
+            detail,
+            environmentId: REFERENCE.environmentId,
+            buildId: BUILD_ID,
           },
-        }
-      )
-    ).toEqual({
-      kind: 'blocked',
-      block: {
-        reason: blockReason,
-        detail,
-        environmentId: REFERENCE.environmentId,
-        buildId: BUILD_ID,
-      },
-    });
-  });
+        });
+      }
+    }
+  );
 
   it('explains a missing snapshot with no replacement build', () => {
     expect(

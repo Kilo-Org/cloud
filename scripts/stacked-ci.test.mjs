@@ -777,6 +777,7 @@ test('the catalog job owns exactly the paths no mobile family selects', () => {
   assert.deepEqual(
     steps.map(step => step.name).filter(Boolean),
     [
+      'Fast warm checkout',
       'Setup pnpm',
       'Mount pnpm store',
       'Setup Node',

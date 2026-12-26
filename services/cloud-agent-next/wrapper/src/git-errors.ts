@@ -34,6 +34,21 @@ const GIT_IP_ALLOW_LIST_PATTERN =
 // Only the numeric status is read, so no URL, host, repository or path leaves the classifier.
 const GIT_REMOTE_HTTP_STATUS_PATTERN = /the requested url returned error:\s*(\d{3})\b/i;
 
+type GitFailurePattern = RegExp | ((output: string) => boolean);
+
+const TRUNCATED_PACK_TRANSFER_PATTERNS = [
+  /early eof/i,
+  /fetch-pack: invalid index-pack output/i,
+] as const;
+
+function isTruncatedPackTransfer(output: string): boolean {
+  return TRUNCATED_PACK_TRANSFER_PATTERNS.every(pattern => pattern.test(output));
+}
+
+function matchesGitFailurePattern(pattern: GitFailurePattern, output: string): boolean {
+  return typeof pattern === 'function' ? pattern(output) : pattern.test(output);
+}
+
 const GIT_FAILURE_PATTERNS = [
   { subtype: 'sandbox_storage_full', pattern: /no space left on device|disk quota exceeded/i },
   // Before the generic 403 pattern: the allow-list refusal also contains "403".
@@ -53,9 +68,22 @@ const GIT_FAILURE_PATTERNS = [
   },
   {
     subtype: 'git_pack_corrupt',
-    pattern: /bad object|pack.*corrupt|invalid index-pack output|early eof/i,
+    pattern: /bad object|pack.*corrupt/i,
   },
-] as const satisfies ReadonlyArray<{ subtype: WorkspaceFailureSubtype; pattern: RegExp }>;
+  // A truncated pack transfer prints both lines together. Either line alone,
+  // or any explicit corruption match above, stays git_pack_corrupt.
+  {
+    subtype: 'git_network_failed',
+    pattern: isTruncatedPackTransfer,
+  },
+  {
+    subtype: 'git_pack_corrupt',
+    pattern: /invalid index-pack output|early eof/i,
+  },
+] as const satisfies ReadonlyArray<{
+  subtype: WorkspaceFailureSubtype;
+  pattern: GitFailurePattern;
+}>;
 
 type GitFailurePatternSubtype = (typeof GIT_FAILURE_PATTERNS)[number]['subtype'];
 
@@ -219,7 +247,9 @@ function classifyGitFailure(
   ) {
     return { subtype: 'git_checkout_conflict', matcher: 'checkout_conflict' };
   }
-  const matched = GIT_FAILURE_PATTERNS.find(entry => entry.pattern.test(output));
+  const matched = GIT_FAILURE_PATTERNS.find(entry =>
+    matchesGitFailurePattern(entry.pattern, output)
+  );
   if (!matched) {
     // The unmatched branch is the one with no subtype to name its cause, so it
     // carries the remote status that separates access and missing refusals. A

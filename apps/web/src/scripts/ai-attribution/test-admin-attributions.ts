@@ -16,6 +16,7 @@
  */
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 const DEFAULT_SERVICE_URL = 'http://localhost:8787';
 // The WHATWG URL parser keeps the brackets on an IPv6 hostname.
@@ -26,25 +27,25 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   '::1': true,
 };
 
-function resolveServiceUrl(): URL {
+function resolveServiceUrl(): URL | null {
   let url: URL;
   try {
     url = new URL(getEnvVariable('AI_ATTRIBUTION_SERVICE_URL') || DEFAULT_SERVICE_URL);
   } catch {
     // Never echo the raw value: an invalid URL may contain credentials.
     console.error('Error: AI_ATTRIBUTION_SERVICE_URL is not a valid URL');
-    process.exit(1);
+    return null;
   }
   if (url.username !== '' || url.password !== '') {
     console.error('Error: AI_ATTRIBUTION_SERVICE_URL must not contain credentials');
-    process.exit(1);
+    return null;
   }
   const loopback = Object.hasOwn(LOOPBACK_HOSTS, url.hostname);
   if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url;
   console.error(
     'Error: AI_ATTRIBUTION_SERVICE_URL must be https, or http on localhost, 127.0.0.1 or [::1]'
   );
-  process.exit(1);
+  return null;
 }
 
 export async function run(
@@ -52,7 +53,7 @@ export async function run(
   project_id?: string,
   file_path?: string,
   branch?: string
-): Promise<void> {
+): Promise<ScriptOutcome | void> {
   if (!organization_id || !project_id || !file_path) {
     console.error(
       'Usage: pnpm script:run ai-attribution test-admin-attributions <organization_id> <project_id> <file_path> [branch]'
@@ -63,16 +64,21 @@ export async function run(
     console.error('  project_id       - The project ID');
     console.error('  file_path        - The file path to query');
     console.error('  branch           - (optional) Filter by specific branch');
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const stsToken = getEnvVariable('AI_ATTRIBUTION_STS_TOKEN');
   if (!stsToken) {
     console.error('Error: AI_ATTRIBUTION_STS_TOKEN environment variable is not set');
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
-  const url = new URL('/admin/attributions', resolveServiceUrl());
+  const serviceUrl = resolveServiceUrl();
+  if (serviceUrl === null) {
+    return { exitCode: 1 };
+  }
+
+  const url = new URL('/admin/attributions', serviceUrl);
   url.searchParams.set('organization_id', organization_id);
   url.searchParams.set('project_id', project_id);
   url.searchParams.set('file_path', file_path);
@@ -100,6 +106,6 @@ export async function run(
   console.log(JSON.stringify(json, null, 2));
 
   if (!response.ok) {
-    process.exit(1);
+    return { exitCode: 1 };
   }
 }

@@ -141,6 +141,22 @@ describe('chat list invalidations', () => {
     expect(snapshotOf(from).status).toBe('idle');
   });
 
+  it('only notifies the watchers that resolve to the changed chat', () => {
+    const moved = vi.fn<() => void>();
+    const unrelated = vi.fn<() => void>();
+    const from = trackSession('index-move-from');
+    const to = trackSession('index-move-to');
+    const other = trackSession('index-unrelated');
+    cleanups.push(watch(from, moved));
+    cleanups.push(watch(other, unrelated));
+
+    moveState(from, to);
+    change(to, { status: 'working' });
+
+    expect(moved).toHaveBeenCalledTimes(2);
+    expect(unrelated).not.toHaveBeenCalled();
+  });
+
   it('keeps per-session watchers synchronous for every change', async () => {
     const sessionWatcher = vi.fn<() => void>();
     const sessionId = trackSession('list-session');

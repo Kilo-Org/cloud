@@ -197,3 +197,16 @@ export function nonNullHeaderVariable(): Response {
   const init = { Location: request.url }; // reported
   return new Response(null, { status: 302, headers: init! as HeadersInit });
 }
+
+export function memberExpressionLocationHeader(): Response {
+  const init: ResponseInit = {};
+  init.headers = { Location: request.url }; // reported
+  return new Response(null, { status: 302, headers: init.headers });
+}
+
+export function memberExpressionAliasedLocationHeader(): Response {
+  const extra = { Location: request.url }; // reported
+  const init: ResponseInit = {};
+  init.headers = extra;
+  return new Response(null, { status: 302, headers: init.headers });
+}

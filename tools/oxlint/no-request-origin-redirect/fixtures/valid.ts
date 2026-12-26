@@ -104,6 +104,12 @@ export function inlinePayloadWithLocationField(): Response {
   return NextResponse.json({ location: request.nextUrl.origin });
 }
 
+export function memberExpressionNonLocationHeader(): Response {
+  const init: ResponseInit = {};
+  init.headers = { 'X-Custom-Trace': request.url };
+  return new Response(null, { status: 302, headers: init.headers });
+}
+
 export function deepRelativeAliasChain(): Response {
   const a0 = '/dashboard';
   const a1 = a0 + a0;

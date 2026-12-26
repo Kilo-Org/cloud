@@ -365,6 +365,13 @@ function isIdentifierInHeadersContext(
       parent.arguments.some(argument => argument === reference)
     );
   }
+  if (
+    parent.type === 'AssignmentExpression' &&
+    parent.right === reference &&
+    parent.left.type === 'MemberExpression'
+  ) {
+    return isHeadersLikeExpression(parent.left);
+  }
   return false;
 }
 
@@ -409,12 +416,13 @@ function isHeadersObjectExpression(
   ) {
     return isHeaderLikeVariableIdentifier(parent.id, context);
   }
-  if (
-    parent.type === 'AssignmentExpression' &&
-    parent.right === expression &&
-    parent.left.type === 'Identifier'
-  ) {
-    return isHeaderLikeVariableIdentifier(parent.left, context);
+  if (parent.type === 'AssignmentExpression' && parent.right === expression) {
+    if (parent.left.type === 'Identifier') {
+      return isHeaderLikeVariableIdentifier(parent.left, context);
+    }
+    if (parent.left.type === 'MemberExpression') {
+      return isHeadersLikeExpression(parent.left);
+    }
   }
   return false;
 }
@@ -477,10 +485,10 @@ export const noRequestOriginRedirectRule = defineRule({
         if (node.parent?.type !== 'ObjectExpression') return;
         if (node.kind !== 'init') return;
         const resolution = createResolutionContext(context.sourceCode);
-        if (!isHeadersObjectExpression(node.parent, resolution)) return;
         if (propertyKeyName(node, resolution)?.toLowerCase() !== 'location') {
           return;
         }
+        if (!isHeadersObjectExpression(node.parent, resolution)) return;
         const value = node.value;
         if (
           value.type === 'AssignmentPattern' ||

@@ -66,7 +66,7 @@ test('reports redirects and Location headers built from the incoming request ori
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 38);
+  assert.equal(expected.length, 40);
   assert.equal(exitCode, 1);
 });
 

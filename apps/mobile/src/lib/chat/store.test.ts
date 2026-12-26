@@ -475,7 +475,7 @@ describe('wipeChats', () => {
     const mine = chatPlaceOf('me_x', null)?.chatScope;
     const wildcard = chatPlaceOf('me%x', null)?.chatScope;
     const otherUnderscore = chatPlaceOf('meax', null)?.chatScope;
-    const otherPercent = chatPlaceOf('meXYZ', null)?.chatScope;
+    const otherPercent = chatPlaceOf('meZZx', null)?.chatScope;
     for (const [sessionId, scope] of [
       ['mine', mine],
       ['wildcard', wildcard],

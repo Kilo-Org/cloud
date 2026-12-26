@@ -49,3 +49,27 @@ const pollingOptions = {
   refetchInterval: (current: typeof query) =>
     current.state.error?.data?.code === 'FORBIDDEN' ? false : 3000, // reported
 };
+
+function isTypedServerError(error: TRPCClientError): boolean {
+  return error.data?.httpStatus === 500; // reported
+}
+
+function isPreviewRetryable(error: unknown): boolean {
+  const data = error.data; // reported
+  return data?.code === 'SERVICE_UNAVAILABLE';
+}
+
+function isTicketUnauthorized(error: unknown): boolean {
+  return error.data?.httpStatus === 401; // reported
+}
+
+function isTicketRefused(error: unknown): boolean {
+  return error['data']?.httpStatus === 403; // reported
+}
+
+const queryRetryWithStatus = {
+  retry: (failureCount: number, error: unknown) => {
+    const data = 'data' in error ? error.data : undefined; // reported
+    return failureCount < 3 && (data as { httpStatus?: number } | undefined)?.httpStatus === 503;
+  },
+};

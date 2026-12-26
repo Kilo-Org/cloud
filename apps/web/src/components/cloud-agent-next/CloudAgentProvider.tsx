@@ -45,6 +45,7 @@ import {
   streamTicketAuthRequiredAtom,
 } from './chat-stream-ticket';
 import type { CloudAgentMode } from '@kilocode/app-shared/agent-profile';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
@@ -68,10 +69,8 @@ const noopAuthRecovery: AuthRecovery = {
 const AuthRecoveryContext = createContext<AuthRecovery>(noopAuthRecovery);
 
 function isUnauthorizedTicketError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  if (!('data' in error) || typeof error.data !== 'object' || error.data === null) return false;
-  const data = error.data as { httpStatus?: unknown; code?: unknown };
-  return data.httpStatus === 401 || data.code === 'UNAUTHORIZED';
+  const { code, httpStatus } = readCloudAgentErrorFields(error);
+  return httpStatus === 401 || code === 'UNAUTHORIZED';
 }
 
 /** Historical and child transcripts must not inherit live interaction handlers. */

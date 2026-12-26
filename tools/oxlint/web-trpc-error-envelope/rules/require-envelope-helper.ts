@@ -10,7 +10,7 @@ type FunctionState = {
   readonly namedPredicate: boolean;
   readonly queryPredicate: boolean;
   readonly envelopeAware: boolean;
-  readonly checksTrpcClientError: boolean;
+  readonly eligibleNamedPredicate: boolean;
 };
 
 const PREDICATE_NAME = /^(?:is|has|should|can|must|are|was|were)[A-Z]/;
@@ -23,6 +23,10 @@ const QUERY_PREDICATE_PROPERTIES = new Set([
 ]);
 const ENVELOPE_HELPERS = new Set([
   'getQueryErrorCode',
+  'isRetryableQueryError',
+  'isTerminalCloudAgentAccessError',
+  'readTrpcErrorEnvelopeField',
+  'readTrpcErrorEnvelopeData',
   'readTrpcErrorField',
   'readCloudAgentErrorCode',
   'readCloudAgentErrorFields',
@@ -105,18 +109,6 @@ function isErrorExpression(expression: ESTree.Expression): boolean {
   return false;
 }
 
-/**
- * Whether the receiver of `.data` is an error expression, directly
- * (`error.data`) or server-shaped (`error.shape.data`).
- */
-function isErrorEnvelopeReceiver(expression: ESTree.Expression): boolean {
-  const target = unwrap(expression);
-  if (target.type === 'MemberExpression' && memberPropertyName(target) === 'shape') {
-    return isErrorExpression(target.object as ESTree.Expression);
-  }
-  return isErrorExpression(target);
-}
-
 function resolveVariable(
   sourceCode: SourceCode,
   identifier: ESTree.IdentifierReference
@@ -197,6 +189,10 @@ function isWriteTarget(node: ESTree.MemberExpression): boolean {
       return false;
     }
     if (transparentExpression(parent) === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'MemberExpression' && parent.object === current) {
       current = parent;
       continue;
     }
@@ -349,16 +345,19 @@ function isEnvelopeHelperCall(node: ESTree.CallExpression): boolean {
   return false;
 }
 
-function isShapedDataCodeRead(node: ESTree.MemberExpression): boolean {
-  if (memberPropertyName(node) !== 'code') {
+/**
+ * Whether `expression` reads the serialized `shape.data` envelope of an error,
+ * e.g. `error.shape?.data` or `error.shape.data.httpStatus`.
+ */
+function isShapedDataRead(node: ESTree.MemberExpression): boolean {
+  if (memberPropertyName(node) !== 'data') {
     return false;
   }
-  const dataMember = unwrap(node.object as ESTree.Expression);
-  if (dataMember.type !== 'MemberExpression' || memberPropertyName(dataMember) !== 'data') {
+  const shapeMember = unwrap(node.object as ESTree.Expression);
+  if (shapeMember.type !== 'MemberExpression' || memberPropertyName(shapeMember) !== 'shape') {
     return false;
   }
-  const shapeMember = unwrap(dataMember.object as ESTree.Expression);
-  return shapeMember.type === 'MemberExpression' && memberPropertyName(shapeMember) === 'shape';
+  return isErrorExpression(shapeMember.object as ESTree.Expression);
 }
 
 function isTrpcClientErrorInstanceof(node: ESTree.BinaryExpression): boolean {
@@ -425,10 +424,35 @@ function isTrpcClientErrorType(type: ESTree.TSType | null | undefined): boolean 
   }
 }
 
-function hasTrpcClientErrorParameter(node: PredicateFunction): boolean {
-  return node.params.some(parameter =>
-    isTrpcClientErrorType(parameterAnnotation(parameter)?.typeAnnotation)
-  );
+function isUnknownType(type: ESTree.TSType | null | undefined): boolean {
+  if (type == null) {
+    return false;
+  }
+  switch (type.type) {
+    case 'TSUnknownKeyword':
+      return true;
+    case 'TSParenthesizedType':
+      return isUnknownType(type.typeAnnotation);
+    case 'TSUnionType':
+      return type.types.some(isUnknownType);
+    default:
+      return false;
+  }
+}
+
+function acceptsUnknownOrTrpcClientError(node: PredicateFunction): boolean {
+  return node.params.some(parameter => {
+    const annotation = parameterAnnotation(parameter)?.typeAnnotation;
+    return isUnknownType(annotation) || isTrpcClientErrorType(annotation);
+  });
+}
+
+function hasTrpcClientErrorReturnGuard(node: PredicateFunction): boolean {
+  const returnType = node.returnType?.typeAnnotation;
+  if (returnType?.type !== 'TSTypePredicate') {
+    return true;
+  }
+  return isTrpcClientErrorType(returnType.typeAnnotation?.typeAnnotation);
 }
 
 function analyzeFunction(node: PredicateFunction): FunctionState {
@@ -439,16 +463,16 @@ function analyzeFunction(node: PredicateFunction): FunctionState {
       namedPredicate: false,
       queryPredicate: false,
       envelopeAware: false,
-      checksTrpcClientError: false,
+      eligibleNamedPredicate: false,
     };
   }
   let envelopeAware = false;
-  let checksTrpcClientError = hasTrpcClientErrorParameter(node);
+  let checksTrpcClientError = false;
   walkNode(node, current => {
     if (current.type === 'CallExpression' && isEnvelopeHelperCall(current)) {
       envelopeAware = true;
     }
-    if (current.type === 'MemberExpression' && isShapedDataCodeRead(current)) {
+    if (current.type === 'MemberExpression' && isShapedDataRead(current)) {
       envelopeAware = true;
     }
     if (current.type === 'BinaryExpression' && isTrpcClientErrorInstanceof(current)) {
@@ -458,47 +482,45 @@ function analyzeFunction(node: PredicateFunction): FunctionState {
       checksTrpcClientError = true;
     }
   });
+  const eligibleNamedPredicate =
+    hasTrpcClientErrorReturnGuard(node) &&
+    (acceptsUnknownOrTrpcClientError(node) || checksTrpcClientError);
   return {
     namedPredicate,
     queryPredicate,
     envelopeAware,
-    checksTrpcClientError,
+    eligibleNamedPredicate,
   };
 }
 
 /**
- * Require web tRPC query error predicates to read error codes through
- * getQueryErrorCode() or to inspect both flat `data` and serialized
- * `shape.data` envelopes.
+ * Require web tRPC query error predicates to read error envelopes through the
+ * shared helpers or to inspect both flat `data` and serialized `shape.data`.
  */
 export const requireEnvelopeHelperRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Disallow error predicates that read only flat `error.data?.code` from TRPCClientError; use getQueryErrorCode() from @/lib/trpc/query-error or inspect error.shape?.data?.code as well.',
+        'Disallow web tRPC query predicates reading only the flat `error.data` envelope; use the shared envelope helpers or inspect `error.shape?.data` as well.',
     },
     messages: {
       requireEnvelopeHelper:
-        'Read tRPC error codes through getQueryErrorCode() from @/lib/trpc/query-error instead of only flat `error.data?.code`; serialized errors carry the code at `error.shape?.data?.code`.',
+        'Read tRPC error envelopes through getQueryErrorCode() or the shared envelope helpers instead of only flat `error.data`; serialized errors carry fields at `error.shape?.data` and field helpers cover both envelopes.',
     },
   },
   createOnce(context) {
     const states = new WeakMap<PredicateFunction, FunctionState>();
     return {
       MemberExpression(node) {
-        if (memberPropertyName(node) !== 'code') {
+        if (memberPropertyName(node) !== 'data') {
           return;
         }
-        const dataMember = unwrap(node.object as ESTree.Expression);
-        if (dataMember.type !== 'MemberExpression' || memberPropertyName(dataMember) !== 'data') {
-          return;
-        }
-        const receiver = dataMember.object as ESTree.Expression;
+        const receiver = unwrap(node.object as ESTree.Expression);
         if (isSafeParseResult(context.sourceCode, receiver)) {
           return;
         }
-        if (!isErrorEnvelopeReceiver(receiver)) {
+        if (!isErrorExpression(receiver)) {
           return;
         }
         if (isWriteTarget(node)) {
@@ -516,7 +538,7 @@ export const requireEnvelopeHelperRule = defineRule({
         if ((!state.namedPredicate && !state.queryPredicate) || state.envelopeAware) {
           return;
         }
-        if (state.namedPredicate && !state.checksTrpcClientError) {
+        if (state.namedPredicate && !state.queryPredicate && !state.eligibleNamedPredicate) {
           return;
         }
         context.report({

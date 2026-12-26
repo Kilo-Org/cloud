@@ -161,6 +161,21 @@ import { registerV1Routes } from './v1/routes.js';
 /** Above any valid request: prompts, commands and catalogs carry their own smaller limits. */
 export const TRPC_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
+const INTERNAL_JSON_BODY_MAX_BYTES = 64 * 1024;
+
+async function readBoundedJsonRequestBody(
+  request: Request,
+  maximumBytes: number
+): Promise<unknown> {
+  const text = await readBoundedBody(request, maximumBytes);
+  if (text === null || text.length === 0) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 const app = new Hono<HonoContext>();
 
 function createTerminalForwardRequest(
@@ -1400,7 +1415,7 @@ app.post('/internal/streams/close', async (c: Context<HonoContext>) => {
   const unauthorized = await requireInternalApi(c, 'streamsClose');
   if (unauthorized) return unauthorized;
 
-  const body = (await c.req.json().catch(() => null)) as {
+  const body = (await readBoundedJsonRequestBody(c.req.raw, INTERNAL_JSON_BODY_MAX_BYTES)) as {
     userId?: unknown;
     organizationId?: unknown;
   } | null;
@@ -1469,7 +1484,9 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
   if (unauthorized) return unauthorized;
 
-  const parsed = widgetApprovalKeyRequestSchema.safeParse(await c.req.json().catch(() => null));
+  const parsed = widgetApprovalKeyRequestSchema.safeParse(
+    await readBoundedJsonRequestBody(c.req.raw, INTERNAL_JSON_BODY_MAX_BYTES)
+  );
   if (!parsed.success) {
     return c.text('Invalid request', 400);
   }

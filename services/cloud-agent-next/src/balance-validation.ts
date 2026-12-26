@@ -10,6 +10,7 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret, secretReadFailure } from './secrets.js';
+import { readBoundedRequestBodyBytes } from './bounded-request-body.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
@@ -314,6 +315,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Matches the tRPC body limit applied before balance validation runs. */
+const TRPC_INPUT_READ_MAX_BYTES = 16 * 1024 * 1024;
+
 async function readRawInputs(
   request: Request,
   url: URL
@@ -328,10 +332,12 @@ async function readRawInputs(
     }
   }
 
+  if (!request.body) return { success: true, value: undefined };
   try {
-    const text = await request.clone().text();
-    if (text.length === 0) return { success: true, value: undefined };
-    return { success: true, value: JSON.parse(text) };
+    const bytes = await readBoundedRequestBodyBytes(request, TRPC_INPUT_READ_MAX_BYTES);
+    if (bytes === undefined) return { success: false };
+    if (bytes.byteLength === 0) return { success: true, value: undefined };
+    return { success: true, value: JSON.parse(new TextDecoder().decode(bytes)) };
   } catch {
     return { success: false };
   }

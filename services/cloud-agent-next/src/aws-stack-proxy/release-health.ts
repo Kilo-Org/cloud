@@ -8,9 +8,21 @@ import {
 import type { Context } from 'hono';
 import { doCapabilityArgs } from '../do-capability.js';
 import type { HonoContext } from '../hono-context.js';
+import { readBoundedBody } from '../utils/read-bounded-body.js';
 
 const issuer = 'https://token.actions.githubusercontent.com';
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'));
+const RELEASE_HEALTH_MAX_BODY_BYTES = 64 * 1024;
+
+async function readReleaseHealthBody(request: Request): Promise<unknown> {
+  const text = await readBoundedBody(request, RELEASE_HEALTH_MAX_BODY_BYTES);
+  if (text === null || text.length === 0) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
 
 function logJwtVerificationFailed(error: unknown): void {
   const errorClass = error instanceof Error ? error.name : typeof error;
@@ -49,7 +61,7 @@ export async function releaseHealth(c: Context<HonoContext>) {
   )
     return c.notFound();
   const parsed = awsStackProxyReleaseHealthRequestSchema.safeParse(
-    await c.req.json().catch(() => null)
+    await readReleaseHealthBody(c.req.raw)
   );
   if (!parsed.success) return new Response('Bad Request', { status: 400 });
   const { installation, account, region } = parsed.data;

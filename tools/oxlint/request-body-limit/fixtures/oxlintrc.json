@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "request-body-limit", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "request-body-limit/no-unbounded-request-body-read": "error" }
+}

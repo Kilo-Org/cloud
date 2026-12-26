@@ -329,8 +329,9 @@ function storeEntry(key: string, entry: FlagCacheEntry): void {
 }
 
 /**
- * One PostHog read, bounded by `FLAG_READ_TIMEOUT_MS`. Never rejects: a deadline
- * or a thrown error becomes `{ ok: false }` so the entry can record it once.
+ * One PostHog read, bounded by `timeoutMs` (the remainder of `FLAG_READ_TIMEOUT_MS`
+ * after any L2 lookup). Never rejects: a deadline or a thrown error becomes
+ * `{ ok: false }` so the entry can record it once.
  *
  * The SDK accepts no signal, so a read that outlives the deadline keeps running;
  * the shared client's `featureFlagsRequestTimeoutMs` releases its request one
@@ -362,7 +363,7 @@ async function readFromPostHog(
     if (answer === READ_TIMED_OUT) {
       return {
         ok: false,
-        error: new Error(`PostHog flag read did not answer within ${FLAG_READ_TIMEOUT_MS}ms`),
+        error: new Error(`PostHog flag read did not answer within ${timeoutMs}ms`),
       };
     }
     return { ok: true, answer };

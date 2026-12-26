@@ -801,6 +801,9 @@ describe('shared Redis L2 flag cache', () => {
       await expect(read).resolves.toBe(false);
       expect(settled).toHaveBeenCalledWith(false);
       expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException.mock.calls[0]?.[0]).toEqual(
+        new Error('PostHog flag read did not answer within 800ms')
+      );
       expect(jest.getTimerCount()).toBe(0);
     } finally {
       consoleError.mockRestore();

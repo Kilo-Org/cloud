@@ -25,7 +25,7 @@ import { cn } from '@/lib/utils';
 type LiveSessionProps = Readonly<{ context: LiveSessionContext; sessions: LiveSessions }>;
 
 /** Pull/retry feedback for the live Agents tab's reserved status line. */
-export type LiveSessionRefreshState = Readonly<{
+type LiveSessionRefreshState = Readonly<{
   /** A pull or retry is in flight. */
   busy: boolean;
   /** The last pull/retry failed or ran past the feedback budget. */

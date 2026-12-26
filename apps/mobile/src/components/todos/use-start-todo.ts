@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
@@ -12,24 +12,23 @@ import { useNewSessionNavigator } from '@/components/agents/use-new-session-navi
 import { i18n } from '@/i18n';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
 import { startAgent } from '@/lib/app-actions/start-agent';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { linkStartedTodoSession } from '@/lib/hooks/todo-session-link';
-import { useKeyedSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { todoSessionPrompt } from '@/lib/todos/todo-model';
+import {
+  beginTodoStart,
+  getTodoStartsSnapshot,
+  subscribeTodoStarts,
+} from '@/lib/todos/todo-start-store';
 import { type TodoList } from '@/lib/todos/todo-types';
 import { billingActionFor, billingHrefFor } from '@/lib/trial-refusal';
 import { useTRPC } from '@/lib/trpc';
 
 type StartableTodo = { id: string; title: string; notes: string | null };
 type StartDefaults = Pick<TodoList, 'organizationId' | 'gitUrl' | 'mode' | 'model' | 'variant'>;
-
-/**
- * The adapter's failure type. A refused start is never filed: the toast owns the
- * copy and the row renders only its pending phase, so the admission is released
- * instead of settled.
- */
-type StartTodoFailure = { readonly kind: 'start-failed' };
 
 /** What the to-do screens get from `useStartTodo`. */
 export type StartTodoControls = {
@@ -71,9 +70,14 @@ export function useStartTodo(): StartTodoControls {
   const { orgs } = useOrgBoundary();
   const router = useRouter();
   const { t } = useTranslation();
-  // One admission per to-do: a to-do already starting refuses a second press,
-  // and its row reads the pending entry for its spinner.
-  const starts = useKeyedSurfaceFeedback<string, StartTodoFailure>();
+  // One app-scoped admission per to-do: every mounted surface shares the
+  // pending entry, so a start on one surface refuses a second press on another
+  // and survives an ordinary surface unmount.
+  const starts = useSyncExternalStore(
+    subscribeTodoStarts,
+    getTodoStartsSnapshot,
+    getTodoStartsSnapshot
+  );
 
   const review = useCallback(
     (todo: StartableTodo, list: StartDefaults) => {
@@ -88,10 +92,13 @@ export function useStartTodo(): StartTodoControls {
         review(todo, list);
         return;
       }
-      const attempt = starts.begin(todo.id);
+      const epoch = currentAuthEpoch();
+      const attempt = beginTodoStart(todo.id);
       if (attempt === null) {
         return;
       }
+      const isStale = (): boolean =>
+        !attempt.owns() || !isCurrentAuthEpoch(epoch) || isSignOutActive();
       // The list carries its own organization, so the role is resolved for that
       // membership rather than for whichever organization the device has
       // selected: the refusal's copy and the step it offers must describe one
@@ -110,6 +117,9 @@ export function useStartTodo(): StartTodoControls {
           organizationId: list.organizationId ?? undefined,
           canManageBilling,
         });
+        if (isStale()) {
+          return;
+        }
         if (!result.ok) {
           // The toast owns the refusal copy and nothing renders a phase on the
           // row, so the admission is released below rather than settled as a
@@ -148,26 +158,31 @@ export function useStartTodo(): StartTodoControls {
           }),
           invalidateAgentSessionQueries(queryClient, trpc),
         ]);
-        if (settled.some(outcome => outcome.status === 'rejected')) {
+        if (settled.some(outcome => outcome.status === 'rejected') && !isStale()) {
           toast.error(i18n.t('todos.item.startRefreshFailed'));
         }
       } catch {
         // Callers fire this without awaiting, so a failure has to be reported
         // here rather than escape as an unhandled rejection. The toast owns the
-        // copy; the admission is released by the `finally` below.
-        toast.error(i18n.t('common.somethingWentWrong'));
+        // copy; the admission is released by the `finally` below. A cleared
+        // admission (sign-out or account switch) suppresses the stale notice.
+        if (!isStale()) {
+          toast.error(i18n.t('common.somethingWentWrong'));
+        }
       } finally {
         // One release per start: the row's spinner ends here whether the start
-        // reached a session or was refused, and no phase is left behind.
+        // reached a session or was refused, and no phase is left behind. This
+        // is a generation-checked no-op if the account boundary already
+        // invalidated the token.
         attempt.abandon();
       }
     },
-    [navigateToSession, orgs, queryClient, review, router, starts, t, trpc]
+    [navigateToSession, orgs, queryClient, review, router, t, trpc]
   );
 
   const isStarting = useCallback(
-    (todoId: string) => starts.snapshot.states.get(todoId)?.status === 'pending',
-    [starts.snapshot.states]
+    (todoId: string) => starts.states.get(todoId)?.status === 'pending',
+    [starts.states]
   );
 
   return { review, startNow, isStarting };

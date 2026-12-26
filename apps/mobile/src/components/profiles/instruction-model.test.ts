@@ -7,15 +7,41 @@ import {
 } from '@/components/profiles/instruction-model';
 import {
   cleanInstructionName,
-  INSTRUCTION_CONTENT_MAX_LENGTH,
-  INSTRUCTION_NAME_MAX_LENGTH,
-  MAX_PROFILE_INSTRUCTIONS,
+  INSTRUCTION_NAME_PATTERN,
+  MAX_INSTRUCTION_NAME_LENGTH,
   validateInstructionInput,
+  validateInstructionName,
+} from '@kilocode/app-shared/agent-profile';
+import {
+  INSTRUCTION_CONTENT_MAX_LENGTH,
+  MAX_PROFILE_INSTRUCTIONS,
 } from '@/lib/agent-profile-forms';
 
 describe('validateInstructionInput', () => {
   it('accepts a slug name with content', () => {
     expect(validateInstructionInput({ name: 'release-notes', content: '# Rules' })).toBeNull();
+  });
+
+  it('accepts digit-leading instruction slugs from the shared contract', () => {
+    expect(INSTRUCTION_NAME_PATTERN.test('1-rules')).toBe(true);
+    expect(validateInstructionName('1-rules')).toBeNull();
+    expect(validateInstructionInput({ name: '1 Rules', content: 'x' })).toBeNull();
+    expect(cleanInstructionName('1 Rules')).toBe('1-rules');
+  });
+
+  it('checks empty, length, slug shape, then reserved names in order', () => {
+    expect(validateInstructionName('')).toBe('empty');
+    expect(validateInstructionName('a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1))).toBe('too-long');
+    expect(validateInstructionName(`${'a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1)}!`)).toBe(
+      'too-long'
+    );
+    expect(validateInstructionName('Bad Name')).toBe('bad-name');
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+  });
+
+  it('reports name errors before content errors', () => {
+    expect(validateInstructionInput({ name: 'cloud-agent', content: '' })).toBe('reserved');
+    expect(validateInstructionInput({ name: '!!!', content: '' })).toBe('bad-name');
   });
 
   it('accepts a typed name that saves as its slug', () => {
@@ -37,7 +63,7 @@ describe('validateInstructionInput', () => {
   it('accepts a typed name over the server bound, because the save is cut to it', () => {
     const name = 'a'.repeat(300);
     expect(validateInstructionInput({ name, content: 'x' })).toBeNull();
-    expect(cleanInstructionName(name).length).toBeLessThanOrEqual(INSTRUCTION_NAME_MAX_LENGTH);
+    expect(cleanInstructionName(name).length).toBeLessThanOrEqual(MAX_INSTRUCTION_NAME_LENGTH);
   });
 
   it('refuses the reserved Cloud-Agent rules file name', () => {
@@ -80,8 +106,8 @@ describe('cleanInstructionName', () => {
   });
 
   it('truncates to the server bound and drops a trailing dash', () => {
-    const cleaned = cleanInstructionName(`${'a'.repeat(INSTRUCTION_NAME_MAX_LENGTH)} tail`);
-    expect(cleaned.length).toBeLessThanOrEqual(INSTRUCTION_NAME_MAX_LENGTH);
+    const cleaned = cleanInstructionName(`${'a'.repeat(MAX_INSTRUCTION_NAME_LENGTH)} tail`);
+    expect(cleaned.length).toBeLessThanOrEqual(MAX_INSTRUCTION_NAME_LENGTH);
     expect(cleaned.endsWith('-')).toBe(false);
   });
 });

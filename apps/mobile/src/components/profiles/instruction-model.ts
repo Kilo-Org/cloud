@@ -2,11 +2,14 @@
  * Pure view-model helpers for the profile Instructions screen.
  *
  * No React and no React Native imports: the sheet renders these directly and
- * they are unit-tested on their own. The name rules themselves stay in
- * `@/lib/agent-profile-forms`, the one place the server's bounds are mirrored.
+ * they are unit-tested on their own. The name rules come from the shared
+ * `@kilocode/app-shared/agent-profile` instruction contract.
  */
 
-import { cleanInstructionName, type InstructionInputError } from '@/lib/agent-profile-forms';
+import {
+  cleanInstructionName,
+  type InstructionInputError,
+} from '@kilocode/app-shared/agent-profile';
 
 /** The `profiles.*` copy key for each `validateInstructionInput` error code. */
 const INSTRUCTION_ERROR_KEYS = {

@@ -4,6 +4,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type * as UtsContractsModule from '@kilocode/uts-contracts';
 import {
+  BENCHMARK_BOT_GRANT,
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -111,6 +112,28 @@ describe('direct benchmark catalog bot mint', () => {
       expect(wire).toHaveBeenCalledTimes(1);
       expect(wire.mock.calls[0][0]).toEqual(new URL(UTS_TEST_MINT_URL));
     }
+  });
+
+  it.each([
+    ['delegation act', { act: { sub: 'other' } }],
+    ['session sid', { sid: '00000000-0000-4000-8000-000000000001' }],
+    ['sign-in auth_time', { auth_time: 1 }],
+    ['sign-in amr', { amr: ['pwd'] }],
+    ['missing iat', { iat: undefined }],
+    ['missing exp', { exp: undefined }],
+    ['over-lifetime exp', { iat: 1_000, exp: 1_000 + BENCHMARK_BOT_GRANT.maxLifetimeSeconds + 1 }],
+  ])('refuses a token with %s without retrying', async (_label, claims) => {
+    const { env } = fixture();
+    const rejected = utsBotTokenAnswer(
+      KILO_GATEWAY_AUDIENCE,
+      KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+      claims
+    );
+    const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(rejected));
+    await expect(
+      fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire)
+    ).rejects.toThrow('Benchmark UTS mint returned unexpected response');
+    expect(wire).toHaveBeenCalledTimes(1);
   });
 
   it('sends only the API catalog token to the exact organization path and stops on a redirect', async () => {

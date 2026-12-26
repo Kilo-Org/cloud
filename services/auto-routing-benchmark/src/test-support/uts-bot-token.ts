@@ -46,8 +46,16 @@ export function utsBotTokenAnswer(
   scope: string,
   claims: Record<string, unknown> = {}
 ) {
+  const iat = Math.floor(Date.now() / 1000);
   const payload = Buffer.from(
-    JSON.stringify({ ...BENCHMARK_BOT_CLAIMS, aud: audience, scope, ...claims })
+    JSON.stringify({
+      ...BENCHMARK_BOT_CLAIMS,
+      aud: audience,
+      scope,
+      iat,
+      exp: iat + BENCHMARK_BOT.maxLifetimeSeconds,
+      ...claims,
+    })
   ).toString('base64url');
   return {
     access_token: `fixture.${payload}.fixture`,

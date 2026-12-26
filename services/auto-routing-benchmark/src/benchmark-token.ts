@@ -2,6 +2,7 @@ import { stsBrokerProof, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
 import * as z from 'zod';
 import {
   BENCHMARK_BOT,
+  BENCHMARK_BOT_GRANT,
   BotTokenResponseSchema,
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
@@ -9,7 +10,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  matchesInternalBotGrant,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
   UTS_ENDPOINTS,
@@ -99,7 +100,8 @@ function hasExpectedBotIdentity(
       claims.success &&
       claims.data.iss === issuer &&
       claims.data.aud === destination.audience &&
-      claims.data.scope === destination.scope
+      claims.data.scope === destination.scope &&
+      matchesInternalBotGrant(claims.data, BENCHMARK_BOT_GRANT)
     );
   } catch {
     return false;
@@ -111,10 +113,16 @@ const BotTokenBinding = z.object({
   aud: z.string(),
   scope: z.string(),
   bot_user: z.literal(true),
-  sub: z.literal(BENCHMARK_BOT.userId),
-  org: z.literal(BENCHMARK_BOT.organizationId),
-  client_id: z.literal(BENCHMARK_BOT.workload),
-  req: z.literal(BENCHMARK_BOT.workload),
+  sub: z.string(),
+  org: z.string(),
+  client_id: z.string(),
+  req: z.string(),
+  iat: z.number().finite(),
+  exp: z.number().finite(),
+  act: z.undefined().optional(),
+  sid: z.undefined().optional(),
+  auth_time: z.undefined().optional(),
+  amr: z.undefined().optional(),
 });
 
 const BOT_TOKEN_CACHE_MAX_ENTRIES = 16;
@@ -235,7 +243,7 @@ async function mintBotToken(
     !parsed.success ||
     parsed.data.audience !== audience ||
     parsed.data.scope !== scope ||
-    parsed.data.expires_in > UTS_ACCESS_TOKEN_LIFETIME_SECONDS ||
+    parsed.data.expires_in > BENCHMARK_BOT_GRANT.maxLifetimeSeconds ||
     !hasExpectedBotIdentity(parsed.data.access_token, issuer, destination)
   ) {
     throw new Error('Benchmark UTS mint returned unexpected response');

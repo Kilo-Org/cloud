@@ -17,7 +17,7 @@ import { ReviewListFooter, ReviewRow } from '@/components/code-reviewer/review-l
 import { useTabBarBottomPadding } from '@/components/tab-screen';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 
-import { canConnectAnyProvider, classifyProviderErrorCode } from '@/lib/code-reviewer-status';
+import { canConnectAnyProvider, classifyProviderError } from '@/lib/code-reviewer-status';
 import { isPersonal } from '@/lib/code-reviewer-config';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import {
@@ -32,7 +32,7 @@ import { useReviewerPermission } from '@/lib/hooks/use-reviewer-permission';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { dedupeById } from '@/lib/query/dedupe-by-id';
-import { isRetryableTrpcError, readTrpcErrorField, trpcErrorVariant } from '@/lib/trpc-error';
+import { isRetryableTrpcError } from '@/lib/trpc-error';
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
@@ -122,13 +122,15 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
     [pages]
   );
 
-  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — mirror
-  // the review-detail screen and show a permanent state with no retry. Any other
-  // thrown error (or the resolved success:false shape below) stays transient,
-  // and a request that ran out its deadline keeps its own slow-response state.
-  const errorCode = isError ? readTrpcErrorField(error, 'code') : undefined;
-  const isPermanentError = classifyProviderErrorCode(errorCode).permanent;
-  const errorVariant = trpcErrorVariant(error);
+  // A terminal tRPC error can't be fixed by retrying — mirror the review-detail
+  // screen and show a permanent state with no retry. The domain classifier
+  // gives a terminal non-access refusal the unavailable copy instead of the
+  // server copy's retry-inviting sentence. Any other thrown error (or the
+  // resolved success:false shape below) stays transient, and a request that ran
+  // out its deadline keeps its own slow-response state.
+  const classifiedError = classifyProviderError(isError ? error : undefined);
+  const isPermanentError = classifiedError.permanent;
+  const errorVariant = classifiedError.variant;
 
   // A paused first read (`fetchStatus: 'paused'`, the online manager holding
   // queries while the device is offline) settles into none of the branches
@@ -158,7 +160,7 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
   const stalePaused = !listFailed && fetchStatus === 'paused';
   const staleNotice = stale ? (
     <QueryError
-      variant={stalePaused ? 'offline' : trpcErrorVariant(error)}
+      variant={stalePaused ? 'offline' : errorVariant}
       placement="top"
       inset="gutter"
       title={stalePaused ? t('queryError.offlineTitle') : t('common.somethingWentWrong')}

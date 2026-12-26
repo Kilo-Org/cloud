@@ -1311,7 +1311,7 @@ describe('ReviewDetailScreen error states', () => {
   });
 
   it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'])(
-    'hides Retry for terminal %s',
+    'hides Retry and uses the unavailable copy for terminal %s',
     code => {
       detail.isError = true;
       detail.error = { data: { code } };
@@ -1320,7 +1320,7 @@ describe('ReviewDetailScreen error states', () => {
       renderScreen();
 
       expect(queryErrors.errors).toHaveLength(1);
-      expect(queryErrors.errors[0]?.variant).toBe('server');
+      expect(queryErrors.errors[0]?.variant).toBe('not-found');
       expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
     }
   );

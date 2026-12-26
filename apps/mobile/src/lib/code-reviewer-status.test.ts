@@ -1,9 +1,11 @@
+import { RequestDeadlineError } from '@kilocode/event-service';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   canConnectAnyProvider,
   classifyConfigBody,
   classifyPermission,
+  classifyProviderError,
   classifyProviderErrorCode,
   classifyProviderState,
 } from './code-reviewer-status';
@@ -31,11 +33,51 @@ describe('classifyProviderErrorCode', () => {
   });
 
   it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'])(
-    'treats terminal %s as a permanent server error',
+    'treats terminal %s as a permanent unavailable error',
     code => {
-      expect(classifyProviderErrorCode(code)).toEqual({ permanent: true, variant: 'server' });
+      expect(classifyProviderErrorCode(code)).toEqual({ permanent: true, variant: 'not-found' });
     }
   );
+});
+
+describe('classifyProviderError', () => {
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'])(
+    'maps terminal %s to a permanent unavailable state',
+    code => {
+      expect(classifyProviderError({ data: { code } })).toEqual({
+        permanent: true,
+        variant: 'not-found',
+      });
+    }
+  );
+
+  it('maps a server-shaped terminal code the same way', () => {
+    expect(classifyProviderError({ shape: { data: { code: 'CONFLICT' } } })).toEqual({
+      permanent: true,
+      variant: 'not-found',
+    });
+  });
+
+  it('keeps access refusals in the permission state', () => {
+    expect(classifyProviderError({ data: { code: 'FORBIDDEN' } })).toEqual({
+      permanent: true,
+      variant: 'permission',
+    });
+  });
+
+  it('keeps retryable failures on the server state', () => {
+    expect(classifyProviderError({ data: { code: 'INTERNAL_SERVER_ERROR' } })).toEqual({
+      permanent: false,
+      variant: 'server',
+    });
+  });
+
+  it('keeps a deadline abort on the retryable timeout state', () => {
+    expect(classifyProviderError(new RequestDeadlineError(15_000))).toEqual({
+      permanent: false,
+      variant: 'timeout',
+    });
+  });
 });
 
 describe('classifyProviderState', () => {
@@ -75,11 +117,11 @@ describe('classifyProviderState', () => {
     });
   });
 
-  it('classifies a terminal BAD_REQUEST envelope as a permanent server error', () => {
+  it('classifies a terminal BAD_REQUEST envelope as a permanent unavailable error', () => {
     expect(state({ isError: true, error: { data: { code: 'BAD_REQUEST' } } })).toMatchObject({
       status: 'error',
       permanent: true,
-      variant: 'server',
+      variant: 'not-found',
     });
   });
 

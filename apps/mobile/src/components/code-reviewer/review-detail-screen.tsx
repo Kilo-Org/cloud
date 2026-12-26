@@ -51,8 +51,8 @@ import { formatNumber, formatPrefixedMoney } from '@/lib/format';
 import { isPersonal, useReviewConfig } from '@/lib/hooks/use-code-reviewer';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { classifyProviderError } from '@/lib/code-reviewer-status';
 import { useCancelReview, useRetriggerReview, useReviewDetail } from '@/lib/hooks/use-code-reviews';
-import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
 
@@ -202,15 +202,18 @@ export function ReviewDetailScreen({
 
   // A terminal tRPC error can never be fixed by retrying — show its variant
   // with no "Retry" affordance. Permanent classification and variant mapping
-  // both come from the shared helpers so shaped envelopes decode identically.
-  // Any retryable thrown error (or a resolved `success: false`, the router's
-  // generic-failure shape) keeps its retry action.
+  // both come from the domain classifier so shaped envelopes decode identically
+  // and a terminal non-access refusal gets the unavailable copy instead of the
+  // server copy's retry-inviting sentence. Any retryable thrown error (or a
+  // resolved `success: false`, the router's generic-failure shape) keeps its
+  // retry action.
   if (!data || !data.success) {
-    if (isError && !isRetryableTrpcError(error)) {
+    const classified = classifyProviderError(error);
+    if (isError && classified.permanent) {
       return (
         <View className="flex-1 bg-background">
           {header}
-          <QueryError variant={trpcErrorVariant(error)} />
+          <QueryError variant={classified.variant} />
           {dialog}
         </View>
       );
@@ -219,7 +222,7 @@ export function ReviewDetailScreen({
       <View className="flex-1 bg-background">
         {header}
         <QueryError
-          variant={trpcErrorVariant(error)}
+          variant={classified.variant}
           title={t('codeReviewer.reviewDetail.couldNotLoad')}
           onRetry={() => void refetch()}
           isRetrying={isFetching}

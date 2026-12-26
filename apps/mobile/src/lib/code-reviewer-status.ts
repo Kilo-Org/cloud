@@ -9,6 +9,8 @@ import {
   isTerminalTrpcCode,
   readTrpcErrorField,
   type TrpcErrorCodeVariant,
+  type TrpcErrorVariant,
+  trpcErrorVariant,
   trpcErrorVariantForCode,
 } from '@/lib/trpc-error';
 
@@ -26,13 +28,34 @@ import {
 /**
  * Classify a TRPC error code into a provider error variant. Permanent and
  * variant decisions come from the shared tRPC helpers so every screen agrees
- * on which codes can be retried and which state they name.
+ * on which codes can be retried and which state they name. A terminal refusal
+ * that is not an access outcome (a malformed request, an unprocessable read)
+ * reads as unavailable: the server copy asks the reader to try again, while no
+ * retry control accompanies a permanent failure.
  */
 export function classifyProviderErrorCode(errorCode: string | undefined) {
-  return {
-    permanent: isTerminalTrpcCode(errorCode),
-    variant: trpcErrorVariantForCode(errorCode),
-  };
+  const permanent = isTerminalTrpcCode(errorCode);
+  const baseVariant = trpcErrorVariantForCode(errorCode);
+  const variant: TrpcErrorCodeVariant =
+    permanent && baseVariant === 'server' ? 'not-found' : baseVariant;
+  return { permanent, variant };
+}
+
+/**
+ * Classify a failed query's error into the permanent flag and screen variant
+ * the code-reviewer screens share. Non-terminal failures keep the shared tRPC
+ * variant, so a request that ran out its deadline stays the retryable `timeout`
+ * state; terminal failures use the non-retry variant named by
+ * {@link classifyProviderErrorCode}.
+ */
+export function classifyProviderError(error: unknown): {
+  permanent: boolean;
+  variant: TrpcErrorVariant;
+} {
+  const classification = classifyProviderErrorCode(readTrpcErrorField(error, 'code'));
+  return classification.permanent
+    ? classification
+    : { permanent: false, variant: trpcErrorVariant(error) };
 }
 
 type ProviderState =

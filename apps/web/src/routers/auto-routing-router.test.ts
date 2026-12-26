@@ -26,6 +26,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { invalidatePlatformMeasurementsCache } from '@/lib/auto-routing-custom-routers';
 import {
   customRouterDecideWithWorker,
@@ -64,10 +65,16 @@ jest.mock('@/lib/auto-routing-custom-router-cli-client', () => ({
   customRouterEvalCaseWithWorker: jest.fn(),
   customRouterEvalResultWithWorker: jest.fn(),
 }));
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  ...(jest.requireActual('@/lib/auth/kilo-token-signing') as object),
+  generateApiToken: jest.fn(),
+}));
 
+const MINTED_WORKER_TOKEN = 'minted-worker-token';
 const mockedGetMode = jest.mocked(getAutoRoutingMode);
 const mockedUpdateMode = jest.mocked(updateAutoRoutingMode);
 const mockedRequireActiveSubscription = jest.mocked(requireActiveSubscriptionOrTrial);
+const mockedGenerateApiToken = jest.mocked(generateApiToken);
 
 function clientEntry(modelId: string): ClientCustomRouterEntry {
   return {
@@ -225,6 +232,7 @@ describe('autoRouting router', () => {
     } as never);
     mockedPause.mockResolvedValue({ ok: true, body: { status: 'empty' } } as never);
     mockedRequireActiveSubscription.mockResolvedValue({ isReadOnly: false, daysRemaining: 30 });
+    mockedGenerateApiToken.mockResolvedValue(MINTED_WORKER_TOKEN);
     mockedDecide.mockResolvedValue(decideResponse);
     mockedEvalPlan.mockResolvedValue(evalPlanResponse);
     mockedEvalCase.mockResolvedValue(evalCaseResponse);
@@ -440,11 +448,14 @@ describe('autoRouting router', () => {
     expect(mockedPlatform).toHaveBeenCalledWith('efficient');
   });
 
-  test('customRouterDecide proxies personal and organization decisions with the caller bearer and canonical organization', async () => {
+  test('customRouterDecide proxies personal and organization decisions with a server-minted Worker token and canonical organization', async () => {
     const personal = cliCallerFor(user);
     await expect(personal.customRouterDecide(decideInput())).resolves.toEqual(decideResponse);
+    expect(mockedGenerateApiToken).toHaveBeenLastCalledWith(user, undefined, {
+      expiresIn: TOKEN_EXPIRY.fiveMinutes,
+    });
     expect(mockedDecide).toHaveBeenLastCalledWith(decideInput(), {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: null,
     });
 
@@ -456,22 +467,45 @@ describe('autoRouting router', () => {
     await expect(personal.customRouterDecide(orgInput)).resolves.toEqual(decideResponse);
     expect(mockedDecide).toHaveBeenLastCalledWith(
       decideInput({ model: 'kilo-auto/custom/org/team' }),
-      { authorization: 'Bearer caller-token', organizationId: organization.id }
+      { authorization: `Bearer ${MINTED_WORKER_TOKEN}`, organizationId: organization.id }
     );
   });
 
-  test('customRouterDecide requires a bearer token and matching model scope before calling the Worker', async () => {
+  test('customRouterDecide mints a Worker token instead of forwarding the web tRPC UTS credential', async () => {
+    const caller = cliCallerFor(user, { userBearerFamily: 'uts' });
+    await expect(caller.customRouterDecide(decideInput())).resolves.toEqual(decideResponse);
+    expect(mockedDecide).toHaveBeenCalledWith(decideInput(), {
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
+      organizationId: null,
+    });
+    expect(mockedDecide.mock.calls[0]?.[1].authorization).not.toBe(
+      CLI_AUTH_HEADERS.get('authorization')
+    );
+  });
+
+  test('customRouterDecide allows a personal router in an organization context', async () => {
+    const organization = await createTestOrganization('Personal Context Org', user.id, 0);
+    await expect(
+      cliCallerFor(user).customRouterDecide({
+        ...decideInput(),
+        organizationId: organization.id.toUpperCase(),
+      })
+    ).resolves.toEqual(decideResponse);
+    expect(mockedGenerateApiToken).toHaveBeenLastCalledWith(user, undefined, {
+      expiresIn: TOKEN_EXPIRY.fiveMinutes,
+    });
+    expect(mockedDecide).toHaveBeenLastCalledWith(decideInput(), {
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
+      organizationId: organization.id,
+    });
+  });
+
+  test('customRouterDecide requires an authorization token and organizationId for organization models before calling the Worker', async () => {
     await expect(callerFor(user).customRouterDecide(decideInput())).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
     await expect(
       cliCallerFor(user).customRouterDecide(decideInput({ model: 'kilo-auto/custom/org/team' }))
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(
-      cliCallerFor(user).customRouterDecide({
-        ...decideInput(),
-        organizationId: crypto.randomUUID(),
-      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockedDecide).not.toHaveBeenCalled();
   });
@@ -504,8 +538,11 @@ describe('autoRouting router', () => {
     await expect(cliCallerFor(member).customRouterDecide(orgDecide)).resolves.toEqual(
       decideResponse
     );
+    expect(mockedGenerateApiToken).toHaveBeenLastCalledWith(member, undefined, {
+      expiresIn: TOKEN_EXPIRY.fiveMinutes,
+    });
     expect(mockedDecide).toHaveBeenCalledWith(decideInput({ model: 'kilo-auto/custom/org/team' }), {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: organization.id,
     });
   });
@@ -520,15 +557,15 @@ describe('autoRouting router', () => {
     await expect(caller.customRouterEvalCase(evalCase)).resolves.toEqual(evalCaseResponse);
     await expect(caller.customRouterEvalResult(result)).resolves.toEqual(evalResultResponse);
     expect(mockedEvalPlan).toHaveBeenCalledWith(plan, {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: null,
     });
     expect(mockedEvalCase).toHaveBeenCalledWith(evalCase, {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: null,
     });
     expect(mockedEvalResult).toHaveBeenCalledWith(result, {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: null,
     });
 
@@ -555,15 +592,15 @@ describe('autoRouting router', () => {
       orgOwner.customRouterEvalResult({ organizationId: organization.id, ...result })
     ).resolves.toEqual(evalResultResponse);
     expect(mockedEvalPlan).toHaveBeenLastCalledWith(plan, {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: organization.id,
     });
     expect(mockedEvalCase).toHaveBeenLastCalledWith(evalCase, {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: organization.id,
     });
     expect(mockedEvalResult).toHaveBeenLastCalledWith(result, {
-      authorization: 'Bearer caller-token',
+      authorization: `Bearer ${MINTED_WORKER_TOKEN}`,
       organizationId: organization.id,
     });
   });

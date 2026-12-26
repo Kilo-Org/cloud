@@ -49,6 +49,7 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
   customRouterDecideWithWorker,
   customRouterEvalCaseWithWorker,
@@ -151,6 +152,23 @@ function assertScopeMatchesOrganization(
   }
 }
 
+/**
+ * A personal router model may run in an organization context: the Worker keeps the
+ * personal router owner and applies the organization's policy and payer. Only an
+ * organization-scoped model requires an organization context.
+ */
+function assertModelScopeAllowsOrganization(
+  scope: OwnerType,
+  organizationId: string | undefined
+): void {
+  if (scope === 'org' && organizationId === undefined) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'organizationId is required for organization scope',
+    });
+  }
+}
+
 function customRouterError(error: unknown): never {
   if (error instanceof CustomRouterApiError) {
     const codes: Record<CustomRouterApiError['code'], TRPCError['code']> = {
@@ -228,7 +246,14 @@ async function resolveCustomRouterCliCaller(
       await ensureOrganizationAccess(ctx, canonicalOrganizationId);
     }
   }
-  return { authorization, organizationId: canonicalOrganizationId ?? null };
+  // The Worker custom-router routes accept only a Worker UTS scope or a legacy Kilo
+  // token carrying the user's pepper; a web tRPC UTS or MCP token (`kilo-api`
+  // audience) is refused there. Mint a short-lived user token server-side instead
+  // of forwarding the caller's web credential.
+  const token = await generateApiToken(ctx.user, undefined, {
+    expiresIn: TOKEN_EXPIRY.fiveMinutes,
+  });
+  return { authorization: `Bearer ${token}`, organizationId: canonicalOrganizationId ?? null };
 }
 
 async function resolveModeOwner(
@@ -422,9 +447,17 @@ export const autoRoutingRouter = createTRPCRouter({
       );
     }),
 
-  /** Decide which custom-router entry a chat request should use through the Worker. */
+  /**
+   * Decide which custom-router entry a chat request should use through the Worker.
+   * Withheld from the MCP catalog: the classifier call spends the caller's credits
+   * without an in-app cost confirmation.
+   */
   customRouterDecide: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
     .input(CustomRouterDecideInput)
     .output(CustomRouterDecideResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -433,7 +466,7 @@ export const autoRoutingRouter = createTRPCRouter({
       if (reference === null) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Not a custom router model ID' });
       }
-      assertScopeMatchesOrganization(reference.scope, organizationId);
+      assertModelScopeAllowsOrganization(reference.scope, organizationId);
       const caller = await resolveCustomRouterCliCaller(ctx, organizationId, 'read');
       return customRouterDecideWithWorker(request, caller);
     }),
@@ -460,9 +493,17 @@ export const autoRoutingRouter = createTRPCRouter({
       return customRouterEvalCaseWithWorker(request, caller);
     }),
 
-  /** Upload one client-eval result for a custom router and return its score through the Worker. */
+  /**
+   * Upload one client-eval result for a custom router and return its score through the Worker.
+   * Withheld from the MCP catalog: judged grading charges the router owner without an in-app
+   * cost confirmation.
+   */
   customRouterEvalResult: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
     .input(CustomRouterEvalResultInput)
     .output(ClientEvalResultResponseSchema)
     .mutation(async ({ ctx, input }) => {

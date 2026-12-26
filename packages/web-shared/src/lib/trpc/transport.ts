@@ -51,7 +51,11 @@ export class UpstreamApiError extends Error {
  *   });
  */
 export class RetryAfterError extends Error {
-  constructor(readonly retryAfterSeconds: number) {
+  constructor(
+    readonly retryAfterSeconds: number | undefined,
+    /** The Worker's absolute reset time, when it names one instead of or beside the wait. */
+    readonly retryAt?: string
+  ) {
     super('retry_after');
     this.name = 'RetryAfterError';
   }
@@ -127,6 +131,7 @@ export { TrpcZodFlattenedErrorSchema };
 
 export const TrpcErrorDataSchema = TrpcErrorWireBaseSchema.extend({
   retryAfterSeconds: z.number().int().positive().optional(),
+  retryAt: z.string().optional(),
   stepUp: z
     .object({
       code: z.string(),
@@ -220,7 +225,12 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
           : null,
       upstreamCode: error.cause instanceof UpstreamApiError ? error.cause.upstreamCode : undefined,
       ...(error.cause instanceof RetryAfterError
-        ? { retryAfterSeconds: error.cause.retryAfterSeconds }
+        ? {
+            ...(error.cause.retryAfterSeconds === undefined
+              ? {}
+              : { retryAfterSeconds: error.cause.retryAfterSeconds }),
+            ...(error.cause.retryAt === undefined ? {} : { retryAt: error.cause.retryAt }),
+          }
         : {}),
       authRequired: error.cause instanceof AuthContextError ? true : undefined,
       accountBlocked: error.cause instanceof AccountBlockedError ? true : undefined,

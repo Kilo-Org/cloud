@@ -23,6 +23,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
+import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { TRPCError } from '@trpc/server';
 import type * as z from 'zod';
@@ -73,12 +74,37 @@ function trpcCodeForWorkerError(
   return STATUS_TRPC_CODES[status] ?? 'INTERNAL_SERVER_ERROR';
 }
 
-function workerError(status: number, value: unknown): TRPCError {
+function retryAfterSecondsFromHeader(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const seconds = Number(trimmed);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+function retryAfterSecondsUntil(retryAt: string | undefined, now = Date.now()): number | undefined {
+  if (retryAt === undefined) return undefined;
+  const at = Date.parse(retryAt);
+  if (!Number.isFinite(at)) return undefined;
+  const seconds = Math.ceil((at - now) / 1000);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+function workerError(response: Response, value: unknown): TRPCError {
   const parsed = CustomRouterErrorResponseSchema.safeParse(value);
   const issue = parsed.success ? parsed.data.error : undefined;
+  const retryAt = issue?.retryAt;
+  const retryAfterSeconds =
+    retryAfterSecondsFromHeader(response.headers.get('retry-after')) ??
+    retryAfterSecondsUntil(retryAt);
+  const cause =
+    retryAfterSeconds === undefined && retryAt === undefined
+      ? undefined
+      : new RetryAfterError(retryAfterSeconds, retryAt);
   return new TRPCError({
-    code: trpcCodeForWorkerError(status, issue?.code),
-    message: issue?.message ?? `Auto routing worker request failed (${status})`,
+    code: trpcCodeForWorkerError(response.status, issue?.code),
+    message: issue?.message ?? `Auto routing worker request failed (${response.status})`,
+    ...(cause === undefined ? {} : { cause }),
   });
 }
 
@@ -127,6 +153,7 @@ async function postCustomRouterCli<T>(
     ...(organizationId === null ? {} : { [AUTO_ROUTING_ORGANIZATION_HEADER]: organizationId }),
   };
 
+  const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS);
   let response: Response;
   try {
     response = await (options.fetchImpl ?? fetch)(endpoint.toString(), {
@@ -134,7 +161,7 @@ async function postCustomRouterCli<T>(
       redirect: 'error',
       headers,
       body: JSON.stringify(withoutOrganizationId(body)),
-      signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
+      signal: timeoutSignal,
     });
   } catch (error) {
     if (isTimeout(error)) throw timeoutError();
@@ -144,8 +171,14 @@ async function postCustomRouterCli<T>(
     });
   }
 
-  const value: unknown = await response.json().catch(() => undefined);
-  if (!response.ok) throw workerError(response.status, value);
+  let value: unknown;
+  try {
+    value = await response.json();
+  } catch (error) {
+    if (isTimeout(error) || timeoutSignal.aborted) throw timeoutError();
+    value = undefined;
+  }
+  if (!response.ok) throw workerError(response, value);
   if (value === undefined) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',

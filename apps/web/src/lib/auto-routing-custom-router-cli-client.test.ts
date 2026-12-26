@@ -15,6 +15,7 @@ import {
   type CustomRouterDecideRequest,
   type CustomRouterDecideResponse,
 } from '@kilocode/auto-routing-contracts';
+import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { TRPCError } from '@trpc/server';
 import {
   customRouterDecideWithWorker,
@@ -26,6 +27,11 @@ import {
 const PROD_ORG = '00000000-0000-4000-8000-000000000001';
 const ROUTER_ID = '00000000-0000-4000-8000-000000000002';
 const originalFetch = globalThis.fetch;
+const CLI_CALLER_AUTHORIZATION = ['Bearer', 'caller-token'].join(' ');
+
+function cliCaller(authorization = CLI_CALLER_AUTHORIZATION) {
+  return { authorization, organizationId: null };
+}
 
 const mockFetch = jest.fn<Promise<Response>, [string, RequestInit?]>();
 
@@ -312,5 +318,70 @@ describe('auto-routing custom-router CLI Worker client', () => {
       }),
       'TIMEOUT'
     );
+  });
+
+  test('keeps a timeout that fires while reading the response body', async () => {
+    for (const name of ['TimeoutError', 'AbortError']) {
+      mockFetch.mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new DOMException('timed out', name));
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+      await expectTrpcError(customRouterDecideWithWorker(decideBody, cliCaller()), 'TIMEOUT');
+    }
+  });
+
+  test('preserves the Worker Retry-After header on the TRPCError', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: { code: 'internal_error', message: 'temporarily unavailable' } }),
+        {
+          status: 503,
+          headers: { 'content-type': 'application/json', 'retry-after': '5' },
+        }
+      )
+    );
+
+    const error = await expectTrpcError(
+      customRouterDecideWithWorker(decideBody, cliCaller()),
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(error.cause).toBeInstanceOf(RetryAfterError);
+    expect((error.cause as RetryAfterError).retryAfterSeconds).toBe(5);
+  });
+
+  test('preserves the Worker quota_exceeded retryAt on the TRPCError', async () => {
+    const retryAt = new Date(Date.now() + 60_000).toISOString();
+    mockFetch.mockResolvedValue(
+      jsonResponse({ error: { code: 'quota_exceeded', message: 'quota reached', retryAt } }, 429)
+    );
+
+    const error = await expectTrpcError(
+      customRouterEvalResultWithWorker(
+        {
+          routerId: ROUTER_ID,
+          engineIdentity: 'engine:v1',
+          entry: { kind: 'client', provider: 'ollama', model: 'qwen3:8b' },
+          variant: null,
+          caseId: 'case-1',
+          rep: 0,
+          output: 'answer',
+          costUsd: 0,
+          durationMs: 10,
+          exitCode: 0,
+          timedOut: false,
+        },
+        cliCaller()
+      ),
+      'TOO_MANY_REQUESTS'
+    );
+    expect(error.cause).toBeInstanceOf(RetryAfterError);
+    expect((error.cause as RetryAfterError).retryAt).toBe(retryAt);
+    expect((error.cause as RetryAfterError).retryAfterSeconds).toBeGreaterThan(0);
   });
 });

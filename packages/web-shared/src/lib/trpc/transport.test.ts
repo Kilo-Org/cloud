@@ -210,6 +210,33 @@ describe('trpcErrorFormatter retry-after data', () => {
       'retryAfterSeconds'
     );
   });
+
+  test('surfaces a Worker retryAt alongside the wait', () => {
+    const retryAt = '2026-10-17T00:00:00.000Z';
+    const error = new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'quota reached',
+      cause: new RetryAfterError(5, retryAt),
+    });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).toMatchObject({
+      retryAfterSeconds: 5,
+      retryAt,
+    });
+  });
+
+  test('keeps retryAt when no positive wait was known', () => {
+    const retryAt = '2026-10-17T00:00:00.000Z';
+    const error = new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'quota reached',
+      cause: new RetryAfterError(undefined, retryAt),
+    });
+
+    const data = trpcErrorFormatter({ shape: shapeFor(error), error } as never).data;
+    expect(data).toMatchObject({ retryAt });
+    expect(data).not.toHaveProperty('retryAfterSeconds');
+  });
 });
 
 describe('trpcErrorFormatter explicit structured cause data', () => {

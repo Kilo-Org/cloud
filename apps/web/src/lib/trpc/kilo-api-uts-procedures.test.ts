@@ -252,6 +252,14 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['a native-only procedure', single('mutation', 'cloudEnvironments.setupRuns.publish', {})],
     ['a staff-guarded non-admin path', single('query', 'organizations.seatPurchases')],
     [
+      'a paid procedure withheld from the MCP catalog',
+      single('mutation', 'autoRouting.customRouterDecide', {}),
+    ],
+    [
+      'a billed grading procedure withheld from the MCP catalog',
+      single('mutation', 'autoRouting.customRouterEvalResult', {}),
+    ],
+    [
       'unlisted procedures',
       {
         type: 'query' as const,

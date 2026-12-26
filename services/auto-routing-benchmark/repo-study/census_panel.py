@@ -16,7 +16,7 @@ def config():
 
 
 def implementation_hashes():
-    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in [Path(__file__), Path(modern.__file__), Path(study.__file__)]}
+    return study.implementation_hashes()
 
 
 def file_hash(path):

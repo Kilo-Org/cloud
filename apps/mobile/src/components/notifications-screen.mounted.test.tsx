@@ -7,6 +7,7 @@
 // and an unresolved preference query renders a skeleton with no control.
 
 import { createElement, type ReactNode } from 'react';
+import { onlineManager } from '@tanstack/react-query';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1149,6 +1150,37 @@ describe('NotificationsScreen sections below the master gate', () => {
       expect(textWithChildren(renderer.root, 'Message previews')).toHaveLength(1);
     } finally {
       unmount();
+    }
+  });
+});
+
+describe('NotificationsScreen offline gate settling', () => {
+  it('settles the master gate while offline and renders the settled off settings', async () => {
+    vi.clearAllMocks();
+    getNotificationPermissionStatus.mockResolvedValue('granted');
+    getDevicePushToken.mockResolvedValue(null);
+    pushTokensQueryFn.mockResolvedValue([]);
+    prefsQueryFn.mockResolvedValue(fullPrefs());
+
+    onlineManager.setOnline(false);
+    const { renderer, unmount } = await renderScreen();
+    try {
+      await waitFor(() => textWithChildren(renderer.root, 'Categories').length === 1, 200);
+      expect(getNotificationPermissionStatus).toHaveBeenCalled();
+      expect(getDevicePushToken).toHaveBeenCalled();
+      expect(pushTokensQueryFn).toHaveBeenCalled();
+      expect(
+        renderer.root.findAll(
+          n =>
+            typeof n.type === 'string' &&
+            (n.type as string) === 'Pressable' &&
+            n.props.accessibilityLabel === 'Enable notifications'
+        )
+      ).toHaveLength(1);
+      expect(textWithChildren(renderer.root, 'Message previews')).toHaveLength(1);
+    } finally {
+      unmount();
+      onlineManager.setOnline(true);
     }
   });
 });

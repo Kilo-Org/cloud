@@ -107,4 +107,16 @@ describe('KFactory dependency layout', () => {
   it('stops if a malformed snapshot contains a cycle', () => {
     expect(layoutDependencies([unit('a', 0, 'b'), unit('b', 1, 'a')], ['a', 'b'])).toBeNull();
   });
+
+  it('stops if a malformed snapshot contains a cycle through outside prerequisites', () => {
+    expect(
+      layoutDependencies(
+        [unit('visible', 0, 'outside'), unit('outside', 1, 'visible')],
+        ['visible']
+      )
+    ).toBeNull();
+    expect(
+      layoutDependencies([unit('visible', 0), unit('x', 1, 'y'), unit('y', 2, 'x')], ['visible'])
+    ).toBeNull();
+  });
 });

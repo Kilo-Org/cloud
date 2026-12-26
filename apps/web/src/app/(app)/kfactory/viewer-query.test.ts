@@ -55,10 +55,32 @@ describe('KFactory viewer query handling', () => {
       configuration: valid,
     });
 
-    expect(parsed.query).toEqual({ configuration: valid });
+    expect(parsed.query).toEqual({ configuration: valid, tab: 'execution' });
     expect([...parsed.invalid].sort()).toEqual(
       ['document', 'messagesView', 'revision', 'task'].sort()
     );
+  });
+
+  it('switches to execution when an execution-scoped parameter is invalid', () => {
+    const task = randomUUID();
+    const invalidValues = {
+      unit: 'not a valid unit',
+      view: 'grid',
+      revision: 'not-a-uuid',
+      message: 'not-a-uuid',
+      handoff: 'not-a-uuid',
+      handoffRevision: 'not-a-uuid',
+      messagesView: 'unknown',
+      messagesCursor: 'not-a-uuid',
+      handoffsCursor: 'not-a-uuid',
+      journalCursor: 'not-a-uuid',
+      publicationsCursor: 'not-a-uuid',
+    } as const;
+    for (const [key, value] of Object.entries(invalidValues)) {
+      const parsed = parseKFactoryViewerQuery({ task, [key]: value });
+      expect(parsed.invalid.has(key as keyof typeof invalidValues)).toBe(true);
+      expect(parsed.query).toEqual({ task, tab: 'execution' });
+    }
   });
 
   it('builds deterministic internal hrefs and omits invalid/unknown selection', () => {

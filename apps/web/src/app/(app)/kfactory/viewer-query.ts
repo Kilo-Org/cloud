@@ -51,6 +51,20 @@ const uuidSchema = z.uuid();
 
 const QUERY_KEYS = [...UUID_PARAM_KEYS, ...selectionSchema.keyof().options];
 
+const EXECUTION_QUERY_KEYS = [
+  'unit',
+  'view',
+  'revision',
+  'message',
+  'handoff',
+  'handoffRevision',
+  'messagesView',
+  'messagesCursor',
+  'handoffsCursor',
+  'journalCursor',
+  'publicationsCursor',
+] as const;
+
 export function parseKFactoryViewerQuery(
   searchParams: NextAppSearchParams
 ): ParsedKFactoryViewerQuery {
@@ -66,18 +80,7 @@ export function parseKFactoryViewerQuery(
     else invalid.add(key);
   }
 
-  if (
-    query.unit ||
-    query.view ||
-    query.revision ||
-    query.message ||
-    query.handoff ||
-    query.messagesView ||
-    query.messagesCursor ||
-    query.handoffsCursor ||
-    query.journalCursor ||
-    query.publicationsCursor
-  ) {
+  if (EXECUTION_QUERY_KEYS.some(key => query[key] !== undefined || invalid.has(key))) {
     query.tab = 'execution';
   }
   return { query, invalid };

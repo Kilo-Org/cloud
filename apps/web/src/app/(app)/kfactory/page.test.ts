@@ -820,7 +820,9 @@ describe('KFactoryPage', () => {
     expect(html).toContain('&lt;script&gt;');
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).toContain('&lt;iframe src=&quot;https://evil.example&quot;&gt;');
-    expect(html).not.toMatch(/<(script|img|iframe|object|style)[\s>]|<svg[^>]*onload/i);
+    expect(html).toContain('&lt;b onmouseover=alert(1)&gt;checklist&lt;/b&gt;');
+    expect(html).toContain('&lt;img src=x onerror=alert(2)&gt;Skill text');
+    expect(html).not.toMatch(/<(script|img|iframe|object|style|b)[\s>]|<svg[^>]*onload/i);
     expect(html).not.toContain('href="https://evil.example');
     expect(html).not.toContain('href="https://provider.example');
     expect(html).not.toContain('private/object-key');
@@ -845,6 +847,86 @@ describe('KFactoryPage', () => {
         }),
       })
     );
+  });
+
+  it('uses the selected prompt revision snapshot for the task header', async () => {
+    const { data, ids } = buildFullViewerData();
+    if (data.status !== 'ready' || data.task.kind !== 'ready') {
+      throw new Error('Expected viewer fixture');
+    }
+    const priorRevision = {
+      id: ids.taskRevisionPrior,
+      taskId: ids.task,
+      version: 1,
+      configurationId: ids.configuration,
+      configurationRevisionId: ids.configurationRevisionPrior,
+      machineVersion: 1,
+      taskMachineVersion: 1,
+      state: 'historic-state',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      prompt: 'Historic prompt headline\nHistoric detail',
+      milestones: [],
+      units: [],
+      graph: { roots: [], children: {}, prerequisites: {}, joins: [], ready: [], waiting: {} },
+    };
+    mockLoadKFactoryViewer.mockResolvedValue({
+      ...data,
+      configuration: { kind: 'none' },
+      task: {
+        ...data.task,
+        task: {
+          ...data.task.task,
+          prompt: 'Current prompt headline\nCurrent detail',
+          state: 'current-state',
+        },
+        promptRevision: { kind: 'revision', revision: priorRevision },
+      },
+    });
+    const { default: KFactoryPage } = await import('./page');
+
+    const html = renderToStaticMarkup(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({
+          task: ids.task,
+          revision: ids.taskRevisionPrior,
+          tab: 'execution',
+        }),
+      })
+    );
+    const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'));
+
+    expect(header).toContain('Historic prompt headline');
+    expect(header).toContain('historic-state');
+    expect(header).not.toContain('Current prompt headline');
+    expect(header).not.toContain('current-state');
+  });
+
+  it('shows the stale prompt revision notice in the milestone view', async () => {
+    const { data, ids } = buildFullViewerData();
+    if (data.status !== 'ready' || data.task.kind !== 'ready') {
+      throw new Error('Expected viewer fixture');
+    }
+    mockLoadKFactoryViewer.mockResolvedValue({
+      ...data,
+      configuration: { kind: 'none' },
+      task: { ...data.task, promptRevision: { kind: 'stale', reason: 'not_available' } },
+    });
+    const { default: KFactoryPage } = await import('./page');
+
+    const html = renderToStaticMarkup(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({
+          task: ids.task,
+          milestone: 'm1',
+          revision: ids.taskRevisionPrior,
+          tab: 'execution',
+        }),
+      })
+    );
+
+    expect(html.match(/The selected prompt version is not available\./g)).toHaveLength(1);
+    expect(html).toContain('Show current prompt');
+    expect(html).toContain('Milestone plan and exit criteria');
   });
 
   it('shows generic stale notices for unavailable selections', async () => {
@@ -880,7 +962,7 @@ describe('KFactoryPage', () => {
     });
 
     expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(user.id, {
-      query: {},
+      query: { tab: 'execution' },
       invalid: new Set(['task', 'messagesView']),
     });
   });

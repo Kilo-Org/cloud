@@ -1105,12 +1105,7 @@ function TaskRecord({ task, query }: { task: SelectedTask; query: KFactoryViewer
           })}
         </DataTable>
 
-        {promptRevision.kind === 'stale' ? (
-          <Notice tone="stale">
-            The selected prompt version is not available.{' '}
-            <ViewerLink href={currentPromptHref(query)}>Show current prompt</ViewerLink>
-          </Notice>
-        ) : (
+        {promptRevision.kind !== 'stale' && (
           <div className="space-y-3">
             <h4 className="type-label text-foreground">
               {promptRevision.kind === 'current'
@@ -1583,7 +1578,7 @@ export function TaskSection({
   const scope = { task: task.id, milestone: milestone?.id };
   const title = milestone
     ? milestone.id
-    : task.prompt
+    : snapshot.prompt
         .trim()
         .split(/[\r\n]/, 1)[0]
         .slice(0, 110);
@@ -1601,7 +1596,7 @@ export function TaskSection({
                 ? milestone.outline
                   ? 'Outline'
                   : `${units.length} ${units.length === 1 ? 'unit' : 'units'}`
-                : task.state}
+                : snapshot.state}
             </span>
           </div>
           <h2 className="text-xl font-semibold wrap-anywhere">{title || 'Untitled task'}</h2>
@@ -1613,6 +1608,12 @@ export function TaskSection({
         </div>
         {refresh}
       </header>
+      {data.promptRevision.kind === 'stale' && (
+        <Notice tone="stale">
+          The selected prompt version is not available.{' '}
+          <ViewerLink href={currentPromptHref(query)}>Show current prompt</ViewerLink>
+        </Notice>
+      )}
       <ViewerTabs
         active={query.tab ?? 'documents'}
         documentsHref={buildKFactoryViewerHref(scope)}

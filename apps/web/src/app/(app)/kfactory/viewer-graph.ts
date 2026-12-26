@@ -24,6 +24,37 @@ function parentCenter(node: DiagramNode) {
   return node.parents.reduce((sum, parent) => sum + parent.x, 0) / Math.max(1, node.parents.length);
 }
 
+function hasDependencyCycle(byId: Map<string, DiagramNode>) {
+  const dependents = new Map<string, string[]>();
+  const remainingParents = new Map<string, number>();
+  for (const node of byId.values()) {
+    const parents = new Set(
+      node.unit.conditions
+        .map(({ workItemId }) => workItemId)
+        .filter(workItemId => byId.has(workItemId))
+    );
+    remainingParents.set(node.unit.id, parents.size);
+    for (const parent of parents) {
+      const list = dependents.get(parent);
+      if (list) list.push(node.unit.id);
+      else dependents.set(parent, [node.unit.id]);
+    }
+  }
+  const queue = [...remainingParents].filter(([, count]) => count === 0).map(([id]) => id);
+  let visited = 0;
+  while (queue.length) {
+    const id = queue.pop();
+    if (id === undefined) break;
+    visited += 1;
+    for (const child of dependents.get(id) ?? []) {
+      const next = (remainingParents.get(child) ?? 0) - 1;
+      remainingParents.set(child, next);
+      if (next === 0) queue.push(child);
+    }
+  }
+  return visited !== byId.size;
+}
+
 export function layoutDependencies(units: KFactoryTaskUnit[], visibleIds: string[]) {
   const visible = new Set(visibleIds);
   const byId = new Map<string, DiagramNode>();
@@ -37,6 +68,7 @@ export function layoutDependencies(units: KFactoryTaskUnit[], visibleIds: string
       y: 0,
     });
   }
+  if (hasDependencyCycle(byId)) return null;
   for (const node of byId.values()) {
     if (node.outside) continue;
     for (const { workItemId } of node.unit.conditions) {

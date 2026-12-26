@@ -377,13 +377,15 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       [promptOnly.id, direct.id, branching.id].sort()
     );
     expect(await getKFactoryTaskSummary(db, ownerId, branching.id)).toEqual(branching);
-    expect(await listKFactoryTaskTree(db, ownerId)).toEqual(
-      expect.arrayContaining([
-        { ...branching, milestoneIds: branchingRead.milestones.map(milestone => milestone.id) },
-        { ...direct, milestoneIds: [] },
-        { ...promptOnly, milestoneIds: [] },
-      ])
-    );
+    const expectedTree = [
+      { ...branching, milestoneIds: branchingRead.milestones.map(milestone => milestone.id) },
+      { ...direct, milestoneIds: [] },
+      { ...promptOnly, milestoneIds: [] },
+    ];
+    const tree = await listKFactoryTaskTree(db, ownerId);
+    expect(tree).toHaveLength(expectedTree.length);
+    expect(tree.map(item => item.id).sort()).toEqual(expectedTree.map(item => item.id).sort());
+    expect(tree).toEqual(expect.arrayContaining(expectedTree));
     expect(await listKFactoryTaskTree(db, `other-${ownerId}`)).toEqual([]);
     expect(await getKFactoryTask(db, store, `other-${ownerId}`, branching.id)).toBeNull();
     expect(
@@ -395,6 +397,25 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
         branching.currentRevisionId
       )
     ).toBeNull();
+  });
+
+  it('orders task tree milestones by position rather than id', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const task = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Order milestones by position.',
+      milestones: [
+        { id: 'zeta', outline: true },
+        { id: 'alpha', plan: 'Second milestone.' },
+      ],
+      units: [{ id: 'unit', milestoneId: 'alpha', description: 'Second milestone unit.' }],
+    });
+
+    expect(await listKFactoryTaskTree(db, ownerId)).toEqual([
+      { ...task, milestoneIds: ['zeta', 'alpha'] },
+    ]);
   });
 
   it('preserves earlier revisions, repins explicitly and isolates edits across tasks', async () => {

@@ -301,8 +301,8 @@ test('milestones isolate files and units and identify dependencies across milest
   });
   const page = await context.newPage();
   const tree = page.getByRole('navigation', { name: 'Task explorer' });
-  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`);
   const requests = trackKFactoryApiWrites(context);
+  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`);
   await tree.getByRole('link', { name: 'foundation' }).click();
   await expect(page.getByRole('link', { name: 'Open file validation.md' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open file engineering-prd.md' })).toHaveCount(0);

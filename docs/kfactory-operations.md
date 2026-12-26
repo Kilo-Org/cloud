@@ -205,8 +205,11 @@ curl --fail --silent --show-error \
 
 If verification fails, unset `FACTORY_ENABLED` and redeploy before rolling back. Confirm denial
 and ordinary Cloud page health. Changing a Vercel setting alone does not change a deployed build.
-Apply `0011_milestone_documents_factory_api.sql` to the dedicated database before enabling milestone
-documents. Once any milestone file exists, keep KFactory disabled on older releases: they interpret
+Apply `0011_milestone_documents_factory_api.sql` to the dedicated database before running any release
+with `FACTORY_ENABLED=true` (during the KFactory-off migration window). The migration adds
+`documents.milestone_id`, and document queries select or write it, so an older schema fails KFactory
+document routes with KFactory unavailable even when no milestone file is read or written.
+Once any milestone file exists, keep KFactory disabled on older releases: they interpret
 a null `unit_id` as task scope. Do not drop or rewrite the file scopes when rolling back.
 Keep the additive migrations and stores intact. The workflow-defaults migration only adds the
 nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never

@@ -30,21 +30,47 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 
-jest.mock('@kilocode/cloud-agent-profile', () => ({
-  getSetupRun: (...args: unknown[]) => mockGetSetupRun(...(args as [unknown, string, unknown])),
-  getEnvironment: (...args: unknown[]) =>
-    mockGetEnvironment(...(args as [unknown, string, unknown])),
-  updateDraftByAgent: (...args: unknown[]) => mockUpdateDraftByAgent(...args),
-  failSetupRunByAgent: (...args: unknown[]) => mockFailSetupRunByAgent(...args),
-  addSecretRequests: jest.fn(),
-  addNetworkRequests: jest.fn(),
-  reserveVerification: jest.fn(),
-  attachVerificationChild: jest.fn(),
-  releaseVerification: jest.fn(),
-  recordVerification: jest.fn(),
-  evaluateCompletionGate: jest.fn(),
-  completeSetupRun: jest.fn(),
-}));
+jest.mock('@kilocode/cloud-agent-profile', () => {
+  const actual = jest.requireActual('@kilocode/cloud-agent-profile') as {
+    ENVIRONMENT_LIMITS: Record<string, number>;
+  };
+  return {
+    ENVIRONMENT_LIMITS: {
+      ...actual.ENVIRONMENT_LIMITS,
+      MAX_VARS: 7,
+      MAX_PLAINTEXT_VALUE_LENGTH: 111,
+      MAX_SECRET_VALUE_LENGTH: 2222,
+    },
+    getSetupRun: (...args: unknown[]) => mockGetSetupRun(...(args as [unknown, string, unknown])),
+    getEnvironment: (...args: unknown[]) =>
+      mockGetEnvironment(...(args as [unknown, string, unknown])),
+    updateDraftByAgent: (...args: unknown[]) => mockUpdateDraftByAgent(...args),
+    failSetupRunByAgent: (...args: unknown[]) => mockFailSetupRunByAgent(...args),
+    addSecretRequests: jest.fn(),
+    addNetworkRequests: jest.fn(),
+    reserveVerification: jest.fn(),
+    attachVerificationChild: jest.fn(),
+    releaseVerification: jest.fn(),
+    recordVerification: jest.fn(),
+    evaluateCompletionGate: jest.fn(),
+    completeSetupRun: jest.fn(),
+  };
+});
+
+jest.mock('@kilocode/worker-utils/setup-script', () => {
+  const actual = jest.requireActual('@kilocode/worker-utils/setup-script') as {
+    SETUP_SCRIPT_LIMITS: Record<string, number>;
+  };
+  return {
+    ...actual,
+    SETUP_SCRIPT_LIMITS: {
+      ...actual.SETUP_SCRIPT_LIMITS,
+      MAX_LENGTH: 12_345,
+    },
+    SETUP_COMMAND_INACTIVITY_TIMEOUT_MS: 123_000,
+    SETUP_COMMAND_HARD_TIMEOUT_MS: 456_000,
+  };
+});
 
 jest.mock('@/lib/cloud-agent/environment-setup/access', () => ({
   requireAgentScope: (...args: unknown[]) => mockRequireAgentScope(...(args as [unknown, string])),
@@ -182,6 +208,25 @@ describe('loadAgentDraft', () => {
     mockGetEnvironment.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND', message: 'env' }));
 
     await expect(caller().getDraft({ runId: RUN_ID })).rejects.toBe(runError);
+  });
+
+  test('advertises the canonical setup limits and timeouts', async () => {
+    mockRequireAgentScope.mockResolvedValue(scope());
+    mockGetSetupRun.mockResolvedValue(setupRun());
+    mockGetEnvironment.mockResolvedValue(draft());
+
+    const result = await caller().getDraft({ runId: RUN_ID });
+
+    expect(result.limits).toEqual({
+      maxScriptLength: 12_345,
+      maxVars: 7,
+      maxPlainValueLength: 111,
+      maxSecretValueLength: 2222,
+      reservedKeys: 'HOME, SESSION_*, XDG_*, KILO*, OPENCODE*, sandbox control names',
+      setupInactivityTimeoutSeconds: 123,
+      setupTotalTimeoutSeconds: 456,
+      verificationsRemaining: 6,
+    });
   });
 
   test('rejects a claim mismatch before surfacing getEnvironment error', async () => {

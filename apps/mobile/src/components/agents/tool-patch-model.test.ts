@@ -1,5 +1,9 @@
 // oxlint-disable max-lines
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import {
+  readApplyPatchEnvelopeMarker,
+  readApplyPatchPaths,
+} from '@kilocode/session-ingest-contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildToolPatchModel, listPatchFilePaths } from './tool-patch-model';
@@ -534,6 +538,31 @@ describe('buildToolPatchModel — caps', () => {
     const patchText = `${ENVELOPE.open}${updateFileWithContextLines('src/big.ts', PATCH_FILE_LINE_CAP)}
 garbage
 ${ENVELOPE.close}`;
+    expect(buildToolPatchModel(makePatchPart('apply_patch', patchText))).toBeNull();
+  });
+});
+
+describe('shared apply-patch grammar', () => {
+  it('drives label scans and full parses from one envelope and header grammar', () => {
+    const patchText = `${ENVELOPE.open}*** Update File: src/a.ts
+*** Move to: src/b.ts
+@@
+-old
++new
+*** Add File: src/a.ts
++x
+${ENVELOPE.close}`;
+    expect(readApplyPatchEnvelopeMarker('  *** End Patch  ')).toBe('end');
+    expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts', 'src/a.ts']);
+    expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(
+      buildToolPatchModel(makePatchPart('apply_patch', patchText))?.files.map(file => file.path)
+    ).toEqual(['src/a.ts', 'src/a.ts']);
+  });
+
+  it('rejects an unclosed envelope in label scans and full parses', () => {
+    const patchText = '*** Begin Patch\n*** Add File: src/a.ts\n+x';
+    expect(listPatchFilePaths(patchText)).toEqual([]);
     expect(buildToolPatchModel(makePatchPart('apply_patch', patchText))).toBeNull();
   });
 });

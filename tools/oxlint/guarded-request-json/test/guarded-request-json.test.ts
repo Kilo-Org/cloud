@@ -68,7 +68,7 @@ test('reports incoming request.json() calls without rejection handling', async (
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 19);
+  assert.equal(expected.length, 21);
   assert.equal(exitCode, 1);
 });
 

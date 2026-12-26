@@ -54,6 +54,8 @@ export async function missingHandler() {
   await request.json().catch(null); // reported
   await request.json().catch(void 0); // reported
   await req.json().then(handler); // reported
+  await req.json().then(handler, undefined); // reported
+  req.json().then(handler, null); // reported
   await req.json().finally(run); // reported
 }
 

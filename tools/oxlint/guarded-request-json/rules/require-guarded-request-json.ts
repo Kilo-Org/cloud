@@ -144,25 +144,26 @@ function isGuardedRequestJson(node: ESTree.CallExpression): boolean {
     if (call === null) return false;
 
     if (method === 'catch' && hasDefinedHandler(call.arguments[0])) return true;
+    if (method === 'then' && hasDefinedHandler(call.arguments[1])) return true;
     current = call;
   }
 }
 
 /**
  * Require incoming request.json() / req.json() calls in API routes to handle
- * malformed JSON rejections with .catch(...) or an await inside try { ... } catch
- * in the same function.
+ * malformed JSON rejections with .catch(...), .then(onFulfilled, onRejected), or
+ * an await inside try { ... } catch in the same function.
  */
 export const requireGuardedRequestJsonRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Require request.json() and req.json() calls to handle rejections via .catch(...) or await inside try { ... } catch.',
+        'Require request.json() and req.json() calls to handle rejections via .catch(...), .then(onFulfilled, onRejected), or await inside try { ... } catch.',
     },
     messages: {
       requireGuardedRequestJson:
-        'Handle request.json() rejection with .catch(...) or await inside try { ... } catch.',
+        'Handle request.json() rejection with .catch(...), .then(onFulfilled, onRejected), or await inside try { ... } catch.',
     },
   },
   createOnce(context) {

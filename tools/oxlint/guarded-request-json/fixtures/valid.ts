@@ -43,12 +43,15 @@ export function caughtViaCatchHandler() {
   request.json().catch(handler);
   request.json().catch(() => undefined);
   request.json().then(handler).catch(onRejected);
+  request.json().then(handler, onRejected);
+  request.json().then(undefined, onRejected);
   request.json().catch(onRejected).then(handler);
   request.json().finally(run).catch(onRejected);
 }
 
 export async function caughtViaCatchInsideAwait() {
   await request.json().catch(handler);
+  await request.json().then(handler, onRejected);
   await req.json().catch(onRejected).then(handler);
   await request['json']().catch(onRejected);
 }

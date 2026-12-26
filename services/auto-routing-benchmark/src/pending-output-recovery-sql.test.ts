@@ -116,6 +116,51 @@ describe('pending output recovery sweep (production migrations and real SQLite)'
     expect(keys.map(key => key.case_id).sort()).toEqual(['c-line-start', 'd-empty-catalog']);
   });
 
+  it('mirrors the classifier for legacy model ids, word boundaries, and ANSI prefixes', async () => {
+    insertPending('a-wrapped-model-id', {
+      stderrTail: 'Model not found: some detail. Failed to load the model catalog',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('b-dot-on-next-line', {
+      stderrTail: 'Model not found: kilo/vendor/model\n. Failed to load the model catalog',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('c-plural-catalog', {
+      stderrTail: 'Failed to load the model catalogs',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('d-model-plural-catalog', {
+      stderrTail: 'Model not found: kilo/vendor/model. Failed to load the model catalogs',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('e-ansi-catalog', {
+      stderrTail: '\u001b[31mError: Failed to load the Kilo model catalog (HTTP 503).\u001b[0m',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('f-ansi-model', {
+      stderrTail:
+        '\u001b[31mModel not found: kilo/vendor/model. Failed to load the Kilo model catalog (network).\u001b[0m',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('g-ansi-midline', {
+      stderrTail: '\u001b[31mError:\u001b[0m Failed to load the Kilo model catalog (HTTP 503).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('h-dotted-model-id', {
+      stderrTail: 'Model not found: kilo/vendor/model.v1. Failed to load the model catalog.',
+      unavailableModelId: 'vendor/model',
+    });
+
+    const keys = await recoveryKeys();
+
+    expect(keys.map(key => key.case_id).sort()).toEqual([
+      'e-ansi-catalog',
+      'f-ansi-model',
+      'g-ansi-midline',
+      'h-dotted-model-id',
+    ]);
+  });
+
   it('requires legacy catalog output to be unbilled, empty, and not timed out', async () => {
     insertPending('a-answer', {
       text: 'answer',

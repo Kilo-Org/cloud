@@ -29,40 +29,6 @@ vi.mock('@/lib/pr-review/use-pr-review-mutations', () => ({
     isPending: false,
     error: submitMutationMock.error,
   }),
-  // Mirrors the real mapper (pure field routing, tested in
-  // use-pr-review-mutations.test.ts): anchored items ride the `comments`
-  // batch, an item without a side keeps the text-anchored body fallback.
-  buildProviderSubmitInput: (
-    summary: string,
-    items: readonly {
-      path: string;
-      side?: 'LEFT' | 'RIGHT';
-      line: number;
-      startLine?: number;
-      body: string;
-    }[]
-  ) => {
-    const comments: {
-      path: string;
-      side: 'LEFT' | 'RIGHT';
-      line: number;
-      startLine?: number;
-      body: string;
-    }[] = [];
-    const folded: string[] = [];
-    for (const item of items) {
-      if (item.side === undefined) {
-        folded.push(`${item.path}:L${item.line}\n\n${item.body}`);
-      } else {
-        const { path, side, line, startLine, body } = item;
-        comments.push({ path, side, line, startLine, body });
-      }
-    }
-    return {
-      body: [summary.trim(), ...folded].filter(part => part.length > 0).join('\n\n'),
-      comments,
-    };
-  },
 }));
 
 const footerPreferenceMock = vi.hoisted(() => ({

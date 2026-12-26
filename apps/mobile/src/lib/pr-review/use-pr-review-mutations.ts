@@ -37,7 +37,7 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
-import { prIntentFingerprint, type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef, type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
@@ -58,10 +58,21 @@ import {
 } from '@/lib/pr-review/provider-write-identity';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
+  buildProviderSubmitInput,
+  formatPendingCommentBody,
+  type ProviderCommentAnchor,
+  type ProviderSubmitReviewComment,
+  type SubmitReviewComment,
+  type SubmitReviewInput,
+} from '@/lib/pr-review/build-submit-review-input';
+import {
   isPrMutationRetryable,
   mapPrOperationError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
+
+export { buildProviderSubmitInput, formatPendingCommentBody };
+export type { SubmitReviewComment, SubmitReviewInput };
 
 /** Any ref the review write hooks accept: the legacy triple or a provider ref. */
 export type ReviewWriteRef = ProviderPrRef | ProviderPrTriple;
@@ -109,79 +120,10 @@ async function invalidateReviewCaches(
 type RouterInputs = inferRouterInputs<MobileRouter>;
 
 type CreateReviewCommentInput = RouterInputs['githubPrReview']['createReviewComment'];
-export type SubmitReviewInput = RouterInputs['githubPrReview']['submitReview'];
-export type SubmitReviewComment = NonNullable<SubmitReviewInput['comments']>[number];
-
-/**
- * The real diff position a provider comment anchors to (c3): the line the
- * user tapped, with `startLine` marking the first line of a multi-line
- * range ending at `line`. Absent, the comment is a top-level note.
- */
-type ProviderCommentAnchor = {
-  path: string;
-  side: ReviewSide;
-  line: number;
-  startLine?: number;
-};
 
 /** The provider arms accept a body plus the optional real diff anchor. */
 type ProviderCommentBody = { body: string; anchor?: ProviderCommentAnchor };
 export type CreateReviewCommentVars = CreateReviewCommentInput | ProviderCommentBody;
-
-/**
- * The no-anchor fallback body: when the composer has no real diff position,
- * the location rides in the text itself, in the same `path:L10–L20` format
- * the pending list shows.
- */
-export function formatPendingCommentBody(item: {
-  path: string;
-  line: number;
-  startLine?: number;
-  body: string;
-}): string {
-  const location =
-    item.startLine !== undefined && item.startLine !== item.line
-      ? `${item.path}:L${item.startLine}–L${item.line}`
-      : `${item.path}:L${item.line}`;
-  return `${location}\n\n${item.body}`;
-}
-
-/** One anchored item in a provider `submitReview` batch (c3). */
-type ProviderSubmitReviewComment = ProviderCommentAnchor & { body: string };
-
-/**
- * The provider `submitReview` intent the submit sheet builds: every pending
- * item with a side rides the real `comments` batch; an item without one
- * keeps the text-anchored body (the no-anchor fallback). Empty body parts
- * are dropped, so an approve with a summary alone posts exactly the summary
- * and an approve with neither posts nothing. Comment items keep the router's
- * field order (path, side, line, startLine, body): the server hashes the
- * parsed batch into the `submit_review` fingerprint, and a key drift rotates
- * the dedupe identity.
- */
-export function buildProviderSubmitInput(
-  summary: string,
-  items: readonly {
-    path: string;
-    side?: ReviewSide;
-    line: number;
-    startLine?: number;
-    body: string;
-  }[]
-) {
-  const comments: ProviderSubmitReviewComment[] = [];
-  const folded: string[] = [];
-  for (const item of items) {
-    if (item.side === undefined) {
-      folded.push(formatPendingCommentBody(item));
-    } else {
-      const { path, side, line, startLine, body } = item;
-      comments.push({ path, side, line, ...(startLine !== undefined ? { startLine } : {}), body });
-    }
-  }
-  const body = [summary.trim(), ...folded].filter(part => part.length > 0).join('\n\n');
-  return { body, comments };
-}
 
 type ProviderSubmitReviewVars = {
   event: ProviderReviewEvent;

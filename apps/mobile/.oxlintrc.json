@@ -603,6 +603,14 @@
       }
     },
     {
+      // The auto-open suite pins launch eligibility, consent holds, and the
+      // once-only attempt lifecycle together over one shared mounted harness.
+      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The streaming fence walk holds the incremental chunk buffer, the bounded
       // walk cache, and its secondary lookup indexes together; the compact
       // representation trades lines for quadratic clone avoidance.
@@ -719,6 +727,14 @@
       "files": ["src/lib/chat/hf-catalog.test.ts", "src/lib/chat/hf-smallest-batch.test.ts"],
       "rules": {
         "max-lines": ["error", { "max": 550, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The arming hook suite pins native watch reconciliation, reload restore,
+      // cancellation, and re-arming over one shared native harness.
+      "files": ["src/lib/ssh/session/use-idle-notify-arming.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

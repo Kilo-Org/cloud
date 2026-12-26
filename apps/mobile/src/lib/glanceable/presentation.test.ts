@@ -1,12 +1,15 @@
+/* eslint-disable max-lines -- one suite covers snapshot aging, presentation precedence, counts and spoken labels together */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildGlanceableSnapshot,
+  GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
   type GlanceableSnapshotStatusOverride,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import {
+  ageGlanceableSnapshot,
   glanceableCountLines,
   glanceableFooterLine,
   glanceableScheduledAt,
@@ -30,6 +33,59 @@ function snapshot(overrides: {
     ...(overrides.status === undefined ? {} : { status: overrides.status }),
   });
 }
+
+describe('snapshot aging', () => {
+  it('expires happy snapshots at their expiry with zeroed counts and timestamps', () => {
+    const fresh = snapshot({
+      sessions: [
+        { status: 'busy' },
+        { status: 'permission' },
+        { status: 'scheduled', scheduledAt: '2026-09-24T09:00:00.000Z' },
+      ],
+    });
+    expect(ageGlanceableSnapshot(fresh, NOW)).toBe(fresh);
+    const expired = ageGlanceableSnapshot(fresh, Date.parse(fresh.expiresAt));
+    expect(expired).toMatchObject({
+      status: 'expired',
+      running: 0,
+      needsInput: 0,
+      needsApproval: 0,
+      idle: 0,
+      scheduled: 0,
+      needsInputSince: null,
+      scheduledAt: null,
+    });
+  });
+
+  it.each(['happy', 'stale'] as const)('treats an unusable expiresAt on %s as expired', status => {
+    const fresh = snapshot({
+      sessions: [{ status: 'busy' }],
+      ...(status === 'stale' ? { status } : {}),
+    });
+    const expired = ageGlanceableSnapshot({ ...fresh, expiresAt: 'not-a-timestamp' }, NOW);
+    expect(expired).toMatchObject({ status: 'expired', running: 0, needsInput: 0 });
+  });
+
+  it('marks a happy snapshot stale after the stale window while keeping its counts', () => {
+    const fresh = snapshot({ sessions: [{ status: 'busy' }] });
+    const staleAt = Date.parse(fresh.updatedAt) + GLANCEABLE_STALE_MS;
+    expect(ageGlanceableSnapshot(fresh, staleAt)).toMatchObject({ status: 'stale', running: 1 });
+    const stale = snapshot({ sessions: [{ status: 'busy' }], status: 'stale' });
+    expect(ageGlanceableSnapshot(stale, staleAt)).toBe(stale);
+  });
+
+  it.each(['waiting', 'empty', 'signed_out', 'privacy'] as const)(
+    'preserves a %s snapshot unchanged',
+    status => {
+      const locked = {
+        ...snapshot({ sessions: [{ status: 'busy' }] }),
+        status,
+        expiresAt: 'not-a-timestamp',
+      };
+      expect(ageGlanceableSnapshot(locked, NOW)).toBe(locked);
+    }
+  );
+});
 
 describe('checked-time footer', () => {
   const translate = (key: string, options?: Record<string, unknown>) =>

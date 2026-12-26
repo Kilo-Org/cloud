@@ -53,6 +53,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
 import type { Organization as WorkOsOrganization } from '@workos-inc/node';
@@ -289,7 +290,7 @@ async function adoptUnboundRoot(
   workOsOrganizationId: string,
   candidate: UnboundRootCandidate
 ): Promise<{ id: string } | null> {
-  return db.transaction(async tx => {
+  const adopted = await db.transaction(async tx => {
     await lockOrganizationHierarchyMutations(tx, [candidate.id]);
     const [organization] = await tx
       .select({
@@ -342,6 +343,8 @@ async function adoptUnboundRoot(
     await advanceOrganizationAuthorityVersion(tx, candidate.id);
     return { id: candidate.id };
   });
+  if (adopted) invalidateOrganizationSsoPolicyCache(adopted.id);
+  return adopted;
 }
 
 /**
@@ -526,6 +529,7 @@ export async function upsertDirectoryOrganization(
     return updated;
   });
   if (rowCount !== 1) throw directoryNotFound(directoryId);
+  invalidateOrganizationSsoPolicyCache(created.id);
 
   await captureDirectoryDomain(
     { id: created.id, directoryId: null, externalId: input.workOSOrganizationId },
@@ -752,6 +756,7 @@ async function captureDirectoryDomain(
     const choice = await select(tx);
     if (choice) await apply(tx, choice);
   });
+  invalidateOrganizationSsoPolicyCache(organizationId);
 }
 
 export type BindDirectorySubOrganizationResult = {
@@ -796,7 +801,7 @@ export type BindDirectorySubOrganizationInput = {
 export async function bindDirectorySubOrganization(
   input: BindDirectorySubOrganizationInput
 ): Promise<BindDirectorySubOrganizationResult> {
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     const [before] = await tx
       .select({
         parent_organization_id: organizations.parent_organization_id,
@@ -922,6 +927,8 @@ export async function bindDirectorySubOrganization(
     }
     return { updated: rowCount === 1, leftFamily };
   });
+  if (result.updated) invalidateOrganizationSsoPolicyCache(input.organizationId);
+  return result;
 }
 
 /**
@@ -2689,6 +2696,7 @@ async function retireDirectoryOrganization(
     });
     for (const organizationId of retiringOrganizationIds) {
       invalidateOrganizationEntitlementCache(organizationId);
+      invalidateOrganizationSsoPolicyCache(organizationId);
       try {
         await disconnectLeavingFamilyReviewLinks({
           organizationId,
@@ -2773,6 +2781,7 @@ export async function deleteDirectorySubOrganization(
     return { id: '', deleted: false };
   }
   invalidateOrganizationEntitlementCache(target.id);
+  invalidateOrganizationSsoPolicyCache(target.id);
   await runAfterResponse(async () => {
     await Promise.all([
       invalidateOrganizationSessionAccessForUsers(target.id, affectedUserIds),

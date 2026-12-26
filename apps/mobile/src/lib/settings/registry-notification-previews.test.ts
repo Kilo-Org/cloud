@@ -1,13 +1,43 @@
 import { NOTIFICATION_PREVIEW_MODES } from '@kilocode/notifications';
+import { type MobileRouter } from '@kilocode/trpc/mobile';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { Effect, Result } from 'effect';
 import { expect, it, vi } from 'vitest';
+
+import { queryClient } from '@/lib/query-client';
+import { trpcClient } from '@/lib/trpc';
 
 import type * as ConfirmModule from './confirm';
 import { settingsService } from './registry';
 
-const { confirmSettingChange, stored } = vi.hoisted(() => ({
-  confirmSettingChange: vi.fn<(summary: string) => Effect.Effect<boolean>>(),
-  stored: { notificationPreviews: 'full' },
+const { confirmSettingChange, stored, notificationQuery, notificationMutate } = vi.hoisted(() => {
+  const state = { notificationPreviews: 'full' };
+  return {
+    confirmSettingChange: vi.fn<(summary: string) => Effect.Effect<boolean>>(),
+    stored: state,
+    notificationQuery: vi.fn(() => Promise.resolve({ ...state })),
+    notificationMutate: vi.fn((patch: Partial<typeof state>) => {
+      Object.assign(state, patch);
+      return Promise.resolve();
+    }),
+  };
+});
+
+const queryClientMock = vi.hoisted(() => ({
+  getQueryData: vi.fn(),
+  query: vi.fn(
+    async ({
+      queryFn,
+      queryKey,
+    }: {
+      queryFn: (context: { queryKey: unknown }) => Promise<unknown>;
+      queryKey: unknown;
+    }) => {
+      const result = await queryFn({ queryKey });
+      return result;
+    }
+  ),
+  invalidateQueries: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('@/lib/settings/confirm', async importOriginal => ({
@@ -27,26 +57,18 @@ vi.mock('@/i18n/apply-language', () => ({ applyLanguagePreference: vi.fn() }));
 // A write lands in `stored`, so a read after it proves the value moved.
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
+    [Symbol.for('trpc_untypedClient')]: {
+      query: notificationQuery,
+      mutate: notificationMutate,
+    },
     user: {
-      getNotificationPreferences: { query: () => Promise.resolve({ ...stored }) },
-      setNotificationPreferences: {
-        mutate: (patch: Partial<typeof stored>) => {
-          Object.assign(stored, patch);
-          return Promise.resolve();
-        },
-      },
+      getNotificationPreferences: { query: notificationQuery },
+      setNotificationPreferences: { mutate: notificationMutate },
     },
   },
 }));
 vi.mock('@/lib/query-client', () => ({
-  queryClient: {
-    getQueryData: vi.fn(),
-    query: async ({ queryFn }: { queryFn: () => Promise<unknown> }) => {
-      const result = await queryFn();
-      return result;
-    },
-    invalidateQueries: vi.fn().mockResolvedValue(undefined),
-  },
+  queryClient: queryClientMock,
 }));
 
 const NAME = 'notifications.previews';
@@ -68,4 +90,28 @@ it('asks before it shows full notification previews, and never before it hides t
   confirmSettingChange.mockReturnValue(Effect.succeed(true));
   await Effect.runPromise(write('full'));
   await expect(read()).resolves.toBe('full');
+});
+
+it('reads and invalidates through the generated notification-preferences query options', async () => {
+  const generatedOptions = createTRPCOptionsProxy<MobileRouter>({
+    client: trpcClient,
+    queryClient,
+  }).user.getNotificationPreferences.queryOptions();
+  const { queryFn: _generatedQueryFn, ...generatedReadOptions } = generatedOptions;
+  stored.notificationPreviews = 'full';
+  confirmSettingChange.mockReturnValue(Effect.succeed(true));
+  queryClientMock.query.mockClear();
+  queryClientMock.invalidateQueries.mockClear();
+
+  await expect(read()).resolves.toBe('full');
+  expect(queryClientMock.query).toHaveBeenCalledWith({
+    ...generatedReadOptions,
+    queryFn: expect.any(Function),
+    staleTime: 'static',
+  });
+
+  await Effect.runPromise(write('full'));
+  expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+    queryKey: generatedOptions.queryKey,
+  });
 });

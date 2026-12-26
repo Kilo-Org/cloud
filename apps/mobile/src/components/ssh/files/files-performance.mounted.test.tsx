@@ -202,15 +202,19 @@ it('isolates transfer progress updates from the files screen and file list', () 
 
   act(() => {
     transfers.set('transfer-progress', {
-      id: 'transfer-progress',
-      sessionId: 'session',
-      kind: 'download',
-      name: 'archive.tar.gz',
-      remotePath: '/home/user/archive.tar.gz',
-      bytes: 40,
-      total: 100,
-      status: 'active',
-      code: null,
+      transfer: {
+        id: 'transfer-progress',
+        sessionId: 'session',
+        kind: 'download',
+        name: 'archive.tar.gz',
+        remotePath: '/home/user/archive.tar.gz',
+        bytes: 40,
+        total: 100,
+        status: 'active',
+        code: null,
+      },
+      target: { sftpId: 'channel', localUri: 'file:///cache/archive.tar.gz' },
+      controller: null,
     });
     publishTransfers();
   });

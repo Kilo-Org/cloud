@@ -1,4 +1,6 @@
 import { ToolFailure } from '@kilocode/harness-sdk';
+import { type MobileRouter } from '@kilocode/trpc/mobile';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { Effect } from 'effect';
 import { z } from 'zod';
 
@@ -12,30 +14,24 @@ import { trpcClient } from '@/lib/trpc';
 import { confirmSettingChange } from './confirm';
 import { type SettingBinding } from './types';
 
+const trpcOptions = createTRPCOptionsProxy<MobileRouter>({ client: trpcClient, queryClient });
+
+const notificationPreferencesQueryOptions = () =>
+  trpcOptions.user.getNotificationPreferences.queryOptions();
+
 /**
- * The tRPC query key for `getNotificationPreferences`.
- *
- * tRPC's `queryKey()` for a procedure with no input is `[path]` for a filter
- * (`type: 'any'`) and `[path, { type: 'query' }]` for the query itself. Only the
- * exact form finds the cache entry the Notifications screen reads; the same
- * exact form is a valid prefix for `invalidateQueries`, so the agent's write is
- * visible on that screen without a second fetch.
+ * The generated tRPC query key for `getNotificationPreferences`, shared with
+ * the Notifications screen and live-sync so reads and invalidations target the
+ * same cache entry.
  */
-export const NOTIFICATION_PREFERENCES_QUERY_KEY = [
-  ['user', 'getNotificationPreferences'],
-  { type: 'query' },
-] as const;
+export const NOTIFICATION_PREFERENCES_QUERY_KEY = notificationPreferencesQueryOptions().queryKey;
 
 /** A missing cache entry is not the user's preference; fetch the server's value. */
 export function readNotificationPreferences(): Effect.Effect<NotificationPreferences, ToolFailure> {
   return Effect.tryPromise({
     try: async () => {
       const preferences = await queryClient.query({
-        queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY,
-        queryFn: async () => {
-          const result = await trpcClient.user.getNotificationPreferences.query();
-          return result;
-        },
+        ...notificationPreferencesQueryOptions(),
         staleTime: 'static',
       });
       return preferences;

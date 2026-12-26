@@ -9,6 +9,7 @@ import { toast } from 'sonner-native';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
 import { SshConfigImportPreview } from '@/components/ssh/import-preview';
+import { SshStorageError } from '@/components/ssh/ssh-storage-error';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
@@ -22,6 +23,7 @@ import {
   planSshConfigImport,
   type SshConfigPlan,
 } from '@/lib/ssh/config-import';
+import { type SshHost } from '@/lib/ssh/hosts';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshConfigImport, useSshHosts } from '@/lib/ssh/use-ssh';
@@ -39,9 +41,20 @@ export function SshConfigImportScreen() {
   const textRef = useRef('');
   const inputRef = useRef<TextInput | null>(null);
   const [hasText, setHasText] = useState(false);
-  const [plan, setPlan] = useState<SshConfigPlan | null>(null);
+  const [previewed, setPreviewed] = useState<Readonly<{
+    plan: SshConfigPlan;
+    hosts: readonly SshHost[];
+  }> | null>(null);
   const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(new Set());
   const [fileFailed, setFileFailed] = useState(false);
+  // A plan is only valid for the exact stored-host snapshot it was planned
+  // against. A later host edit or refetch makes it stale, so it is hidden and
+  // cannot be imported until the person previews again.
+  const shownPlan = previewed !== null && previewed.hosts === hosts.data ? previewed.plan : null;
+  // `runImport` can be invoked from a callback captured by an earlier render, so
+  // it reads the plan validity from a ref rather than its render closure.
+  const shownPlanRef = useRef(shownPlan);
+  shownPlanRef.current = shownPlan;
 
   const leave = () => {
     if (router.canGoBack()) {
@@ -71,7 +84,7 @@ export function SshConfigImportScreen() {
       textRef.current = text;
       inputRef.current?.setNativeProps({ text });
       setHasText(text.trim().length > 0);
-      setPlan(null);
+      setPreviewed(null);
       setFileFailed(false);
     } catch {
       setFileFailed(true);
@@ -91,8 +104,15 @@ export function SshConfigImportScreen() {
   }
 
   function preview() {
+    const currentHosts = hosts.data;
+    if (currentHosts === undefined) {
+      return;
+    }
     try {
-      setPlan(planSshConfigImport(textRef.current, hosts.data ?? []));
+      setPreviewed({
+        plan: planSshConfigImport(textRef.current, currentHosts),
+        hosts: currentHosts,
+      });
       setUnchecked(new Set());
     } catch {
       // The only refusal is a config past the import's limits.
@@ -101,6 +121,7 @@ export function SshConfigImportScreen() {
   }
 
   function runImport() {
+    const plan = shownPlanRef.current;
     if (plan === null) {
       return;
     }
@@ -122,66 +143,75 @@ export function SshConfigImportScreen() {
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t('ssh.import.title')} backFallback={SSH_HOSTS_ROUTE} />
-      <DetailScreenScrollView
-        className="flex-1"
-        contentContainerClassName="gap-5 px-4 pt-4"
-        automaticallyAdjustKeyboardInsets
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        <Text className="text-sm text-muted-foreground">{t('ssh.import.description')}</Text>
+      {hosts.data === undefined && hosts.isError ? (
+        <SshStorageError
+          error={hosts.error}
+          onRetry={() => void hosts.refetch()}
+          isRetrying={hosts.isFetching}
+        />
+      ) : (
+        <DetailScreenScrollView
+          className="flex-1"
+          contentContainerClassName="gap-5 px-4 pt-4"
+          automaticallyAdjustKeyboardInsets
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <Text className="text-sm text-muted-foreground">{t('ssh.import.description')}</Text>
 
-        <View className="gap-1.5">
-          <FormFieldLabel label={t('ssh.import.sourceLabel')} />
-          <Input
-            ref={inputRef}
-            multiline
-            numberOfLines={SOURCE_LINES}
-            textAlignVertical="top"
-            autoCapitalize="none"
-            autoCorrect={false}
-            className="min-h-48 rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
-            onChangeText={value => {
-              textRef.current = value;
-              setHasText(value.trim().length > 0);
-              setPlan(null);
-            }}
-          />
-          <AccessibleStatus
-            message={fileFailed ? t('ssh.import.unreadableFile') : null}
-            className="text-sm"
-          />
-        </View>
+          <View className="gap-1.5">
+            <FormFieldLabel label={t('ssh.import.sourceLabel')} />
+            <Input
+              ref={inputRef}
+              defaultValue={textRef.current}
+              multiline
+              numberOfLines={SOURCE_LINES}
+              textAlignVertical="top"
+              autoCapitalize="none"
+              autoCorrect={false}
+              className="min-h-48 rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
+              onChangeText={value => {
+                textRef.current = value;
+                setHasText(value.trim().length > 0);
+                setPreviewed(null);
+              }}
+            />
+            <AccessibleStatus
+              message={fileFailed ? t('ssh.import.unreadableFile') : null}
+              className="text-sm"
+            />
+          </View>
 
-        <View className="flex-row gap-2">
-          <Button
-            variant="outline"
-            className={cn(STATE_ACTION_CLASS, 'flex-1')}
-            onPress={() => void pickFile()}
-          >
-            <FileText size={16} />
-            <Text>{t('ssh.import.chooseFile')}</Text>
-          </Button>
-          <Button
-            className={cn(STATE_ACTION_CLASS, 'flex-1')}
-            disabled={!hasText}
-            onPress={preview}
-          >
-            <Text>{t('ssh.import.preview')}</Text>
-          </Button>
-        </View>
+          <View className="flex-row gap-2">
+            <Button
+              variant="outline"
+              className={cn(STATE_ACTION_CLASS, 'flex-1')}
+              onPress={() => void pickFile()}
+            >
+              <FileText size={16} />
+              <Text>{t('ssh.import.chooseFile')}</Text>
+            </Button>
+            <Button
+              className={cn(STATE_ACTION_CLASS, 'flex-1')}
+              disabled={!hasText || hosts.data === undefined}
+              onPress={preview}
+            >
+              <Text>{t('ssh.import.preview')}</Text>
+            </Button>
+          </View>
 
-        {plan === null ? null : (
-          <SshConfigImportPreview
-            plan={plan}
-            unchecked={unchecked}
-            onToggle={toggle}
-            importing={importHosts.isPending}
-            canImport={plan.hosts.some(draft => !unchecked.has(draft.alias))}
-            onImport={runImport}
-          />
-        )}
-      </DetailScreenScrollView>
+          {shownPlan === null ? null : (
+            <SshConfigImportPreview
+              plan={shownPlan}
+              unchecked={unchecked}
+              onToggle={toggle}
+              importing={importHosts.isPending}
+              canImport={shownPlan.hosts.some(draft => !unchecked.has(draft.alias))}
+              onImport={runImport}
+            />
+          )}
+        </DetailScreenScrollView>
+      )}
     </View>
   );
 }

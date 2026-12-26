@@ -26,8 +26,10 @@ vi.mock('expo-secure-store', () => ({
 const { captureException } = vi.hoisted(() => ({ captureException: vi.fn() }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
 
-const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+const { announcingToastError } = vi.hoisted(() => ({ announcingToastError: vi.fn() }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: announcingToastError },
+}));
 
 // The retrying read imports @/lib/config, whose real module needs the app's
 // baked build `extra` and cannot load under Vitest. Vitest also rejects a mock
@@ -78,7 +80,7 @@ describe('createSecureStorePreference', () => {
     setItemAsync.mockReset();
     deleteItemAsync.mockReset();
     captureException.mockReset();
-    toastError.mockReset();
+    announcingToastError.mockReset();
   });
 
   it('keeps the default value and reports each failed read once', async () => {
@@ -115,7 +117,7 @@ describe('createSecureStorePreference', () => {
         ['secure-store-failure', 'read'],
       ]);
       expect(captureException).not.toHaveBeenCalled();
-      expect(toastError).not.toHaveBeenCalled();
+      expect(announcingToastError).not.toHaveBeenCalled();
     } finally {
       setTelemetrySink(null);
       vi.useRealTimers();
@@ -421,7 +423,7 @@ describe('createSecureStorePreference', () => {
 
     await store.whenPersisted();
 
-    expect(toastError).toHaveBeenCalledWith('Could not save setting');
+    expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
     expect(store.get()).toBe(false);
   });
 
@@ -631,7 +633,7 @@ describe('createSecureStorePreference', () => {
     writeGate.resolve(undefined);
     await store.whenPersisted();
 
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(announcingToastError).toHaveBeenCalledTimes(1);
     expect(store.get()).toBe(false);
     expect(store.getRequested()).toBe(false);
   });
@@ -1197,7 +1199,7 @@ describe('createSecureStorePreference', () => {
     expect(deleteItemAsync).toHaveBeenCalledTimes(4);
     expect(deleteItemAsync).toHaveBeenCalledWith('pending-clear-k', { keychainAccessible: 4 });
     expect(store.get()).toBe(true);
-    expect(toastError).toHaveBeenCalledWith('Could not save setting');
+    expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
     expect(events.map(event => event.fingerprint)).toEqual([['secure-store-failure', 'delete']]);
     expect(disk.get('pending-clear-k')).toBe('1');
   });
@@ -1225,7 +1227,7 @@ describe('createSecureStorePreference', () => {
 
     expect(deleteItemAsync).toHaveBeenCalledTimes(4);
     expect(store.get()).toBe(true);
-    expect(toastError).toHaveBeenCalledWith('Could not save setting');
+    expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
     expect(disk.get('pending-clear-k')).toBe('1');
   });
 
@@ -1435,7 +1437,7 @@ describe('createSecureStorePreference', () => {
       expect(disk.get('k')).toBe('false');
       expect(disk.has('pending-clear-k')).toBe(false);
       expect(store.get()).toBe(false);
-      expect(toastError).not.toHaveBeenCalled();
+      expect(announcingToastError).not.toHaveBeenCalled();
     } finally {
       gate.resolve(undefined);
       setProtectedDataAvailable(true);
@@ -1547,7 +1549,7 @@ describe('createSecureStorePreference', () => {
 
       expect(disk.get('k')).toBe('true');
       expect(disk.get('pending-clear-k')).toBe('1');
-      expect(toastError).toHaveBeenCalled();
+      expect(announcingToastError).toHaveBeenCalled();
 
       setProtectedDataAvailable(true);
       await store.whenCleared();

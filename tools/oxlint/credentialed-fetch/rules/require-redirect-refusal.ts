@@ -555,13 +555,26 @@ function analyzeOptions(
 }
 
 function isFetchCallee(callee: ESTree.Expression): boolean {
-  if (callee.type === 'Identifier') return callee.name === 'fetch';
-  return (
-    callee.type === 'MemberExpression' &&
-    !callee.computed &&
-    callee.property.type === 'Identifier' &&
-    callee.property.name === 'fetch'
-  );
+  const target = unwrap(callee);
+  if (target.type === 'Identifier') return target.name === 'fetch';
+  if (
+    target.type === 'MemberExpression' &&
+    !target.computed &&
+    target.property.type === 'Identifier' &&
+    target.property.name === 'fetch'
+  ) {
+    return true;
+  }
+  if (
+    target.type === 'LogicalExpression' &&
+    (target.operator === '??' || target.operator === '||')
+  ) {
+    return isFetchCallee(target.left) || isFetchCallee(target.right);
+  }
+  if (target.type === 'ConditionalExpression') {
+    return isFetchCallee(target.consequent) || isFetchCallee(target.alternate);
+  }
+  return false;
 }
 
 function isFetchWithTimeoutCallee(callee: ESTree.Expression): boolean {

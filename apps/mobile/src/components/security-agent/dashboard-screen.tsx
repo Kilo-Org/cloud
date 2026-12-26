@@ -31,6 +31,7 @@ import {
 } from '@/components/security-agent/dashboard-sections';
 import { SettingsRecoveryStatus } from '@/components/security-agent/settings-recovery-status';
 import { SecurityCommandRetryCard } from '@/components/security-agent/security-command-retry-card';
+import { isDismissDraftRetryable } from '@/components/security-agent/dismiss-finding-failure';
 import { severityCountPhrase } from '@/components/security-agent/severity-count-phrase';
 import { IconButton } from '@/components/ui/icon-button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -966,7 +967,7 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
           <SecurityCommandRetryCard
             key={failure.findingId}
             lastError={securityDismissFailureCopy(failure, canManageBilling)}
-            retryable={failure.retryable === true}
+            retryable={isDismissDraftRetryable(failure)}
             action={isSecurityTrialRefusalCopyKey(failure.lastErrorKey) ? billingAction : undefined}
             onRetry={() => {
               pushOnce(getSecurityAgentPath(scope, `dismiss/${failure.findingId}`));

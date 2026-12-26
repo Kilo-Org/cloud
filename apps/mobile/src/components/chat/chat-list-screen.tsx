@@ -23,6 +23,7 @@ import { useChatBackends } from '@/lib/chat/backend-store';
 import { useLocalModels } from '@/lib/chat/local-models';
 import { useChatModelOptions } from '@/lib/chat/use-chat-model-options';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
+import { createGatewayOption } from '@/lib/hooks/use-session-model-options';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { useOrganization } from '@/lib/organization-context';
@@ -72,10 +73,7 @@ function ScopedChatListScreen() {
   } = useAvailableModels(organizationId ?? undefined);
   const backends = useChatBackends();
   const localModels = useLocalModels();
-  const gatewayOptions = useMemo(
-    () => models.map(model => ({ ...model, displayId: model.id, showGatewayMetadata: true })),
-    [models]
-  );
+  const gatewayOptions = useMemo(() => models.map(model => createGatewayOption(model)), [models]);
   const options = useChatModelOptions(gatewayOptions, backends, localModels);
 
   // The catalog is what tells a session its context window, and a session with

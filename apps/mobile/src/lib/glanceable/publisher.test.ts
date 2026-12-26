@@ -10,15 +10,19 @@ import {
   type GlanceableAgentsSnapshot,
   isStartableGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
 import { _signOutActiveListenerCountForTests, setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { getTerminalBlankEpoch, writeSignedOutSnapshotAndEnd } from './cleanup';
+import { holdGlanceableFixture, releaseGlanceableFixtureHold } from './fixture-hold';
 import { setFollowedSessionsSource } from './followed-sessions';
 import {
   _resetHomeWidgetDataForTests,
+  clearHomeWidgetData,
   getHomeWidgetDataForSnapshot,
   rememberHomeWidgetData,
+  setHomeWidgetDetails,
 } from './home-widget-data';
 import {
   GLANCEABLE_RENEW_MARGIN_MS,
@@ -1343,6 +1347,70 @@ describe('Home widget approval key retention', () => {
     publisher.handleSessions([{ status: 'busy', title: 'Migrate billing' }], PUB_CTX);
     const published = lastSnapshot(calls, 'startOrUpdate');
     expect(getHomeWidgetDataForSnapshot(published).details.approvalKey).toBeNull();
+    publisher.dispose();
+  });
+
+  it('drops a retained key after shared details are cleared while the publisher is held', () => {
+    vi.useFakeTimers();
+    const { sink, calls } = makeSink();
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
+    setHomeWidgetDetails({
+      primaryTitle: 'Migrate billing',
+      waitingAgents: [{ title: 'Migrate billing', kind: 'permission' }],
+      scheduledAgents: [],
+      approvalKey: KEY,
+    });
+    const ask = { status: 'permission', title: 'Migrate billing' };
+    publisher.handleSessions([ask], PUB_CTX);
+    const initial = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(initial).details.approvalKey).toBe(KEY);
+
+    holdGlanceableFixture();
+    try {
+      clearHomeWidgetData();
+      publisher.handleSessions([ask], PUB_CTX);
+    } finally {
+      releaseGlanceableFixtureHold();
+    }
+    publisher.handleSessions([ask], PUB_CTX);
+    vi.advanceTimersByTime(GLANCEABLE_COALESCE_MS);
+
+    expect(count(calls, 'startOrUpdate')).toBe(2);
+    const published = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(published).details.approvalKey).toBeNull();
+    publisher.dispose();
+  });
+
+  it('emits a corrective frame after shared details are replaced while held', () => {
+    vi.useFakeTimers();
+    const { sink, calls } = makeSink();
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
+    setHomeWidgetDetails({
+      primaryTitle: 'Migrate billing',
+      waitingAgents: [{ title: 'Migrate billing', kind: 'permission' }],
+      scheduledAgents: [],
+      approvalKey: KEY,
+    });
+    const ask = { status: 'permission', title: 'Migrate billing' };
+    publisher.handleSessions([ask], PUB_CTX);
+    expect(count(calls, 'startOrUpdate')).toBe(1);
+
+    holdGlanceableFixture();
+    try {
+      setHomeWidgetDetails(emptyHomeWidgetDetails());
+      publisher.handleSessions([ask], PUB_CTX);
+    } finally {
+      releaseGlanceableFixtureHold();
+    }
+    publisher.handleSessions([ask], PUB_CTX);
+    vi.advanceTimersByTime(GLANCEABLE_COALESCE_MS);
+
+    expect(count(calls, 'startOrUpdate')).toBe(2);
+    const published = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(published).details).toMatchObject({
+      primaryTitle: 'Migrate billing',
+      approvalKey: null,
+    });
     publisher.dispose();
   });
 });

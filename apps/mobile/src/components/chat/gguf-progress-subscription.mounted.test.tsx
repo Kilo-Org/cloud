@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n';
 import { act } from '@/test/renderer';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
+import { type DeviceBudget } from '@/lib/chat/device-fit';
 import { ggufDownloadActions, useGgufFileState } from '@/lib/chat/gguf-models';
 import { PROGRESS_THROTTLE_MS } from '@/lib/chat/gguf-transfer-progress';
 import { useChatModelOptions } from '@/lib/chat/use-chat-model-options';
@@ -17,6 +18,7 @@ const native = vi.hoisted(() => {
   return {
     files: new Map<string, number>([['models.json', 0]]),
     indexText: '[]',
+    availableDiskSpace: 8_000_000_000,
     onProgress: undefined as
       | ((progress: { bytesWritten: number; totalBytes: number }) => void)
       | undefined,
@@ -104,7 +106,9 @@ vi.mock('expo-file-system', () => {
     File: MockFile,
     Paths: {
       document: '/documents',
-      availableDiskSpace: 8_000_000_000,
+      get availableDiskSpace() {
+        return native.availableDiskSpace;
+      },
     },
   };
 });
@@ -129,8 +133,12 @@ function ChatOptionsProbe({ onRender }: Readonly<{ onRender: () => void }>) {
   return null;
 }
 
-function BudgetProbe({ onRender }: Readonly<{ onRender: () => void }>) {
-  useDeviceBudget();
+function BudgetProbe({
+  onRender,
+  onBudget,
+}: Readonly<{ onRender: () => void; onBudget?: (budget: DeviceBudget) => void }>) {
+  const budget = useDeviceBudget();
+  onBudget?.(budget);
   onRender();
   return null;
 }
@@ -171,6 +179,7 @@ afterEach(async () => {
   native.files.clear();
   native.files.set('models.json', 0);
   native.indexText = '[]';
+  native.availableDiskSpace = 8_000_000_000;
   vi.useRealTimers();
 });
 
@@ -284,5 +293,26 @@ describe('GGUF progress subscriptions', () => {
       await Promise.resolve();
     });
     expect(latestFileId).toBeUndefined();
+  });
+
+  it('reads live available disk space on re-render without a store transition', async () => {
+    const budgets: DeviceBudget[] = [];
+    const budgetProbe = () =>
+      createElement(BudgetProbe, {
+        onRender: () => undefined,
+        onBudget: budget => {
+          budgets.push(budget);
+        },
+      });
+    view = await renderWithProviders(budgetProbe());
+    expect(budgets.at(-1)?.freeBytes).toBe(8_000_000_000);
+
+    const { queryClient, renderer } = view;
+    native.availableDiskSpace = 5_000_000_000;
+    await act(async () => {
+      renderer.update(createElement(QueryClientProvider, { client: queryClient }, budgetProbe()));
+      await Promise.resolve();
+    });
+    expect(budgets.at(-1)?.freeBytes).toBe(5_000_000_000);
   });
 });

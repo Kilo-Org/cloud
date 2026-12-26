@@ -138,7 +138,7 @@ export async function verifyAwsStackProxyProof(input: {
         throw new AwsStackProxyProofError('unavailable');
       }
       if (!response.ok) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => undefined);
         throw new AwsStackProxyProofError(
           response.status >= 500 || response.status === 429 ? 'unavailable' : 'rejected'
         );

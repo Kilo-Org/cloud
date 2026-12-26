@@ -475,7 +475,8 @@ async function postPaidBenchmark<T>(
       redirect: credential.redirect === 'manual' ? 'manual' : 'error',
     });
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut =
+      (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError';
     return {
       ok: false,
       status: timedOut ? 504 : 502,

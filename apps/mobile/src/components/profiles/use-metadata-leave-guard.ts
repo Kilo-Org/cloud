@@ -27,7 +27,8 @@ export type MetadataLeaveGuard = Readonly<{
  * - `saving`: a write this form started is in flight, so the removal is dropped
  *   and no prompt is raised — the draft it would discard is already committed to
  *   a request;
- * - `leaving`: the guard is replaying the removal it allowed, so it stands aside.
+ * - `leaving`: the guard is standing aside while a caller-driven leave or a
+ *   Discard replay is dispatched.
  */
 type MetadataLeaveState =
   | { readonly kind: 'idle' }
@@ -36,19 +37,19 @@ type MetadataLeaveState =
   | { readonly kind: 'leaving' };
 
 /**
- * The phase a form is in. Precedence: the guard's own replay, then the write in
+ * The phase a form is in. Precedence: the guard's own leave, then the write in
  * flight, then unsaved edits, then nothing to speak for.
  */
 function leavePhase({
   dirty,
   saving,
-  leaveAllowed,
+  leaving,
 }: Readonly<{
   dirty: boolean;
   saving: boolean;
-  leaveAllowed: boolean;
+  leaving: boolean;
 }>): MetadataLeaveState {
-  if (leaveAllowed) {
+  if (leaving) {
     return { kind: 'leaving' };
   }
   if (saving) {
@@ -106,8 +107,10 @@ export function useMetadataLeaveGuard({
   const navigationFocusRead = useNavigationFocusRead();
   const queueSettled = useNavigationQueueSettled();
   const [dirty, setDirty] = useState(false);
-  const [leaveAllowed, setLeaveAllowed] = useState(false);
-  const leavingRef = useRef(false);
+  // One source of truth for the guard being disarmed: caller-driven leaves and
+  // Discard replays both set it, and neither releases it until the dispatch
+  // has settled and the route still reads focused.
+  const [leaving, setLeaving] = useState(false);
   // A derived dirty screen reports its flag during render, the way React state
   // derivations work: the comparison keys on the state value, so a discarded
   // render pass leaves no stranded flag, and the state update still runs when
@@ -119,7 +122,7 @@ export function useMetadataLeaveGuard({
   // push-then-retire hand-off drops the retire when the source becomes focused
   // again, so the create screen can survive its own leave and must keep asking
   // about a later edit.
-  if (isDirty !== undefined && !leavingRef.current) {
+  if (isDirty !== undefined && !leaving) {
     const next = isDirty();
     if (next !== dirty) {
       setDirty(next);
@@ -128,11 +131,11 @@ export function useMetadataLeaveGuard({
   const pendingLeaveRef = useRef<(() => void) | null>(null);
   const replayRef = useRef<(() => void) | null>(null);
   const [leaveCount, setLeaveCount] = useState(0);
-  // Set by the pass that dispatches a replay, so the following pass judges the
+  // Set by the pass that dispatches a leave, so the following pass judges the
   // dispatch against state that includes its queued intent.
-  const [replayDraining, setReplayDraining] = useState(false);
+  const [leaveDraining, setLeaveDraining] = useState(false);
 
-  const state = leavePhase({ dirty, saving, leaveAllowed });
+  const state = leavePhase({ dirty, saving, leaving });
   const stateRef = useRef<MetadataLeaveState>({ kind: 'idle' });
   // Assigned during render on purpose: the handler registered by the render
   // that had the guard on still runs for a removal dispatched before the next
@@ -147,7 +150,7 @@ export function useMetadataLeaveGuard({
     // A route that stayed mounted after a caller-driven leave — a save whose pop
     // the navigator dropped, or a blurred tab — must guard the next draft again.
     if (next) {
-      setLeaveAllowed(false);
+      setLeaving(false);
     }
     setDirty(next);
   }, []);
@@ -164,9 +167,8 @@ export function useMetadataLeaveGuard({
     // draft the create just saved still differs from a fresh form, and the
     // recompute would re-arm the guard in the render after this clear, turning
     // the route's removal into a prompt about a save that already landed.
-    leavingRef.current = true;
     setDirty(false);
-    setLeaveAllowed(true);
+    setLeaving(true);
     // The leave waits one task for the render that disarms the guard. Clearing
     // the edit flag and leaving in one turn asks the native stack to change this
     // route's `preventRemove` option and start its pop transition together: the
@@ -181,11 +183,11 @@ export function useMetadataLeaveGuard({
     leaveTimerRef.current = setTimeout(() => {
       leaveTimerRef.current = undefined;
       leave();
-      // The leave has been dispatched, so the disarm render is behind us and
-      // the recompute can resume: if the leave turned out to drop the route,
-      // the latch dies with the mount; if the route survived (a hand-off whose
-      // retire the navigator refused), the next render re-arms the guard.
-      leavingRef.current = false;
+      // The leave is dispatched; the settle effect below releases the disarm
+      // only once the routing queue has drained and the route still reads
+      // focused. A granted pop leaves the disarm in place until unmount, while
+      // a surviving screen (a hand-off whose retire was refused) re-arms.
+      setLeaveDraining(true);
     }, 0);
   }, []);
 
@@ -194,7 +196,7 @@ export function useMetadataLeaveGuard({
     ({ data, repeat }) => {
       const leave = () => {
         replayRef.current = repeat;
-        setLeaveAllowed(true);
+        setLeaving(true);
         setLeaveCount(count => count + 1);
       };
       const current = stateRef.current;
@@ -262,10 +264,10 @@ export function useMetadataLeaveGuard({
       // pop from a refused replay; the flag makes the next pass run even when
       // nothing else about this screen changed, and that pass reads the queue
       // state the intent committed.
-      setReplayDraining(true);
+      setLeaveDraining(true);
       return;
     }
-    // The replay's dispatch enqueues an intent the root routing queue applies in
+    // Every leave's dispatch enqueues an intent the root routing queue applies in
     // a later commit, and a focus read before that drain answers from the state
     // the dispatch was queued against: a granted pop still reports focused then,
     // and releasing the latch — re-enabling `usePreventRemove` — on that read
@@ -275,23 +277,23 @@ export function useMetadataLeaveGuard({
     // only on a later pass where the queue has settled, and that pass reads
     // focus with the drained state to answer from: a granted pop unmounts this
     // screen in the drain commit, so the latch dies with the mount, while a
-    // refused replay settles with this screen still mounted and focused and
-    // re-arms here. A screen a pop buried stays latched until it renders focused
-    // again — its next edit runs this effect and releases the latch then. Every
-    // consumer releases with that focus evidence — a manual-dirty screen edits
-    // again after a refused leave just as a derived one does — and only the
-    // derived screen's dirty test and ref sync that to the form's own
-    // computation.
-    if (!replayDraining || !queueSettled || !navigationFocusRead()) {
+    // refused replay or a caller-driven leave that survived settles with this
+    // screen still mounted and focused and re-arms here. A screen a pop buried
+    // stays latched until it renders focused again — its next edit runs this
+    // effect and releases the latch then. Every consumer releases with that
+    // focus evidence — a manual-dirty screen edits again after a refused leave
+    // just as a derived one does — and only the derived screen's dirty test
+    // syncs that to the form's own computation.
+    if (!leaveDraining || !queueSettled || !navigationFocusRead()) {
       return;
     }
-    setReplayDraining(false);
-    setLeaveAllowed(false);
-    if (isDirty !== undefined && !leavingRef.current) {
+    setLeaveDraining(false);
+    setLeaving(false);
+    if (isDirty !== undefined) {
       const next = isDirty();
       setDirty(next);
     }
-  }, [leaveCount, isDirty, navigationFocusRead, queueSettled, replayDraining]);
+  }, [leaveCount, isDirty, navigationFocusRead, queueSettled, leaveDraining]);
 
   return { handleDirtyChange, leaveWithoutAsking, dialog };
 }

@@ -8,6 +8,7 @@ import {
   buildProfileSelectorModel,
   CLOUD_AGENT_MODES,
   COMMAND_NAME_PATTERN,
+  CONFIG_ARCHIVE_FILE_NAME,
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
@@ -21,10 +22,12 @@ import {
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_IMPORT_ENCODED_LENGTH,
   MAX_INSTRUCTION_NAME_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_MCP_ENV_OR_HEADERS,
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
@@ -36,6 +39,8 @@ import {
   MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  mcpLocalConfigInputSchema,
+  mcpServerFullInputSchema,
   mergePermissions,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
@@ -50,6 +55,13 @@ import {
   type ProfileSelectorProfile,
   validateInstructionName,
 } from './agent-profile';
+
+describe('config import contract', () => {
+  it('exposes the shared root config filename and encoded import budget', () => {
+    expect(CONFIG_ARCHIVE_FILE_NAME).toBe('kilo.json');
+    expect(MAX_IMPORT_ENCODED_LENGTH).toBe(8 * 1024 * 1024);
+  });
+});
 
 describe('reserved environment keys', () => {
   it('rejects every canonical runtime-owned name and prefix case-sensitively', () => {
@@ -424,6 +436,40 @@ describe('profile validation contract', () => {
     expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
     expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
     expect(MAX_SKILL_NAME_LENGTH).toBe(100);
+  });
+});
+
+describe('MCP server input contract', () => {
+  it('validates local and remote MCP input within the shared bounds', () => {
+    const environment = Object.fromEntries(
+      Array.from({ length: MAX_MCP_ENV_OR_HEADERS }, (_, index) => [`KEY_${index}`, 'value'])
+    );
+    expect(
+      mcpServerFullInputSchema.safeParse({
+        type: 'local',
+        name: 'local-server',
+        config: { command: ['npx', '@example/mcp'], environment },
+      }).success
+    ).toBe(true);
+
+    const tooMany = mcpLocalConfigInputSchema.safeParse({
+      command: ['npx'],
+      environment: { ...environment, EXTRA: 'value' },
+    });
+    expect(tooMany.success).toBe(false);
+    expect(tooMany.error?.issues[0]?.message).toBe(
+      `Maximum ${MAX_MCP_ENV_OR_HEADERS} environment entries per MCP server`
+    );
+
+    const badName = mcpServerFullInputSchema.safeParse({
+      type: 'remote',
+      name: 'bad name',
+      config: { url: 'https://example.com/mcp' },
+    });
+    expect(badName.success).toBe(false);
+    expect(badName.error?.issues[0]?.message).toBe(
+      'Name must contain only letters, numbers, underscores, and dashes'
+    );
   });
 });
 

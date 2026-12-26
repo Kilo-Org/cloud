@@ -6,7 +6,7 @@ import Darwin
 
 // Compiled into both the app pod and widget target. JWT/context never enter UserDefaults.
 enum HomeWidgetRefreshStore {
-  static let widgetName = "ActiveAgentsWidget"
+  static let widgetName = HomeWidgetContract.widgetName
   static let service = "com.kilocode.home-widget-refresh"
   static let dpopNoncesKey = "homeWidgetUtsDpopNonces"
   static let group = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String
@@ -535,11 +535,6 @@ enum HomeWidgetRefreshStore {
     await revokeRetired()
   }
 
-  /// How long a pressed marker may be carried forward across timeline rebuilds.
-  /// Long enough for a cold launch's JavaScript to boot and read it, short
-  /// enough that a press from a previous session can never fire. The app
-  /// mirrors it as `PENDING_ACTION_TTL_MS`.
-  static let pendingActionTTL: Double = 5 * 60 * 1000
   static var timelineKey: String { "__expo_widgets_\(widgetName)_timeline" }
 
   /// The press marker the stored timeline still carries, if any.
@@ -552,11 +547,11 @@ enum HomeWidgetRefreshStore {
   static func storedPress(_ entries: [[String: Any]]?) -> [String: Any]? {
     for entry in entries ?? [] {
       guard let props = entry["props"] as? [String: Any],
-            let action = props["pendingAction"] as? String,
-            action == "approve" || action == "new-agent" else { continue }
+            let action = props[HomeWidgetContract.pendingActionKey] as? String,
+            action == HomeWidgetContract.approveAction || action == HomeWidgetContract.newAgentAction else { continue }
       var press: [String: Any] = ["action": action]
-      if let approvalKey = props["pendingApprovalKey"] as? String { press["approvalKey"] = approvalKey }
-      press["at"] = (props["pendingActionAt"] as? Double) ?? Date().timeIntervalSince1970 * 1000
+      if let approvalKey = props[HomeWidgetContract.pendingApprovalKey] as? String { press["approvalKey"] = approvalKey }
+      press["at"] = (props[HomeWidgetContract.pendingActionAtKey] as? Double) ?? Date().timeIntervalSince1970 * 1000
       return press
     }
     return nil
@@ -566,7 +561,7 @@ enum HomeWidgetRefreshStore {
   /// nothing waits or the recorded press is older than the TTL.
   static func carriedPress(_ entries: [[String: Any]]?) -> [String: Any]? {
     guard let press = storedPress(entries), let at = press["at"] as? Double,
-          Date().timeIntervalSince1970 * 1000 - at <= pendingActionTTL else { return nil }
+          Date().timeIntervalSince1970 * 1000 - at <= HomeWidgetContract.pendingActionTTL else { return nil }
     return press
   }
 
@@ -663,7 +658,9 @@ enum HomeWidgetRefreshStore {
           props["primaryLabel"] = copy[presentation["primaryKind"] as? String ?? ""]
           let status = presentation["status"] as? String ?? "waiting"
           props["statusLine"] = status == "content" ? nil : copy[status]
+          var expired = false
           if let expires, at >= expires {
+            expired = true
             props["countLines"] = []
             props["primaryKind"] = nil
             props["primaryCount"] = 0
@@ -677,7 +674,17 @@ enum HomeWidgetRefreshStore {
           props["actionFeedback"] = nil
           // Built from the final props: the expiry branch above may have cleared the counts.
           var labelInput: [String: Any] = [:]
-          labelInput["statusLine"] = props["statusLine"]
+          if !expired, status == "content", presentation["stale"] as? Bool == true {
+            // Content cards draw no visual status line, but VoiceOver still
+            // hears the stale warning the foreground builder includes.
+            if let stale = copy["stale"] {
+              labelInput["statusLine"] = stale
+            } else {
+              labelInput["statusLine"] = props["statusLine"]
+            }
+          } else {
+            labelInput["statusLine"] = props["statusLine"]
+          }
           labelInput["countLines"] = props["countLines"]
           labelInput["openAgents"] = copy["openAgents"]
           labelInput["listJoiner"] = copy["listJoiner"]
@@ -686,17 +693,17 @@ enum HomeWidgetRefreshStore {
           props["accessibilityLabel"] = homeWidgetAccessibilityLabel(labelInput)
           // The rebuild owns the marker: strip every copy so only the carried
           // press below can put one back on the first entry while it is fresh.
-          props.removeValue(forKey: "pendingAction")
-          props.removeValue(forKey: "pendingApprovalKey")
-          props.removeValue(forKey: "pendingActionAt")
+          props.removeValue(forKey: HomeWidgetContract.pendingActionKey)
+          props.removeValue(forKey: HomeWidgetContract.pendingApprovalKey)
+          props.removeValue(forKey: HomeWidgetContract.pendingActionAtKey)
           // JSON nulls aren't valid property-list values; expo-widgets omits them too.
           return ["timestamp": Int(at), "props": propertyList(props)]
         }
         if !entries.isEmpty {
           if let carried, var props = entries[0]["props"] as? [String: Any] {
-            props["pendingAction"] = carried["action"]
-            if let approvalKey = carried["approvalKey"] { props["pendingApprovalKey"] = approvalKey }
-            props["pendingActionAt"] = carried["at"]
+            props[HomeWidgetContract.pendingActionKey] = carried["action"]
+            if let approvalKey = carried["approvalKey"] { props[HomeWidgetContract.pendingApprovalKey] = approvalKey }
+            props[HomeWidgetContract.pendingActionAtKey] = carried["at"]
             entries[0]["props"] = props
           }
           defaults.set(entries, forKey: timelineKey)

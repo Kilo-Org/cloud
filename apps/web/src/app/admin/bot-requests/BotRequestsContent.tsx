@@ -72,6 +72,50 @@ function SimpleTooltip({ active, payload, label, valueLabel }: SimpleTooltipProp
   );
 }
 
+type PlatformTooltipProps = {
+  active?: boolean;
+  payload?: Array<{ dataKey?: string; value?: number; color?: string }>;
+  label?: string;
+};
+
+function PlatformTooltip({ active, payload, label }: PlatformTooltipProps) {
+  if (!active || !payload?.length) return null;
+
+  const series = payload.filter(
+    item => typeof item.dataKey === 'string' && typeof item.value === 'number' && item.value > 0
+  );
+
+  if (series.length === 0) return null;
+
+  const total = series.reduce((sum, item) => sum + (item.value ?? 0), 0);
+
+  return (
+    <div className="bg-background rounded-lg border p-3 shadow-sm">
+      <p className="text-sm font-medium">{label}</p>
+      <div className="mt-2 space-y-1">
+        {series.map(item => (
+          <p key={item.dataKey} className="flex items-center justify-between gap-3 text-sm">
+            <span className="flex items-center gap-2">
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: item.color }}
+              />
+              <span className="text-muted-foreground">
+                {formatPlatformLabel(item.dataKey ?? 'Unknown')}
+              </span>
+            </span>
+            <span className="font-medium">{item.value?.toLocaleString()}</span>
+          </p>
+        ))}
+        <p className="flex items-center justify-between gap-3 border-t pt-2 text-sm font-medium">
+          <span>Total</span>
+          <span>{total.toLocaleString()}</span>
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function ChartSkeleton({ title, description }: { title: string; description: string }) {
   return (
     <Card>
@@ -263,50 +307,6 @@ function DailyUsageChart() {
   }
 
   const chartData = Array.from(rowsByDate.values());
-
-  type PlatformTooltipProps = {
-    active?: boolean;
-    payload?: Array<{ dataKey?: string; value?: number; color?: string }>;
-    label?: string;
-  };
-
-  const PlatformTooltip = ({ active, payload, label }: PlatformTooltipProps) => {
-    if (!active || !payload?.length) return null;
-
-    const series = payload.filter(
-      item => typeof item.dataKey === 'string' && typeof item.value === 'number' && item.value > 0
-    );
-
-    if (series.length === 0) return null;
-
-    const total = series.reduce((sum, item) => sum + (item.value ?? 0), 0);
-
-    return (
-      <div className="bg-background rounded-lg border p-3 shadow-sm">
-        <p className="text-sm font-medium">{label}</p>
-        <div className="mt-2 space-y-1">
-          {series.map(item => (
-            <p key={item.dataKey} className="flex items-center justify-between gap-3 text-sm">
-              <span className="flex items-center gap-2">
-                <span
-                  className="inline-block h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: item.color }}
-                />
-                <span className="text-muted-foreground">
-                  {formatPlatformLabel(item.dataKey ?? 'Unknown')}
-                </span>
-              </span>
-              <span className="font-medium">{item.value?.toLocaleString()}</span>
-            </p>
-          ))}
-          <p className="flex items-center justify-between gap-3 border-t pt-2 text-sm font-medium">
-            <span>Total</span>
-            <span>{total.toLocaleString()}</span>
-          </p>
-        </div>
-      </div>
-    );
-  };
 
   return (
     <Card>

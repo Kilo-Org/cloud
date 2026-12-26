@@ -9,6 +9,7 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   createCloudAgentNextClient,
@@ -161,8 +162,9 @@ async function readUtsSandboxCapabilities(
     result = await client.query('getSandboxSelectionOptions', input, { signal: budget });
   } catch (error) {
     if (error instanceof TRPCClientError) {
-      if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
-      if (error.data?.code === 'FORBIDDEN') throw forbiddenOffers();
+      const { code } = readCloudAgentErrorFields(error);
+      if (code === 'UNAUTHORIZED') throw staleSession();
+      if (code === 'FORBIDDEN') throw forbiddenOffers();
     }
     throw unavailable();
   }

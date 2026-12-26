@@ -106,7 +106,7 @@ export async function checkAwsResponse(
   const candidate = header ?? (await readErrorCode?.(response).catch(() => undefined));
   const code =
     candidate && /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(candidate) ? candidate : 'RequestRejected';
-  if (!response.bodyUsed) await response.body?.cancel();
+  if (!response.bodyUsed) await response.body?.cancel().catch(() => undefined);
   throw new AwsRequestError(response.status, code);
 }
 

@@ -13,6 +13,11 @@ describe('sessionDiffFileToPrReviewFile', () => {
     expect(sessionDiffFileToPrReviewFile(file({ status: 'deleted' })).status).toBe('removed');
     expect(sessionDiffFileToPrReviewFile(file({ status: 'added' })).status).toBe('added');
     expect(sessionDiffFileToPrReviewFile(file({ status: 'modified' })).status).toBe('modified');
+    expect(
+      sessionDiffFileToPrReviewFile(
+        file({ status: 'custom' } as unknown as Partial<SessionDiffFile>)
+      ).status
+    ).toBe('custom');
     expect(sessionDiffFileToPrReviewFile(file()).status).toBe('modified');
   });
 

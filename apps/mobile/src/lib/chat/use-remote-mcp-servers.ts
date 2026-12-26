@@ -1,6 +1,7 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
+
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { ensureRemoteMcp, remoteMcpState, subscribeRemoteMcp } from './remote-mcp';
 import { signInRemoteMcpServer } from './remote-mcp-oauth';
@@ -97,7 +98,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
       back to the generic copy, because the store kept its value either way. */
   const failed = useCallback(
     (error: unknown): false => {
-      toast.error(t(refusalKey(error) ?? 'common.somethingWentWrong'));
+      announcingToast.error(t(refusalKey(error) ?? 'common.somethingWentWrong'));
       return false;
     },
     [t]
@@ -162,7 +163,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
         try {
           const outcome = await signInRemoteMcpServer(server);
           if (outcome === 'failed') {
-            toast.error(t('modelChat.mcpOAuth.signInFailed', { name: server.name }));
+            announcingToast.error(t('modelChat.mcpOAuth.signInFailed', { name: server.name }));
           }
           await ensureRemoteMcp(place, { retry: true, serverId: id });
           await refreshChatTools();

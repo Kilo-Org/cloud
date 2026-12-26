@@ -4,8 +4,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  findOrganizationMemberDisplayBalanceWithAccessRow,
+  getProfileBalance,
+} from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { captureException } from '@sentry/nextjs';
@@ -18,6 +22,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getProfileBalance: jest.fn(),
+  findOrganizationMemberDisplayBalanceWithAccessRow: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveEffectiveOrganizationSsoPolicy: jest.fn(),
@@ -25,6 +30,9 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetProfileBalance = jest.mocked(getProfileBalance);
+const mockedFindOrganizationMemberDisplayBalanceWithAccessRow = jest.mocked(
+  findOrganizationMemberDisplayBalanceWithAccessRow
+);
 const mockedResolveEffectiveOrganizationSsoPolicy = jest.mocked(
   resolveEffectiveOrganizationSsoPolicy
 );
@@ -54,6 +62,11 @@ describe('GET /api/profile/balance', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    invalidateAllOrganizationSsoPolicyCache();
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockResolvedValue({
+      hasAccess: true,
+      displayBalanceRow: null,
+    });
   });
 
   afterEach(() => {
@@ -74,8 +87,10 @@ describe('GET /api/profile/balance', () => {
     expect(await response.json()).toEqual({ balance: 12.5, isDepleted: false });
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
       adminOnly: false,
+      organizationMembership: 'route',
       uts: { scope: KILO_API_UTS_SCOPES.profileRead },
     });
+    expect(mockedFindOrganizationMemberDisplayBalanceWithAccessRow).not.toHaveBeenCalled();
     expectBalanceReadFromReplica(undefined, user);
   });
 
@@ -99,8 +114,15 @@ describe('GET /api/profile/balance', () => {
     expect(await response.json()).toEqual({ balance: 42, isDepleted: false });
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
       adminOnly: false,
+      organizationMembership: 'route',
       uts: { scope: KILO_API_UTS_SCOPES.profileRead, organizationId: orgId },
     });
+    expect(mockedFindOrganizationMemberDisplayBalanceWithAccessRow).toHaveBeenCalledWith(
+      readDb,
+      orgId,
+      user.id,
+      user.is_bot
+    );
     expectBalanceReadFromReplica(orgId, user);
     expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
   });
@@ -397,5 +419,224 @@ describe('GET /api/profile/balance', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ success: false, error: 'org_mismatch' });
     expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-member before resolving the organization SSO policy', async () => {
+    const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockResolvedValue({
+      hasAccess: false,
+      displayBalanceRow: null,
+    });
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'Access denied (not a member of the organization)',
+    });
+    expect(warnSpy.mock.calls.map(call => String(call[0])).join('\n')).toContain('AUTH-FAIL 403 (');
+    expect(warnSpy.mock.calls.map(call => String(call[0])).join('\n')).toContain(
+      'Access denied (not a member of the organization)'
+    );
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('logs a UTS non-member refusal without naming the account', async () => {
+    const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      userBearerFamily: 'uts',
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockResolvedValue({
+      hasAccess: false,
+      displayBalanceRow: null,
+    });
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const logs = warnSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logs).toContain('AUTH-FAIL 403 (?): Access denied (not a member of the organization)');
+    expect(logs).not.toContain(user.id);
+  });
+
+  function databaseFailure(subject: string): Error {
+    return Object.assign(new Error(`database password secret for ${subject}`), {
+      query: 'select * from organization_memberships where kilo_user_id = $1',
+      params: [subject],
+      cause: Object.assign(new Error('terminating connection'), { code: '57P01' }),
+    });
+  }
+
+  it('returns a retryable 503 when the legacy membership read fails', async () => {
+    const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockRejectedValue(
+      databaseFailure(user.id)
+    );
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'Account check unavailable',
+    });
+    const logs = warnSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logs).toContain('uts account_check_unavailable [legacy_bearer]');
+    expect(logs).toContain('database 57P01');
+    expect(logs).not.toContain(user.id);
+    expect(logs).not.toContain('database password secret');
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('returns a typed retryable 503 when the UTS membership read fails', async () => {
+    const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      userBearerFamily: 'uts',
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockRejectedValue(
+      databaseFailure(user.id)
+    );
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'temporarily_unavailable',
+    });
+    const logs = warnSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logs).toContain('uts account_check_unavailable [bearer]');
+    expect(logs).toContain('database 57P01');
+    expect(logs).not.toContain(user.id);
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('propagates a membership read failure that is not a database query error', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockRejectedValue(
+      new TypeError('programming error')
+    );
+
+    await expect(GET(new NextRequest('https://example.test/api/profile/balance'))).rejects.toThrow(
+      'programming error'
+    );
+  });
+
+  it('reuses the cached organization SSO policy across repeated polls', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'not_required',
+      organizationId: orgId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(42);
+
+    expect((await GET(new NextRequest('https://example.test/api/profile/balance'))).status).toBe(
+      200
+    );
+    expect((await GET(new NextRequest('https://example.test/api/profile/balance'))).status).toBe(
+      200
+    );
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledWith(orgId);
+    expect(mockedGetProfileBalance).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes the preloaded display balance row to the profile balance read', async () => {
+    const orgId = randomUUID();
+    const displayBalanceRow = {
+      microdollar_limit: null,
+      microdollar_usage: null,
+      monthly_microdollar_limit: null,
+      monthly_microdollar_usage: null,
+      is_bot: false,
+      total_microdollars_acquired: 1_000_000,
+      microdollars_used: 250_000,
+      require_seats: false,
+      next_credit_expiration_at: null,
+    };
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      userBearerFamily: 'uts',
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockResolvedValue({
+      hasAccess: true,
+      displayBalanceRow,
+    });
+    mockedGetProfileBalance.mockResolvedValue(0.75);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 0.75, isDepleted: false });
+    expect(mockedGetProfileBalance.mock.calls[0]).toEqual([
+      orgId,
+      user,
+      { fromDb: readDb, displayBalanceRow },
+    ]);
+  });
+
+  it('returns zero for a member without a direct spendable balance row', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockResolvedValue({
+      hasAccess: true,
+      displayBalanceRow: null,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'not_required',
+      organizationId: orgId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(0);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 0, isDepleted: true });
+    const [, , options] = mockedGetProfileBalance.mock.calls[0]!;
+    expect(options?.displayBalanceRow).toBeNull();
   });
 });

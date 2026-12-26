@@ -9,6 +9,7 @@
 // deterministic.
 
 import * as React from 'react';
+import { useFocusEffect } from 'expo-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -33,6 +34,9 @@ const routerBack = vi.fn();
 const routerCanGoBack = vi.fn(() => true);
 const routerDismissTo = vi.fn();
 const shareMock = vi.hoisted(() => vi.fn(() => ({ action: 'sharedAction' })));
+const consumeMergePartialSuccessMock = vi.hoisted(() =>
+  vi.fn<() => { reason: string } | null>(() => null)
+);
 
 vi.mock('react', async () => {
   const actual = await vi.importActual<typeof React>('react');
@@ -138,7 +142,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/pr-review/merge/merge-result-banner-store', () => ({
-  consumeMergePartialSuccess: () => null,
+  consumeMergePartialSuccess: consumeMergePartialSuccessMock,
 }));
 
 vi.mock('@/lib/pr-review/recent-prs', () => ({
@@ -1070,6 +1074,43 @@ describe('PrReviewScreen Back target', () => {
 
     expect(routerDismissTo).toHaveBeenCalledExactlyOnceWith('/(app)/pr-review');
     expect(routerBack).not.toHaveBeenCalled();
+  });
+});
+
+describe('PrReviewScreen partial-merge banner focus handling', () => {
+  afterEach(() => {
+    consumeMergePartialSuccessMock.mockReset();
+    consumeMergePartialSuccessMock.mockReturnValue(null);
+  });
+
+  it('clears the reason when a focus consumes no pending result', () => {
+    const setPartialMergeReason = vi.fn<(value: unknown) => void>();
+    vi.mocked(React.useState)
+      .mockReturnValueOnce(['overview', vi.fn<() => void>()])
+      .mockReturnValueOnce([false, vi.fn<() => void>()])
+      .mockReturnValueOnce([null, setPartialMergeReason]);
+    consumeMergePartialSuccessMock
+      .mockReturnValueOnce({ reason: 'branch-delete-failed' })
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce({ reason: 'fresh-reason' })
+      .mockReturnValueOnce(null);
+
+    // eslint-disable-next-line new-cap
+    PrReviewScreen({ owner: 'octocat', repo: 'hello', number: 7 });
+    const focusEffect = vi.mocked(useFocusEffect).mock.calls.at(-1)?.[0];
+    expect(focusEffect).toBeTypeOf('function');
+
+    focusEffect?.();
+    focusEffect?.();
+    focusEffect?.();
+    focusEffect?.();
+
+    expect(setPartialMergeReason.mock.calls).toEqual([
+      ['branch-delete-failed'],
+      [null],
+      ['fresh-reason'],
+      [null],
+    ]);
   });
 });
 

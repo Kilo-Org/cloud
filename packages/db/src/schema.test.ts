@@ -343,6 +343,93 @@ it('migration 0580 adds retry-safe concurrent auto-dismiss candidate indexes', (
   });
 });
 
+const PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX =
+  'IDX_platform_access_token_credentials_platform_integration_id';
+
+it('migration 0583 adds retry-safe non-partial platform_access_token_credentials platform_integration_id index', () => {
+  const migration = fs.readFileSync(
+    path.join(
+      __dirname,
+      'migrations/0583_platform_access_token_credentials_integration_id_index.sql'
+    ),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX}" ON "platform_access_token_credentials" USING btree ("platform_integration_id");`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.platform_access_token_credentials);
+  const indexes = new Map(tableConfig.indexes.map(index => [index.config.name, index]));
+  const integrationIndex = indexes.get(PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX);
+  expect(integrationIndex).toBeDefined();
+  if (!integrationIndex) throw new Error('missing platform integration index');
+  expect(integrationIndex.config.unique).toBe(false);
+  expect(integrationIndex.config.concurrently).toBe(true);
+  expect(integrationIndex.config.where).toBeUndefined();
+  expect(
+    integrationIndex.config.columns.map(column =>
+      typeof (column as { name?: unknown }).name === 'string'
+        ? (column as { name: string }).name
+        : dialect.sqlToQuery(column as SQL).sql
+    )
+  ).toEqual(['platform_integration_id']);
+
+  // Existing partial unique indexes leading with the same column remain intact.
+  expect(
+    indexes.get('UQ_platform_access_token_credentials_integration_level')?.config
+  ).toMatchObject({ unique: true });
+  expect(indexes.get('UQ_platform_access_token_credentials_resource')?.config).toMatchObject({
+    unique: true,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0583_platform_access_token_credentials_integration_id_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(583);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0582_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0583_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.platform_access_token_credentials']?.indexes[
+      PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX
+    ]
+  ).toEqual({
+    name: PLATFORM_ACCESS_TOKEN_CREDENTIALS_INTEGRATION_INDEX,
+    columns: [
+      { expression: 'platform_integration_id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

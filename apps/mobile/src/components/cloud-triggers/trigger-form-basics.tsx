@@ -7,6 +7,7 @@
  * web form does.
  */
 
+import { TRIGGER_ID_MAX_LENGTH } from '@kilocode/app-shared/utils';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -87,7 +88,7 @@ export function TriggerFormBasics({
           autoCapitalize="none"
           autoCorrect={false}
           spellCheck={false}
-          maxLength={64}
+          maxLength={TRIGGER_ID_MAX_LENGTH}
         />
       ) : (
         <View className="gap-1">

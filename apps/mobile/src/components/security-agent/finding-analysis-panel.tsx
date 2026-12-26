@@ -1,5 +1,7 @@
 /* eslint-disable max-lines -- this panel renders one analysis response. */
 import {
+  canRestartSecurityAnalysis,
+  canStartSecurityAnalysis,
   getSecurityAnalysisDetailPresentation,
   getSecurityFindingAnalysisState,
   remediationNeedsAnalysisRefresh,
@@ -66,16 +68,19 @@ type FindingAnalysisPanelProps = {
   onRetry: () => void;
 };
 
-// Admission mirrors SecurityFindingRow.tsx's showAnalysisAction/canRestartAnalysis
-// — server owns eligibility, this just reads the already-fetched state. It reads
-// the response without requiring it, so the capacity read below can ask whether
-// a start action is offered before the panel's early returns.
+// Eligibility comes from the shared selectors — server owns eligibility, this
+// just reads the already-fetched state. It reads the response without requiring
+// it, so the capacity read below can ask whether a start action is offered
+// before the panel's early returns.
 function offersAnalysisStart(analysis: SecurityAnalysis | undefined): boolean {
-  if (analysis?.findingState.status !== 'open') {
+  if (!analysis) {
     return false;
   }
-  const state = getSecurityFindingAnalysisState(analysis.status, analysis.analysis);
-  return state === 'not-analyzed' || state === 'failed';
+  return canStartSecurityAnalysis({
+    status: analysis.findingState.status,
+    analysis_status: analysis.status,
+    remediationSummary: analysis.remediationSummary,
+  });
 }
 
 // Ported from FindingDetailDialog.tsx:985; this panel keeps the raw technical report.
@@ -183,9 +188,6 @@ export function FindingAnalysisPanel({
     : '';
   const sessionHref = getAgentChatSessionHref(scope, analysis.cliSessionId);
 
-  // Admission mirrors SecurityFindingRow.tsx's showAnalysisAction/canRestartAnalysis
-  // — server owns eligibility, this just reads the already-fetched state.
-  const findingOpen = analysis.findingState.status === 'open';
   // Sandbox/triage evidence is authoritative only once the analysis reached a
   // terminal sandbox/triage state. A stale result left behind by a failed
   // retry must not read as "Analyzed" (completion copy) in queued/running/failed.
@@ -199,7 +201,10 @@ export function FindingAnalysisPanel({
     analysisState === 'manual-review' ||
     analysisState === 'analysis-required';
   const canStartAnalysis = offersAnalysisStart(analysis);
-  const canRestartAnalysis = findingOpen && analysis.status === 'running';
+  const canRestartAnalysis = canRestartSecurityAnalysis(
+    analysis.findingState.status,
+    analysis.status
+  );
   // A completed analysis whose finding changed since offers no start or restart
   // action above, so the stale blocker would read as unfixable on this tab too.
   const needsAnalysisRefresh = remediationNeedsAnalysisRefresh(analysis);

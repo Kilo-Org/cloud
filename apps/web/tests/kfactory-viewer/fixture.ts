@@ -539,6 +539,13 @@ export async function reloadHydratedAppPage(page: Page) {
   });
 }
 
+export async function captureViewerScreenshot(page: Page, path: string) {
+  await page.evaluate(() => {
+    document.querySelectorAll('nextjs-portal').forEach(node => node.remove());
+  });
+  await page.screenshot({ path, animations: 'disabled' });
+}
+
 export async function expectOrdinaryCloudPage(page: Page, baseUrl = '') {
   const response = await gotoHydratedAppPage(page, `${baseUrl}/profile`);
   expect(response?.status()).toBe(200);

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { kfactoryViewerPrimaryBaseUrl } from './env';
 import {
   apiCall,
+  captureViewerScreenshot,
   createViewerDb,
   createViewerOwner,
   expectNoHorizontalOverflow,
@@ -141,13 +142,13 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   const priorPromptSection = page.getByText('Selected prior prompt version').locator('..');
   await expect(priorPromptSection).toContainText(scenario.quickTaskV1.currentRevisionId);
   await priorPromptSection.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: join(screenshotDir, 'desktop-quick-old-prompt.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-quick-old-prompt.png'));
 
   await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}`);
   await expect(page.getByRole('link', { name: 'Open file engineering-prd.md' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open file validation.md' })).toHaveCount(0);
   await expect(page.getByRole('button').filter({ hasText: owner.email }).first()).toBeVisible();
-  await page.screenshot({ path: join(screenshotDir, 'desktop-task-files.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-task-files.png'));
   await openSection(page, 'Task details and prompt history');
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV2);
   expect(await page.evaluate(() => (window as { __kf_xss?: number }).__kf_xss)).toBeUndefined();
@@ -158,14 +159,14 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
     'true'
   );
   await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'false');
-  await page.screenshot({ path: join(screenshotDir, 'desktop-task-list.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-task-list.png'));
   await page.getByRole('link', { name: 'Diagram' }).click();
   const diagram = page.getByRole('region', { name: 'Unit dependency diagram' });
   await expect(diagram.locator('path[data-from]')).toHaveCount(4);
   await expect(diagram.locator('path[data-from="B"][data-to="D"]')).toHaveCount(1);
   await expect(diagram.locator('[data-unit-id="A"]')).toContainText('Ready');
   await expect(page.locator('header').first()).toContainText('KFactory');
-  await page.screenshot({ path: join(screenshotDir, 'desktop-task-diagram.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-task-diagram.png'));
   await openSection(page, 'Task readiness and evidence');
   await expect(page.getByText('Waiting units')).toBeVisible();
   await expect(page.getByText(viewerText.featureDocV2)).toHaveCount(0);
@@ -194,7 +195,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   await expect(page.getByRole('article', { name: 'Document detail' })).toContainText(
     scenario.featureDocumentV2.currentRevision.id
   );
-  await page.screenshot({ path: join(screenshotDir, 'desktop-feature-old-document.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-feature-old-document.png'));
 
   await page.getByRole('tab', { name: 'Execution' }).click();
   await openSection(page, 'Handoffs');
@@ -254,7 +255,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
     scenario.quickConfigurationRevisionV1.prompt
   );
   await profileDetail.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: join(screenshotDir, 'desktop-profile-old-version.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-profile-old-version.png'));
 
   await expect(
     page.locator('main form, main button[type="submit"], main input, main select, main textarea')
@@ -336,7 +337,7 @@ test('milestones isolate files and units and identify dependencies across milest
   await expect(graph.getByText('Outside milestone')).toHaveCount(2);
   await expect(graph.locator('path[data-to="D"]')).toHaveCount(2);
   await expect(graph.locator('[data-unit-id="A"]')).toHaveCount(0);
-  await page.screenshot({ path: join(screenshotDir, 'desktop-milestone-diagram.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-milestone-diagram.png'));
   await graph.locator('[data-unit-id="B"]').click();
   await expect(page.getByRole('region', { name: 'Unit details' })).toContainText(
     'Implement task reads.'
@@ -378,7 +379,7 @@ test('mobile viewer selects plans and old versions without horizontal overflow',
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV1);
   await expectNoHorizontalOverflow(page);
   await page.getByRole('region', { name: 'Task details' }).scrollIntoViewIfNeeded();
-  await page.screenshot({ path: join(screenshotDir, 'mobile-feature-plan.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'mobile-feature-plan.png'));
 
   await page.getByRole('tab', { name: 'Documents' }).click();
   await browsePriorDocument(page);
@@ -397,7 +398,7 @@ test('mobile viewer selects plans and old versions without horizontal overflow',
       .getByRole('link', { name: 'foundation' })
   ).toBeHidden();
   await expectNoHorizontalOverflow(page);
-  await page.screenshot({ path: join(screenshotDir, 'mobile-diagram.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'mobile-diagram.png'));
   await page.getByText('Browse tasks', { exact: true }).click();
   await expect(page.getByRole('link', { name: 'foundation' })).toBeVisible();
   await page.getByText('Browse tasks', { exact: true }).click();
@@ -435,11 +436,11 @@ test('allowed account shows the KFactory navigation entry and opens the viewer',
   await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
   await openAccountMenu(page, localOwner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
-  await page.screenshot({ path: join(screenshotDir, 'desktop-allowed-account-menu.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-allowed-account-menu.png'));
   await page.getByRole('menuitem', { name: 'KFactory' }).click();
   await expect(page).toHaveURL(/\/kfactory$/);
   await expect(page.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
-  await page.screenshot({ path: join(screenshotDir, 'desktop-viewer-empty-state.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-viewer-empty-state.png'));
   await context.close();
 });
 
@@ -471,7 +472,7 @@ test('second owner cannot read another owner data through direct links', async (
   const bodyText = await page.locator('body').innerText();
   expect(bodyText).not.toContain(scenario.featureTaskV1.id);
   expect(bodyText).not.toContain(scenario.featureDocumentV1.id);
-  await page.screenshot({ path: join(screenshotDir, 'desktop-second-owner-denied.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-second-owner-denied.png'));
   await context.close();
 });
 
@@ -515,14 +516,13 @@ test('revoked permission hides navigation and denies direct links while ordinary
   await expect(page.locator('header')).toContainText('Profile');
   await openAccountMenu(page, localOwner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
-  await page.screenshot({ path: join(screenshotDir, 'desktop-revoked-account-menu.png') });
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-revoked-account-menu.png'));
   await page.keyboard.press('Escape');
 
   const denied = await page.goto(`${kfactoryViewerPrimaryBaseUrl()}/kfactory`, {
     waitUntil: 'domcontentloaded',
   });
   expect(denied?.status()).toBe(404);
-  await page.screenshot({ path: join(screenshotDir, 'desktop-revoked-direct-link.png') });
   const deniedTask = await page.goto(
     `${kfactoryViewerPrimaryBaseUrl()}/kfactory?task=${scenario.featureTaskV1.id}`,
     { waitUntil: 'domcontentloaded' }

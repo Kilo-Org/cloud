@@ -130,8 +130,8 @@ export function useDisconnectIntegration(organizationId: string | undefined) {
         // Bitbucket's own reads name the connection and the repositories it
         // served, and the code reviewer's readiness follows the same change.
         ...(organizationId
-          ? bitbucketInvalidationKeys(trpc, organizationId).map(queryKey =>
-              queryClient.invalidateQueries({ queryKey })
+          ? bitbucketInvalidationKeys(trpc, organizationId, { includeSetupStatus: false }).map(
+              queryKey => queryClient.invalidateQueries({ queryKey })
             )
           : []),
         // Only the Bitbucket branch writes an organization audit row; the

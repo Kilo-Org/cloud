@@ -16,7 +16,11 @@ type BitbucketTrpc = ReturnType<typeof useTRPC>;
  * new session form picks from (both the cached and force-fresh keys), the
  * integration status the manage surfaces read, and the hub's setup rows.
  */
-export function bitbucketInvalidationKeys(trpc: BitbucketTrpc, organizationId: string) {
+export function bitbucketInvalidationKeys(
+  trpc: BitbucketTrpc,
+  organizationId: string,
+  { includeSetupStatus = true }: { includeSetupStatus?: boolean } = {}
+) {
   return [
     trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey({ organizationId }),
     trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
@@ -28,7 +32,9 @@ export function bitbucketInvalidationKeys(trpc: BitbucketTrpc, organizationId: s
       forceRefresh: true,
     }),
     trpc.organizations.bitbucket.getStatus.queryKey({ organizationId }),
-    trpc.platformIntegrations.listSetupStatus.queryKey({ organizationId }),
+    ...(includeSetupStatus
+      ? [trpc.platformIntegrations.listSetupStatus.queryKey({ organizationId })]
+      : []),
   ];
 }
 

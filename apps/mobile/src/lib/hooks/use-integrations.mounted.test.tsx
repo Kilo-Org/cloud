@@ -371,6 +371,14 @@ describe('useDisconnectIntegration audit log refresh', () => {
       'organizations.auditLogs.list',
       'org_1',
     ]);
+    // Setup status is invalidated once, not again through the Bitbucket keys.
+    expect(
+      invalidateQueriesMock.mock.calls.filter(
+        ([options]) =>
+          JSON.stringify((options as { queryKey: unknown }).queryKey) ===
+          JSON.stringify([['platformIntegrations'], { organizationId: 'org_1' }])
+      )
+    ).toHaveLength(1);
     // The status and readiness invalidations this branch already made stay.
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [['organizations', 'bitbucket'], { organizationId: 'org_1' }],

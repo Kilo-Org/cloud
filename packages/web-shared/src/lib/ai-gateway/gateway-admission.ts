@@ -75,7 +75,7 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { benchmarkRefusalResponse } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getGatewaySettingsRefusal,
@@ -205,9 +205,11 @@ export async function freeModelRateLimitRejection(params: {
   // An organization bot key counts against the organization's bot bucket, never a member's.
   const accountId =
     caller.kind === 'signed-in'
-      ? isOrganizationBot(caller.botId) && caller.organizationId
-        ? organizationBotUsageUserId(caller.organizationId)
-        : caller.user.id
+      ? resolveGatewayPrincipal({
+          userId: caller.user.id,
+          organizationId: caller.organizationId,
+          botId: caller.botId,
+        })
       : undefined;
   const subject: FreeModelRateLimitSubject =
     caller.kind === 'signed-in'
@@ -464,13 +466,12 @@ export function gatewayUsageContextBase(
   const { fraudHeaders, projectId, xKiloCodeVersion } = extractFraudAndProjectHeaders(request);
   // An organization bot key is not a person: publish under the organization's own bot usage id so
   // the member-allowance upsert finds no membership. The organization row still pays.
-  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
+  const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
+  const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
+  const organizationBot = isOrganizationBot(botId);
   const context = {
-    kiloUserId:
-      organizationBot && caller.kind === 'signed-in' && caller.organizationId
-        ? organizationBotUsageUserId(caller.organizationId)
-        : caller.user.id,
-    organizationId: caller.kind === 'signed-in' ? caller.organizationId : undefined,
+    kiloUserId: resolveGatewayPrincipal({ userId: caller.user.id, organizationId, botId }),
+    organizationId,
     fraudHeaders,
     project_id: projectId,
     editor_name: extractHeaderAndLimitLength(request, 'x-kilocode-editorname'),

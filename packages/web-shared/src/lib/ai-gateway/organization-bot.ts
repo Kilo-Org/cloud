@@ -17,3 +17,14 @@ export function isOrganizationBot(botId: string | undefined): boolean {
 export function organizationBotUsageUserId(organizationId: string): string {
   return `org-bot-key:${organizationId}`;
 }
+
+/** Gateway personal-accounting principal: organization bot usage id, else user id. */
+export function resolveGatewayPrincipalUserId(params: {
+  userId: string;
+  organizationId: string | null | undefined;
+  botId?: string;
+}): string {
+  return isOrganizationBot(params.botId) && params.organizationId
+    ? organizationBotUsageUserId(params.organizationId)
+    : params.userId;
+}

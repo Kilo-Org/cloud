@@ -19,7 +19,7 @@ import { debugSaveProxyRequest, inStreamDebugMode } from '@kilocode/web-shared/l
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getGatewayUserFromAuth,
@@ -535,10 +535,7 @@ export async function handleLlmProxyRequest(
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
   // Every personal accounting field names the request's principal, never the funding member.
-  const principalKiloUserId =
-    isOrganizationBot(botId) && organizationId
-      ? organizationBotUsageUserId(organizationId)
-      : user.id;
+  const principalKiloUserId = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
 
   // Resolve the header-derived usage fields once here so decide, usage, and the
   // classifier-overhead billing below share one read.

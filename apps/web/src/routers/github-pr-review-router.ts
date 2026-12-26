@@ -20,6 +20,7 @@ import {
   OPERATION_SETTLE_FAILED_MESSAGE as PR_LEDGER_SETTLE_FAILED_MESSAGE,
   PR_AMBIGUOUS_MESSAGE,
   PR_CONFLICT_MESSAGE,
+  TERMS_REQUIRED_MESSAGE,
   prIntentFingerprint,
   type PrLedgerIntent,
   type ReviewSide,
@@ -1662,7 +1663,7 @@ export async function assertTermsAccepted(userId: string): Promise<void> {
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'terms_required' });
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: TERMS_REQUIRED_MESSAGE });
   }
 }
 

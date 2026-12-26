@@ -631,7 +631,7 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-type CodingPlanErrorRule = readonly [TRPCError['code'], ...string[]];
+type CodingPlanErrorRule = readonly [TRPCError['code'], string, ...string[]];
 
 const noActiveSubscriptionRules = [['NOT_FOUND', 'No active subscription']] as const;
 const noLiveSubscriptionRules = [['NOT_FOUND', 'No live subscription']] as const;

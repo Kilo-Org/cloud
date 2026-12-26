@@ -2,6 +2,9 @@
  * Runtime-neutral support-access reason vocabulary shared by web, web-shared,
  * and mobile. The server emits these values in tRPC error causes; clients use
  * the same symbols to recognise an outage instead of an access decision.
+ *
+ * Runtime consumers can import it through the dependency-free leaf
+ * `@kilocode/app-shared/support` to avoid loading the organization barrel.
  */
 
 export const SUPPORT_GRANT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';

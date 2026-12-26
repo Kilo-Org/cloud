@@ -44,7 +44,7 @@ import {
   readTrpcErrorTopLevelCode,
   TrpcErrorClientDataSchema,
 } from '@kilocode/app-shared/control-plane';
-import { SUPPORT_GRANT_LOOKUP_FAILED_REASON } from '@kilocode/app-shared/organizations';
+import { SUPPORT_GRANT_LOOKUP_FAILED_REASON } from '@kilocode/app-shared/support';
 import { securitySyncPreconditionForCode } from '@kilocode/app-shared/security-agent';
 import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-response-class';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
@@ -283,12 +283,6 @@ const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
   'githubPrReview.listChecks',
 ]);
 
-/**
- * The support-access reason that is an outage, not a decision: the grant
- * lookup itself failed, so the server answered `FORBIDDEN` without knowing
- * the caller's access. It stays reported on every procedure, allowlisted or
- * not; the other reasons are answers a caller renders like any refusal.
- */
 const PRECONDITION_FAILED_STATUS = 412;
 
 /**

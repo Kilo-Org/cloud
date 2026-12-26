@@ -4,7 +4,7 @@ import {
   SUPPORT_ACCESS_REASONS,
   SUPPORT_GRANT_LOOKUP_FAILED_REASON,
   isSupportAccessReason,
-} from './support-access';
+} from '../support';
 
 describe('support-access reason contract', () => {
   it('keeps the lookup-failure wire value stable', () => {

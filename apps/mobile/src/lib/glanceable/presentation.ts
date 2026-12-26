@@ -4,6 +4,7 @@ import {
   type GlanceableStatusKind,
   primaryGlanceableStatusKind,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type TOptions } from 'i18next';
 
 /**
@@ -78,6 +79,28 @@ export type GlanceableTranslate = (key: string, options?: TOptions) => string;
 
 /** The language's formatting of a count, injected so no formatter is imported here. */
 export type GlanceableCountFormat = (value: number) => string;
+
+/** A clock time, with the date added when `at` is not today. */
+export type GlanceableClockFormat = (at: string) => string;
+
+/**
+ * The checked-time footer shared by the widget and ongoing notification: null
+ * when no usable timestamp exists, otherwise the checked or last-known line.
+ */
+// eslint-disable-next-line max-params -- checked state, stale flag, translator and injected clock formatter
+export function glanceableFooterLine(
+  checkedAt: string | null,
+  stale: boolean,
+  translate: GlanceableTranslate,
+  formatClock: GlanceableClockFormat
+): string | null {
+  if (checkedAt === null || !Number.isFinite(parseTimestamp(checkedAt).getTime())) {
+    return null;
+  }
+  return translate(stale ? 'glanceable.footer.lastKnown' : 'glanceable.footer.checked', {
+    time: formatClock(checkedAt),
+  });
+}
 
 /**
  * The count's noun, in the form its own number selects. No placeholder: the

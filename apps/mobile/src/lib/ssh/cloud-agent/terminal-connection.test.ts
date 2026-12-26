@@ -277,6 +277,23 @@ describe('TerminalConnection', () => {
     expect(harness.sockets).toHaveLength(0);
   });
 
+  it('stops on a replaced connection without closing the pty or reconnecting', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+
+    harness.sockets.at(-1)?.end(4000, 'Terminal connection replaced');
+
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+    expect(harness.closed).toEqual([{ exitStatus: null, error: null }]);
+    expect(harness.operations.close).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(harness.sockets).toHaveLength(1);
+    expect(harness.operations.refreshTicket).not.toHaveBeenCalled();
+  });
+
   it('closes the pty on exit and reports the exit', async () => {
     const harness = createHarness();
     harness.connection.start();

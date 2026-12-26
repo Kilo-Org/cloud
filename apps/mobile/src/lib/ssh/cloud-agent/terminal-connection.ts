@@ -256,6 +256,13 @@ export class TerminalConnection {
       return;
     }
 
+    if (outcome.kind === 'replaced') {
+      // Another client owns the PTY now; leave it open for that client.
+      this.publish({ kind: 'failed', reason: 'disconnected' });
+      this.options.onClosed({ exitStatus: null, error: null });
+      return;
+    }
+
     this.closePty();
 
     if (outcome.kind === 'exited') {

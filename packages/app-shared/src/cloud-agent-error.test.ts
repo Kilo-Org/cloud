@@ -8,6 +8,10 @@ import {
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  TERMINAL_ERROR_CODES,
+  TERMINAL_SANDBOX_SLEEPING_MESSAGE,
+  classifyTerminalClose,
+  classifyTerminalErrorMessage,
   isCloudAgentModelCatalogUnavailableMessage,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
@@ -229,5 +233,22 @@ describe('isCloudAgentModelCatalogUnavailableMessage', () => {
     'The Kilo model catalog could not be loaded: detail',
   ])('rejects %s', message => {
     expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
+  });
+});
+
+describe('terminal contract re-exports', () => {
+  it('classifies canonical socket closes', () => {
+    expect(classifyTerminalClose({ code: 4000, reason: 'Terminal connection replaced' })).toBe(
+      'replaced'
+    );
+    expect(classifyTerminalClose({ code: 1000, reason: 'PTY session ended' })).toBe('exited');
+    expect(classifyTerminalClose({ code: 1000, reason: 'Terminal closed' })).toBe('disconnected');
+    expect(classifyTerminalClose({ code: 1006, reason: '' })).toBe('retry');
+  });
+
+  it('keeps the canonical sleeping message aligned with the error classifier', () => {
+    expect(classifyTerminalErrorMessage(TERMINAL_SANDBOX_SLEEPING_MESSAGE)).toBe(
+      TERMINAL_ERROR_CODES.SANDBOX_SLEEPING
+    );
   });
 });

@@ -137,6 +137,48 @@ describe('classifyTerminalFailure', () => {
     ).toEqual({ kind: 'final', reason: 'forbidden' });
   });
 
+  it('prefers typed terminal signals over legacy message wording', () => {
+    expect(
+      classifyTerminalFailure(
+        Object.assign(new Error('PTY allocation failed'), {
+          data: {
+            code: 'PRECONDITION_FAILED',
+            error: 'TERMINAL_WORKSPACE_NOT_READY',
+            retryable: true,
+          },
+        })
+      )
+    ).toEqual({ kind: 'retry', waitingForWorkspace: true });
+    expect(
+      classifyTerminalFailure(
+        Object.assign(new Error('Terminal is unavailable'), {
+          data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_PROTOCOL_ERROR' },
+        })
+      )
+    ).toEqual({ kind: 'final', reason: 'unavailable' });
+    expect(
+      classifyTerminalFailure(
+        Object.assign(new Error('Unrelated wording'), {
+          data: { clientError: { code: 'TERMINAL_SANDBOX_SLEEPING', retryable: false } },
+        })
+      )
+    ).toEqual({ kind: 'stopped' });
+    expect(
+      classifyTerminalFailure(
+        Object.assign(new Error('Unrelated wording'), {
+          data: { error: 'TERMINAL_ACCESS_DENIED', retryable: false },
+        })
+      )
+    ).toEqual({ kind: 'final', reason: 'forbidden' });
+    expect(
+      classifyTerminalFailure(
+        Object.assign(new Error('Unrelated wording'), {
+          shape: { data: { error: 'TERMINAL_SESSION_NOT_FOUND', retryable: false } },
+        })
+      )
+    ).toEqual({ kind: 'final', reason: 'not-found' });
+  });
+
   it('retries a transport failure and a wrapper that is not ready', () => {
     expect(classifyTerminalFailure(new Error('Network request failed'))).toEqual({
       kind: 'retry',
@@ -210,6 +252,12 @@ describe('classifyTerminalFailure', () => {
 });
 
 describe('classifyTerminalClose', () => {
+  it('stops when another client takes over the terminal connection', () => {
+    expect(classifyTerminalClose({ code: 4000, reason: 'Terminal connection replaced' })).toEqual({
+      kind: 'replaced',
+    });
+  });
+
   it('separates a shell exit from a server close and a dropped socket', () => {
     expect(classifyTerminalClose({ code: 1000, reason: 'PTY session ended' })).toEqual({
       kind: 'exited',

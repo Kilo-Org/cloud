@@ -53,8 +53,6 @@ export default async function AppShellIntegrationPage({ params, searchParams }: 
       </header>
       <AppShellIntegrationDetails
         platform={platform}
-        canManage
-        canManageBilling
         success={false}
         selfPath={`${APP_SHELL_PREFIX}/integrations/${platform}`}
       />

@@ -1,7 +1,7 @@
 import { type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { and, eq, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { type SQL, and, eq, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_activity_tokens } from '@kilocode/db/schema';
 import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -25,56 +25,44 @@ const bodySchema = z
   })
   .strict();
 
-type WidgetOwnershipRow = {
-  grantId: string | null;
-  grantRevision: number | null;
-  operationSequence: number;
-  retiredAt: string | null;
-};
-
-function hasNewerGrantRevision(
-  grantRevision: number | null,
-  rowGrantRevision: number | null
-): boolean {
-  if (grantRevision === null) return false;
-  return rowGrantRevision === null || rowGrantRevision < grantRevision;
-}
-
-function rowAllowsClaim(
-  row: WidgetOwnershipRow,
+function buildWidgetOwnershipPredicate(
   grantId: string | null,
   grantRevision: number | null,
-  sequence: number
-): boolean {
+  sequence: number,
+  mode: 'claim' | 'retire'
+): SQL {
+  const newerGrant =
+    grantRevision === null
+      ? sql`false`
+      : sql`${or(
+          isNull(user_activity_tokens.grant_revision),
+          lt(user_activity_tokens.grant_revision, grantRevision)
+        )}`;
+  const allowsSequence: SQL =
+    mode === 'retire'
+      ? lte(user_activity_tokens.operation_sequence, sequence)
+      : sql`${or(
+          and(
+            isNull(user_activity_tokens.retired_at),
+            lte(user_activity_tokens.operation_sequence, sequence)
+          ),
+          and(
+            isNotNull(user_activity_tokens.retired_at),
+            lt(user_activity_tokens.operation_sequence, sequence)
+          )
+        )}`;
   if (grantId === null) {
-    return (
-      row.grantId === null &&
-      (row.retiredAt === null
-        ? row.operationSequence <= sequence
-        : row.operationSequence < sequence)
-    );
+    return sql`${and(isNull(user_activity_tokens.grant_id), allowsSequence)}`;
   }
-  if (row.grantId === null) return true;
-  if (row.grantId === grantId) {
-    return row.retiredAt === null
-      ? row.operationSequence <= sequence
-      : row.operationSequence < sequence;
-  }
-  return hasNewerGrantRevision(grantRevision, row.grantRevision);
-}
-
-function rowAllowsRetire(
-  row: WidgetOwnershipRow,
-  grantId: string | null,
-  grantRevision: number | null,
-  sequence: number
-): boolean {
-  if (grantId === null) {
-    return row.grantId === null && row.operationSequence <= sequence;
-  }
-  if (row.grantId === grantId) return row.operationSequence <= sequence;
-  if (row.grantId === null) return true;
-  return hasNewerGrantRevision(grantRevision, row.grantRevision);
+  return sql`${or(
+    isNull(user_activity_tokens.grant_id),
+    and(eq(user_activity_tokens.grant_id, grantId), allowsSequence),
+    and(
+      isNotNull(user_activity_tokens.grant_id),
+      ne(user_activity_tokens.grant_id, grantId),
+      newerGrant
+    )
+  )}`;
 }
 
 /** Bounded, widget-only registration. Account and organization come solely from the verified credential. */
@@ -108,13 +96,6 @@ export async function POST(request: NextRequest) {
         : eq(user_activity_tokens.organization_id, principal.organizationId);
     // A different grant needs a strictly newer issuer revision; the same grant needs a
     // newer operation once the row was retired. A legacy credential owns only legacy rows.
-    const newerGrant =
-      grantRevision === null
-        ? sql`false`
-        : or(
-            isNull(user_activity_tokens.grant_revision),
-            lt(user_activity_tokens.grant_revision, grantRevision)
-          );
     // The DB write cannot be cancelled once sent; never start it after a 504.
     signal.throwIfAborted();
 
@@ -195,24 +176,7 @@ export async function POST(request: NextRequest) {
       // Retire, never delete, and write the tombstone even when no row exists: a delayed
       // registration that reaches the database first cannot leave an active row behind. A
       // strictly newer grant supersedes an older owner's row with its own provenance.
-      const canRetire =
-        grantId === null
-          ? and(
-              isNull(user_activity_tokens.grant_id),
-              lte(user_activity_tokens.operation_sequence, sequence)
-            )
-          : or(
-              isNull(user_activity_tokens.grant_id),
-              and(
-                eq(user_activity_tokens.grant_id, grantId),
-                lte(user_activity_tokens.operation_sequence, sequence)
-              ),
-              and(
-                isNotNull(user_activity_tokens.grant_id),
-                ne(user_activity_tokens.grant_id, grantId),
-                newerGrant
-              )
-            );
+      const canRetire = buildWidgetOwnershipPredicate(grantId, grantRevision, sequence, 'retire');
       await db.transaction(async tx => {
         await lockActivityToken(tx, token);
         // Never mutate or delete another account's Live Activity row, and never
@@ -290,10 +254,7 @@ export async function POST(request: NextRequest) {
         const [scopedTombstone] = await tx
           .select({
             id: user_activity_tokens.id,
-            grantId: user_activity_tokens.grant_id,
-            grantRevision: user_activity_tokens.grant_revision,
-            operationSequence: user_activity_tokens.operation_sequence,
-            retiredAt: user_activity_tokens.retired_at,
+            allowed: sql<boolean>`coalesce(${canRetire}, false)`,
           })
           .from(user_activity_tokens)
           .where(
@@ -305,10 +266,7 @@ export async function POST(request: NextRequest) {
             )
           )
           .limit(1);
-        if (
-          scopedTombstone !== undefined &&
-          !rowAllowsRetire(scopedTombstone, grantId, grantRevision, sequence)
-        ) {
+        if (scopedTombstone !== undefined && !scopedTombstone.allowed) {
           return;
         }
         const retired = await tx
@@ -395,38 +353,7 @@ export async function POST(request: NextRequest) {
         });
       });
     } else {
-      const canClaim =
-        grantId === null
-          ? and(
-              isNull(user_activity_tokens.grant_id),
-              or(
-                and(
-                  isNull(user_activity_tokens.retired_at),
-                  lte(user_activity_tokens.operation_sequence, sequence)
-                ),
-                and(
-                  isNotNull(user_activity_tokens.retired_at),
-                  lt(user_activity_tokens.operation_sequence, sequence)
-                )
-              )
-            )
-          : or(
-              isNull(user_activity_tokens.grant_id),
-              and(
-                eq(user_activity_tokens.grant_id, grantId),
-                or(
-                  and(
-                    isNull(user_activity_tokens.retired_at),
-                    lte(user_activity_tokens.operation_sequence, sequence)
-                  ),
-                  and(
-                    isNotNull(user_activity_tokens.retired_at),
-                    lt(user_activity_tokens.operation_sequence, sequence)
-                  )
-                )
-              ),
-              and(ne(user_activity_tokens.grant_id, grantId), newerGrant)
-            );
+      const canClaim = buildWidgetOwnershipPredicate(grantId, grantRevision, sequence, 'claim');
       const registered = await db.transaction(async tx => {
         await lockActivityToken(tx, token);
         // The token never splits between accounts: another account's Live Activity
@@ -451,10 +378,7 @@ export async function POST(request: NextRequest) {
         const [scopedTombstone] = await tx
           .select({
             id: user_activity_tokens.id,
-            grantId: user_activity_tokens.grant_id,
-            grantRevision: user_activity_tokens.grant_revision,
-            operationSequence: user_activity_tokens.operation_sequence,
-            retiredAt: user_activity_tokens.retired_at,
+            allowed: sql<boolean>`coalesce(${canClaim}, false)`,
           })
           .from(user_activity_tokens)
           .where(
@@ -466,10 +390,7 @@ export async function POST(request: NextRequest) {
             )
           )
           .limit(1);
-        if (
-          scopedTombstone !== undefined &&
-          !rowAllowsClaim(scopedTombstone, grantId, grantRevision, sequence)
-        ) {
+        if (scopedTombstone !== undefined && !scopedTombstone.allowed) {
           throw new TRPCError({ code: 'CONFLICT' });
         }
         const claimed = await tx

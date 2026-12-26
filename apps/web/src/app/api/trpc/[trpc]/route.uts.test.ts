@@ -3554,6 +3554,131 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       ]);
     });
 
+    test('a legacy widget claim refuses a retired row owned by a grant even with a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 1,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect((await widgetRegister(owner.id, activity, { sequence: 5 })).status).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 1,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a stale widget grant claim refuses a retired row owned by another grant with a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const staleGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 1,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { sequence: 5 },
+            { grantId: staleGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 1,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a widget claim refuses a retired row from the same grant at the same sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 2,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(409);
+      const [row] = await rowState(activity);
+      expect(row).toMatchObject({
+        grantId,
+        operationSequence: 2,
+        retiredAt: expect.any(String),
+      });
+    });
+
     test("a sequenced widget disable leaves another account's session activity untouched and records its retirement", async () => {
       const owner = await insertTestUser();
       const other = await insertTestUser();

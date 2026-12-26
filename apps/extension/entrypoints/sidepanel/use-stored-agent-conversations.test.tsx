@@ -136,9 +136,11 @@ const removedKeys = (callIndex = -1): readonly string[] =>
   mockRemoveItems.mock.calls.at(callIndex)?.[0] ?? [];
 
 let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
+let observeHook: ((state: ReturnType<typeof useStoredAgentConversations>) => void) | undefined;
 
 const Harness = ({ enabled = true }: { readonly enabled?: boolean }): null => {
   hook = useStoredAgentConversations({ enabled });
+  observeHook?.(hook);
   return null;
 };
 
@@ -1893,6 +1895,49 @@ describe('useStoredAgentConversations persistence', () => {
     } finally {
       addEventListener.mockRestore();
     }
+  });
+
+  it('does not report the conversation store settled before a successful load publishes', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'stored',
+      conversations: [
+        {
+          hasUserMessage: true,
+          id: 'stored',
+          title: 'Stored',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['stored'],
+      version: 2,
+    });
+    storedValues.set(itemKey('stored'), {
+      events: [{ id: 'stored-1', role: 'user', text: 'hello', type: 'message' }],
+    });
+    const observations: { readonly isLoaded: boolean; readonly isSettled: boolean }[] = [];
+    observeHook = state => {
+      observations.push({ isLoaded: state[2], isSettled: state[3] });
+    };
+    try {
+      renderHook();
+      await waitFor(() => {
+        expect(observations.at(-1)).toStrictEqual({ isLoaded: true, isSettled: true });
+      });
+
+      expect(observations.some(({ isLoaded, isSettled }) => isSettled && !isLoaded)).toBe(false);
+    } finally {
+      observeHook = undefined;
+    }
+  });
+
+  it('reports the conversation store settled when the initial read fails', async () => {
+    mockGetItem.mockRejectedValue(new Error('read failed'));
+    renderHook();
+
+    await waitFor(() => {
+      expect(hook?.[3]).toBe(true);
+    });
+    expect(hook?.[2]).toBe(false);
   });
 
   it('loads only index metadata while disabled and hydrates open plus legacy rows on enable', async () => {

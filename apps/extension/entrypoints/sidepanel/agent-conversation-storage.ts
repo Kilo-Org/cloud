@@ -654,13 +654,19 @@ const toUnhydratedConversation = (
   updatedAt: metadata.updatedAt ?? new Date().toISOString(),
 });
 
-const buildLoadedPartitionedConversationStore = (
-  scope: ConversationStoreScope,
-  index: StoredConversationIndex,
-  loadedConversations: StoredAgentConversation[],
-  skippedConversations: StoredConversationMetadata[],
-  indexDirty: boolean
-): LoadedConversationStore => {
+const buildLoadedPartitionedConversationStore = ({
+  index,
+  indexDirty,
+  loadedConversations,
+  scope,
+  skippedConversations,
+}: {
+  readonly index: StoredConversationIndex;
+  readonly indexDirty: boolean;
+  readonly loadedConversations: StoredAgentConversation[];
+  readonly scope: ConversationStoreScope;
+  readonly skippedConversations: StoredConversationMetadata[];
+}): LoadedConversationStore => {
   const persistedSnapshot: PersistedConversationSnapshot = {
     activeConversationId: index.activeConversationId,
     conversationOrder: loadedConversations.map(conversation => conversation.id),
@@ -709,13 +715,13 @@ const loadPartitionedConversationStore = async (
         loadedConversations.push(toUnhydratedConversation(metadata));
       }
     }
-    return buildLoadedPartitionedConversationStore(
-      scope,
+    return buildLoadedPartitionedConversationStore({
       index,
+      indexDirty: false,
       loadedConversations,
+      scope,
       skippedConversations,
-      false
-    );
+    });
   }
 
   const hydratedIds = new Set(
@@ -784,13 +790,13 @@ const loadPartitionedConversationStore = async (
     }
   }
 
-  return buildLoadedPartitionedConversationStore(
-    scope,
+  return buildLoadedPartitionedConversationStore({
     index,
+    indexDirty,
     loadedConversations,
+    scope,
     skippedConversations,
-    indexDirty
-  );
+  });
 };
 
 const loadStoredConversationStore = async ({
@@ -1082,8 +1088,8 @@ export const useStoredAgentConversations = ({
     normalizeStoredConversations()
   );
   const [isLoaded, setIsLoaded] = useState(false);
-  // Updated during render so disabling immediately invalidates in-flight hydration
-  // reads; a passive effect would leave a window where a hidden read still commits.
+  // Updated during render so disabling immediately invalidates in-flight hydration reads.
+  // A passive effect would leave a window where a hidden read still commits.
   const enabledRef = useRef(enabled);
   const hydrationGenerationRef = useRef(0);
   if (enabledRef.current !== enabled) {
@@ -1464,5 +1470,5 @@ export const useStoredAgentConversations = ({
     };
   }, [enabled, flush]);
 
-  return [storeState, setStore, isLoaded, isSuccess || isError, setTransient, flush];
+  return [storeState, setStore, isLoaded, isError || isLoaded, setTransient, flush];
 };

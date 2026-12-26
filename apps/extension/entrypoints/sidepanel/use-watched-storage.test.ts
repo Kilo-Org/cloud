@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-hooks, jest/no-untyped-mock-factory, no-unsafe-type-assertion, promise/avoid-new, vitest/prefer-called-times, vitest/prefer-import-in-mock -- controlled deferred fixtures for out-of-order resolutions */
+/* eslint-disable jest/no-hooks, jest/no-untyped-mock-factory, max-lines, no-unsafe-type-assertion, promise/avoid-new, vitest/prefer-called-times, vitest/prefer-import-in-mock -- controlled deferred fixtures for out-of-order resolutions and timer-driven retry coverage */
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';

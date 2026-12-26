@@ -1506,9 +1506,10 @@ describe('hidden panel idle work', () => {
       expect(mockedWorkflows).toHaveBeenCalledOnce();
     });
     await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, 0);
-      });
+      for (let turn = 0; turn < 8; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- each await drains one microtask turn of the loader chain.
+        await Promise.resolve();
+      }
     });
 
     const freshMemories = Promise.withResolvers<Awaited<ReturnType<typeof loadAgentMemories>>>();
@@ -1539,9 +1540,11 @@ describe('hidden panel idle work', () => {
     await waitFor(() => {
       expect(panelFixture.runAgentOptions).toBeDefined();
     });
-    const userMessage = panelFixture.conversationStore?.conversations
-      .find(conversation => conversation.id === 'conversation-1')
-      ?.events.find(event => event.type === 'message' && event.role === 'user');
+    const conversation = panelFixture.conversationStore?.conversations.find(
+      candidate => candidate.id === 'conversation-1'
+    );
+    const messageEvents = conversation?.events.filter(event => event.type === 'message');
+    const userMessage = messageEvents?.find(event => event.role === 'user');
     expect(userMessage).toMatchObject({ text: 'Run the workflow "Fresh Workflow Name".' });
   });
 

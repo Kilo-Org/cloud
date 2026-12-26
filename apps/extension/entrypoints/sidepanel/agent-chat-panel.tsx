@@ -1376,8 +1376,8 @@ export const AgentChatPanel = ({
     }
     if (!isConversationStoreLoaded) {
       if (isConversationStoreSettled) {
-        // The conversation store failed to load, so the run cannot start; stop
-        // holding hidden watchers and queries open for a request that cannot run.
+        // The conversation store failed to load, so the run cannot start.
+        // Stop holding hidden watchers and queries open for a request that cannot run.
         getDefaultStore().set(workflowRunRequestAtom, undefined);
       }
       return;
@@ -1404,8 +1404,8 @@ export const AgentChatPanel = ({
     }
     const request = workflowRunRequest;
     if (modelLoadError !== undefined) {
-      // No usable model catalog: surface the failure on the conversation instead
-      // of consuming the request and dropping the run during the preflight.
+      // No usable model catalog: surface the failure on the conversation instead.
+      // Do not consume the request and drop the run during the preflight.
       getDefaultStore().set(workflowRunRequestAtom, undefined);
       appendEvents(targetConversationForRun.id, [
         createConversationErrorEvent({

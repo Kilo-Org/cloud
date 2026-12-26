@@ -17,6 +17,7 @@ import { MenuSheet, type MenuSheetOption } from '@/components/ui/menu-sheet';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { SSH_AUTH_METHODS } from '@/lib/persist/schema';
 import { takeCreatedKeyId } from '@/lib/ssh/created-key';
 import {
   type HostFormErrorKind,
@@ -46,6 +47,12 @@ type OpenPicker = 'key' | 'jump' | null;
 
 /** The gap the save bar keeps past the bottom safe-area inset. */
 const BOTTOM_GAP = 16;
+
+const AUTH_METHOD_LABEL_KEYS = {
+  password: 'ssh.editor.password',
+  key: 'ssh.editor.key',
+  keyboard_interactive: 'ssh.editor.interactive',
+} as const satisfies Record<SshAuthMethod, string>;
 
 export function HostEditorForm({
   host,
@@ -105,11 +112,10 @@ export function HostEditorForm({
     return t('ssh.editor.fieldRequired');
   }
 
-  const authOptions: { value: SshAuthMethod; label: string }[] = [
-    { value: 'password', label: t('ssh.editor.password') },
-    { value: 'key', label: t('ssh.editor.key') },
-    { value: 'keyboard_interactive', label: t('ssh.editor.interactive') },
-  ];
+  const authOptions: { value: SshAuthMethod; label: string }[] = SSH_AUTH_METHODS.map(value => ({
+    value,
+    label: t(AUTH_METHOD_LABEL_KEYS[value]),
+  }));
 
   const jumpOptions: MenuSheetOption[] = [
     { label: t('ssh.editor.directConnection'), selected: jumpHostId === null },

@@ -33,6 +33,10 @@ import {
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
+import {
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentExecutionStatusProjectionSchema,
+} from '@kilocode/session-ingest-contracts';
 
 const validMessageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
 const validSessionId = 'workspace_12345678-1234-1234-1234-123456789012';
@@ -82,6 +86,60 @@ describe('GetSessionOutput runtime agents', () => {
     });
 
     expect(response.runtimeAgents).toEqual(runtimeAgents);
+  });
+});
+
+describe('GetSessionOutput shared contract', () => {
+  const baseSession = {
+    sessionId: validSessionId,
+    userId: 'user_test',
+    execution: null,
+    timestamp: 1,
+    version: 1,
+  };
+
+  it('derives execution status from the canonical shared projection', () => {
+    expect(GetSessionOutput.shape.execution).toBe(CloudAgentExecutionStatusProjectionSchema);
+  });
+
+  it('preserves the canonical event-log watermark and worker-only cursor', () => {
+    const response = { ...baseSession, latestEventId: 5, updateCursor: 9 };
+
+    expect(GetSessionOutput.parse(response)).toEqual(response);
+  });
+
+  it.each(['healthy', 'stale', 'unknown'] as const)(
+    'accepts canonical execution health %s',
+    health => {
+      const execution = {
+        id: validMessageId,
+        status: 'running' as const,
+        startedAt: 1,
+        lastHeartbeat: 2,
+        processId: null,
+        error: null,
+        health,
+      };
+
+      expect(GetSessionOutput.parse({ ...baseSession, execution }).execution).toEqual(execution);
+    }
+  );
+
+  it('rejects non-canonical execution health statuses', () => {
+    expect(
+      GetSessionOutput.safeParse({
+        ...baseSession,
+        execution: {
+          id: validMessageId,
+          status: 'running',
+          startedAt: 1,
+          lastHeartbeat: 2,
+          processId: null,
+          error: null,
+          health: 'none',
+        },
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -1283,6 +1341,24 @@ describe('getMessageResult contract', () => {
       GetMessageResultInput.safeParse({ cloudAgentSessionId: validSessionId, unknown: true })
         .success
     ).toBe(false);
+  });
+
+  it('accepts every canonical message-result status with its required fields', () => {
+    expect([...CLOUD_AGENT_MESSAGE_RESULT_STATUSES]).toEqual([
+      'queued',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
+
+    for (const status of ['queued', 'running', 'completed', 'failed', 'interrupted'] as const) {
+      const result =
+        status === 'failed' || status === 'interrupted'
+          ? { ...baseOutput, status, failure }
+          : { ...baseOutput, status };
+      expect(GetMessageResultOutput.safeParse(result).success).toBe(true);
+    }
   });
 
   it('accepts public statuses and allowlisted structured result fields', () => {

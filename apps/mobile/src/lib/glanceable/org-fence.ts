@@ -18,11 +18,17 @@ import { getGlanceableSnapshotForSignedInScope } from './persist';
  * stale.
  */
 export function useGlanceableOrgFence(): void {
-  const { organizationId } = useOrganization();
+  const { organizationId, selection } = useOrganization();
   const { data: orgs, isLoading, isError } = useOrganizationsList();
 
   useEffect(() => {
-    const action = planOrgFenceAction({ organizationId, orgs, isLoading, isError });
+    const action = planOrgFenceAction({
+      organizationId,
+      orgs,
+      isLoading,
+      isError,
+      selectionStatus: selection.status,
+    });
     if (action === 'privacy') {
       writeLostOrgSnapshotAndEnd();
     } else if (action === 'confirmed') {
@@ -30,5 +36,5 @@ export function useGlanceableOrgFence(): void {
     } else if (action === 'stale' && getGlanceableSnapshotForSignedInScope() !== null) {
       republishLastSnapshotStale();
     }
-  }, [organizationId, orgs, isLoading, isError]);
+  }, [organizationId, orgs, isLoading, isError, selection.status]);
 }

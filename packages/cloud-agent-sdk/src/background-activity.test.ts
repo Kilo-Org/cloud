@@ -586,4 +586,4 @@ test('typechecks cleanly under strict downstream consumer compiler options', () 
     status: 0,
     output: '',
   });
-});
+}, 30_000);

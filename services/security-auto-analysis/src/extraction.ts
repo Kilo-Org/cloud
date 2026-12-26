@@ -119,6 +119,7 @@ export async function extractSandboxAnalysis(params: {
     const response = await fetch(`${params.backendBaseUrl}/api/openrouter/chat/completions`, {
       method: 'POST',
       headers,
+      redirect: 'manual',
       body: JSON.stringify({
         model: params.model,
         messages: [

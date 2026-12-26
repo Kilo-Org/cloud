@@ -46,6 +46,7 @@ export async function interruptAnalysisCloudAgentSession(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${params.authToken}`,
         },
+        redirect: 'manual',
         body: JSON.stringify({ sessionId: params.cloudAgentSessionId }),
         signal: AbortSignal.timeout(params.timeoutMs ?? SESSION_INTERRUPT_TIMEOUT_MS),
       })

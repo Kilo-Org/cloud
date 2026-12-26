@@ -277,6 +277,82 @@ describe('AnthropicUserProfilesContent', () => {
     ).toBe(true);
   });
 
+  it('disables editing and ignores edits while a discard reload is in flight', async () => {
+    mockQuery.data = settings({ start_at: '2026-01-01T00:00:00.000Z' });
+    render();
+    editTextarea('anthropic-user-profiles-optedInUserIds', userId);
+    act(() =>
+      mockCapturedMutation?.onError?.({
+        data: { code: 'CONFLICT' },
+        message: 'Settings changed in another session',
+      })
+    );
+    expect(button('Clear').disabled).toBe(false);
+
+    let resolveReload!: (result: { error: Error | null }) => void;
+    mockRefetch.mockImplementationOnce(
+      () =>
+        new Promise<{ error: Error | null }>(resolve => {
+          resolveReload = resolve;
+        })
+    );
+    await act(async () => {
+      button('Discard my edits and reload').click();
+    });
+
+    expect(button('Reloading...').disabled).toBe(true);
+    expect(button('Clear').disabled).toBe(true);
+    expect(button('Save').disabled).toBe(true);
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '#anthropic-user-profiles-optedInUserIds'
+    );
+    expect(textarea?.disabled).toBe(true);
+    expect(
+      container.querySelector<HTMLInputElement>('#anthropic-user-profiles-start-at')?.disabled
+    ).toBe(true);
+
+    editTextarea('anthropic-user-profiles-optedInUserIds', 'edit-during-reload');
+    await act(async () => {
+      resolveReload({ error: null });
+      await Promise.resolve();
+    });
+
+    expect(textareaValue('anthropic-user-profiles-optedInUserIds')).toBe('');
+    expect(container.textContent).not.toContain('Settings changed in another session');
+  });
+
+  it('keeps the conflict banner when a discard reload fails after an attempted edit', async () => {
+    render();
+    editTextarea('anthropic-user-profiles-optedInUserIds', userId);
+    act(() =>
+      mockCapturedMutation?.onError?.({
+        data: { code: 'CONFLICT' },
+        message: 'Settings changed in another session',
+      })
+    );
+
+    let resolveReload!: (result: { error: Error | null }) => void;
+    mockRefetch.mockImplementationOnce(
+      () =>
+        new Promise<{ error: Error | null }>(resolve => {
+          resolveReload = resolve;
+        })
+    );
+    await act(async () => {
+      button('Discard my edits and reload').click();
+    });
+
+    editTextarea('anthropic-user-profiles-optedInUserIds', 'edit-during-reload');
+    await act(async () => {
+      resolveReload({ error: new Error('Network unavailable') });
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain('Settings changed in another session');
+    expect(container.textContent).toContain('Could not reload settings: Network unavailable');
+    expect(textareaValue('anthropic-user-profiles-optedInUserIds')).toBe(userId);
+  });
+
   it('updates the query cache with the saved settings and clears the draft on success', () => {
     render();
     editTextarea('anthropic-user-profiles-optedInUserIds', userId);

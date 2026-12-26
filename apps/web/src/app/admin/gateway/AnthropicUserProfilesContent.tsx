@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -281,6 +281,7 @@ export function AnthropicUserProfilesContent() {
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [isReloading, setIsReloading] = useState(false);
+  const draftVersionRef = useRef(0);
 
   const savedValues = data ? toFormValues(data) : null;
   const values = draft?.values ?? savedValues;
@@ -312,6 +313,8 @@ export function AnthropicUserProfilesContent() {
     })
   );
 
+  const isBusy = mutation.isPending || isReloading;
+
   if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
@@ -330,7 +333,8 @@ export function AnthropicUserProfilesContent() {
   }
 
   function update(change: Partial<FormValues>) {
-    if (!values || !savedValues || !data) return;
+    if (!values || !savedValues || !data || isBusy) return;
+    draftVersionRef.current += 1;
     const next = { ...values, ...change };
     const keys = Object.keys(next) as (keyof FormValues)[];
     setDraft(
@@ -346,12 +350,14 @@ export function AnthropicUserProfilesContent() {
   async function handleDiscard() {
     setReloadError(null);
     setIsReloading(true);
+    const draftVersion = draftVersionRef.current;
     try {
       const result = await refetch();
       if (result.error) {
         setReloadError(result.error.message);
         return;
       }
+      if (draftVersionRef.current !== draftVersion) return;
       setDraft(null);
       setValidationError(null);
       setConflictError(null);
@@ -363,7 +369,7 @@ export function AnthropicUserProfilesContent() {
   }
 
   function handleSave() {
-    if (!values || !data || !draft) return;
+    if (!values || !data || !draft || isBusy) return;
     const parsed = AnthropicUserProfilesSettingsInputSchema.safeParse(
       toInput(values, draft.baseRevision)
     );
@@ -394,7 +400,7 @@ export function AnthropicUserProfilesContent() {
             <Switch
               id="anthropic-user-profiles-enabled"
               checked={values.enabled}
-              disabled={mutation.isPending}
+              disabled={isBusy}
               onCheckedChange={enabled => update({ enabled })}
             />
             <Label htmlFor="anthropic-user-profiles-enabled">Enabled</Label>
@@ -415,14 +421,14 @@ export function AnthropicUserProfilesContent() {
                 aria-describedby="anthropic-user-profiles-start-at-description"
                 type="datetime-local"
                 value={values.startAt}
-                disabled={mutation.isPending}
+                disabled={isBusy}
                 onChange={e => update({ startAt: e.target.value })}
                 className="w-auto"
               />
               <Button
                 variant="outline"
                 size="sm"
-                disabled={values.startAt === '' || mutation.isPending}
+                disabled={values.startAt === '' || isBusy}
                 onClick={() => update({ startAt: '' })}
               >
                 Clear
@@ -444,7 +450,7 @@ export function AnthropicUserProfilesContent() {
                     aria-describedby={`${id}-description`}
                     placeholder={field.placeholder}
                     value={values[field.key]}
-                    disabled={mutation.isPending}
+                    disabled={isBusy}
                     onChange={e => update({ [field.key]: e.target.value })}
                     rows={4}
                     className="font-mono text-sm"
@@ -473,7 +479,7 @@ export function AnthropicUserProfilesContent() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={isReloading}
+                disabled={isBusy}
                 onClick={() => void handleDiscard()}
               >
                 {isReloading ? 'Reloading...' : 'Discard my edits and reload'}
@@ -482,7 +488,7 @@ export function AnthropicUserProfilesContent() {
           )}
 
           <div>
-            <Button onClick={handleSave} disabled={mutation.isPending || !hasChanges} size="sm">
+            <Button onClick={handleSave} disabled={isBusy || !hasChanges} size="sm">
               {mutation.isPending ? 'Saving...' : 'Save'}
             </Button>
           </div>

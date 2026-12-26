@@ -14,12 +14,6 @@ import {
  * reading may clear the person's draft.
  */
 
-/**
- * The sentence `agentProfiles.create` answers with when the owner already holds
- * a profile of that name. Every other create refusal names a different fault.
- */
-export const PROFILE_NAME_TAKEN_MESSAGE = 'A profile with this name already exists';
-
 /** One environment variable a save submits, as the create sends it. */
 type SaveContentVar = Readonly<{
   key: string;

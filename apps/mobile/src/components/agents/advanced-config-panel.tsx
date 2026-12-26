@@ -3,13 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { PROFILE_NAME_TAKEN_MESSAGE } from '@kilocode/app-shared/agent-profile';
+
 import {
   ManualEnvVarsEditor,
   ManualSetupCommandsEditor,
 } from '@/components/agents/advanced-config-editors';
 import {
   lostSaveProfile,
-  PROFILE_NAME_TAKEN_MESSAGE,
   profileIds,
   type SaveContent,
   type UnknownSaveAttempt,

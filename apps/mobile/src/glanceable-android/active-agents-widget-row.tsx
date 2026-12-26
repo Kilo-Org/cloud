@@ -3,13 +3,13 @@
 import { type ReactNode } from 'react';
 
 import { actionsStart, canCreate, roundActions } from './active-agents-widget-actions';
-import { lock, logo } from './active-agents-widget-glyphs';
+import { logo } from './active-agents-widget-glyphs';
+import { lockedStatusBlock } from './active-agents-widget-locked';
 import {
   bar,
   baselineAbove,
   centredBaseline,
   centredLineBaseline,
-  estimateWidth,
   type Frame,
   insideBand,
   label,
@@ -95,36 +95,6 @@ function lineBlock(f: Frame, value: string, spec: { key: string; warn?: boolean 
   } satisfies Block;
 }
 
-function lockedBlocks(f: Frame): Block[] {
-  const value = f.copy.status ?? '';
-  const size = 15;
-  const width = f.width - PAD - 34 - PAD;
-  const lines = estimateWidth(value, size, true) > width ? 2 : 1;
-  const line = lineBox(value, size);
-  // The copy is centred as it is expected to wrap, but its box always keeps a
-  // second line inside the band: an instruction never ellipsizes.
-  const top = Math.min((DESIGN.top + DESIGN.bottom - lines * line) / 2, DESIGN.bottom - 2 * line);
-  return [
-    {
-      top,
-      bottom: top + 2 * line,
-      shrink: 1,
-      draw: dy => [
-        ...lock(f, { cx: PAD + 10, cy: top + (lines * line) / 2 + dy, size: 20 }),
-        label(f, 'status', {
-          x: PAD + 34,
-          baseline: baselineAbove(value, size, top + line) + dy,
-          width,
-          value,
-          size,
-          weight: '600',
-          lines: 2,
-        }),
-      ],
-    },
-  ];
-}
-
 function blocksFor(f: Frame): Block[] {
   const { copy } = f;
   const phase = phaseOf(copy);
@@ -133,7 +103,7 @@ function blocksFor(f: Frame): Block[] {
   // The copy ends a gap before the first drawn action.
   const end = actionsStart(f, ACTION_R) - 12;
   if (phase === 'locked') {
-    return lockedBlocks(f);
+    return [lockedStatusBlock(f, { design: DESIGN, size: 15, lockSize: 20, textX: PAD + 34 })];
   }
   if (phase === 'updating') {
     return [

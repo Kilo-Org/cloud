@@ -496,13 +496,20 @@ describe('login-screen idle form', () => {
     renderer.unmount();
   });
 
-  it('centers the column vertically on tall viewports', async () => {
+  it('anchors the column from the top on tall viewports so the legal footer can ground', async () => {
     const renderer = await mountLoginScreen();
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('items-center');
-    expect(content).toContain('justify-center');
+    expect(content).not.toContain('justify-center');
+    expect(content).toContain('flex-grow');
+    expect(content).toContain('gap-5');
+    expect(content).toContain('pt-6');
+    expect(content).toContain('pb-4');
+
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
 
     renderer.unmount();
   });
@@ -764,7 +771,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
   });
 
-  it('renders no duplicate browser sign-in button and centers the sign-in composition on tall viewports', async () => {
+  it('renders no duplicate browser sign-in button and anchors the sign-in composition on tall viewports', async () => {
     const renderer = await mountLoginScreen();
 
     expect(findByType(renderer.root, 'Button')).toHaveLength(0);
@@ -772,13 +779,17 @@ describe('login-screen sign-in layout hierarchy', () => {
     const idle = findByType(renderer.root, 'IdleAuth');
     expect(idle).toHaveLength(1);
     const formWrapper = idle[0]?.parent;
-    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3');
+    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
     expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('flex-grow');
-    expect(content).toContain('justify-center');
+    expect(content).toContain('gap-5');
+    expect(content).toContain('pt-6');
+    expect(content).toContain('pb-4');
+    expect(content).not.toContain('justify-center');
+    expect(content).not.toContain('pb-8');
 
     renderer.unmount();
   });
@@ -823,8 +834,11 @@ describe('login-screen sign-in layout hierarchy', () => {
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('gap-2');
     expect(content).not.toMatch(/\bgap-6\b/);
+    expect(content).not.toMatch(/\bgap-5\b/);
     expect(content).toContain('pt-1');
     expect(content).toContain('pb-1');
+    expect(content).not.toContain('pt-6');
+    expect(content).not.toContain('pb-4');
     expect(content).not.toContain('pb-8');
     expect(content).not.toMatch(/\bjustify-/);
 
@@ -838,6 +852,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     const idle = findByType(renderer.root, 'IdleAuth')[0];
     expect(idle?.props.compact).toBe(true);
     expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3');
+    expect(String(idle?.parent?.props.className)).not.toContain('flex-1');
 
     renderer.unmount();
   });

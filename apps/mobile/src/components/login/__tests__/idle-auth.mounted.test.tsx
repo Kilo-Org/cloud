@@ -255,7 +255,9 @@ function legalLinkRow(root: I): I {
 function mainColumn(root: I): I {
   const columns = root.findAll(
     n =>
-      typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === 'gap-6'
+      typeof n.type === 'string' &&
+      (n.type as string) === 'View' &&
+      n.props.className === 'flex-1 gap-6'
   );
   expect(columns).toHaveLength(1);
   return columns[0] as I;
@@ -1537,13 +1539,13 @@ describe('IdleAuth sign-in hierarchy', () => {
       );
       const className = String(linkLabel.props.className);
       expect(className).toContain('text-ink2');
-      expect(className).not.toContain('underline');
+      expect(className).toContain('underline');
       expect(className).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
     }
 
     // Entering an address promotes Continue in place; the tertiary links keep
-    // their subdued ink and un-underlined treatment instead of competing for
-    // the accent.
+    // their subdued ink and underlined treatment instead of competing for the
+    // accent.
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
     });
@@ -1559,6 +1561,34 @@ describe('IdleAuth sign-in hierarchy', () => {
     });
   });
 
+  it('grounds the legal footer on tall viewports, leaves it in flow when compact, and underlines both links', async () => {
+    const tall = await mountIdleAuth(vi.fn<StartFn>());
+    expect(mainColumn(tall.root).props.className).toBe('flex-1 gap-6');
+    const tallFooter = legalCaption(tall.root).parent;
+    expect(tallFooter?.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto'
+    );
+    expect(tallFooter?.parent?.props.className).toBe('flex-1 gap-6');
+    for (const link of linkPressables(tall.root)) {
+      expect(String(labelText(link).props.className)).toContain('underline');
+    }
+    const moreLabel = labelText(findButton(tall.root, 'More sign-in options'));
+    expect(String(moreLabel.props.className)).not.toContain('underline');
+
+    const compact = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
+    const compactFooter = legalCaption(compact.root).parent;
+    expect(compactFooter?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(compactFooter?.parent?.props.className).toBe('gap-3');
+    for (const link of linkPressables(compact.root)) {
+      expect(String(labelText(link).props.className)).toContain('underline');
+    }
+
+    act(() => {
+      tall.unmount();
+      compact.unmount();
+    });
+  });
+
   it('groups the legal footer below the sign-in controls while keeping field-to-Continue spacing intact', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const column = mainColumn(renderer.root);
@@ -1567,9 +1597,9 @@ describe('IdleAuth sign-in hierarchy', () => {
       throw new Error('expected sign-in controls and legal footer groups');
     }
 
-    expect(column.props.className).toBe('gap-6');
+    expect(column.props.className).toBe('flex-1 gap-6');
     expect(controls.props.className).toBe('gap-4');
-    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto');
 
     const field = renderer.root.findByType('FormField');
     const below = belowFieldBlock(renderer.root);
@@ -1710,6 +1740,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     for (const link of linkPressables(renderer.root)) {
       expect(String(link.props.className)).toContain(LEGAL_LINK_BOX_CLASS);
       expect(boxDp(String(link.props.className)).height).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
+      expect(String(labelText(link).props.className)).toContain('underline');
     }
 
     act(() => {

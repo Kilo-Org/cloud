@@ -175,6 +175,80 @@ describe('createSessionSyncCaller', () => {
     expect(mockGetResourceDelegationAuthority).toHaveBeenCalledTimes(1);
   });
 
+  it('reuses a valid cached grant across requests while re-checking authority each time', async () => {
+    const user = makeUser();
+    mockGetResourceDelegationAuthority.mockResolvedValue({
+      user,
+      credentialKind: 'human-api',
+    });
+    fetchSpy.mockResolvedValue(grantResponse(user.id, { token: 'cross-request-grant' }));
+
+    const first = await createSessionSyncCaller(
+      context(user, { headersList: new Headers() }),
+      ORG_ID
+    );
+    const second = await createSessionSyncCaller(
+      context(user, { headersList: new Headers() }),
+      ORG_ID
+    );
+
+    expect(first).toEqual({ authorization: bearer('cross-request-grant') });
+    expect(second).toEqual(first);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mockGetResourceDelegationAuthority).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reuse a grant that is about to expire', async () => {
+    const user = makeUser();
+    mockGetResourceDelegationAuthority.mockResolvedValue({
+      user,
+      credentialKind: 'human-api',
+    });
+    fetchSpy
+      .mockResolvedValueOnce(
+        grantResponse(user.id, { token: 'expiring-grant', expiresInSeconds: 10 })
+      )
+      .mockResolvedValueOnce(grantResponse(user.id, { token: 'fresh-grant' }));
+
+    await expect(
+      createSessionSyncCaller(context(user, { headersList: new Headers() }), undefined)
+    ).resolves.toEqual({ authorization: bearer('expiring-grant') });
+    await expect(
+      createSessionSyncCaller(context(user, { headersList: new Headers() }), undefined)
+    ).resolves.toEqual({ authorization: bearer('fresh-grant') });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not share cached grants across device sessions', async () => {
+    const user = makeUser();
+    const firstSession = '00000000-0000-4000-8000-000000000801';
+    const secondSession = '00000000-0000-4000-8000-000000000802';
+    mockGetResourceDelegationAuthority
+      .mockResolvedValueOnce({
+        user,
+        credentialKind: 'device-access',
+        expiresAt: nowSeconds() + 300,
+        deviceSessionId: firstSession,
+      })
+      .mockResolvedValueOnce({
+        user,
+        credentialKind: 'device-access',
+        expiresAt: nowSeconds() + 300,
+        deviceSessionId: secondSession,
+      });
+    fetchSpy
+      .mockResolvedValueOnce(grantResponse(user.id, { token: 'first-device-grant' }))
+      .mockResolvedValueOnce(grantResponse(user.id, { token: 'second-device-grant' }));
+
+    await expect(
+      createSessionSyncCaller(context(user, { headersList: new Headers() }), undefined)
+    ).resolves.toEqual({ authorization: bearer('first-device-grant') });
+    await expect(
+      createSessionSyncCaller(context(user, { headersList: new Headers() }), undefined)
+    ).resolves.toEqual({ authorization: bearer('second-device-grant') });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('caches grants per organization', async () => {
     const user = makeUser();
     mockGetResourceDelegationAuthority.mockResolvedValue({

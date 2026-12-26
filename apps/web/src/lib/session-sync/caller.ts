@@ -7,7 +7,11 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import jwt from 'jsonwebtoken';
 import { getResourceDelegationAuthority } from '@/lib/auth/resource-delegation';
-import { exchangeSessionSyncGrant, type SessionSyncCaller } from '@/lib/session-sync/client';
+import {
+  exchangeSessionSyncGrant,
+  type SessionSyncCaller,
+  type SessionSyncGrant,
+} from '@/lib/session-sync/client';
 
 /** The Worker grant lasts at most this long; the exchange credential only needs to reach it. */
 const EXCHANGE_CREDENTIAL_TTL_SECONDS = 5 * 60;
@@ -24,12 +28,61 @@ type ExchangeSource = {
   deviceSessionId?: string;
 };
 
-// createTRPCContext supplies a new Headers object per request. Weak keys keep this memo within
-// that request, including concurrent members of a tRPC batch.
+/** Refresh before the Worker stops accepting the grant, absorbing clock skew and slow requests. */
+const GRANT_REUSE_MARGIN_MS = 30_000;
+/** Bounds per-instance memory; eviction only costs an extra exchange on a busy instance. */
+const MAX_CACHED_GRANTS = 5_000;
+
+type CachedGrant = { token: string; expiresAtMs: number };
+
+// The exchange endpoint is limited to 60 calls/min per account and 120/min per shared egress IP,
+// far below the data routes, and grants stay valid for five minutes. Reuse a verified user's
+// grant across requests while it remains usable; the Worker's own five-minute bound still applies
+// to revocations.
+const grantsByKey = new Map<string, CachedGrant>();
+// Concurrent requests for the same identity on this instance share one exchange.
+const pendingGrants = new Map<string, Promise<string>>();
+
+// createTRPCContext supplies a new Headers object per request. Weak keys keep the per-request
+// authority resolution memo within that request, including concurrent members of a tRPC batch.
 const tokensByRequest = new WeakMap<Headers, Map<string, Promise<string>>>();
 
 function tokenKey(userId: string, organizationId: string | undefined): string {
   return `${userId}\u0000${organizationId ?? ''}`;
+}
+
+function grantKey(source: ExchangeSource, organizationId: string | undefined): string {
+  return [
+    source.user.id,
+    organizationId ?? '',
+    source.credentialKind,
+    source.deviceSessionId ?? '',
+  ].join('\u0000');
+}
+
+function readCachedGrant(key: string, nowMs: number): CachedGrant | undefined {
+  const cached = grantsByKey.get(key);
+  if (cached === undefined) return undefined;
+  if (cached.expiresAtMs - GRANT_REUSE_MARGIN_MS <= nowMs) {
+    grantsByKey.delete(key);
+    return undefined;
+  }
+  // Refresh insertion order so bounded eviction drops the least recently used grant.
+  grantsByKey.delete(key);
+  grantsByKey.set(key, cached);
+  return cached;
+}
+
+function storeCachedGrant(key: string, grant: SessionSyncGrant, nowMs: number): void {
+  const expiresAtMs = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs - GRANT_REUSE_MARGIN_MS <= nowMs) return;
+  grantsByKey.delete(key);
+  grantsByKey.set(key, { token: grant.token, expiresAtMs });
+  while (grantsByKey.size > MAX_CACHED_GRANTS) {
+    const oldest = grantsByKey.keys().next().value;
+    if (oldest === undefined) break;
+    grantsByKey.delete(oldest);
+  }
 }
 
 async function resolveExchangeSource(
@@ -109,15 +162,31 @@ async function exchangeGrantToken(
   organizationId: string | undefined
 ): Promise<string> {
   const source = await resolveExchangeSource(ctx, organizationId);
-  const credential = await mintExchangeCredential(source);
-  const grant = await exchangeSessionSyncGrant(credential, organizationId);
-  return grant.token;
+  const key = grantKey(source, organizationId);
+  const cached = readCachedGrant(key, Date.now());
+  if (cached !== undefined) return cached.token;
+  const pending = pendingGrants.get(key);
+  if (pending !== undefined) return await pending;
+
+  const exchange = (async () => {
+    const credential = await mintExchangeCredential(source);
+    const grant = await exchangeSessionSyncGrant(credential, organizationId);
+    storeCachedGrant(key, grant, Date.now());
+    return grant.token;
+  })();
+  pendingGrants.set(key, exchange);
+  try {
+    return await exchange;
+  } finally {
+    if (pendingGrants.get(key) === exchange) pendingGrants.delete(key);
+  }
 }
 
 /**
- * Mints a short-lived server-side Kilo credential and exchanges it for a session-sync Worker grant.
- * The caller's presented credential is never forwarded to the Worker: web auth has already verified
- * it, and the Worker's data routes accept only sync grants or session-sync UTS tokens.
+ * Mints a short-lived server-side Kilo credential and exchanges it for a session-sync Worker grant,
+ * reusing the grant across requests while it stays valid. The caller's presented credential is
+ * never forwarded to the Worker: web auth has already verified it, and the Worker's data routes
+ * accept only sync grants or session-sync UTS tokens.
  */
 export async function createSessionSyncCaller(
   ctx: SessionSyncCallerContext,

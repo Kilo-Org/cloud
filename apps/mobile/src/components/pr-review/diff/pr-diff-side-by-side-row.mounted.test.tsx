@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { HunkSideBySideHeader, SideBySideRow } from './pr-diff-side-by-side-row';
+import { DIFF_GUTTER_WIDTH } from './diff-font-metrics';
 import { escapeBidiControls } from '@/lib/bidi';
 import { MUTED_COLOR, tokenColorFor } from '@/lib/pr-review/diff/syntax-colors';
 import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
@@ -215,7 +216,13 @@ describe('SideBySideRow gutter alignment', () => {
       }
       expect(gutter.props.className).toContain('justify-start');
       expect(gutter.props.className).not.toContain('justify-center');
+      expect((gutter.props.style as { width: number }).width).toBe(DIFF_GUTTER_WIDTH);
       expect((gutter.props.style as { paddingTop: number }).paddingTop).toBe(2);
+      const code = children[1];
+      if (code === undefined) {
+        throw new Error('the column rendered without a code container');
+      }
+      expect((code.props.style as { paddingVertical: number }).paddingVertical).toBe(2);
     }
   });
 });

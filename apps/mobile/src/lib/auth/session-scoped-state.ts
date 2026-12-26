@@ -60,6 +60,7 @@ import { clearRecentPrsCollectionCache } from '@/lib/system-search-collect';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
+import { clearTodoStarts } from '@/lib/todos/todo-start-store';
 
 /**
  * Dismiss every delivered OS notification. The call starts at once and never
@@ -299,6 +300,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // even when the durable delete is behind a locked keychain.
     clearRecentPrsCollectionCache,
     clearViewedFiles,
+    // An in-flight to-do start must not keep its admission or publish a stale
+    // toast, haptic, or navigation to the next account or a signing-out user.
+    clearTodoStarts,
     // Cross-account separation for the retained PR discussion conversation: the
     // sign-in account switch and the sign-out clear it with the other
     // account-scoped members. Within one account, the organization component of

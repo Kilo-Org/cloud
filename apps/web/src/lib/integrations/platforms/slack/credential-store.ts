@@ -64,6 +64,24 @@ export type SealedSlackCredential = {
 
 type ObservedSlackCredential = { id: string; credentialVersion: number } | undefined;
 
+/**
+ * The owner is part of the encryption AAD, so it must be the exclusive owner recorded
+ * on the integration. `platform_integrations_owner_check` guarantees exactly one is
+ * set; anything else is corrupt data and is skipped rather than guessed at.
+ */
+export function readSlackCredentialOwner(integration: {
+  owned_by_organization_id: string | null;
+  owned_by_user_id: string | null;
+}): SlackCredentialOwner | null {
+  if (integration.owned_by_organization_id && !integration.owned_by_user_id) {
+    return { type: 'org', id: integration.owned_by_organization_id };
+  }
+  if (integration.owned_by_user_id && !integration.owned_by_organization_id) {
+    return { type: 'user', id: integration.owned_by_user_id };
+  }
+  return null;
+}
+
 /** The integration's credential row as an unlocked read sees it, before any lock. */
 async function readObservedSlackCredential(
   integrationId: string,

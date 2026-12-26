@@ -45,6 +45,7 @@ import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/sla
 import {
   decryptSlackBotToken,
   getSlackCredentialByIntegrationId,
+  readSlackCredentialOwner,
 } from '@/lib/integrations/platforms/slack/credential-store';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -103,19 +104,6 @@ function parseArgs(): {
   }
 
   return { integrationId, execute, confirmMissingKey };
-}
-
-function readOwner(integration: {
-  owned_by_organization_id: string | null;
-  owned_by_user_id: string | null;
-}): SlackCredentialOwner | null {
-  if (integration.owned_by_organization_id && !integration.owned_by_user_id) {
-    return { type: 'org', id: integration.owned_by_organization_id };
-  }
-  if (integration.owned_by_user_id && !integration.owned_by_organization_id) {
-    return { type: 'user', id: integration.owned_by_user_id };
-  }
-  return null;
 }
 
 /** Separates "this ciphertext is broken" from "we cannot read it right now". */
@@ -222,7 +210,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const owner = readOwner(integration);
+  const owner = readSlackCredentialOwner(integration);
   const workspaceId =
     integration.platform_installation_id ?? integration.platform_account_id ?? '(none)';
 

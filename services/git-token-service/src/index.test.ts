@@ -21,6 +21,7 @@ const serviceMocks = vi.hoisted(() => ({
   getRepositoryOnlyToken: vi.fn(),
   getTokenForRepositoryIds: vi.fn(),
   getRepositoryOnlyTokenForRepositoryIds: vi.fn(),
+  resolveSessionRepositoryPermissions: vi.fn(),
   refreshInstallationAccountLoginIfDue: vi.fn(),
   selectUserAuthorization: vi.fn(),
   findGitLabIntegration: vi.fn(),
@@ -62,6 +63,7 @@ vi.mock('./github-token-service.js', async importOriginal => ({
     getRepositoryOnlyToken = serviceMocks.getRepositoryOnlyToken;
     getTokenForRepositoryIds = serviceMocks.getTokenForRepositoryIds;
     getRepositoryOnlyTokenForRepositoryIds = serviceMocks.getRepositoryOnlyTokenForRepositoryIds;
+    resolveSessionRepositoryPermissions = serviceMocks.resolveSessionRepositoryPermissions;
     refreshInstallationAccountLoginIfDue = serviceMocks.refreshInstallationAccountLoginIfDue;
   },
 }));
@@ -148,7 +150,10 @@ import gitTokenServiceWorker, {
   type RedeemGitHubSessionCapabilityParams,
   type RedeemGitLabSessionCapabilityParams,
 } from './index.js';
-import { GitHubTokenGenerationError } from './github-token-service.js';
+import {
+  GitHubRepositoryPermissionsUnavailableError,
+  GitHubTokenGenerationError,
+} from './github-token-service.js';
 import { GitHubInstallationAccessDeniedError } from './installation-lookup-service.js';
 import { GitHubSessionCapabilityCodec } from './github-session-capability.js';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -2042,6 +2047,13 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       vi.fn(async (input: string) => {
         const url = new URL(input);
         if (url.pathname === '/repos/acme/repo') return Response.json(repository);
+        if (url.pathname === '/repos/acme/sibling')
+          return Response.json({
+            ...repository,
+            id: 202,
+            node_id: 'R_fixture_b',
+            name: 'sibling',
+          });
         if (url.pathname.endsWith('/token/scoped'))
           return Response.json({
             token: 'scoped-user-token',
@@ -3340,6 +3352,38 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     });
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledOnce();
+  });
+
+  it('reports unavailable repository permissions when a multi-repository task token cannot be narrowed', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      taskScope,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+    expect(issued.source).toBe('installation');
+    serviceMocks.getToken.mockResolvedValueOnce('installation-wide-token');
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
+      })
+    ).resolves.toEqual({ success: false, reason: 'repository_permissions_unavailable' });
+    expect(serviceMocks.getRepositoryOnlyTokenForRepositoryIds).toHaveBeenCalledWith(
+      '123',
+      [101, 202],
+      'standard',
+      null
+    );
+    expect(serviceMocks.getTokenForRepositoryIds).not.toHaveBeenCalled();
   });
 
   it.each([

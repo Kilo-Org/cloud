@@ -82,6 +82,7 @@ export async function resolveFindingRepository(params: {
         'X-GitHub-Api-Version': '2022-11-28',
         'User-Agent': 'cloudflare-security-auto-analysis',
       },
+      redirect: 'manual',
     }
   );
   if (await isRateLimited(response)) throw new RetryableGitHubRepositoryError(response.status);

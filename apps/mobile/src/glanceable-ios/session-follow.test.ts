@@ -767,6 +767,23 @@ describe('syncFollowedSessionCards', () => {
     );
   });
 
+  it('redraws when a shared content-state field changes', () => {
+    followSession(RUNNING, CTX, NOW);
+    const [card] = mocks.instances;
+    if (card === undefined) {
+      throw new Error('expected a card');
+    }
+    card.props = { ...card.props, sessionId: 'session-stale' };
+
+    syncFollowedSessionCards([RUNNING], NOW + 60_000);
+
+    expect(card.update).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
   it('ends a finished session with the Finished content for 15 minutes', () => {
     followSession(RUNNING, CTX, NOW);
     const [card] = mocks.instances;

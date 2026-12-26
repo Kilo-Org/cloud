@@ -106,6 +106,15 @@ const sessionLiveActivityContentStateShape = {
 const sessionLiveActivityContentStateShapeSchema = z.object(sessionLiveActivityContentStateShape);
 
 /**
+ * The content-state field names in schema order. Consumers that compare or
+ * project a state read this list instead of mirroring the shape, so a new field
+ * participates everywhere without a second edit.
+ */
+export const SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS = Object.keys(
+  sessionLiveActivityContentStateShape
+) as readonly (keyof typeof sessionLiveActivityContentStateShape)[];
+
+/**
  * `awaitingPermission` states that Approve can answer the waiting request, and
  * `approvalKey` names that request. They answer one question, so a payload that
  * sets one without the other describes a card that cannot exist: Approve with

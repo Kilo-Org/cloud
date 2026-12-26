@@ -109,3 +109,31 @@ export const SLACK_DISCONNECT_UNCONFIRMED_MESSAGE =
  */
 export const SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE =
   'Kilo could not read the Slack access saved for this connection. Contact support to finish disconnecting it.';
+
+/**
+ * GitHub App install return-outcome refusals that another install attempt
+ * cannot resolve. Shared so web and mobile offer the same non-retryable Back
+ * action instead of reopening an install that will fail again.
+ */
+const GITHUB_APP_INSTALL_NON_RETRYABLE_ERROR_CODES = [
+  'install_state_user_mismatch',
+  'not_installation_admin',
+  'installation_already_claimed',
+  'shared_installation_disabled',
+  'incompatible_workflow',
+  'installation_unavailable',
+  'multiple_installations_disabled',
+  'installation_start_refused',
+] as const;
+
+type GitHubAppInstallNonRetryableErrorCode =
+  (typeof GITHUB_APP_INSTALL_NON_RETRYABLE_ERROR_CODES)[number];
+
+export function isGitHubAppInstallNonRetryableErrorCode(
+  error: string | undefined
+): error is GitHubAppInstallNonRetryableErrorCode {
+  return (
+    error !== undefined &&
+    (GITHUB_APP_INSTALL_NON_RETRYABLE_ERROR_CODES as readonly string[]).includes(error)
+  );
+}

@@ -10,7 +10,7 @@ vi.mock('expo-secure-store', () => ({
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 describe('formatTrustedImageHost', () => {
   it('keys a plain HTTPS host by its lowercased hostname', () => {

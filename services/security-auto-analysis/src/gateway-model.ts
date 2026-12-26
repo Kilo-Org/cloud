@@ -51,6 +51,7 @@ async function fetchCatalogModel(
 ): Promise<CatalogModel | null> {
   const response = await fetch(`${connection.backendBaseUrl}/api/openrouter/models`, {
     headers: { ...connection.headers, Authorization: `Bearer ${connection.authToken}` },
+    redirect: 'manual',
     signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
   });
   if (!response.ok) {

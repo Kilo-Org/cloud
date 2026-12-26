@@ -34,6 +34,36 @@ describe('domainIsRestrictedFromStytchFreeCredits', () => {
     expect(result).toBe(false);
   });
 
+  test('should return false for fake_devonly', async () => {
+    const user = await insertTestUser({
+      google_user_email: `test-${Math.random()}@example.com`,
+      hosted_domain: hosted_domain_specials.fake_devonly,
+    });
+
+    const result = await domainIsRestrictedFromStytchFreeCredits(user);
+    expect(result).toBe(false);
+  });
+
+  test('should return true for missing hosted_domain without querying', async () => {
+    const user = await insertTestUser({
+      google_user_email: `missing-${Math.random()}@example.com`,
+      hosted_domain: null,
+    });
+
+    const result = await domainIsRestrictedFromStytchFreeCredits(user);
+    expect(result).toBe(true);
+  });
+
+  test('should return true for empty hosted_domain without querying', async () => {
+    const user = await insertTestUser({
+      google_user_email: `empty-${Math.random()}@example.com`,
+      hosted_domain: '',
+    });
+
+    const result = await domainIsRestrictedFromStytchFreeCredits(user);
+    expect(result).toBe(true);
+  });
+
   test('should return false when domain has 5 or fewer users', async () => {
     const domain = `smallcompany-${Math.random()}.co.uk`; //might as well check nested TLDs
 
@@ -72,6 +102,25 @@ describe('domainIsRestrictedFromStytchFreeCredits', () => {
 
     const result = await domainIsRestrictedFromStytchFreeCredits(testUser);
     expect(result).toBe(true); // 6 total users (5 + 1) should be restricted
+  });
+
+  test('should return true and stop once the domain exceeds 6 users', async () => {
+    const domain = `hugecompany-${Math.random()}.com`;
+
+    for (let i = 0; i < 12; i++) {
+      await insertTestUser({
+        google_user_email: `user${i}-${Math.random()}@${domain}`,
+        hosted_domain: domain,
+      });
+    }
+
+    const testUser = await insertTestUser({
+      google_user_email: `testuser-${Math.random()}@${domain}`,
+      hosted_domain: domain,
+    });
+
+    const result = await domainIsRestrictedFromStytchFreeCredits(testUser);
+    expect(result).toBe(true);
   });
 
   test('should actually handle domains and not postfixes', async () => {

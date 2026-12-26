@@ -51,6 +51,9 @@ type CustomTooltipProps = {
   active?: boolean;
   payload?: TooltipPayload[];
   label?: string;
+  splitByOwnership: boolean;
+  singleLabel: string;
+  singleTextClass: string;
 };
 
 function getOwnershipLabel(ownershipType: string | undefined): string {
@@ -122,6 +125,62 @@ function TooltipSeriesDetails({ series }: { series: TooltipSeries }) {
   );
 }
 
+function CustomTooltip({
+  active,
+  payload,
+  label,
+  splitByOwnership,
+  singleLabel,
+  singleTextClass,
+}: CustomTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+  const d = payload[0]?.payload;
+  if (!d) return null;
+
+  return (
+    <div className="bg-background rounded-lg border p-3 shadow-sm">
+      <p className="text-sm font-medium">{label}</p>
+      <div className="mt-2 space-y-2">
+        {splitByOwnership ? (
+          <>
+            <TooltipSeriesDetails
+              series={{
+                label: 'Personal',
+                colorClassName: 'text-blue-600',
+                avg: d.personalAvg,
+                p50: d.personalP50,
+                p95: d.personalP95,
+                count: d.personalCount,
+              }}
+            />
+            <TooltipSeriesDetails
+              series={{
+                label: 'Organizations',
+                colorClassName: 'text-emerald-600',
+                avg: d.organizationAvg,
+                p50: d.organizationP50,
+                p95: d.organizationP95,
+                count: d.organizationCount,
+              }}
+            />
+          </>
+        ) : (
+          <TooltipSeriesDetails
+            series={{
+              label: singleLabel,
+              colorClassName: singleTextClass,
+              avg: d.singleAvg,
+              p50: d.singleP50,
+              p95: d.singleP95,
+              count: d.singleCount,
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function CodeReviewWaitTimeChart({
   data,
   splitByOwnership,
@@ -145,55 +204,6 @@ export function CodeReviewWaitTimeChart({
   const description = filteredSeriesLabel
     ? `Created to started; respects current filters (${filteredSeriesLabel})`
     : 'Created to started; respects current filters';
-
-  const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
-    if (!active || !payload || payload.length === 0) return null;
-    const d = payload[0]?.payload;
-    if (!d) return null;
-
-    return (
-      <div className="bg-background rounded-lg border p-3 shadow-sm">
-        <p className="text-sm font-medium">{label}</p>
-        <div className="mt-2 space-y-2">
-          {splitByOwnership ? (
-            <>
-              <TooltipSeriesDetails
-                series={{
-                  label: 'Personal',
-                  colorClassName: 'text-blue-600',
-                  avg: d.personalAvg,
-                  p50: d.personalP50,
-                  p95: d.personalP95,
-                  count: d.personalCount,
-                }}
-              />
-              <TooltipSeriesDetails
-                series={{
-                  label: 'Organizations',
-                  colorClassName: 'text-emerald-600',
-                  avg: d.organizationAvg,
-                  p50: d.organizationP50,
-                  p95: d.organizationP95,
-                  count: d.organizationCount,
-                }}
-              />
-            </>
-          ) : (
-            <TooltipSeriesDetails
-              series={{
-                label: singleLabel,
-                colorClassName: singleTextClass,
-                avg: d.singleAvg,
-                p50: d.singleP50,
-                p95: d.singleP95,
-                count: d.singleCount,
-              }}
-            />
-          )}
-        </div>
-      </div>
-    );
-  };
 
   if (chartData.length === 0) {
     return (
@@ -236,7 +246,15 @@ export function CodeReviewWaitTimeChart({
                   style: { fontSize: 12 },
                 }}
               />
-              <Tooltip content={<CustomTooltip />} />
+              <Tooltip
+                content={
+                  <CustomTooltip
+                    splitByOwnership={splitByOwnership}
+                    singleLabel={singleLabel}
+                    singleTextClass={singleTextClass}
+                  />
+                }
+              />
               <Legend />
 
               {splitByOwnership ? (

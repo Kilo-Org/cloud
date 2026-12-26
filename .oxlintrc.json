@@ -11,6 +11,10 @@
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
     },
+    {
+      "name": "error-narrowing",
+      "specifier": "./tools/oxlint/error-narrowing/index.ts"
+    },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
       "name": "new-tab-noopener",
@@ -19,6 +23,10 @@
     {
       "name": "service-fetch-deadline",
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
+    },
+    {
+      "name": "service-response-body",
+      "specifier": "./tools/oxlint/service-response-body/index.ts"
     },
     {
       "name": "fetch-response-body",
@@ -31,6 +39,14 @@
     {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "trpc-error-envelope",
+      "specifier": "./tools/oxlint/trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "no-nested-component",
+      "specifier": "./tools/oxlint/no-nested-component/index.ts"
     }
   ],
   "options": {
@@ -189,7 +205,11 @@
     {
       // Credentialed fetches must refuse redirects. Tests and fixtures build fake
       // credentials and transports, so the rule stays off for those trees.
-      "files": ["packages/**/*.ts", "services/uts/src/**/*.ts"],
+      "files": [
+        "packages/**/*.ts",
+        "services/uts/src/**/*.ts",
+        "services/security-auto-analysis/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -270,6 +290,24 @@
       }
     },
     {
+      // An Error-only instanceof guard misses DOMException timeout and abort errors
+      // where DOMException is not an Error subclass, so name checks must accept both.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "error-narrowing/no-error-only-abort-timeout-check": "error"
+      }
+    },
+    {
       // New-tab links and popups must keep noopener and noreferrer so opened
       // pages cannot reach window.opener. Tests and fixtures exercise invalid
       // shapes and stay outside this rule.
@@ -293,6 +331,31 @@
       }
     },
     {
+      // SQL LIKE/ILIKE patterns must escape `%`, `_` and `\` in user input so
+      // literal search terms match literally instead of acting as wildcards.
+      // Tests and fixtures exercise invalid pattern shapes, and the end-of-life
+      // kiloclaw router is excluded because repository tooling may not edit it.
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "drizzle/require-escaped-like-pattern": "error"
+      }
+    },
+    {
       // Icon-only buttons must expose an accessible name so assistive
       // technology can announce their purpose. End-of-life product trees are
       // excluded because repository tooling may not edit them.
@@ -304,6 +367,32 @@
       ],
       "rules": {
         "a11y-button-name/require-accessible-name": "error"
+      }
+    },
+    {
+      // Components defined inside another function get a new identity on every
+      // render, so React unmounts and remounts them instead of updating. Tests,
+      // fixtures, and end-of-life Kiloclaw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
+      ],
+      "rules": {
+        "no-nested-component/no-nested-component": "error"
       }
     },
     {
@@ -322,6 +411,25 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // Outbound fetch responses in the git-token-service must be read through
+      // bounded stream helpers so a large or slow upstream body cannot buffer
+      // unbounded bytes.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-response-body/no-unbounded-body-read": "error"
       }
     },
     {
@@ -359,6 +467,29 @@
       ],
       "rules": {
         "no-abort-signal-timeout/no-abort-signal-timeout": "error"
+      }
+    },
+    {
+      // Shared observability and cloud-agent-next error classifiers must read
+      // tRPC client errors through the dual-envelope helpers instead of direct
+      // `.data` or `.shape.data` reads. Tests and fixtures exercise invalid
+      // shapes and stay outside this rule.
+      "files": [
+        "packages/web-shared/src/lib/observability/**/*.ts",
+        "apps/web/src/lib/cloud-agent-next/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "trpc-error-envelope/require-shape-aware-reader": "error"
       }
     },
     {

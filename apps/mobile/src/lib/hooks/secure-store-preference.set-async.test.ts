@@ -15,8 +15,10 @@ vi.mock('expo-secure-store', () => ({ getItemAsync, setItemAsync, deleteItemAsyn
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
-const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+const { announcingToastError } = vi.hoisted(() => ({ announcingToastError: vi.fn() }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: announcingToastError },
+}));
 
 // The retrying read imports @/lib/config, whose real module needs the app's
 // baked build `extra` and cannot load under Vitest. The stub answers the whole
@@ -43,7 +45,7 @@ function booleanStore() {
 beforeEach(() => {
   getItemAsync.mockReset();
   setItemAsync.mockReset();
-  toastError.mockReset();
+  announcingToastError.mockReset();
 });
 
 describe('createSecureStorePreference setAsync', () => {
@@ -67,7 +69,7 @@ describe('createSecureStorePreference setAsync', () => {
     await expect(applying).resolves.toBe(false);
     expect(store.get()).toBe(false);
     expect(store.getRequested()).toBe(false);
-    expect(toastError).not.toHaveBeenCalled();
+    expect(announcingToastError).not.toHaveBeenCalled();
   });
 
   it('skips the disk write when clear() runs while it waits for a pending write', async () => {
@@ -107,7 +109,7 @@ describe('createSecureStorePreference setAsync', () => {
     // The reset explains the lost value, so the save-failure toast would blame
     // a write the sign-out already discarded.
     await expect(applying).resolves.toBe(false);
-    expect(toastError).not.toHaveBeenCalled();
+    expect(announcingToastError).not.toHaveBeenCalled();
     expect(store.get()).toBe(false);
   });
 

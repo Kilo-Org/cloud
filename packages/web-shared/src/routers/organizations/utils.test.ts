@@ -27,6 +27,7 @@ import {
   organizationRestAccessContext,
   requireLiveOrganizationForPlatformAdmin,
   resolveOrganizationAccess,
+  signedOrganizationIdFromContext,
   StaffRequestRefusal,
   type OrganizationAccessContext,
 } from './utils';
@@ -2430,6 +2431,22 @@ describe('organization credential binding', () => {
         signed.id.toUpperCase(),
       ])
     ).resolves.toBeUndefined();
+  });
+
+  test('resolves the signed organization from the canonical field before the deprecated one', () => {
+    const canonical = crypto.randomUUID();
+    const deprecated = crypto.randomUUID();
+    expect(signedOrganizationIdFromContext({})).toBeUndefined();
+    expect(signedOrganizationIdFromContext({ signedOrganizationId: canonical })).toBe(canonical);
+    expect(signedOrganizationIdFromContext({ utsSignedOrganizationId: deprecated })).toBe(
+      deprecated
+    );
+    expect(
+      signedOrganizationIdFromContext({
+        signedOrganizationId: canonical,
+        utsSignedOrganizationId: deprecated,
+      })
+    ).toBe(canonical);
   });
 
   test('a tenant-bound credential names its target on a procedure whose target is optional', () => {

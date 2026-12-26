@@ -7,6 +7,8 @@
  * wraps its body: telemetry must never throw into app code.
  */
 
+import { z } from 'zod';
+
 type TelemetryLevel = 'warning' | 'error';
 
 export type TelemetryEvent = {
@@ -33,21 +35,26 @@ export type TelemetryEvent = {
  */
 export const TELEMETRY_DESCRIPTION_KEY = 'kiloTelemetry';
 
-export type TelemetryDescription = {
-  fingerprint: readonly string[];
+// The self-description a typed domain error carries. Validated before use so a
+// hostile or half-built value can never reach the Sentry options. This schema
+// is the single source of truth for both validation and the exported type.
+export const TelemetryDescriptionSchema = z.looseObject({
+  fingerprint: z.array(z.string()).min(1).readonly(),
   /** Defaults to `error`. An expected, recoverable outcome declares `warning`. */
-  level?: TelemetryLevel;
+  level: z.enum(['warning', 'error']).optional(),
   /**
    * `none` keeps the query and mutation reporters quiet: the network layer
    * already recorded this answer (an error-status response, or a transport
    * failure it keeps as a breadcrumb), so a second record here would duplicate
    * it. Defaults to `event`.
    */
-  report?: 'event' | 'none';
-  tags?: Record<string, string | number | boolean>;
-  contexts?: Record<string, Record<string, unknown>>;
-  extra?: Record<string, unknown>;
-};
+  report: z.enum(['event', 'none']).optional(),
+  tags: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  contexts: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+  extra: z.record(z.string(), z.unknown()).optional(),
+});
+
+export type TelemetryDescription = z.infer<typeof TelemetryDescriptionSchema>;
 
 /**
  * Cap the React component stack before it rides in `extra`: a pathological

@@ -57,6 +57,7 @@ import {
   type InsightsRangeDays,
 } from '@/lib/coding-plans/admin-contract';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addAdminAuditMetadata,
@@ -265,7 +266,7 @@ function toCodingPlanSubscriptionView(subscription: CodingPlanSubscriptionRow) {
 
 function adminSubscriptionSearchFilter(search: string | undefined): SQL | undefined {
   if (!search) return undefined;
-  const pattern = `%${search}%`;
+  const pattern = `%${escapeLikePattern(search)}%`;
   return or(
     ilike(kilocode_users.id, pattern),
     ilike(kilocode_users.google_user_email, pattern),

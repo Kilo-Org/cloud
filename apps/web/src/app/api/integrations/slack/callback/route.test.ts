@@ -150,6 +150,18 @@ describe('GET /api/integrations/slack/callback', () => {
         '@/lib/integrations/slack-service'
       ).upsertSlackInstallation
     );
+    let rowVisibleAtAdapterSync: { platform_installation_id: string | null } | null = null;
+    setInstallation.mockImplementation(async () => {
+      // A separate connection sees the row only after the install transaction
+      // committed, so this observes the post-commit boundary directly.
+      const [row] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_user_id, USER_ID));
+      rowVisibleAtAdapterSync = row
+        ? { platform_installation_id: row.platform_installation_id }
+        : null;
+    });
     try {
       const state = await createProviderState();
       const response = await callSlackCallback(
@@ -158,9 +170,7 @@ describe('GET /api/integrations/slack/callback', () => {
 
       expectRedirectLocation(response, '/integrations/slack?success=installed');
       expect(setInstallation).toHaveBeenCalledWith(TEAM_ID, INSTALLATION);
-      expect(setInstallation.mock.invocationCallOrder[0]).toBeGreaterThan(
-        mockedUpsertSlackInstallation.mock.invocationCallOrder[0]!
-      );
+      expect(rowVisibleAtAdapterSync).toEqual({ platform_installation_id: TEAM_ID });
       const [stored] = await db
         .select()
         .from(platform_integrations)
@@ -249,25 +259,36 @@ describe('GET /api/integrations/slack/callback', () => {
   });
 
   test('completes the install when the post-commit adapter sync fails', async () => {
-    mockedUpsertSlackInstallation.mockResolvedValue({ id: 'integration-1' } as never);
+    await insertTestUser({ id: USER_ID });
+    mockedUpsertSlackInstallation.mockImplementation(
+      jest.requireActual<{ upsertSlackInstallation: typeof upsertSlackInstallation }>(
+        '@/lib/integrations/slack-service'
+      ).upsertSlackInstallation
+    );
     setInstallation.mockRejectedValue(new Error('adapter store unavailable'));
     const { captureException } = jest.requireMock<{ captureException: jest.Mock }>(
       '@sentry/nextjs'
     );
-    const state = await createProviderState();
+    try {
+      const state = await createProviderState();
 
-    const response = await callSlackCallback(
-      makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
-    );
+      const response = await callSlackCallback(
+        makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
+      );
 
-    expectRedirectLocation(response, '/integrations/slack?success=installed');
-    expect(setInstallation).toHaveBeenCalledWith(TEAM_ID, INSTALLATION);
-    expect(captureException).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'adapter store unavailable' }),
-      expect.objectContaining({
-        tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
-        extra: { stage: 'sync_adapter_installation' },
-      })
-    );
+      expectRedirectLocation(response, '/integrations/slack?success=installed');
+      expect(setInstallation).toHaveBeenCalledWith(TEAM_ID, INSTALLATION);
+      expect(setInstallation).toHaveBeenCalledTimes(3);
+      expect(captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'adapter store unavailable' }),
+        expect.objectContaining({
+          tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
+          extra: { stage: 'sync_adapter_installation', attempts: 3 },
+        })
+      );
+    } finally {
+      mockedUpsertSlackInstallation.mockReset();
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
+    }
   });
 });

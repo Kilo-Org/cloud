@@ -4,6 +4,7 @@ const mockEnsureMemberOrganizationAccess = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn();
 const mockUpsertSlackInstallation = jest.fn();
 const mockInvalidateSlackBotTokenCache = jest.fn();
+const mockReconcileSlackAdapterInstallation = jest.fn(async (..._args: unknown[]) => 'synced');
 const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
@@ -63,6 +64,8 @@ jest.mock('@/lib/integrations/slack-service', () => {
       integrationExisted: false,
       credential: {},
     })),
+    reconcileSlackAdapterInstallation: (...args: unknown[]) =>
+      mockReconcileSlackAdapterInstallation(...args),
     upsertSlackInstallation: (...args: unknown[]) => mockUpsertSlackInstallation(...args),
   };
 });
@@ -222,6 +225,14 @@ describe('handleSlackOAuthCallback organization authority', () => {
       'installed'
     );
     expect(mockInvalidateSlackBotTokenCache).toHaveBeenCalledWith('integration-1');
+    expect(mockReconcileSlackAdapterInstallation).toHaveBeenCalledWith(
+      'T123',
+      expect.objectContaining({
+        getInstallation: expect.any(Function),
+        setInstallation: expect.any(Function),
+        deleteInstallation: expect.any(Function),
+      })
+    );
   });
 
   it('does not invalidate a cached token when the installation write fails', async () => {

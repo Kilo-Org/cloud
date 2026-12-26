@@ -31,6 +31,10 @@ import {
 } from '@kilocode/app-shared/integrations-errors';
 import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
 import { SlackCredentialKeysetReadError } from '@/lib/integrations/platforms/slack/credential-keyset';
+import {
+  withInstallationServerLock,
+  withWorkspaceInstallationLock,
+} from '@/lib/integrations/oauth/workspace-installation-lock';
 import { captureException } from '@sentry/nextjs';
 
 export class SlackWorkspaceAlreadyConnectedError extends Error {
@@ -447,6 +451,8 @@ export const SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES = 256;
 type SlackBotTokenCacheEntry = {
   token: string;
   expiresAt: number;
+  credentialId?: string;
+  credentialVersion?: number;
 };
 
 // Map insertion order is the LRU order: a hit re-inserts the entry at the end,
@@ -473,16 +479,53 @@ function readSlackBotTokenCache(integrationId: string, owner: Owner): string | n
   return entry.token;
 }
 
+/**
+ * Read a cached token only when it belongs to the exact credential row and
+ * version read from Postgres. A reinstall on another instance bumps the row's
+ * `credential_version`, so this instance refuses its stale cached token and
+ * decrypts the current one instead.
+ */
+function readFreshSlackBotTokenCache(
+  integrationId: string,
+  owner: Owner,
+  credentialId: string,
+  credentialVersion: number
+): string | null {
+  if (typeof credentialId !== 'string' || typeof credentialVersion !== 'number') return null;
+  const key = slackBotTokenCacheKey(integrationId, owner);
+  const entry = slackBotTokenCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    slackBotTokenCache.delete(key);
+    return null;
+  }
+  if (entry.credentialId !== credentialId || entry.credentialVersion !== credentialVersion) {
+    // Another instance replaced the credential; the old token is unusable here.
+    slackBotTokenCache.delete(key);
+    return null;
+  }
+  slackBotTokenCache.delete(key);
+  slackBotTokenCache.set(key, entry);
+  return entry.token;
+}
+
 function writeSlackBotTokenCache(
   integrationId: string,
   owner: Owner,
   token: string,
-  expectedEpoch: number
+  expectedEpoch: number,
+  credentialId?: string,
+  credentialVersion?: number
 ): void {
   if (slackBotTokenCacheEpoch !== expectedEpoch) return;
   const key = slackBotTokenCacheKey(integrationId, owner);
   slackBotTokenCache.delete(key);
-  slackBotTokenCache.set(key, { token, expiresAt: Date.now() + SLACK_BOT_TOKEN_CACHE_TTL_MS });
+  slackBotTokenCache.set(key, {
+    token,
+    expiresAt: Date.now() + SLACK_BOT_TOKEN_CACHE_TTL_MS,
+    credentialId,
+    credentialVersion,
+  });
   while (slackBotTokenCache.size > SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES) {
     const oldest = slackBotTokenCache.keys().next().value;
     if (oldest === undefined) break;
@@ -562,7 +605,14 @@ export async function readSlackBotToken(
     // is live and the row is safe to remove.
     const token = await decryptSlackBotToken(credential, owner);
     if (!token) return { status: 'absent' };
-    writeSlackBotTokenCache(integration.id, owner, token, cacheEpoch);
+    writeSlackBotTokenCache(
+      integration.id,
+      owner,
+      token,
+      cacheEpoch,
+      credential.id,
+      credential.credential_version
+    );
     return { status: 'available', token };
   } catch (error) {
     if (error instanceof SlackCredentialKeysetReadError) throw error;
@@ -589,6 +639,297 @@ export async function readSlackBotToken(
 export async function getSlackBotToken(integration: PlatformIntegration): Promise<string | null> {
   const read = await readSlackBotToken(integration);
   return read.status === 'available' ? read.token : null;
+}
+
+/**
+ * The subset of a Chat SDK Slack installation that identifies which bot token
+ * serves a workspace. Stored installations may carry more fields from the adapter.
+ */
+export type SlackAdapterStoredInstallation = {
+  botToken: string;
+  botUserId?: string;
+  teamName?: string;
+  enterpriseId?: string;
+  isEnterpriseInstall?: boolean;
+};
+
+export type SlackAdapterInstallationStore = {
+  getInstallation: (installationId: string) => Promise<SlackAdapterStoredInstallation | null>;
+  setInstallation: (installationId: string, installation: SlackInstallation) => Promise<void>;
+  deleteInstallation: (installationId: string) => Promise<void>;
+};
+
+export type SlackAdapterSyncResult = 'synced' | 'removed' | 'unchanged';
+
+function isActiveSlackIntegration(integration: PlatformIntegration): boolean {
+  return (
+    integration.integration_status === INTEGRATION_STATUS.ACTIVE &&
+    integration.suspended_at === null
+  );
+}
+
+function activeSlackWorkspaceCondition(teamId: string) {
+  return and(
+    eq(platform_integrations.platform, PLATFORM.SLACK),
+    eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
+    isNull(platform_integrations.suspended_at),
+    recordsSlackWorkspaceCondition(teamId)
+  );
+}
+
+async function getActiveSlackIntegrationByTeamId(
+  teamId: string,
+  database: typeof db | DrizzleTransaction = db
+): Promise<PlatformIntegration | null> {
+  const [integration] = await database
+    .select()
+    .from(platform_integrations)
+    .where(activeSlackWorkspaceCondition(teamId))
+    .orderBy(
+      sql`${platform_integrations.platform_installation_id} IS NULL`,
+      platform_integrations.id
+    )
+    .limit(1);
+  return integration ?? null;
+}
+
+type SlackAdapterInstallationResolution =
+  | { status: 'ready'; installation: SlackInstallation }
+  | { status: 'absent' }
+  | { status: 'unresolved' };
+
+type SlackAdapterTarget =
+  | { kind: 'unresolved'; fingerprint: string }
+  | { kind: 'absent'; fingerprint: string }
+  | {
+      kind: 'ready';
+      fingerprint: string;
+      integration: PlatformIntegration;
+      owner: Owner;
+      credential: SlackOAuthCredential;
+      cacheEpoch: number;
+    };
+
+/**
+ * Identity of the Postgres state a Chat SDK installation was derived from. A
+ * reconciliation re-reads this identity after writing the adapter store and
+ * retries when a concurrent write changed Postgres in between.
+ */
+function slackAdapterTargetFingerprint(
+  integration: PlatformIntegration | null,
+  credential: SlackOAuthCredential | null
+): string {
+  if (!integration) return 'absent';
+  const metadata =
+    integration.metadata && typeof integration.metadata === 'object'
+      ? (integration.metadata as Record<string, unknown>)
+      : {};
+  return JSON.stringify([
+    integration.id,
+    integration.platform_account_login ?? null,
+    typeof metadata.bot_user_id === 'string' ? metadata.bot_user_id : null,
+    credential?.id ?? null,
+    credential?.credential_version ?? null,
+    credential?.revoked_at ?? null,
+    credential?.bot_user_id ?? null,
+    credential?.slack_enterprise_id ?? null,
+    credential?.is_enterprise_install === true,
+  ]);
+}
+
+async function readSlackAdapterTarget(
+  installationId: string,
+  database: typeof db | DrizzleTransaction
+): Promise<SlackAdapterTarget> {
+  const integration = await getActiveSlackIntegrationByTeamId(installationId, database);
+  if (!integration) return { kind: 'absent', fingerprint: 'absent' };
+
+  const owner = getOwnerFromInstallation(integration);
+  if (!owner) {
+    return {
+      kind: 'unresolved',
+      fingerprint: slackAdapterTargetFingerprint(integration, null),
+    };
+  }
+
+  // Read the credential row fresh instead of trusting the in-process token
+  // cache alone: another instance may have reinstalled the workspace and
+  // bumped the credential version. Capture the cache epoch before the read so
+  // an invalidation during the unlocked decrypt keeps this read from
+  // repopulating the cache with a stale token.
+  const cacheEpoch = slackBotTokenCacheEpoch;
+  const credential = await getSlackCredentialByIntegrationId(integration.id, database);
+  const fingerprint = slackAdapterTargetFingerprint(integration, credential);
+  if (!credential || credential.revoked_at) return { kind: 'absent', fingerprint };
+
+  return { kind: 'ready', fingerprint, integration, owner, credential, cacheEpoch };
+}
+
+/**
+ * Resolve the adapter installation from a Postgres snapshot. The Cloud KMS
+ * decryption runs here, outside every database lock and transaction.
+ */
+async function resolveSlackAdapterTarget(
+  target: SlackAdapterTarget
+): Promise<SlackAdapterInstallationResolution> {
+  if (target.kind === 'unresolved') return { status: 'unresolved' };
+  if (target.kind === 'absent') return { status: 'absent' };
+
+  const { integration, owner, credential, cacheEpoch } = target;
+  let botToken = readFreshSlackBotTokenCache(
+    integration.id,
+    owner,
+    credential.id,
+    credential.credential_version
+  );
+  if (botToken === null) {
+    botToken = await decryptSlackBotToken(credential, owner);
+    if (!botToken) return { status: 'absent' };
+    writeSlackBotTokenCache(
+      integration.id,
+      owner,
+      botToken,
+      cacheEpoch,
+      credential.id,
+      credential.credential_version
+    );
+  }
+
+  const metadata =
+    integration.metadata && typeof integration.metadata === 'object'
+      ? (integration.metadata as Record<string, unknown>)
+      : {};
+  const metadataBotUserId =
+    typeof metadata.bot_user_id === 'string' ? metadata.bot_user_id : undefined;
+  const botUserId = metadataBotUserId ?? credential.bot_user_id ?? undefined;
+  const teamName = integration.platform_account_login ?? undefined;
+  const enterpriseId = credential.slack_enterprise_id ?? undefined;
+  const isEnterpriseInstall = credential.is_enterprise_install === true;
+
+  return {
+    status: 'ready',
+    installation: {
+      botToken,
+      ...(botUserId ? { botUserId } : {}),
+      ...(teamName ? { teamName } : {}),
+      ...(enterpriseId ? { enterpriseId } : {}),
+      ...(isEnterpriseInstall ? { isEnterpriseInstall: true } : {}),
+    },
+  };
+}
+
+function slackAdapterInstallationFields(installation: unknown): SlackAdapterStoredInstallation {
+  const record = installation as Record<string, unknown>;
+  return {
+    botToken: typeof record.botToken === 'string' ? record.botToken : '',
+    botUserId: typeof record.botUserId === 'string' ? record.botUserId : undefined,
+    teamName: typeof record.teamName === 'string' ? record.teamName : undefined,
+    enterpriseId: typeof record.enterpriseId === 'string' ? record.enterpriseId : undefined,
+    isEnterpriseInstall: record.isEnterpriseInstall === true,
+  };
+}
+
+function slackAdapterInstallationsMatch(
+  stored: SlackAdapterStoredInstallation,
+  desired: SlackInstallation
+): boolean {
+  const current = slackAdapterInstallationFields(stored);
+  const next = slackAdapterInstallationFields(desired);
+  return (
+    current.botToken === next.botToken &&
+    current.botUserId === next.botUserId &&
+    current.teamName === next.teamName &&
+    current.enterpriseId === next.enterpriseId &&
+    Boolean(current.isEnterpriseInstall) === Boolean(next.isEnterpriseInstall)
+  );
+}
+
+const SLACK_ADAPTER_RECONCILE_ATTEMPTS = 5;
+
+async function readLockedSlackAdapterTarget(installationId: string): Promise<SlackAdapterTarget> {
+  return withInstallationServerLock(PLATFORM.SLACK, installationId, tx =>
+    readSlackAdapterTarget(installationId, tx)
+  );
+}
+
+async function slackAdapterTargetIsCurrent(
+  installationId: string,
+  fingerprint: string
+): Promise<boolean> {
+  return withInstallationServerLock(PLATFORM.SLACK, installationId, async tx => {
+    const target = await readSlackAdapterTarget(installationId, tx);
+    return target.fingerprint === fingerprint;
+  });
+}
+
+/**
+ * Make the Chat SDK installation store match Postgres for one Slack workspace.
+ *
+ * Only the Postgres snapshot read and the post-write verification take the
+ * per-installation advisory lock; Cloud KMS decryption and adapter-store calls
+ * run outside it, so degraded adapter or KMS latency cannot hold a pooled DB
+ * connection. A reconciliation that finds Postgres changed while its adapter
+ * write ran retries against the newer row, so writes settle on the latest
+ * committed state and a concurrent disconnect cannot be undone by an older sync.
+ */
+export async function reconcileSlackAdapterInstallation(
+  installationId: string,
+  adapter: SlackAdapterInstallationStore
+): Promise<SlackAdapterSyncResult> {
+  for (let attempt = 1; attempt <= SLACK_ADAPTER_RECONCILE_ATTEMPTS; attempt += 1) {
+    const target = await readLockedSlackAdapterTarget(installationId);
+    const resolution = await resolveSlackAdapterTarget(target);
+    // A row whose owner cannot be resolved is not evidence that its adapter
+    // installation is orphaned; leave whatever the store holds untouched.
+    if (resolution.status === 'unresolved') return 'unchanged';
+
+    const stored = await adapter.getInstallation(installationId);
+    let result: SlackAdapterSyncResult;
+    if (resolution.status === 'absent') {
+      if (!stored) return 'unchanged';
+      await adapter.deleteInstallation(installationId);
+      result = 'removed';
+    } else if (stored && slackAdapterInstallationsMatch(stored, resolution.installation)) {
+      return 'unchanged';
+    } else {
+      await adapter.setInstallation(installationId, resolution.installation);
+      result = 'synced';
+    }
+
+    if (await slackAdapterTargetIsCurrent(installationId, target.fingerprint)) {
+      return result;
+    }
+  }
+  throw new Error('Slack adapter installation changed concurrently during reconciliation');
+}
+
+/**
+ * Repair a missing or stale Chat SDK installation only when it differs from Postgres.
+ * The unlocked fast path avoids a per-workspace advisory lock for the common case
+ * where the adapter store already carries the current installation.
+ */
+export async function ensureSlackAdapterInstallation(
+  installationId: string,
+  adapter: SlackAdapterInstallationStore
+): Promise<SlackAdapterSyncResult> {
+  const target = await readSlackAdapterTarget(installationId, db);
+  if (target.kind === 'unresolved') return 'unchanged';
+
+  if (target.kind === 'ready') {
+    const resolution = await resolveSlackAdapterTarget(target);
+    if (resolution.status === 'unresolved') return 'unchanged';
+    const stored = await adapter.getInstallation(installationId);
+    if (resolution.status === 'absent') {
+      if (!stored) return 'unchanged';
+    } else if (stored && slackAdapterInstallationsMatch(stored, resolution.installation)) {
+      return 'unchanged';
+    }
+  } else {
+    const stored = await adapter.getInstallation(installationId);
+    if (!stored) return 'unchanged';
+  }
+
+  return reconcileSlackAdapterInstallation(installationId, adapter);
 }
 
 /**
@@ -627,13 +968,18 @@ async function sealSlackInstallation(
   database: typeof db | DrizzleTransaction
 ): Promise<PreparedSlackInstallation> {
   const integrationId = existing?.id ?? randomUUID();
+  const installationFields = slackAdapterInstallationFields(installation);
   const credential = await sealSlackCredential(
     {
       integrationId,
       slackTeamId: teamId,
       owner,
       botToken: installation.botToken,
-      botUserId: installation.botUserId ?? null,
+      botUserId: installationFields.botUserId ?? null,
+      ...(installationFields.enterpriseId
+        ? { slackEnterpriseId: installationFields.enterpriseId }
+        : {}),
+      ...(installationFields.isEnterpriseInstall ? { isEnterpriseInstall: true } : {}),
     },
     database
   );
@@ -820,6 +1166,71 @@ async function writeSlackInstallation(
   }
 }
 
+/** How many times a disconnect may follow a row to the workspace it now records. */
+const SLACK_UNINSTALL_LOCK_ATTEMPTS = 3;
+
+type SlackLockedUninstallOutcome<T> =
+  | { kind: 'missing' }
+  | { kind: 'relock'; teamId: string }
+  | { kind: 'done'; value: T };
+
+/**
+ * Run a disconnect's cleanup under the owner lock and the lock of the workspace
+ * the row currently records. The row is re-read inside the lock; when a
+ * concurrent reinstall moved it to another workspace, the lock is released and
+ * retaken on the new workspace before any Chat SDK state is touched.
+ */
+async function withSlackUninstallLock<T>(
+  owner: Owner,
+  initialTeamId: string | null,
+  operation: (
+    database: typeof db | DrizzleTransaction,
+    current: PlatformIntegration,
+    teamId: string | null
+  ) => Promise<T>
+): Promise<T | null> {
+  let lockTeamId = initialTeamId;
+  for (let attempt = 1; attempt <= SLACK_UNINSTALL_LOCK_ATTEMPTS; attempt += 1) {
+    if (!lockTeamId) {
+      const current = await getInstallation(owner);
+      if (!current) return null;
+      const currentTeamId = current.platform_installation_id ?? current.platform_account_id;
+      if (currentTeamId) {
+        lockTeamId = currentTeamId;
+        continue;
+      }
+      return operation(db, current, null);
+    }
+
+    const outcome = await withWorkspaceInstallationLock(
+      PLATFORM.SLACK,
+      owner,
+      lockTeamId,
+      async (tx): Promise<SlackLockedUninstallOutcome<T>> => {
+        const current = await getInstallation(owner, tx);
+        if (!current) return { kind: 'missing' };
+        const currentTeamId = current.platform_installation_id ?? current.platform_account_id;
+        if (currentTeamId && currentTeamId !== lockTeamId) {
+          return { kind: 'relock', teamId: currentTeamId };
+        }
+        return { kind: 'done', value: await operation(tx, current, currentTeamId) };
+      }
+    );
+
+    if (outcome.kind === 'missing') return null;
+    if (outcome.kind === 'relock') {
+      lockTeamId = outcome.teamId;
+      continue;
+    }
+    return outcome.value;
+  }
+
+  throw new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Slack installation changed while disconnecting; try again.',
+  });
+}
+
 /**
  * Uninstall Slack integration for an owner
  */
@@ -833,8 +1244,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
     });
   }
 
-  const shouldDeleteSlackInstallation =
-    integration.integration_status === INTEGRATION_STATUS.ACTIVE;
+  const shouldDeleteSlackInstallation = isActiveSlackIntegration(integration);
 
   if (shouldDeleteSlackInstallation) {
     const tokenRead = await readSlackBotToken(integration).catch((error: unknown) => {
@@ -872,24 +1282,33 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
     }
   }
 
-  const teamId = integration.platform_installation_id ?? integration.platform_account_id;
-  if (
-    shouldDeleteSlackInstallation &&
-    (options.deleteChatSdkInstallation || options.deleteChatSdkIdentityCache)
-  ) {
-    if (!teamId) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Slack installation is missing a team ID',
-      });
+  const initialTeamId = integration.platform_installation_id ?? integration.platform_account_id;
+
+  const deletedIntegrationId = await withSlackUninstallLock(
+    owner,
+    initialTeamId,
+    async (database, current, teamId) => {
+      const removeChatSdkState =
+        isActiveSlackIntegration(current) &&
+        (options.deleteChatSdkInstallation || options.deleteChatSdkIdentityCache);
+      if (removeChatSdkState && !teamId) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Slack installation is missing a team ID',
+        });
+      }
+      if (removeChatSdkState && teamId) {
+        await options.deleteChatSdkInstallation?.(teamId);
+        await options.deleteChatSdkIdentityCache?.(teamId);
+      }
+      await database.delete(platform_integrations).where(eq(platform_integrations.id, current.id));
+      return current.id;
     }
-
-    await options.deleteChatSdkInstallation?.(teamId);
-    await options.deleteChatSdkIdentityCache?.(teamId);
-  }
-
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  );
   invalidateSlackBotTokenCache(integration.id);
+  if (deletedIntegrationId && deletedIntegrationId !== integration.id) {
+    invalidateSlackBotTokenCache(deletedIntegrationId);
+  }
 
   return { success: true };
 }
@@ -898,21 +1317,41 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
  * Remove every row that records a workspace after Slack reports the app removed
  * from it. A row that records the workspace in the account id is removed with the
  * canonical row; a row the duplicate-workspace migration detached is left in place.
+ *
+ * The Chat SDK installation removal runs in the same per-installation locked
+ * section as the row delete, so an install sync cannot recreate it afterwards.
  */
-export async function deleteInstallationByTeamId(teamId: string) {
-  const deleted = await db
-    .delete(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.platform, PLATFORM.SLACK),
-        recordsSlackWorkspaceCondition(teamId)
+export async function deleteInstallationByTeamId(
+  teamId: string,
+  options: Pick<SlackUninstallOptions, 'deleteChatSdkInstallation'> = {}
+) {
+  return withInstallationServerLock(PLATFORM.SLACK, teamId, async tx => {
+    await options.deleteChatSdkInstallation?.(teamId);
+    const deleted = await tx
+      .delete(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, PLATFORM.SLACK),
+          recordsSlackWorkspaceCondition(teamId)
+        )
       )
-    )
-    .returning({ id: platform_integrations.id });
+      .returning({ id: platform_integrations.id });
 
-  for (const row of deleted) invalidateSlackBotTokenCache(row.id);
+    for (const row of deleted) invalidateSlackBotTokenCache(row.id);
 
-  return { success: true, deleted: deleted.length > 0 };
+    return { success: true, deleted: deleted.length > 0 };
+  });
+}
+
+function isDetachedDuplicateSlackInstallation(integration: PlatformIntegration): boolean {
+  const metadata = integration.metadata;
+  return (
+    !!metadata &&
+    typeof metadata === 'object' &&
+    !Array.isArray(metadata) &&
+    typeof (metadata as Record<string, unknown>).duplicate_slack_platform_installation_id ===
+      'string'
+  );
 }
 
 /**
@@ -933,20 +1372,35 @@ export async function removeDbRowOnly(
     });
   }
 
-  const teamId = integration.platform_installation_id ?? integration.platform_account_id;
-  if (options.deleteChatSdkInstallation) {
-    if (!teamId) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Slack installation is missing a team ID',
-      });
+  const initialTeamId = integration.platform_installation_id ?? integration.platform_account_id;
+
+  const deletedIntegrationId = await withSlackUninstallLock(
+    owner,
+    initialTeamId,
+    async (database, current, teamId) => {
+      // A detached duplicate row records a workspace whose shared Chat SDK installation
+      // belongs to the canonical owner, so only an active non-detached row may remove it.
+      const removeChatSdkInstallation =
+        !!options.deleteChatSdkInstallation &&
+        isActiveSlackIntegration(current) &&
+        !isDetachedDuplicateSlackInstallation(current);
+      if (removeChatSdkInstallation && !teamId) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Slack installation is missing a team ID',
+        });
+      }
+      if (removeChatSdkInstallation && teamId) {
+        await options.deleteChatSdkInstallation?.(teamId);
+      }
+      await database.delete(platform_integrations).where(eq(platform_integrations.id, current.id));
+      return current.id;
     }
-
-    await options.deleteChatSdkInstallation(teamId);
-  }
-
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  );
   invalidateSlackBotTokenCache(integration.id);
+  if (deletedIntegrationId && deletedIntegrationId !== integration.id) {
+    invalidateSlackBotTokenCache(deletedIntegrationId);
+  }
 
   return { success: true };
 }

@@ -13,6 +13,7 @@ const mockAuthTest = jest.fn();
 const mockPostMessage = jest.fn();
 const mockAddReaction = jest.fn();
 const mockRemoveReaction = jest.fn();
+const mockTxExecute = jest.fn();
 const mockTransaction = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -79,6 +80,8 @@ const { WebClient: MockWebClient } = jest.requireMock<{ WebClient: jest.Mock }>(
 
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { SlackInstallation } from '@chat-adapter/slack';
 import type * as SlackWebApi from '@slack/web-api';
@@ -98,11 +101,13 @@ import {
   addSlackReactionByAccessToken,
   clearSlackBotTokenCache,
   deleteInstallationByTeamId,
+  ensureSlackAdapterInstallation,
   getMissingSlackScopes,
   getSlackBotToken,
   invalidateSlackBotTokenCache,
   postSlackMessageByAccessToken,
   readSlackBotToken,
+  reconcileSlackAdapterInstallation,
   removeDbRowOnly,
   removeSlackReactionByAccessToken,
   revokeSlackToken,
@@ -114,10 +119,21 @@ import {
   testConnection,
   uninstallApp,
   upsertSlackInstallation,
+  type SlackAdapterStoredInstallation,
 } from './slack-service';
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
 const orgOwner = { type: 'org', id: 'org-1' } satisfies Owner;
+
+const pgDialect = new PgDialect();
+
+/** Rendered advisory-lock statements, including the lock keys bound as params. */
+function advisoryLockTexts(): string[] {
+  return mockTxExecute.mock.calls
+    .map(([statement]) => pgDialect.sqlToQuery(statement as SQL))
+    .filter(({ sql }) => sql.includes('pg_advisory_xact_lock'))
+    .map(({ sql, params }) => `${sql} ${params.map(String).join(' ')}`);
+}
 
 // The revoke path reports failures on purpose; no test may inherit that call count.
 afterEach(() => {
@@ -125,10 +141,34 @@ afterEach(() => {
   clearSlackBotTokenCache();
 });
 
+beforeEach(() => {
+  // The locked installation writes and adapter syncs open a transaction and
+  // execute the advisory-lock SET/SELECT statements before their callback.
+  mockTxExecute.mockClear();
+  mockTransaction.mockImplementation(
+    async (fn: (tx: Record<string, unknown>) => Promise<unknown>) =>
+      fn({
+        execute: mockTxExecute,
+        delete: () => ({ where: mockDeleteWhere }),
+        update: () => ({ set: mockUpdateSet }),
+        insert: () => ({ values: mockInsertValues }),
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              orderBy: () => ({ limit: mockLimit }),
+              limit: mockLimit,
+            }),
+          }),
+        }),
+      })
+  );
+});
+
 function buildSlackIntegration(overrides: Record<string, unknown> = {}) {
   return {
     id: 'integration-1',
     integration_status: 'active',
+    suspended_at: null,
     metadata: { access_token: 'xoxb-token' },
     platform_installation_id: 'T123',
     platform_account_id: 'T123',
@@ -368,6 +408,72 @@ describe('slack-service uninstallApp', () => {
     expect(mockDeleteWhere).not.toHaveBeenCalled();
     expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
+  });
+
+  it('re-acquires the lock on the workspace the row moved to before Chat SDK cleanup', async () => {
+    mockLimit
+      .mockResolvedValueOnce([buildSlackIntegration()])
+      .mockResolvedValueOnce([
+        buildSlackIntegration({ platform_installation_id: 'T456', platform_account_id: 'T456' }),
+      ])
+      .mockResolvedValueOnce([
+        buildSlackIntegration({ platform_installation_id: 'T456', platform_account_id: 'T456' }),
+      ]);
+    mockTxExecute.mockClear();
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await uninstallApp(owner, { deleteChatSdkInstallation });
+
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456');
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalledWith('T123');
+
+    const locks = advisoryLockTexts();
+    expect(locks).toHaveLength(4);
+    expect(locks[0]).toContain(`integration-installation-owner:slack:user:${owner.id}`);
+    expect(locks[1]).toContain('integration-installation:slack:T123');
+    expect(locks[2]).toContain(`integration-installation-owner:slack:user:${owner.id}`);
+    expect(locks[3]).toContain('integration-installation:slack:T456');
+    const t456Lock = mockTxExecute.mock.calls.findIndex(([statement]) =>
+      pgDialect
+        .sqlToQuery(statement as SQL)
+        .params.some(param => String(param).includes('integration-installation:slack:T456'))
+    );
+    expect(mockTxExecute.mock.invocationCallOrder[t456Lock]).toBeLessThan(
+      deleteChatSdkInstallation.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('reports a retryable error when the workspace keeps moving during disconnect', async () => {
+    mockLimit
+      .mockResolvedValueOnce([buildSlackIntegration()])
+      .mockResolvedValueOnce([
+        buildSlackIntegration({ platform_installation_id: 'T456', platform_account_id: 'T456' }),
+      ])
+      .mockResolvedValueOnce([
+        buildSlackIntegration({ platform_installation_id: 'T789', platform_account_id: 'T789' }),
+      ])
+      .mockResolvedValueOnce([
+        buildSlackIntegration({ platform_installation_id: 'T456', platform_account_id: 'T456' }),
+      ]);
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await expect(uninstallApp(owner, { deleteChatSdkInstallation })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
+    expect(mockDeleteWhere).not.toHaveBeenCalled();
+  });
+
+  it('skips Chat SDK cleanup when the row re-read inside the lock is suspended', async () => {
+    mockLimit
+      .mockResolvedValueOnce([buildSlackIntegration()])
+      .mockResolvedValueOnce([buildSlackIntegration({ suspended_at: '2026-10-20T00:00:00.000Z' })]);
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await uninstallApp(owner, { deleteChatSdkInstallation });
+
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the platform integration row when the row has no exclusive owner', async () => {
@@ -781,6 +887,90 @@ describe('slack-service Slack bot token cache', () => {
     );
   });
 
+  it('keeps the shared chat SDK installation when removing a detached duplicate row', async () => {
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_installation_id: null,
+        platform_account_id: 'T123',
+        metadata: { duplicate_slack_platform_installation_id: 'T123' },
+      }),
+    ]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockResolvedValue(undefined);
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await removeDbRowOnly(owner, { deleteChatSdkInstallation });
+
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the shared chat SDK installation when removing a suspended row', async () => {
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        integration_status: 'suspended',
+        platform_installation_id: null,
+        platform_account_id: 'T123',
+      }),
+    ]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockResolvedValue(undefined);
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await removeDbRowOnly(owner, { deleteChatSdkInstallation });
+
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the shared chat SDK installation when removing a row with suspended_at set', async () => {
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        integration_status: 'active',
+        suspended_at: '2026-10-20T00:00:00.000Z',
+      }),
+    ]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockResolvedValue(undefined);
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await removeDbRowOnly(owner, { deleteChatSdkInstallation });
+
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the owner lock and re-acquires the moved workspace lock when removing a database row', async () => {
+    mockLimit.mockReset();
+    mockLimit
+      .mockResolvedValueOnce([buildSlackIntegration()])
+      .mockResolvedValueOnce([
+        buildSlackIntegration({ platform_installation_id: 'T456', platform_account_id: 'T456' }),
+      ])
+      .mockResolvedValueOnce([
+        buildSlackIntegration({ platform_installation_id: 'T456', platform_account_id: 'T456' }),
+      ]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockResolvedValue(undefined);
+    mockTxExecute.mockClear();
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await removeDbRowOnly(owner, { deleteChatSdkInstallation });
+
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456');
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalledWith('T123');
+
+    const locks = advisoryLockTexts();
+    expect(locks).toHaveLength(4);
+    expect(locks[0]).toContain(`integration-installation-owner:slack:user:${owner.id}`);
+    expect(locks[1]).toContain('integration-installation:slack:T123');
+    expect(locks[2]).toContain(`integration-installation-owner:slack:user:${owner.id}`);
+    expect(locks[3]).toContain('integration-installation:slack:T456');
+  });
+
   it.each(['revoked', 'already_invalid'] as const)(
     'invalidates the cached token when Slack reports it %s',
     async outcome => {
@@ -974,6 +1164,361 @@ describe('slack-service deleteInstallationByTeamId', () => {
     });
 
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the Chat SDK installation in the locked cleanup section', async () => {
+    mockDeleteReturning.mockResolvedValue([]);
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await expect(
+      deleteInstallationByTeamId('T123', { deleteChatSdkInstallation })
+    ).resolves.toEqual({
+      success: true,
+      deleted: false,
+    });
+
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDeleteWhere.mock.invocationCallOrder[0]!
+    );
+  });
+});
+
+describe('slack-service Chat SDK installation reconciliation', () => {
+  const createAdapter = (stored: SlackAdapterStoredInstallation | null = null) => ({
+    getInstallation: jest.fn(async (_installationId: string) => stored),
+    setInstallation: jest.fn(async (_installationId: string, _installation: unknown) => {}),
+    deleteInstallation: jest.fn(async (_installationId: string) => {}),
+  });
+
+  beforeEach(() => {
+    clearSlackBotTokenCache();
+    mockLimit.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockReset();
+    mockDecryptSlackBotToken.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+      id: 'credential-1',
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: null,
+      is_enterprise_install: false,
+    });
+    mockDecryptSlackBotToken.mockReturnValue('test-bot-token');
+    mockTransaction.mockClear();
+  });
+
+  it('writes the committed credential-store installation into the adapter store', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const adapter = createAdapter();
+
+    await expect(reconcileSlackAdapterInstallation('T123', adapter)).resolves.toBe('synced');
+
+    expect(adapter.setInstallation).toHaveBeenCalledWith('T123', {
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+    expect(adapter.deleteInstallation).not.toHaveBeenCalled();
+  });
+
+  it('removes an orphaned adapter installation when no active row records the workspace', async () => {
+    mockLimit.mockResolvedValue([]);
+    const adapter = createAdapter({ botToken: 'test-old-token' });
+
+    await expect(reconcileSlackAdapterInstallation('T123', adapter)).resolves.toBe('removed');
+
+    expect(adapter.deleteInstallation).toHaveBeenCalledWith('T123');
+    expect(adapter.setInstallation).not.toHaveBeenCalled();
+  });
+
+  it('skips the lock when the adapter store already serves the current token', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const adapter = createAdapter({
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('unchanged');
+
+    expect(adapter.setInstallation).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it('repairs a missing adapter installation through the locked reconciliation', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const adapter = createAdapter(null);
+
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('synced');
+
+    expect(adapter.setInstallation).toHaveBeenCalledWith('T123', {
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+    // One short locked snapshot read and one short locked post-write verification.
+    expect(mockTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('repairs a stale adapter token through the locked reconciliation', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const adapter = createAdapter({ botToken: 'test-stale-token' });
+
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('synced');
+
+    expect(adapter.setInstallation).toHaveBeenCalledWith('T123', {
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+    expect(mockTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['a revoked credential', { revoked_at: '2026-10-20T00:00:00.000Z' }],
+    ['an empty decrypted token', {}],
+  ])(
+    'skips the lock when an active row has %s and the adapter store is empty',
+    async (_label, credentialOverrides) => {
+      mockLimit.mockResolvedValue([buildSlackIntegration()]);
+      mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+        id: 'credential-1',
+        credential_version: 1,
+        bot_user_id: 'U_BOT',
+        slack_enterprise_id: null,
+        is_enterprise_install: false,
+        ...credentialOverrides,
+      });
+      mockDecryptSlackBotToken.mockResolvedValue(null);
+      const adapter = createAdapter(null);
+
+      await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('unchanged');
+
+      expect(adapter.getInstallation).toHaveBeenCalledWith('T123');
+      expect(adapter.setInstallation).not.toHaveBeenCalled();
+      expect(adapter.deleteInstallation).not.toHaveBeenCalled();
+      expect(mockTransaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it('repairs drift in adapter fields even when the bot token matches', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const adapter = createAdapter({
+      botToken: 'test-bot-token',
+      botUserId: 'U_STALE',
+      teamName: 'Kilo Team',
+    });
+
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('synced');
+
+    expect(adapter.setInstallation).toHaveBeenCalledWith('T123', {
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+  });
+
+  it('repairs a token cached from an older credential version', async () => {
+    const integration = buildSlackIntegration({
+      platform_account_login: 'Kilo Team',
+      metadata: { bot_user_id: 'U_BOT' },
+    });
+    const baseCredential = {
+      id: 'credential-1',
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: null,
+      is_enterprise_install: false,
+      revoked_at: null,
+    };
+    mockGetSlackCredentialByIntegrationId.mockResolvedValueOnce({
+      ...baseCredential,
+      credential_version: 1,
+    });
+    mockDecryptSlackBotToken.mockReturnValueOnce('old-token');
+    await readSlackBotToken(integration as PlatformIntegration);
+
+    mockLimit.mockResolvedValue([integration]);
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+      ...baseCredential,
+      credential_version: 2,
+    });
+    mockDecryptSlackBotToken.mockReturnValue('new-token');
+    const adapter = createAdapter({
+      botToken: 'old-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('synced');
+
+    expect(mockDecryptSlackBotToken).toHaveBeenCalledTimes(2);
+    expect(adapter.setInstallation).toHaveBeenCalledWith('T123', {
+      botToken: 'new-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+  });
+
+  it('reuses a cached token for an unchanged credential version without decrypting again', async () => {
+    const integration = buildSlackIntegration({
+      platform_account_login: 'Kilo Team',
+      metadata: { bot_user_id: 'U_BOT' },
+    });
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+      id: 'credential-1',
+      credential_version: 1,
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: null,
+      is_enterprise_install: false,
+      revoked_at: null,
+    });
+    mockLimit.mockResolvedValue([integration]);
+    const adapter = createAdapter({
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('unchanged');
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('unchanged');
+
+    expect(mockDecryptSlackBotToken).toHaveBeenCalledTimes(1);
+    expect(adapter.setInstallation).not.toHaveBeenCalled();
+  });
+
+  it('performs adapter-store I/O outside the installation lock sections', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const events: string[] = [];
+    let lockDepth = 0;
+    const lockedTransaction = async (
+      fn: (tx: Record<string, unknown>) => Promise<unknown>
+    ): Promise<unknown> => {
+      lockDepth += 1;
+      events.push('lock');
+      try {
+        return await fn({
+          execute: mockTxExecute,
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                orderBy: () => ({ limit: mockLimit }),
+                limit: mockLimit,
+              }),
+            }),
+          }),
+        });
+      } finally {
+        lockDepth -= 1;
+        events.push('unlock');
+      }
+    };
+    mockTransaction
+      .mockImplementationOnce(lockedTransaction)
+      .mockImplementationOnce(lockedTransaction);
+    const adapter = createAdapter(null);
+    adapter.getInstallation.mockImplementation(async () => {
+      events.push(`getInstallation:${lockDepth}`);
+      return null;
+    });
+    adapter.setInstallation.mockImplementation(async () => {
+      events.push(`setInstallation:${lockDepth}`);
+    });
+
+    await expect(reconcileSlackAdapterInstallation('T123', adapter)).resolves.toBe('synced');
+
+    expect(events).toEqual([
+      'lock',
+      'unlock',
+      'getInstallation:0',
+      'setInstallation:0',
+      'lock',
+      'unlock',
+    ]);
+  });
+
+  it('retries against a newer credential when Postgres changes during the adapter write', async () => {
+    const integration = buildSlackIntegration({
+      platform_account_login: 'Kilo Team',
+      metadata: { bot_user_id: 'U_BOT' },
+    });
+    mockLimit.mockResolvedValue([integration]);
+    const v1 = {
+      id: 'credential-1',
+      credential_version: 1,
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: null,
+      is_enterprise_install: false,
+      revoked_at: null,
+    };
+    const v2 = { ...v1, credential_version: 2 };
+    mockGetSlackCredentialByIntegrationId
+      .mockResolvedValueOnce(v1)
+      .mockResolvedValueOnce(v2)
+      .mockResolvedValueOnce(v2)
+      .mockResolvedValueOnce(v2);
+    mockDecryptSlackBotToken.mockResolvedValueOnce('token-v1').mockResolvedValueOnce('token-v2');
+    const adapter = createAdapter(null);
+
+    await expect(reconcileSlackAdapterInstallation('T123', adapter)).resolves.toBe('synced');
+
+    expect(adapter.setInstallation).toHaveBeenCalledTimes(2);
+    expect(adapter.setInstallation).toHaveBeenNthCalledWith(1, 'T123', {
+      botToken: 'token-v1',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+    expect(adapter.setInstallation).toHaveBeenNthCalledWith(2, 'T123', {
+      botToken: 'token-v2',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+    expect(mockTransaction).toHaveBeenCalledTimes(4);
+  });
+
+  it('leaves an adapter installation intact when the active row has no exclusive owner', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        owned_by_user_id: null,
+        owned_by_organization_id: null,
+      }),
+    ]);
+    const adapter = createAdapter({ botToken: 'test-old-token' });
+
+    await expect(ensureSlackAdapterInstallation('T123', adapter)).resolves.toBe('unchanged');
+    await expect(reconcileSlackAdapterInstallation('T123', adapter)).resolves.toBe('unchanged');
+
+    expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
+    expect(adapter.deleteInstallation).not.toHaveBeenCalled();
+    expect(adapter.setInstallation).not.toHaveBeenCalled();
   });
 });
 

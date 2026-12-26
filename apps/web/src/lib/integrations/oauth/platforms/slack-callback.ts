@@ -9,6 +9,8 @@ import {
   getConflictingSlackInstallation,
   invalidateSlackBotTokenCache,
   prepareSlackInstallation,
+  reconcileSlackAdapterInstallation,
+  type SlackAdapterInstallationStore,
   SlackWorkspaceAlreadyConnectedError,
   upsertSlackInstallation,
 } from '@/lib/integrations/slack-service';
@@ -34,6 +36,34 @@ import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-a
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
+
+const SLACK_ADAPTER_SYNC_ATTEMPTS = 3;
+
+/**
+ * Mirror the committed Postgres connection into the Chat SDK installation store.
+ * Transient adapter-store failures are retried; a final failure is reported so
+ * the next inbound webhook can repair the store from Postgres.
+ */
+async function syncSlackAdapterInstallationWithRetry(
+  installationId: string,
+  adapter: SlackAdapterInstallationStore
+): Promise<void> {
+  for (let attempt = 1; attempt <= SLACK_ADAPTER_SYNC_ATTEMPTS; attempt += 1) {
+    try {
+      await reconcileSlackAdapterInstallation(installationId, adapter);
+      return;
+    } catch (error) {
+      if (attempt === SLACK_ADAPTER_SYNC_ATTEMPTS) {
+        captureException(error, {
+          tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
+          extra: { stage: 'sync_adapter_installation', attempts: attempt },
+        });
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100 * attempt));
+    }
+  }
+}
 
 /**
  * Slack OAuth Callback
@@ -262,20 +292,15 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
         }
       );
 
-      // Sync the adapter installation cache and invalidate the in-process token
-      // cache only after the outer transaction has committed: doing either while
-      // it is still open lets a rolled-back write leave a stale token behind, and
-      // invalidating early lets a concurrent read cache the pre-write token.
+      // Sync the adapter installation and invalidate the in-process token cache
+      // only after the outer transaction has committed: doing either while it is
+      // still open lets a rolled-back write leave a stale token behind, and
+      // invalidating early lets a concurrent read cache the pre-write token. The
+      // sync itself takes the per-installation lock and reads the committed row,
+      // so concurrent installs and disconnects stay ordered with Postgres.
       if (installedIntegrationId !== null) {
         invalidateSlackBotTokenCache(installedIntegrationId);
-        try {
-          await slackAdapter.setInstallation(installationId, installation);
-        } catch (error) {
-          captureException(error, {
-            tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
-            extra: { stage: 'sync_adapter_installation' },
-          });
-        }
+        await syncSlackAdapterInstallationWithRetry(installationId, slackAdapter);
       }
 
       return response;

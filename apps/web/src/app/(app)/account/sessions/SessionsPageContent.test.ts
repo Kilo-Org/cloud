@@ -91,6 +91,7 @@ jest.mock('@tanstack/react-query', () => {
 });
 
 let mockAlertDialogOnOpenChange: ((open: boolean) => void) | undefined;
+let mockAlertDialogOnCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
 jest.mock('@/lib/auth/browser-sign-out', () => ({
   // Mirrors the real hook: onStart for every admitted attempt, and onUnfinished whenever that
@@ -122,13 +123,23 @@ jest.mock('sonner', () => ({
 jest.mock('@/components/ui/alert-dialog', () => {
   function AlertDialog({ open, children, onOpenChange }: any) {
     mockAlertDialogOnOpenChange = onOpenChange;
+    const wasOpen = React.useRef(false);
+    React.useEffect(() => {
+      if (wasOpen.current && !open) {
+        const onCloseAutoFocus = mockAlertDialogOnCloseAutoFocus;
+        mockAlertDialogOnCloseAutoFocus = undefined;
+        onCloseAutoFocus?.({ preventDefault: () => {} });
+      }
+      wasOpen.current = Boolean(open);
+    }, [open]);
     return open ? React.createElement(React.Fragment, null, children) : null;
   }
   const block = (tag: string) =>
     function Block({ children }: any) {
       return React.createElement(tag, null, children);
     };
-  function Content({ children }: any) {
+  function Content({ children, onCloseAutoFocus }: any) {
+    mockAlertDialogOnCloseAutoFocus = onCloseAutoFocus;
     return React.createElement('div', { role: 'alertdialog' }, children);
   }
   function Action({ children, disabled, onClick, 'aria-busy': ariaBusy }: any) {
@@ -139,7 +150,17 @@ jest.mock('@/components/ui/alert-dialog', () => {
     );
   }
   function Cancel({ children, disabled }: any) {
-    return React.createElement('button', { type: 'button', disabled }, children);
+    return React.createElement(
+      'button',
+      {
+        type: 'button',
+        disabled,
+        onClick: () => {
+          if (!disabled) mockAlertDialogOnOpenChange?.(false);
+        },
+      },
+      children
+    );
   }
   return {
     AlertDialog,
@@ -196,6 +217,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockQueryResult = { ...LISTED };
   mockAlertDialogOnOpenChange = undefined;
+  mockAlertDialogOnCloseAutoFocus = undefined;
 });
 
 type LinkedomModule = {
@@ -216,6 +238,17 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   const { window, document } = linkedom.parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
+  const focused: Element[] = [];
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => focused.at(-1) ?? document.body,
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'focus', {
+    configurable: true,
+    value(this: Element) {
+      focused.push(this);
+    },
+  });
   const installed = {
     window,
     document,
@@ -483,6 +516,78 @@ describe('SessionsPageContent', () => {
 
     expect(container.querySelector('[role="alertdialog"]')).toBeNull();
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: LIST_QUERY_KEY });
+  });
+
+  it('returns focus to the invoking sign-out button when the confirmation is dismissed', async () => {
+    mockQueryResult = { ...LISTED, data: [APP_SESSION, CLI_SESSION] };
+    const { container } = mountContent(DEFAULT_PROPS);
+
+    const buttons = signOutButtons(container);
+    if (!buttons[1]) throw new Error('tracked session sign-out missing');
+    const opener = buttons[1];
+    await act(async () => opener.click());
+
+    const cancel = Array.from(
+      container.querySelector('[role="alertdialog"]')?.querySelectorAll('button') ?? []
+    ).find(candidate => candidate.textContent?.trim() === 'Cancel');
+    if (!cancel) throw new Error('cancel missing');
+    await act(async () => cancel.click());
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+
+    await act(async () => opener.click());
+    await act(async () => mockAlertDialogOnOpenChange?.(false));
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('keeps focus on the opener when a revocation is a no-op', async () => {
+    mockRevokeSession.mockResolvedValueOnce({ success: true, revoked: false });
+    mockQueryResult = { ...LISTED, data: [APP_SESSION] };
+    const { container } = mountContent(DEFAULT_PROPS);
+
+    const [, opener] = signOutButtons(container);
+    if (!opener) throw new Error('tracked session sign-out missing');
+    await act(async () => opener.click());
+    const confirm = Array.from(
+      container.querySelector('[role="alertdialog"]')?.querySelectorAll('button') ?? []
+    ).find(candidate => candidate.textContent?.trim() === 'Sign out');
+    if (!confirm) throw new Error('confirmation missing');
+
+    await act(async () => confirm.click());
+    await flush();
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('moves focus to a stable page target when a confirmed revocation removes the row', async () => {
+    const pending = deferred<unknown>();
+    mockRevokeSession.mockReturnValueOnce(pending.promise);
+    mockQueryResult = { ...LISTED, data: [APP_SESSION] };
+    const { container } = mountContent(DEFAULT_PROPS);
+
+    const [, opener] = signOutButtons(container);
+    if (!opener) throw new Error('tracked session sign-out missing');
+    await act(async () => opener.click());
+    const confirm = Array.from(
+      container.querySelector('[role="alertdialog"]')?.querySelectorAll('button') ?? []
+    ).find(candidate => candidate.textContent?.trim() === 'Sign out');
+    if (!confirm) throw new Error('confirmation missing');
+    await act(async () => confirm.click());
+
+    // Simulate the list refetch settling without the revoked row before the dialog closes.
+    mockQueryResult = { ...LISTED, data: [] };
+    await act(async () => pending.resolve({ success: true, revoked: true }));
+    await flush();
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(signOutButtons(container)).toHaveLength(1);
+    expect(document.activeElement).toBe(container.firstElementChild);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBe(opener);
   });
 
   it('revokes a tracked session after confirmation and refreshes the list', async () => {

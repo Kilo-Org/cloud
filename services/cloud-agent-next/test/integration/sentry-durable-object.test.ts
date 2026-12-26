@@ -378,7 +378,9 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         name,
         constructed: true,
         value: 42,
-        instrumentedContext: true,
+        ctxUnwrapped: true,
+        storageUnwrapped: true,
+        envUnwrapped: true,
         hasSentryClient: true,
       });
       expect(await stub.roundTrip(7)).toBe(7);
@@ -427,7 +429,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     await expect(async () => await stub.failWithBackgroundWork()).rejects.toThrow(
       'private-background-work-failure'
     );
-    // The SDK flushes only after the waitUntil work settles, unless its flush timeout ends first.
+    // The error flush runs independently of unrelated waitUntil work.
     await captured(1);
     expect(events[0]?.exception?.values?.[0]?.type).toBe('TypeError');
     await stub.releaseBackgroundWork();
@@ -559,8 +561,8 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       'private-shared-rejection'
     );
     await Promise.all([first, second]);
-    // The SDK sends the first capture of one error object; the later call must
-    // not relabel it.
+    // Sentry sends only the first capture of one error object; the later call
+    // must not relabel it.
     await captured(1);
     expect(events[0]?.tags?.rpcMethod).toBe('sharedFirst');
     expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'TypeError', 'rpc:sharedFirst']);
@@ -572,7 +574,9 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       name: 'private-owner:workspace_disabled',
       constructed: true,
       value: 42,
-      instrumentedContext: false,
+      ctxUnwrapped: true,
+      storageUnwrapped: true,
+      envUnwrapped: true,
       sentryClientUnchanged: true,
     });
     await runInDurableObject(stub, instance => {

@@ -66,11 +66,11 @@ test('reports Animated entering, exiting, and layout props without a reduced-mot
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 13);
+  assert.equal(expected.length, 17);
   assert.equal(exitCode, 1);
 });
 
-test('accepts undefined, gated calls, and gated conditional branches', async () => {
+test('accepts undefined, void, gated calls, and gated conditional branches', async () => {
   const { exitCode, stdout } = await runOxlint('valid.tsx');
   const report = JSON.parse(stdout) as OxlintOutput;
 

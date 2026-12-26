@@ -16,4 +16,8 @@ export const flagged = [
   <Animated.Text exiting={rm ? FadeIn : FadeOut} />, // reported
   <Animated.View entering={rm ? undefined : FadeIn} layout={LinearTransition} />, // reported
   <Animated.View layout={rm ? (open ? FadeIn : FadeOut) : FadeIn} />, // reported
+  <Animated.View entering={!rm} />, // reported
+  <Animated.View layout={typeof animation} />, // reported
+  <Animated.View entering={!void 0} />, // reported
+  <Animated.View exiting={animationFactory(void 0)} />, // reported
 ];

@@ -46,7 +46,8 @@ function isSelectReducedMotionEntranceCallee(callee: ESTree.Expression): boolean
 
 function isGatedExpression(expression: ESTree.Expression): boolean {
   const target = unwrapExpression(expression);
-  if (target.type === 'Identifier') return target.name === 'undefined';
+  if (target.type === 'Identifier' && target.name === 'undefined') return true;
+  if (target.type === 'UnaryExpression' && target.operator === 'void') return true;
   if (target.type === 'CallExpression') {
     return isSelectReducedMotionEntranceCallee(target.callee);
   }

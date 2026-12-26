@@ -473,7 +473,8 @@ describe('processes', () => {
         expect(identity.session).toBe(outsider.pid);
         const scan = {
           entries: new Map([[outsider.pid, identity]]),
-          environs: new Map<number, Buffer>(),
+          matchedTokens: new Map<number, string[]>(),
+          tokens: new Set<string>(),
           ownGroup: 1,
           ownSession: 1,
           scannedAt: Date.now(),
@@ -516,6 +517,117 @@ describe('processes', () => {
       }
     },
     10_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'retains only active token matches in fallback scans and clears the snapshot when idle',
+    async () => {
+      const test = harness();
+      const access = test.exec as unknown as {
+        processes: Map<string, { execToken: string | null; rootIdentity: { pid: number } | null }>;
+        fallbackScan(
+          tokens: ReadonlySet<string>,
+          fresh: boolean
+        ): Promise<{
+          matchedTokens: Map<number, string[]>;
+          tokens: ReadonlySet<string>;
+        }>;
+        fallbackSnapshot: unknown;
+      };
+      try {
+        expect(start(test, ['sh', '-c', 'sleep 30']).ok).toBe(true);
+        expect(start(test, ['sh', '-c', 'sleep 30'], { processId: 'p2' }).ok).toBe(true);
+        await waitFor(() => test.exec.inventory().length === 2);
+        const first = access.processes.get('p1');
+        const second = access.processes.get('p2');
+        expect(typeof first?.execToken).toBe('string');
+        expect(typeof second?.execToken).toBe('string');
+        expect(first?.rootIdentity).not.toBeNull();
+        expect(second?.rootIdentity).not.toBeNull();
+        const token = first?.execToken as string;
+        const scan = await access.fallbackScan(new Set([token]), true);
+        expect(scan.tokens.has(token)).toBe(true);
+        expect(scan.matchedTokens.get(first?.rootIdentity?.pid as number)).toContain(token);
+        expect(scan.matchedTokens.has(second?.rootIdentity?.pid as number)).toBe(false);
+        for (const matches of scan.matchedTokens.values()) expect(matches).toEqual([token]);
+        expect(access.fallbackSnapshot).toBeNull();
+        expect(
+          test.exec.signal({
+            type: 'sandbox.process.signal',
+            requestId: 'k1',
+            processId: 'p1',
+            signal: 'KILL',
+          }).ok
+        ).toBe(true);
+        expect(
+          test.exec.signal({
+            type: 'sandbox.process.signal',
+            requestId: 'k2',
+            processId: 'p2',
+            signal: 'KILL',
+          }).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 2);
+        expect(access.fallbackSnapshot).toBeNull();
+      } finally {
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'uses a fresh fallback scan before concluding descendants are gone',
+    async () => {
+      const test = harness();
+      const marker = path.join(workspace, 'stale-marker');
+      const go = path.join(workspace, 'go');
+      let descendant: number | undefined;
+      const access = test.exec as unknown as {
+        processes: Map<string, { execToken: string | null }>;
+        fallbackSnapshot: unknown;
+      };
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            'env -i PATH=/usr/bin:/bin sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & echo "$!"; while [ ! -f "$2" ]; do sleep 0.02; done; exit 0',
+            'sh',
+            marker,
+            go,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => /^\d+\n/.test(test.text()));
+        descendant = Number(test.text().trim().split('\n')[0]);
+        expect(processLive(descendant)).toBe(true);
+        const token = access.processes.get('p1')?.execToken;
+        expect(typeof token).toBe('string');
+        access.fallbackSnapshot = {
+          entries: new Map(),
+          matchedTokens: new Map(),
+          tokens: new Set([token]),
+          ownGroup: -1,
+          ownSession: -1,
+          scannedAt: Date.now() + 60_000,
+        };
+        fsSync.writeFileSync(go, '');
+        await waitFor(() => test.exits.length === 1);
+        await Bun.sleep(800);
+        expect(fsSync.existsSync(marker)).toBe(false);
+        expect(access.fallbackSnapshot).toBeNull();
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    15_000
   );
 
   it('sets a per-process token that caller environment cannot override', async () => {

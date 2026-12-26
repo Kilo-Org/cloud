@@ -132,7 +132,10 @@ type SandboxSpawn = {
 
 type FallbackScan = {
   entries: Map<number, ProcessIdentity>;
-  environs: Map<number, Buffer>;
+  /** Only PIDs whose environment matched one of the scanned exec tokens. */
+  matchedTokens: Map<number, string[]>;
+  /** The exec tokens this scan searched for. */
+  tokens: ReadonlySet<string>;
   ownGroup: number;
   ownSession: number;
   scannedAt: number;
@@ -347,7 +350,9 @@ async function mapConcurrent<T>(
   await Promise.all(workers);
 }
 
-async function readFallbackScan(): Promise<FallbackScan> {
+const EXEC_TOKEN_ENV_PREFIX = Buffer.from('KILO_SANDBOX_EXEC_TOKEN=', 'utf8');
+
+async function readFallbackScan(tokens: ReadonlySet<string>): Promise<FallbackScan> {
   let own: ProcessIdentity | undefined;
   try {
     own = processIdentity(process.pid, await fsp.readFile(`/proc/${process.pid}/stat`, 'utf8'));
@@ -358,7 +363,8 @@ async function readFallbackScan(): Promise<FallbackScan> {
   const ownSession = own?.session ?? -1;
   const empty = (): FallbackScan => ({
     entries: new Map(),
-    environs: new Map(),
+    matchedTokens: new Map(),
+    tokens,
     ownGroup,
     ownSession,
     scannedAt: Date.now(),
@@ -381,39 +387,58 @@ async function readFallbackScan(): Promise<FallbackScan> {
       // Processes come and go while scanning.
     }
   });
-  const environs = new Map<number, Buffer>();
-  const readablePids = [...entries.values()]
-    .filter(
-      identity =>
-        identity.pid !== process.pid &&
-        !isKernelThread(identity) &&
-        liveProcessState(identity.state) &&
-        identity.group !== ownGroup &&
-        identity.session !== ownSession
-    )
-    .map(identity => identity.pid);
-  await mapConcurrent(readablePids, async pid => {
-    try {
-      environs.set(pid, await fsp.readFile(`/proc/${pid}/environ`));
-    } catch {
-      // An unreadable environment never counts as a match.
-    }
-  });
-  return { entries, environs, ownGroup, ownSession, scannedAt: Date.now() };
+  const matchedTokens = new Map<number, string[]>();
+  if (tokens.size > 0) {
+    const maxTokenBytes = Math.max(
+      ...Array.from(tokens, token => Buffer.byteLength(token, 'utf8'))
+    );
+    const readablePids = [...entries.values()]
+      .filter(
+        identity =>
+          identity.pid !== process.pid &&
+          !isKernelThread(identity) &&
+          liveProcessState(identity.state) &&
+          identity.group !== ownGroup &&
+          identity.session !== ownSession
+      )
+      .map(identity => identity.pid);
+    await mapConcurrent(readablePids, async pid => {
+      try {
+        const environ = await fsp.readFile(`/proc/${pid}/environ`);
+        const matches = matchingEnvironTokens(environ, tokens, maxTokenBytes);
+        if (matches.length > 0) matchedTokens.set(pid, matches);
+      } catch {
+        // An unreadable environment never counts as a match.
+      }
+    });
+  }
+  return { entries, matchedTokens, tokens, ownGroup, ownSession, scannedAt: Date.now() };
 }
 
-function environHasToken(environ: Buffer | undefined, token: string): boolean {
-  if (environ === undefined) return false;
-  const expected = Buffer.from(`KILO_SANDBOX_EXEC_TOKEN=${token}`, 'utf8');
+function matchingEnvironTokens(
+  environ: Buffer,
+  tokens: ReadonlySet<string>,
+  maxTokenBytes: number
+): string[] {
+  const matches: string[] = [];
   let start = 0;
   for (let index = 0; index <= environ.length; index += 1) {
     if (index !== environ.length && environ[index] !== 0) continue;
-    if (index - start === expected.length && environ.subarray(start, index).equals(expected)) {
-      return true;
+    const entryLength = index - start;
+    if (entryLength > EXEC_TOKEN_ENV_PREFIX.length) {
+      if (
+        environ.subarray(start, start + EXEC_TOKEN_ENV_PREFIX.length).equals(EXEC_TOKEN_ENV_PREFIX)
+      ) {
+        const valueLength = entryLength - EXEC_TOKEN_ENV_PREFIX.length;
+        if (valueLength <= maxTokenBytes) {
+          const value = environ.toString('utf8', start + EXEC_TOKEN_ENV_PREFIX.length, index);
+          if (tokens.has(value) && !matches.includes(value)) matches.push(value);
+        }
+      }
     }
     start = index + 1;
   }
-  return false;
+  return matches;
 }
 
 function webStream(readable: Readable): ReadableStream<Uint8Array> {
@@ -444,7 +469,8 @@ export class SandboxExec {
   private ringRoot: string | null = null;
   private totalRingBytes = 0;
   private fallbackSnapshot: FallbackScan | null = null;
-  private fallbackScanTask: Promise<FallbackScan> | null = null;
+  private fallbackScanTask: { tokens: ReadonlySet<string>; promise: Promise<FallbackScan> } | null =
+    null;
 
   constructor(options: SandboxExecOptions) {
     this.options = options;
@@ -1242,31 +1268,73 @@ export class SandboxExec {
     }
   }
 
-  private fallbackScan(): Promise<FallbackScan> {
-    const cached = this.fallbackSnapshot;
-    if (cached !== null && Date.now() - cached.scannedAt < 20) return Promise.resolve(cached);
-    if (this.fallbackScanTask !== null) return this.fallbackScanTask;
-    const task = readFallbackScan()
+  private fallbackTokensFor(state: ProcessState): Set<string> {
+    const tokens = new Set<string>();
+    if (state.execToken !== null) tokens.add(state.execToken);
+    for (const process of this.processes.values()) {
+      if (!process.teardownDone && process.execToken !== null) tokens.add(process.execToken);
+    }
+    return tokens;
+  }
+
+  private hasActiveTeardown(): boolean {
+    for (const state of this.processes.values()) {
+      if (state.teardownTask !== null) return true;
+    }
+    return false;
+  }
+
+  private clearIdleFallbackSnapshot(): void {
+    if (this.fallbackScanTask !== null || this.hasActiveTeardown()) return;
+    this.fallbackSnapshot = null;
+  }
+
+  /**
+   * A fresh scan bypasses both the short-lived cache and any in-flight shared
+   * task, so teardown never decides descendants are gone from a stale snapshot.
+   */
+  private fallbackScan(tokens: ReadonlySet<string>, fresh: boolean): Promise<FallbackScan> {
+    const covers = (scanned: ReadonlySet<string>): boolean => {
+      for (const token of tokens) if (!scanned.has(token)) return false;
+      return true;
+    };
+    if (!fresh) {
+      const cached = this.fallbackSnapshot;
+      if (cached !== null && Date.now() - cached.scannedAt < 20 && covers(cached.tokens)) {
+        return Promise.resolve(cached);
+      }
+      const inFlight = this.fallbackScanTask;
+      if (inFlight !== null && covers(inFlight.tokens)) return inFlight.promise;
+    }
+    const scanTokens = new Set(tokens);
+    const promise: Promise<FallbackScan> = readFallbackScan(scanTokens)
       .then(scan => {
-        this.fallbackSnapshot = scan;
+        if (this.hasActiveTeardown()) {
+          const current = this.fallbackSnapshot;
+          if (current === null || scan.scannedAt >= current.scannedAt) {
+            this.fallbackSnapshot = scan;
+          }
+        }
         return scan;
       })
       .finally(() => {
-        if (this.fallbackScanTask === task) this.fallbackScanTask = null;
+        if (this.fallbackScanTask?.promise === promise) this.fallbackScanTask = null;
+        this.clearIdleFallbackSnapshot();
       });
-    this.fallbackScanTask = task;
-    return task;
+    if (!fresh) this.fallbackScanTask = { tokens: scanTokens, promise };
+    return promise;
   }
 
   private async signalFallbackDescendants(
     state: ProcessState,
-    signal: NodeJS.Signals
+    signal: NodeJS.Signals,
+    fresh = false
   ): Promise<boolean> {
     if (process.platform !== 'linux') return false;
     if (state.execToken === null && state.rootIdentity === null) return false;
     let scan: FallbackScan;
     try {
-      scan = await this.fallbackScan();
+      scan = await this.fallbackScan(this.fallbackTokensFor(state), fresh);
     } catch {
       return false;
     }
@@ -1303,7 +1371,7 @@ export class SandboxExec {
         ) {
           continue;
         }
-        if (environHasToken(scan.environs.get(identity.pid), token)) seed(identity);
+        if (scan.matchedTokens.get(identity.pid)?.includes(token) === true) seed(identity);
       }
     }
     const rootIdentity = state.rootIdentity;
@@ -1380,6 +1448,7 @@ export class SandboxExec {
           state.subreaperHeld = false;
           releaseChildSubreaper();
         }
+        this.clearIdleFallbackSnapshot();
       });
     state.teardownTask = task;
     return task;
@@ -1395,7 +1464,7 @@ export class SandboxExec {
           killExecCgroupLeaf(state.execLeaf, 'SIGKILL');
         }
       } else {
-        const found = await this.signalFallbackDescendants(state, 'SIGKILL');
+        const found = await this.signalFallbackDescendants(state, 'SIGKILL', true);
         if (!found) break;
       }
       if (Date.now() >= deadline) break;
@@ -1434,6 +1503,7 @@ export class SandboxExec {
     if (drainTimer !== undefined) clearTimeout(drainTimer);
     await teardown;
     state.exited = true;
+    this.clearIdleFallbackSnapshot();
     const signaled = state.child.signalCode;
     const exit: SandboxProcessExit = state.exit ?? {
       exitCode,
@@ -1526,6 +1596,7 @@ export class SandboxExec {
     this.processes.delete(processId);
     this.totalRingBytes -= state.ringBytes;
     if (state.execLeaf !== null) closeExecCgroupLeaf(state.execLeaf);
+    this.clearIdleFallbackSnapshot();
     try {
       fs.unlinkSync(state.ringPath);
     } catch {
@@ -1558,6 +1629,7 @@ export class SandboxExec {
     }
     this.processes.clear();
     this.totalRingBytes = 0;
+    this.fallbackSnapshot = null;
     if (this.ringRoot !== null) {
       await fsp.rm(this.ringRoot, { recursive: true, force: true }).catch(() => undefined);
       this.ringRoot = null;

@@ -47,6 +47,7 @@ type ChatDetailsSheetProps = {
   modelOptions: readonly SessionModelOption[];
   backends: readonly StoredChatBackend[];
   mcp: McpSettings;
+  organizationId?: string;
 };
 
 const SHEET_RING_SIZE = 96;
@@ -106,11 +107,12 @@ function ChatDetailsSheetBody({
   modelOptions,
   backends,
   mcp,
+  organizationId,
   onDismiss,
 }: Readonly<ChatDetailsSheetProps & { onDismiss: () => void }>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const imagesSupported = useTargetSupportsImages(model);
+  const imagesSupported = useTargetSupportsImages(model, organizationId);
   const info = chatContextInfo(model, record.prompted, modelOptions);
   const content = getContextSheetContent(info, null);
   const tone = getContextTone(info?.percentage);
@@ -277,7 +279,12 @@ function ChatDetailsSheetBody({
 
         {usages.length > 0 ? <ModelsSection usages={usages} backends={backends} /> : null}
 
-        <ToolsSection model={model} imagesSupported={imagesSupported} mcp={mcp} />
+        <ToolsSection
+          model={model}
+          imagesSupported={imagesSupported}
+          organizationId={organizationId}
+          mcp={mcp}
+        />
 
         <View className="gap-4">
           {record.createdAt === null ? null : (

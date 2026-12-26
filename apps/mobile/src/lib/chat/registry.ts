@@ -435,7 +435,7 @@ export async function startChat(
 ): Promise<string> {
   const { model, effort } = target;
   const runtime = await runtimeFor(place);
-  const toolsSupported = targetSupportsTools(model);
+  const toolsSupported = targetSupportsTools(model, organizationIdOf(place.org));
   if (toolsSupported) {
     await discoverServers(place, mcpEnabled);
   }
@@ -1848,7 +1848,7 @@ async function holdsTools(sessionId: string, names: readonly string[]): Promise<
 async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Promise<string> {
   const consumed = chat.tools;
   const marked = consumed.kind === 'pending';
-  const names = targetSupportsTools(target.model)
+  const names = targetSupportsTools(target.model, organizationIdOf(chat.org))
     ? await chatToolNames(organizationIdOf(chat.org), sessionId, target.model)
     : [];
   const stored = toolsOfSession(await open(), sessionId);
@@ -1882,7 +1882,7 @@ async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Pr
  */
 async function ontoTools(sessionId: string, place: ChatPlace): Promise<string> {
   const { model } = snapshotOf(sessionId);
-  const names = targetSupportsTools(model)
+  const names = targetSupportsTools(model, organizationIdOf(place.org))
     ? await chatToolNames(organizationIdOf(place.org), sessionId, model)
     : [];
   if (await holdsTools(sessionId, names)) {

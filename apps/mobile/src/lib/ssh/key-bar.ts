@@ -148,6 +148,7 @@ export async function resetKeyBarLayout(): Promise<void> {
 export type KeyBarLayoutSave = Readonly<{
   shown: KeyBarLayout;
   persisted: KeyBarLayout;
+  generation: number;
 }>;
 
 /** Shows an edit while its write is still queued behind the previous one. */
@@ -155,7 +156,7 @@ export function startKeyBarLayoutSave(
   state: KeyBarLayoutSave,
   next: KeyBarLayout
 ): KeyBarLayoutSave {
-  return { shown: next, persisted: state.persisted };
+  return { shown: next, persisted: state.persisted, generation: state.generation + 1 };
 }
 
 /**
@@ -163,14 +164,18 @@ export function startKeyBarLayoutSave(
  * puts the bar back on the last layout the store confirmed, so it never keeps
  * an order that was never saved; a failure an edit has already overtaken
  * leaves the newer edit alone, and the newer write settles its own outcome.
+ * The edit carries the generation that started it, since repeated default
+ * restores reuse the same layout object.
  */
 export function settleKeyBarLayoutSave(
   state: KeyBarLayoutSave,
-  written: KeyBarLayout,
+  edit: KeyBarLayoutSave,
   failed: boolean
 ): KeyBarLayoutSave {
   if (!failed) {
-    return { shown: state.shown, persisted: written };
+    return { shown: state.shown, persisted: edit.shown, generation: state.generation };
   }
-  return state.shown === written ? { shown: state.persisted, persisted: state.persisted } : state;
+  return state.generation === edit.generation
+    ? { shown: state.persisted, persisted: state.persisted, generation: state.generation }
+    : state;
 }

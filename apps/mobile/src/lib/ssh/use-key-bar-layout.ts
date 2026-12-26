@@ -48,6 +48,7 @@ const INITIAL_SNAPSHOT: KeyBarLayoutSnapshot = {
 const INITIAL_SAVE: KeyBarLayoutSave = {
   shown: DEFAULT_KEY_BAR_LAYOUT,
   persisted: DEFAULT_KEY_BAR_LAYOUT,
+  generation: 0,
 };
 
 let snapshot: KeyBarLayoutSnapshot = INITIAL_SNAPSHOT;
@@ -91,7 +92,7 @@ function startLoad(): void {
         return;
       }
       load = { kind: 'settled' };
-      save = { shown: stored, persisted: stored };
+      save = { shown: stored, persisted: stored, generation: save.generation };
       publish(stored, 'ready');
     } catch {
       if (!isCurrentLoad(token)) {
@@ -111,7 +112,10 @@ function subscribe(listener: () => void): () => void {
   }
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0 && load.kind === 'pending') {
+    if (
+      listeners.size === 0 &&
+      (load.kind === 'pending' || (load.kind === 'settled' && snapshot.status === 'error'))
+    ) {
       load = { kind: 'idle' };
     }
   };
@@ -131,7 +135,8 @@ function editKeyBarLayout(
   if (load.kind === 'pending') {
     load = { kind: 'settled' };
   }
-  save = startKeyBarLayoutSave(save, next);
+  const started = startKeyBarLayoutSave(save, next);
+  save = started;
   publish(next, 'ready');
   void (async () => {
     try {
@@ -139,12 +144,12 @@ function editKeyBarLayout(
       if (epoch !== storeEpoch) {
         return;
       }
-      save = settleKeyBarLayoutSave(save, next, false);
+      save = settleKeyBarLayoutSave(save, started, false);
     } catch (error) {
       if (epoch !== storeEpoch) {
         return;
       }
-      const settled = settleKeyBarLayoutSave(save, next, true);
+      const settled = settleKeyBarLayoutSave(save, started, true);
       save = settled;
       if (settled.shown !== snapshot.layout) {
         publish(settled.shown, snapshot.status);

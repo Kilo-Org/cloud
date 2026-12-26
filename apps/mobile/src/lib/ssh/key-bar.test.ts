@@ -269,36 +269,74 @@ describe('optimistic layout saves', () => {
   const start: KeyBarLayoutSave = {
     shown: DEFAULT_KEY_BAR_LAYOUT,
     persisted: DEFAULT_KEY_BAR_LAYOUT,
+    generation: 0,
   };
 
   it('rolls two quick failing edits back to the last persisted layout', () => {
     let state = startKeyBarLayoutSave(start, firstMove);
+    const first = state;
     state = startKeyBarLayoutSave(state, secondMove);
+    const second = state;
 
-    state = settleKeyBarLayoutSave(state, firstMove, true);
+    state = settleKeyBarLayoutSave(state, first, true);
     expect(state.shown).toEqual(secondMove);
 
-    state = settleKeyBarLayoutSave(state, secondMove, true);
-    expect(state).toEqual({ shown: DEFAULT_KEY_BAR_LAYOUT, persisted: DEFAULT_KEY_BAR_LAYOUT });
+    state = settleKeyBarLayoutSave(state, second, true);
+    expect(state).toEqual({
+      shown: DEFAULT_KEY_BAR_LAYOUT,
+      persisted: DEFAULT_KEY_BAR_LAYOUT,
+      generation: second.generation,
+    });
   });
 
   it('keeps the newer edit when only the earlier write fails', () => {
     let state = startKeyBarLayoutSave(start, firstMove);
+    const first = state;
     state = startKeyBarLayoutSave(state, secondMove);
+    const second = state;
 
-    state = settleKeyBarLayoutSave(state, firstMove, true);
-    state = settleKeyBarLayoutSave(state, secondMove, false);
+    state = settleKeyBarLayoutSave(state, first, true);
+    state = settleKeyBarLayoutSave(state, second, false);
 
-    expect(state).toEqual({ shown: secondMove, persisted: secondMove });
+    expect(state).toEqual({
+      shown: secondMove,
+      persisted: secondMove,
+      generation: second.generation,
+    });
   });
 
   it('rolls a single failing edit back to the loaded layout, not the default one', () => {
     const loaded: KeyBarLayout = moveKeyBarKeyTo(DEFAULT_KEY_BAR_LAYOUT, 2, 0);
-    let state: KeyBarLayoutSave = { shown: loaded, persisted: loaded };
+    let state: KeyBarLayoutSave = { shown: loaded, persisted: loaded, generation: 0 };
 
     state = startKeyBarLayoutSave(state, firstMove);
-    state = settleKeyBarLayoutSave(state, firstMove, true);
+    const edit = state;
+    state = settleKeyBarLayoutSave(state, edit, true);
 
-    expect(state).toEqual({ shown: loaded, persisted: loaded });
+    expect(state).toEqual({ shown: loaded, persisted: loaded, generation: edit.generation });
+  });
+
+  it('ignores an earlier failure whose write reused the newer layout object', () => {
+    const loaded: KeyBarLayout = moveKeyBarKeyTo(DEFAULT_KEY_BAR_LAYOUT, 2, 0);
+    let state: KeyBarLayoutSave = { shown: loaded, persisted: loaded, generation: 0 };
+
+    state = startKeyBarLayoutSave(state, DEFAULT_KEY_BAR_LAYOUT);
+    const firstRestore = state;
+    state = startKeyBarLayoutSave(state, firstMove);
+    const move = state;
+    state = startKeyBarLayoutSave(state, DEFAULT_KEY_BAR_LAYOUT);
+    const secondRestore = state;
+
+    state = settleKeyBarLayoutSave(state, firstRestore, true);
+    expect(state.shown).toBe(DEFAULT_KEY_BAR_LAYOUT);
+    expect(state.persisted).toBe(loaded);
+
+    state = settleKeyBarLayoutSave(state, move, false);
+    expect(state.persisted).toBe(firstMove);
+    expect(state.shown).toBe(DEFAULT_KEY_BAR_LAYOUT);
+
+    state = settleKeyBarLayoutSave(state, secondRestore, false);
+    expect(state.persisted).toBe(DEFAULT_KEY_BAR_LAYOUT);
+    expect(state.shown).toBe(DEFAULT_KEY_BAR_LAYOUT);
   });
 });

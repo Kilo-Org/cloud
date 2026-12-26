@@ -292,7 +292,7 @@ it('keeps consumers aligned on a failed read and retries with a fresh read', asy
   expect(stateOf('second').layout).toEqual({ order, hidden: [] });
 });
 
-it('ignores a stored read superseded by a retry', async () => {
+it('ignores a stored read that settles while its retry is still loading', async () => {
   const firstRead = Promise.withResolvers<string | null>();
   const retryRead = Promise.withResolvers<string | null>();
   kv.getItem
@@ -312,16 +312,19 @@ it('ignores a stored read superseded by a retry', async () => {
   expect(stateOf('second').status).toBe('loading');
 
   await act(async () => {
-    retryRead.resolve(serializedLayout(currentOrder));
-    await retryRead.promise;
-  });
-  await flush();
-  expect(stateOf('first').layout.order).toEqual(currentOrder);
-  expect(stateOf('second').layout.order).toEqual(currentOrder);
-
-  await act(async () => {
     firstRead.resolve(serializedLayout(supersededOrder));
     await firstRead.promise;
+  });
+  await flush();
+
+  expect(stateOf('first').status).toBe('loading');
+  expect(stateOf('second').status).toBe('loading');
+  expect(stateOf('first').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
+  expect(stateOf('second').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
+
+  await act(async () => {
+    retryRead.resolve(serializedLayout(currentOrder));
+    await retryRead.promise;
   });
   await flush();
 
@@ -403,4 +406,106 @@ it('drops a pending read when the last subscriber unmounts and starts fresh on r
   expect(stateOf('second').status).toBe('ready');
   expect(stateOf('first').layout.order).toEqual(order);
   expect(stateOf('second').layout.order).toEqual(order);
+});
+
+it('retries a failed stored read on the next mount', async () => {
+  kv.getItem.mockRejectedValueOnce(new Error('locked'));
+  await mountPair();
+  await flush();
+
+  expect(stateOf('first').status).toBe('error');
+  expect(stateOf('second').status).toBe('error');
+  expect(kv.getItem).toHaveBeenCalledTimes(1);
+
+  unmountPair();
+
+  const order = reorder(defaultOrder, 0, 1);
+  const nextRead = Promise.withResolvers<string | null>();
+  kv.getItem.mockImplementationOnce(() => nextRead.promise);
+  await mountPair();
+  await flush();
+
+  expect(kv.getItem).toHaveBeenCalledTimes(2);
+  expect(stateOf('first').status).toBe('loading');
+  expect(stateOf('second').status).toBe('loading');
+
+  await act(async () => {
+    nextRead.resolve(serializedLayout(order));
+    await nextRead.promise;
+  });
+  await flush();
+
+  expect(stateOf('first').status).toBe('ready');
+  expect(stateOf('second').status).toBe('ready');
+  expect(stateOf('first').layout.order).toEqual(order);
+  expect(stateOf('second').layout.order).toEqual(order);
+});
+
+it('keeps a later restore when an earlier restore write fails', async () => {
+  await mountPair();
+  await flush();
+  expect(stateOf('first').status).toBe('ready');
+
+  await act(async () => {
+    stateOf('first').setHidden('dash', true);
+    await Promise.resolve();
+  });
+  await flush();
+  expect(stateOf('first').layout.hidden).toEqual(['dash']);
+  kv.setItem.mockClear();
+  kv.removeItem.mockClear();
+
+  const firstRestore = Promise.withResolvers<undefined>();
+  const moveWrite = Promise.withResolvers<undefined>();
+  const secondRestore = Promise.withResolvers<undefined>();
+  kv.removeItem
+    .mockImplementationOnce(async () => {
+      await firstRestore.promise;
+    })
+    .mockImplementationOnce(async () => {
+      await secondRestore.promise;
+    });
+  kv.setItem.mockImplementationOnce(async (scope, key, value) => {
+    await moveWrite.promise;
+    kv.items.set(`${scope}/${key}`, value);
+  });
+
+  await act(async () => {
+    stateOf('first').restoreDefault();
+    stateOf('first').move(keyAt(0), 1);
+    stateOf('first').restoreDefault();
+    await Promise.resolve();
+  });
+  expect(stateOf('first').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
+  expect(stateOf('second').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
+  expect(kv.removeItem).toHaveBeenCalledTimes(1);
+  expect(kv.setItem).not.toHaveBeenCalled();
+
+  await act(async () => {
+    firstRestore.reject(new Error('restore failed'));
+    await Promise.resolve();
+  });
+  await flush();
+
+  expect(stateOf('first').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
+  expect(stateOf('second').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
+  expect(toastError).toHaveBeenCalledTimes(1);
+  expect(toastError).toHaveBeenCalledWith('restore failed');
+
+  await act(async () => {
+    moveWrite.resolve(undefined);
+    await moveWrite.promise;
+  });
+  await flush();
+  expect(kv.setItem).toHaveBeenCalledTimes(1);
+  expect(kv.removeItem).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    secondRestore.resolve(undefined);
+    await secondRestore.promise;
+  });
+  await flush();
+
+  expect(stateOf('first').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
+  expect(stateOf('second').layout).toBe(DEFAULT_KEY_BAR_LAYOUT);
 });

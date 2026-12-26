@@ -52,6 +52,10 @@ describe('dotenv value codec', () => {
     expect(parseEnvValue("'line1\\nline2'")).toBe('line1\\nline2');
     expect(parseEnvValue("'literal \\\\ value'")).toBe('literal \\\\ value');
 
+    expect(parseEnvValue('"quoted" # comment')).toBe('quoted');
+    expect(parseEnvValue("'literal' # comment")).toBe('literal');
+    expect(parseEnvValue('"foo" # "bar"')).toBe('foo');
+    expect(parseEnvValue('"escaped \\"quote\\"" # comment')).toBe('escaped "quote"');
     expect(parseEnvValue('value # comment')).toBe('value');
     expect(parseEnvValue('  padded value  ')).toBe('padded value');
     expect(parseEnvValue('#comment')).toBe('');
@@ -75,5 +79,19 @@ describe('dotenv value codec', () => {
     expect(parsed.get('KEY')).toBe('line1\nline2');
     expect(parsed.get('OTHER')).toBe('quoted value');
     expect(parsed.get('EMPTY')).toBe('');
+  });
+
+  it('strips trailing comments after quoted values without corrupting their contents', () => {
+    const parsed = parseEnvFile(
+      [
+        'DOUBLE="secret value" # trailing note',
+        "SINGLE='single quoted' # another note",
+        'TRICKY="foo # bar" # "quoted comment"',
+      ].join('\n')
+    );
+
+    expect(parsed.get('DOUBLE')).toBe('secret value');
+    expect(parsed.get('SINGLE')).toBe('single quoted');
+    expect(parsed.get('TRICKY')).toBe('foo # bar');
   });
 });

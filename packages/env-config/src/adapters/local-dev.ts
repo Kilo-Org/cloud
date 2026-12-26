@@ -65,21 +65,38 @@ function decodeDoubleQuoted(value: string): string {
   return decoded;
 }
 
+function findClosingQuote(value: string, quote: '"' | "'"): number {
+  for (let index = 1; index < value.length; index++) {
+    const char = value.charAt(index);
+    if (quote === '"' && char === '\\') {
+      index++;
+      continue;
+    }
+    if (char === quote) return index;
+  }
+  return -1;
+}
+
 /**
  * Decodes the raw value part of a dotenv assignment.
  *
  * Double-quoted values decode `\"`, `\\`, `\n`, and `\r`; unknown escapes stay
- * literal. Single-quoted values are literal. Unquoted values follow dotenv
- * semantics: a trailing ` # comment` is stripped and a leading `#` produces an
- * empty value.
+ * literal. Single-quoted values are literal. A quoted value may be followed by
+ * a trailing ` # comment`. Unquoted values follow dotenv semantics: a trailing
+ * ` # comment` is stripped and a leading `#` produces an empty value.
  */
 export function parseEnvValue(rawValue: string): string {
   const value = rawValue.trim();
-  if (value.startsWith('"') && value.endsWith('"')) {
-    return decodeDoubleQuoted(value.slice(1, -1));
-  }
-  if (value.startsWith("'") && value.endsWith("'")) {
-    return value.slice(1, -1);
+  const quote = value.charAt(0);
+  if (quote === '"' || quote === "'") {
+    const closing = findClosingQuote(value, quote);
+    if (closing !== -1) {
+      const remainder = value.slice(closing + 1).trim();
+      if (remainder === '' || remainder.startsWith('#')) {
+        const inner = value.slice(1, closing);
+        return quote === '"' ? decodeDoubleQuoted(inner) : inner;
+      }
+    }
   }
   if (value.startsWith('#')) return '';
   return value.replace(/\s+#.*$/, '').trim();

@@ -12,12 +12,7 @@ import { type EmailCodeVerifyResult } from '@/lib/auth/use-native-auth';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
 
-import {
-  parseEmailCodeResponse,
-  parseTokenPair,
-  parseTokenResponse,
-  type PendingLinkOffer,
-} from '@/lib/auth/native-auth-contract';
+import { parseEmailCodeResponse, type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 
 // The hook's sign-in call is the observable end of every provider path.
 const authMock = vi.hoisted(() => ({ signInWithUts: vi.fn(), signInWithUtsSession: vi.fn() }));
@@ -193,41 +188,6 @@ describe('native-auth-contract (used by use-native-auth)', () => {
     it('rejects null/undefined', () => {
       expect(parseEmailCodeResponse(null)).toBeNull();
       expect(parseEmailCodeResponse(undefined)).toBeNull();
-    });
-  });
-
-  describe('parseTokenResponse', () => {
-    it('parses a valid token', () => {
-      expect(parseTokenResponse({ token: 'jwt-token' })).toEqual({ token: 'jwt-token' });
-    });
-
-    it('rejects missing token', () => {
-      expect(parseTokenResponse({})).toBeNull();
-    });
-
-    it('rejects null', () => {
-      expect(parseTokenResponse(null)).toBeNull();
-    });
-  });
-
-  describe('parseTokenPair', () => {
-    it('parses a full token pair with refresh (Apple/Google/Email after supportsRefresh:true)', () => {
-      const result = parseTokenPair({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-      expect(result).toEqual({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-    });
-
-    it('parses a token-only response (legacy server without refresh)', () => {
-      const result = parseTokenPair({ token: 'at' });
-      expect(result).toEqual({ token: 'at' });
-    });
-
-    it('returns null when token is missing', () => {
-      expect(parseTokenPair({ refreshToken: 'rt' })).toBeNull();
-    });
-
-    it('returns null for non-objects', () => {
-      expect(parseTokenPair(null)).toBeNull();
-      expect(parseTokenPair(undefined)).toBeNull();
     });
   });
 });

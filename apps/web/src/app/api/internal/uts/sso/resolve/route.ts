@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import type { WorkOS } from '@workos-inc/node';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
@@ -12,6 +11,10 @@ import {
   type UtsSsoResolveRequest,
   type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
+import {
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
+} from '@kilocode/app-shared/organizations';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveOrganizationSsoSnapshot,
@@ -193,7 +196,10 @@ async function resolveOrganization(
 ): Promise<UtsSsoResolveResponse> {
   // Postgres keys its policy map by its own lowercase UUID, and a WorkOS `externalId` is one, so
   // an uppercase request names the same organization without matching either.
-  const snapshot = await resolveOrganizationSsoSnapshot(appOrganizationId.toLowerCase(), db);
+  const snapshot = await resolveOrganizationSsoSnapshot(
+    normalizeOrganizationId(appOrganizationId),
+    db
+  );
   return answerSnapshot(toOrganizationPolicySnapshot(snapshot), workos, includeAuthorityVersion);
 }
 
@@ -271,13 +277,13 @@ async function resolveConnection(
       throw error;
     });
   if (organization === null) return notFound;
-  const appOrganizationId = z.uuid().safeParse(organization.externalId);
+  const appOrganizationId = canonicalOrganizationIdSchema.safeParse(organization.externalId);
   if (!appOrganizationId.success) return notFound;
   // The reverse lookup still has to agree with getOrganization(id): reusing that response would
   // accept a stale mapping after the external ID moves to a different provider organization.
   if (
     localBinding !== null &&
-    appOrganizationId.data.toLowerCase() === localBinding.organizationId.toLowerCase()
+    appOrganizationId.data === normalizeOrganizationId(localBinding.organizationId)
   ) {
     const resolved =
       localResolved ??

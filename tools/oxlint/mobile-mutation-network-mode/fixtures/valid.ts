@@ -126,6 +126,32 @@ export const doWhileHelperCall = useMutation(doWhileHelper());
 export const wrapped = useMutation(
   withOrganization(trpc.item.update.mutationOptions(callbacks), 'org')
 );
+export const emptyMutationOptionsPreserves = useMutation({
+  ...MUTATE_WHILE_OFFLINE,
+  ...trpc.item.update.mutationOptions(),
+  mutationFn,
+});
+export const undefinedMutationOptionsPreserves = useMutation({
+  ...MUTATE_WHILE_OFFLINE,
+  ...trpc.item.update.mutationOptions(undefined),
+  mutationFn,
+});
+export const emptyWithOrganizationPreserves = useMutation({
+  ...MUTATE_WHILE_OFFLINE,
+  ...withOrganization(),
+  mutationFn,
+});
+export function localUndefinedBinding() {
+  const undefined = 'always' as const;
+  return useMutation({ networkMode: undefined, mutationFn });
+}
+const unconditionalBreakHelper = () => {
+  while (true) {
+    break;
+  }
+  return { networkMode: 'always', mutationFn };
+};
+export const unconditionalBreakHelperCall = useMutation(unconditionalBreakHelper());
 export const namespaceValid = query.useMutation({ networkMode: 'always', mutationFn });
 export const unrelated = unrelatedUseMutation({ mutationFn });
 export const localUnrelated = useMutationFromElsewhere({ mutationFn });

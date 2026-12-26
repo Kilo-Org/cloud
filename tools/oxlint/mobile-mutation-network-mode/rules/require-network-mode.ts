@@ -200,6 +200,15 @@ function stableConstVariable(
   return { variable, init: declarator.init };
 }
 
+function isGlobalUndefined(
+  identifier: ESTree.IdentifierReference,
+  sourceCode: SourceCode
+): boolean {
+  if (identifier.name !== 'undefined') return false;
+  const variable = resolveVariable(sourceCode, identifier);
+  return variable === null || variable.defs.length === 0;
+}
+
 function staticStringValue(
   expression: Expression,
   sourceCode: SourceCode,
@@ -239,7 +248,7 @@ function staticStringValue(
       return result;
     }
     case 'Identifier': {
-      if (value.name === 'undefined') return 'undefined';
+      if (isGlobalUndefined(value, sourceCode)) return 'undefined';
       const resolved = stableConstVariable(value, sourceCode);
       if (resolved === null || visitedVariables.has(resolved.variable)) return null;
       visitedVariables.add(resolved.variable);
@@ -266,7 +275,7 @@ function isStaticallyTruthy(
     return text !== null && text.length > 0;
   }
   if (value.type === 'Identifier') {
-    if (value.name === 'undefined') return false;
+    if (isGlobalUndefined(value, sourceCode)) return false;
     const resolved = stableConstVariable(value, sourceCode);
     if (resolved === null || visitedVariables.has(resolved.variable)) return false;
     visitedVariables.add(resolved.variable);
@@ -409,7 +418,7 @@ function composeFinally(previous: Flow, finalizer: Flow): Flow {
     abrupt: finalizer.abrupt || (finalizer.fallsThrough && previous.abrupt),
     breaks,
     continues,
-    hangs: finalizer.hangs || (finalizer.fallsThrough && previous.hangs),
+    hangs: finalizer.hangs || previous.hangs,
   };
 }
 
@@ -452,7 +461,7 @@ function loopFlow(testAlwaysTrue: boolean, body: Node, label: string | null): Fl
       abrupt: bodyFlow.abrupt,
       breaks: breakResult.remaining,
       continues: continueResult.remaining,
-      hangs: bodyFlow.hangs,
+      hangs: bodyFlow.hangs || bodyFlow.fallsThrough || continueResult.consumed,
     };
   }
   return {
@@ -600,7 +609,7 @@ function isExplicitNetworkModeValue(
 ): boolean {
   const value = unwrap(expression);
   if (value.type === 'Identifier') {
-    if (value.name === 'undefined') return false;
+    if (isGlobalUndefined(value, sourceCode)) return false;
     const resolved = stableConstVariable(value, sourceCode);
     if (resolved === null || visitedVariables.has(resolved.variable)) return false;
     visitedVariables.add(resolved.variable);
@@ -650,6 +659,8 @@ function functionReturnsNetworkMode(
   visited: Set<object>,
   supplied: boolean
 ): boolean {
+  const callable = fn as Node & { async?: boolean; generator?: boolean };
+  if (callable.async || callable.generator) return false;
   if (visited.has(fn)) return false;
   visited.add(fn);
   try {
@@ -677,6 +688,20 @@ function functionReturnsNetworkMode(
   }
 }
 
+function optionsCallNetworkModeAfterSpread(
+  call: ESTree.CallExpression,
+  supplied: boolean,
+  sourceCode: SourceCode,
+  visited: Set<object>
+): boolean {
+  const first = call.arguments?.[0];
+  if (first === undefined || first === null) return supplied;
+  if (!isNode(first) || first.type === 'SpreadElement') return false;
+  const options = unwrap(first as Expression);
+  if (options.type === 'Identifier' && isGlobalUndefined(options, sourceCode)) return supplied;
+  return networkModeAfterSpread(options, supplied, sourceCode, visited);
+}
+
 function callNetworkModeAfterSpread(
   call: ESTree.CallExpression,
   supplied: boolean,
@@ -686,14 +711,12 @@ function callNetworkModeAfterSpread(
   const callee = unwrap(call.callee);
   if (callee.type === 'MemberExpression') {
     if (memberPropertyName(callee) === 'mutationOptions') {
-      const options = firstArgument(call);
-      return options !== null && networkModeAfterSpread(options, supplied, sourceCode, visited);
+      return optionsCallNetworkModeAfterSpread(call, supplied, sourceCode, visited);
     }
   }
   if (callee.type === 'Identifier') {
     if (callee.name === 'withOrganization') {
-      const options = firstArgument(call);
-      return options !== null && networkModeAfterSpread(options, supplied, sourceCode, visited);
+      return optionsCallNetworkModeAfterSpread(call, supplied, sourceCode, visited);
     }
     const binding = resolveBinding(callee, sourceCode);
     if (binding !== null && binding.kind === 'function') {

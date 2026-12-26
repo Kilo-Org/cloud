@@ -67,7 +67,7 @@ test('reports mutations without an explicit networkMode', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 21);
+  assert.equal(expected.length, 28);
   assert.equal(exitCode, 1);
 });
 

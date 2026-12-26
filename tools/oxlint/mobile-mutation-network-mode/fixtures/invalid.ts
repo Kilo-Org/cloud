@@ -49,3 +49,41 @@ const labelHelper = (shouldBreak: boolean) => {
 export const labelHelperCall = useMutation(labelHelper(flag)); // reported
 const noModeHelper = (tag: string) => ({ onError: () => tag });
 export const callSpreadWithoutMode = useMutation({ ...noModeHelper('x'), mutationFn }); // reported
+export function shadowedUndefinedTemplate() {
+  const undefined = 'online' as const;
+  return useMutation({ networkMode: `${undefined}`, mutationFn }); // reported
+}
+export function shadowedUndefinedComputedKey() {
+  const undefined = 'networkMode' as const;
+  return useMutation({ networkMode: 'always', [undefined]: 'online', mutationFn }); // reported
+}
+const hangsBeforeFinallyHelper = () => {
+  try {
+    while (true) {}
+  } finally {
+    return { networkMode: 'always', mutationFn };
+  }
+};
+export const hangsBeforeFinallyHelperCall = useMutation(hangsBeforeFinallyHelper()); // reported
+const conditionalBreakLoopHelper = (shouldBreak: boolean) => {
+  while (true) {
+    if (shouldBreak) break;
+  }
+  return { networkMode: 'always', mutationFn };
+};
+export const conditionalBreakLoopHelperCall = useMutation(conditionalBreakLoopHelper(flag)); // reported
+const asyncOptions = async () => ({ networkMode: 'always' as const });
+export const asyncOptionsCall = useMutation({ ...asyncOptions(), mutationFn }); // reported
+function* generatorOptions() {
+  return { networkMode: 'always' as const };
+}
+export const generatorOptionsCall = useMutation({ ...generatorOptions(), mutationFn }); // reported
+export function shadowedUndefinedMutationOptions() {
+  const undefined = { networkMode: 'online' as const };
+  const options = {
+    networkMode: 'always',
+    ...trpc.item.update.mutationOptions(undefined),
+    mutationFn,
+  };
+  return useMutation(options); // reported
+}

@@ -25,6 +25,24 @@ export type SftpBrowser = Readonly<{
   refresh: () => void;
 }>;
 
+type BrowserState = Readonly<{
+  phase: SftpBrowserPhase;
+  path: string | null;
+  entries: readonly SftpEntry[];
+  loading: boolean;
+  refreshing: boolean;
+  channel: string | null;
+}>;
+
+const INITIAL_STATE: BrowserState = {
+  phase: { kind: 'waiting' },
+  path: null,
+  entries: [],
+  loading: false,
+  refreshing: false,
+  channel: null,
+};
+
 /**
  * An SFTP channel on the session's connection, and the directory it shows.
  *
@@ -33,13 +51,7 @@ export type SftpBrowser = Readonly<{
  * and resolves the home directory again.
  */
 export function useSftpBrowser(connectionId: string | null): SftpBrowser {
-  const [phase, setPhase] = useState<SftpBrowserPhase>({ kind: 'waiting' });
-  const [path, setPath] = useState<string | null>(null);
-  const [entries, setEntries] = useState<readonly SftpEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const sftpRef = useRef<string | null>(null);
-  const [sftpId, setSftpId] = useState<string | null>(null);
+  const [state, setState] = useState<BrowserState>(INITIAL_STATE);
   // Every list carries the request it belongs to, so an answer for a directory
   // the person already left cannot replace the one on screen.
   const requestRef = useRef(0);
@@ -49,75 +61,79 @@ export function useSftpBrowser(connectionId: string | null): SftpBrowser {
     requestedPathRef.current = target;
     requestRef.current += 1;
     const request = requestRef.current;
-    if (mode === 'refresh') {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    setPhase({ kind: 'ready' });
+    setState(previous => ({
+      ...previous,
+      phase: { kind: 'ready' },
+      loading: mode === 'open',
+      refreshing: mode === 'refresh',
+    }));
     try {
       const ssh = await sshPackage();
       const listed = await ssh.listDirectory(channel, target);
       if (requestRef.current !== request) {
         return;
       }
-      setEntries(listed);
-      setPath(target);
+      setState(previous => ({ ...previous, entries: listed, path: target }));
     } catch (error) {
       if (requestRef.current !== request) {
         return;
       }
-      setPhase({ kind: 'error', code: nativeErrorCode(error) ?? 'Protocol' });
+      setState(previous => ({
+        ...previous,
+        phase: { kind: 'error', code: nativeErrorCode(error) ?? 'Protocol' },
+      }));
     } finally {
       if (requestRef.current === request) {
-        setRefreshing(false);
-        setLoading(false);
+        setState(previous => ({ ...previous, loading: false, refreshing: false }));
       }
     }
   }, []);
 
   useEffect(() => {
+    requestRef.current += 1;
+    requestedPathRef.current = null;
+    setState(INITIAL_STATE);
     if (connectionId === null) {
       return undefined;
     }
     const opening: Cancellation = { cancelled: false };
-    setPhase({ kind: 'opening' });
-    setEntries([]);
-    setPath(null);
-    requestedPathRef.current = null;
+    setState(previous => ({ ...previous, phase: { kind: 'opening' } }));
+    let channel: string | null = null;
     void (async () => {
       try {
         const ssh = await sshPackage();
-        const channel = await ssh.openSftp(connectionId);
-        const home = await resolveHomeDirectory(channel, (sftp, entryPath) =>
+        const opened = await ssh.openSftp(connectionId);
+        const home = await resolveHomeDirectory(opened, (sftp, entryPath) =>
           ssh.resolvePath(sftp, entryPath)
         ).catch(async (error: unknown) => {
-          await closeQuietly(ssh, channel);
+          await closeQuietly(ssh, opened);
           throw error;
         });
         if (opening.cancelled) {
-          await closeQuietly(ssh, channel);
+          await closeQuietly(ssh, opened);
           return;
         }
-        sftpRef.current = channel;
-        setSftpId(channel);
-        await list(channel, home, 'open');
+        channel = opened;
+        setState(previous => ({ ...previous, channel: opened }));
+        await list(opened, home, 'open');
       } catch (error) {
         if (!opening.cancelled) {
-          setPhase({ kind: 'error', code: nativeErrorCode(error) ?? 'unavailable' });
+          setState(previous => ({
+            ...previous,
+            phase: { kind: 'error', code: nativeErrorCode(error) ?? 'unavailable' },
+          }));
         }
       }
     })();
     return () => {
       opening.cancelled = true;
       requestRef.current += 1;
-      const channel = sftpRef.current;
-      sftpRef.current = null;
-      setSftpId(null);
-      if (channel !== null) {
+      const opened = channel;
+      channel = null;
+      if (opened !== null) {
         void (async () => {
           try {
-            await closeQuietly(await sshPackage(), channel);
+            await closeQuietly(await sshPackage(), opened);
           } catch {
             // A build without the module has no channel to close.
           }
@@ -128,23 +144,32 @@ export function useSftpBrowser(connectionId: string | null): SftpBrowser {
 
   const open = useCallback(
     (target: string) => {
-      const channel = sftpRef.current;
+      const channel = state.channel;
       if (channel !== null) {
         void list(channel, target, 'open');
       }
     },
-    [list]
+    [list, state.channel]
   );
 
   const refresh = useCallback(() => {
-    const channel = sftpRef.current;
+    const channel = state.channel;
     const target = requestedPathRef.current;
     if (channel !== null && target !== null) {
       void list(channel, target, 'refresh');
     }
-  }, [list]);
+  }, [list, state.channel]);
 
-  return { phase, path, entries, loading, refreshing, sftpId, open, refresh };
+  return {
+    phase: state.phase,
+    path: state.path,
+    entries: state.entries,
+    loading: state.loading,
+    refreshing: state.refreshing,
+    sftpId: state.channel,
+    open,
+    refresh,
+  };
 }
 
 /** Closes a channel whose connection may already be gone. */

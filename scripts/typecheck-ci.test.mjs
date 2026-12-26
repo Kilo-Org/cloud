@@ -143,7 +143,13 @@ const evaluateGhaExpr = (expr, context) => {
       value = tok.value;
     } else {
       assert.equal(tok.type, 'path', `unexpected token ${tok.type} in: ${expr}`);
-      if (tokens[pos]?.type === '(') {
+      if (tok.value === 'true') {
+        value = true;
+      } else if (tok.value === 'false') {
+        value = false;
+      } else if (tok.value === 'null') {
+        value = null;
+      } else if (tokens[pos]?.type === '(') {
         pos++;
         const args = [];
         if (tokens[pos]?.type !== ')') {
@@ -282,6 +288,19 @@ const stepNamed = (job, context, name) =>
 const executedStepNames = (job, context) =>
   executedSteps(job, context).map(({ step }) => step.name ?? step.uses);
 const blacksmithCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
+
+test('the expression evaluator resolves boolean and null literals', () => {
+  const context = {};
+  assert.equal(evaluateGhaExpr('true', context), true);
+  assert.equal(evaluateGhaExpr('false', context), false);
+  assert.equal(evaluateGhaExpr('null', context), null);
+  assert.equal(evaluateGhaExpr("null == ''", context), false);
+  assert.equal(evaluateGhaExpr('false || true', context), true);
+  assert.equal(evaluateGhaExpr('!false', context), true);
+  assert.equal(evaluateGhaExpr("'a' == 'a' && true", context), true);
+  assert.equal(evaluateStepCondition('${{ true }}', context), true);
+  assert.equal(evaluateStepCondition('${{ false }}', context), false);
+});
 
 // A required status check matches by context name and app, so two workflows
 // publishing one required name let either workflow's pass satisfy the ruleset.
@@ -3482,6 +3501,21 @@ test('warm check hits transfer no dependency store', () => {
         steps: hits,
       }),
     ],
+    [
+      'trpc-checks',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc-hit' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint-hit' } },
+          typecheck_cache: { outputs: { 'cache-hit': 'true' } },
+          lint_cache: { outputs: { 'cache-hit': 'true' } },
+          plan: { outputs: { typecheck: 'false', lint: 'false', any: 'false' } },
+        },
+      }),
+    ],
   ]) {
     const job = ciJobs[name];
     assert.equal(
@@ -3543,6 +3577,7 @@ test('warm check misses retain install and check', () => {
     ]) {
       const job = ciJobs[name];
       const mounts = pnpmStoreMounts(job, context);
+      const setups = pnpmActionSetups(job, context);
       const installs = dependencyInstalls(job, context);
       const check = stepNamed(job, context, checkName);
       assert.equal(
@@ -3551,60 +3586,142 @@ test('warm check misses retain install and check', () => {
         `${name} mounts one store on cache-hit ${JSON.stringify(cacheHit)}`
       );
       assert.equal(
+        setups.length,
+        1,
+        `${name} sets up pnpm once on cache-hit ${JSON.stringify(cacheHit)}`
+      );
+      assert.equal(
         installs.length,
         1,
         `${name} installs once on cache-hit ${JSON.stringify(cacheHit)}`
       );
       assert.ok(check, `${name} runs ${checkName} on cache-hit ${JSON.stringify(cacheHit)}`);
       assert.ok(
-        mounts[0].index < installs[0].index && installs[0].index < check.index,
-        `${name} sets up the store before install before ${checkName}`
+        mounts[0].index < setups[0].index &&
+          setups[0].index < installs[0].index &&
+          installs[0].index < check.index,
+        `${name} sets up the store before pnpm setup before install before ${checkName}`
       );
     }
   }
 });
 
 test('trpc mounts only for selected misses', () => {
-  const base = {
-    runner: 'kwf-spot-7',
-    event: 'pull_request',
-    needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
-  };
-  const bothHit = ciJobContext({
-    ...base,
-    steps: {
-      typecheck_key: { outputs: { cacheable: 'true', key: 'tc-hit' } },
-      lint_key: { outputs: { cacheable: 'true', key: 'lint-hit' } },
-      typecheck_cache: { outputs: { 'cache-hit': 'true' } },
-      lint_cache: { outputs: { 'cache-hit': 'true' } },
-      plan: { outputs: { typecheck: 'false', lint: 'false', any: 'false' } },
-    },
-  });
   const trpc = ciJobs['trpc-checks'];
-  assert.equal(
-    pnpmStoreMounts(trpc, bothHit).length,
-    0,
-    'a warm run whose selected trpc checks both hit mounts no store'
-  );
-  assert.equal(dependencyInstalls(trpc, bothHit).length, 0, 'both hits install nothing');
-  assert.equal(pnpmActionSetups(trpc, bothHit).length, 0, 'both hits set up no pnpm');
-
-  const lintMiss = ciJobContext({
-    ...base,
-    steps: {
-      typecheck_key: { outputs: { cacheable: 'true', key: 'tc-hit' } },
-      lint_key: { outputs: { cacheable: 'true', key: 'lint-miss' } },
-      typecheck_cache: { outputs: { 'cache-hit': 'true' } },
-      lint_cache: { outputs: { 'cache-hit': '' } },
-      plan: { outputs: { typecheck: 'false', lint: 'true', any: 'true' } },
+  const rows = [
+    {
+      label: 'neither check selected',
+      typecheckSelected: false,
+      lintSelected: false,
+      typecheckHit: false,
+      lintHit: false,
+      plan: { typecheck: 'false', lint: 'false', any: 'false' },
+      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
     },
-  });
-  const mounts = pnpmStoreMounts(trpc, lintMiss);
-  const installs = dependencyInstalls(trpc, lintMiss);
-  assert.equal(mounts.length, 1, 'a selected lint miss mounts one store');
-  assert.equal(installs.length, 1, 'a selected lint miss installs once');
-  assert.equal(pnpmActionSetups(trpc, lintMiss).length, 1, 'a selected lint miss sets up pnpm');
-  assert.ok(mounts[0].index < installs[0].index, 'the warm trpc store mount precedes its install');
+    {
+      label: 'typecheck selected and hit',
+      typecheckSelected: true,
+      lintSelected: false,
+      typecheckHit: true,
+      lintHit: false,
+      plan: { typecheck: 'false', lint: 'false', any: 'false' },
+      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck selected and miss',
+      typecheckSelected: true,
+      lintSelected: false,
+      typecheckHit: false,
+      lintHit: false,
+      plan: { typecheck: 'true', lint: 'false', any: 'true' },
+      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected and hit',
+      typecheckSelected: false,
+      lintSelected: true,
+      typecheckHit: false,
+      lintHit: true,
+      plan: { typecheck: 'false', lint: 'false', any: 'false' },
+      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint selected and miss',
+      typecheckSelected: false,
+      lintSelected: true,
+      typecheckHit: false,
+      lintHit: false,
+      plan: { typecheck: 'false', lint: 'true', any: 'true' },
+      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected and hit',
+      typecheckSelected: true,
+      lintSelected: true,
+      typecheckHit: true,
+      lintHit: true,
+      plan: { typecheck: 'false', lint: 'false', any: 'false' },
+      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'both selected, typecheck miss and lint hit',
+      typecheckSelected: true,
+      lintSelected: true,
+      typecheckHit: false,
+      lintHit: true,
+      plan: { typecheck: 'true', lint: 'false', any: 'true' },
+      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected, typecheck hit and lint miss',
+      typecheckSelected: true,
+      lintSelected: true,
+      typecheckHit: true,
+      lintHit: false,
+      plan: { typecheck: 'false', lint: 'true', any: 'true' },
+      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected and miss',
+      typecheckSelected: true,
+      lintSelected: true,
+      typecheckHit: false,
+      lintHit: false,
+      plan: { typecheck: 'true', lint: 'true', any: 'true' },
+      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+  ];
+  for (const row of rows) {
+    const context = ciJobContext({
+      runner: 'kwf-spot-7',
+      event: 'pull_request',
+      needsChanges: {
+        typecheck_groups: row.typecheckSelected ? '["trpc"]' : '[]',
+        lint_groups: row.lintSelected ? '["trpc"]' : '[]',
+      },
+      steps: {
+        typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+        lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+        typecheck_cache: { outputs: { 'cache-hit': row.typecheckHit ? 'true' : '' } },
+        lint_cache: { outputs: { 'cache-hit': row.lintHit ? 'true' : '' } },
+        plan: { outputs: row.plan },
+      },
+    });
+    const setups = pnpmActionSetups(trpc, context);
+    const mounts = pnpmStoreMounts(trpc, context);
+    const installs = dependencyInstalls(trpc, context);
+    assert.deepEqual(
+      { any: row.plan.any, pnpm: setups.length, store: mounts.length, install: installs.length },
+      row.expected,
+      row.label
+    );
+    if (row.expected.install === 1) {
+      assert.ok(
+        setups[0].index < mounts[0].index && mounts[0].index < installs[0].index,
+        `${row.label}: trpc sets up pnpm before the store before install`
+      );
+    }
+  }
 });
 
 test('delegated extension row avoids dependency setup', () => {

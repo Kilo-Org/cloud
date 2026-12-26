@@ -125,6 +125,62 @@ describe('TerminalConnection reconnect bounds', () => {
     expect(harness.operations.refreshTicket).not.toHaveBeenCalled();
   });
 
+  it('ignores an in-flight ticket refresh after a replaced close releases the pty', async () => {
+    let resolveRefresh: (value: { wsUrl: string }) => void = () => undefined;
+    const refreshTicket = vi.fn<TerminalOperations['refreshTicket']>().mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRefresh = resolve;
+        })
+    );
+    const harness = createHarness({ refreshTicket });
+    harness.connection.start();
+    await flush();
+    expect(harness.sockets).toHaveLength(1);
+
+    harness.connection.retry();
+    await flush();
+    expect(refreshTicket).toHaveBeenCalledTimes(1);
+
+    harness.sockets[0]?.end(4000, 'Terminal connection replaced');
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+
+    resolveRefresh({ wsUrl: '/terminal?ptyId=pty_1&refreshed=1' });
+    await flush();
+
+    expect(harness.sockets).toHaveLength(1);
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+    expect(harness.operations.close).not.toHaveBeenCalled();
+  });
+
+  it('ignores an in-flight ticket refresh after a not-found close releases the pty', async () => {
+    let resolveRefresh: (value: { wsUrl: string }) => void = () => undefined;
+    const refreshTicket = vi.fn<TerminalOperations['refreshTicket']>().mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRefresh = resolve;
+        })
+    );
+    const harness = createHarness({ refreshTicket });
+    harness.connection.start();
+    await flush();
+    expect(harness.sockets).toHaveLength(1);
+
+    harness.connection.retry();
+    await flush();
+    expect(refreshTicket).toHaveBeenCalledTimes(1);
+
+    harness.sockets[0]?.end(4004, 'No such terminal');
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'not-found' });
+    expect(harness.operations.close).toHaveBeenCalledWith({ ptyId: 'pty_1' });
+
+    resolveRefresh({ wsUrl: '/terminal?ptyId=pty_1&refreshed=1' });
+    await flush();
+
+    expect(harness.sockets).toHaveLength(1);
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'not-found' });
+  });
+
   it('classifies structured terminal failure signals before legacy message wording', async () => {
     const create = vi.fn<TerminalOperations['create']>().mockRejectedValueOnce({
       data: {

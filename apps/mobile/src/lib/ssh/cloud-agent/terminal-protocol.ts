@@ -6,15 +6,11 @@
  * module keeps the mobile-specific pieces: frame parsing, URL resolution,
  * reconnect backoff, and UTS ticket refusal classification.
  */
-import {
-  classifyTerminalClose,
-  classifyTerminalError,
-  type TerminalCloseOutcome,
-} from '@kilocode/app-shared/control-plane';
+import { classifyTerminalClose, classifyTerminalError } from '@kilocode/app-shared/control-plane';
 
 import { MobileUtsError, type MobileUtsErrorCode } from '@/lib/auth/uts-error';
 
-export { classifyTerminalClose, type TerminalCloseOutcome };
+export { classifyTerminalClose };
 
 /**
  * Transient UTS ticket refusals worth another attempt. Every other OAuth error

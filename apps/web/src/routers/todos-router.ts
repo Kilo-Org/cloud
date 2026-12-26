@@ -33,6 +33,12 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  TODO_LIST_EMOJI_MAX_LENGTH,
+  TODO_LIST_NAME_MAX_LENGTH,
+  TODO_NOTES_MAX_LENGTH,
+  TODO_TITLE_MAX_LENGTH,
+} from '@kilocode/app-shared/utils';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { sameGitProject } from '@/lib/todos/git-url-project';
 import { positionBetween } from '@/lib/todos/position';
@@ -84,19 +90,19 @@ const idSchema = z.uuid().transform(id => id.toLowerCase());
 const organizationIdSchema = idSchema.nullable().optional();
 const neighbourIdSchema = idSchema.nullable().optional();
 const sessionIdSchema = z.string().min(1).max(200);
-const nameSchema = z.string().trim().min(1).max(100);
+const nameSchema = z.string().trim().min(1).max(TODO_LIST_NAME_MAX_LENGTH);
 const emojiSchema = z
   .string()
   .trim()
-  .max(16)
+  .max(TODO_LIST_EMOJI_MAX_LENGTH)
   .nullable()
   .transform(emoji => emoji || null);
 const repositorySchema = z.string().trim().min(1).max(500).nullable();
 const sessionDefaultSchema = z.string().trim().min(1).max(200).nullable();
-const titleSchema = z.string().trim().min(1).max(500);
+const titleSchema = z.string().trim().min(1).max(TODO_TITLE_MAX_LENGTH);
 const notesSchema = z
   .string()
-  .max(10000)
+  .max(TODO_NOTES_MAX_LENGTH)
   .nullable()
   .transform(notes => (notes?.trim() ? notes : null));
 const originSchema = z.enum([TodoItemSessionOrigin.Started, TodoItemSessionOrigin.Linked]);

@@ -1,10 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
-import {
-  MIRROR_SYNC_MIN_INTERVAL_MS,
-  syncArtifactMirror,
-} from '@/lib/artifacts/artifact-mirror-sync';
+import { syncArtifactMirror } from '@/lib/artifacts/artifact-mirror-sync';
 import {
   registerArtifactsProviderDomain,
   setArtifactsProviderLock,
@@ -58,10 +55,11 @@ function useAfterLaunchSettle(): boolean {
  * - once per signed-in context (forced), deferred past the launch's own request
  *   burst so the burst and the first frame it paints do not carry the mirror's
  *   session-list read, and the iOS File Provider domain is registered;
- * - on each `AppState` `active` transition the {@link shouldSyncOnForeground}
- *   policy accepts, so a return to the foreground after the interval picks up
- *   what changed while the app was away. The run waits out the same transition's
- *   own request burst ({@link MIRROR_BURST_SETTLE_MS}) for the same reason.
+ * - on each accepted `AppState` `active` transition, so a return to the
+ *   foreground picks up what changed while the app was away. The run waits out
+ *   the same transition's own request burst ({@link MIRROR_BURST_SETTLE_MS})
+ *   for the same reason, and the engine's persisted `lastRunAt` remains the
+ *   single authority for the minimum-interval gate.
  *
  * A token alone is not enough to start: the engine resolves the user from the
  * `user.getMe` cache, so the first run waits for `useCurrentUserId` instead of
@@ -73,41 +71,26 @@ function useAfterLaunchSettle(): boolean {
  * shows nothing to browse.
  */
 export type ArtifactMirrorForegroundInput = {
-  /** Wall clock of this mount's most recent run, or `null` for none yet. */
-  lastRunAt: number | null;
-  now: number;
   signedIn: boolean;
   /** True while sign-out teardown is in progress. */
   signingOut: boolean;
 };
 
 /**
- * Whether an `AppState` `active` transition should start a mirror run: a
- * signed-in user, no sign-out in progress, and the engine's minimum interval
- * elapsed since the last run. A clock that moved backwards counts as elapsed,
- * matching the engine's own gate — a backwards clock must not lock the mirror
- * out.
+ * Whether an `AppState` `active` transition should schedule a mirror run: a
+ * signed-in user with no sign-out in progress. The engine's persisted
+ * `lastRunAt` alone decides whether the interval permits the run.
  */
 export function shouldSyncOnForeground({
-  lastRunAt,
-  now,
   signedIn,
   signingOut,
 }: ArtifactMirrorForegroundInput): boolean {
-  if (!signedIn || signingOut) {
-    return false;
-  }
-  if (lastRunAt === null) {
-    return true;
-  }
-  const elapsed = now - lastRunAt;
-  return elapsed < 0 || elapsed >= MIRROR_SYNC_MIN_INTERVAL_MS;
+  return signedIn && !signingOut;
 }
 
 function useArtifactMirrorSync(): void {
   const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
   const { userId, isLoading: isUserIdLoading, isError: isUserIdError } = useCurrentUserId();
-  const lastRunAt = useRef<number | null>(null);
   const signedIn =
     hasSession &&
     userId !== undefined &&
@@ -145,7 +128,6 @@ function useArtifactMirrorSync(): void {
     // module; the domain it registers outlives the session.
     registerArtifactsProviderDomain();
 
-    lastRunAt.current = Date.now();
     void syncArtifactMirror({ force: true });
 
     // The transition is accepted here, but the run itself waits out the
@@ -153,9 +135,7 @@ function useArtifactMirrorSync(): void {
     // its own `cliSessionsV2.list` right after `active`, and the mirror's read
     // must not join it (device check p2 counts the requests around the
     // transition). The timer is cancelled when the app leaves the foreground
-    // or the mount goes away, so this stays a foreground-only trigger, and the
-    // run claims `lastRunAt` only when it actually fires — a cancelled
-    // transition is not a run.
+    // or the mount goes away, so this stays a foreground-only trigger.
     let foregroundRun: ReturnType<typeof setTimeout> | null = null;
     const subscription = AppState.addEventListener('change', nextState => {
       if (foregroundRun !== null) {
@@ -165,23 +145,15 @@ function useArtifactMirrorSync(): void {
       if (nextState !== 'active') {
         return;
       }
-      const now = Date.now();
-      if (
-        !shouldSyncOnForeground({
-          lastRunAt: lastRunAt.current,
-          now,
-          ...currentScope.current,
-        })
-      ) {
+      if (!shouldSyncOnForeground(currentScope.current)) {
         return;
       }
       foregroundRun = setTimeout(() => {
         foregroundRun = null;
         const live = currentScope.current;
-        if (!live.signedIn || live.signingOut) {
+        if (!shouldSyncOnForeground(live)) {
           return;
         }
-        lastRunAt.current = Date.now();
         // Not forced: the engine's persisted `lastRunAt` is the authority.
         void syncArtifactMirror();
       }, MIRROR_BURST_SETTLE_MS);

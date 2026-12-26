@@ -184,3 +184,50 @@ export async function tryCatchConsumeFallsThrough() {
   if (flag) return { ok: false };
   return response;
 }
+
+declare const options: { fetch(key: string): Promise<{ ok: boolean }> };
+declare const binding: { fetch(input: string, init?: RequestInit): Promise<Response> };
+
+export async function nonResponseFetchHelperEarlyThrow() {
+  const outcome = await options.fetch('key');
+  if (flag) throw new Error('flagged');
+  return outcome;
+}
+
+export async function untypedBindingFetchEarlyThrow() {
+  const response = await binding.fetch(url);
+  if (flag) throw new Error('flagged');
+  return response;
+}
+
+export async function responseTypedBindingFetchCancel() {
+  const response: Response = await binding.fetch(url);
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function retryContinueAfterCancel(fetcher: typeof fetch) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await fetcher(url);
+    if (response.status === 429) {
+      void response.body?.cancel().catch(() => undefined);
+      continue;
+    }
+    return response;
+  }
+  return new Response('unavailable', { status: 503 });
+}
+
+export async function labeledInnerContinueKeepsOuterResponse(fetcher: typeof fetch) {
+  for (let outerAttempt = 0; outerAttempt < 2; outerAttempt += 1) {
+    const response = await fetcher(url);
+    inner: for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (flag) continue inner;
+    }
+    return response;
+  }
+  return new Response('unavailable', { status: 503 });
+}

@@ -11,10 +11,10 @@ import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { EntryTicketRefusal, mintUtsEntryTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import * as z from 'zod';
 import { trpcErrorResponse } from '@/lib/trpc/error-response';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { browserSsoFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   CLOUD_AGENT_STREAM_TICKET_PATH,
@@ -23,11 +23,7 @@ import {
 
 const streamTicketSchema = streamTicketRequestSchema.extend({
   // A UUID is case-insensitive; the canonical lowercase spelling is the one the database stores.
-  organizationId: z
-    .string()
-    .transform(value => value.toLowerCase())
-    .pipe(z.uuid())
-    .optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 function handleTRPCError(error: unknown): NextResponse {

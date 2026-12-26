@@ -3,15 +3,11 @@ import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 import { i18n } from '@/i18n';
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import {
-  CURRENCY_ZERO_THRESHOLD,
-  formatClockTime,
-  formatNumber,
-  formatPrefixedUsd,
-} from '@/lib/format';
+import { formatClockTime, formatNumber, formatPrefixedUsd } from '@/lib/format';
 import { type StoredSession } from '@/lib/hooks/use-agent-sessions';
 import { isUnknownOrigin, platformLabel, remoteAgentState } from '@/lib/platform-label';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
+import { classifySessionCostShape } from './session-cost-shape';
 
 /**
  * One stored-history section. A stored session that is also live still
@@ -104,22 +100,22 @@ export function formatScheduledWake(at: string): string | null {
 }
 
 /**
- * The one place a visible session cost decides its digits: at or above half a
- * cent (`>= 5000` µ$) the amount needs two decimals, below it four, and the
- * band that would round to `$0.0000` (1..49 µ$) is omitted rather than printed
- * as a false zero. `null` means the surface shows no cost at all.
+ * The one place a visible session cost decides its digits: whole cents need
+ * two decimals, fractional cents need four, and the omit band shows nothing.
+ * The bands come from the shared cost-shape classifier so speech and visuals
+ * switch at the same boundary. `null` means the surface shows no cost at all.
  */
 function visibleCostAmount(
   microdollars: number | null | undefined
 ): { usd: number; fractionDigits: number } | null {
-  if (microdollars == null || !Number.isFinite(microdollars) || microdollars <= 0) {
+  const shape = classifySessionCostShape(microdollars);
+  if (shape.kind === 'omit') {
     return null;
   }
-  const usd = microdollars / 1_000_000;
-  if (usd < CURRENCY_ZERO_THRESHOLD) {
-    return null;
-  }
-  return { usd, fractionDigits: usd >= 0.005 ? 2 : 4 };
+  return {
+    usd: shape.usd,
+    fractionDigits: shape.kind === 'whole-cents' ? 2 : 4,
+  };
 }
 
 /**

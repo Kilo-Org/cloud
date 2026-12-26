@@ -7,6 +7,7 @@ import {
   COMPOSER_INPUT_PADDING_HORIZONTAL,
   NEW_SESSION_PROMPT_DEFAULT_LINES,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
+  NEW_SESSION_PROMPT_VERTICAL_INSET,
   resolveComposerMaxHeight,
   resolveComposerTextContentWidth,
   resolveNewSessionPromptHeight,
@@ -61,12 +62,19 @@ describe('new-session prompt geometry', () => {
   it('keeps its line height, default lines, and default rendered height', () => {
     expect(NEW_SESSION_PROMPT_LINE_HEIGHT).toBe(24);
     expect(NEW_SESSION_PROMPT_DEFAULT_LINES).toBe(3);
+    expect(NEW_SESSION_PROMPT_VERTICAL_INSET).toBe(7);
     expect(
       resolveNewSessionPromptHeight(
         NEW_SESSION_PROMPT_LINE_HEIGHT,
         NEW_SESSION_PROMPT_DEFAULT_LINES
       )
-    ).toBe(88);
+    ).toBe(NEW_SESSION_PROMPT_LINE_HEIGHT * NEW_SESSION_PROMPT_DEFAULT_LINES + 14);
+    expect(
+      resolveNewSessionPromptHeight(
+        NEW_SESSION_PROMPT_LINE_HEIGHT,
+        NEW_SESSION_PROMPT_DEFAULT_LINES
+      )
+    ).toBe(86);
   });
 });
 

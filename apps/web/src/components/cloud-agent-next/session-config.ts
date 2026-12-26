@@ -1,8 +1,10 @@
 import {
   dedupeCustomModeOptions as dedupeCustomModeOptionsShared,
   ensureSelectedCustomModeOption,
+  isAgentVisibleInPicker,
   isBuiltinAgentMode,
   normalizeLegacyAgentMode,
+  resolvePinnedAgentModel,
 } from '@kilocode/app-shared/agent-profile';
 import type { SessionConfig as CloudAgentSessionConfig } from '@kilocode/cloud-agent-sdk';
 import type { CloudRuntimeAgent } from '@kilocode/cloud-agent-sdk/schemas';
@@ -104,15 +106,13 @@ export function resolveSendSelection(
   currentModel?: { model: string | undefined; variant: string | undefined }
 ): SendSelection {
   const mode = modeControlValue(config?.mode) ?? 'code';
-  const selectedAgent = config?.runtimeAgents?.find(agent => agent.slug === mode);
-  const agentModel = selectedAgent?.model?.trim() || undefined;
-  const agentVariant = agentModel ? selectedAgent?.variant?.trim() || undefined : undefined;
+  const pinned = resolvePinnedAgentModel({ slug: mode, runtimeAgents: config?.runtimeAgents });
 
   return {
     mode,
-    model: agentModel ?? currentModel?.model ?? config?.model ?? '',
-    variant: agentModel
-      ? agentVariant
+    model: pinned.model ?? currentModel?.model ?? config?.model ?? '',
+    variant: pinned.model
+      ? pinned.variant
       : currentModel?.model !== undefined
         ? currentModel.variant
         : (config?.variant ?? undefined),
@@ -125,7 +125,7 @@ export function filterSessionCustomModeOptions(
 ): CustomModeOption[] {
   const excludedSlugs = new Set(
     (runtimeAgents ?? [])
-      .filter(agent => agent.disable || agent.hidden || agent.mode === 'subagent')
+      .filter(agent => !isAgentVisibleInPicker({ config: agent }))
       .map(agent => agent.slug)
   );
   return options.filter(option => !excludedSlugs.has(option.value));

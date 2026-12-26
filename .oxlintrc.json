@@ -220,7 +220,8 @@
       "files": [
         "packages/**/*.ts",
         "services/uts/src/**/*.ts",
-        "services/security-auto-analysis/src/**/*.ts"
+        "services/security-auto-analysis/src/**/*.ts",
+        "services/auto-routing-benchmark/src/**/*.ts"
       ],
       "excludeFiles": [
         "**/*.test.ts",
@@ -449,13 +450,16 @@
       }
     },
     {
-      // Web cloud-agent-next query error classifiers must read tRPC envelope
-      // fields through the shared helpers so direct `data` and serialized
-      // `shape.data` envelopes are classified consistently. Tests, fixtures,
-      // and the non-tRPC assistant message error reader stay outside this rule.
+      // Web query error classifiers in cloud-agent-next and subscriptions must
+      // read tRPC envelope fields through the shared helpers so direct `data`
+      // and serialized `shape.data` envelopes are classified consistently.
+      // Tests, fixtures, and the non-tRPC assistant message error reader stay
+      // outside this rule.
       "files": [
         "apps/web/src/components/cloud-agent-next/**/*.ts",
-        "apps/web/src/components/cloud-agent-next/**/*.tsx"
+        "apps/web/src/components/cloud-agent-next/**/*.tsx",
+        "apps/web/src/components/subscriptions/**/*.ts",
+        "apps/web/src/components/subscriptions/**/*.tsx"
       ],
       "excludeFiles": [
         "**/*.test.ts",
@@ -514,9 +518,14 @@
       }
     },
     {
-      // Fetch response bodies in cloud-agent-next must be canceled, consumed, or
-      // returned before an early exit so unread response streams do not leak.
-      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      // Fetch response bodies in cloud-agent-next, encryption, and UTS must be
+      // canceled, consumed, or returned before an early exit so unread response
+      // streams do not leak.
+      "files": [
+        "packages/encryption/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts",
+        "services/uts/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

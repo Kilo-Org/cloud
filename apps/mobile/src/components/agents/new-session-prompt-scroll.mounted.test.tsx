@@ -315,15 +315,15 @@ describe('NewSessionPrompt top fade band', () => {
  * A scroll offset where the iOS field's bottom edge lands inside its line: with
  * the three-line field, the edge falls 19 points into the line.
  */
-const BOTTOM_SCROLLED_OFFSET = 10;
+const BOTTOM_SCROLLED_OFFSET = 12;
 
 /**
  * A scroll offset that leaves the bottom line 88% inside the field: the
- * three-line field puts the cut edge at the offset plus 81 points, so 12.12
+ * three-line field puts the cut edge at the offset plus 79 points, so 14.12
  * lands it 21.12 points into the line and 2.88 points of the line's box are
  * past the edge.
  */
-const ALMOST_WHOLE_LINE_SCROLLED_OFFSET = 12.12;
+const ALMOST_WHOLE_LINE_SCROLLED_OFFSET = 14.12;
 
 describe('NewSessionPrompt iOS keyboard Done accessory', () => {
   beforeEach(() => {
@@ -427,7 +427,7 @@ describe('NewSessionPrompt bottom fade band', () => {
     // The field renders between its keyboard-closed floor and its
     // keyboard-open floor while the keyboard lands, so the band's cut edge
     // moves with it. One closed line and three open lines put the rendered
-    // height at 52 points a quarter of the way through the motion, which places
+    // height at 50 points a quarter of the way through the motion, which places
     // the cut edge 9 points into its line: the edge leaves 15 points of the line
     // past it, so the band takes the 9 points inside the field. The closed
     // height would place the edge 21 points in and make the band 6, the open
@@ -439,10 +439,10 @@ describe('NewSessionPrompt bottom fade band', () => {
     );
     const progress = 0.25;
     const renderedHeight = closedHeight + (openHeight - closedHeight) * progress;
-    const scrollY = 12;
+    const scrollY = 14;
 
-    // The precondition: the motion renders the field at 52 points.
-    expect(renderedHeight).toBe(52);
+    // The precondition: the motion renders the field at 50 points.
+    expect(renderedHeight).toBe(50);
 
     keyboardMotion.value = progress;
     const renderer = await mountPrompt({

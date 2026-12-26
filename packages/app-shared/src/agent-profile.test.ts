@@ -12,9 +12,13 @@ import {
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
+  INSTRUCTION_NAME_PATTERN,
   INTERNAL_CLOUD_AGENT_MODES,
+  isAgentVisibleInPicker,
   isBuiltinAgentMode,
+  isProfileAgentVisibleInPicker,
   isRedundantAgentSlug,
+  resolvePinnedAgentModel,
   isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
@@ -22,6 +26,7 @@ import {
   MAX_AGENT_SLUG_LENGTH,
   MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_IMPORT_ENCODED_LENGTH,
+  MAX_INSTRUCTION_NAME_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
@@ -51,6 +56,7 @@ import {
   skillCompanionFileSegments,
   type PermissionTool,
   type ProfileSelectorProfile,
+  validateInstructionName,
 } from './agent-profile';
 
 describe('config import contract', () => {
@@ -284,6 +290,24 @@ describe('mergePermissions', () => {
   it('returns a whole-agent action unchanged instead of rewriting it per tool', () => {
     expect(mergePermissions('deny', new Set<PermissionTool>(['read']))).toBe('deny');
     expect(mergePermissions('ask', new Set<PermissionTool>())).toBe('ask');
+  });
+});
+
+describe('instruction name contract', () => {
+  it('accepts slugs and rejects the reserved Cloud-Agent name last', () => {
+    expect(validateInstructionName('rules-2024')).toBeNull();
+    expect(INSTRUCTION_NAME_PATTERN.test('rules-2024')).toBe(true);
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+  });
+
+  it('checks empty, too-long, bad-name, and reserved in order', () => {
+    expect(validateInstructionName('')).toBe('empty');
+    expect(validateInstructionName('a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1))).toBe('too-long');
+    expect(validateInstructionName('Cloud Agent')).toBe('bad-name');
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+    expect(validateInstructionName(`${'a'.repeat(MAX_INSTRUCTION_NAME_LENGTH)}-!.`)).toBe(
+      'too-long'
+    );
   });
 });
 
@@ -553,5 +577,61 @@ describe('buildProfileSelectorModel', () => {
 
     expect(model.selectedProfile?.id).toBe('user-2');
     expect(model.selectedIsEffectiveDefault).toBe(true);
+  });
+});
+
+describe('agent picker visibility', () => {
+  const config = { disable: false, hidden: false, mode: 'primary' };
+
+  it('excludes disabled, hidden, and subagent-only agents from pickers', () => {
+    expect(isAgentVisibleInPicker({ config })).toBe(true);
+    expect(isAgentVisibleInPicker({ config: { ...config, disable: true } })).toBe(false);
+    expect(isAgentVisibleInPicker({ config: { ...config, hidden: true } })).toBe(false);
+    expect(isAgentVisibleInPicker({ config: { ...config, mode: 'subagent' } })).toBe(false);
+  });
+
+  it('additionally excludes reserved slugs only for profile agents', () => {
+    const reserved = { slug: 'code', config };
+    const custom = { slug: 'reviewer', config };
+    expect(isProfileAgentVisibleInPicker(custom)).toBe(true);
+    expect(isProfileAgentVisibleInPicker(reserved)).toBe(false);
+    expect(isAgentVisibleInPicker(reserved)).toBe(true);
+  });
+});
+
+describe('resolvePinnedAgentModel', () => {
+  it('prefers profile pins over runtime pins and trims model and variant', () => {
+    expect(
+      resolvePinnedAgentModel({
+        slug: 'locked-bot',
+        profileAgents: [
+          {
+            slug: 'locked-bot',
+            name: 'Profile Bot',
+            config: { model: '  gpt-5  ', variant: '  fast  ' },
+          },
+        ],
+        runtimeAgents: [
+          { slug: 'locked-bot', name: 'Runtime Bot', model: 'runtime-model', variant: 'slow' },
+        ],
+      })
+    ).toEqual({ model: 'gpt-5', variant: 'fast', agentName: 'Profile Bot' });
+  });
+
+  it('honors a runtime variant only when a model is pinned', () => {
+    expect(
+      resolvePinnedAgentModel({
+        slug: 'plain',
+        runtimeAgents: [{ slug: 'plain', name: 'Plain', model: '  ', variant: 'fast' }],
+      })
+    ).toEqual({ agentName: 'Plain' });
+    expect(
+      resolvePinnedAgentModel({
+        slug: 'locked-bot',
+        runtimeAgents: [
+          { slug: 'locked-bot', name: 'Runtime Bot', model: 'gpt-5', variant: ' fast ' },
+        ],
+      })
+    ).toEqual({ model: 'gpt-5', variant: 'fast', agentName: 'Runtime Bot' });
   });
 });

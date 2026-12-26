@@ -53,6 +53,13 @@ describe('isAlreadyReportedNetworkError', () => {
     expect(isAlreadyReportedNetworkError(error)).toBe(true);
   });
 
+  it('skips a RequestDeadlineError nested in a cause chain', () => {
+    const error = new Error('deadline');
+    error.name = 'RequestDeadlineError';
+    const nested = new Error('inner', { cause: error });
+    expect(isAlreadyReportedNetworkError(new Error('copy', { cause: nested }))).toBe(true);
+  });
+
   it('does not skip a plain Error', () => {
     expect(isAlreadyReportedNetworkError(new Error('plain'))).toBe(false);
   });

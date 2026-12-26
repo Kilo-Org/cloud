@@ -1,6 +1,8 @@
 import * as z from 'zod';
 import { SecuritySeverity } from '@kilocode/db/schema-types';
 import {
+  ANALYSIS_MODES,
+  AnalysisModeSchema,
   DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY,
   SecurityAutomationMinSeveritySchema,
   SlaDayCountSchema,
@@ -25,9 +27,8 @@ export const REPOSITORY_SELECTION_MODES = ['all', 'selected'] as const;
 export const RepositorySelectionModeSchema = z.enum(REPOSITORY_SELECTION_MODES);
 export type RepositorySelectionMode = z.infer<typeof RepositorySelectionModeSchema>;
 
-export const ANALYSIS_MODES = ['auto', 'shallow', 'deep'] as const;
-export const AnalysisModeSchema = z.enum(ANALYSIS_MODES);
-export type AnalysisMode = z.infer<typeof AnalysisModeSchema>;
+export { ANALYSIS_MODES, AnalysisModeSchema };
+export type { AnalysisMode } from '@kilocode/app-shared/security-agent';
 
 export const AUTO_DISMISS_CONFIDENCE_THRESHOLDS = ['high', 'medium', 'low'] as const;
 export const AutoDismissConfidenceThresholdSchema = z.enum(AUTO_DISMISS_CONFIDENCE_THRESHOLDS);

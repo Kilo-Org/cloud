@@ -94,11 +94,17 @@ vi.mock('@/lib/query/infinite-retention', async importOriginal => {
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     personalReviewAgent: {
-      getReviewConfig: { queryKey: () => ['personalReviewAgent', 'getReviewConfig'] },
+      getReviewConfig: {
+        queryKey: () => ['personalReviewAgent', 'getReviewConfig'],
+        queryOptions: () => ({ queryKey: ['personalReviewAgent', 'getReviewConfig'] }),
+      },
     },
     organizations: {
       reviewAgent: {
-        getReviewConfig: { queryKey: () => ['organizations', 'reviewAgent', 'getReviewConfig'] },
+        getReviewConfig: {
+          queryKey: () => ['organizations', 'reviewAgent', 'getReviewConfig'],
+          queryOptions: () => ({ queryKey: ['organizations', 'reviewAgent', 'getReviewConfig'] }),
+        },
       },
     },
   }),

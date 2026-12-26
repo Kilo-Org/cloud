@@ -1,3 +1,4 @@
+import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
@@ -22,8 +23,8 @@ import {
   useSaveOrgGatewaySettings,
 } from '@/lib/hooks/use-org-settings-queries';
 
-type Region = 'us' | 'eu' | 'au' | 'jp';
-type RegionChoice = Region | 'global';
+const REGION_CHOICES = ['global', ...AUDIT_REGION_TAGS] as const;
+type RegionChoice = (typeof REGION_CHOICES)[number];
 
 const REGION_KEYS = {
   global: 'organizationModelAccess.region.global',
@@ -32,14 +33,6 @@ const REGION_KEYS = {
   au: 'organizationModelAccess.region.au',
   jp: 'organizationModelAccess.region.jp',
 } satisfies Record<RegionChoice, string>;
-
-const REGION_CHOICES = [
-  'global',
-  'us',
-  'eu',
-  'au',
-  'jp',
-] as const satisfies readonly RegionChoice[];
 
 /**
  * The gateway's own settings. Each control saves on its own, like the web tab:

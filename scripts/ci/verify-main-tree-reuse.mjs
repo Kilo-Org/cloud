@@ -74,6 +74,15 @@ function responseHeader(response, name) {
   return undefined;
 }
 
+// An unread body keeps its connection and buffer alive until garbage collection.
+async function discardBody(response) {
+  try {
+    await response?.body?.cancel();
+  } catch {
+    // The stream is already closed or errored: nothing is left to release.
+  }
+}
+
 async function readJson(url, { token, fetchImpl, now, wait, deadline }) {
   let retried = false;
   // One retry for a transient failure, after a short pause that never outlives
@@ -107,24 +116,31 @@ async function readJson(url, { token, fetchImpl, now, wait, deadline }) {
     }
 
     if (response?.status === 429) {
-      const delay = parseRetryAfter(responseHeader(response, 'retry-after'), now);
+      await discardBody(response);
+      // Without a usable Retry-After the retry still waits the short pause.
+      const delay = Math.max(
+        RETRY_BACKOFF_MS,
+        parseRetryAfter(responseHeader(response, 'retry-after'), now)
+      );
       if (delay > MAX_RETRY_AFTER_MS || retried) return { ok: false, reason: 'api_error' };
       if (delay >= deadline - now()) return { ok: false, reason: 'deadline' };
-      if (delay > 0) {
-        await wait(delay);
-        if (deadline - now() <= 0) return { ok: false, reason: 'deadline' };
-      }
+      await wait(delay);
+      if (deadline - now() <= 0) return { ok: false, reason: 'deadline' };
       retried = true;
       continue;
     }
 
     if (response && response.status >= 500 && response.status <= 599) {
+      await discardBody(response);
       const failure = await retryTransient();
       if (failure) return failure;
       continue;
     }
 
-    if (!response || !response.ok) return { ok: false, reason: 'api_error' };
+    if (!response || !response.ok) {
+      await discardBody(response);
+      return { ok: false, reason: 'api_error' };
+    }
 
     let data;
     try {

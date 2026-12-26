@@ -336,24 +336,78 @@ test('returns tree_unavailable when the candidate commit has no usable tree', as
 
 test('retries an HTTP 500 once and returns api_error when the retry also fails', async () => {
   let calls = 0;
-  const started = Date.now();
+  let clock = 0;
   const result = await verifyMainTreeReuse(
     { ...baseEnv, deadlineMs: 2000 },
     {
       localTreeSha: () => TREE,
+      now: () => clock,
+      wait: async ms => {
+        clock += ms;
+      },
       fetchImpl: async () => {
         calls += 1;
         return new Response('boom', { status: 500 });
       },
     }
   );
-  const elapsed = Date.now() - started;
   assert.equal(result.reused, false);
   assert.equal(result.reason, 'api_error');
   assert.equal(calls, 2);
   assert.equal(result.candidateCount, 0);
   assert.equal(result.inspectedCount, 0);
-  assert.ok(elapsed < 2000, `bounded by deadline, took ${elapsed}ms`);
+  assert.ok(clock > 0 && clock < 2000, `one pause inside the deadline, waited ${clock}ms`);
+});
+
+test('releases the body of every discarded error response', async () => {
+  let cancelled = 0;
+  const discarded = (status, headers = new Headers()) => ({
+    status,
+    ok: false,
+    headers,
+    body: {
+      cancel: async () => {
+        cancelled += 1;
+      },
+    },
+  });
+  for (const [label, responses, expected] of [
+    ['500 then 404', [discarded(500), discarded(404)], 2],
+    ['429 then 500', [discarded(429), discarded(500)], 2],
+    ['403', [discarded(403)], 1],
+  ]) {
+    cancelled = 0;
+    let calls = 0;
+    const result = await verifyMainTreeReuse(baseEnv, {
+      localTreeSha: () => TREE,
+      wait: async () => {},
+      fetchImpl: async () => responses[calls++],
+    });
+    assert.equal(result.reused, false, label);
+    assert.equal(result.reason, 'api_error', label);
+    assert.equal(cancelled, expected, label);
+  }
+});
+
+test('a 429 without a usable Retry-After still pauses before its single retry', async () => {
+  const pauses = [];
+  let calls = 0;
+  const result = await verifyMainTreeReuse(baseEnv, {
+    localTreeSha: () => TREE,
+    localCommitTreeSha: () => '',
+    wait: async ms => {
+      pauses.push(ms);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) return new Response('slow down', { status: 429 });
+      return runsResponse([makeRun({ head_commit: { id: HEAD_SHA, tree_id: TREE } })]);
+    },
+  });
+  assert.equal(result.reused, true);
+  assert.equal(calls, 2);
+  assert.equal(pauses.length, 1);
+  assert.ok(pauses[0] > 0 && pauses[0] <= 1000);
 });
 
 test('retries an HTTP 500 once and succeeds on the second attempt', async () => {

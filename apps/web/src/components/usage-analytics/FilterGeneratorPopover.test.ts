@@ -179,6 +179,7 @@ jest.mock('@/components/ui/command', () => {
 });
 
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
+import { dimensionOptionsFor } from './control-derivations';
 import { shouldRetryUsageQuery } from './hooks';
 import { EMPTY_FILTERS } from './usage-query-inputs';
 
@@ -436,6 +437,18 @@ describe('FilterGeneratorPopover breakdown query scoping', () => {
       ],
       accountType: 'bots',
     });
+  });
+});
+
+describe('dimensionOptionsFor', () => {
+  it('reuses precomputed dimension option lists and gates the user dimension', () => {
+    const withoutUser = dimensionOptionsFor(false);
+    const withUser = dimensionOptionsFor(true);
+
+    expect(dimensionOptionsFor(false)).toBe(withoutUser);
+    expect(dimensionOptionsFor(true)).toBe(withUser);
+    expect(withoutUser).not.toContain('user');
+    expect(withUser).toContain('user');
   });
 });
 

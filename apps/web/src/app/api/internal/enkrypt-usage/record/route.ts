@@ -2,6 +2,7 @@ import { taggedWriterDb } from '@kilocode/web-shared/lib/drizzle';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
+import { acquireQueueWriterAdmission } from '@/lib/usage-record-admission';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import {
@@ -10,10 +11,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import {
   ENKRYPT_USAGE_WRITE_PATH,
-  USAGE_CLASS_LIMIT_HEADER,
-  USAGE_WRITE_SOURCE_HEADER,
-  USAGE_WRITE_SOURCES,
-  USAGE_WRITER_OVERLOADED_ERROR,
   EnkryptUsageBatchWriteSchema,
   EnkryptUsageWriteSchema,
   type EnkryptUsageBatchWriteResponse,
@@ -26,8 +23,6 @@ export const preferredRegion = 'fra1';
 
 /** Above the database `statement_timeout` of 120s, so a slow write completes rather than being cut off. */
 export const maxDuration = 150;
-
-const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
 
 export async function POST(request: NextRequest): Promise<Response> {
   const unauthorized = await authorizeUsageRecordRequest(request, ENKRYPT_USAGE_WRITE_PATH);
@@ -70,22 +65,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
   const usageId = records[0].id;
 
-  const admission =
-    request.headers.get(USAGE_WRITE_SOURCE_HEADER) === USAGE_WRITE_SOURCES.QUEUE
-      ? await taggedWriterAdmission.acquire(USAGE_WRITE_SOURCES.QUEUE, usageId, {
-          maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
-          signal: request.signal,
-        })
-      : null;
-  if (admission && !admission.admitted) {
-    return NextResponse.json(
-      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
-      {
-        status: 429,
-        headers: admission.classOnly ? { [USAGE_CLASS_LIMIT_HEADER]: 'non_llm' } : undefined,
-      }
-    );
-  }
+  const admission = await acquireQueueWriterAdmission(request, taggedWriterAdmission, usageId);
+  if (admission instanceof Response) return admission;
 
   try {
     if (batch) {

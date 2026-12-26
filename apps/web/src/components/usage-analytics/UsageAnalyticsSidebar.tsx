@@ -14,6 +14,11 @@ import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
 import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
 import {
+  deriveUsageScopeControls,
+  type OrganizationSummary,
+  type PersonalView,
+} from './control-derivations';
+import {
   ACCOUNT_FILTER_LABELS,
   COST_SOURCE_LABELS,
   DIMENSION_LABELS,
@@ -33,42 +38,14 @@ type ActiveFilter = {
   value: string;
 };
 
-export type OrganizationSummary = {
-  organizationId: string;
-  organizationName: string;
-};
-
 export { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
-
-/**
- * Personal-scope selector value. Semantically it is one of:
- *   - `'personal-only'` — personal usage only (default)
- *   - `'all-usage'` — personal + all org memberships
- *   - any other string — treated as an organization id
- *
- * This is modeled as plain `string` because a `'personal-only' | 'all-usage' | string`
- * union collapses to `string` in TypeScript and adds no narrowing. Callers
- * should compare against the exported constants first and treat any other
- * value as an org id.
- */
-export type PersonalView = string;
-
-/**
- * Clamp a personal-view selection to an option the caller can actually pick.
- * Unknown organization ids (for example from a stale or hand-edited deep link)
- * fall back to personal-only so the selector label and scoped queries match.
- */
-export function resolvePersonalView(
-  personalView: PersonalView,
-  organizations: readonly OrganizationSummary[]
-): PersonalView {
-  if (personalView === PERSONAL_VIEW_PERSONAL_ONLY || personalView === PERSONAL_VIEW_ALL_USAGE) {
-    return personalView;
-  }
-  return organizations.some(o => o.organizationId === personalView)
-    ? personalView
-    : PERSONAL_VIEW_PERSONAL_ONLY;
-}
+export {
+  orgScopeLabelFor,
+  personalViewLabelFor,
+  resolvePersonalView,
+  type OrganizationSummary,
+  type PersonalView,
+} from './control-derivations';
 
 export type ViewAs = 'self' | 'org-wide';
 
@@ -145,36 +122,6 @@ export type UsageAnalyticsSidebarProps = {
   labelForDimensionValue: (dim: Dimension, value: string) => string;
 };
 
-export function personalViewLabelFor(
-  personalView: PersonalView,
-  organizations: readonly OrganizationSummary[]
-): string {
-  const resolved = resolvePersonalView(personalView, organizations);
-  if (resolved === PERSONAL_VIEW_PERSONAL_ONLY) return 'Personal';
-  if (resolved === PERSONAL_VIEW_ALL_USAGE) return 'All Usage';
-  return organizations.find(o => o.organizationId === resolved)?.organizationName ?? 'Organization';
-}
-
-export function orgScopeLabelFor({
-  orgScope,
-  pageOrganizationId,
-  pageOrganizationName,
-  childOrganizations,
-}: {
-  orgScope: string;
-  pageOrganizationId: string | null;
-  pageOrganizationName: string | null;
-  childOrganizations: readonly OrganizationSummary[];
-}): string {
-  const pageOrgLabel = pageOrganizationName ?? 'Organization';
-  if (orgScope === ORG_SCOPE_SELF) return 'My Usage';
-  if (orgScope === ORG_SCOPE_ALL_ORGS) return 'All Organizations';
-  if (orgScope === pageOrganizationId) return pageOrgLabel;
-  return (
-    childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ?? 'Organization'
-  );
-}
-
 export function UsageAnalyticsSidebar({
   context,
   organizationId,
@@ -210,20 +157,22 @@ export function UsageAnalyticsSidebar({
   onClearAllFilters,
   labelForDimensionValue,
 }: UsageAnalyticsSidebarProps) {
-  const isOrgContext = context === 'organization';
-  const showPersonalViewSelector = context === 'personal' && organizations.length > 0;
-  // The org-context Scope selector is only rendered on the organization usage
-  // page and only when the caller may view org-wide usage.
-  const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
-  const pageOrgLabel = pageOrganizationName ?? 'Organization';
-  const resolvedPersonalView = resolvePersonalView(personalView, organizations);
-
-  const personalViewLabel = personalViewLabelFor(resolvedPersonalView, organizations);
-  const orgScopeLabel = orgScopeLabelFor({
+  const {
+    showPersonalViewSelector,
+    showOrgScopeSelector,
+    resolvedPersonalView,
+    personalViewLabel,
+    orgScopeLabel,
+    pageOrgLabel,
+  } = deriveUsageScopeControls({
+    context,
+    personalView,
+    organizations,
     orgScope,
     pageOrganizationId,
     pageOrganizationName,
     childOrganizations,
+    canViewAllOrgUsers,
   });
 
   return (

@@ -3,6 +3,7 @@ import {
   CODING_PLAN_EXTENSION_DAYS_MIN,
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUS_LABELS as DISPLAY_STATUS_LABELS,
   type InsightsRangeDays,
 } from '@/lib/coding-plans/admin-contract';
 
@@ -242,7 +243,7 @@ export function getSubscriptionSummaryItems(
   return [
     { label: 'Total subscriptions', count: summary.total },
     { label: 'Active subscriptions', count: summary.active },
-    { label: 'Cancellation pending', count: summary.pendingCancellation },
+    { label: DISPLAY_STATUS_LABELS.pending_cancellation, count: summary.pendingCancellation },
     { label: 'Past due subscriptions', count: summary.pastDue },
   ];
 }
@@ -293,7 +294,7 @@ export function getCodingPlanInsights(
       detail: `${totals.createdInPriorRange} created in ${priorRangeDetailLabel}`,
     },
     {
-      label: 'Cancellation pending',
+      label: DISPLAY_STATUS_LABELS.pending_cancellation,
       value: formatPercentValue(
         calculateRate(totals.pendingCancellation, totals.liveSubscriptions)
       ),

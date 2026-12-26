@@ -70,6 +70,7 @@ import {
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
   CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUS_LABELS,
   type CodingPlanSubscriptionDisplayStatus,
   type InsightsRangeDays,
 } from '@/lib/coding-plans/admin-contract';
@@ -1116,13 +1117,6 @@ function formatInsightsRangeLabel(rangeDays: InsightsRangeDays): string {
   return `last ${rangeDays} days`;
 }
 
-const SUBSCRIPTION_STATUS_LABELS: Record<CodingPlanSubscriptionDisplayStatus, string> = {
-  active: 'Active',
-  pending_cancellation: 'Cancellation pending',
-  past_due: 'Past due',
-  canceled: 'Canceled',
-};
-
 const SUBSCRIPTION_STATUS_FILTERS: Array<{
   value: CodingPlanSubscriptionDisplayStatus | 'all';
   label: string;
@@ -1130,7 +1124,7 @@ const SUBSCRIPTION_STATUS_FILTERS: Array<{
   { value: 'all', label: 'All statuses' },
   ...CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES.map(value => ({
     value,
-    label: SUBSCRIPTION_STATUS_LABELS[value],
+    label: CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUS_LABELS[value],
   })),
 ];
 
@@ -1282,7 +1276,7 @@ function SubscriptionsTable({
                     status: item.status,
                     date: billingDate.date,
                   });
-                  const canCancel = item.status === 'active' && !item.cancelAtPeriodEnd;
+                  const canCancel = displayStatus === 'active';
                   const canTerminate = item.status === 'active' || item.status === 'past_due';
                   const canExtend = item.status === 'active';
                   const inventoryKeyId = item.inventoryKeyId;

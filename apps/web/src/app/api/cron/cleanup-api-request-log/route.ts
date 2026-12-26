@@ -1,5 +1,13 @@
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
-import { getPostgresErrorCode } from '@/lib/db-errors';
+import {
+  MAX_LOCK_TIMEOUT_MS,
+  MAX_STATEMENT_TIMEOUT_MS,
+  RETENTION_TIME_BUDGET_MS,
+  batchTimeoutStatement,
+  resolveBatchTimeouts,
+  runRetentionBatches,
+  type RetentionBatchResult,
+} from '@/lib/retention-batch';
 import { NextResponse } from 'next/server';
 import {
   buildScheduledJobFailureEvent,
@@ -9,7 +17,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { api_request_log_2 } from '@kilocode/db/schema';
-import { asc, inArray, lt, sql } from 'drizzle-orm';
+import { asc, inArray, lt } from 'drizzle-orm';
 import { deleteExpiredRequestLoggingOptIns } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import {
   apiRequestLogBlobKey,
@@ -23,18 +31,6 @@ const BATCH_SIZE = 2_500;
 // Caps each hourly run at 100,000 rows (2.4M/day), above the ~1.34M/day
 // expiration rate so the cleanup does not fall behind.
 const MAX_BATCHES_PER_RUN = 40;
-// The route allows 300 s. No batch starts after this budget, and each batch's
-// statements are bounded by what is left of it.
-const TIME_BUDGET_MS = 120_000;
-// The least a batch's statements get, so a batch started just before the
-// deadline still has a usable timeout.
-const MIN_BATCH_TIMEOUT_MS = 1_000;
-const MAX_STATEMENT_TIMEOUT_MS = 15_000;
-const MAX_LOCK_TIMEOUT_MS = 5_000;
-// lock_not_available (lock_timeout) and query_canceled (statement_timeout).
-function isBatchTimeoutSqlState(code: string | null) {
-  return code === '55P03' || code === '57014';
-}
 
 function getDaysAgo(days: number) {
   const date = new Date();
@@ -42,26 +38,16 @@ function getDaysAgo(days: number) {
   return date;
 }
 
-function clampTimeout(remainingMs: number, capMs: number) {
-  return Math.max(MIN_BATCH_TIMEOUT_MS, Math.min(Math.floor(remainingMs), capMs));
-}
-
-type BatchResult = {
-  deletedCount: number;
-  hasMore: boolean;
-};
-
-async function deleteExpiredBatch(cutoffDate: string, remainingMs: number): Promise<BatchResult> {
-  const statementTimeoutMs = clampTimeout(remainingMs, MAX_STATEMENT_TIMEOUT_MS);
-  const lockTimeoutMs = clampTimeout(remainingMs, MAX_LOCK_TIMEOUT_MS);
+async function deleteExpiredBatch(
+  cutoffDate: string,
+  remainingMs: number
+): Promise<RetentionBatchResult> {
+  const timeouts = resolveBatchTimeouts(remainingMs, {
+    maxStatementTimeoutMs: MAX_STATEMENT_TIMEOUT_MS,
+    maxLockTimeoutMs: MAX_LOCK_TIMEOUT_MS,
+  });
   return db.transaction(async tx => {
-    // PostgreSQL rejects a parameterized SET; the caller passes an integer.
-    // Both settings go in one simple query so the batch pays a single round trip.
-    await tx.execute(
-      sql.raw(
-        `SET LOCAL statement_timeout = '${statementTimeoutMs}'; SET LOCAL lock_timeout = '${lockTimeoutMs}'`
-      )
-    );
+    await tx.execute(batchTimeoutStatement(timeouts));
 
     const expiredRows = await tx
       .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
@@ -98,34 +84,18 @@ export async function GET(request: Request) {
   try {
     const startedAt = Date.now();
     const cutoffDate = getDaysAgo(RETENTION_DAYS).toISOString();
-    const deadline = startedAt + TIME_BUDGET_MS;
+    const deadline = startedAt + RETENTION_TIME_BUDGET_MS;
 
-    let deletedApiRequestLogCount = 0;
-    let hasMore = false;
-    let timedOut = false;
-    let batchesRun = 0;
-
-    for (;;) {
-      let result: BatchResult;
-      try {
-        result = await deleteExpiredBatch(cutoffDate, deadline - Date.now());
-      } catch (error) {
-        if (!isBatchTimeoutSqlState(getPostgresErrorCode(error))) throw error;
-        // The batch rolled back, so the rows it selected are still there.
-        batchesRun++;
-        hasMore = true;
-        timedOut = true;
-        break;
-      }
-      deletedApiRequestLogCount += result.deletedCount;
-      batchesRun++;
-
-      if (!result.hasMore || result.deletedCount === 0) break;
-      if (batchesRun >= MAX_BATCHES_PER_RUN || Date.now() >= deadline) {
-        hasMore = true;
-        break;
-      }
-    }
+    const {
+      deletedCount: deletedApiRequestLogCount,
+      batchesRun,
+      hasMore,
+      timedOut,
+    } = await runRetentionBatches({
+      deadline,
+      maxBatches: MAX_BATCHES_PER_RUN,
+      runBatch: remainingMs => deleteExpiredBatch(cutoffDate, remainingMs),
+    });
 
     const deletedOptInCount = await deleteExpiredRequestLoggingOptIns();
     const timedOutWithoutDeletions = timedOut && deletedApiRequestLogCount === 0;

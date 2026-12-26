@@ -158,6 +158,18 @@ describe('ScopeFilters search debouncing', () => {
     });
   }
 
+  function blurInput(id: string) {
+    act(() => {
+      input(id).dispatchEvent(new Event('focusout', { bubbles: true }));
+    });
+  }
+
+  function focusInput(id: string) {
+    act(() => {
+      input(id).dispatchEvent(new Event('focusin', { bubbles: true }));
+    });
+  }
+
   beforeEach(async () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
@@ -259,5 +271,69 @@ describe('ScopeFilters search debouncing', () => {
     act(() => root.unmount());
     await advanceTime(400);
     expect(enabledOrgQueries).toEqual(['acme']);
+  });
+
+  it('keeps user and org dropdowns open when refocused within the blur delay', async () => {
+    editInput('test-user-search', 'alice');
+    editInput('test-org-search', 'acme');
+    await advanceTime(300);
+    expect(dom.container.textContent).toContain('Alice');
+    expect(dom.container.textContent).toContain('Acme');
+
+    blurInput('test-user-search');
+    blurInput('test-org-search');
+    await advanceTime(100);
+    focusInput('test-user-search');
+    focusInput('test-org-search');
+    await advanceTime(200);
+
+    expect(dom.container.textContent).toContain('Alice');
+    expect(dom.container.textContent).toContain('Acme');
+  });
+
+  it('clears the pending blur timeout when a search result is selected', async () => {
+    editInput('test-user-search', 'alice');
+    await advanceTime(300);
+
+    const originalSetTimeout = globalThis.setTimeout;
+    const blurTimers: ReturnType<typeof setTimeout>[] = [];
+    const setTimeoutSpy = jest
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((callback, delay, ...args) => {
+        const timer = originalSetTimeout(callback, delay, ...args);
+        if (delay === 200) blurTimers.push(timer);
+        return timer;
+      });
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+
+    try {
+      blurInput('test-user-search');
+      expect(blurTimers).toHaveLength(1);
+
+      const userButton = Array.from(dom.container.querySelectorAll('button')).find(candidate =>
+        candidate.textContent?.includes('Alice')
+      );
+      if (!userButton) throw new Error('User result missing');
+      act(() => {
+        userButton.click();
+      });
+
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(blurTimers[0]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('clears pending blur timeouts on unmount', async () => {
+    editInput('test-user-search', 'alice');
+    editInput('test-org-search', 'acme');
+    await advanceTime(300);
+    blurInput('test-user-search');
+    blurInput('test-org-search');
+    expect(jest.getTimerCount()).toBe(2);
+
+    act(() => root.unmount());
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

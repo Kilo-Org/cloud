@@ -141,6 +141,27 @@ function parseTurnOverride(text: string): number | null {
   return Number.isFinite(turns) && turns >= 1 ? turns : null;
 }
 
+function parseOptionalNumber(text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
+// Both blank clears the profile; a single blank side counts as zero tokens.
+function parseTokenProfile(state: {
+  uncachedInputTokens: string;
+  cachedInputTokens: string;
+}): BenchmarkConfig['productionTokenProfile'] {
+  const uncachedInputTokens = parseOptionalNumber(state.uncachedInputTokens);
+  const cachedInputTokens = parseOptionalNumber(state.cachedInputTokens);
+  if (uncachedInputTokens === null && cachedInputTokens === null) return null;
+  return {
+    uncachedInputTokens: uncachedInputTokens ?? 0,
+    cachedInputTokens: cachedInputTokens ?? 0,
+  };
+}
+
 export function policyOverridesFromForm(
   form: PolicyOverrideForm
 ): BenchmarkConfig['policyOverrides'] {
@@ -151,13 +172,9 @@ export function policyOverridesFromForm(
   if (accuracyNoiseBand !== null) overrides.accuracyNoiseBand = accuracyNoiseBand;
   const switchHorizonTurns = parseTurnOverride(form.switchHorizonTurns);
   if (switchHorizonTurns !== null) overrides.switchHorizonTurns = switchHorizonTurns;
-  const uncached = parseOptionalNumber(form.uncachedInputTokens);
-  const cached = parseOptionalNumber(form.cachedInputTokens);
-  if (uncached !== null || cached !== null) {
-    overrides.productionTokenProfile = {
-      uncachedInputTokens: uncached ?? 0,
-      cachedInputTokens: cached ?? 0,
-    };
+  const productionTokenProfile = parseTokenProfile(form);
+  if (productionTokenProfile !== null) {
+    overrides.productionTokenProfile = productionTokenProfile;
   }
   return Object.keys(overrides).length > 0 ? overrides : null;
 }
@@ -339,27 +356,6 @@ type DeciderModelRow = BenchmarkPlatformModel;
 
 function optionalNumberText(value: number | null | undefined): string {
   return value == null ? '' : String(value);
-}
-
-function parseOptionalNumber(text: string): number | null {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) ? value : null;
-}
-
-// Both blank clears the profile; a single blank side counts as zero tokens.
-function parseTokenProfile(state: {
-  uncachedInputTokens: string;
-  cachedInputTokens: string;
-}): BenchmarkConfig['productionTokenProfile'] {
-  const uncachedInputTokens = parseOptionalNumber(state.uncachedInputTokens);
-  const cachedInputTokens = parseOptionalNumber(state.cachedInputTokens);
-  if (uncachedInputTokens === null && cachedInputTokens === null) return null;
-  return {
-    uncachedInputTokens: uncachedInputTokens ?? 0,
-    cachedInputTokens: cachedInputTokens ?? 0,
-  };
 }
 
 export type BenchmarkConfigFormState = {

@@ -9,9 +9,13 @@ import {
   getConflictingSlackInstallation,
   invalidateSlackBotTokenCache,
   prepareSlackInstallation,
+  reconcileSlackAdapterInstallation,
+  type SlackAdapterInstallationStore,
+  SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE,
   SlackWorkspaceAlreadyConnectedError,
   upsertSlackInstallation,
 } from '@/lib/integrations/slack-service';
+import { withTimeout } from '@kilocode/worker-utils/timeout';
 import { retryStaleCredentialSeal } from '@/lib/gcp/kms-envelope';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -32,9 +36,51 @@ import {
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
-import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
+
+const SLACK_ADAPTER_SYNC_ATTEMPTS = 3;
+const SLACK_ADAPTER_SYNC_DEADLINE_MS = 4_000;
+
+/**
+ * Mirror the committed Postgres connection into the Chat SDK installation store.
+ * Transient adapter-store failures are retried; a final failure is reported so
+ * the next inbound webhook can repair the store from Postgres. The whole sync is
+ * bounded by one deadline so a slow adapter or contended lock cannot delay the
+ * redirect past the request timeout after the Postgres write already committed.
+ */
+async function syncSlackAdapterInstallationWithRetry(
+  installationId: string,
+  adapter: SlackAdapterInstallationStore
+): Promise<void> {
+  const deadline = Date.now() + SLACK_ADAPTER_SYNC_DEADLINE_MS;
+  for (let attempt = 1; attempt <= SLACK_ADAPTER_SYNC_ATTEMPTS; attempt += 1) {
+    try {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error(SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE);
+      await withTimeout(
+        reconcileSlackAdapterInstallation(installationId, adapter, { deadline }),
+        remaining,
+        SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE
+      );
+      return;
+    } catch (error) {
+      const retryDelayMs = 100 * attempt;
+      const remaining = deadline - Date.now();
+      // A delay that would consume the rest of the deadline only postpones the
+      // same failure and replaces this error with the deadline message, so
+      // report the failure that actually happened instead.
+      if (attempt === SLACK_ADAPTER_SYNC_ATTEMPTS || remaining <= retryDelayMs) {
+        captureException(error, {
+          tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
+          extra: { stage: 'sync_adapter_installation', attempts: attempt },
+        });
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, retryDelayMs));
+    }
+  }
+}
 
 /**
  * Slack OAuth Callback
@@ -215,7 +261,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Seal the bot credential before taking the workspace locks, so the Cloud KMS round
     // trip never holds them. A seal a concurrent install made stale fails the locked
-    // write, which restores the installation store; the whole attempt then repeats.
+    // write, so the whole attempt repeats.
     return await retryStaleCredentialSeal(async () => {
       const prepared = await prepareSlackInstallation({
         owner,
@@ -231,9 +277,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
           if (conflicting) {
             return { response: conflictRedirect, installedIntegrationId: null };
           }
-
-          const previousInstallation = await slackAdapter.getInstallation(installationId);
-          await slackAdapter.setInstallation(installationId, installation);
 
           try {
             const installed = await upsertSlackInstallation(
@@ -257,15 +300,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
               installedIntegrationId: installed.id,
             };
           } catch (error) {
-            // The installation store is not part of the database transaction, so a
-            // rolled-back write must put back what this install replaced.
-            await restoreProviderInstallation({
-              provider: 'slack',
-              previousInstallation,
-              setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
-              deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
-            });
-
             if (error instanceof SlackWorkspaceAlreadyConnectedError) {
               return { response: conflictRedirect, installedIntegrationId: null };
             }
@@ -275,10 +309,15 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
         }
       );
 
-      // Invalidate after the outer transaction has committed: invalidating while
-      // it is still open lets a concurrent read cache the pre-write token.
+      // Sync the adapter installation and invalidate the in-process token cache
+      // only after the outer transaction has committed: doing either while it is
+      // still open lets a rolled-back write leave a stale token behind, and
+      // invalidating early lets a concurrent read cache the pre-write token. The
+      // sync itself takes the per-installation lock and reads the committed row,
+      // so concurrent installs and disconnects stay ordered with Postgres.
       if (installedIntegrationId !== null) {
         invalidateSlackBotTokenCache(installedIntegrationId);
+        await syncSlackAdapterInstallationWithRetry(installationId, slackAdapter);
       }
 
       return response;

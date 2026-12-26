@@ -11,7 +11,6 @@ import {
   getWorkspaceControlSession,
   isRestoredDocumentNavigation,
   legacyWorkspaceTabImportBatches,
-  parseWorktreeChatTabs,
   reduceWorktreeChatTabs,
   requestChatNavigation,
   visibleChatTabIds,
@@ -312,10 +311,8 @@ describe('worktree chat tabs', () => {
 
   it('preserves the replacement order across refresh', () => {
     const replaced = reduceWorktreeChatTabs(createState(['other-session']), replaceAction);
-    const restored = parseWorktreeChatTabs(JSON.stringify(replaced));
 
-    expect(restored).toEqual(replaced);
-    expect(visibleSessionIds(restored, [...openSessionIds, 'new-session'])).toEqual([
+    expect(visibleSessionIds(replaced, [...openSessionIds, 'new-session'])).toEqual([
       'session-a',
       'new-session',
       'session-c',
@@ -501,9 +498,8 @@ describe('getClosedWorktreeChatSessionIds', () => {
       sessionId: 'session-b',
     });
     const reclosed = reduceWorktreeChatTabs(reopened, { type: 'close', sessionId: 'session-b' });
-    const restored = parseWorktreeChatTabs(JSON.stringify(reclosed));
 
-    expect(getClosedWorktreeChatSessionIds(openSessionIds, restored.closedSessionIds)).toEqual([
+    expect(getClosedWorktreeChatSessionIds(openSessionIds, reclosed.closedSessionIds)).toEqual([
       'session-b',
       'session-c',
     ]);
@@ -652,53 +648,6 @@ describe('pending chat navigation', () => {
 
   it('uses the shown chat when nothing is pending', () => {
     expect(getActiveChatSessionId(null, 'session-a')).toBe('session-a');
-  });
-});
-
-describe('parseWorktreeChatTabs', () => {
-  it('migrates existing closed-tab preferences without reopening sessions', () => {
-    expect(parseWorktreeChatTabs('["session-b","session-a","session-b","session-a"]')).toEqual(
-      createState(['session-b', 'session-a'])
-    );
-  });
-
-  it('validates and deduplicates closed ids and worktree orders', () => {
-    expect(
-      parseWorktreeChatTabs(
-        JSON.stringify({
-          closedSessionIds: ['session-a', 'session-a'],
-          sessionOrderByWorktree: { 'worktree-a': ['session-c', 'session-b', 'session-c'] },
-        })
-      )
-    ).toEqual({
-      closedSessionIds: ['session-a'],
-      sessionOrderByWorktree: { 'worktree-a': ['session-c', 'session-b'] },
-    });
-  });
-
-  it.each([
-    null,
-    '',
-    '[]',
-    'not json',
-    '[',
-    'null',
-    'true',
-    '42',
-    '"session-a"',
-    '{}',
-    '{"closedSessionIds":["session-a"]}',
-    '["session-a",42]',
-    '["session-a",null]',
-    '["session-a",false]',
-    '["session-a",{}]',
-    '["session-a",["session-b"]]',
-    '{"closedSessionIds":[42],"sessionOrderByWorktree":{}}',
-    '{"closedSessionIds":[],"sessionOrderByWorktree":[]}',
-    '{"closedSessionIds":[],"sessionOrderByWorktree":{"worktree-a":[42]}}',
-    '{"closedSessionIds":[],"sessionOrderByWorktree":{"worktree-a":"session-a"}}',
-  ])('returns empty preferences for missing, empty, or invalid persisted data: %s', raw => {
-    expect(parseWorktreeChatTabs(raw)).toEqual(createState());
   });
 });
 

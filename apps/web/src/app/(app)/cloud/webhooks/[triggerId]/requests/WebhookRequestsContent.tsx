@@ -4,6 +4,7 @@ import React, { use, useState, useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { format, formatDistanceToNow } from 'date-fns';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
@@ -13,7 +14,6 @@ import type {
   WebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { WebhookRequestLogs } from './WebhookRequestLogs';
 
 import { Button } from '@/components/ui/button';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
@@ -51,6 +51,19 @@ import {
   ScrollText,
   Webhook,
 } from 'lucide-react';
+
+const WebhookRequestLogs = dynamic(
+  () => import('./WebhookRequestLogs').then(mod => mod.WebhookRequestLogs),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="text-muted-foreground flex items-center gap-2 text-sm">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Loading execution logs...
+      </div>
+    ),
+  }
+);
 
 type WebhookRequestsContentProps = {
   params: Promise<{ triggerId: string }>;

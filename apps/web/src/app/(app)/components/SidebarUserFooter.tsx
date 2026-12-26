@@ -21,6 +21,7 @@ import {
   UserCog,
 } from 'lucide-react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
+import { getInitialsFromName } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
 import { useContext, useEffect, useRef } from 'react';
 import { QueryClientContext, useQuery } from '@tanstack/react-query';
@@ -46,15 +47,6 @@ type SidebarUserFooterProps = {
   isLoading: boolean;
   kfactoryAvailable?: boolean;
 };
-
-// Get user initials for avatar fallback
-function getUserInitials(name: string) {
-  const parts = name.split(' ');
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }
-  return name.slice(0, 2).toUpperCase();
-}
 
 export default function SidebarUserFooter({
   user,
@@ -143,7 +135,7 @@ export function SidebarUserFooterView({
                 className="h-full w-full object-cover"
               />
               <AvatarFallback className="bg-surface-overlay flex h-full w-full items-center justify-center text-sm font-medium">
-                {getUserInitials(user.google_user_name)}
+                {getInitialsFromName(user.google_user_name)}
               </AvatarFallback>
             </Avatar>
             <div className="min-w-0 flex-1">

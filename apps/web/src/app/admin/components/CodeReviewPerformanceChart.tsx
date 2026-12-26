@@ -13,16 +13,13 @@ import {
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
 import { formatCodeReviewSeconds } from './code-review-format';
+import {
+  getRetryAccountingUnitLabel,
+  type CodeReviewPerformanceRow,
+  type RetryAccountingMode,
+} from '@/app/admin/api/code-reviews/contracts';
 
-type PerformanceRow = {
-  day: string;
-  avgSeconds: number;
-  p50Seconds: number;
-  p90Seconds: number;
-  count: number;
-};
-
-type ChartDataPoint = PerformanceRow & {
+type ChartDataPoint = CodeReviewPerformanceRow & {
   label: string;
 };
 
@@ -44,8 +41,8 @@ export function CodeReviewPerformanceChart({
   data,
   retryAccountingMode = 'final_outcome',
 }: {
-  data: PerformanceRow[];
-  retryAccountingMode?: 'final_outcome' | 'all_attempts';
+  data: CodeReviewPerformanceRow[];
+  retryAccountingMode?: RetryAccountingMode;
 }) {
   const chartData = data
     .map(row => ({
@@ -79,7 +76,7 @@ export function CodeReviewPerformanceChart({
     );
   };
 
-  const unitLabel = retryAccountingMode === 'all_attempts' ? 'attempts' : 'reviews';
+  const unitLabel = getRetryAccountingUnitLabel(retryAccountingMode);
 
   if (chartData.length === 0) {
     return (

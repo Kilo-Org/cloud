@@ -219,7 +219,14 @@ describe('POST /push/user/:userId', () => {
     const verifyPromise = new Promise<{ valid: true; email: string }>(resolve => {
       resolveVerify = resolve;
     });
-    mockValidateOidc.mockReturnValue(verifyPromise);
+    let verifyStarted!: () => void;
+    const verifyCalled = new Promise<void>(resolve => {
+      verifyStarted = resolve;
+    });
+    mockValidateOidc.mockImplementation(() => {
+      verifyStarted();
+      return verifyPromise;
+    });
     const kiloFetch = vi.fn(() =>
       Promise.resolve(
         new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
@@ -236,7 +243,8 @@ describe('POST /push/user/:userId', () => {
       body: JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'ordered' } }),
     });
 
-    await vi.waitFor(() => expect(mockValidateOidc).toHaveBeenCalledOnce());
+    await verifyCalled;
+    expect(mockValidateOidc).toHaveBeenCalledOnce();
     expect(kiloFetch).not.toHaveBeenCalled();
 
     resolveVerify({ valid: true, email: TEST_SA_EMAIL });
@@ -383,6 +391,10 @@ describe('POST /push/user/:userId', () => {
     mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const pulled: number[] = [];
     let cancelled = false;
+    let markCancelled!: () => void;
+    const cancelCalled = new Promise<void>(resolve => {
+      markCancelled = resolve;
+    });
     const chunks = [new Uint8Array(40_000), new Uint8Array(40_000), new Uint8Array([0x78])];
     const stream = new ReadableStream<Uint8Array>(
       {
@@ -395,6 +407,7 @@ describe('POST /push/user/:userId', () => {
         },
         cancel() {
           cancelled = true;
+          markCancelled();
         },
       },
       { highWaterMark: 0 }
@@ -404,7 +417,8 @@ describe('POST /push/user/:userId', () => {
     const res = await app.fetch(streamedRequest(stream));
 
     expect(res.status).toBe(200);
-    await vi.waitFor(() => expect(cancelled).toBe(true));
+    await cancelCalled;
+    expect(cancelled).toBe(true);
     expect(pulled).toEqual([0, 1]);
     expect(mockQueue.send).not.toHaveBeenCalled();
   });

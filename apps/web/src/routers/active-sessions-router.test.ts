@@ -107,27 +107,7 @@ jest.mock('@/lib/session-ingest-web-request', () => {
 
 // NOTE: `activeSessionSchema` validation is covered in the sibling
 // `active-sessions-router.schema.test.ts`. It is deliberately NOT imported
-// here: a static import of the router module evaluates `config.server.ts`
-// (and freezes `SESSION_INGEST_WORKER_URL` at the empty `.env.test` value)
-// before the `beforeAll` below can set the env — which is exactly what the
-// dynamic-import dance is designed to avoid.
-
-// `.env.test` sets SESSION_INGEST_WORKER_URL to '' (shared fixture used by
-// other test files too — do not change it here). `createCallerForUser`'s
-// import chain (test-utils -> trpc/init -> ...) transitively loads
-// `@kilocode/web-shared/lib/config.server`, whose `SESSION_INGEST_WORKER_URL` export is a plain
-// `const` computed once, the first time that module is evaluated. Static
-// ES `import` statements are always hoisted above every other statement by
-// the transform, so a statically-imported `createCallerForUser` would pull
-// in the real ('') value before any `process.env` assignment written below
-// it could run — and a `jest.mock('@kilocode/web-shared/lib/config.server', ...)` registered
-// after that first (real) load cannot retroactively change the value
-// active-sessions-router.ts already captured. A dynamic `import()` executes
-// exactly where it is awaited (not hoisted), so resolving it in `beforeAll`
-// — after the env var is set below — lets `config.server.ts` pick up the
-// test value on its one evaluation, without the repo-lint-forbidden
-// `require()`.
-process.env.SESSION_INGEST_WORKER_URL = 'http://localhost:8821';
+// here.
 let createCallerForUser: typeof CreateCallerForUser;
 let createSessionCallerForUser: typeof CreateSessionCallerForUser;
 
@@ -194,14 +174,11 @@ describe('active-sessions-router', () => {
       kilo_user_id: regularUser.id,
       role: 'owner',
     });
-    // kilocode_change - the dynamic `import()` above (needed so
-    // `process.env.SESSION_INGEST_WORKER_URL` is set before
-    // `config.server.ts` evaluates it — see the comment above the env
-    // assignment) resolves a module graph on its first hit rather than
-    // reusing a build-time-hoisted static import, which can push this
-    // hook past Jest's default 5s under full-suite parallel load even
-    // though it is comfortably fast in isolation. Give it real headroom
-    // rather than a fragile default.
+    // kilocode_change - the dynamic `import()` above resolves a module graph on
+    // its first hit rather than reusing a build-time-hoisted static import,
+    // which can push this hook past Jest's default 5s under full-suite
+    // parallel load even though it is comfortably fast in isolation. Give it
+    // real headroom rather than a fragile default.
   }, 30_000);
 
   beforeEach(() => {

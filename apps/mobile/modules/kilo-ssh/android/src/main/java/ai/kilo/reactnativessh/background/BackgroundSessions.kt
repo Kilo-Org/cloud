@@ -21,6 +21,165 @@ internal data class SessionTexts(
 )
 
 /**
+ * One lock-protected lifecycle for the SSH foreground service.
+ *
+ * `phase` and `attempt` are the single source of truth: every new attempt gets
+ * a fresh token, and every queued start/stop or foreground retry is fenced by
+ * the token it was created for. Returning to idle invalidates the attempt, so
+ * callbacks from a closed session cannot suppress or start a later one.
+ */
+internal class BackgroundSessionMachine(
+  private val sessionCount: () -> Int,
+  private val appForeground: () -> Boolean,
+  private val startService: (Context) -> Boolean,
+  private val stopService: (Context) -> Unit,
+  private val post: (() -> Unit) -> Unit,
+  private val whenForeground: (() -> Unit) -> Unit,
+  private val refreshNotification: (Context) -> Unit,
+) {
+  private val lock = Any()
+  private val idle = 0
+  private val starting = 1
+  private val running = 2
+  private val deferred = 3
+  private var phase = 0
+  private var attempt = 0L
+
+  // Set once startService succeeds and cleared once stopService runs, so an
+  // idle transition still stops a service left behind by an earlier attempt
+  // that a reopen raced past before the queued stop executed. It is
+  // deliberately kept across new attempts: the earlier service is still alive
+  // until a stop actually runs.
+  private var serviceRunning = false
+
+  fun sync(context: Context) {
+    synchronized(lock) {
+      val count = sessionCount()
+      if (count == 0) {
+        if (phase != idle) {
+          val hasService = serviceRunning || phase == running
+          phase = idle
+          attempt += 1
+          if (hasService) {
+            val token = attempt
+            post { stopIfCurrent(token, context) }
+          }
+        }
+      } else if (phase == idle) {
+        phase = starting
+        attempt += 1
+        val token = attempt
+        post { start(token, context) }
+      } else if (phase == running) {
+        refresh(context)
+      }
+    }
+  }
+
+  fun refresh(context: Context) {
+    post {
+      synchronized(lock) {
+        if (phase == running) {
+          refreshNotification(context)
+        }
+      }
+    }
+  }
+
+  private fun start(token: Long, context: Context) {
+    var launchNow = false
+    var deferNow = false
+    synchronized(lock) {
+      if (token == attempt && phase == starting && sessionCount() > 0) {
+        if (appForeground()) {
+          launchNow = true
+        } else {
+          phase = deferred
+          deferNow = true
+        }
+      }
+    }
+    if (launchNow) {
+      launch(token, context)
+    } else if (deferNow) {
+      whenForeground { retry(token, context) }
+    }
+  }
+
+  private fun retry(token: Long, context: Context) {
+    var launchNow = false
+    var reschedule = false
+    synchronized(lock) {
+      if (token == attempt && phase == deferred && sessionCount() > 0) {
+        if (appForeground()) {
+          phase = starting
+          launchNow = true
+        } else {
+          reschedule = true
+        }
+      }
+    }
+    if (launchNow) {
+      launch(token, context)
+    } else if (reschedule) {
+      whenForeground { retry(token, context) }
+    }
+  }
+
+  private fun launch(token: Long, context: Context) {
+    var current = false
+    synchronized(lock) {
+      if (token == attempt && phase == starting && sessionCount() > 0) {
+        current = true
+      }
+    }
+    if (current) {
+      val started = startService(context)
+      var runningNow = false
+      var deferNow = false
+      var compensate = false
+      synchronized(lock) {
+        if (token == attempt && phase == starting) {
+          if (started) {
+            serviceRunning = true
+            phase = running
+            runningNow = true
+          } else {
+            phase = deferred
+            deferNow = true
+          }
+        } else if (started) {
+          compensate = true
+        }
+      }
+      if (compensate) {
+        stopService(context)
+        synchronized(lock) {
+          serviceRunning = false
+        }
+      } else if (runningNow) {
+        refresh(context)
+      } else if (deferNow) {
+        whenForeground { retry(token, context) }
+      }
+    }
+  }
+
+  private fun stopIfCurrent(token: Long, context: Context) {
+    var stopNow = false
+    synchronized(lock) {
+      if (token == attempt && phase == idle) {
+        serviceRunning = false
+        stopNow = true
+      }
+    }
+    if (stopNow) {
+      stopService(context)
+    }
+  }
+}
+
+/**
  * The background notification and the service lifecycle, driven by the native
  * registry rather than by a count JavaScript reports.
  *
@@ -32,18 +191,24 @@ internal data class SessionTexts(
  *
  * `sync` arrives from the module's coroutines and from the core's disconnect
  * callback, so the count, the transition it implies and the queued action all
- * fall under one lock: two interleaved transitions would otherwise post a stop
- * for a start that had not been posted yet.
+ * fall under the state machine's one lock: two interleaved transitions would
+ * otherwise post a stop for a start that had not been posted yet.
  */
 internal object BackgroundSessions {
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val lock = Any()
 
   @Volatile var texts = SessionTexts("SSH sessions", "SSH session active", "", "Disconnect all")
     private set
 
-  @Volatile private var serviceRunning = false
-  private var startDeferred = false
+  private val machine = BackgroundSessionMachine(
+    sessionCount = { SshRegistry.sessionCount() },
+    appForeground = { isAppForeground() },
+    startService = { context -> SshSessionService.start(context) },
+    stopService = { context -> SshSessionService.stop(context) },
+    post = { action -> mainHandler.post(action) },
+    whenForeground = { action -> runWhenForeground(action) },
+    refreshNotification = { context -> SessionNotifications.postOngoing(context) },
+  )
 
   /** Invoked from the notification action; set once the registry is up. */
   var disconnectAll: (() -> Unit)? = null
@@ -69,76 +234,10 @@ internal object BackgroundSessions {
 
   fun setBody(context: Context, template: String) {
     texts = texts.copy(bodyTemplate = template)
-    refresh(context)
+    machine.refresh(context)
   }
 
   fun sync(context: Context) {
-    synchronized(lock) {
-      val count = SshRegistry.sessionCount()
-      val opened = !serviceRunning && count > 0
-      val closed = serviceRunning && count == 0
-      serviceRunning = count > 0
-      if (closed) startDeferred = false
-
-      val action = when {
-        opened -> Runnable { start(context) }
-        closed -> Runnable { SshSessionService.stop(context) }
-        else -> null
-      }
-      if (action == null) refresh(context) else mainHandler.post(action)
-    }
-  }
-
-  private fun start(context: Context) {
-    if (SshRegistry.sessionCount() == 0) {
-      synchronized(lock) { serviceRunning = false }
-      return
-    }
-    if (!isAppForeground()) {
-      deferStart(context)
-      return
-    }
-
-    synchronized(lock) { startDeferred = false }
-
-    if (SshSessionService.start(context)) {
-      synchronized(lock) { serviceRunning = true }
-      refresh(context)
-    } else {
-      // The system refused a start it still considers backgrounded: nothing is
-      // running, so the next sync — or the app coming back — tries again.
-      synchronized(lock) { serviceRunning = false }
-      deferStart(context)
-    }
-  }
-
-  /**
-   * Android 12+ refuses a foreground-service start from the background, so a
-   * session opened there waits for the next time the app is on screen instead
-   * of crashing the process. `start` degrades silently if it is still refused.
-   */
-  private fun deferStart(context: Context) {
-    val schedule = synchronized(lock) {
-      // Nothing was started, so a later sync is free to try again and no
-      // notification is posted for a service that is not running.
-      serviceRunning = false
-
-      if (startDeferred) {
-        false
-      } else {
-        startDeferred = true
-        true
-      }
-    }
-
-    if (!schedule) {
-      return
-    }
-
-    runWhenForeground { if (SshRegistry.sessionCount() > 0) start(context) }
-  }
-
-  private fun refresh(context: Context) {
-    mainHandler.post { if (serviceRunning) SessionNotifications.postOngoing(context) }
+    machine.sync(context)
   }
 }

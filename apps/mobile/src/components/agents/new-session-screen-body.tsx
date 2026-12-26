@@ -124,7 +124,6 @@ import {
   resolvePersistedRunOn,
   shouldRestorePersistedRunOn,
 } from '@/lib/run-on-destination';
-import { shouldShowRunOnSelector } from '@/lib/should-show-run-on-selector';
 import { clearSharePayload, peekSharePayload } from '@/lib/share-payload';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { useNewSessionShareRemote } from '@/lib/use-new-session-share-remote';
@@ -238,8 +237,6 @@ export function NewSessionScreenBody() {
   const skipDiscardGuardRef = useRef(false);
   const runOnRestoredRef = useRef(false);
   const runOnUserPickedRef = useRef(false);
-
-  const showRunOnSelector = shouldShowRunOnSelector(organizationId);
 
   // Durable new-session draft. The form mounts immediately — typing must never
   // wait on the `user.getMe` query — and the stored draft settles behind it.
@@ -670,7 +667,7 @@ export function NewSessionScreenBody() {
       refetchOnWindowFocus: true,
       staleTime: 5000,
     }),
-    enabled: showRunOnSelector,
+    enabled: true,
   });
   const instanceList: InstancePickerInstance[] = useMemo(
     () => instancesData?.instances ?? [],
@@ -1540,7 +1537,7 @@ export function NewSessionScreenBody() {
         onPrefillAttachments={addCandidates}
         shareId={shareId}
         voiceInputSettlerRef={voiceInputSettlerRef}
-        showRunOnSelector={showRunOnSelector}
+        showRunOnSelector
         runOnInstance={runOnInstance}
         instanceList={instanceList}
         isLoadingInstances={isLoadingInstances}

@@ -4,6 +4,7 @@ import { adminFetch } from '@/lib/admin/admin-fetch';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import type { TimePeriod } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   OrganizationDefaultsResponseSchema,
   type OrganizationDefaultsResponse,
@@ -172,14 +173,9 @@ export function useOrganizationUsageStats(organizationId: string) {
   return useQuery(trpc.organizations.usageStats.queryOptions({ organizationId }));
 }
 
-export function useOrganizationInvoices(organizationId: string, timePeriod: string = 'year') {
+export function useOrganizationInvoices(organizationId: string, timePeriod: TimePeriod = 'year') {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.organizations.invoices.queryOptions({
-      organizationId,
-      period: timePeriod as 'week' | 'month' | 'year' | 'all',
-    })
-  );
+  return useQuery(trpc.organizations.invoices.queryOptions({ organizationId, period: timePeriod }));
 }
 
 /// MUTATIONS ///

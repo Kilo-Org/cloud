@@ -24,7 +24,8 @@ import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-an
 import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-rollup';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import { recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
-import { getDateThreshold, type Period } from '@/routers/user-router';
+import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { getDateThreshold, PeriodSchema, type Period } from '@/routers/user-router';
 import { readProfileUsage } from '@/lib/profile-usage';
 import { GET } from './route';
 
@@ -937,6 +938,23 @@ describe('GET /api/profile/usage over the usage rollups', () => {
         })
       )
     );
+  });
+
+  it('uses each validated period and falls back to week for an unknown one', async () => {
+    authenticateAs('legacy', rollupUserId);
+    const byQuery = async (query: string) => JSON.stringify(await routeUsage(query));
+
+    const week = await byQuery('period=week&viewType=personal');
+    expect(await byQuery('period=month&viewType=personal')).not.toBe(week);
+    expect(await byQuery('period=year&viewType=personal')).not.toBe(week);
+    expect(await byQuery('period=all&viewType=personal')).not.toBe(week);
+    expect(await byQuery('period=unknown&viewType=personal')).toBe(week);
+    expect(await byQuery('period=&viewType=personal')).toBe(week);
+    expect(await byQuery('viewType=personal')).toBe(week);
+  });
+
+  it('shares the canonical time period schema with the user router', () => {
+    expect(PeriodSchema).toBe(TimePeriodSchema);
   });
 
   it('returns no usage for an account without a user row', async () => {

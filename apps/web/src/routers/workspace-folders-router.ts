@@ -6,9 +6,10 @@ import {
   operation_ledgers,
 } from '@kilocode/db/schema';
 import {
+  appendWorktreeSessionManifestEntries,
+  parseWorktreeSessionManifest,
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLedgerLocationSchema,
-  worktreeSessionManifestEntrySchema,
   type CloudAgentWorktreeLocation,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
@@ -43,8 +44,6 @@ import {
   type SidebarScope,
 } from './cloud-agent-sidebar-scope';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
-
-const storedWorktreeSessionManifestSchema = z.array(worktreeSessionManifestEntrySchema);
 
 // Matches `workspace_${z.uuid()}` with the same RFC 9562, nil, and max UUID
 // grammar as `z.uuid()`, so the list semi-join agrees with
@@ -867,14 +866,13 @@ export const workspaceFoldersRouter = createTRPCRouter({
             message: 'Session moved. Refresh and try again.',
           });
         }
-        const storedManifest = storedWorktreeSessionManifestSchema.safeParse(
-          worktree.sessionManifest
-        );
-        if (storedManifest.success) {
-          const entries = validatedRootManifestEntries(linked).filter(
-            entry => !storedManifest.data.some(existing => existing.sessionId === entry.sessionId)
+        const storedManifest = parseWorktreeSessionManifest(worktree.sessionManifest);
+        if (storedManifest.valid) {
+          const next = appendWorktreeSessionManifestEntries(
+            storedManifest.entries,
+            validatedRootManifestEntries(linked)
           );
-          if (entries.length > 0) sessionManifest = [...storedManifest.data, ...entries];
+          if (next.length > storedManifest.entries.length) sessionManifest = next;
         } else {
           const roots = await ownedRootSessions(ctx.sidebarDb, ctx.sidebarScope, worktreeId).for(
             'share'

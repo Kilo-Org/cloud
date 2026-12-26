@@ -238,6 +238,208 @@ describe('model validation', () => {
     expect(secondDelayMs).toBeLessThanOrEqual(200);
   });
 
+  it('attributes fetch timeouts and fetch failures before a successful retry', async () => {
+    vi.useFakeTimers({ now: 4_000 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    fetchMock
+      .mockImplementationOnce(async () => {
+        throw new DOMException(
+          'timeout for https://api.kilo.test stored-token-value',
+          'TimeoutError'
+        );
+      })
+      .mockImplementationOnce(async () => {
+        throw new Error('socket failure for https://api.kilo.test stored-token-value');
+      })
+      .mockResolvedValueOnce(Response.json({ valid: true }));
+
+    const validation = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token-value',
+      procedure: 'send',
+    });
+    await vi.runAllTimersAsync();
+    await expect(validation).resolves.toBeUndefined();
+
+    const diagnostics = logRecords.entries.filter(
+      entry => entry.fields.failureCategory !== undefined
+    );
+    expect(diagnostics).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 1,
+          failureCategory: 'fetch-timeout',
+        }),
+      },
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 2,
+          failureCategory: 'fetch-error',
+        }),
+      },
+    ]);
+    expect(diagnostics[0]?.fields).not.toHaveProperty('httpStatus');
+    expect(diagnostics[1]?.fields).not.toHaveProperty('httpStatus');
+    expect(logRecords.entries.at(-1)).toMatchObject({
+      level: 'info',
+      fields: { responseClass: 'valid', catalogSource: 'official' },
+    });
+    const serialized = JSON.stringify(logRecords.entries);
+    expect(serialized).not.toContain('stored-token-value');
+    expect(serialized).not.toContain('api.kilo.test');
+    expect(serialized).not.toContain('socket failure');
+  });
+
+  it('attributes malformed JSON and invalid schema responses before a successful retry', async () => {
+    vi.useFakeTimers({ now: 5_000 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    fetchMock
+      .mockResolvedValueOnce(new Response('sensitive body {not json', { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ unexpected: 'sensitive schema value' }))
+      .mockResolvedValueOnce(Response.json({ valid: true }));
+
+    const validation = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    });
+    await vi.runAllTimersAsync();
+    await expect(validation).resolves.toBeUndefined();
+
+    expect(logRecords.entries.filter(entry => entry.fields.failureCategory !== undefined)).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 1,
+          failureCategory: 'invalid-json',
+        }),
+      },
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 2,
+          failureCategory: 'invalid-schema',
+        }),
+      },
+    ]);
+    expect(JSON.stringify(logRecords.entries)).not.toContain('sensitive');
+  });
+
+  it('attributes transient and non-transient HTTP statuses across a credential fallback', async () => {
+    vi.useFakeTimers({ now: 6_000 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ valid: true }));
+
+    const validation = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      originalOrganizationId: 'stored-org',
+      procedure: 'send',
+    });
+    await vi.runAllTimersAsync();
+    await expect(validation).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    expect(logRecords.entries.filter(entry => entry.fields.failureCategory !== undefined)).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 1,
+          failureCategory: 'http-error',
+          httpStatus: 503,
+        }),
+      },
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 2,
+          failureCategory: 'http-error',
+          httpStatus: 401,
+        }),
+      },
+    ]);
+    expect(logRecords.entries.at(-1)).toMatchObject({
+      level: 'info',
+      fields: { responseClass: 'valid', catalogSource: 'official' },
+    });
+  });
+
+  it('attributes cooldown rejections without fetching or logging request context', async () => {
+    vi.useFakeTimers({ now: 10_000 });
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
+    );
+
+    const firstError: unknown = await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'first/model',
+      originalToken: 'stored-token-value',
+      procedure: 'send',
+    }).catch((error: unknown) => error);
+    expect(firstError).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logRecords.entries.filter(entry => entry.fields.failureCategory !== undefined)).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 1,
+          failureCategory: 'http-error',
+          httpStatus: 429,
+        }),
+      },
+    ]);
+
+    logRecords.entries.length = 0;
+    const secondError: unknown = await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'second/model',
+      originalToken: 'stored-token-value',
+      procedure: 'send',
+    }).catch((error: unknown) => error);
+    expect(secondError).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const diagnostics = logRecords.entries.filter(
+      entry => entry.fields.failureCategory !== undefined
+    );
+    expect(diagnostics).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          catalogSource: 'official',
+          attempt: 1,
+          failureCategory: 'cooldown',
+        }),
+      },
+    ]);
+    expect(diagnostics[0]?.fields).not.toHaveProperty('httpStatus');
+    const serialized = JSON.stringify(logRecords.entries);
+    expect(serialized).not.toContain('stored-token-value');
+    expect(serialized).not.toContain('override-org');
+    expect(serialized).not.toContain('api.kilo.test');
+  });
+
   it('fails closed after exhausting retries for malformed validation responses', async () => {
     vi.useFakeTimers();
     fetchMock.mockResolvedValue(Response.json({ unexpected: true }));

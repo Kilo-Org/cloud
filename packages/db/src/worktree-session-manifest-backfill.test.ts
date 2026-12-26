@@ -1,5 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
-import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
+import {
+  worktreeSessionManifestEntriesFromRoots,
+  type WorktreeSessionManifestEntry,
+} from '@kilocode/session-ingest-contracts';
 import {
   classifyHostedPrecreate,
   classifyHostedPrecreateFailure,
@@ -59,6 +62,20 @@ describe('mergeWorktreeSessionManifest', () => {
     const later = { ...second, createdAt: first.createdAt };
     expect(mergeWorktreeSessionManifest([], [later, first])).toEqual([first, later]);
   });
+
+  it('drops extra member properties so the persisted entry stays strict', () => {
+    const wide: WorktreeSessionManifestEntry & { unexpected: string } = {
+      ...first,
+      unexpected: 'drop-me',
+    };
+    const merged = mergeWorktreeSessionManifest([], [wide]);
+    expect(merged).toEqual([first]);
+    expect(Object.keys(merged[0] ?? {}).sort()).toEqual([
+      'cloudAgentSessionId',
+      'createdAt',
+      'sessionId',
+    ]);
+  });
 });
 
 describe('sameSessionManifest', () => {
@@ -67,6 +84,25 @@ describe('sameSessionManifest', () => {
     expect(sameSessionManifest([first, second], [second, first])).toBe(false);
     expect(sameSessionManifest([first], [first, second])).toBe(false);
     expect(sameSessionManifest([first], [{ ...first, createdAt: second.createdAt }])).toBe(false);
+  });
+});
+
+describe('worktreeSessionManifestEntriesFromRoots', () => {
+  it('converts dates to ISO, coerces an invalid date to the epoch, and rejects bad members', () => {
+    expect(
+      worktreeSessionManifestEntriesFromRoots([
+        {
+          sessionId: first.sessionId,
+          cloudAgentSessionId: first.cloudAgentSessionId,
+          createdAt: 'not-a-date',
+        },
+      ])
+    ).toEqual([{ ...first, createdAt: '1970-01-01T00:00:00.000Z' }]);
+    expect(
+      worktreeSessionManifestEntriesFromRoots([
+        { sessionId: first.sessionId, cloudAgentSessionId: '', createdAt: first.createdAt },
+      ])
+    ).toBeNull();
   });
 });
 

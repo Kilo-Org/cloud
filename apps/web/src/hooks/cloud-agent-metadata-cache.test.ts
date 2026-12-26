@@ -293,20 +293,19 @@ it('preserves the default model cache policy outside Cloud Agent', () => {
 });
 
 it('shares one gateway catalog cache entry across sessions and selected models', () => {
-  const selectionOptions = (model: string | undefined, chatKey: string) =>
+  const selectionOptions = (model: string | undefined) =>
     readQueryOptions(() =>
       useCloudAgentModelSelectorList({
         organizationId: 'org-1',
         enabled: true,
         model,
-        chatKey,
         cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
       })
     );
-  const first = selectionOptions('test/first', 'session-1');
-  const otherModel = selectionOptions('test/other', 'session-1');
-  const otherChat = selectionOptions('test/first', 'session-2');
-  const noModel = selectionOptions(undefined, 'session-1');
+  const first = selectionOptions('test/first');
+  const otherModel = selectionOptions('test/other');
+  const otherChat = selectionOptions('test/first');
+  const noModel = selectionOptions(undefined);
   const selectorList = readQueryOptions(() =>
     useModelSelectorList('org-1', true, 'member', {
       staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
@@ -325,20 +324,19 @@ it('shares one gateway catalog cache entry across sessions and selected models',
 });
 
 it('reuses a single shared gateway catalog fetch across session and model switches', async () => {
-  const selectionOptions = (model: string, chatKey: string) =>
+  const selectionOptions = (model: string) =>
     readQueryOptions(() =>
       useCloudAgentModelSelectorList({
         organizationId: 'org-1',
         enabled: true,
         model,
-        chatKey,
         cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
       })
     );
   const request = jest.fn(async () => ({ data: [{ id: 'test/first' }] }));
-  const first = { ...selectionOptions('test/first', 'session-1'), queryFn: request };
-  const otherModel = { ...selectionOptions('test/other', 'session-1'), queryFn: request };
-  const otherChat = { ...selectionOptions('test/first', 'session-2'), queryFn: request };
+  const first = { ...selectionOptions('test/first'), queryFn: request };
+  const otherModel = { ...selectionOptions('test/other'), queryFn: request };
+  const otherChat = { ...selectionOptions('test/first'), queryFn: request };
 
   await queryClient.query(first);
   expect(request).toHaveBeenCalledTimes(1);
@@ -392,7 +390,6 @@ it('does not refetch the shared catalog when the selected model changes while di
       organizationId: 'org-1',
       enabled,
       model,
-      chatKey: 'session-1',
       cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
     });
     return null;
@@ -446,7 +443,6 @@ it('stores only the model-free catalog in the shared cache while forwarding sele
       organizationId: 'org-1',
       enabled: true,
       model: 'kilo/test/saved',
-      chatKey: 'session-1',
       cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
     })
   );
@@ -465,7 +461,6 @@ it('derives cloud agent model availability from the shared catalog', () => {
       organizationId: 'org-1',
       enabled: true,
       model: 'kilo/test/replacement',
-      chatKey: 'session-1',
       cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
     })
   );
@@ -476,7 +471,6 @@ it('derives cloud agent model availability from the shared catalog', () => {
         organizationId: 'org-1',
         enabled: true,
         model,
-        chatKey: 'session-1',
         cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
       })
     ).cloudAgentModelAvailable;

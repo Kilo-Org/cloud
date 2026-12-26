@@ -1,6 +1,7 @@
 const mockGetAuthorizedOrgContext = jest.fn();
 
 import { NextRequest, NextResponse } from 'next/server';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -15,6 +16,10 @@ const ORG_RESOURCE_SCOPES = [
 jest.mock('@/lib/organizations/organization-auth', () => ({
   getAuthorizedOrgContext: (...args: unknown[]) => mockGetAuthorizedOrgContext(...args),
 }));
+jest.mock('@kilocode/uts-contracts', () => {
+  const actual = jest.requireActual('@kilocode/uts-contracts');
+  return { ...actual, utsScopeEntry: jest.fn(actual.utsScopeEntry) };
+});
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(),
 }));
@@ -52,7 +57,7 @@ const defaultUser = {
   google_user_email: 'test@example.com',
 };
 
-function orgContext(overrides: { role?: string } = {}) {
+function orgContext(overrides: { role?: string; membershipSource?: 'direct' | 'inherited' } = {}) {
   return {
     success: true as const,
     data: {
@@ -63,6 +68,7 @@ function orgContext(overrides: { role?: string } = {}) {
       browserSessionFamily: 'uts',
       membershipSso: { status: 'not_required' },
       access: { kind: 'member', role: overrides.role ?? 'member' },
+      membershipSource: overrides.membershipSource ?? 'direct',
     },
   };
 }
@@ -83,6 +89,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY;
   mockGetAuthorizedOrgContext.mockResolvedValue(orgContext());
+  jest
+    .mocked(utsScopeEntry)
+    .mockImplementation(jest.requireActual('@kilocode/uts-contracts').utsScopeEntry);
 });
 
 describe('UTS issuer', () => {
@@ -203,6 +212,98 @@ describe('UTS issuer', () => {
       expect(createAuditLog).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['owner', 'admin'])(
+    'admits an inherited %s for a general organization scope',
+    async role => {
+      mockGetAuthorizedOrgContext.mockResolvedValue(
+        orgContext({ role, membershipSource: 'inherited' })
+      );
+      jest.mocked(mintFromRequestSession).mockResolvedValue({
+        kind: 'issued',
+        token: 'uts-token',
+        claims: fixtureBrowserMintClaims(),
+        expiresAt: 'expiry',
+      });
+      const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
+      expect(response.status).toBe(200);
+      expect(mintFromRequestSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target: {
+            scope: 'kilo-gateway:inference',
+            org: 'org',
+            inheritedMembership: { source: 'inherited', role },
+          },
+        })
+      );
+    }
+  );
+
+  it.each(['member', 'billing_manager'])('refuses an inherited %s before the mint', async role => {
+    mockGetAuthorizedOrgContext.mockResolvedValue(
+      orgContext({ role, membershipSource: 'inherited' })
+    );
+    const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
+    expect(response.status).toBe(403);
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses an inherited admin for the attribution scope', async () => {
+    process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
+      kind: 'issued',
+      token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
+      expiresAt: 'expiry',
+    });
+    mockGetAuthorizedOrgContext.mockResolvedValue(
+      orgContext({ role: 'admin', membershipSource: 'inherited' })
+    );
+    const response = await post(JSON.stringify({ scope: 'ai-attribution:identity.read' }));
+    expect(response.status).toBe(403);
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('enforces the registered scope subjects for organization roles', async () => {
+    const actual = jest.requireActual('@kilocode/uts-contracts') as {
+      utsScopeEntry: typeof utsScopeEntry;
+    };
+    jest.mocked(utsScopeEntry).mockImplementation(scope => {
+      const entry = actual.utsScopeEntry(scope);
+      if (scope !== 'kilo-gateway:inference' || entry === null) return entry;
+      return { ...entry, subjects: { kind: 'org_member', roles: ['member'] } };
+    });
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
+      kind: 'issued',
+      token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
+      expiresAt: 'expiry',
+    });
+    mockGetAuthorizedOrgContext.mockResolvedValue(
+      orgContext({ role: 'admin', membershipSource: 'inherited' })
+    );
+    const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
+    expect(response.status).toBe(403);
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('admits an inherited owner and member for the attribution scope', async () => {
+    process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
+      kind: 'issued',
+      token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
+      expiresAt: 'expiry',
+    });
+    for (const role of ['owner', 'member']) {
+      mockGetAuthorizedOrgContext.mockResolvedValue(
+        orgContext({ role, membershipSource: role === 'owner' ? 'inherited' : 'direct' })
+      );
+      const response = await post(JSON.stringify({ scope: 'ai-attribution:identity.read' }));
+      expect(response.status).toBe(200);
+    }
+    expect(mintFromRequestSession).toHaveBeenCalledTimes(2);
+  });
 
   it.each([
     [{ kind: 'invalid_session' }, 401],

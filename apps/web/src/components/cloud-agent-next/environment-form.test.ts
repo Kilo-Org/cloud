@@ -4,8 +4,6 @@ import {
   hasEnvironmentFormChanges,
   toEnvironmentCommands,
   toEnvironmentScript,
-  toNetworkAccessDraft,
-  type NetworkAccessDraft,
 } from './environment-form';
 
 describe('single environment script', () => {
@@ -47,7 +45,6 @@ describe('hasEnvironmentFormChanges', () => {
     startScript: '',
     variablesText: 'TOKEN=<unchanged>\nPLAIN="saved"',
     sandboxAllocation: 'cloudflare-single',
-    networkAccess: { mode: 'full', domains: '' } satisfies NetworkAccessDraft,
   };
 
   test('allows a build when the legacy script and secret markers stay untouched', () => {
@@ -63,13 +60,6 @@ describe('hasEnvironmentFormChanges', () => {
     { variablesText: 'TOKEN=<unchanged>\nPLAIN="changed"' },
     { variablesText: 'TOKEN="unterminated' },
     { sandboxAllocation: null },
-    { networkAccess: { mode: 'none', domains: '' } satisfies NetworkAccessDraft },
-    {
-      networkAccess: {
-        mode: 'limited',
-        domains: 'registry.npmjs.org',
-      } satisfies NetworkAccessDraft,
-    },
   ])('blocks a build while the editor contains unsaved changes: %j', change => {
     expect(hasEnvironmentFormChanges(saved, { ...saved, ...change })).toBe(true);
   });
@@ -86,47 +76,5 @@ describe('hasEnvironmentFormChanges', () => {
     expect(hasEnvironmentFormChanges(saved, draft)).toBe(true);
     draft.name = saved.name;
     expect(hasEnvironmentFormChanges(saved, draft)).toBe(false);
-  });
-
-  test.each(['none', 'full'] as const)(
-    'ignores hidden domain edits after returning to %s',
-    mode => {
-      const baseline = { ...saved, networkAccess: { mode, domains: '' } };
-      const draft = {
-        ...baseline,
-        networkAccess: { mode: 'limited', domains: 'api.example.com' } as NetworkAccessDraft,
-      };
-      expect(hasEnvironmentFormChanges(baseline, draft)).toBe(true);
-      draft.networkAccess.mode = mode;
-      expect(hasEnvironmentFormChanges(baseline, draft)).toBe(false);
-    }
-  );
-
-  test('detects domain edits while Limited access remains selected', () => {
-    const baseline = {
-      ...saved,
-      networkAccess: { mode: 'limited', domains: 'api.example.com' } satisfies NetworkAccessDraft,
-    };
-    expect(
-      hasEnvironmentFormChanges(baseline, {
-        ...baseline,
-        networkAccess: { mode: 'limited', domains: 'registry.npmjs.org' },
-      })
-    ).toBe(true);
-  });
-});
-
-describe('environment network access', () => {
-  const full: NetworkAccessDraft = { mode: 'full', domains: '' };
-  const none: NetworkAccessDraft = { mode: 'none', domains: '' };
-
-  it('reads legacy and saved policies into compact choices', () => {
-    expect(toNetworkAccessDraft(null, null)).toEqual(full);
-    expect(toNetworkAccessDraft('unrestricted', null)).toEqual(full);
-    expect(toNetworkAccessDraft('allowlist', [])).toEqual(none);
-    expect(toNetworkAccessDraft('allowlist', ['registry.npmjs.org', 'api.example.com'])).toEqual({
-      mode: 'limited',
-      domains: 'registry.npmjs.org\napi.example.com',
-    });
   });
 });

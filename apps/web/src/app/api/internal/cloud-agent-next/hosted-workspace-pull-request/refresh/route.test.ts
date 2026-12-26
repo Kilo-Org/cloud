@@ -141,6 +141,28 @@ describe('POST internal hosted workspace PR refresh', () => {
     await expect(response.json()).resolves.toEqual({ status: 'no_integration', retryAt: null });
   });
 
+  it('falls back to the TRPC code for unrecognized causes and strips extra cause keys', async () => {
+    mockRefresh.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: 'Rate limited with an unrecognized cause',
+        cause: { reason: 'future_reason', retryAt: '2026-10-22T00:00:00.000Z' },
+      })
+    );
+    let response = await POST(request(validBody()));
+    await expect(response.json()).resolves.toEqual({ status: 'rate_limited', retryAt: null });
+
+    mockRefresh.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'No GitHub integration configured for this session',
+        cause: { reason: 'no_integration', futureField: true },
+      })
+    );
+    response = await POST(request(validBody()));
+    await expect(response.json()).resolves.toEqual({ status: 'no_integration', retryAt: null });
+  });
+
   it('maps rate limiting with its retry time', async () => {
     mockRefresh.mockRejectedValueOnce(
       new TRPCError({

@@ -1,5 +1,6 @@
 import { i18n } from '@/i18n';
 import { glanceableDigits, glanceableGroupSeparator } from '@/lib/glanceable/count-format';
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 import {
   GLANCEABLE_STATUS_COPY_KEY,
   glanceableStatusLabelKey,
@@ -116,6 +117,7 @@ export function glanceableLayoutCopy() {
     ...glanceableCostFormat(),
     locale: resolveGlanceableLocale(i18n.language),
     digits: glanceableDigits(),
+    sessionUrlPrefix: LAUNCHER_SESSION_URL_PREFIX,
   };
 }
 

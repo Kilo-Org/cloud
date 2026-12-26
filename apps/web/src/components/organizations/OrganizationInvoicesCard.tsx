@@ -6,10 +6,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { ExternalLink, FileText, DollarSign } from 'lucide-react';
 import type { UnifiedInvoice } from '@/types/billing';
+import type { TimePeriod } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 type Props = {
   organizationId: string;
-  timePeriod?: string;
+  timePeriod?: TimePeriod;
 };
 
 function formatCurrency(amount: number, currency: string): string {

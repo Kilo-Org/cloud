@@ -409,6 +409,20 @@ describe('CodeReviewStreamView', () => {
     expect(identifier?.classList.contains('break-all')).toBe(true);
   });
 
+  it('exposes status and transcript live regions for streaming updates', async () => {
+    await renderView();
+
+    const statusBadge = dom.container.querySelector('[data-slot="badge"]');
+    expect(statusBadge?.textContent?.trim()).toBe('Running');
+    expect(statusBadge?.getAttribute('role')).toBe('status');
+    expect(statusBadge?.getAttribute('aria-live')).toBe('polite');
+
+    const log = dom.container.querySelector('[role="log"]');
+    expect(log).not.toBeNull();
+    expect(log?.getAttribute('aria-live')).toBe('polite');
+    expect(log?.textContent).toContain('Waiting for events...');
+  });
+
   it.each(['live', 'stored'])('renders full multiline %s responses', async source => {
     const message = `${'Inspecting the changes. '.repeat(20)}\nFinal finding on its own line.`;
     if (source === 'live') {

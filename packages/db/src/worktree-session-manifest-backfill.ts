@@ -1,9 +1,11 @@
 import {
-  worktreeSessionManifestEntrySchema,
+  mergeWorktreeSessionManifest,
+  parseWorktreeSessionManifest,
+  sameSessionManifest,
+  worktreeSessionManifestEntriesFromRoots,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import { asc, and, eq, isNotNull, isNull } from 'drizzle-orm';
-import { z } from 'zod';
 
 import type { WorkerDb } from './client';
 import { cli_sessions_v2, cloud_agent_worktrees } from './schema';
@@ -20,54 +22,7 @@ export type WorktreeManifestCandidate = {
   createdAt: string;
 };
 
-/** Stable serialization for a value comparison of two manifests. */
-export function sameSessionManifest(
-  left: readonly WorktreeSessionManifestEntry[],
-  right: readonly WorktreeSessionManifestEntry[]
-): boolean {
-  if (left.length !== right.length) return false;
-  return left.every((entry, index) => {
-    const other = right[index];
-    return (
-      other !== undefined &&
-      entry.sessionId === other.sessionId &&
-      entry.cloudAgentSessionId === other.cloudAgentSessionId &&
-      entry.createdAt === other.createdAt
-    );
-  });
-}
-
-/**
- * Merges the PostgreSQL-derived members into the stored manifest.
- *
- * - Every member PostgreSQL reports is present, ordered by `(createdAt, sessionId)`.
- * - An entry already stored keeps its immutable `createdAt`; a mismatched Cloud Agent id is
- *   corrected to PostgreSQL's value.
- * - An entry PostgreSQL does not report is kept, because a chat created after the page was read
- *   must never be dropped by a backfill.
- */
-export function mergeWorktreeSessionManifest(
-  stored: readonly WorktreeSessionManifestEntry[],
-  members: readonly WorktreeManifestCandidate[]
-): WorktreeSessionManifestEntry[] {
-  const bySession = new Map(stored.map(entry => [entry.sessionId, entry]));
-  const merged = new Map<string, WorktreeSessionManifestEntry>();
-  for (const member of members) {
-    const existing = bySession.get(member.sessionId);
-    merged.set(member.sessionId, {
-      sessionId: member.sessionId,
-      cloudAgentSessionId: member.cloudAgentSessionId,
-      createdAt: existing?.createdAt ?? member.createdAt,
-    });
-  }
-  for (const entry of stored) {
-    if (!merged.has(entry.sessionId)) merged.set(entry.sessionId, entry);
-  }
-  return [...merged.values()].sort((left, right) => {
-    if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
-    return left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0;
-  });
-}
+export { mergeWorktreeSessionManifest, sameSessionManifest };
 
 /**
  * Totals the backfill reports. `failed` counts rows that need an operator before rollout.
@@ -275,8 +230,6 @@ export async function runHostedReconciliation(input: {
   }
 }
 
-const worktreeManifestSchema = z.array(worktreeSessionManifestEntrySchema);
-
 export type WorktreeManifestBackfillResult =
   | { status: 'updated'; entriesAdded: number }
   | { status: 'unchanged' }
@@ -296,12 +249,12 @@ function planManifest(
 ):
   | { kind: 'plan'; stored: WorktreeSessionManifestEntry[]; merged: WorktreeSessionManifestEntry[] }
   | { kind: 'invalid' } {
-  const parsed = worktreeManifestSchema.safeParse(stored);
-  if (!parsed.success || members === null) return { kind: 'invalid' };
+  const parsed = parseWorktreeSessionManifest(stored);
+  if (!parsed.valid || members === null) return { kind: 'invalid' };
   return {
     kind: 'plan',
-    stored: parsed.data,
-    merged: mergeWorktreeSessionManifest(parsed.data, members),
+    stored: parsed.entries,
+    merged: mergeWorktreeSessionManifest(parsed.entries, members),
   };
 }
 
@@ -339,20 +292,7 @@ export async function backfillWorktreeSessionManifest(
   function candidates(
     rows: { sessionId: string; cloudAgentSessionId: string | null; createdAt: string }[]
   ) {
-    const entries: WorktreeSessionManifestEntry[] = [];
-    for (const row of rows) {
-      const createdAt = new Date(row.createdAt);
-      const entry = worktreeSessionManifestEntrySchema.safeParse({
-        sessionId: row.sessionId,
-        cloudAgentSessionId: row.cloudAgentSessionId,
-        createdAt: Number.isNaN(createdAt.getTime())
-          ? new Date(0).toISOString()
-          : createdAt.toISOString(),
-      });
-      if (!entry.success) return null;
-      entries.push(entry.data);
-    }
-    return entries;
+    return worktreeSessionManifestEntriesFromRoots(rows);
   }
 
   if (input.dryRun) {

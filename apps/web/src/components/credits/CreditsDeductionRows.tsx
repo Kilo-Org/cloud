@@ -2,13 +2,8 @@ import * as React from 'react';
 
 import { TableCell } from '@/components/credits/table-cells';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
-import { formatMicrodollars } from '@/lib/admin-utils';
 import type { DeductionGroup } from '@/lib/credits/deductionGroups';
-
-function formatSignedAmount(amount_mUsd: number): string {
-  const amount = formatMicrodollars(Math.abs(amount_mUsd));
-  return amount_mUsd < 0 ? `-${amount}` : `+${amount}`;
-}
+import { formatSignedCreditAmount } from '@/lib/credits/formatting';
 
 /**
  * One group per credit event: a purchase or grant as the main row, with the
@@ -27,7 +22,7 @@ export function CreditsDeductionRows({ groups }: Readonly<{ groups: DeductionGro
             <TableCell wrap>{group.main.description}</TableCell>
             <TableCell>{group.main.type}</TableCell>
             <TableCell numeric align="right">
-              {formatSignedAmount(group.main.amount_mUsd)}
+              {formatSignedCreditAmount(group.main.amount_mUsd)}
             </TableCell>
           </tr>
           {group.child && (
@@ -41,7 +36,7 @@ export function CreditsDeductionRows({ groups }: Readonly<{ groups: DeductionGro
               </TableCell>
               <TableCell>{group.child.type}</TableCell>
               <TableCell numeric align="right">
-                {formatSignedAmount(group.child.amount_mUsd)}
+                {formatSignedCreditAmount(group.child.amount_mUsd)}
               </TableCell>
             </tr>
           )}

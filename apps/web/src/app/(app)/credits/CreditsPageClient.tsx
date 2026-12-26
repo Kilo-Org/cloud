@@ -17,6 +17,7 @@ import {
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { buildDeductionGroups } from '@/lib/credits/deductionGroups';
+import { formatExpiryTimestamp, formatSignedCreditAmount } from '@/lib/credits/formatting';
 import { purchasedCreditTermsText } from '@/lib/credits/purchasedCreditTerms';
 import type { CreditGrantReason } from '@/lib/getCreditBlocks';
 import { CreditsDeductionRows } from '@/components/credits/CreditsDeductionRows';
@@ -38,16 +39,6 @@ import {
 import * as z from 'zod';
 import { toast } from 'sonner';
 
-const EXPIRY_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
-  year: 'numeric',
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-  timeZone: 'UTC',
-  timeZoneName: 'short',
-});
-
 const HEADER_ACTIONS = (
   <Link
     href="/subscriptions"
@@ -56,12 +47,6 @@ const HEADER_ACTIONS = (
     Manage subscriptions <ChevronRight className="size-4" />
   </Link>
 );
-
-function formatExpiryTimestamp(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown';
-  return EXPIRY_TIMESTAMP_FORMATTER.format(date);
-}
 
 const CREDIT_GRANT_KIND_LABELS: Readonly<Record<CreditGrantReason, string>> = {
   referral: 'Referral bonus',
@@ -79,11 +64,6 @@ const CREDIT_GRANT_KIND_LABELS: Readonly<Record<CreditGrantReason, string>> = {
   contributor_champion: 'Contributor champion credit',
   adjustment: 'Adjustment',
 };
-
-function formatSignedCreditAmount(amount_mUsd: number): string {
-  const amount = formatMicrodollars(Math.abs(amount_mUsd));
-  return amount_mUsd < 0 ? `-${amount}` : `+${amount}`;
-}
 
 function CreditsPageContent() {
   const router = useRouter();

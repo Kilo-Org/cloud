@@ -613,6 +613,31 @@ describe('balanceMiddleware', () => {
     expect(calls).toEqual([]);
   });
 
+  it('leaves the model unset for an immediate prepare with a command initial turn', async () => {
+    const { app, calls } = createPrepareSessionApp({
+      utsPrepareBearer: 'prepare-bearer',
+      utsSessionReaderOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      autoInitiate: true,
+      kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111',
+      model: 'kilo-auto/free',
+      initialPayload: { type: 'command', command: 'review' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
+      env,
+      bearer: 'prepare-bearer',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      requiresBalance: true,
+      modelId: undefined,
+    });
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual(['prepareSession']);
+  });
+
   it('rejects an immediate prepare whose organization differs from the prepare grant', async () => {
     const { app, calls } = createPrepareSessionApp({
       utsPrepareBearer: 'prepare-bearer',

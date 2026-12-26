@@ -241,8 +241,13 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
             call.procedure
           );
         }
+        // A slash command can select a different model from the request's model.
+        const commandInitialPayload =
+          isRecord(call.input) &&
+          isRecord(call.input.initialPayload) &&
+          call.input.initialPayload.type === 'command';
         const modelId =
-          isRecord(call.input) && typeof call.input.model === 'string'
+          !commandInitialPayload && isRecord(call.input) && typeof call.input.model === 'string'
             ? call.input.model
             : undefined;
         const result = await validateUtsPrepareAdmission({

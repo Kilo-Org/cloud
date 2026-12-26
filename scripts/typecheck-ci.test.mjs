@@ -279,6 +279,9 @@ const dependencyInstalls = (job, context) =>
   );
 const stepNamed = (job, context, name) =>
   executedSteps(job, context).find(({ step }) => step.name === name);
+const executedStepNames = (job, context) =>
+  executedSteps(job, context).map(({ step }) => step.name ?? step.uses);
+const blacksmithCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 
 // A required status check matches by context name and app, so two workflows
 // publishing one required name let either workflow's pass satisfy the ruleset.
@@ -3752,6 +3755,223 @@ test('Blacksmith keeps its Node cache before setup', () => {
         'Blacksmith trpc keeps pnpm setup before the store mount'
       );
     }
+  }
+});
+
+test('Blacksmith keeps the pnpm setup for the delegated extension row', () => {
+  const job = ciJobs['workspace-tests'];
+  const context = ciJobContext({
+    runner: 'blacksmith-4vcpu-ubuntu-2404',
+    event: 'pull_request',
+    workspace: { name: 'kilo-extension', suite: 'shard-1' },
+    steps: { check_cache: { outputs: { 'cache-hit': '' } } },
+  });
+  assert.deepEqual(
+    executedStepNames(job, context),
+    [blacksmithCheckout, 'Mount pnpm store (Blacksmith)', 'Setup Node', 'Setup pnpm'],
+    'the delegated extension PR row keeps its base workflow steps on Blacksmith'
+  );
+  assert.equal(pnpmActionSetups(job, context).length, 1);
+  assert.equal(pnpmStoreMounts(job, context).length, 1);
+  assert.equal(dependencyInstalls(job, context).length, 0);
+});
+
+test('Blacksmith executes the base step order for every job on hit and miss', () => {
+  const runner = 'blacksmith-8vcpu-ubuntu-2404';
+  const trpcNeeds = { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' };
+  const cases = [
+    {
+      name: 'trpc-checks',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        needsChanges: trpcNeeds,
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': '' } },
+          lint_cache: { outputs: { 'cache-hit': '' } },
+          plan: { outputs: { typecheck: 'true', lint: 'true', any: 'true' } },
+          trpc_run: { outputs: { typecheck: 'success', lint: 'success' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        needsChanges: trpcNeeds,
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': 'true' } },
+          lint_cache: { outputs: { 'cache-hit': 'true' } },
+          plan: { outputs: { typecheck: 'false', lint: 'false', any: 'false' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Setup pnpm (Blacksmith)',
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute typecheck check cache key',
+        'Compute lint check cache key',
+        'Restore typecheck check cache',
+        'Restore lint check cache',
+        'Plan tRPC checks',
+        'Install dependencies',
+        'Restore compiler plugins',
+        'Restore or build tRPC declarations',
+        'Typecheck and lint (trpc)',
+        'Write typecheck check cache marker',
+        'Save typecheck check cache',
+        'Write lint check cache marker',
+        'Save lint check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Setup pnpm (Blacksmith)',
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute typecheck check cache key',
+        'Compute lint check cache key',
+        'Restore typecheck check cache',
+        'Restore lint check cache',
+        'Plan tRPC checks',
+      ],
+    },
+    {
+      name: 'typecheck-groups',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Restore compiler plugins',
+        'Typecheck',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+    {
+      name: 'lint-groups',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Lint',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+    {
+      name: 'workspace-tests',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'ws' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'ws' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Run STS mint tests',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+  ];
+  for (const { name, miss, hit, expectedMiss, expectedHit } of cases) {
+    const job = ciJobs[name];
+    assert.deepEqual(
+      executedStepNames(job, miss),
+      expectedMiss,
+      `${name} Blacksmith miss executes the base workflow steps in order`
+    );
+    assert.deepEqual(
+      executedStepNames(job, hit),
+      expectedHit,
+      `${name} Blacksmith hit executes the base workflow steps in order`
+    );
   }
 });
 

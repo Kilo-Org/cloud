@@ -30,7 +30,7 @@ import {
 } from '@/lib/security-agent-copy';
 import { openFindingLink } from '@/lib/security-agent-link';
 import { type SecurityAnalysisCapacityState } from '@/lib/security-analysis-capacity';
-import { cn } from '@/lib/utils';
+import { cn, lookup } from '@/lib/utils';
 
 /**
  * A finding is a flat list row (`apps/mobile/AGENTS.md`, "Flat list rows"):
@@ -55,11 +55,6 @@ const SEVERITY_TEXT_CLASS = {
   medium: 'text-muted-foreground',
   low: 'text-muted-foreground',
 } satisfies Record<SecuritySeverity, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 // Clearest next action for this finding, mirroring the priority order in
 // apps/web/src/components/security-agent/SecurityFindingRow.tsx — but as a

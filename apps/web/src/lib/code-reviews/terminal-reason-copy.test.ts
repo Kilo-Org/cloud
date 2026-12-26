@@ -169,9 +169,6 @@ describe('getCodeReviewTerminalReasonCopy', () => {
     expect(bodies.has(MODEL_NOT_FOUND_SUMMARY_BODY)).toBe(true);
   });
 
-  // The marker must come from the shared publication contract rather than a
-  // local literal, so the web notice and the GitHub publisher sanitizer cannot
-  // drift apart.
   it('gives each workspace and repository setup failure a recovery step', () => {
     const expected: Record<string, { label: string; checkTitle: string; remedy: string }> = {
       workspace_setup_failed: {
@@ -211,6 +208,9 @@ describe('getCodeReviewTerminalReasonCopy', () => {
     }
   });
 
+  // The marker must come from the shared publication contract rather than a
+  // local literal, so the web notice and the GitHub publisher sanitizer cannot
+  // drift apart.
   it('derives the missing-summary marker from the shared review contract', () => {
     jest.isolateModules(() => {
       jest.doMock('@kilocode/app-shared/code-review', () => ({

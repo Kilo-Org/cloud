@@ -163,6 +163,38 @@ describe('auto-dismiss eligibility', () => {
     expect(mockDismissDependabotAlert).not.toHaveBeenCalled();
   });
 
+  it('skips findings with missing or malformed confidence without poisoning the batch', async () => {
+    const user = await insertTestUser();
+    await enableAutoDismissFor(user.id);
+    await db.insert(security_findings).values([
+      finding(user.id, 'missing-confidence', {
+        analysis: triageAnalysis({ confidence: undefined as unknown as 'high' }),
+      }),
+      finding(user.id, 'malformed-confidence', {
+        analysis: triageAnalysis({ confidence: 'certain' as unknown as 'high' }),
+      }),
+      finding(user.id, 'valid-high', { analysis: triageAnalysis({ confidence: 'high' }) }),
+    ]);
+
+    await expect(
+      autoDismissEligibleFindings(
+        { userId: user.id },
+        {
+          type: SecurityAuditLogActorType.CustomerUser,
+          id: user.id,
+          email: 'owner@example.com',
+          name: 'Owner Example',
+        }
+      )
+    ).resolves.toEqual({ dismissed: 1, skipped: 2, errors: 0 });
+
+    await expect(statusesBySourceId(user.id)).resolves.toEqual({
+      'missing-confidence': 'open',
+      'malformed-confidence': 'open',
+      'valid-high': 'ignored',
+    });
+  });
+
   it('counts the supported confidence levels', async () => {
     const user = await insertTestUser();
 

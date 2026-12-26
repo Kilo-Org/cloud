@@ -1,4 +1,5 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import {
   deleted_user_email_tombstones,
   kilocode_users,
@@ -26,12 +27,10 @@ import {
   hmacDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
+  classifyDeletionEnqueueTarget,
   classifyProtectedIdentity,
   DeletionRefusalCode,
-  isBlockedDeletionTargetEmail,
   normalizeDeletionEmail,
-  parseDeletionEmail,
-  parsePylonTicket,
   type DeletionRefusalCode as RefusalCode,
 } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
@@ -68,56 +67,112 @@ export type CloudSubjectClassification = {
   proofRef: string | null;
 };
 
+const BULK_ENQUEUE_CONCURRENCY = 5;
+
+type PreparedEnqueueTarget =
+  | {
+      index: number;
+      target: EnqueueTarget;
+      kind: 'email';
+      canonicalKey: string;
+      email: string;
+      ticket: string | null;
+      pastedEmail: string;
+    }
+  | {
+      index: number;
+      target: EnqueueTarget;
+      kind: 'ticket';
+      canonicalKey: string;
+      ticket: string;
+    };
+
 export async function enqueueUserDeletionTargets(params: {
   actor: EnqueueActor;
   targets: EnqueueTarget[];
   catalogVersion?: number;
 }): Promise<EnqueueResult[]> {
   const catalogVersion = resolvedCatalogVersion(params.catalogVersion);
-  const results: EnqueueResult[] = [];
-  for (const target of params.targets) {
-    results.push(
-      await enqueueOneTarget({
-        actor: params.actor,
-        target,
-        catalogVersion,
+  const results = new Array<EnqueueResult>(params.targets.length);
+  const groups = new Map<string, PreparedEnqueueTarget[]>();
+
+  params.targets.forEach((target, index) => {
+    const classified = classifyDeletionEnqueueTarget(target);
+    if (classified.kind === 'invalid' || classified.kind === 'refused') {
+      results[index] = { status: classified.kind, code: classified.code };
+      return;
+    }
+    const prepared: PreparedEnqueueTarget =
+      classified.kind === 'ticket'
+        ? {
+            index,
+            target,
+            kind: 'ticket',
+            canonicalKey: classified.canonicalKey,
+            ticket: classified.ticket,
+          }
+        : {
+            index,
+            target,
+            kind: 'email',
+            canonicalKey: classified.canonicalKey,
+            email: classified.email,
+            ticket: classified.ticket,
+            pastedEmail: classified.pastedEmail,
+          };
+    const group = groups.get(prepared.canonicalKey);
+    if (group) {
+      group.push(prepared);
+    } else {
+      groups.set(prepared.canonicalKey, [prepared]);
+    }
+  });
+
+  const limit = pLimit(BULK_ENQUEUE_CONCURRENCY);
+  await Promise.all(
+    [...groups.values()].map(group =>
+      limit(async () => {
+        let activeRequestId: string | null = null;
+        for (const item of group) {
+          if (activeRequestId) {
+            results[item.index] = { status: 'already_active', requestId: activeRequestId };
+            continue;
+          }
+          const result =
+            item.kind === 'ticket'
+              ? await enqueueTicketOnlyTarget({
+                  actor: params.actor,
+                  ticket: item.ticket,
+                  catalogVersion,
+                })
+              : await enqueueEmailTarget({
+                  actor: params.actor,
+                  target: item.target,
+                  email: item.email,
+                  ticket: item.ticket,
+                  pastedEmail: item.pastedEmail,
+                  catalogVersion,
+                });
+          results[item.index] = result;
+          if (result.status === 'enqueued' || result.status === 'already_active') {
+            activeRequestId = result.requestId;
+          }
+        }
       })
-    );
-  }
+    )
+  );
   return results;
 }
 
-async function enqueueOneTarget(params: {
+async function enqueueEmailTarget(params: {
   actor: EnqueueActor;
   target: EnqueueTarget;
+  email: string;
+  ticket: string | null;
+  pastedEmail: string;
   catalogVersion: number;
 }): Promise<EnqueueResult> {
-  const parsedEmail = parseDeletionEmail(params.target.email);
-  if (parsedEmail === DeletionRefusalCode.MalformedEmail) {
-    return { status: 'invalid', code: DeletionRefusalCode.MalformedEmail };
-  }
-
-  const ticket = parsePylonTicket(params.target.pylonTicket);
-  if (ticket === DeletionRefusalCode.MalformedTicket) {
-    return { status: 'invalid', code: DeletionRefusalCode.MalformedTicket };
-  }
-
-  const pastedEmail = params.target.email?.trim() ?? '';
-  const email = parsedEmail ?? '';
-  if (!email && ticket) {
-    return enqueueTicketOnlyTarget({
-      actor: params.actor,
-      ticket,
-      catalogVersion: params.catalogVersion,
-    });
-  }
-  if (!email) {
-    return { status: 'invalid', code: DeletionRefusalCode.MalformedEmail };
-  }
-  if (isBlockedDeletionTargetEmail(email)) {
-    return { status: 'refused', code: DeletionRefusalCode.RelayOrInternalEmail };
-  }
-
+  const { email, ticket, pastedEmail } = params;
   try {
     return await db.transaction(async tx => {
       await tx.execute(

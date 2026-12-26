@@ -339,6 +339,91 @@ describe('enqueueUserDeletionTargets', () => {
     expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
   });
 
+  it('deduplicates repeated targets, preserves result order, and skips duplicate transactions', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const first = await insertTestUser({ google_user_email: 'batch-one@example.com' });
+    const second = await insertTestUser({ google_user_email: 'batch-two@example.com' });
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      transactionCount++;
+      return transaction(...args);
+    });
+
+    try {
+      const results = await enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id },
+        targets: [
+          { email: 'bad@' },
+          { email: 'BATCH-ONE@example.com', trustedUserId: first.id },
+          { email: 'batch-one@example.com' },
+          { pylonTicket: '#iss-batch' },
+          { pylonTicket: 'iss-batch' },
+          { email: second.google_user_email, trustedUserId: second.id },
+        ],
+      });
+
+      expect(transactionCount).toBe(3);
+      expect(results[0]).toEqual({ status: 'invalid', code: DeletionRefusalCode.MalformedEmail });
+      expect(results[1]).toMatchObject({ status: 'enqueued' });
+      const firstRequestId = results[1]?.status === 'enqueued' ? results[1].requestId : '';
+      expect(firstRequestId).toBeTruthy();
+      expect(results[2]).toEqual({ status: 'already_active', requestId: firstRequestId });
+      expect(results[3]).toMatchObject({ status: 'enqueued' });
+      const ticketRequestId = results[3]?.status === 'enqueued' ? results[3].requestId : '';
+      expect(ticketRequestId).toBeTruthy();
+      expect(results[4]).toEqual({ status: 'already_active', requestId: ticketRequestId });
+      expect(results[5]).toMatchObject({ status: 'enqueued' });
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('runs distinct target groups concurrently within the concurrency bound', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const targets = Array.from({ length: 8 }, (_, index) => ({
+      email: `batch-concurrent-${index}@example.com`,
+    }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let invocations = 0;
+    let released = false;
+    const waiters: Array<() => void> = [];
+    const release = () => {
+      released = true;
+      for (const resolve of waiters.splice(0)) resolve();
+    };
+    const fallback = setTimeout(release, 100);
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async () => {
+      invocations++;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (inFlight === 5) release();
+      if (!released) {
+        await new Promise<void>(resolve => {
+          waiters.push(resolve);
+        });
+      }
+      inFlight--;
+      return { status: 'enqueued' as const, requestId: crypto.randomUUID() };
+    });
+
+    try {
+      const results = await enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id },
+        targets,
+      });
+      expect(invocations).toBe(targets.length);
+      expect(maxInFlight).toBe(5);
+      expect(results).toHaveLength(targets.length);
+      expect(results.every(result => result.status === 'enqueued')).toBe(true);
+    } finally {
+      clearTimeout(fallback);
+      release();
+      transactionSpy.mockRestore();
+    }
+  });
+
   it('cancels only a pending request and scrubs the raw email', async () => {
     const admin = await insertTestUser({
       is_admin: true,

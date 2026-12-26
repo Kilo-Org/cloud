@@ -1346,6 +1346,17 @@ export const user_deletion_requests = pgTable(
     index('IDX_user_deletion_requests_fairness')
       .on(table.last_progress_at, table.created_at, table.id)
       .where(sql`${table.status} IN ('pending', 'in_progress', 'finalizing')`),
+    index('IDX_user_deletion_requests_active_created_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} IN ('pending', 'in_progress', 'finalizing')`)
+      .concurrently(),
+    index('IDX_user_deletion_requests_status_created_id')
+      .on(table.status, table.created_at, table.id)
+      .concurrently(),
+    index('IDX_user_deletion_requests_completed_at')
+      .on(table.completed_at)
+      .where(sql`${table.status} = 'completed'`)
+      .concurrently(),
     index('IDX_user_deletion_requests_email_hmac').on(table.target_email_hmac),
     index('IDX_user_deletion_requests_user_id').on(table.user_id),
     enumCheck('user_deletion_requests_status_check', table.status, UserDeletionRequestStatus),
@@ -1409,6 +1420,18 @@ export const user_deletion_steps = pgTable(
       .on(table.status, table.available_at, table.id)
       .where(sql`${table.status} IN ('pending', 'retry_wait', 'running')`),
     index('IDX_user_deletion_steps_request_id').on(table.request_id),
+    index('IDX_user_deletion_steps_attention_request_id')
+      .on(table.request_id, table.step_key)
+      .where(
+        sql`${table.status} IN ('needs_attention', 'manual_action_required') AND ${table.step_key} <> 'csa_support_db'`
+      )
+      .concurrently(),
+    index('IDX_user_deletion_steps_rate_limited_request_id')
+      .on(table.request_id)
+      .where(
+        sql`${table.step_key} <> 'csa_support_db' AND (${table.rate_limited_since} IS NOT NULL OR (${table.status} = 'retry_wait' AND ${table.last_error_code} = 'rate_limited'))`
+      )
+      .concurrently(),
     enumCheck('user_deletion_steps_step_key_check', table.step_key, UserDeletionStepKey),
     enumCheck('user_deletion_steps_status_check', table.status, UserDeletionStepStatus),
     check(

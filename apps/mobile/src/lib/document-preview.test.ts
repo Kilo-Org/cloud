@@ -31,6 +31,7 @@ const fileSystem = vi.hoisted(() => {
     canPreviewError: null as Error | null,
     exists: true,
   };
+  const directory = { exists: false, files: new Set<string>() };
   const instances: {
     uri: string;
     exists: boolean;
@@ -40,13 +41,20 @@ const fileSystem = vi.hoisted(() => {
     copy: ReturnType<typeof vi.fn>;
     delete: ReturnType<typeof vi.fn>;
   }[] = [];
-  const directoryCreate = vi.fn();
-  const directoryDelete = vi.fn();
+  const directoryCreate = vi.fn(() => {
+    directory.exists = true;
+  });
+  const directoryDelete = vi.fn(() => {
+    directory.exists = false;
+    directory.files.clear();
+  });
   const Directory = vi.fn(function DirectoryMock() {
     return {
       create: directoryCreate,
-      exists: true,
-      list: () => [],
+      get exists() {
+        return directory.exists;
+      },
+      list: () => [...directory.files],
       delete: directoryDelete,
     };
   });
@@ -73,15 +81,26 @@ const fileSystem = vi.hoisted(() => {
       preview: vi.fn(() =>
         behavior.previewError !== null ? Promise.reject(behavior.previewError) : Promise.resolve()
       ),
-      write: vi.fn(() => Promise.resolve()),
-      copy: vi.fn(() => Promise.resolve()),
-      delete: vi.fn(),
+      write: vi.fn(() => {
+        directory.files.add(uri);
+        return Promise.resolve();
+      }),
+      copy: vi.fn((destination?: { uri?: string }) => {
+        if (destination?.uri !== undefined) {
+          directory.files.add(destination.uri);
+        }
+        return Promise.resolve();
+      }),
+      delete: vi.fn(() => {
+        directory.files.delete(uri);
+      }),
     };
     instances.push(instance as unknown as (typeof instances)[number]);
     return instance;
   });
   return {
     behavior,
+    directory,
     Directory,
     File,
     Paths: { cache: 'file:///cache' },
@@ -118,7 +137,10 @@ vi.mock('@/lib/share-remote-file', async importOriginal => {
 
 const registerTempFile = vi.hoisted(() => vi.fn());
 
-vi.mock('@/lib/temp-file-registry', () => ({ registerTempFile }));
+vi.mock('@/lib/temp-file-registry', () => ({
+  observeTempFileDeletion: vi.fn(() => () => undefined),
+  registerTempFile,
+}));
 
 const authEpoch = vi.hoisted(() => ({ value: 0 }));
 
@@ -143,6 +165,8 @@ beforeEach(() => {
   fileSystem.instances.length = 0;
   fileSystem.directoryCreate.mockClear();
   fileSystem.directoryDelete.mockClear();
+  fileSystem.directory.exists = false;
+  fileSystem.directory.files.clear();
   fileSystem.behavior.canPreview = true;
   fileSystem.behavior.previewError = null;
   fileSystem.behavior.canPreviewError = null;
@@ -586,7 +610,7 @@ describe('previewRemoteDocument', () => {
     expect(await pending).toBe('account-changed');
     expect(deleteSpy).toHaveBeenCalled();
     expect(registerTempFile).not.toHaveBeenCalled();
-    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(2);
+    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(1);
     expect(
       fileSystem.instances.some(
         instance =>
@@ -633,13 +657,18 @@ describe('previewRemoteDocument', () => {
     expect(destination?.preview).not.toHaveBeenCalled();
     expect(sourceDelete).not.toHaveBeenCalled();
     expect(registerTempFile).not.toHaveBeenCalled();
-    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(2);
+    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(1);
   });
 
   it('drops a downloaded copy when the cache clears during the download', async () => {
     const download = Promise.withResolvers<{ uri: string; delete: () => void }>();
     const deleteSpy = vi.fn();
     downloadRemoteFile.mockReturnValueOnce(download.promise);
+    // The transfer creates the cache directory before the cache clear runs.
+    fileSystem.directory.exists = true;
+    fileSystem.directory.files.add(
+      'file:///cache/session-file-parts/part-clear-download-report.pdf'
+    );
 
     const pending = previewRemoteDocument({
       key: 'part-clear-download',
@@ -658,7 +687,7 @@ describe('previewRemoteDocument', () => {
     expect(await pending).toBe('account-changed');
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(registerTempFile).not.toHaveBeenCalled();
-    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(2);
+    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a repeated tap while the first preview is materializing', async () => {

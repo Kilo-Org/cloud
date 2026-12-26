@@ -132,6 +132,7 @@ vi.mock('@/lib/url-authority', async importOriginal => {
 const tempFileMock = vi.hoisted(() => ({ registerTempFile: vi.fn() }));
 
 vi.mock('@/lib/temp-file-registry', () => ({
+  observeTempFileDeletion: vi.fn(() => () => undefined),
   registerTempFile: tempFileMock.registerTempFile,
 }));
 
@@ -2350,6 +2351,39 @@ describe('FilePartRenderer mounted', () => {
     await flushAsync();
 
     expect(deleteSpy).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('keeps a completed remote share copy and registers it for the reaper when the auth epoch changes during sharing', async () => {
+    const share = Promise.withResolvers<undefined>();
+    shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(share.promise);
+    const deleteSpy = vi.fn();
+    const downloadedUri = 'file:///cache/session-file-parts/part-1-report-share.pdf';
+    shareRemoteFileMock.downloadRemoteFile.mockReturnValueOnce({
+      uri: downloadedUri,
+      delete: deleteSpy,
+    });
+    const url = `${R2_URL}/report.pdf`;
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await flushAsync();
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      bumpAuthEpoch();
+      share.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledWith(downloadedUri);
     expect(toastMock.error).not.toHaveBeenCalled();
 
     await unmount(renderer);

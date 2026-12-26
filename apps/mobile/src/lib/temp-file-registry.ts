@@ -48,6 +48,29 @@ function persistEntries(): void {
   }
 }
 
+type TempFileDeleteObserver = (uri: string) => void;
+
+const deleteObservers = new Set<TempFileDeleteObserver>();
+
+/** Observe URIs the reaper drops from the registry so owning caches can release
+ *  their liveness marks. Returns an unsubscribe callback. */
+export function observeTempFileDeletion(observer: TempFileDeleteObserver): () => void {
+  deleteObservers.add(observer);
+  return () => {
+    deleteObservers.delete(observer);
+  };
+}
+
+function notifyTempFileDeleted(uri: string): void {
+  for (const observer of deleteObservers) {
+    try {
+      observer(uri);
+    } catch {
+      // Bookkeeping hooks must never abort the reap.
+    }
+  }
+}
+
 function deleteRegisteredFile(uri: string): void {
   try {
     const file = new File(uri);
@@ -56,6 +79,8 @@ function deleteRegisteredFile(uri: string): void {
     }
   } catch {
     // A missing or undeletable file must never abort the reap.
+  } finally {
+    notifyTempFileDeleted(uri);
   }
 }
 
@@ -109,7 +134,8 @@ export function registerTempFile(uri: string): void {
  * `.part-` attempt name onto its destination name: the old entry would
  * otherwise linger until the TTL reaper deleted a file that no longer exists.
  * A destination that is already tracked is refreshed rather than duplicated.
- * Persists at most once.
+ * Observers learn that `previousUri` is gone so owning caches can release
+ * their liveness marks. Persists at most once.
  */
 export function replaceTempFile(previousUri: string, nextUri: string): void {
   const current = loadEntries();
@@ -142,6 +168,7 @@ export function replaceTempFile(previousUri: string, nextUri: string): void {
     current.push({ uri: nextUri, createdAt: now });
   }
   persistEntries();
+  notifyTempFileDeleted(previousUri);
 }
 
 /**

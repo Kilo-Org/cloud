@@ -335,11 +335,17 @@ async function shareFilePart(url: string, part: FilePart, untrusted = false): Pr
     const file = downloaded.file;
     try {
       const outcome = await shareLocalFile(file.uri, { mimeType: part.mime });
-      if (outcome === 'cancelled' || !isFilePartCacheFenceCurrent(fence)) {
+      if (outcome === 'cancelled') {
         deleteQuietly(file);
         return 'stale' as const;
       }
+      // The receiving app reads the URI lazily after the sheet closes, so a
+      // completed share keeps the copy and hands it to the temp reaper even if
+      // the account fence moved while the sheet was open.
       registerTempFile(file.uri);
+      if (!isFilePartCacheFenceCurrent(fence)) {
+        return 'stale' as const;
+      }
       return 'shared' as const;
     } catch (error) {
       deleteQuietly(file);

@@ -4,7 +4,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { type MaterializedRemoteFile } from '@/lib/share-remote-file';
-import { registerTempFile } from '@/lib/temp-file-registry';
+import { observeTempFileDeletion, registerTempFile } from '@/lib/temp-file-registry';
 
 /** Single owner of the on-disk directory shared by session file-part cache,
  *  renderer, and document-preview artifacts. */
@@ -30,6 +30,9 @@ let storageGeneration = 0;
 let totalInFlightWrites = 0;
 const inFlightWritesByGeneration = new Map<number, number>();
 const liveUrisByGeneration = new Map<number, Set<string>>();
+/** Reference counts of in-flight writes keyed by destination cache filename;
+ *  keeps one failed attempt from deleting a file another attempt is writing. */
+const inFlightDestinationWrites = new Map<string, number>();
 
 function liveUrisFor(generation: number): Set<string> {
   let uris = liveUrisByGeneration.get(generation);
@@ -94,6 +97,31 @@ function untrackLiveUri(uri: string): void {
   }
 }
 
+observeTempFileDeletion(untrackLiveUri);
+
+function beginDestinationWrite(cacheFilename: string): void {
+  inFlightDestinationWrites.set(
+    cacheFilename,
+    (inFlightDestinationWrites.get(cacheFilename) ?? 0) + 1
+  );
+}
+
+function endDestinationWrite(cacheFilename: string): void {
+  const remaining = (inFlightDestinationWrites.get(cacheFilename) ?? 1) - 1;
+  if (remaining > 0) {
+    inFlightDestinationWrites.set(cacheFilename, remaining);
+  } else {
+    inFlightDestinationWrites.delete(cacheFilename);
+  }
+}
+
+function isOwnedByCurrentGeneration(uri: string | undefined, cacheFilename: string): boolean {
+  if ((inFlightDestinationWrites.get(cacheFilename) ?? 0) > 0) {
+    return true;
+  }
+  return uri !== undefined && liveUrisByGeneration.get(storageGeneration)?.has(uri) === true;
+}
+
 function maybeRemoveEmptyCacheDirectory(): void {
   if (totalInFlightWrites > 0 || currentGenerationInFlightWrites() > 0) {
     return;
@@ -116,11 +144,11 @@ function maybeRemoveEmptyCacheDirectory(): void {
   }
 }
 
-function cleanUpStaleWrite(file: DeletableFile | undefined): void {
-  const currentLive = liveUrisByGeneration.get(storageGeneration);
-  if (file?.uri === undefined || currentLive?.has(file.uri) !== true) {
-    deleteFileQuietly(file);
+function cleanUpStaleWrite(file: DeletableFile | undefined, cacheFilename: string): void {
+  if (isOwnedByCurrentGeneration(file?.uri, cacheFilename)) {
+    return;
   }
+  deleteFileQuietly(file);
 }
 
 function ensureCacheDirectory(): Directory {
@@ -172,16 +200,19 @@ export async function writeFilePartCacheData(options: {
   if (!isFilePartCacheFenceCurrent(fence)) {
     return { status: 'stale' };
   }
+  const cacheFilename = options.cacheFilename(fence.generation);
   beginWrite(fence.generation);
+  beginDestinationWrite(cacheFilename);
   let file: File | undefined = undefined;
+  let shouldDelete = false;
   let stale = false;
   try {
     try {
       const directory = ensureCacheDirectory();
-      file = new File(directory, options.cacheFilename(fence.generation));
+      file = new File(directory, cacheFilename);
       await file.write(options.base64, { encoding: 'base64' });
     } catch (error) {
-      cleanUpStaleWrite(file);
+      shouldDelete = true;
       if (!isFilePartCacheFenceCurrent(fence)) {
         stale = true;
         return { status: 'stale' };
@@ -189,7 +220,7 @@ export async function writeFilePartCacheData(options: {
       throw error;
     }
     if (!isFilePartCacheFenceCurrent(fence)) {
-      cleanUpStaleWrite(file);
+      shouldDelete = true;
       stale = true;
       return { status: 'stale' };
     }
@@ -199,7 +230,11 @@ export async function writeFilePartCacheData(options: {
     }
     return { status: 'written', file };
   } finally {
+    endDestinationWrite(cacheFilename);
     endWrite(fence.generation);
+    if (shouldDelete) {
+      cleanUpStaleWrite(file, cacheFilename);
+    }
     if (stale) {
       maybeRemoveEmptyCacheDirectory();
     }
@@ -218,16 +253,19 @@ export async function copyFilePartCacheFile(options: {
   if (!isFilePartCacheFenceCurrent(fence)) {
     return { status: 'stale' };
   }
+  const cacheFilename = options.cacheFilename(fence.generation);
   beginWrite(fence.generation);
+  beginDestinationWrite(cacheFilename);
   let destination: File | undefined = undefined;
+  let shouldDelete = false;
   let stale = false;
   try {
     try {
       const directory = ensureCacheDirectory();
-      destination = new File(directory, options.cacheFilename(fence.generation));
+      destination = new File(directory, cacheFilename);
       await options.source.copy(destination, { overwrite: true });
     } catch (error) {
-      cleanUpStaleWrite(destination);
+      shouldDelete = true;
       if (!isFilePartCacheFenceCurrent(fence)) {
         stale = true;
         return { status: 'stale' };
@@ -235,7 +273,7 @@ export async function copyFilePartCacheFile(options: {
       throw error;
     }
     if (!isFilePartCacheFenceCurrent(fence)) {
-      cleanUpStaleWrite(destination);
+      shouldDelete = true;
       stale = true;
       return { status: 'stale' };
     }
@@ -245,7 +283,11 @@ export async function copyFilePartCacheFile(options: {
     }
     return { status: 'written', file: destination };
   } finally {
+    endDestinationWrite(cacheFilename);
     endWrite(fence.generation);
+    if (shouldDelete) {
+      cleanUpStaleWrite(destination, cacheFilename);
+    }
     if (stale) {
       maybeRemoveEmptyCacheDirectory();
     }
@@ -266,18 +308,17 @@ export async function downloadFilePartCacheFile(options: {
   if (!isFilePartCacheFenceCurrent(fence)) {
     return { status: 'stale' };
   }
+  const cacheFilename = options.cacheFilename(fence.generation);
   beginWrite(fence.generation);
+  beginDestinationWrite(cacheFilename);
+  let downloaded: MaterializedRemoteFile | undefined = undefined;
+  let shouldDelete = false;
   let stale = false;
   try {
     try {
-      const downloaded = await options.download({
-        cacheFilename: options.cacheFilename(fence.generation),
-      });
+      downloaded = await options.download({ cacheFilename });
       if (!isFilePartCacheFenceCurrent(fence)) {
-        const currentLive = liveUrisByGeneration.get(storageGeneration);
-        if (currentLive?.has(downloaded.uri) !== true) {
-          deleteMaterializedQuietly(downloaded);
-        }
+        shouldDelete = true;
         stale = true;
         return { status: 'stale' };
       }
@@ -285,15 +326,16 @@ export async function downloadFilePartCacheFile(options: {
       if (options.registerTemp === true) {
         registerTempFile(downloaded.uri);
       }
+      const written = downloaded;
       return {
         status: 'written',
         file: {
-          uri: downloaded.uri,
+          uri: written.uri,
           delete: () => {
             try {
-              downloaded.delete();
+              written.delete();
             } finally {
-              untrackLiveUri(downloaded.uri);
+              untrackLiveUri(written.uri);
             }
           },
         },
@@ -306,7 +348,15 @@ export async function downloadFilePartCacheFile(options: {
       throw error;
     }
   } finally {
+    endDestinationWrite(cacheFilename);
     endWrite(fence.generation);
+    if (
+      shouldDelete &&
+      downloaded !== undefined &&
+      !isOwnedByCurrentGeneration(downloaded.uri, cacheFilename)
+    ) {
+      deleteMaterializedQuietly(downloaded);
+    }
     if (stale) {
       maybeRemoveEmptyCacheDirectory();
     }
@@ -367,4 +417,5 @@ export function clearFilePartCacheStorage(): void {
 export function __resetFilePartCacheStorageForTests(): void {
   storageGeneration = totalInFlightWrites > 0 ? storageGeneration + 1 : 0;
   liveUrisByGeneration.clear();
+  inFlightDestinationWrites.clear();
 }

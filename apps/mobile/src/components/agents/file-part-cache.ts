@@ -301,11 +301,16 @@ function entryFor(
 }
 
 /** Persist a `data:` payload off the caller's turn and hand the resulting URL to
- *  `publish` once the write resolves, unless a reset intervened. */
+ *  `publish` once the write resolves, unless a reset intervened. A stale write
+ *  that still belongs to the current cache generation settles a pending entry
+ *  with the raw payload URL so an aborted auth transition cannot pin it. */
 function persistAndPublish(
   partId: string,
   payload: Readonly<{ url: string; mime: string; filename?: string }>,
-  publish: (resolved: PersistedDataUrl) => void
+  handlers: {
+    publish: (resolved: PersistedDataUrl) => void;
+    settlePending?: () => void;
+  }
 ): void {
   pendingPartIds.add(partId);
   const generation = cacheGeneration;
@@ -318,9 +323,14 @@ function persistAndPublish(
         resolved.stale !== true &&
         isFilePartCacheFenceCurrent(fence)
       ) {
-        publish(resolved);
-      } else if (!isDiskFileReferenced(resolved.diskFile)) {
-        deleteDiskFile(resolved.diskFile);
+        handlers.publish(resolved);
+      } else {
+        if (!isDiskFileReferenced(resolved.diskFile)) {
+          deleteDiskFile(resolved.diskFile);
+        }
+        if (generation === cacheGeneration) {
+          handlers.settlePending?.();
+        }
       }
     } finally {
       if (generation === cacheGeneration) {
@@ -375,9 +385,18 @@ export function cacheFilePart(
     { bytes: dataUrlByteWeight(payload) }
   );
   emitChange(partId);
-  persistAndPublish(partId, payload, ({ url, diskFile, bytes }) => {
-    storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
-    emitChange(partId);
+  persistAndPublish(partId, payload, {
+    publish: ({ url, diskFile, bytes }) => {
+      storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
+      emitChange(partId);
+    },
+    settlePending: () => {
+      if (entriesByPartId.get(partId)?.entry.writePending !== true) {
+        return;
+      }
+      storeRecord(partId, entryFor(payload, payload.url), { bytes: payload.url.length });
+      emitChange(partId);
+    },
   });
 }
 
@@ -399,8 +418,10 @@ export function overwriteFilePartCacheEntry(
     applyOverwrite(partId, payload);
     return;
   }
-  persistAndPublish(partId, payload, ({ url, diskFile, bytes }) => {
-    applyOverwrite(partId, payload, { url, diskFile, bytes });
+  persistAndPublish(partId, payload, {
+    publish: ({ url, diskFile, bytes }) => {
+      applyOverwrite(partId, payload, { url, diskFile, bytes });
+    },
   });
 }
 

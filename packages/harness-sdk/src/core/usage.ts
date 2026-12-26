@@ -1,4 +1,5 @@
 import { Effect, Ref } from 'effect';
+import { createIs, type tags } from 'typia';
 import { type ModelUsage, zeroUsage } from './model.js';
 import type { Wiring } from './wiring.js';
 
@@ -10,7 +11,7 @@ import type { Wiring } from './wiring.js';
 const costOf = (held: number | undefined, part: number | undefined): { readonly cost?: number } =>
   held === undefined && part === undefined ? {} : { cost: (held ?? 0) + (part ?? 0) };
 
-const add = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
+const addUsage = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
   inputTokens: held.inputTokens + part.inputTokens,
   outputTokens: held.outputTokens + part.outputTokens,
   cacheReadTokens: held.cacheReadTokens + part.cacheReadTokens,
@@ -18,15 +19,72 @@ const add = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
   ...costOf(held.cost, part.cost),
 });
 
+const add = addUsage;
+
+const subtractUsage = (now: ModelUsage, counted: ModelUsage): ModelUsage => ({
+  inputTokens: now.inputTokens - counted.inputTokens,
+  outputTokens: now.outputTokens - counted.outputTokens,
+  cacheReadTokens: now.cacheReadTokens - counted.cacheReadTokens,
+  cacheWriteTokens: now.cacheWriteTokens - counted.cacheWriteTokens,
+  ...(now.cost === undefined ? {} : { cost: now.cost - (counted.cost ?? 0) }),
+});
+
+const isZeroUsage = (usage: ModelUsage): boolean =>
+  usage.inputTokens === 0 &&
+  usage.outputTokens === 0 &&
+  usage.cacheReadTokens === 0 &&
+  usage.cacheWriteTokens === 0 &&
+  (usage.cost ?? 0) === 0;
+
+/** A stored count as this app writes it: a number that is not negative. */
+type StoredCount = number & tags.Minimum<0>;
+
+interface StoredUsage {
+  readonly inputTokens: StoredCount;
+  readonly outputTokens: StoredCount;
+  readonly cacheReadTokens: StoredCount;
+  readonly cacheWriteTokens: StoredCount;
+  readonly cost?: StoredCount;
+}
+
+const isStoredUsage = createIs<StoredUsage>();
+
+/**
+ * Reads one stored entry, or nothing when any count is missing, negative, or
+ * not finite. typia checks the shape and the sign; its number check accepts
+ * `Infinity`, which `JSON.parse` turns an overflowing literal into.
+ */
+const parseUsage = (value: unknown): ModelUsage | undefined => {
+  if (!isStoredUsage(value)) {
+    return undefined;
+  }
+  if (
+    !Number.isFinite(value.inputTokens) ||
+    !Number.isFinite(value.outputTokens) ||
+    !Number.isFinite(value.cacheReadTokens) ||
+    !Number.isFinite(value.cacheWriteTokens) ||
+    (value.cost !== undefined && !Number.isFinite(value.cost))
+  ) {
+    return undefined;
+  }
+  return {
+    inputTokens: value.inputTokens,
+    outputTokens: value.outputTokens,
+    cacheReadTokens: value.cacheReadTokens,
+    cacheWriteTokens: value.cacheWriteTokens,
+    ...(value.cost === undefined ? {} : { cost: value.cost }),
+  };
+};
+
 const countUsage = (
   wiring: Wiring,
   call: { readonly usage: ModelUsage; readonly model?: string }
 ): Effect.Effect<void> =>
   Effect.andThen(
-    Ref.update(wiring.totals, held => add(held, call.usage)),
+    Ref.update(wiring.totals, held => addUsage(held, call.usage)),
     Ref.update(wiring.modelTotals, held => {
       const model = call.model ?? wiring.model;
-      return new Map(held).set(model, add(held.get(model) ?? zeroUsage, call.usage));
+      return new Map(held).set(model, addUsage(held.get(model) ?? zeroUsage, call.usage));
     })
   );
 
@@ -66,4 +124,4 @@ const hitRatio = (usage: ModelUsage): number => {
   return total === 0 ? 0 : usage.cacheReadTokens / total;
 };
 
-export { add, countUsage, hitRatio, raise };
+export { add, addUsage, countUsage, hitRatio, isZeroUsage, parseUsage, raise, subtractUsage };

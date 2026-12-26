@@ -33,7 +33,12 @@ export function formatAccuracy(n: number): string {
 }
 
 export function formatUsd(n: number | null): string {
-  return n === null ? '—' : formatDisplayUsd(n);
+  if (n === null) return '—';
+  // Per-case and per-unit costs are often fractions of a cent, so keep up to
+  // six decimals and trim trailing zeros, leaving at least one digit after the dot.
+  const fixed = n.toFixed(6);
+  const trimmed = fixed.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '.0');
+  return `$${trimmed}`;
 }
 
 export function costPerAccuracy(candidate: Pick<RankedCandidate, 'accuracy' | 'avgCostUsd'>) {
@@ -48,12 +53,7 @@ export function costPerAccuracy(candidate: Pick<RankedCandidate, 'accuracy' | 'a
  * precision. A non-zero total below that precision never reads as free.
  */
 export function formatTotalUsd(n: number | null): string {
-  if (n === null) return '—';
-  if (n === 0) return '$0';
-  if (n >= 0.01) return `$${n.toFixed(2)}`;
-  // Small totals stay readable to the sixth decimal, without trailing zeros.
-  const small = Number(n.toFixed(6));
-  return small === 0 ? '<$0.000001' : `$${small}`;
+  return n === null ? '—' : formatDisplayUsd(n);
 }
 
 export function formatCostPerAccuracy(candidate: Pick<RankedCandidate, 'accuracy' | 'avgCostUsd'>) {

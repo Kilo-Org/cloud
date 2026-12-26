@@ -232,7 +232,16 @@ const previousConfigurationSchema = z.object({
   egressMode: z.string().nullable(),
   egressAllowlist: z.array(z.string()).nullable(),
   egressRequiredHosts: z.array(z.string()).nullable(),
-  vars: z.array(z.object({ key: z.string(), value: z.string(), isSecret: z.boolean() })),
+  vars: z.array(
+    z.object({
+      key: z.string(),
+      value: z.string(),
+      isSecret: z.boolean(),
+      delivery: z.enum(['env', 'network']).default('env'),
+      allowedHosts: z.array(z.string()).nullable().default(null),
+      injectionLocations: z.array(z.string()).nullable().default(null),
+    })
+  ),
 });
 
 export const environmentSetupRunDataSchema = z.object({

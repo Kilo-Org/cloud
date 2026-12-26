@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   consumeGitHubConnectionOAuthState,
@@ -30,6 +30,7 @@ import {
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
+  captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/integrations/github/connection-state');
@@ -97,6 +98,7 @@ const mockedBuildInteractiveOrganizationSsoContext = jest.mocked(
   buildInteractiveOrganizationSsoContext
 );
 const mockedCaptureException = jest.mocked(captureException);
+const mockedCaptureMessage = jest.mocked(captureMessage);
 const ssoContext = { browserSso: {} };
 let consoleErrorSpy: jest.SpyInstance;
 
@@ -125,6 +127,7 @@ afterEach(() => {
 
 test('records only server-authorized discovery candidates', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -160,6 +163,7 @@ test('refuses an organization attempt when the credential is bound to another te
     signedOrganizationId: '00000000-0000-4000-8000-000000000099',
   } as never);
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -189,6 +193,7 @@ test('refuses an organization attempt when the credential is personal-scope-only
     utsPersonalScopeOnly: true,
   } as never);
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -211,6 +216,7 @@ test('refuses an organization attempt when the credential is personal-scope-only
 
 test('rechecks GitHub and Kilo authority before completing confirmation', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -247,6 +253,7 @@ test('enforces organization SSO policy before exchanging the discovery OAuth cod
   } as never);
   mockedAssertOAuthOrganizationSso.mockRejectedValue(new OrganizationSsoRequiredError());
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -274,6 +281,7 @@ test('enforces organization SSO policy before exchanging the discovery OAuth cod
 
 test('rechecks organization SSO policy before completing the connection', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -305,6 +313,7 @@ test('rechecks organization SSO policy before completing the connection', async 
 test('fails closed on non-policy SSO lookup errors before exchanging the OAuth code', async () => {
   mockedAssertOAuthOrganizationSso.mockRejectedValue(new Error('SERVICE_UNAVAILABLE internal'));
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -331,6 +340,7 @@ test('logs and captures a sanitized authorization failure', async () => {
   const rawState = 'raw-sensitive-state';
   const rawCode = 'secret-oauth-code';
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -380,10 +390,60 @@ test('logs and captures a sanitized authorization failure', async () => {
   }
 });
 
+test('logs a sanitized storage failure and redirects to connection_failed', async () => {
+  const rawState = 'raw-sensitive-state';
+  const rawCode = 'secret-oauth-code';
+  mockedConsumeState.mockResolvedValue({ status: 'storage_error', reason: 'storage_unavailable' });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=${rawState}&code=${rawCode}`) as never
+  );
+
+  expect(response.headers.get('location')).toContain(
+    `/organizations/${organizationId}/integrations/github`
+  );
+  expect(response.headers.get('location')).toContain('github_connection_error=connection_failed');
+  expect(response.headers.get('location')).not.toContain('invalid_state');
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(mockedRecordDiscovery).not.toHaveBeenCalled();
+  expect(mockedComplete).not.toHaveBeenCalled();
+  const stateHash = createHash('sha256').update(rawState).digest('hex').slice(0, 8);
+  const tags = {
+    endpoint: 'github/connection/callback',
+    stage: 'consume_state',
+    reason: 'storage_unavailable',
+  };
+  const extra = {
+    hasCode: true,
+    hasState: true,
+    stateHash,
+    hasProviderError: false,
+    attemptId,
+  };
+  expect(consoleErrorSpy).toHaveBeenCalledWith('GitHub connection callback storage failed', {
+    ...tags,
+    ...extra,
+  });
+  expect(mockedCaptureMessage).toHaveBeenCalledWith('GitHub connection callback storage failure', {
+    level: 'error',
+    tags,
+    extra,
+  });
+  expect(mockedCaptureException).not.toHaveBeenCalled();
+  const telemetry = JSON.stringify({
+    console: consoleErrorSpy.mock.calls,
+    sentry: mockedCaptureMessage.mock.calls,
+  });
+  for (const secret of [rawState, rawCode]) {
+    expect(telemetry).not.toContain(secret);
+  }
+});
+
 test('captures sanitized OAuth exchange failures', async () => {
   const rawState = 'raw-sensitive-state';
   const rawCode = 'secret-oauth-code';
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -428,6 +488,7 @@ test('captures sanitized OAuth exchange failures', async () => {
 
 test('captures database failures while recording discovery', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -467,6 +528,7 @@ test('captures database failures while recording discovery', async () => {
 
 test('fails closed when destination administration was revoked', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -489,6 +551,7 @@ test('fails closed when destination administration was revoked', async () => {
 test('rejects confirmation when the attempt has no selected installation', async () => {
   attempt.selected_installation_id = null;
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -505,6 +568,7 @@ test('rejects confirmation when the attempt has no selected installation', async
 
 test('redirects a known organization attempt failure to its integration page', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -523,6 +587,7 @@ test('redirects a known organization attempt failure to its integration page', a
 
 test('reports the discovery listing outcome at the page bound', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -569,6 +634,7 @@ test('reports the discovery listing outcome at the page bound', async () => {
 
 test('reports the confirmation listing outcome at the page bound', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -595,6 +661,7 @@ test('reports the confirmation listing outcome at the page bound', async () => {
 
 test('reports a membership read at the bound as a generic connection failure', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -622,6 +689,7 @@ test.each([
   ['?state=state', 'missing_code'],
 ])('redirects known OAuth failure %s to the organization destination', async (query, error) => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',

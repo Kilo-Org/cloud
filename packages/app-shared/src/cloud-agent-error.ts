@@ -325,8 +325,7 @@ export const CLOUD_AGENT_USER_FAILURE_MESSAGES = {
   unclassified: 'The message failed',
 } as const;
 
-export const CLOUD_AGENT_MODEL_CATALOG_UNAVAILABLE_MESSAGE =
-  'The Kilo model catalog could not be loaded';
+const CLOUD_AGENT_MODEL_CATALOG_UNAVAILABLE_MESSAGE = 'The Kilo model catalog could not be loaded';
 
 const CLOUD_AGENT_MODEL_CATALOG_DETAIL_SUFFIX_PATTERN =
   /^\((?:network error|unreadable response|HTTP error|HTTP \d{3})\)$/;

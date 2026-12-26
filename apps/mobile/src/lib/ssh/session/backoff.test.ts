@@ -24,7 +24,7 @@ describe('isRetryableReason', () => {
   it('retries only transport failures', () => {
     expect(isRetryableReason('Network')).toBe(true);
     expect(isRetryableReason('Timeout')).toBe(true);
-    expect(isRetryableReason('ChannelClosed')).toBe(true);
+    expect(isRetryableReason('ChannelClosed')).toBe(false);
     expect(isRetryableReason('disconnected')).toBe(true);
     expect(isRetryableReason('AuthFailed')).toBe(false);
     expect(isRetryableReason('HostKeyRejected')).toBe(false);

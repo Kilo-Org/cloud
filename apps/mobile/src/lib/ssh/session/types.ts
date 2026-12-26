@@ -1,6 +1,7 @@
-import { type SshErrorCode } from '../../../../modules/kilo-ssh/src';
+import { isRetryableCode } from '../../../../modules/kilo-ssh/src/errors';
+import { type SshErrorCode } from '../../../../modules/kilo-ssh/src/ReactNativeSsh.types';
 
-import { isSshErrorCategory, SSH_ERROR_POLICY } from '../error-policy';
+import { isSshErrorCategory } from '../error-policy';
 
 export type SshCloseReason =
   | SshErrorCode
@@ -14,7 +15,7 @@ export function isRetryableReason(reason: SshCloseReason): boolean {
   if (reason === 'disconnected') {
     return true;
   }
-  return isSshErrorCategory(reason) && SSH_ERROR_POLICY[reason].retryable;
+  return isSshErrorCategory(reason) && isRetryableCode(reason);
 }
 
 /** A host key the connection is waiting on the person to decide about. */

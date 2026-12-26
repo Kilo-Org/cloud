@@ -79,6 +79,13 @@ describe('formatLinkHost', () => {
     expect(formatLinkHost('https://')).toBeNull();
   });
 
+  it('keys the same canonical host that the browser opens', () => {
+    expect(formatLinkHost('https://аpple.com/p')).toBe('xn--pple-43d.com');
+    expect(formatLinkHost('https://example。com/p')).toBe('example.com');
+    expect(formatLinkHost('https://2130706433/p')).toBe('127.0.0.1');
+    expect(formatLinkHost('https://0x7f.1/p')).toBe('127.0.0.1');
+  });
+
   it.each([
     String.raw`https://trusted.com\@evil.com/path`,
     String.raw`https://\evil.com/path`,
@@ -213,6 +220,20 @@ describe('confirmAndOpenMarkdownLink', () => {
 
     expect(alert).not.toHaveBeenCalled();
     expect(openExternalUrl).toHaveBeenCalledWith('https://example.com/path', {
+      label: 'link',
+      retryOnError: true,
+    });
+  });
+
+  it('shows and trusts the canonical host of an IDNA or numeric host', () => {
+    confirmAndOpenMarkdownLink('https://аpple.com/path', { label: 'link' });
+
+    const [, message, buttons] = alert.mock.calls[0] as AlertCall;
+    expect(message).toBe('This link opens xn--pple-43d.com in your browser.');
+    buttons[2]?.onPress?.();
+
+    expect(trustHost).toHaveBeenCalledWith('xn--pple-43d.com');
+    expect(openExternalUrl).toHaveBeenCalledWith('https://xn--pple-43d.com/path', {
       label: 'link',
       retryOnError: true,
     });

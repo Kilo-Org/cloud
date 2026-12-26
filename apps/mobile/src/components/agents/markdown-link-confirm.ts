@@ -4,7 +4,7 @@ import { toast } from 'sonner-native';
 import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
 import { getTrustedHostsHasLoaded, isTrustedHost, trustHost } from '@/lib/hooks/use-trusted-hosts';
-import { formatHttpUrlHost, parseHttpUrlAuthority } from '@/lib/url-authority';
+import { parseHttpUrlAuthority } from '@/lib/url-authority';
 
 type ParsedLink = {
   url: URL;
@@ -27,14 +27,15 @@ function parseLinkUrl(href: string): ParsedLink | null {
 
   if (scheme === 'http' || scheme === 'https') {
     // HTTP(S) requires a well-formed "//" authority; the shared authority
-    // parser rejects backslashes and malformed authorities, and yields the
-    // same host key the destination checks use.
-    const authority = parseHttpUrlAuthority(href);
-    if (authority === null) {
+    // parser rejects backslashes and malformed authorities. Display and trust
+    // the host the WHATWG URL parser canonicalizes, since that is the endpoint
+    // the browser opens (IDNA, Unicode dots, and numeric IPv4 all fold).
+    if (parseHttpUrlAuthority(href) === null) {
       return null;
     }
     try {
-      return { url: new URL(href), host: formatHttpUrlHost(authority) };
+      const url = new URL(href);
+      return { url, host: formatParsedHost(url) };
     } catch {
       return null;
     }
@@ -50,15 +51,19 @@ function parseLinkUrl(href: string): ParsedLink | null {
 
   try {
     const url = new URL(href);
-    const hostname = url.hostname.toLowerCase();
-    const port = url.port;
-    return {
-      url,
-      host: port !== '' ? `${hostname}:${port}` : hostname,
-    };
+    return { url, host: formatParsedHost(url) };
   } catch {
     return null;
   }
+}
+
+/**
+ * Display and trust key for a parsed URL's canonical host: its lowercased
+ * hostname, plus ":port" only when the URL parser kept a non-default port.
+ */
+function formatParsedHost(url: URL): string {
+  const hostname = url.hostname.toLowerCase();
+  return url.port !== '' ? `${hostname}:${url.port}` : hostname;
 }
 
 /**

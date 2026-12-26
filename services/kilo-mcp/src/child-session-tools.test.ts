@@ -449,6 +449,24 @@ describe('dedicated child session tools', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('derives the repository listing tool schema and validation from the canonical authority contract', async () => {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentRepositoryListInputSchema');
+    try {
+      const tools = childSessionTools(authority);
+      expect(resolver).toHaveBeenCalledWith(authority);
+      const tool = tools.find(candidate => candidate.name === 'list_repositories');
+      expect(tool?.inputSchema).toMatchObject({
+        properties: { platform: { enum: ['github', 'gitlab'] } },
+        additionalProperties: false,
+      });
+      await expect(run('list_repositories', { platform: 'bitbucket' })).rejects.toThrow('provider');
+      expect(resolver).toHaveBeenCalledTimes(2);
+      expect(resolver).toHaveBeenLastCalledWith(authority);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
   it('routes branch discovery through the organization repository procedure', async () => {
     const args = { platform: 'gitlab', repository: { fullName: 'group/subgroup/project' } };
     await run('list_branches', args, {
@@ -504,6 +522,20 @@ describe('dedicated child session tools', () => {
     expect(tools.find(tool => tool.name === 'list_environments')?.inputSchema).toMatchObject({
       properties: { repository: { oneOf: expect.any(Array) } },
       required: ['repository'],
+    });
+    expect(tools.find(tool => tool.name === 'list_repositories')?.inputSchema).toMatchObject({
+      properties: {
+        platform: { enum: ['github', 'gitlab'] },
+        forceRefresh: { type: 'boolean' },
+      },
+      required: ['platform'],
+    });
+    expect(
+      childSessionTools({ ...authority, organizationId }).find(
+        tool => tool.name === 'list_repositories'
+      )?.inputSchema
+    ).toMatchObject({
+      properties: { platform: { enum: ['github', 'gitlab', 'bitbucket'] } },
     });
     expect(tools.find(tool => tool.name === 'list_environments')?.annotations.readOnlyHint).toBe(
       true
@@ -1324,6 +1356,36 @@ describe('model identifier discovery', () => {
       models: [],
       hasMore: false,
     });
+  });
+
+  it('resolves the model catalog row through the canonical models list procedure name', async () => {
+    const names = cloudAgentAuthorityModule.cloudAgentScopedProcedureNames as {
+      modelsList: string;
+    };
+    const originalName = names.modelsList;
+    const renamedName = 'models.list.renamed';
+    const renamedCatalog = {
+      [renamedName]: catalog[originalName],
+    } as unknown as Catalog;
+    const lookup = vi.spyOn(callModule, 'fetchCatalogCall').mockResolvedValue([model]);
+    try {
+      names.modelsList = renamedName;
+      const result = await runChildSessionTool({
+        name: 'search_models',
+        args: {},
+        auth,
+        catalog: renamedCatalog,
+        webBaseUrl: 'https://fixture.invalid',
+        fetchImpl,
+      });
+      expect(JSON.parse(result.text)).toEqual({ models: [model], hasMore: false });
+      expect(lookup).toHaveBeenCalledWith(
+        expect.objectContaining({ row: catalog[originalName], input: undefined })
+      );
+    } finally {
+      names.modelsList = originalName;
+      lookup.mockRestore();
+    }
   });
 
   it('represents models without named variants honestly', async () => {

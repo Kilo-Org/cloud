@@ -1,7 +1,7 @@
 import { type OAuthErrorCode, type UtsNativeSignInError } from '@kilocode/uts-contracts';
 
 /** Mobile-only error codes that are not part of the shared UTS contracts. */
-export type MobileUtsLocalErrorCode =
+type MobileUtsLocalErrorCode =
   | 'invalid_response'
   | 'revoke_failed'
   | 'stored_grant_invalid'

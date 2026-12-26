@@ -1,0 +1,8 @@
+{
+  "jsPlugins": [{ "name": "mobile-a11y", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-a11y/no-raw-selectable-text": "error",
+    "mobile-a11y/require-reduced-motion": "error"
+  }
+}

@@ -42,6 +42,10 @@
     {
       "name": "mobile-auth-boundary",
       "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
+    },
+    {
+      "name": "mobile-a11y",
+      "specifier": "../../tools/oxlint/mobile-a11y/index.ts"
     }
   ],
   "options": {
@@ -382,6 +386,8 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "mobile-a11y/no-raw-selectable-text": "error",
+    "mobile-a11y/require-reduced-motion": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -541,6 +547,8 @@
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
         "hermes-compat/no-es2023-array-methods": "off",
+        "mobile-a11y/no-raw-selectable-text": "off",
+        "mobile-a11y/require-reduced-motion": "off",
         "no-date-parse/no-date-parse": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
@@ -754,6 +762,72 @@
       "files": ["src/lib/auth/**/*.test.ts", "src/lib/auth/**/*.test.tsx"],
       "rules": {
         "mobile-auth-boundary/require-typed-boundary-error": "off"
+      }
+    },
+    {
+      // SelectableText's Android branch is the sanctioned raw <Text selectable>.
+      "files": ["src/components/ui/selectable-text.tsx"],
+      "rules": {
+        "mobile-a11y/no-raw-selectable-text": "off"
+      }
+    },
+    {
+      // Legacy sites still using raw <Text selectable>; migrate each to
+      // SelectableText before removing its exemption.
+      "files": [
+        "src/components/agent-briefing/briefing-detail-screen.tsx",
+        "src/components/agent-briefing/briefing-metadata-rows.tsx",
+        "src/components/agent-briefing/briefing-summary.tsx",
+        "src/components/agents/environment-build-detail-parts.tsx",
+        "src/components/agents/markdown-code-fence.tsx",
+        "src/components/agents/markdown-html.tsx",
+        "src/components/agents/model-selector.tsx",
+        "src/components/agents/mono-scroll-block.tsx",
+        "src/components/agents/preparation-group.tsx",
+        "src/components/agents/preparation-step-details.tsx",
+        "src/components/agents/reasoning-part-renderer.tsx",
+        "src/components/agents/sheet-focus-sink.tsx",
+        "src/components/code-reviewer/review-memory-proposal-sheet.tsx",
+        "src/components/native-remote/native-remote-transcript.tsx",
+        "src/components/security-agent/finding-analysis-panel.tsx",
+        "src/components/security-agent/finding-details-panel.tsx",
+        "src/components/security-agent/finding-remediation-panel.tsx",
+        "src/components/ssh/files/file-preview-sheet.tsx",
+        "src/components/ui/row-value.tsx"
+      ],
+      "rules": {
+        "mobile-a11y/no-raw-selectable-text": "off"
+      }
+    },
+    {
+      // Legacy sites with ungated Reanimated entering, exiting, or layout
+      // animations; gate each with the shared reduced-motion policy before
+      // removing its exemption.
+      "files": [
+        "src/app/(app)/code-reviewer/\\[scope\\]/\\[platform\\]/(edit)/instructions.tsx",
+        "src/components/agents/child-session-section.tsx",
+        "src/components/agents/session-detail-content.tsx",
+        "src/components/agents/session-message-list.tsx",
+        "src/components/agents/working-indicator.tsx",
+        "src/components/code-reviewer/bitbucket-overview.tsx",
+        "src/components/code-reviewer/platform-overview-screen.tsx",
+        "src/components/code-reviewer/platform-overview-skeleton.tsx",
+        "src/components/code-reviewer/review-detail-screen.tsx",
+        "src/components/code-reviewer/review-list-screen.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/home/home-agent-sessions-section.tsx",
+        "src/components/home/home-screen.tsx",
+        "src/components/integrations/integrations-screen.tsx",
+        "src/components/invoice-list-screen.tsx",
+        "src/components/offline-banner.tsx",
+        "src/components/organization/credit-activity-screen.tsx",
+        "src/components/organization/hub-screen.tsx",
+        "src/components/pr-review/pr-review-checks-status-row.tsx",
+        "src/components/profile-balance-block.tsx",
+        "src/components/profile-screen.tsx"
+      ],
+      "rules": {
+        "mobile-a11y/require-reduced-motion": "off"
       }
     }
   ]

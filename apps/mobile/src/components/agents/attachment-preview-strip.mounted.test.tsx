@@ -656,7 +656,8 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await pressBody(renderer.root);
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to open file. Please try again.');
+    expect(toast.error).toHaveBeenCalledWith('Failed to open file. Please try again.', undefined);
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith('Failed to open file. Please try again.');
     expect(nodesByType(renderer.root, 'MarkdownText')).toHaveLength(0);
 
     renderer.unmount();
@@ -818,7 +819,8 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await chooseSheetOptionByLabel(renderer.root, 'Preview doc.pdf');
 
-    expect(toast.error).toHaveBeenCalledWith('Preview unavailable');
+    expect(toast.error).toHaveBeenCalledWith('Preview unavailable', undefined);
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith('Preview unavailable');
     const presented = expoFileSystemMock.instances.find(
       instance => instance.uri === 'file:///cache/doc.pdf'
     );
@@ -838,7 +840,8 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await chooseSheetOptionByLabel(renderer.root, 'Preview doc.pdf');
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to open file. Please try again.');
+    expect(toast.error).toHaveBeenCalledWith('Failed to open file. Please try again.', undefined);
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith('Failed to open file. Please try again.');
 
     renderer.unmount();
   });
@@ -942,7 +945,10 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await chooseSheetOptionByLabel(renderer.root, 'Open in external app');
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to share file. Please try again.');
+    expect(toast.error).toHaveBeenCalledWith('Failed to share file. Please try again.', undefined);
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith(
+      'Failed to share file. Please try again.'
+    );
 
     renderer.unmount();
   });
@@ -955,7 +961,13 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await chooseSheetOptionByLabel(renderer.root, 'Open in external app');
 
-    expect(toast.error).toHaveBeenCalledWith('File sharing is not available on this device.');
+    expect(toast.error).toHaveBeenCalledWith(
+      'File sharing is not available on this device.',
+      undefined
+    );
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith(
+      'File sharing is not available on this device.'
+    );
 
     renderer.unmount();
   });
@@ -968,7 +980,13 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await chooseSheetOptionByLabel(renderer.root, 'Open in external app');
 
-    expect(toast.error).toHaveBeenCalledWith('This file is no longer available to download');
+    expect(toast.error).toHaveBeenCalledWith(
+      'This file is no longer available to download',
+      undefined
+    );
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith(
+      'This file is no longer available to download'
+    );
 
     renderer.unmount();
   });
@@ -980,7 +998,8 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await chooseSheetOptionByLabel(renderer.root, 'Open in external app');
 
-    expect(toast.error).toHaveBeenCalledWith('Share failed');
+    expect(toast.error).toHaveBeenCalledWith('Share failed', undefined);
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith('Share failed');
 
     renderer.unmount();
   });
@@ -991,7 +1010,8 @@ describe('AttachmentPreviewStrip — tappable unsent chips', () => {
 
     await chooseSheetOptionByLabel(renderer.root, 'Open as text');
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to open file. Please try again.');
+    expect(toast.error).toHaveBeenCalledWith('Failed to open file. Please try again.', undefined);
+    expect(a11yMock.announceForA11y).toHaveBeenCalledWith('Failed to open file. Please try again.');
     expect(nodesByType(renderer.root, 'SelectableText')).toHaveLength(0);
 
     renderer.unmount();

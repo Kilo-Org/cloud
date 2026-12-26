@@ -1,8 +1,10 @@
 /* eslint-disable max-lines -- the collector suites for every source shape share one owned file */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
+import { SECURITY_FINDING_QUERY_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AGENT_SESSION_LIST_NARROWING_KEYS } from '@/lib/agent-session-input';
 import type * as RecentPrsModule from '@/lib/pr-review/recent-prs';
 import {
   clearRecentPrsCollectionCache,
@@ -199,6 +201,16 @@ function projection(document: {
 }
 
 describe('collectSystemSearchDocuments', () => {
+  it('uses the query contracts as the source of narrowing filter keys', () => {
+    expect(AGENT_SESSION_LIST_NARROWING_KEYS).toEqual(['createdOnPlatform', 'gitUrl']);
+    expect(SECURITY_FINDING_QUERY_NARROWING_KEYS).toEqual([
+      'status',
+      'severity',
+      'outcomeFilter',
+      'repoFullName',
+      'overdue',
+    ]);
+  });
   beforeEach(() => {
     recentPrs.getRecentPrsForIndex.mockReset();
     recentPrs.getRecentPrsForIndex.mockResolvedValue([]);

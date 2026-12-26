@@ -12,7 +12,7 @@ import {
  * Defaults `orderBy` to `updated_at` so callers that don't care about
  * sort (e.g. Home's session surface) keep the legacy behavior bit-for-bit.
  */
-type AgentSessionListInput = {
+export type AgentSessionListInput = {
   limit: number;
   orderBy: AgentSessionSortBy;
   includeChildren: boolean;
@@ -20,6 +20,24 @@ type AgentSessionListInput = {
   gitUrl?: string | string[];
   organizationId?: string | null;
 };
+
+/** Query fields that narrow a session list to a subset of its scope. */
+export type AgentSessionListNarrowingKey = Exclude<
+  keyof AgentSessionListInput,
+  'limit' | 'orderBy' | 'includeChildren' | 'organizationId'
+>;
+
+// The Record forces a classification decision for every field added to
+// AgentSessionListInput: a new field must either be listed here as a narrowing
+// filter or added to the Exclude above as a non-narrowing field.
+const AGENT_SESSION_LIST_NARROWING_KEY_MAP = {
+  createdOnPlatform: true,
+  gitUrl: true,
+} satisfies Record<AgentSessionListNarrowingKey, true>;
+
+export const AGENT_SESSION_LIST_NARROWING_KEYS = Object.keys(
+  AGENT_SESSION_LIST_NARROWING_KEY_MAP
+) as readonly AgentSessionListNarrowingKey[];
 
 const SESSIONS_PAGE_SIZE = 30;
 

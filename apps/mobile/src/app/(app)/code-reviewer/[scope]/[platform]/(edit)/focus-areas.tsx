@@ -10,6 +10,7 @@ import { ChoiceRow } from '@/components/ui/choice-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { REVIEW_FOCUS_AREAS, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import { FOCUS_LABEL_KEYS, focusAreaLabel, isKnownFocusArea } from '@/lib/code-reviewer-labels';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
   useReviewConfig,
@@ -40,21 +41,11 @@ function FocusAreasScreen({
   const selected = data?.focusAreas ?? [];
   const disabled = configBody.body.status !== 'ready';
   const { t } = useTranslation();
-  const areaLabels = {
-    security: 'codeReviewer.focusArea.security',
-    performance: 'common.performance',
-    bugs: 'codeReviewer.focusArea.bugs',
-    style: 'codeReviewer.focusArea.style',
-    testing: 'codeReviewer.focusArea.testing',
-    documentation: 'codeReviewer.focusArea.documentation',
-  } as const;
 
   // A stored area outside REVIEW_FOCUS_AREAS has no enum row of its own; show
   // each distinct one with the localized fallback label so the user can see
   // and unselect it instead of it silently persisting.
-  const unknownAreas = [
-    ...new Set(selected.filter(area => !(REVIEW_FOCUS_AREAS as readonly string[]).includes(area))),
-  ];
+  const unknownAreas = [...new Set(selected.filter(area => !isKnownFocusArea(area)))];
 
   const toggleArea = (area: string) => {
     // Read the cache at call time, not the render-time snapshot above, so
@@ -89,7 +80,7 @@ function FocusAreasScreen({
             {REVIEW_FOCUS_AREAS.map(area => (
               <ChoiceRow
                 key={area}
-                label={t(areaLabels[area])}
+                label={t(FOCUS_LABEL_KEYS[area])}
                 multi
                 selected={selected.includes(area)}
                 disabled={disabled}
@@ -101,7 +92,7 @@ function FocusAreasScreen({
             {unknownAreas.map(area => (
               <ChoiceRow
                 key={area}
-                label={t('codeReviewer.focusArea.unknown', { area })}
+                label={focusAreaLabel(area)}
                 multi
                 selected
                 disabled={disabled}

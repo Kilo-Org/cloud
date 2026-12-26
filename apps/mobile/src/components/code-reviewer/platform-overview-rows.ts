@@ -14,30 +14,8 @@ import { i18n } from '@/i18n';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { formatList, formatNumber } from '@/lib/format';
 import { type PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
+import { focusAreaLabel, GATE_LABEL_KEYS, STYLE_LABEL_KEYS } from '@/lib/code-reviewer-labels';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
-
-const reviewStyleLabels = {
-  strict: 'codeReviewer.reviewStyle.strict',
-  balanced: 'common.balanced',
-  lenient: 'codeReviewer.reviewStyle.lenient',
-  roast: 'codeReviewer.reviewStyle.roast',
-} as const;
-
-const focusAreaLabels = {
-  security: 'codeReviewer.focusArea.security',
-  performance: 'common.performance',
-  bugs: 'codeReviewer.focusArea.bugs',
-  style: 'codeReviewer.focusArea.style',
-  testing: 'codeReviewer.focusArea.testing',
-  documentation: 'codeReviewer.focusArea.documentation',
-} as const;
-
-const gateThresholdLabels = {
-  off: 'common.off',
-  all: 'common.all',
-  warning: 'codeReviewer.gateThreshold.warning',
-  critical: 'common.critical',
-} as const;
 
 type OverviewRow = {
   field: string;
@@ -86,7 +64,7 @@ export function buildOverviewRows({
       field: 'style',
       icon: MessageSquareText,
       title: i18n.t('codeReviewer.style.title'),
-      subtitle: i18n.t(reviewStyleLabels[data.reviewStyle]),
+      subtitle: i18n.t(STYLE_LABEL_KEYS[data.reviewStyle]),
     },
     {
       field: 'focus-areas',
@@ -95,13 +73,9 @@ export function buildOverviewRows({
       subtitle:
         data.focusAreas.length > 0
           ? formatList(
-              // A stored area the app does not know still names itself, wrapped
-              // in localized copy so no bare English code leaks into the list.
-              data.focusAreas.map(area =>
-                Object.hasOwn(focusAreaLabels, area)
-                  ? i18n.t(focusAreaLabels[area as keyof typeof focusAreaLabels])
-                  : i18n.t('codeReviewer.focusArea.unknown', { area })
-              ),
+              // Known and unknown stored areas both resolve through the shared
+              // label helper so the overview and the picker cannot drift apart.
+              data.focusAreas.map(focusAreaLabel),
               i18n.language
             )
           : i18n.t('codeReviewer.overview.allAreas'),
@@ -133,7 +107,7 @@ export function buildOverviewRows({
             field: 'gate',
             icon: Gauge,
             title: i18n.t('codeReviewer.gate.title'),
-            subtitle: i18n.t(gateThresholdLabels[data.gateThreshold]),
+            subtitle: i18n.t(GATE_LABEL_KEYS[data.gateThreshold]),
           },
         ]
       : []),

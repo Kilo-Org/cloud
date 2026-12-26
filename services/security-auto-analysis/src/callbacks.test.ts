@@ -677,11 +677,15 @@ describe('sandbox extraction attempt checkpoints', () => {
     expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledTimes(1);
   });
 
-  it('finalizes immediately when checkpoint persistence fails', async () => {
-    vi.mocked(persistSandboxAnalysisForAttempt).mockRejectedValueOnce(
-      new Error('checkpoint unavailable')
+  it('finalizes immediately when checkpoint persistence fails and logs redacted diagnostics', async () => {
+    const secretMarkdown = '# Private analysis with sensitive source details';
+    const persistenceError = Object.assign(
+      new Error(`Failed query: params: ${ATTEMPT_TOKEN}, ${secretMarkdown}`),
+      { name: 'DrizzleQueryError', code: '23505' }
     );
+    vi.mocked(persistSandboxAnalysisForAttempt).mockRejectedValueOnce(persistenceError);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let loggedCalls: unknown[][] = [];
     try {
       await expect(
         finalizeCompletedAnalysisCallback({
@@ -690,13 +694,23 @@ describe('sandbox extraction attempt checkpoints', () => {
           attemptToken: ATTEMPT_TOKEN,
           payload: completedPayload,
           preloaded: preloadedFinding({}),
-          extractSandboxAnalysis: vi.fn(async () => succeededExtraction('# Completed analysis')),
+          extractSandboxAnalysis: vi.fn(async () => succeededExtraction(secretMarkdown)),
         })
       ).resolves.toEqual({ status: 'completed-finalized' });
     } finally {
+      loggedCalls = errorSpy.mock.calls.map(call => [...call]);
       errorSpy.mockRestore();
     }
 
+    const logged = JSON.stringify(loggedCalls);
+    expect(logged).not.toContain(ATTEMPT_TOKEN);
+    expect(logged).not.toContain('Private analysis');
+    expect(loggedCalls).toEqual([
+      [
+        'Security analysis callback sandbox extraction checkpoint failed',
+        { findingId, exceptionName: 'DrizzleQueryError', errorCode: '23505' },
+      ],
+    ]);
     expect(persistSandboxAnalysisForAttempt).toHaveBeenCalledTimes(1);
     expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledTimes(1);
   });

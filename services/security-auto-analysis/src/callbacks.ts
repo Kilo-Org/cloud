@@ -441,9 +441,13 @@ function runBestEffort(params: {
     try {
       await params.fn();
     } catch (error) {
+      const errorCode = firstBoundedErrorCode(errorChain(error));
+      // Never log error.message: driver errors embed bound query parameters such
+      // as the attempt token and checkpoint JSON.
       console.error(`Security analysis callback ${params.label} failed`, {
         findingId: params.findingId,
-        error: error instanceof Error ? error.message : String(error),
+        exceptionName: sanitizedExceptionName(error),
+        ...(errorCode ? { errorCode } : {}),
       });
     }
   })();

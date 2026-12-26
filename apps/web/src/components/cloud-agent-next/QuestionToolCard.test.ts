@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement, type ReactNode } from 'react';
+import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import type { QuestionInfo } from '@/types/opencode';
@@ -9,10 +9,6 @@ import type { QuestionContextProvider as QuestionContextProviderComponent } from
 
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({}),
-}));
-
-jest.mock('./ToolCardShell', () => ({
-  ToolCardShell: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
 }));
 
 type LinkedomParseHtml = (html: string) => {
@@ -192,7 +188,6 @@ describe('QuestionToolCard keyboard submission', () => {
           createElement(QuestionToolCard, {
             questions,
             requestId: 'req_1',
-            status: 'running',
           })
         )
       );

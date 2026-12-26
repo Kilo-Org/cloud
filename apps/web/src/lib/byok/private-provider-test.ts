@@ -178,6 +178,7 @@ export async function testByokPrivateProvider({
       throw error;
     }
   } catch (error) {
+    if (signal?.aborted) throw error;
     if (timeoutSignal.aborted) {
       return {
         outcome: 'failed',

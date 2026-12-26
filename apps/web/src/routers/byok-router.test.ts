@@ -3120,6 +3120,92 @@ describe('BYOK Router', () => {
         fetchSpy.mockRestore();
       }
     });
+
+    test('prioritizes a caller abort when model resolution times out as well', async () => {
+      const callerController = new AbortController();
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const caller = await createCallerForUser(ownerUser.id, { signal: callerController.signal });
+      const started = Promise.withResolvers<void>();
+      const models = Promise.withResolvers<Metadata>();
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockImplementation(() => {
+        started.resolve();
+        return models.promise;
+      });
+
+      try {
+        const pending = caller.byok
+          .testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'slow-key' })
+          .catch(error => error);
+        await started.promise;
+        callerController.abort(
+          Object.assign(new Error('Request cancelled by the caller'), { name: 'AbortError' })
+        );
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+
+        await expect(settlesPromptly(pending)).resolves.toMatchObject({
+          code: 'CLIENT_CLOSED_REQUEST',
+        });
+      } finally {
+        models.reject(new Error('metadata lookup failed'));
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    test('prioritizes a caller abort when the upstream request times out as well', async () => {
+      const callerController = new AbortController();
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const caller = await createCallerForUser(ownerUser.id, { signal: callerController.signal });
+      const origFetch = globalThis.fetch;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        const signal = init?.signal;
+        if (!(signal instanceof AbortSignal)) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: 'missing abort signal' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+        }
+        const response = Promise.withResolvers<Response>();
+        signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+        callerController.abort(
+          Object.assign(new Error('Request cancelled by the caller'), { name: 'AbortError' })
+        );
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+        if (!signal.aborted) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: 'signal did not abort' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+        }
+        return response.promise;
+      });
+
+      try {
+        const rejection = await caller.byok
+          .testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'slow-key' })
+          .catch(error => error);
+        expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      } finally {
+        fetchSpy.mockRestore();
+        timeoutSpy.mockRestore();
+      }
+    });
   });
 
   describe('listSupportedModels', () => {

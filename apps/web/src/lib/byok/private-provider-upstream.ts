@@ -157,12 +157,12 @@ export async function fetchByokPrivateProvider({
       throw new ByokPrivateProviderRequestError(URL_POLICY_MESSAGES[error.rejection]);
     }
     if (error instanceof ByokPrivateProviderRequestError) throw error;
+    if (signal?.aborted) throw error;
     if (timeoutSignal.aborted) {
       throw new ByokPrivateProviderRequestError(
         `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`
       );
     }
-    if (signal?.aborted) throw error;
     if (error instanceof Error && error.name === 'TimeoutError') {
       throw new ByokPrivateProviderRequestError(
         `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`

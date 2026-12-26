@@ -1762,6 +1762,46 @@ describe('BYOK private providers', () => {
         token.resolve('vertex-access-token');
       }
     });
+
+    test('prioritizes a caller abort when the OAuth token resolution also times out', async () => {
+      const created = await createPrivateProvider(VERTEX_DEFINITION, SERVICE_ACCOUNT);
+      const upstream = mockUpstream(() =>
+        Response.json({ error: { message: 'aborted' } }, { status: 400 })
+      );
+      restoreFetch = upstream.restore;
+      const callerController = new AbortController();
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const started = Promise.withResolvers<void>();
+      const token = Promise.withResolvers<string>();
+      jest.mocked(getGoogleServiceAccountAccessToken).mockImplementationOnce(() => {
+        started.resolve();
+        return token.promise;
+      });
+      const caller = await createCallerForUser(owner.id, { signal: callerController.signal });
+
+      try {
+        const pending = caller.byok
+          .testApiKey({ organizationId: organization.id, id: created.id })
+          .catch(error => error);
+        await started.promise;
+        callerController.abort(
+          Object.assign(new Error('Request cancelled by the caller'), { name: 'AbortError' })
+        );
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+
+        await expect(settlesPromptly(pending)).resolves.toMatchObject({
+          code: 'CLIENT_CLOSED_REQUEST',
+        });
+      } finally {
+        token.resolve('vertex-access-token');
+        timeoutSpy.mockRestore();
+      }
+    });
   });
 
   test('deleting a private provider removes it', async () => {

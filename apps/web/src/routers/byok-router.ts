@@ -844,7 +844,7 @@ async function testProviderCredential(
       requestSignal
     );
   } catch (e) {
-    if (!timeoutSignal.aborted) throwIfCallerAborted(callerSignal, e);
+    throwIfCallerAborted(callerSignal, e);
     if (timeoutSignal.aborted) {
       logByokWarning('BYOK key test request timed out', {
         providerId: credential.providerId,
@@ -1002,7 +1002,7 @@ async function testProviderCredentialWithTarget(
       model: testedModel,
     });
   } catch (e) {
-    if (!timeoutSignal.aborted) throwIfCallerAborted(callerSignal, e);
+    throwIfCallerAborted(callerSignal, e);
     if (timeoutSignal.aborted) {
       logByokWarning('BYOK key test request timed out', {
         providerId: credential.providerId,

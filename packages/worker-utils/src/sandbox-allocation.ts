@@ -34,6 +34,13 @@ export const SELECTABLE_SANDBOX_ALLOCATIONS = [
 export const CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION = 'cloudflare-containers-standard-3' as const;
 
 /**
+ * Allocation environment setup sessions run on. Setup build pricing reads this
+ * same key so the displayed rate and the provisioned sandbox cannot drift.
+ */
+export const CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION =
+  'cloudflare-containers-standard-4' as const satisfies SandboxAllocation;
+
+/**
  * Native containers size for new sessions that would have used Cloudflare
  * sandbox small: 2 vCPU / 8 GiB. Existing sessions keep their stored runtime.
  */

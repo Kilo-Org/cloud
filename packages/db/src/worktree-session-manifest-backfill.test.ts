@@ -1,5 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
-import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
+import {
+  worktreeSessionManifestEntriesFromRoots,
+  type WorktreeSessionManifestEntry,
+} from '@kilocode/session-ingest-contracts';
 import {
   classifyHostedPrecreate,
   classifyHostedPrecreateFailure,
@@ -67,6 +70,25 @@ describe('sameSessionManifest', () => {
     expect(sameSessionManifest([first, second], [second, first])).toBe(false);
     expect(sameSessionManifest([first], [first, second])).toBe(false);
     expect(sameSessionManifest([first], [{ ...first, createdAt: second.createdAt }])).toBe(false);
+  });
+});
+
+describe('worktreeSessionManifestEntriesFromRoots', () => {
+  it('converts dates to ISO, coerces an invalid date to the epoch, and rejects bad members', () => {
+    expect(
+      worktreeSessionManifestEntriesFromRoots([
+        {
+          sessionId: first.sessionId,
+          cloudAgentSessionId: first.cloudAgentSessionId,
+          createdAt: 'not-a-date',
+        },
+      ])
+    ).toEqual([{ ...first, createdAt: '1970-01-01T00:00:00.000Z' }]);
+    expect(
+      worktreeSessionManifestEntriesFromRoots([
+        { sessionId: first.sessionId, cloudAgentSessionId: '', createdAt: first.createdAt },
+      ])
+    ).toBeNull();
   });
 });
 

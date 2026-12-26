@@ -1,4 +1,6 @@
 import { createStore, Provider as JotaiProvider } from 'jotai';
+import { QueryClientContext } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
@@ -10,6 +12,32 @@ import { getSessionIngestWsUrl } from '@/src/shared/cloud-agent-config';
 import { createExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
 import type { ExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
 import { createExtensionAgentSessionManager } from '@/src/shared/extension-agent-session-manager';
+import type { ExtensionActiveSessionsResult } from '@/src/shared/extension-agent-session-manager';
+import { activeSessionsQueryKey } from '@/src/shared/side-panel-query-options';
+
+/** Maximum shared age before reusing React Query's active-sessions cache. */
+const ACTIVE_SESSIONS_QUERY_FRESH_MS = 5000;
+
+function readFreshCachedActiveSessions(
+  queryClient: QueryClient | undefined,
+  organizationId: string | null,
+  token: string
+): ExtensionActiveSessionsResult | null {
+  if (queryClient === undefined) {
+    return null;
+  }
+  const queryKey = activeSessionsQueryKey({ organizationId, token });
+  const state = queryClient.getQueryState<ExtensionActiveSessionsResult>(queryKey);
+  if (
+    state === undefined ||
+    state.isInvalidated ||
+    state.data === undefined ||
+    Date.now() - state.dataUpdatedAt > ACTIVE_SESSIONS_QUERY_FRESH_MS
+  ) {
+    return null;
+  }
+  return state.data;
+}
 
 export interface ExtensionAgentsContextValue {
   readonly manager: SessionManager;
@@ -47,6 +75,7 @@ export const ExtensionAgentsProvider = ({
 }): JSX.Element | null => {
   const { apiBaseUrl } = credential;
   const sessionIngestWsUrl = getSessionIngestWsUrl();
+  const queryClient = useContext(QueryClientContext);
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.
   // Defer allocation until the Agents view is first activated.
@@ -72,6 +101,8 @@ export const ExtensionAgentsProvider = ({
 
     const manager = createExtensionAgentSessionManager({
       apiBaseUrl,
+      getCachedActiveSessions: () =>
+        readFreshCachedActiveSessions(queryClient, organizationId, credential.identity),
       getToken,
       organizationId,
       store,

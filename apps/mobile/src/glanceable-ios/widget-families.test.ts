@@ -14,10 +14,11 @@ const read = (...segments: string[]) => readFileSync(join(...segments), 'utf8');
  * sources. This is the same boundary `layout-copy.test.ts` reads.
  */
 describe('ActiveAgentsWidget families', () => {
-  it('declares systemLarge on the ActiveAgentsWidget entry', () => {
-    const entry = /name: 'ActiveAgentsWidget'[\s\S]*?supportedFamilies: \[([\s\S]*?)\]/.exec(
-      read(MOBILE_DIR, 'app.config.ts')
-    );
+  it('declares systemLarge on the contract-driven ActiveAgentsWidget entry', () => {
+    const entry =
+      /name: ACTIVE_AGENTS_WIDGET_CONTRACT\.widgetName[\s\S]*?supportedFamilies: \[([\s\S]*?)\]/.exec(
+        read(MOBILE_DIR, 'app.config.ts')
+      );
 
     expect(entry?.[1]).toContain("'systemLarge'");
   });

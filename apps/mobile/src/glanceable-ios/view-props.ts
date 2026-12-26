@@ -21,6 +21,7 @@ import { type GlanceableLiveActivityContentState } from '@kilocode/notifications
 
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
+  ageGlanceableSnapshot,
   glanceableCountLines,
   glanceableScheduledAt,
   glanceableSpokenLabel,
@@ -35,6 +36,8 @@ import {
   type GlanceableActionFeedback,
   type GlanceableSurfaceExtras,
 } from '@/lib/glanceable/surface-extras';
+
+import ACTIVE_AGENTS_WIDGET_CONTRACT from '../../plugins/active-agents-widget-contract.json';
 
 /** One translated count line. `kind` picks the glyph and the color. */
 type GlanceableCount = { label: string; kind: GlanceableStatusKind; count: number };
@@ -101,13 +104,24 @@ export type GlanceableViewProps = {
   accessibilityLabel: string;
 };
 
+export const PRESS_MARKER_KEYS = ACTIVE_AGENTS_WIDGET_CONTRACT.pressMarker.keys as {
+  action: 'pendingAction';
+  approvalKey: 'pendingApprovalKey';
+  at: 'pendingActionAt';
+};
+
+export const PRESS_MARKER_ACTIONS = ACTIVE_AGENTS_WIDGET_CONTRACT.pressMarker.actions as [
+  'approve',
+  'new-agent',
+];
+
 /**
  * The marker a widget button's App Intent patches into the pressed entry's
  * props, until the app answers: `pendingAction` names the action to run. The
  * app clears it the moment it picks the press up, so a crash or a second sweep
  * can never run the same press twice.
  */
-export type GlanceableWidgetAction = 'approve' | 'new-agent';
+export type GlanceableWidgetAction = (typeof PRESS_MARKER_ACTIONS)[number];
 
 export type GlanceableWidgetProps = Partial<GlanceableViewProps> & {
   pendingAction?: GlanceableWidgetAction;
@@ -364,20 +378,6 @@ export type GlanceableLiveActivityProps = GlanceableLiveActivityContentState & {
   approving?: boolean;
 };
 
-/** The status a later timeline frame draws: expired at expiry, stale once the window lapses. */
-function frameStatus(
-  snapshot: GlanceableAgentsSnapshot,
-  time: number
-): GlanceableAgentsSnapshot['status'] {
-  if (time >= parseTimestamp(snapshot.expiresAt).getTime()) {
-    return 'expired';
-  }
-  if (time >= parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS) {
-    return 'stale';
-  }
-  return snapshot.status;
-}
-
 /**
  * Every writer supplies the same current/stale/expiry/wake frames. Home counts
  * remain last-known at activity expiry; accessories still expire privately.
@@ -412,15 +412,12 @@ export function widgetTimelineFrames(
       date: new Date(time),
       props: toWidgetProps({
         ...buildGlanceableViewProps(
-          { ...snapshot, status: frameStatus(snapshot, time) },
+          ageGlanceableSnapshot(snapshot, time),
           {},
           translate,
           data,
           time
         ),
-        ...(time >= parseTimestamp(snapshot.expiresAt).getTime()
-          ? { countLines: [], primaryCount: 0, primaryKind: null, primaryLabel: null }
-          : {}),
         home: buildHomeWidgetPresentation(data, time),
       }),
     }));

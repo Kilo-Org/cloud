@@ -42,6 +42,8 @@ import { createWidget, type WidgetEnvironment } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
 
+import ACTIVE_AGENTS_WIDGET_CONTRACT from '../../plugins/active-agents-widget-contract.json';
+
 import { withGlanceableCopy } from './layout-copy';
 import {
   buildGalleryPreviewProps,
@@ -86,6 +88,22 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  const pressMarker = {
+    approve: COPY.pressMarkerApproveAction ?? 'approve',
+    newAgent: COPY.pressMarkerNewAgentAction ?? 'new-agent',
+  };
+  const widgetAction = (value: string, fallback: GlanceableWidgetAction): GlanceableWidgetAction =>
+    value === 'approve' || value === 'new-agent' ? value : fallback;
+  const pressPatch = (action: GlanceableWidgetAction, approvalKey?: string): WidgetPressPatch => {
+    const patch: WidgetPressPatch = {
+      pendingAction: action,
+      pendingActionAt: Date.now(),
+    };
+    if (approvalKey !== undefined) {
+      patch.pendingApprovalKey = approvalKey;
+    }
+    return patch;
+  };
   const digits = COPY.digits ?? '';
   const groupSeparator = COPY.group ?? ',';
   const count = (value: number) => {
@@ -592,11 +610,9 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const approveButton = (child: React.JSX.Element) => (
     <WidgetButton
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      onPress={() => ({
-        pendingAction: 'approve',
-        pendingApprovalKey: approvalKey ?? undefined,
-        pendingActionAt: Date.now(),
-      })}
+      onPress={() =>
+        pressPatch(widgetAction(pressMarker.approve, 'approve'), approvalKey ?? undefined)
+      }
     >
       {child}
     </WidgetButton>
@@ -618,7 +634,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
     <WidgetButton
       openAppWhenRun
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.newAgent ?? 'New agent')]}
-      onPress={() => ({ pendingAction: 'new-agent', pendingActionAt: Date.now() })}
+      onPress={() => pressPatch(widgetAction(pressMarker.newAgent, 'new-agent'))}
     >
       {child}
     </WidgetButton>
@@ -1250,7 +1266,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   );
 };
 
-export const WIDGET_NAME = 'ActiveAgentsWidget';
+export const WIDGET_NAME = ACTIVE_AGENTS_WIDGET_CONTRACT.widgetName;
 export const activeAgentsWidgetLayout = layout;
 const registerLayout = () =>
   createWidget<WidgetProps>(

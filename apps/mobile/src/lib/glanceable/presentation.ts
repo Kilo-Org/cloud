@@ -1,9 +1,11 @@
 import {
+  GLANCEABLE_STALE_MS,
   GLANCEABLE_STATUS_KIND_RANK,
   type GlanceableAgentsSnapshot,
   type GlanceableStatusKind,
   primaryGlanceableStatusKind,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type TOptions } from 'i18next';
 
 /**
@@ -163,6 +165,43 @@ export type GlanceableSurfaceFlags = {
   /** Forced by the org fence when the selected org is no longer in the list. */
   orgInvalid?: boolean;
 };
+
+/**
+ * Age a snapshot for a widget render at `now`: only `happy` and `stale`
+ * snapshots age. At or past `expiresAt` (or with an unparseable expiry) the
+ * activity snapshot expires and drops its counts; a `happy` snapshot whose
+ * confirmation has lapsed becomes `stale`. Other statuses are returned as-is.
+ */
+export function ageGlanceableSnapshot(
+  snapshot: GlanceableAgentsSnapshot,
+  now: number
+): GlanceableAgentsSnapshot {
+  if (snapshot.status !== 'happy' && snapshot.status !== 'stale') {
+    return snapshot;
+  }
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+    return {
+      ...snapshot,
+      status: 'expired',
+      running: 0,
+      needsInput: 0,
+      idle: 0,
+      scheduled: 0,
+      needsInputSince: null,
+      scheduledAt: null,
+    };
+  }
+  const updatedAt = parseTimestamp(snapshot.updatedAt).getTime();
+  if (
+    snapshot.status === 'happy' &&
+    Number.isFinite(updatedAt) &&
+    updatedAt + GLANCEABLE_STALE_MS <= now
+  ) {
+    return { ...snapshot, status: 'stale' };
+  }
+  return snapshot;
+}
 
 /** Resolve the display status under the surface precedence list. */
 export function resolveGlanceableStatus(

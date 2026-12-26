@@ -298,4 +298,15 @@ describe('shared Home presentation localization', () => {
     expect(props.actions.approve).toBe(false);
     expect(props.actions.newAgent).toBe(false);
   });
+
+  it.each(['happy', 'stale'] as const)(
+    'expires a %s snapshot with an unparseable expiresAt and keeps retained Home counts',
+    status => {
+      const snapshot = { ...MIXED.snapshot, status, expiresAt: 'not-a-timestamp' };
+      const props = buildCurrentWidgetProps(snapshot, translate, String, clock, MIXED);
+      expect(props.statusLine).toBe('Status expired');
+      expect(props.countLines).toEqual([]);
+      expect(props.home).toMatchObject({ status: 'content', primaryCount: 2 });
+    }
+  );
 });

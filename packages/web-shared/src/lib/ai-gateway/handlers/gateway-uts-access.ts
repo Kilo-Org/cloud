@@ -32,6 +32,7 @@ import {
   type BotSessionApplication,
 } from '@kilocode/uts-contracts';
 import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
 
@@ -66,8 +67,7 @@ function botRuntimePurpose(claims: {
 
 /** A UUID in one spelling, so a token's organization and a request header compare equal. */
 function canonicalUuid(value: string): string | null {
-  const parsed = z.uuid().safeParse(value);
-  return parsed.success ? parsed.data.toLowerCase() : null;
+  return canonicalOrganizationIdSchema.safeParse(value).data ?? null;
 }
 
 /**

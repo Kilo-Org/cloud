@@ -10,6 +10,7 @@ import {
   type ByokPrivateProviderCredentials,
 } from '@kilocode/db/schema-types';
 import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import * as z from 'zod';
 
 // Shared wire constraints for the BYOK procedures.
@@ -23,11 +24,7 @@ const BYOKApiKeySchema = z.string().min(1);
 // against the row's PostgreSQL-canonical spelling, so another case would bind or look up a
 // different owner.
 const OptionalOrganizationIdSchema = z.object({
-  organizationId: z
-    .string()
-    .uuid()
-    .overwrite(id => id.toLowerCase())
-    .optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 // API response schema (never includes decrypted key)
@@ -115,10 +112,7 @@ export const TestUnsavedBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend
 });
 
 const OrganizationIdSchema = z.object({
-  organizationId: z
-    .string()
-    .uuid()
-    .overwrite(id => id.toLowerCase()),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 export const CreateByokPrivateProviderInputSchema = OrganizationIdSchema.extend({

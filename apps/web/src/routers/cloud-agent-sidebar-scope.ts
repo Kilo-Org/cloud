@@ -10,6 +10,7 @@ import { type SidebarOperation } from '@kilocode/worker-utils/workspace-sidebar-
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull, type AnyColumn, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   createCloudAgentNextClient,
@@ -25,7 +26,9 @@ import { queueWorkspaceUpdates } from '@/lib/cloud-agent/session-events';
 
 export const uuidSchema = z.uuid().transform(id => id.toLowerCase());
 
-export const scopeInputSchema = z.object({ organizationId: uuidSchema.nullable() });
+export const scopeInputSchema = z.object({
+  organizationId: canonicalOrganizationIdSchema.nullable(),
+});
 
 export const workspaceSessionIdSchema = cloudAgentSessionIdSchema;
 

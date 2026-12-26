@@ -10,11 +10,12 @@ import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/or
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
 const admissionInput = z.strictObject({
   cloudAgentSessionId: z.string().min(1).max(256),
-  organizationId: z.uuid().toLowerCase().nullable(),
+  organizationId: canonicalOrganizationIdSchema.nullable(),
   requiresBalance: z.boolean(),
   modelId: z.string().min(1).max(255).optional(),
 });

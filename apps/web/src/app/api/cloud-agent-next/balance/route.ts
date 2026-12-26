@@ -1,6 +1,7 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
+import { canonicalOrganizationId } from '@kilocode/app-shared/organizations';
 import {
   admitsSsoPolicy,
   interactiveSsoProof,
@@ -146,9 +147,10 @@ export async function GET(): Promise<
   if (authFailedResponse) return authFailedResponse;
 
   if (organizationId !== undefined) {
-    const canonicalOrganizationId = organizationId.toLowerCase();
+    const canonicalOrganization = canonicalOrganizationId(organizationId);
     const isSignedOrganization =
-      auth.signedOrganizationId?.toLowerCase() === canonicalOrganizationId;
+      auth.signedOrganizationId !== undefined &&
+      canonicalOrganizationId(auth.signedOrganizationId) === canonicalOrganization;
     // This route authenticates control credentials without a UTS policy, and a
     // browser session carries no organization context here. A signed organization
     // binds the credential; an unbound control token must satisfy the live policy
@@ -156,7 +158,7 @@ export async function GET(): Promise<
     if (!isSignedOrganization) {
       let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
       try {
-        policy = await resolveEffectiveOrganizationSsoPolicy(canonicalOrganizationId);
+        policy = await resolveEffectiveOrganizationSsoPolicy(canonicalOrganization);
       } catch {
         return balanceRefusal('Organization SSO policy is unavailable', 503);
       }

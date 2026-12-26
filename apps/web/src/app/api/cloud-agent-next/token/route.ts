@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import {
+  canonicalOrganizationId,
+  canonicalOrganizationIdSchema,
+} from '@kilocode/app-shared/organizations';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -12,11 +16,6 @@ import {
 } from '@/lib/auth/resource-delegation';
 
 const operationSchema = z.literal('sessions.read');
-/** A mixed-case organization id is canonicalized before it is validated. */
-const canonicalOrganizationIdSchema = z
-  .string()
-  .transform(value => value.toLowerCase())
-  .pipe(z.uuid());
 const bearerRequestSchema = z
   .object({ organizationId: canonicalOrganizationIdSchema.optional() })
   .strict();
@@ -148,7 +147,8 @@ async function postBearerTokenHandler(request: Request) {
   if (!input.success) {
     return errorResponse(400, 'Expected an object with an optional organizationId');
   }
-  const canonicalHeaderOrganizationId = organizationId?.toLowerCase();
+  const canonicalHeaderOrganizationId =
+    organizationId === undefined ? undefined : canonicalOrganizationId(organizationId);
   if (
     canonicalHeaderOrganizationId &&
     input.data.organizationId &&

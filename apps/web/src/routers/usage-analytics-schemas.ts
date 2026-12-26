@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 
 /**
  * Upper bound on the orgs in an "All Organizations" aggregate (a parent plus
@@ -105,27 +106,22 @@ const GatewayProviderFilterSchema = FilterValuesSchema.meta({
     'Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.',
 });
 
-/**
- * One organization id, canonical lowercase. Query and row keys come from the
- * database's canonical spelling, so a request has to name the same spelling or
- * an upper-case UUID would silently match no organization. `overwrite` keeps the
- * field's UUID schema, which these public inputs publish as OpenAPI.
- */
-const OrganizationIdSchema = z.uuid().overwrite(id => id.toLowerCase());
-
 const FiltersShape = {
   startDate: z.iso.datetime(),
   endDate: z.iso.datetime(),
   granularity: GranularitySchema,
   costSource: CostSourceSchema.default('cost'),
-  organizationId: OrganizationIdSchema.optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
   /**
    * Aggregate usage across multiple organizations (a parent org plus its
    * children). When set and non-empty, this takes precedence over
    * `organizationId` and is always treated as an org-wide view. The caller must
    * have owner/billing_manager access to every listed org.
    */
-  organizationIds: z.array(OrganizationIdSchema).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
+  organizationIds: z
+    .array(canonicalOrganizationIdSchema)
+    .max(MAX_SCOPE_ORGANIZATION_IDS)
+    .optional(),
   personalScope: z.enum(['personal-only', 'include-orgs']).default('personal-only'),
   viewAs: z.enum(['self', 'org-wide']).default('self'),
   accountType: AccountTypeSchema.optional().describe(
@@ -387,8 +383,11 @@ export type BenchmarkPoolCharge = z.infer<typeof BenchmarkPoolChargeSchema>;
  */
 export const CoverageInputSchema = z
   .object({
-    organizationId: OrganizationIdSchema.optional(),
-    organizationIds: z.array(OrganizationIdSchema).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
+    organizationId: canonicalOrganizationIdSchema.optional(),
+    organizationIds: z
+      .array(canonicalOrganizationIdSchema)
+      .max(MAX_SCOPE_ORGANIZATION_IDS)
+      .optional(),
   })
   .optional();
 

@@ -10,6 +10,7 @@ import {
   SPEND_ALERT_MAX_THRESHOLD_USD,
   SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
   SPEND_ALERT_MIN_THRESHOLD_USD,
+  canonicalOrganizationIdSchema,
   canManageOrganizationBilling,
   spendAlertRuleKindSchema,
   spendAlertWindowHoursSchema,
@@ -92,14 +93,12 @@ function kindCount(
   return rules.filter(rule => rule.kind === kind).length;
 }
 
-const OrganizationIdSchema = z.uuid().transform(id => id.toLowerCase());
-
 const GetInputSchema = z.object({
-  organizationId: OrganizationIdSchema.optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const SaveInputSchema = z.object({
-  organizationId: OrganizationIdSchema.optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
   enabled: z.boolean(),
   rules: SpendAlertRulesInputSchema,
 });

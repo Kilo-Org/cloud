@@ -46,6 +46,7 @@ import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
+import { canonicalOrganizationId } from '@kilocode/app-shared/organizations';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
@@ -3394,14 +3395,6 @@ async function checkDeviceSession(
 
 export const uuidSchema = z.uuid();
 const uuid = uuidSchema;
-
-/**
- * An organization id in its canonical (lowercase) UUID spelling, or the value unchanged when it is
- * not a UUID, so a malformed id still matches no organization and fails closed.
- */
-function canonicalOrganizationId(value: string): string {
-  return uuid.safeParse(value).success ? value.toLowerCase() : value;
-}
 
 // Namespace UUID for generating UUIDs from legacy user IDs
 const USER_UUID_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'; // DNS namespace UUID

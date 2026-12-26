@@ -2,8 +2,8 @@ import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import {
   getUserFromSessionForCredentialIssuance,
   type GetAuthResponse,
@@ -66,17 +66,16 @@ async function resolveOwner(
     }
     return { kind: 'personal', kiloUserId: userId };
   }
-  const organizationId = z.uuid().safeParse(ownerParam);
+  const organizationId = canonicalOrganizationIdSchema.safeParse(ownerParam);
   if (!organizationId.success) return null;
-  const canonicalOrganizationId = organizationId.data.toLowerCase();
   try {
-    assertSignedOrganizationScope(auth, canonicalOrganizationId);
+    assertSignedOrganizationScope(auth, organizationId.data);
   } catch (error) {
     if (error instanceof TRPCError && error.code === 'FORBIDDEN') return null;
     throw error;
   }
-  if (!(await canManageClaudeBillingOrganization(userId, canonicalOrganizationId))) return null;
-  return { kind: 'organization', organizationId: canonicalOrganizationId };
+  if (!(await canManageClaudeBillingOrganization(userId, organizationId.data))) return null;
+  return { kind: 'organization', organizationId: organizationId.data };
 }
 
 export async function GET(request: NextRequest) {

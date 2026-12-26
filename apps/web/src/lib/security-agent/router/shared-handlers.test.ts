@@ -3179,7 +3179,28 @@ describe('findings list DTO narrowing', () => {
 
     expect(result.runningCount).toBe(1);
     expect(result.concurrencyLimit).toBe(3);
+    expect(result.canStartAnalysis).toBe(true);
     expect(result.activeAnalysisFindingIds).toEqual([decoratedFinding.id]);
+  });
+
+  it('returns the server admission decision when counters disagree with it', async () => {
+    mockListSecurityFindings.mockResolvedValue({ findings: [], totalCount: 0 });
+    mockDecorateFindingsWithRemediation.mockResolvedValue([]);
+    mockCanStartAnalysis.mockResolvedValue({
+      allowed: false,
+      currentCount: 0,
+      limit: 3,
+      activeAnalysisFindingIds: [],
+    });
+
+    const result = await createHandlers().listFindings.handler({
+      ctx: context,
+      input: { sortBy: 'severity_desc', limit: 10, offset: 0 },
+    });
+
+    expect(result.runningCount).toBe(0);
+    expect(result.concurrencyLimit).toBe(3);
+    expect(result.canStartAnalysis).toBe(false);
   });
 
   it('fails closed when the list query returns a finding owned by another organization', async () => {

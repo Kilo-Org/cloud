@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import { QueryError } from '@/components/query-error';
-import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
 import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 
 type Props = {
@@ -15,19 +15,6 @@ type Props = {
 type State = {
   hasError: boolean;
 };
-
-/**
- * Cap the React component stack before it rides in `extra`: a pathological
- * render tree must not bloat the telemetry event.
- */
-const MAX_COMPONENT_STACK_LENGTH = 2000;
-
-function truncateComponentStack(componentStack: string): string {
-  if (componentStack.length <= MAX_COMPONENT_STACK_LENGTH) {
-    return componentStack;
-  }
-  return `${componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH)}…`;
-}
 
 /**
  * Local render-error boundary for the finding detail's Analysis and

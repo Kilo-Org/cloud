@@ -19,6 +19,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  ORGANIZATION_MEMBER_INVITED_EVENT,
+  type AnalyticsEventMap,
+} from '@kilocode/app-shared/analytics';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   hasInviteSeatCapacity,
@@ -69,9 +73,9 @@ type InviteMemberDialogProps = {
  * restore it — the catalog schema allows `role` only and the deny-list
  * forbids the email.
  */
-export function organizationMemberInvitedCaptureProperties(role: OrganizationRole): {
-  role: OrganizationRole;
-} {
+export function organizationMemberInvitedCaptureProperties(
+  role: OrganizationRole
+): AnalyticsEventMap[typeof ORGANIZATION_MEMBER_INVITED_EVENT] {
   return { role };
 }
 
@@ -169,7 +173,7 @@ export function InviteMemberDialog({
           // Compatibility: keep capture properties to `role` only. The old form
           // also sent the organization id and the email; do not restore it.
           posthog?.capture(
-            'organization_member_invited',
+            ORGANIZATION_MEMBER_INVITED_EVENT,
             organizationMemberInvitedCaptureProperties(role)
           );
         },

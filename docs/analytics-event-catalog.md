@@ -16,9 +16,13 @@ the recorded exclusions.
   (`packages/db/src/operation-ledger.ts`, Wave 2).
 - Every object schema (including each arm of a dual-client union) is
   `.strict()`; values are restricted to stable enum strings, integer counts,
-  `duration_ms` integers, and booleans. The `app_startup` payloads are typed by
-  their strict catalog schema; its metric keys are still checked against the
-  deny-list at runtime capture.
+  `duration_ms` integers, and booleans. The Stripe arm of
+  `kilo_pass_purchase_completed` is the sole exception: it carries a
+  non-negative finite `amount_paid_usd` number that is not restricted to
+  integers and a regex-constrained (`/^[a-z]{3}$/`) three-letter lowercase
+  `currency` string, neither of which can carry free text. The `app_startup`
+  payloads are typed by their strict catalog schema; its metric keys are still
+  checked against the deny-list at runtime capture.
 - Dual-client events (`message_sent`, `conversation_created`) accept one of two
   strict payload arms — the existing mobile shape or the browser extension
   shape — and reject mixed and unknown-key payloads. `message_sent` requires
@@ -55,7 +59,11 @@ segment named `email`, `url`, `repo`, `prompt`, `content`, `token`, `secret`,
 `password`, `passwd`, `auth`, `key`, `credential`, `transaction`, `comment`, or
 `message` (with optional letter suffix), and any key ending in `_id`. The
 `repo_count` and `auth_ready` metrics are explicit carve-outs. Allowed: stable
-enum strings, integer counts, `duration_ms` integers, and booleans.
+enum strings, integer counts, `duration_ms` integers, and booleans. The Stripe
+arm of `kilo_pass_purchase_completed` also allows a non-negative finite
+`amount_paid_usd` number that is not restricted to integers and a
+regex-constrained (`/^[a-z]{3}$/`) three-letter lowercase `currency` string;
+neither is free text.
 
 A cataloged event's own schema may declare a denied term as a closed enum, and
 runtime redaction reads those carve-outs from the schema: `auth_method` on
@@ -115,7 +123,7 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | `feedback_submitted` | Mobile app | What is the feedback sentiment mix? | Client: feedback submitted | Enum only (`sentiment`) | Best-effort (SDK) |
 | `organization_member_invited` | Mobile app | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK) |
 | `kilo_pass_purchase_started` | Mobile app | How often do purchase flows start? | Client: purchase request issued | None (`{}`) | Best-effort (SDK) |
-| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | None (`{}`) | Best-effort (server, existing call sites) |
+| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | One-of: mobile `{}`; Stripe web arm with enums (`channel`, `tier`, `cadence`, `purchase_kind`), a non-negative finite `amount_paid_usd` number not restricted to integers, a three-letter lowercase `currency` string, and boolean `livemode` (validated before capture) | Best-effort (server, existing call sites) |
 | `kilo_pass_purchase_failed` | Mobile app | How often do purchase flows fail? | Client: purchase error | Optional enums + metric (`reason`, `step`, `duration_ms`); empty payload stays valid; no current producer passes the optional fields yet | Best-effort (SDK) |
 | `app_startup` | Mobile app | How long does cold start take per gate? | Client: first launch drain | Typed by the strict catalog schema (`outcome` enum + numeric marks); keys runtime-checked against the deny-list | Best-effort (SDK) |
 
@@ -124,7 +132,7 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | Event | Owner | Business question | Source boundary | Privacy class | Delivery |
 |---|---|---|---|---|---|
 | `ux_failure` | Web app | Which user-facing error toasts/dead ends occur, by bounded code? | Client: `showErrorToast` shown (`apps/web/src/lib/observability/error-toast.ts`) | Enums only (`surface`, `code`, optional `flow`/`step` enums) — no message text or PII | Best-effort (`posthog-js` via `showErrorToast`) |
-| `claw_weather_location_selected` | KiloClaw onboarding (web) | Which weather location source is chosen in onboarding? | Client: identity step continued with a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | Catalog schema is `{}`; the producer also sends `source` (`browser`, `text`), which is not validated against the schema; the location itself is not sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
+| `claw_weather_location_selected` | KiloClaw onboarding (web) | Which weather location source is chosen in onboarding? | Client: identity step continued with a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | Enum only (`source`: `browser`, `text`); the location itself is not sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
 | `claw_weather_location_skipped` | KiloClaw onboarding (web) | How often do users continue onboarding without a weather location? | Client: identity step continued without a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | None (`{}`) — no properties sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
 
 ### Browser extension events
@@ -211,8 +219,10 @@ receipt.
   AppsFlyer mirror path only. The app sends only `login` through `trackEvent`,
   deferred until the consent decision.
 - The web KiloClaw components call `posthog.capture` directly, not the typed
-  helper. Apart from the two weather names, their `claw_*` names have no map
-  entry and get no schema validation.
+  helper. The two weather names are cataloged with strict schemas; their other
+  `claw_*` names have no map entry and get no schema validation. The
+  `claw_weather_location_selected` call site is a recorded exclusion and sends
+  the cataloged `source` enum.
 - `login` is a raw string at the auth call site (AppsFlyer-mirrored); it is
   cataloged with an empty schema because the mirror values are dynamic and
   runtime-redacted.

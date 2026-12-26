@@ -1,3 +1,5 @@
+import { NEW_SESSION_ROUTE_NAME } from '@/components/agents/session-list-routes';
+
 /**
  * The new-session composer's place in the `(app)` stack, and how long a press
  * waits to see it there.
@@ -14,9 +16,6 @@ export type AgentStackState = {
   index?: number;
   routes?: { name?: string }[];
 };
-
-/** The route the composer is registered under in `(app)/_layout.tsx`. */
-const NEW_SESSION_ROUTE_NAME = 'agent-chat/new';
 
 /**
  * How long a press waits for the composer to appear before it reports a

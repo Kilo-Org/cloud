@@ -364,11 +364,119 @@ async function finalizerConditionalBreakKeepsUnhandledBreak(cond: boolean, other
   return 'done'; // reported
 }
 
+async function finalizerFallsThroughPreservesBreak() {
+  for (;;) {
+    const response = await fetch(url);
+    try {
+      break;
+    } finally {
+      recordAttempt();
+    }
+  }
+  return 'done'; // reported
+}
+
+async function labeledContinueSkipsInnerTest(flag: boolean) {
+  const response = await fetch(url);
+  outer: do {
+    do {
+      continue outer;
+    } while (await response.json());
+  } while (flag);
+  return 'leak'; // reported
+}
+
+async function readerReassignmentInBranch(
+  useResponseBody: boolean,
+  otherStream: ReadableStream<Uint8Array>
+) {
+  const response = await fetch(url);
+  let reader = otherStream.getReader();
+  if (useResponseBody) {
+    reader = response.body!.getReader();
+  }
+  await reader.read();
+  if (!response.ok) return 'failed'; // reported
+  return response;
+}
+
+async function nestedReaderReassignment(otherStream: ReadableStream<Uint8Array>) {
+  const response = await fetch(url);
+  let reader = response.body!.getReader();
+  if ((reader = otherStream.getReader())) {
+    notify(reader);
+  }
+  await reader.read();
+  if (!response.ok) return 'failed'; // reported
+  return response;
+}
+
+async function helperArgumentBeforeAssignment(flag: boolean) {
+  let response: Response | undefined;
+  notify(response, ((response = await fetch(url)), 0));
+  if (flag) return 'ok'; // reported
+  return response;
+}
+
+async function helperArgumentMayThrowBeforeHandling() {
+  const response = await fetch(url);
+  if (!response.ok) return inspectAndCancel(response, mayThrow()); // reported
+  return response;
+}
+
+async function forBackTestThrowsWhileUnhandled(items: string[]) {
+  try {
+    for (let i = 0; validate(items[i]); i++) {
+      const response = await fetch(items[i]);
+    }
+  } catch {
+    return 'fallback'; // reported
+  }
+}
+
+async function loopBackEdgeReachesEarlyReturn(urls: string[], skip: boolean) {
+  for (const url of urls) {
+    if (!url) return 'empty'; // reported
+    const response = await fetch(url);
+    if (skip) continue;
+    await response.body?.cancel();
+  }
+}
+
+async function finalizerPatternDefaultThrows(options: { timeout?: number }) {
+  const response = await fetch(url);
+  try {
+    if (!response.ok) return 'error'; // reported
+  } finally {
+    const { timeout = mayThrow() } = options;
+    await response.body?.cancel();
+  }
+  return response;
+}
+
+async function finalizerClassHeritageThrows() {
+  const response = await fetch(url);
+  try {
+    if (!response.ok) return 'error'; // reported
+  } finally {
+    class Cleanup {
+      static {
+        mayThrow();
+      }
+    }
+    await response.body?.cancel();
+  }
+  return response;
+}
+
 function recordAttempt() {}
 function notify(value: unknown) {}
 function log(value: unknown) {}
 function validate() {}
 function mayThrow() {}
+function inspectAndCancel(value: unknown, other: unknown) {
+  return value ?? other;
+}
 
 function formatStatus(status: number) {
   return `status ${status}`;
@@ -376,6 +484,16 @@ function formatStatus(status: number) {
 
 export {
   arrayElementThrowsBeforeCancel,
+  finalizerFallsThroughPreservesBreak,
+  finalizerPatternDefaultThrows,
+  finalizerClassHeritageThrows,
+  forBackTestThrowsWhileUnhandled,
+  helperArgumentBeforeAssignment,
+  helperArgumentMayThrowBeforeHandling,
+  labeledContinueSkipsInnerTest,
+  loopBackEdgeReachesEarlyReturn,
+  nestedReaderReassignment,
+  readerReassignmentInBranch,
   doWhileContinueSkipsCancel,
   finalizerConditionalBreakKeepsUnhandledBreak,
   finalizerStatementThrowsBeforeCancel,

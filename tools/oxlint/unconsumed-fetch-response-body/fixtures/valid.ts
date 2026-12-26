@@ -399,6 +399,29 @@ export {
   returnsEarlyWithResponse,
 };
 
+async function finallyReturnsWhenBodyAbsent() {
+  const response = await fetch(url);
+  try {
+    if (!response.ok) return 'error';
+  } finally {
+    if (!response.body) return;
+    await response.body.cancel();
+  }
+  return response;
+}
+
+async function reassignsReaderFromItsCancel() {
+  const response = await fetch(url);
+  let reader = response.body!.getReader();
+  if (!response.ok) {
+    reader = await reader.cancel();
+    return 'failed';
+  }
+  return response;
+}
+
+export { finallyReturnsWhenBodyAbsent, reassignsReaderFromItsCancel };
+
 declare function loadCached(input: string): Promise<Response>;
 declare function readBoundedJson(input: Response | ReadableStream<Uint8Array> | null): unknown;
 declare function inspectAndCancel(response: Response): unknown;

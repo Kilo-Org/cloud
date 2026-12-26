@@ -1,5 +1,5 @@
 /* eslint-disable no-literal-copy/no-literal-copy -- Development-only native layout fixture. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
 import { ScreenHeader } from '@/components/screen-header';
@@ -7,18 +7,45 @@ import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Button } from '@/components/ui/button';
 import { Plus } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { CATALOG_LOADERS } from '@/i18n/catalogs';
+import { isCatalogAssetId, readCatalogAssetAsync } from '@/i18n/load-catalog';
 import en from '@/i18n/locales/en.json';
-import hi from '@/i18n/locales/hi.json';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
+
+type HindiCatalog = typeof en;
 
 // Development-only label layout cases opened through the dev fixture link.
 // No API call, account or stored state.
 export function ButtonLabelFixture() {
   const colors = useThemeColors();
   const [loading, setLoading] = useState(false);
+  const [hi, setHi] = useState<HindiCatalog | null>(null);
   const sideInsetMarginStyle = useSideInsetMarginStyle();
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const entry = CATALOG_LOADERS.hi();
+        const catalog = isCatalogAssetId(entry) ? await readCatalogAssetAsync(entry) : entry;
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the catalog read resolves.
+        if (!cancelled) {
+          setHi(catalog as HindiCatalog);
+        }
+      } catch {
+        // Dev-only fixture stays on its placeholder if the catalog cannot load.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (hi === null) {
+    return null;
+  }
 
   return (
     <View className="flex-1 bg-background">

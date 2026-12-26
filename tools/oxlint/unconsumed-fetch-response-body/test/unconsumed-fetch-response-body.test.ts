@@ -67,7 +67,7 @@ test('reports every early exit that leaves an awaited fetch response body unhand
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 40);
+  assert.equal(expected.length, 50);
   assert.equal(exitCode, 1);
 });
 

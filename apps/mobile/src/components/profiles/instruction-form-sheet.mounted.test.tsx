@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InstructionFormSheet } from '@/components/profiles/instruction-form-sheet';
 import { i18n } from '@/i18n';
-import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
+import { findField, findOne } from '@/test/mounted-tree.test-helpers';
+import { act, TestRenderer } from '@/test/renderer';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
 
 const h = vi.hoisted(() => ({
@@ -50,26 +51,6 @@ vi.mock('@/components/ui/dialog', () => ({
     dialog: null,
   }),
 }));
-
-function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
 
 type InstructionSource = { name: string; content: string };
 

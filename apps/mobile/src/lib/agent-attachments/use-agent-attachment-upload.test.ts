@@ -1111,6 +1111,28 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     renderer.unmount();
   });
 
+  it('derives restored chip kinds from the filename extension instead of the part MIME', async () => {
+    const renderer = await mountHook();
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'photo.png',
+          mime: '',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/photo.png',
+        },
+        {
+          filename: 'doc.pdf',
+          mime: 'image/png',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/doc.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.kind)).toEqual(['image', 'document']);
+    renderer.unmount();
+  });
+
   it('skips a part with no URL (not recoverable)', async () => {
     const renderer = await mountHook();
     await act(async () => {

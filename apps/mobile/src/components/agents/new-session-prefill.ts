@@ -1,6 +1,7 @@
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
+import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
 import { i18n } from '@/i18n';
 
 export type NewSessionPrefillParams = {
@@ -147,7 +148,7 @@ export function buildContinueHref(input: {
   forkSourceIsCloudAgent?: boolean;
   prefill: NewSessionPrefillParams;
 }): string {
-  let href = '/(app)/agent-chat/new';
+  let href = NEW_SESSION_PATH;
   if (input.organizationId) {
     href = `${href}?organizationId=${encodeURIComponent(input.organizationId)}`;
   }

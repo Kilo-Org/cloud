@@ -263,14 +263,7 @@
     "continueInBrowser": "ब्राउज़र में जारी रखें",
     "startAgain": "फिर से शुरू करें",
     "expired": "{{provider}} जोड़ने का यह अनुरोध समाप्त हो गया है।",
-    "noMethods": "इस खाते में साइन इन करने का कोई और तरीका नहीं है, इसलिए {{provider}} नहीं जोड़ा जा सकता।",
-    "linked": "{{provider}} आपके खाते में जोड़ दिया गया।",
-    "failedExpired": "{{provider}} नहीं जोड़ा गया क्योंकि अनुरोध समाप्त हो गया।",
-    "failedWrongAccount": "{{provider}} नहीं जोड़ा गया क्योंकि आपने किसी दूसरे खाते में साइन इन किया।",
-    "failedAccountAlreadyLinked": "{{provider}} नहीं जोड़ा गया क्योंकि यह पहले से किसी दूसरे खाते से लिंक है।",
-    "failedProviderAlreadyLinked": "{{provider}} नहीं जोड़ा गया क्योंकि आपके खाते में पहले से कोई दूसरा {{provider}} साइन-इन है।",
-    "failedLinking": "{{provider}} आपके खाते में नहीं जोड़ा जा सका।",
-    "notAdded": "आपने साइन इन कर लिया है। {{provider}} आपके खाते में नहीं जोड़ा गया।"
+    "noMethods": "इस खाते में साइन इन करने का कोई और तरीका नहीं है, इसलिए {{provider}} नहीं जोड़ा जा सकता।"
   },
   "profile": {
     "creditHistorySubtitle": "खरीदारी, रसीदें और क्रेडिट गतिविधि",

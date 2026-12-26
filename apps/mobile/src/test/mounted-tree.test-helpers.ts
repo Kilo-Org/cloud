@@ -58,22 +58,75 @@ export function pressEmptyAction(renderer: ReactTestRenderer): void {
 }
 
 export function changeText(root: ReactTestInstance, label: string, value: string): void {
+  const onChangeText = textHandler(findField(root, label).props.onChangeText);
   act(() => {
-    (findField(root, label).props as { onChangeText: (v: string) => void }).onChangeText(value);
+    onChangeText(value);
   });
+}
+
+/** A host stub keeps the component's own props untyped; these suites call one handler each. */
+export function voidHandler(value: unknown): () => void {
+  if (typeof value !== 'function') {
+    throw new TypeError('expected a handler prop');
+  }
+  return value as () => void;
+}
+
+/** The sheet's dismissal request answers whether it may close. */
+export function booleanHandler(value: unknown): () => boolean {
+  if (typeof value !== 'function') {
+    throw new TypeError('expected a handler prop');
+  }
+  return value as () => boolean;
+}
+
+/** A field stub's onChangeText arrives untyped from the host element. */
+export function textHandler(value: unknown): (text: string) => void {
+  if (typeof value !== 'function') {
+    throw new TypeError('expected a text handler');
+  }
+  return value as (text: string) => void;
+}
+
+/** A host stub's layout prop, read from the renderer's untyped props. */
+export type ContainerLayout = (event: { nativeEvent: { layout: { y: number } } }) => void;
+
+/** Register a field block's offset the way the scroll view reports it after layout. */
+export function layoutField(root: ReactTestInstance, label: string, y: number): void {
+  const field = findField(root, label);
+  // The block's layout is on the field itself, or on the view that wraps the
+  // field when it has no `containerOnLayout` of its own.
+  const handler: unknown = field.props.containerOnLayout ?? ancestorLayout(field);
+  if (typeof handler !== 'function') {
+    throw new TypeError(`field ${label} has no layout handler`);
+  }
+  act(() => {
+    (handler as ContainerLayout)({ nativeEvent: { layout: { y } } });
+  });
+}
+
+function ancestorLayout(field: ReactTestInstance): unknown {
+  for (let node = field.parent; node !== null; node = node.parent) {
+    if (typeof node.props.onLayout === 'function') {
+      return node.props.onLayout;
+    }
+  }
+  return undefined;
 }
 
 /** Press the sheet's Save, which the mocked `SheetHeader` exposes as `onDone`. */
 export function pressSheetDone(root: ReactTestInstance): void {
+  const onDone = voidHandler(findOne(root, 'SheetHeader').props.onDone);
   act(() => {
-    (findOne(root, 'SheetHeader').props as { onDone: () => void }).onDone();
+    onDone();
   });
 }
 
 /** Press the sheet's Cancel control. */
 export function pressSheetCancel(root: ReactTestInstance): void {
+  const onCancel = voidHandler(findOne(root, 'SheetHeader').props.onCancel);
   act(() => {
-    (findOne(root, 'SheetHeader').props as { onCancel: () => void }).onCancel();
+    onCancel();
   });
 }
 

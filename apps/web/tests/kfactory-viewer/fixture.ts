@@ -517,26 +517,21 @@ export async function openAccountMenu(page: Page, email: string) {
   await expect(page.getByRole('menu')).toBeVisible();
 }
 
-async function waitForAppHydration(page: Page, action: () => Promise<unknown>) {
+export async function gotoHydratedAppPage(page: Page, url: string) {
   const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
     timeout: 60_000,
   });
-  await action();
+  const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
   await uiAccess;
-}
-
-export async function gotoHydratedAppPage(page: Page, url: string) {
-  let response: Awaited<ReturnType<Page['goto']>> = null;
-  await waitForAppHydration(page, async () => {
-    response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-  });
   return response;
 }
 
 export async function reloadHydratedAppPage(page: Page) {
-  await waitForAppHydration(page, async () => {
-    await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
+    timeout: 60_000,
   });
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await uiAccess;
 }
 
 export async function captureViewerScreenshot(page: Page, path: string) {

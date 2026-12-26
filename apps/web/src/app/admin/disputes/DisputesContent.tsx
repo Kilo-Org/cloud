@@ -55,9 +55,9 @@ import {
   formatTimestamp,
   renderLinkedAccount,
   stripeCustomerUrl,
-  stripeDashboardPrefix,
   stripePaymentUrl,
 } from '../components/stripe-case-display';
+import { stripeDisputeDashboardUrl } from '@/lib/stripe/dashboard-urls';
 
 const PAGE_SIZE = 25;
 
@@ -416,7 +416,7 @@ function DisputesTable({
                   <div className="flex min-w-44 justify-end gap-2">
                     <Button variant="secondary" size="sm" asChild>
                       <a
-                        href={stripeDisputeUrl(row.stripeDisputeId)}
+                        href={stripeDisputeDashboardUrl(row.stripeDisputeId)}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
@@ -537,7 +537,7 @@ function StripeIdentifiers({ row }: { row: DisputeRow }) {
   return (
     <div className="flex flex-col gap-1 font-mono">
       <a
-        href={stripeDisputeUrl(row.stripeDisputeId)}
+        href={stripeDisputeDashboardUrl(row.stripeDisputeId)}
         target="_blank"
         rel="noopener noreferrer"
         className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
@@ -630,8 +630,4 @@ function actionBadgeClass(status: string): string {
   if (status === 'failed') return 'border-destructive/30 bg-destructive/10 text-destructive';
   if (status === 'processing') return 'border-yellow-500/20 bg-yellow-500/10 text-yellow-400';
   return 'border-border bg-secondary text-secondary-foreground';
-}
-
-function stripeDisputeUrl(disputeId: string): string {
-  return `https://dashboard.stripe.com/${stripeDashboardPrefix()}disputes/${disputeId}`;
 }

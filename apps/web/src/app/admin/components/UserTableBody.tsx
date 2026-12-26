@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import type { UserTableProps } from '@/types/admin';
 import { formatMicrodollars, formatRelativeTime } from '@/lib/admin-utils';
+import { stripeCustomerDashboardUrl } from '@/lib/stripe/dashboard-urls';
 import { UserStatusBadge } from '@/components/admin/UserStatusBadge';
 import { UserAvatarLink } from './UserAvatarLink';
 import { Check } from 'lucide-react';
@@ -186,7 +187,7 @@ export function UserTableBody({ users, isLoading, searchTerm }: UserTableBodyPro
             <TableCell className="relative">
               <div className="relative z-10 flex gap-2">
                 <a
-                  href={`https://dashboard.stripe.com/${process.env.NODE_ENV === 'development' ? 'test/' : ''}customers/${user.stripe_customer_id}`}
+                  href={stripeCustomerDashboardUrl(user.stripe_customer_id)}
                   target="_blank"
                   className="inline-flex items-center rounded-full bg-purple-100 px-2 py-1 text-xs font-medium text-purple-800 transition-colors hover:bg-purple-200"
                   onClick={e => e.stopPropagation()}

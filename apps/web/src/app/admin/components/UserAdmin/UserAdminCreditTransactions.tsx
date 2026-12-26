@@ -1,6 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import { stripePaymentDashboardUrl } from '@/lib/stripe/dashboard-urls';
 import { adminUserCreditTransactionsQueryKey } from './credit-transactions-query-key';
 
 import { Button } from '@/components/ui/button';
@@ -78,10 +79,6 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
       hour: '2-digit',
       minute: '2-digit',
     });
-  };
-
-  const getStripePaymentUrl = (stripePaymentId: string) => {
-    return `https://dashboard.stripe.com/${process.env.NODE_ENV === 'development' ? 'test/' : ''}payments/${stripePaymentId}`;
   };
 
   return (
@@ -171,7 +168,7 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
                           )}
                           {transaction.stripe_payment_id && (
                             <a
-                              href={getStripePaymentUrl(transaction.stripe_payment_id)}
+                              href={stripePaymentDashboardUrl(transaction.stripe_payment_id)}
                               target="_blank"
                               className="flex items-center gap-1 text-blue-600 underline hover:text-blue-300"
                             >

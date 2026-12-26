@@ -310,7 +310,7 @@ function assertPnpmCacheSteps(job, gate, jobName) {
 
 /** The `grep -Eq '…'` pattern a change-detection step runs. */
 function detectionPattern(step, jobName) {
-  const match = /\| grep -Eq '([^']+)'/.exec(step.run ?? '');
+  const match = /\bgrep -Eq '([^']+)'/.exec(step.run ?? '');
   assert.ok(match, `${jobName}: the change-detection step must grep the changed paths with -Eq`);
   return match[1];
 }
@@ -1549,6 +1549,19 @@ test('change detection counts a file moved out of a catalog path', () => {
     detectCatalog(({ repo }) =>
       renameSync(join(repo, 'services/kilo-mcp/moved.txt'), join(repo, 'docs/moved.txt'))
     ),
+    'true'
+  );
+});
+
+test('change detection finds a catalog path in a change too large for one pipe buffer', () => {
+  assert.equal(
+    detectCatalog(({ repo }) => {
+      const dir = join(repo, 'apps/web/src', 'd'.repeat(100));
+      mkdirSync(dir, { recursive: true });
+      for (let index = 0; index < 4000; index += 1) {
+        writeFileSync(join(dir, `file-${index}.ts`), '');
+      }
+    }),
     'true'
   );
 });

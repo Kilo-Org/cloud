@@ -20,10 +20,14 @@ import {
 
 import { ingestItems } from '../db/sqlite-schema';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
   comparePartIngestOrder,
+  getMessageItemIdentity,
+  getMessageItemIdentityRange,
   getPartItemIdentityPrefixRange,
   getPartItemIdentityRange,
   getPartItemIdentityRanges,
+  parseMessageItemIdentity,
   parsePartItemIdentity,
   previousPartLayoutOverlapsPartPrefix,
   streamMessagePartRows,
@@ -371,7 +375,9 @@ export async function readLatestAssistantResult(
 
     let textBytes = 0;
     const textParts: Array<{ id: number; ingested_at: number | null; text: string }> = [];
-    const messageId = message.itemId.slice('message/'.length);
+    const messageId =
+      parseMessageItemIdentity(message.itemId) ??
+      message.itemId.slice(MESSAGE_ITEM_ID_PREFIX.length);
     for (const row of streamMessagePartRows<AssistantResultPartRow>({
       messageId,
       order: 'row-id',
@@ -439,20 +445,15 @@ export async function readLatestAssistantResult(
 // Message rows use `message/<id>` item ids. Part rows (`msg_…/prt_…`) and the
 // singleton rows (`session`, `session_diff`, …) sort after them, so a
 // newest-first scan without an upper bound walks every part row before it
-// reaches a message. Under SQLite's BINARY collation '/' sorts just before '0'.
-const MESSAGE_ITEM_ID_RANGE = { start: 'message/', end: 'message0' };
-
-function messageItemId(messageId: string): string {
-  return `${MESSAGE_ITEM_ID_RANGE.start}${messageId}`;
-}
-
+// reaches a message. Under SQLite's BINARY collation '/' sorts just before '0',
+// which `getMessageItemIdentityRange()` relies on.
 function parsePersistedKiloSdkMessageStorageIdentity(
   itemId: string
 ): PersistedKiloSdkMessageStorageIdentity | null {
-  const prefix = MESSAGE_ITEM_ID_RANGE.start;
-  if (!itemId.startsWith(prefix)) return null;
-  const parsed = messageIdSchema.safeParse(itemId.slice(prefix.length));
-  return parsed.success && !parsed.data.includes('/') ? { itemId, messageId: parsed.data } : null;
+  const messageId = parseMessageItemIdentity(itemId);
+  if (messageId === null) return null;
+  const parsed = messageIdSchema.safeParse(messageId);
+  return parsed.success ? { itemId, messageId: parsed.data } : null;
 }
 
 function readItemReference(db: DrizzleSqliteDODatabase, rowId: number): ItemDataRef | undefined {
@@ -486,6 +487,7 @@ function resolveKiloSdkHistoryCandidateOutcome(
 }
 
 function hasOlderKiloSdkMessageRows(db: DrizzleSqliteDODatabase, beforeRowId: number): boolean {
+  const messageRange = getMessageItemIdentityRange();
   return Boolean(
     db
       .select({ id: ingestItems.id })
@@ -493,8 +495,8 @@ function hasOlderKiloSdkMessageRows(db: DrizzleSqliteDODatabase, beforeRowId: nu
       .where(
         and(
           eq(ingestItems.item_type, 'message'),
-          gte(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.start),
-          lt(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.end),
+          gte(ingestItems.item_id, messageRange.start),
+          lt(ingestItems.item_id, messageRange.end),
           lt(ingestItems.id, beforeRowId)
         )
       )
@@ -515,7 +517,7 @@ function messageRowIdForCursor(
   return db
     .select({ id: ingestItems.id })
     .from(ingestItems)
-    .where(eq(ingestItems.item_id, messageItemId(cursor.id)))
+    .where(eq(ingestItems.item_id, getMessageItemIdentity(cursor.id)))
     .get()?.id;
 }
 
@@ -569,6 +571,7 @@ async function enumerateBoundedKiloSdkMessageInfos(
   before: KiloSdkMessagesCursor | undefined,
   includePreviousLayout: PreviousPartLayoutChecker
 ): Promise<KiloSdkMessageInfoEnumeration | KiloSdkHistoryReadFailure> {
+  const messageRange = getMessageItemIdentityRange();
   const pageNewestFirst: MaterializedKiloSdkMessage[] = [];
   let omittedItemCount = 0;
   let consumedRowCount = 0;
@@ -598,8 +601,8 @@ async function enumerateBoundedKiloSdkMessageInfos(
       .where(
         and(
           eq(ingestItems.item_type, 'message'),
-          gte(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.start),
-          lt(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.end),
+          gte(ingestItems.item_id, messageRange.start),
+          lt(ingestItems.item_id, messageRange.end),
           scanBeforeRowId === undefined ? undefined : lt(ingestItems.id, scanBeforeRowId)
         )
       )

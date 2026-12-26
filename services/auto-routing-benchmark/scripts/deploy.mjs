@@ -267,6 +267,13 @@ function loadWorkerConfig() {
     for (const file of filesUnder(context)) addFile('context', file);
   }
   const [d1] = parsed.data.d1_databases;
+  const migrationsDirectory = resolve(base, d1.migrations_dir ?? 'migrations');
+  let migrationNames;
+  try {
+    migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  } catch {
+    throw new DeploymentError('invalid_configuration');
+  }
   return {
     hash: hash.digest('hex'),
     applications: new Set(
@@ -275,7 +282,7 @@ function loadWorkerConfig() {
       )
     ),
     d1Binding: d1.binding,
-    migrationsDirectory: resolve(base, d1.migrations_dir ?? 'migrations'),
+    migrationNames,
   };
 }
 
@@ -319,9 +326,7 @@ async function deploy() {
     throw new DeploymentError('invalid_configuration');
   }
   const inputs = loadWorkerConfig();
-  const migrationNames = readdirSync(inputs.migrationsDirectory).filter(name =>
-    name.endsWith('.sql')
-  );
+  const migrationNames = inputs.migrationNames;
   let d1Ready = false;
   let d1AuthDeadline;
   const authDeadline = () => (d1AuthDeadline ??= Date.now() + authReadyTimeoutMs);

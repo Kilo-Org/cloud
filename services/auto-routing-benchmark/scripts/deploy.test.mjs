@@ -1017,11 +1017,20 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
       const state = fixture(t);
       const copy = packageCopy(t);
       copy.move('migrations', 'db/migrations');
-      copy.edit('wrangler.jsonc', text =>
-        text
-          .replace('"binding": "BENCH_DB"', '"binding": "RENAMED_DB"')
-          .replace('"migrations_dir": "migrations"', '"migrations_dir": "db/migrations"')
-      );
+      copy.edit('wrangler.jsonc', text => {
+        const binding = text.replace('"binding": "BENCH_DB"', '"binding": "RENAMED_DB"');
+        assert.notEqual(binding, text, 'wrangler.jsonc still has the original D1 binding');
+        const migrations = binding.replace(
+          '"migrations_dir": "migrations"',
+          '"migrations_dir": "db/migrations"'
+        );
+        assert.notEqual(
+          migrations,
+          binding,
+          'wrangler.jsonc still has the original migrations_dir'
+        );
+        return migrations;
+      });
       const first = await state.start([], {}, copy.script);
       assert.equal(first.code, 0, first.stdout + first.stderr);
       assert.equal(state.count('migrations'), 1);
@@ -1054,8 +1063,30 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
           '"d1_databases": [\n    {\n      "binding": "OTHER_DB",\n    },'
         ),
     ],
+    [
+      'missing-migrations-directory',
+      text => {
+        const changed = text.replace(
+          '"migrations_dir": "migrations"',
+          '"migrations_dir": "does-not-exist"'
+        );
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
+    [
+      'file-migrations-directory',
+      text => {
+        const changed = text.replace(
+          '"migrations_dir": "migrations"',
+          '"migrations_dir": "wrangler.jsonc"'
+        );
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
   ]) {
-    test(`rejects ${name} d1_databases configuration`, async t => {
+    test(`rejects ${name} configuration`, async t => {
       const state = fixture(t);
       const copy = packageCopy(t);
       copy.edit('wrangler.jsonc', mutate);

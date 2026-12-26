@@ -1,22 +1,5 @@
 import { isFormSheetRoute, isFormSheetRouteHref } from '@/lib/form-sheet-routes';
-
-/**
- * Gate and flow-control paths that own their screen transiently: the bootstrap
- * gates (consent, force update), the post-sign-in tour/onboarding, and the
- * picker that rides an RTL language reload. A record captured there would
- * reopen a flow the next launch either resolves on its own (bootstrap gates) or
- * cannot complete without its originating context (a gate opened on top of
- * another screen). Every `formSheet` route is excluded separately through
- * `isFormSheetRoute`.
- */
-const GATE_PATHS: ReadonlySet<string> = new Set([
-  '/consent',
-  '/consent-details',
-  '/force-update',
-  '/onboarding',
-  '/tour',
-  '/kilo-pass',
-]);
+import { isGateRoutePath } from '@/lib/gate-routes';
 
 /**
  * Which concrete route paths may be recorded as the relaunch-restore target.
@@ -42,7 +25,7 @@ export function isRecordableLastRoute(pathname: string, segments: readonly strin
   // their options live in the module map of `lib/route-registry.ts`, which a
   // fresh JS context starts empty, so the reopened sheet shows the "options
   // expired" shell over the start route. The record stays on the opener.
-  if (GATE_PATHS.has(pathname) || isFormSheetRoute(segments)) {
+  if (isGateRoutePath(pathname) || isFormSheetRoute(segments)) {
     return false;
   }
   // The auth group is unreachable with `(app)` first, but the segments guard
@@ -51,14 +34,6 @@ export function isRecordableLastRoute(pathname: string, segments: readonly strin
     return false;
   }
   return true;
-}
-
-/** The group-free leaf path of a recorded href (`/(app)/a/b?x=1` -> `/a/b`). */
-function groupFreePath(href: string): string {
-  const queryStart = href.indexOf('?');
-  const path = queryStart === -1 ? href : href.slice(0, queryStart);
-  const parts = path.split('/').filter(part => part.length > 0 && !part.startsWith('('));
-  return `/${parts.join('/')}`;
 }
 
 /**
@@ -70,7 +45,7 @@ function groupFreePath(href: string): string {
  * on its own.
  */
 export function isUnrestorableLastRouteHref(href: string): boolean {
-  return GATE_PATHS.has(groupFreePath(href)) || isFormSheetRouteHref(href);
+  return isGateRoutePath(href) || isFormSheetRouteHref(href);
 }
 
 /**

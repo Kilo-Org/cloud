@@ -12,7 +12,6 @@ import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
   type AdmissionRecoveryHint,
   parseAuthError,
-  type PendingLinkOffer,
 } from '@/lib/auth/native-auth-contract';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { reportAppAttestPostFailure } from '@/lib/telemetry/app-attest-events';
@@ -91,16 +90,10 @@ export type PostAuthFailure = {
   ok: false;
   errorCode: string | undefined;
   ssoOrganizationId: string | undefined;
-  /** The sign-in methods a `SIGNUP-STEP-UP` refusal admits, unfiltered. */
-  signupMethods?: string[];
-  /** The pending link a `DIFFERENT-OAUTH` refusal offers, when the server created one. */
-  pendingLink?: PendingLinkOffer;
   /** The HTTP status the route answered with; absent when it never answered. */
   httpStatus?: number;
   /** True for a refusal retrying cannot change (a 401, or a 4xx with no retry guidance). */
   terminal?: boolean;
-  /** The server's own back-off from a 429/503 `Retry-After`, when it sent one. */
-  retryAfterMs?: number;
 };
 
 /** One parsed answer, reported by the caller so a repaired refusal files nothing. */
@@ -182,11 +175,8 @@ async function sendAuthAttempt(
           ok: false,
           errorCode: parsed?.code,
           ssoOrganizationId: parsed?.ssoOrganizationId,
-          signupMethods: parsed?.signupMethods,
-          pendingLink: parsed?.pendingLink,
           httpStatus: response.status,
           terminal: classified.kind === 'terminal',
-          retryAfterMs: classified.kind === 'retry' ? classified.retryAfterMs : undefined,
         },
         // Only the 403 the route writes for a refused device proof may name a
         // recovery; any other status carrying the field is not repairable here.
@@ -214,7 +204,6 @@ async function sendAuthAttempt(
         ssoOrganizationId: undefined,
         httpStatus: undefined,
         terminal: false,
-        retryAfterMs: undefined,
       },
       unknownKeyHint: undefined,
     };

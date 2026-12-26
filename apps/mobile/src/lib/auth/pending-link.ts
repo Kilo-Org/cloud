@@ -32,11 +32,6 @@ const FAILURE_KEYS = {
   'LINKING-FAILED': 'pendingLink.failedLinking',
 } as const satisfies Record<PendingLinkFailureReason, string>;
 
-/** The request-body field that ties a sign-in to the pending link it resolves. */
-export function pendingLinkTokenBody(offer: PendingLinkOffer | null | undefined) {
-  return offer ? { pendingLinkToken: offer.token } : {};
-}
-
 /**
  * Apple, Google and passkey run natively only where this device can run them. Every other
  * method the account has, those three included when the device cannot run them, goes through
@@ -59,14 +54,6 @@ export function pendingLinkOptions(
       )
   );
   return { apple, google, passkey, emailCode: offer.emailCode, browser };
-}
-
-/** BLOCKED and ADMISSION_REQUIRED refuse every sign-in method, so offering the methods again cannot help. */
-export function pendingLinkFailure(
-  message: string,
-  errorCode: string | undefined
-): PendingLinkFailure {
-  return { message, retryable: errorCode !== 'BLOCKED' && errorCode !== 'ADMISSION_REQUIRED' };
 }
 
 export function resolvePendingLinkView(params: {
@@ -95,11 +82,6 @@ export function resolvePendingLinkView(params: {
  * page. A failed result names no provider, so the offer the request carried supplies it.
  */
 export type PendingLinkOutcome = PendingLinkResult | { status: 'not-added' };
-
-/** The outcome of a sign-in that carried a link, from the result the server sent back. */
-export function pendingLinkOutcome(result: PendingLinkResult | undefined): PendingLinkOutcome {
-  return result ?? { status: 'not-added' };
-}
 
 /**
  * Tells the person, without blocking, what happened to the pending link a completed sign-in

@@ -447,7 +447,7 @@ describe('shouldCenterPartDetail tolerant input projection', () => {
 
     const editPart = makeToolPart({
       tool: 'edit',
-      state: { ...completedState, input: { oldString: 42, newString: 'new' } },
+      state: { ...errorState, input: { oldString: 42, newString: 'new' } },
     });
     expect(shouldCenterPartDetail(editPart, false)).toBe(false);
   });

@@ -18,7 +18,7 @@ const optionalNumber = tolerant(z.number().optional(), undefined);
  * `undefined` rather than rejecting the whole payload, so valid sibling fields
  * still render.
  */
-export const toolInputFieldsSchema = z.object({
+const toolInputFieldsSchema = z.object({
   filePath: optionalString,
   path: optionalString,
   offset: optionalNumber,
@@ -37,7 +37,7 @@ export const toolInputFieldsSchema = z.object({
   content: optionalString,
 });
 
-export type ToolInputFields = z.infer<typeof toolInputFieldsSchema>;
+type ToolInputFields = z.infer<typeof toolInputFieldsSchema>;
 
 /** The single tolerant projection of raw tool input fields used by every view. */
 export function toolInputFields(part: ToolPart): ToolInputFields {

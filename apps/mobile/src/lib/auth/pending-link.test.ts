@@ -4,10 +4,8 @@ import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import {
   announcePendingLinkOutcome,
-  pendingLinkFailure,
+  type PendingLinkFailure,
   pendingLinkOptions,
-  pendingLinkOutcome,
-  pendingLinkTokenBody,
   resolvePendingLinkView,
 } from '@/lib/auth/pending-link';
 
@@ -29,13 +27,6 @@ const noneDevice = { apple: false, google: false, passkey: false };
 
 afterEach(() => {
   vi.clearAllMocks();
-});
-
-describe('pendingLinkTokenBody', () => {
-  it('sends the token only while a pending link is being resolved', () => {
-    expect(pendingLinkTokenBody(offer)).toEqual({ pendingLinkToken: 'link-token' });
-    expect(pendingLinkTokenBody(null)).toEqual({});
-  });
 });
 
 describe('pendingLinkOptions', () => {
@@ -88,7 +79,10 @@ describe('resolvePendingLinkView', () => {
   });
 
   it('keeps the options beside a retryable refusal', () => {
-    const failure = pendingLinkFailure('Network error. Please try again.', undefined);
+    const failure: PendingLinkFailure = {
+      message: 'Network error. Please try again.',
+      retryable: true,
+    };
     expect(resolvePendingLinkView({ offer, options, expired: false, failure })).toEqual({
       kind: 'options',
       error: 'Network error. Please try again.',
@@ -98,11 +92,10 @@ describe('resolvePendingLinkView', () => {
   it.each(['BLOCKED', 'ADMISSION_REQUIRED'])(
     'replaces the options after a %s refusal no method can change',
     code => {
-      const failure = pendingLinkFailure('refused', code);
-      expect(failure.retryable).toBe(false);
+      const failure: PendingLinkFailure = { message: `${code} refused`, retryable: false };
       expect(resolvePendingLinkView({ offer, options, expired: false, failure })).toEqual({
         kind: 'unavailable',
-        message: 'refused',
+        message: `${code} refused`,
       });
     }
   );
@@ -121,7 +114,7 @@ describe('resolvePendingLinkView', () => {
   });
 
   it('puts expiry ahead of every other state', () => {
-    const failure = pendingLinkFailure('refused', 'BLOCKED');
+    const failure: PendingLinkFailure = { message: 'refused', retryable: false };
     expect(resolvePendingLinkView({ offer, options, expired: true, failure })).toEqual({
       kind: 'expired',
       message: 'This request to add GitHub has expired.',
@@ -154,7 +147,7 @@ describe('announcePendingLinkOutcome', () => {
   });
 
   it('says the provider was not added when the sign-in carried no result', () => {
-    announcePendingLinkOutcome(pendingLinkOutcome(undefined), offer);
+    announcePendingLinkOutcome({ status: 'not-added' }, offer);
     expect(announcingToast.warning).toHaveBeenCalledWith(
       "You're signed in. GitHub wasn't added to your account."
     );

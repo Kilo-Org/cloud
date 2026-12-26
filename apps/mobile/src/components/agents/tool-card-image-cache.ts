@@ -2,6 +2,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
+import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
 import { truncateUtf8, utf8ByteLength } from '@/lib/utf8-utils';
 
@@ -292,38 +293,6 @@ export function extensionForMime(mime: string): string {
  */
 export function extensionForImageMime(mime: string): string {
   return extensionForMime(mime);
-}
-
-/** Decoded byte count of a base64 payload, from its length and padding.
- *  `apps/mobile/src/lib/artifacts/artifact-crawl.ts` carries the same
- *  arithmetic; duplicated locally because importing that module would pull an
- *  unrelated heavy dependency into this import graph. */
-export function base64DecodedByteLength(payload: string): number {
-  let padding = 0;
-  if (payload.endsWith('==')) {
-    padding = 2;
-  } else if (payload.endsWith('=')) {
-    padding = 1;
-  }
-  return Math.floor((payload.length * 3) / 4) - padding;
-}
-
-/**
- * Strip the `data:<mime>;base64,` prefix from a data URL. Returns undefined
- * when the payload is not a base64 data URL for the given mime.
- */
-export function stripDataUrlBase64Prefix(dataUrl: string, mime: string): string | undefined {
-  const prefix = `data:${mime};base64,`;
-  if (!dataUrl.startsWith(prefix)) {
-    // Tolerant fallback: any data URL with a base64 payload.
-    const generic = /^data:[^;]+;base64,/;
-    const match = generic.exec(dataUrl);
-    if (!match) {
-      return undefined;
-    }
-    return dataUrl.slice(match[0].length);
-  }
-  return dataUrl.slice(prefix.length);
 }
 
 /** Marker inserted before the extension so `getSafeCacheFilename`-processed

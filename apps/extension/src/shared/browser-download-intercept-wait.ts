@@ -14,6 +14,12 @@ export const INTERCEPT_WAIT_MS = 1500;
 export const INTERCEPT_POLL_MS = 10;
 
 /**
+ * How long a call with no Document yet keeps its response pauses armed after the tool answered: a link click's
+ * Document request is recorded after the tool returns, and a loaded machine can take longer than one poll.
+ */
+export const INTERCEPT_START_GRACE_MS = 100;
+
+/**
  * How a call's own Document read, for the settle that decides whether its pause stays armed: the Documents the tab
  * started during the call, and which of them the interceptor has already answered.
  */
@@ -29,7 +35,7 @@ export interface InterceptWaitReading {
 export type InterceptWaitState =
   /**
    * The settle has just begun: with no unanswered Document, it holds this state only while
-   * `reading.now < since + INTERCEPT_POLL_MS`, then keeps the tab `armed`.
+   * `reading.now < since + INTERCEPT_START_GRACE_MS`, then keeps the tab `armed`.
    */
   | { readonly kind: 'entered'; readonly since: number }
   /**
@@ -48,9 +54,9 @@ export interface InterceptWaitStep {
 
 /**
  * The sign is a Document the call started that the interceptor has not answered yet. A plain click's `element.click()`
- * starts none — nothing on the fixture page is an attachment — so such a call releases after one confirming poll. A
- * link click on an attachment starts one, and its pause arrives a few milliseconds later; releasing there would answer
- * it with `continueResponse` and let the file land.
+ * starts none — nothing on the fixture page is an attachment — so such a call releases after the start grace. A link
+ * click on an attachment starts one, and its pause arrives a few milliseconds later; releasing there would answer it
+ * with `continueResponse` and let the file land.
  */
 export const interceptWait = (
   state: InterceptWaitState,
@@ -70,8 +76,8 @@ export const interceptWait = (
       : { state: { kind: 'armed' }, step: 'keep_armed' };
   }
 
-  // The first poll after the tool answered confirms: the call's own navigation request can be recorded last.
-  if (state.kind === 'entered' && reading.now < state.since + INTERCEPT_POLL_MS) {
+  // The call's own navigation request can be recorded after the tool answered, so hold for the start grace.
+  if (state.kind === 'entered' && reading.now < state.since + INTERCEPT_START_GRACE_MS) {
     return { state, step: 'hold' };
   }
 

@@ -9,6 +9,7 @@ import {
   fetchModels,
   fetchOrgDefaults,
   OpenRouterModelsResponseSchema,
+  sortModelOptions,
   toModelOptions,
 } from './use-available-models';
 
@@ -85,6 +86,19 @@ describe('toModelOptions', () => {
       'c/seed',
       'c/schematron',
     ]);
+  });
+
+  it('sorts a copy so a cached array keeps its order', () => {
+    const cached = [
+      { id: 'c/schematron', name: 'Schematron V2 Turbo' },
+      { id: 'c/seed', name: 'Seed 2.1 Turbo' },
+    ];
+
+    const sorted = sortModelOptions(cached, 'cs');
+
+    expect(sorted.map(option => option.id)).toEqual(['c/seed', 'c/schematron']);
+    expect(sorted).not.toBe(cached);
+    expect(cached.map(option => option.id)).toEqual(['c/schematron', 'c/seed']);
   });
 
   it('keeps a date-only retires_on on the option and drops an off-contract one', () => {

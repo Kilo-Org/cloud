@@ -33,7 +33,6 @@ import { NEUTRAL_TINT } from '@/lib/agent-color';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { MAX_PROFILE_INSTRUCTIONS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { hasUsableMessage } from '@/lib/error-message';
 import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
@@ -48,6 +47,7 @@ import { useProfileFormDraft } from '@/lib/hooks/use-profile-form-draft';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_INSTRUCTIONS: AgentProfileInstructionRow[] = [];

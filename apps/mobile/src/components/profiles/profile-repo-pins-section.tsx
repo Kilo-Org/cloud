@@ -29,7 +29,6 @@ import {
   useRepoOptions,
 } from '@/lib/hooks/use-repo-bindings';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { hasUsableMessage } from '@/lib/error-message';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import {
@@ -37,6 +36,7 @@ import {
   COMPACT_CONTROL_HIT_SLOP_DP,
   ROW_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 import { cn } from '@/lib/utils';
 
 /** The section's label, description and first row while the bindings load. */

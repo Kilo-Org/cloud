@@ -3,9 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { nonBlankCommands, sameCommands } from '@/components/profiles/profile-commands-model';
-import { hasUsableMessage } from '@/lib/error-message';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profiles';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 export type ProfileCommandsSaveQueue = Readonly<{
   /** The list the server confirmed, for refetch reconciliation. */

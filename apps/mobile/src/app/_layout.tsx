@@ -8,8 +8,9 @@ import '@/lib/cloud-agent-runtime';
 // modules/ and intentionally absent from dependencies.
 import '../../modules/active-agents-live-update/src';
 // Registers the iOS Live Activity and widget sink with the glanceable
-// publisher. iOS-only by capability (WidgetKit/ActivityKit): the module loads
-// on Android but registers nothing there.
+// publisher. iOS-only by capability (WidgetKit/ActivityKit): metro.config.js
+// resolves this module to an empty module on Android so it stays out of
+// Android bundles.
 import '@/glanceable-ios/register';
 
 import { installE2EWebSocketLatency } from '@/lib/e2e-ws-latency';

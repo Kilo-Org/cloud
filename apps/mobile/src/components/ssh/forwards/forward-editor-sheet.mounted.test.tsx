@@ -14,15 +14,15 @@ import { ForwardEditorSheet } from './forward-editor-sheet';
 vi.mock('react-native', () => ({ ScrollView: 'ScrollView', View: 'View' }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/sheet', () => ({
+  // Keep the children mounted through dismissal, as the real sheet does, so
+  // closing and reopening only resets the draft through its generation key.
   Sheet: ({
-    visible,
     onRequestDismiss,
     children,
   }: {
-    visible: boolean;
     onRequestDismiss?: () => boolean;
     children?: React.ReactNode;
-  }) => (visible ? createElement('Sheet', { onRequestDismiss }, children) : null),
+  }) => createElement('Sheet', { onRequestDismiss }, children),
 }));
 const dialog = vi.hoisted(() => ({
   confirm: vi.fn<(options: { title: string; onConfirm: () => void }) => void>(),

@@ -20,6 +20,7 @@ import {
   isScheduledSessionRow,
   isStartableGlanceableWork,
   isApprovableGlanceableStatus,
+  isCloudAgentGlanceableRow,
   isTerminalGlanceableStatus,
   type BuildGlanceableSnapshotInput,
   type GlanceableAgentsSnapshotStatus,
@@ -126,6 +127,8 @@ export const homeWidgetResponseSchema = homeWidgetDataSchema.extend({
 export type HomeWidgetResponse = z.infer<typeof homeWidgetResponseSchema>;
 export type HomeWidgetSessionRow = GlanceableSessionRow & {
   title?: string | null;
+  /** Marks the row the cloud-agent control plane merged in, so its permission ranks first. */
+  connectionId?: string | null;
   /** Raw candidate value; buildHomeWidgetDetails keeps it only when approvalKeySchema accepts it. */
   approvalKey?: string | null;
 };
@@ -214,8 +217,16 @@ export function buildHomeWidgetDetails(
       });
     }
   }
+  // Mirror the approval ranker locally: a cloud-agent permission outranks every
+  // other wait even without a server-minted key, so the widget derived on the
+  // device names the same row the server keyed and keeps that key.
+  const cloudPermission = (row: HomeWidgetSessionRow) =>
+    isApprovableGlanceableStatus(row.status) && isCloudAgentGlanceableRow(row);
   waiting.sort(
-    (a, b) => Number(b.key !== null) - Number(a.key !== null) || byStatusUpdatedAt(a.row, b.row)
+    (a, b) =>
+      Number(b.key !== null) - Number(a.key !== null) ||
+      Number(cloudPermission(b.row)) - Number(cloudPermission(a.row)) ||
+      byStatusUpdatedAt(a.row, b.row)
   );
   const scheduled = sessions
     .filter(isScheduledSessionRow)

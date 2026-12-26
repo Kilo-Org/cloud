@@ -31,7 +31,7 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
 import { configImportArchiveFromTextAsync } from '@/lib/config-import-archive';
-import { hasUsableMessage } from '@/lib/error-message';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 import { useConfigImportMutations } from '@/lib/hooks/use-config-import-mutations';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';

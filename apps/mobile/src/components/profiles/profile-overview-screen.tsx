@@ -45,7 +45,6 @@ import { RowValue } from '@/components/ui/row-value';
 import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { hasUsableMessage } from '@/lib/error-message';
 import { useAgentProfileMutations, useAgentProfileOverview } from '@/lib/hooks/use-agent-profiles';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useLeaveMissingProfileRoute } from '@/lib/hooks/use-leave-missing-profile-route';
@@ -54,6 +53,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { useTRPC } from '@/lib/trpc';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 import {
   getProfileAgentsPath,
   getProfileCommandsPath,

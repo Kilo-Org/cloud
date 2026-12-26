@@ -9,6 +9,7 @@ import {
   isPickerRoutePath,
   PICKER_ROUTE_NAMES,
   PICKER_ROUTE_PATHS,
+  pickerRouteOnTop,
   PR_PICKER,
 } from './picker-routes';
 
@@ -21,26 +22,83 @@ describe('picker route paths', () => {
     }
   });
 
-  it('matches the formSheet routes the app layout registers', () => {
+  it('matches every formSheet route the app layout registers', () => {
     const layout = readFileSync(`${APP}_layout.tsx`, 'utf8');
+    const declaredSheetNames = [...layout.matchAll(/name="([^"]+)"[^>]*options=\{[^}]*[Ss]heet/g)]
+      .map(match => match[1])
+      .filter((name): name is string => name !== undefined);
 
-    for (const name of PICKER_ROUTE_NAMES) {
-      expect(layout, `${name} is missing from the layout`).toContain(`name="${name}"`);
-    }
+    expect([...PICKER_ROUTE_NAMES].sort()).toEqual([...new Set(declaredSheetNames)].sort());
   });
 
-  it('recognises only the picker paths', () => {
+  it('recognises only the app-stack picker paths', () => {
     expect(isPickerRoutePath('/agent-chat/repo-picker')).toBe(true);
+    expect(isPickerRoutePath('/language-picker')).toBe(true);
+    expect(isPickerRoutePath('/transcription-model-picker')).toBe(true);
+    expect(isPickerRoutePath('/voice-language-picker')).toBe(true);
+    expect(isPickerRoutePath('/todos/list-settings')).toBe(true);
+    expect(isPickerRoutePath('/ssh/prompt/[session-id]')).toBe(true);
+    expect(isPickerRoutePath('/ssh/prompt/session-1')).toBe(true);
     expect(isPickerRoutePath('/agent-chat/new')).toBe(false);
     expect(isPickerRoutePath('/agent-chat/repo-picker-preview')).toBe(false);
+    expect(isPickerRoutePath('/todos/list-settings-preview')).toBe(false);
+    expect(isPickerRoutePath('/organization/invite-member')).toBe(false);
+    expect(isPickerRoutePath('/ssh/prompt')).toBe(false);
     expect(isPickerRoutePath(undefined)).toBe(false);
     expect(isPickerRoutePath(null)).toBe(false);
+  });
+
+  it('includes the app-stack sheets that were previously omitted', () => {
+    for (const path of [
+      '/language-picker',
+      '/transcription-model-picker',
+      '/voice-language-picker',
+      '/todos/list-settings',
+      '/share-gate',
+      '/bitbucket-connect',
+      '/ssh/prompt/[session-id]',
+    ]) {
+      expect(PICKER_ROUTE_PATHS).toContain(path);
+      expect(PICKER_ROUTE_NAMES).toContain(path.slice(1));
+    }
   });
 
   it('declares the account picker href the opener pushes', () => {
     // The pushed href carries the route group; the list stores the pathname
     // expo-router reports once the sheet is on top. One must name the other.
     expect(PICKER_ROUTE_PATHS).toContain(PR_PICKER.replace(/^\/\(app\)\//, '/'));
+  });
+});
+
+describe('pickerRouteOnTop', () => {
+  function stateWithTop(name: string) {
+    return { index: 1, routes: [{ name: 'agent-chat/new' }, { name }] };
+  }
+
+  it.each([
+    'agent-chat/model-picker',
+    'context-picker',
+    'language-picker',
+    'transcription-model-picker',
+    'voice-language-picker',
+    'todos/list-settings',
+    'share-gate',
+    'bitbucket-connect',
+    'ssh/prompt/[session-id]',
+    'ssh/prompt/session-1',
+  ])('recognises %s as an app-stack sheet on top', name => {
+    expect(pickerRouteOnTop(stateWithTop(name))).toBe(true);
+  });
+
+  it.each([
+    'agent-chat/new',
+    'agent-chat/repo-picker-preview',
+    'todos/list-settings-preview',
+    'ssh/prompt',
+    'organization/invite-member',
+    'dismiss/[id]',
+  ])('rejects %s as not an app-stack sheet', name => {
+    expect(pickerRouteOnTop(stateWithTop(name))).toBe(false);
   });
 });
 

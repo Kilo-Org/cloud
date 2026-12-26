@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   _hydrateLastRouteForTests,
   _resetLastRouteForTests,
+  _setLastRouteForTests,
   _setSecureStoreForTests,
   clearLastRoute,
   consumeLastRouteForRepair,
@@ -162,6 +163,14 @@ describe('useRecordLastRoute (mounted)', () => {
         setTimeout(resolve, 0);
       });
     });
+
+    // Simulate a restart: clear the in-memory record and rehydrate from the
+    // durable mirror, rather than re-reading the state written during mount.
+    expect(mirroredRecord().href).toBe('/(app)/agent-chat/ses_gone');
+    _setLastRouteForTests(null);
+    expect(getLastRouteSnapshot()).toBeNull();
+    // The in-memory reset must not touch the durable mirror.
+    expect(mirroredRecord().href).toBe('/(app)/agent-chat/ses_gone');
     await _hydrateLastRouteForTests();
 
     expect(getLastRoute('u1')).toBe('/(app)/agent-chat/ses_gone');

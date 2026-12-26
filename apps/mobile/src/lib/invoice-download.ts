@@ -4,7 +4,7 @@ import {
   type ShareFailureKind,
   shareRemoteFile,
 } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectShareFailureMessage } from '@/lib/share-failure-message';
 import { firstNonEmpty } from '@/lib/utils';
 
 const INVOICE_CACHE_DIRECTORY = 'invoices';
@@ -47,21 +47,7 @@ export function selectInvoiceRowState(input: InvoiceRowStateInput): InvoiceRowSt
  * reason: the document the server holds is gone.
  */
 export function selectInvoiceDownloadErrorMessage(kind: ShareFailureKind): string {
-  switch (kind) {
-    case 'sharing-unavailable': {
-      return invoiceSharingUnavailableMessage();
-    }
-    case 'file-unavailable': {
-      return i18n.t('common.fileUnavailable');
-    }
-    case 'retry':
-    case 'general': {
-      return invoiceDownloadFailedMessage();
-    }
-    default: {
-      return assertSurfaceFailureHandled(kind);
-    }
-  }
+  return selectShareFailureMessage(kind, invoiceDownloadFailedMessage);
 }
 
 export function getInvoiceDownloadErrorMessage(error: unknown): string {

@@ -5,6 +5,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  watch,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -16,6 +17,10 @@ const DEFAULT_APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * Writes minified non-English localization catalogs to
  * `assets/generated/i18n/<tag>.txt` so Metro bundles them as file assets
  * instead of compiling every catalog into the main JS bundle.
+ *
+ * Lives under `tools/` rather than `scripts/` because its output is gitignored
+ * instead of committed, so a change to the generator itself must stay in the
+ * app release change detection and release notes.
  *
  * `src/i18n/locales/*.json` stays the single source of truth. Unchanged
  * outputs are skipped, each write is atomic, and stale `.txt` files (including
@@ -57,6 +62,47 @@ export function syncI18nCatalogAssets({ appDir = DEFAULT_APP_DIR } = {}) {
       unlinkSync(path.join(outputDir, name));
     }
   }
+}
+
+/**
+ * Keeps generated catalog assets fresh while Metro is running. Editing a
+ * locale JSON triggers a debounced resync, and the rewritten `.txt` file makes
+ * Metro rebuild the bundle with the new copy instead of serving stale bytes
+ * until a restart. Returns a function that closes the watcher.
+ */
+export function watchI18nCatalogAssets({ appDir = DEFAULT_APP_DIR } = {}) {
+  const localesDir = path.join(appDir, 'src', 'i18n', 'locales');
+  let timer;
+
+  const watcher = watch(localesDir, (_eventType, filename) => {
+    const name = Buffer.isBuffer(filename) ? filename.toString() : filename;
+    if (name && !name.endsWith('.json')) return;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      try {
+        syncI18nCatalogAssets({ appDir });
+      } catch (error) {
+        // An editor's non-atomic save can be caught mid-write; the next event
+        // resyncs it, and a sync failure must never take down the dev server.
+        console.warn(`i18n catalog asset sync failed: ${error.message}`);
+      }
+    }, 50);
+    timer.unref();
+  });
+
+  watcher.on('error', error => {
+    console.warn(`i18n catalog asset watcher error: ${error.message}`);
+  });
+  watcher.unref();
+
+  return () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    watcher.close();
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

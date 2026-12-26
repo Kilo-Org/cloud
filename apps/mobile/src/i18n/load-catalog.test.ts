@@ -123,6 +123,23 @@ describe('readCatalogAssetAsync', () => {
 
     await expect(readCatalogAssetAsync(42)).rejects.toThrow('disk read failed');
   });
+
+  it('retries a transient download failure', async () => {
+    state.downloadAsync.mockRejectedValueOnce(new Error('network blip'));
+    state.text.mockResolvedValue(JSON.stringify({ greeting: 'नमस्ते' }));
+
+    await expect(readCatalogAssetAsync(42)).resolves.toEqual({ greeting: 'नमस्ते' });
+    expect(state.downloadAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a transient file read failure', async () => {
+    state.text
+      .mockRejectedValueOnce(new Error('file busy'))
+      .mockResolvedValue(JSON.stringify({ greeting: 'नमस्ते' }));
+
+    await expect(readCatalogAssetAsync(42)).resolves.toEqual({ greeting: 'नमस्ते' });
+    expect(state.text).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('lazyCatalogBackend', () => {

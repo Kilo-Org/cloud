@@ -211,15 +211,48 @@ describe('applyLanguagePreference — needs-input category re-registration', () 
     // returns, so an undefined resolve keeps the spy's real signature.
     const changeLanguageSpy = vi
       .spyOn(i18n, 'changeLanguage')
-      .mockResolvedValueOnce(undefined as never);
-    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValueOnce(false);
+      .mockResolvedValue(undefined as never);
+    const reloadResourcesSpy = vi
+      .spyOn(i18n, 'reloadResources')
+      .mockResolvedValue(undefined as never);
+    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValue(false);
 
     await expect(applyLanguagePreference('es', 'es', 'login')).resolves.toEqual({
       kind: 'catalog-failed',
     });
 
     expect(mocks.registerNeedsInputCategories).not.toHaveBeenCalled();
+    expect(reloadResourcesSpy).toHaveBeenCalledWith('es', 'translation');
+    expect(changeLanguageSpy).toHaveBeenCalledTimes(2);
     changeLanguageSpy.mockRestore();
+    reloadResourcesSpy.mockRestore();
+    hasBundleSpy.mockRestore();
+  });
+
+  it('retries a catalog cached as failed and applies it instead of reporting failure', async () => {
+    // i18next remembers a failed backend read as `-1`, so the first
+    // changeLanguage swallows the error; clearing it and retrying lets a
+    // transient asset failure land the language.
+    const changeLanguageSpy = vi
+      .spyOn(i18n, 'changeLanguage')
+      .mockResolvedValue(undefined as never);
+    const reloadResourcesSpy = vi
+      .spyOn(i18n, 'reloadResources')
+      .mockResolvedValue(undefined as never);
+    const hasBundleSpy = vi
+      .spyOn(i18n, 'hasResourceBundle')
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+
+    await expect(applyLanguagePreference('es', 'es', 'login')).resolves.toEqual({
+      kind: 'applied-ltr',
+    });
+
+    expect(reloadResourcesSpy).toHaveBeenCalledWith('es', 'translation');
+    expect(changeLanguageSpy).toHaveBeenCalledTimes(2);
+    expect(mocks.registerNeedsInputCategories).toHaveBeenCalledTimes(1);
+    changeLanguageSpy.mockRestore();
+    reloadResourcesSpy.mockRestore();
     hasBundleSpy.mockRestore();
   });
 });
@@ -284,12 +317,18 @@ describe('restorePickedLanguage', () => {
     mocks.preference = 'es';
     const changeLanguageSpy = vi
       .spyOn(i18n, 'changeLanguage')
-      .mockResolvedValueOnce(undefined as never);
-    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValueOnce(false);
+      .mockResolvedValue(undefined as never);
+    const reloadResourcesSpy = vi
+      .spyOn(i18n, 'reloadResources')
+      .mockResolvedValue(undefined as never);
+    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValue(false);
 
     await expect(restorePickedLanguage()).resolves.toEqual({ kind: 'catalog-failed' });
 
+    expect(reloadResourcesSpy).toHaveBeenCalledWith('es', 'translation');
+    expect(changeLanguageSpy).toHaveBeenCalledTimes(2);
     changeLanguageSpy.mockRestore();
+    reloadResourcesSpy.mockRestore();
     hasBundleSpy.mockRestore();
   });
 });

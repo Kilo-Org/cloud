@@ -3,11 +3,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { getSentryExpoConfig } = require('@sentry/react-native/metro');
 const { withNativewind } = require('nativewind/metro');
-const { syncI18nCatalogAssets } = require('./scripts/sync-i18n-assets.mjs');
+const { syncI18nCatalogAssets, watchI18nCatalogAssets } = require('./tools/sync-i18n-assets.mjs');
 
 const monorepoRoot = path.resolve(__dirname, '../..');
 
 syncI18nCatalogAssets();
+// Locale JSON edits during a running dev server regenerate the bundled `.txt`
+// catalogs, so Metro rebuilds with the new copy instead of serving the bytes
+// generated at startup. Skip the watcher under tests so it never outlives a
+// Vitest run.
+if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
+  watchI18nCatalogAssets();
+}
 
 /** @type {import('expo/metro-config').MetroConfig} */
 const config = getSentryExpoConfig(__dirname, {

@@ -197,6 +197,8 @@ export const MAX_PROFILE_VARS = 50;
 export const MAX_PROFILE_NAME_LENGTH = 100;
 export const MAX_PROFILE_DESCRIPTION_LENGTH = 500;
 
+export const PROFILE_NAME_TAKEN_MESSAGE = 'A profile with this name already exists';
+
 /** Environment variable key and prepare-session value bounds shared by contracts and clients. */
 export const MAX_ENVIRONMENT_KEY_LENGTH = 128;
 export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;

@@ -273,7 +273,11 @@ export function useSecurityAnalysisCapacity(
   // so re-read the counters until a slot frees up, then stop.
   const refetchInterval = (query: {
     state: {
-      data?: { runningCount?: number; concurrencyLimit?: number };
+      data?: {
+        runningCount?: number;
+        concurrencyLimit?: number;
+        canStartAnalysis?: boolean;
+      };
       error?: unknown;
       dataUpdatedAt?: number;
       errorUpdatedAt?: number;
@@ -285,9 +289,16 @@ export function useSecurityAnalysisCapacity(
     const failed = Boolean(query.state.error);
     const runningCount = query.state.data?.runningCount;
     const concurrencyLimit = query.state.data?.concurrencyLimit;
-    const hasCounters = runningCount !== undefined && concurrencyLimit !== undefined;
+    const canStartAnalysis = query.state.data?.canStartAnalysis;
+    const hasCapacityData =
+      canStartAnalysis !== undefined ||
+      (runningCount !== undefined && concurrencyLimit !== undefined);
     const stamp = failed ? (query.state.errorUpdatedAt ?? 0) : (query.state.dataUpdatedAt ?? 0);
-    if ((failed || hasCounters) && referenceUpdatedAt !== undefined && referenceUpdatedAt > stamp) {
+    if (
+      (failed || hasCapacityData) &&
+      referenceUpdatedAt !== undefined &&
+      referenceUpdatedAt > stamp
+    ) {
       // A newer delivered findings page supersedes a cached probe answer, so
       // the probe re-reads instead of serving stale counters.
       return SECURITY_ANALYSIS_CAPACITY_POLL_MS;
@@ -297,6 +308,7 @@ export function useSecurityAnalysisCapacity(
     return getSecurityAnalysisCapacityState({
       runningCount,
       concurrencyLimit,
+      canStartAnalysis,
       isLoading: false,
       isError: failed,
     }) === 'full'
@@ -319,12 +331,15 @@ export function useSecurityAnalysisCapacity(
   const active = isPersonalSecurityScope(scope) ? personal : organization;
   const runningCount = active.data?.runningCount;
   const concurrencyLimit = active.data?.concurrencyLimit;
+  const canStartAnalysis = active.data?.canStartAnalysis;
   return {
     runningCount,
     concurrencyLimit,
+    canStartAnalysis,
     state: getSecurityAnalysisCapacityState({
       runningCount,
       concurrencyLimit,
+      canStartAnalysis,
       isLoading: active.isLoading,
       isError: active.isError,
     }),

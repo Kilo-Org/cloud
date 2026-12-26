@@ -17,7 +17,10 @@ import {
 } from '../shared/runtime-profile.js';
 export * from '../shared/runtime-profile.js';
 import * as z from 'zod';
-import { aadBoundGcpKmsEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
+import {
+  aadBoundGcpKmsEnvelopeSchema,
+  createEncryptedEnvelopeSchema,
+} from '@kilocode/encryption/gcp-kms';
 import { webSearchProviderSchema } from '@kilocode/app-shared/cloud-agent';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
 import { networkSecretsSchema } from '@kilocode/worker-utils/network-secrets';
@@ -26,9 +29,8 @@ import { AgentVariantSchema, Limits } from '../schema.js';
 import { isValidSandboxId } from '../sandbox-id.js';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
-  encryptedEnvelopeSchema,
+  PREPARE_SESSION_ENCRYPTED_ENVELOPE_OPTIONS,
   mcpPlainSecretValueSchema,
-  mcpSecretValueSchema,
   mcpServerConfigSchema,
   mcpServersRecordSchema,
   storedMcpTimeoutSchema,
@@ -48,7 +50,9 @@ export type Attachments = z.infer<typeof AttachmentsSchema>;
  * Matches the EncryptedEnvelope type from kilocode-backend.
  * Defined here to avoid circular dependency with router/schemas.ts.
  */
-export const EncryptedSecretEnvelopeSchema = encryptedEnvelopeSchema;
+export const EncryptedSecretEnvelopeSchema = createEncryptedEnvelopeSchema(
+  PREPARE_SESSION_ENCRYPTED_ENVELOPE_OPTIONS
+);
 
 export type EncryptedSecretEnvelope = z.infer<typeof EncryptedSecretEnvelopeSchema>;
 
@@ -81,7 +85,10 @@ export type StoredSecretEnvelope = z.infer<typeof StoredSecretEnvelopeSchema>;
  * key: secrets travel as envelopes, non-sensitive config (locale, paths,
  * public IDs, …) travels as plain strings.
  */
-export const MCPSecretValueSchema = mcpSecretValueSchema;
+export const MCPSecretValueSchema = z.union([
+  mcpPlainSecretValueSchema,
+  EncryptedSecretEnvelopeSchema,
+]);
 
 /** A stored MCP env or header value: a plain string or a stored secret envelope. */
 export const StoredMCPSecretValueSchema = z.union([

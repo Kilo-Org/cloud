@@ -82,12 +82,36 @@ import {
 import type { SendMessagePayload } from './types.js';
 import type { WorktreeBranchOperationResult } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 import {
+  baseGetHostedTurnResultNextOutputSchema,
+  baseGetHostedWorkspaceChangeFileNextOutputSchema,
+  baseGetHostedWorkspaceChangesNextOutputSchema,
+  baseGetHostedWorkspaceNextOutputSchema,
+  baseGetHostedWorkspacePullRequestFileNextOutputSchema,
+  baseGetHostedWorkspacePullRequestNextOutputSchema,
+  baseGetHostedWorkspaceStatusNextOutputSchema,
   baseGetMessageResultNextOutputSchema,
+  baseListHostedSessionsNextOutputSchema,
+  baseListHostedWorkspaceRepositoriesNextOutputSchema,
+  baseListHostedWorkspacesNextOutputSchema,
   baseListPreviewServicesNextOutputSchema,
+  baseRefreshHostedWorkspaceChangesNextOutputSchema,
+  baseRefreshHostedWorkspacePullRequestNextOutputSchema,
+  type baseGetHostedTurnResultNextSchema,
+  type baseGetHostedWorkspaceChangeFileNextSchema,
+  type baseGetHostedWorkspaceChangesNextSchema,
+  type baseGetHostedWorkspaceNextSchema,
+  type baseGetHostedWorkspacePullRequestFileNextSchema,
+  type baseGetHostedWorkspacePullRequestNextSchema,
+  type baseGetHostedWorkspaceStatusNextSchema,
   type baseGetSessionNextOutputSchema,
+  type baseListHostedSessionsNextSchema,
+  type baseListHostedWorkspaceRepositoriesNextSchema,
+  type baseListHostedWorkspacesNextSchema,
   type ListPreviewServicesOutput,
+  type baseRefreshHostedWorkspacePullRequestNextSchema,
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
+import { rethrowHostedWorkspaceError } from './hosted-workspace-error';
 import {
   SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
@@ -972,6 +996,48 @@ type CloudAgentNextTRPCClient = {
   };
   getEnvironmentNetworkSecretPins: {
     query: (input: EnvironmentBuildScope) => Promise<unknown>;
+  };
+  listHostedWorkspaces: {
+    query: (input: z.input<typeof baseListHostedWorkspacesNextSchema>) => Promise<unknown>;
+  };
+  listHostedWorkspaceRepositories: {
+    query: (
+      input: z.input<typeof baseListHostedWorkspaceRepositoriesNextSchema>
+    ) => Promise<unknown>;
+  };
+  getHostedWorkspace: {
+    query: (input: z.input<typeof baseGetHostedWorkspaceNextSchema>) => Promise<unknown>;
+  };
+  getHostedWorkspaceStatus: {
+    query: (input: z.input<typeof baseGetHostedWorkspaceStatusNextSchema>) => Promise<unknown>;
+  };
+  getHostedWorkspaceChanges: {
+    query: (input: z.input<typeof baseGetHostedWorkspaceChangesNextSchema>) => Promise<unknown>;
+  };
+  refreshHostedWorkspaceChanges: {
+    mutate: (input: z.input<typeof baseGetHostedWorkspaceChangesNextSchema>) => Promise<unknown>;
+  };
+  getHostedWorkspaceChangeFile: {
+    query: (input: z.input<typeof baseGetHostedWorkspaceChangeFileNextSchema>) => Promise<unknown>;
+  };
+  getHostedWorkspacePullRequest: {
+    query: (input: z.input<typeof baseGetHostedWorkspacePullRequestNextSchema>) => Promise<unknown>;
+  };
+  refreshHostedWorkspacePullRequest: {
+    mutate: (
+      input: z.input<typeof baseRefreshHostedWorkspacePullRequestNextSchema>
+    ) => Promise<unknown>;
+  };
+  getHostedWorkspacePullRequestFile: {
+    query: (
+      input: z.input<typeof baseGetHostedWorkspacePullRequestFileNextSchema>
+    ) => Promise<unknown>;
+  };
+  listHostedSessions: {
+    query: (input: z.input<typeof baseListHostedSessionsNextSchema>) => Promise<unknown>;
+  };
+  getHostedTurnResult: {
+    query: (input: z.input<typeof baseGetHostedTurnResultNextSchema>) => Promise<unknown>;
   };
 };
 
@@ -1909,6 +1975,150 @@ export class CloudAgentNextClient {
     return environmentNetworkSecretPinsSchema.parse(
       await this.client.getEnvironmentNetworkSecretPins.query(input)
     );
+  }
+
+  async listHostedWorkspaces(
+    input: z.input<typeof baseListHostedWorkspacesNextSchema>
+  ): Promise<z.infer<typeof baseListHostedWorkspacesNextOutputSchema>> {
+    try {
+      return baseListHostedWorkspacesNextOutputSchema.parse(
+        await this.client.listHostedWorkspaces.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async listHostedWorkspaceRepositories(
+    input: z.input<typeof baseListHostedWorkspaceRepositoriesNextSchema>
+  ): Promise<z.infer<typeof baseListHostedWorkspaceRepositoriesNextOutputSchema>> {
+    try {
+      return baseListHostedWorkspaceRepositoriesNextOutputSchema.parse(
+        await this.client.listHostedWorkspaceRepositories.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async getHostedWorkspace(
+    input: z.input<typeof baseGetHostedWorkspaceNextSchema>
+  ): Promise<z.infer<typeof baseGetHostedWorkspaceNextOutputSchema>> {
+    try {
+      return baseGetHostedWorkspaceNextOutputSchema.parse(
+        await this.client.getHostedWorkspace.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async getHostedWorkspaceStatus(
+    input: z.input<typeof baseGetHostedWorkspaceStatusNextSchema>
+  ): Promise<z.infer<typeof baseGetHostedWorkspaceStatusNextOutputSchema>> {
+    try {
+      return baseGetHostedWorkspaceStatusNextOutputSchema.parse(
+        await this.client.getHostedWorkspaceStatus.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async getHostedWorkspaceChanges(
+    input: z.input<typeof baseGetHostedWorkspaceChangesNextSchema>
+  ): Promise<z.infer<typeof baseGetHostedWorkspaceChangesNextOutputSchema>> {
+    try {
+      return baseGetHostedWorkspaceChangesNextOutputSchema.parse(
+        await this.client.getHostedWorkspaceChanges.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async refreshHostedWorkspaceChanges(
+    input: z.input<typeof baseGetHostedWorkspaceChangesNextSchema>
+  ): Promise<z.infer<typeof baseRefreshHostedWorkspaceChangesNextOutputSchema>> {
+    try {
+      return baseRefreshHostedWorkspaceChangesNextOutputSchema.parse(
+        await this.client.refreshHostedWorkspaceChanges.mutate(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async getHostedWorkspaceChangeFile(
+    input: z.input<typeof baseGetHostedWorkspaceChangeFileNextSchema>
+  ): Promise<z.infer<typeof baseGetHostedWorkspaceChangeFileNextOutputSchema>> {
+    try {
+      return baseGetHostedWorkspaceChangeFileNextOutputSchema.parse(
+        await this.client.getHostedWorkspaceChangeFile.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async getHostedWorkspacePullRequest(
+    input: z.input<typeof baseGetHostedWorkspacePullRequestNextSchema>
+  ): Promise<z.infer<typeof baseGetHostedWorkspacePullRequestNextOutputSchema>> {
+    try {
+      return baseGetHostedWorkspacePullRequestNextOutputSchema.parse(
+        await this.client.getHostedWorkspacePullRequest.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async refreshHostedWorkspacePullRequest(
+    input: z.input<typeof baseRefreshHostedWorkspacePullRequestNextSchema>
+  ): Promise<z.infer<typeof baseRefreshHostedWorkspacePullRequestNextOutputSchema>> {
+    try {
+      return baseRefreshHostedWorkspacePullRequestNextOutputSchema.parse(
+        await this.client.refreshHostedWorkspacePullRequest.mutate(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async getHostedWorkspacePullRequestFile(
+    input: z.input<typeof baseGetHostedWorkspacePullRequestFileNextSchema>
+  ): Promise<z.infer<typeof baseGetHostedWorkspacePullRequestFileNextOutputSchema>> {
+    try {
+      return baseGetHostedWorkspacePullRequestFileNextOutputSchema.parse(
+        await this.client.getHostedWorkspacePullRequestFile.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async listHostedSessions(
+    input: z.input<typeof baseListHostedSessionsNextSchema>
+  ): Promise<z.infer<typeof baseListHostedSessionsNextOutputSchema>> {
+    try {
+      return baseListHostedSessionsNextOutputSchema.parse(
+        await this.client.listHostedSessions.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
+  }
+
+  async getHostedTurnResult(
+    input: z.input<typeof baseGetHostedTurnResultNextSchema>
+  ): Promise<z.infer<typeof baseGetHostedTurnResultNextOutputSchema>> {
+    try {
+      return baseGetHostedTurnResultNextOutputSchema.parse(
+        await this.client.getHostedTurnResult.query(input)
+      );
+    } catch (error) {
+      rethrowHostedWorkspaceError(error);
+    }
   }
 }
 

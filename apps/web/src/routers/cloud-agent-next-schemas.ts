@@ -54,9 +54,23 @@ import { selectableSandboxAllocationInputSchema } from '@kilocode/worker-utils/s
 import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  hostedWorkspacePullRequestRefreshStatusSchema,
   MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
+  validateCloudAgentRootSessionsCursor,
+  validateCloudAgentWorkspacesCursor,
 } from '@kilocode/session-ingest-contracts';
+import {
+  getHostedWorkspaceChangeFileInput,
+  getHostedWorkspaceChangeFileOutput,
+  getHostedWorkspaceChangesInput,
+  getHostedWorkspaceChangesOutput,
+  getHostedWorkspacePullRequestFileInput,
+  getHostedWorkspacePullRequestFileOutput,
+  getHostedWorkspacePullRequestInput,
+  getHostedWorkspacePullRequestOutput,
+  refreshHostedWorkspaceChangesOutput,
+} from '@cloud-agent-shared/hosted-workspace-changes';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { worktreeBranchOperationResultSchema } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 import { CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES } from '@/lib/cloud-agent/constants';
@@ -994,4 +1008,130 @@ export const baseInitiateSessionNextOutputSchema = z.object({
   streamUrl: z.string().min(1), // Can be relative path or full URL
   messageId: messageIdNextSchema,
   delivery: z.enum(['sent', 'queued']),
+});
+
+/**
+ * Contracts for the hosted workspace and turn procedures bridged from the
+ * cloud-agent-next Worker. The Worker remains the authority for full output
+ * validation, so structured outputs stay open to new fields; the change and
+ * pull-request contracts reuse the canonical shared schemas verbatim.
+ */
+export const baseListHostedWorkspacesNextSchema = z
+  .object({
+    limit: z.number().int().min(1).max(50).default(50),
+    sessionLimit: z.number().int().min(1).max(100).default(10),
+    cursor: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validateCloudAgentWorkspacesCursor, 'Invalid hosted workspaces cursor')
+      .optional(),
+    repositoryUrl: z.string().min(1).max(2048).optional(),
+  })
+  .strict();
+
+export const baseListHostedWorkspacesNextOutputSchema = z.looseObject({
+  items: z.array(z.looseObject({})),
+  nextCursor: z.string().nullable(),
+});
+
+export const baseGetHostedWorkspaceNextSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    sessionLimit: z.number().int().min(1).max(100).default(100),
+    sessionCursor: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validateCloudAgentRootSessionsCursor, 'Invalid hosted sessions cursor')
+      .optional(),
+  })
+  .strict();
+
+export const baseGetHostedWorkspaceNextOutputSchema = z.looseObject({}).nullable();
+
+export const baseGetHostedWorkspaceStatusNextSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    kilocodeOrganizationId: z.uuid().optional(),
+  })
+  .strict();
+
+export const baseGetHostedWorkspaceStatusNextOutputSchema = z.looseObject({});
+
+const hostedWorkspaceGitHubRepoSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format');
+
+export const baseListHostedWorkspaceRepositoriesNextSchema = z
+  .object({
+    organizationId: z.uuid(),
+    integrationId: z.uuid(),
+    primaryRepo: hostedWorkspaceGitHubRepoSchema,
+    page: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const baseListHostedWorkspaceRepositoriesNextOutputSchema = z.looseObject({
+  hostedAdditionalRepositoriesVersion: z.literal(1),
+  repositories: z.array(z.looseObject({})),
+  nextPage: z.number().int().min(1).max(100).optional(),
+});
+
+export const baseListHostedSessionsNextSchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(100),
+    cursor: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validateCloudAgentRootSessionsCursor, 'Invalid hosted sessions cursor')
+      .optional(),
+  })
+  .strict();
+
+export const baseListHostedSessionsNextOutputSchema = z.looseObject({
+  items: z.array(z.looseObject({})),
+  nextCursor: z.string().nullable(),
+});
+
+export const baseGetHostedWorkspaceChangesNextSchema = getHostedWorkspaceChangesInput;
+export const baseGetHostedWorkspaceChangesNextOutputSchema = getHostedWorkspaceChangesOutput;
+export const baseRefreshHostedWorkspaceChangesNextOutputSchema =
+  refreshHostedWorkspaceChangesOutput;
+export const baseGetHostedWorkspaceChangeFileNextSchema = getHostedWorkspaceChangeFileInput;
+export const baseGetHostedWorkspaceChangeFileNextOutputSchema = getHostedWorkspaceChangeFileOutput;
+export const baseGetHostedWorkspacePullRequestNextSchema = getHostedWorkspacePullRequestInput;
+export const baseGetHostedWorkspacePullRequestNextOutputSchema =
+  getHostedWorkspacePullRequestOutput;
+export const baseGetHostedWorkspacePullRequestFileNextSchema =
+  getHostedWorkspacePullRequestFileInput;
+export const baseGetHostedWorkspacePullRequestFileNextOutputSchema =
+  getHostedWorkspacePullRequestFileOutput;
+
+export const baseRefreshHostedWorkspacePullRequestNextSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+  })
+  .strict();
+
+export const baseRefreshHostedWorkspacePullRequestNextOutputSchema = z.looseObject({
+  workspaceId: cloudAgentWorktreeIdSchema,
+  pullRequest: z.looseObject({}).nullable(),
+  refresh: z.looseObject({
+    status: hostedWorkspacePullRequestRefreshStatusSchema,
+    retryAt: z.string().nullable(),
+  }),
+});
+
+export const baseGetHostedTurnResultNextSchema = z
+  .object({
+    sessionId: z.union([kiloSessionIdSchema, controlPlaneSessionIdSchema()]),
+    messageId: messageIdNextSchema.optional(),
+  })
+  .strict();
+
+export const baseGetHostedTurnResultNextOutputSchema = z.looseObject({
+  cloudAgentSessionId: controlPlaneSessionIdSchema(),
+  turn: z.looseObject({}).nullable(),
 });

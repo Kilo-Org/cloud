@@ -19,6 +19,7 @@ import {
   type CloudAgentNextClient,
   type GetSessionOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { rethrowHostedWorkspaceError } from '@/lib/cloud-agent-next/hosted-workspace-error';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
 import { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
@@ -130,6 +131,29 @@ import {
   cloudAgentGetAttachmentUploadUrlSchema,
   cloudAgentGetAttachmentDownloadUrlSchema,
   cloudAgentReleasePendingUploadsSchema,
+  baseListHostedWorkspacesNextSchema,
+  baseListHostedWorkspacesNextOutputSchema,
+  baseListHostedWorkspaceRepositoriesNextSchema,
+  baseListHostedWorkspaceRepositoriesNextOutputSchema,
+  baseGetHostedWorkspaceNextSchema,
+  baseGetHostedWorkspaceNextOutputSchema,
+  baseGetHostedWorkspaceStatusNextSchema,
+  baseGetHostedWorkspaceStatusNextOutputSchema,
+  baseGetHostedWorkspaceChangesNextSchema,
+  baseGetHostedWorkspaceChangesNextOutputSchema,
+  baseRefreshHostedWorkspaceChangesNextOutputSchema,
+  baseGetHostedWorkspaceChangeFileNextSchema,
+  baseGetHostedWorkspaceChangeFileNextOutputSchema,
+  baseGetHostedWorkspacePullRequestNextSchema,
+  baseGetHostedWorkspacePullRequestNextOutputSchema,
+  baseRefreshHostedWorkspacePullRequestNextSchema,
+  baseRefreshHostedWorkspacePullRequestNextOutputSchema,
+  baseGetHostedWorkspacePullRequestFileNextSchema,
+  baseGetHostedWorkspacePullRequestFileNextOutputSchema,
+  baseListHostedSessionsNextSchema,
+  baseListHostedSessionsNextOutputSchema,
+  baseGetHostedTurnResultNextSchema,
+  baseGetHostedTurnResultNextOutputSchema,
 } from './cloud-agent-next-schemas';
 import {
   generateCloudAgentAttachmentUploadUrl,
@@ -1911,4 +1935,148 @@ export const cloudAgentNextRouter = createTRPCRouter({
           }),
       })
     ),
+
+  listHostedWorkspaces: personalProcedure
+    .input(baseListHostedWorkspacesNextSchema)
+    .output(baseListHostedWorkspacesNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).listHostedWorkspaces(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  listHostedWorkspaceRepositories: personalProcedure
+    .input(baseListHostedWorkspaceRepositoriesNextSchema)
+    .output(baseListHostedWorkspaceRepositoriesNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).listHostedWorkspaceRepositories(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspace: personalProcedure
+    .input(baseGetHostedWorkspaceNextSchema)
+    .output(baseGetHostedWorkspaceNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspace(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspaceStatus: personalProcedure
+    .input(baseGetHostedWorkspaceStatusNextSchema)
+    .output(baseGetHostedWorkspaceStatusNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspaceStatus(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspaceChanges: personalProcedure
+    .input(baseGetHostedWorkspaceChangesNextSchema)
+    .output(baseGetHostedWorkspaceChangesNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspaceChanges(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  refreshHostedWorkspaceChanges: personalProcedure
+    .input(baseGetHostedWorkspaceChangesNextSchema)
+    .output(baseRefreshHostedWorkspaceChangesNextOutputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).refreshHostedWorkspaceChanges(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspaceChangeFile: personalProcedure
+    .input(baseGetHostedWorkspaceChangeFileNextSchema)
+    .output(baseGetHostedWorkspaceChangeFileNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspaceChangeFile(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspacePullRequest: personalProcedure
+    .input(baseGetHostedWorkspacePullRequestNextSchema)
+    .output(baseGetHostedWorkspacePullRequestNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspacePullRequest(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  refreshHostedWorkspacePullRequest: personalProcedure
+    .input(baseRefreshHostedWorkspacePullRequestNextSchema)
+    .output(baseRefreshHostedWorkspacePullRequestNextOutputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).refreshHostedWorkspacePullRequest(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspacePullRequestFile: personalProcedure
+    .input(baseGetHostedWorkspacePullRequestFileNextSchema)
+    .output(baseGetHostedWorkspacePullRequestFileNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspacePullRequestFile(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  listHostedSessions: personalProcedure
+    .input(baseListHostedSessionsNextSchema)
+    .output(baseListHostedSessionsNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).listHostedSessions(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedTurnResult: personalProcedure
+    .input(baseGetHostedTurnResultNextSchema)
+    .output(baseGetHostedTurnResultNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedTurnResult(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
 });

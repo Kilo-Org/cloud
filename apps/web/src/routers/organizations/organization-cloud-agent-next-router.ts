@@ -11,6 +11,7 @@ import {
   rethrowCloudAgentError,
   rethrowCloudAgentInterruptError,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { rethrowHostedWorkspaceError } from '@/lib/cloud-agent-next/hosted-workspace-error';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
 import { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
@@ -113,6 +114,27 @@ import {
   baseListPreviewServicesNextOutputSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
   cloudAgentReleasePendingUploadsSchema,
+  baseListHostedWorkspacesNextSchema,
+  baseListHostedWorkspacesNextOutputSchema,
+  baseListHostedWorkspaceRepositoriesNextSchema,
+  baseListHostedWorkspaceRepositoriesNextOutputSchema,
+  baseGetHostedWorkspaceNextSchema,
+  baseGetHostedWorkspaceNextOutputSchema,
+  baseGetHostedWorkspaceStatusNextSchema,
+  baseGetHostedWorkspaceStatusNextOutputSchema,
+  baseGetHostedWorkspaceChangesNextSchema,
+  baseGetHostedWorkspaceChangesNextOutputSchema,
+  baseRefreshHostedWorkspaceChangesNextOutputSchema,
+  baseGetHostedWorkspaceChangeFileNextSchema,
+  baseGetHostedWorkspaceChangeFileNextOutputSchema,
+  baseGetHostedWorkspacePullRequestNextSchema,
+  baseGetHostedWorkspacePullRequestNextOutputSchema,
+  baseRefreshHostedWorkspacePullRequestNextSchema,
+  baseRefreshHostedWorkspacePullRequestNextOutputSchema,
+  baseGetHostedWorkspacePullRequestFileNextSchema,
+  baseGetHostedWorkspacePullRequestFileNextOutputSchema,
+  baseListHostedSessionsNextSchema,
+  baseListHostedSessionsNextOutputSchema,
 } from '../cloud-agent-next-schemas';
 import { generateCloudAgentAttachmentUploadUrl } from '@/lib/r2/cloud-agent-attachments';
 import {
@@ -598,6 +620,65 @@ const ListGitLabRepositoriesInput = z.object({
 const ListBitbucketRepositoriesInput = z.object({
   organizationId: z.uuid(),
   forceRefresh: z.boolean().optional().default(false),
+});
+
+const HostedWorkspacesInput = baseListHostedWorkspacesNextSchema.extend({
+  organizationId: z.uuid(),
+});
+
+const GetHostedWorkspaceInput = baseGetHostedWorkspaceNextSchema.extend({
+  organizationId: z.uuid(),
+});
+
+const GetHostedWorkspaceStatusInput = z
+  .object({
+    workspaceId: baseGetHostedWorkspaceStatusNextSchema.shape.workspaceId,
+    organizationId: z.uuid(),
+  })
+  .strict();
+
+const GetHostedWorkspaceChangesInput = z
+  .object({
+    workspaceId: baseGetHostedWorkspaceChangesNextSchema.shape.workspaceId,
+    organizationId: z.uuid(),
+  })
+  .strict();
+
+const GetHostedWorkspaceChangeFileInput = z
+  .object({
+    workspaceId: baseGetHostedWorkspaceChangeFileNextSchema.shape.workspaceId,
+    path: baseGetHostedWorkspaceChangeFileNextSchema.shape.path,
+    scope: baseGetHostedWorkspaceChangeFileNextSchema.shape.scope,
+    expectedRevision: baseGetHostedWorkspaceChangeFileNextSchema.shape.expectedRevision,
+    organizationId: z.uuid(),
+  })
+  .strict();
+
+const GetHostedWorkspacePullRequestInput = z
+  .object({
+    workspaceId: baseGetHostedWorkspacePullRequestNextSchema.shape.workspaceId,
+    organizationId: z.uuid(),
+  })
+  .strict();
+
+const RefreshHostedWorkspacePullRequestInput = z
+  .object({
+    workspaceId: baseRefreshHostedWorkspacePullRequestNextSchema.shape.workspaceId,
+    organizationId: z.uuid(),
+  })
+  .strict();
+
+const GetHostedWorkspacePullRequestFileInput = z
+  .object({
+    workspaceId: baseGetHostedWorkspacePullRequestFileNextSchema.shape.workspaceId,
+    path: baseGetHostedWorkspacePullRequestFileNextSchema.shape.path,
+    expectedHeadSha: baseGetHostedWorkspacePullRequestFileNextSchema.shape.expectedHeadSha,
+    organizationId: z.uuid(),
+  })
+  .strict();
+
+const ListHostedSessionsInput = baseListHostedSessionsNextSchema.extend({
+  organizationId: z.uuid(),
 });
 
 /** Counts a path refusal from the raw request, then lets the input parse refuse it. */
@@ -2386,4 +2467,218 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           }),
       })
     ),
+
+  listHostedWorkspaces: organizationMemberProcedure
+    .input(HostedWorkspacesInput)
+    .output(baseListHostedWorkspacesNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).listHostedWorkspaces({
+          limit: input.limit,
+          sessionLimit: input.sessionLimit,
+          ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+          ...(input.repositoryUrl === undefined ? {} : { repositoryUrl: input.repositoryUrl }),
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  listHostedWorkspaceRepositories: organizationMemberProcedure
+    .input(baseListHostedWorkspaceRepositoriesNextSchema)
+    .output(baseListHostedWorkspaceRepositoriesNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).listHostedWorkspaceRepositories(input);
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspace: organizationMemberProcedure
+    .input(GetHostedWorkspaceInput)
+    .output(baseGetHostedWorkspaceNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspace({
+          workspaceId: input.workspaceId,
+          sessionLimit: input.sessionLimit,
+          ...(input.sessionCursor === undefined ? {} : { sessionCursor: input.sessionCursor }),
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspaceStatus: organizationMemberProcedure
+    .input(GetHostedWorkspaceStatusInput)
+    .output(baseGetHostedWorkspaceStatusNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspaceStatus({
+          ...rest,
+          kilocodeOrganizationId: organizationId,
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspaceChanges: organizationMemberProcedure
+    .input(GetHostedWorkspaceChangesInput)
+    .output(baseGetHostedWorkspaceChangesNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspaceChanges({
+          ...rest,
+          kilocodeOrganizationId: organizationId,
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  refreshHostedWorkspaceChanges: organizationMemberProcedure
+    .input(GetHostedWorkspaceChangesInput)
+    .output(baseRefreshHostedWorkspaceChangesNextOutputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).refreshHostedWorkspaceChanges({
+          ...rest,
+          kilocodeOrganizationId: organizationId,
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspaceChangeFile: organizationMemberProcedure
+    .input(GetHostedWorkspaceChangeFileInput)
+    .output(baseGetHostedWorkspaceChangeFileNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspaceChangeFile({
+          ...rest,
+          kilocodeOrganizationId: organizationId,
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspacePullRequest: organizationMemberProcedure
+    .input(GetHostedWorkspacePullRequestInput)
+    .output(baseGetHostedWorkspacePullRequestNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspacePullRequest({
+          ...rest,
+          kilocodeOrganizationId: organizationId,
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  refreshHostedWorkspacePullRequest: organizationMemberProcedure
+    .input(RefreshHostedWorkspacePullRequestInput)
+    .output(baseRefreshHostedWorkspacePullRequestNextOutputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).refreshHostedWorkspacePullRequest({
+          workspaceId: input.workspaceId,
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  getHostedWorkspacePullRequestFile: organizationMemberProcedure
+    .input(GetHostedWorkspacePullRequestFileInput)
+    .output(baseGetHostedWorkspacePullRequestFileNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).getHostedWorkspacePullRequestFile({
+          ...rest,
+          kilocodeOrganizationId: organizationId,
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
+
+  listHostedSessions: organizationMemberProcedure
+    .input(ListHostedSessionsInput)
+    .output(baseListHostedSessionsNextOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      try {
+        return await createCloudAgentNextClient(authToken).listHostedSessions({
+          limit: input.limit,
+          ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        });
+      } catch (error) {
+        rethrowHostedWorkspaceError(error);
+      }
+    }),
 });

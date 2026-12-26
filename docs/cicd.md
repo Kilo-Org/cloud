@@ -86,16 +86,16 @@ because a filtered fetch turns the checkout into a partial clone that the local
 `file://` clone the scanner uses cannot lazily fetch from.
 
 An entry's selection is not guaranteed to be a superset of an earlier entry's.
-Related web-test mode selects only the cumulative web source files plus the
-guard tests, so a file that forced full web mode alone but is ignored in a
-related batch does not bring the full mode back: this is limited to neutral
-files outside the web source roots (`apps/web/src/`, `packages/web-shared/src/`,
-`apps/ai-gateway/src/`), which are not web test behaviour, and files in the
-graph-verified web-disjoint workspaces, which web Jest does not read. The
-cloud-agent-next targeted mode similarly runs only the named leaf test files
-beside files in its graph-verified disjoint workspaces; any other file fails
-closed to the full mode. Narrow test modes do not combine, so a one-component
-web entry followed by a `services/cloud-agent-next` entry runs all web shards.
+Related web-test mode obeys one rule: a changed file is ignored only when it
+alone selects no web test run. A neutral file that alone matches the web-test
+gate filter keeps full mode beside a web source, neutral files outside that
+filter stay related with the file-reading guard suites in `web_test_files`, and
+graph-verified web-disjoint workspaces remain ignored because web Jest does not
+read them. The cloud-agent-next targeted mode similarly runs only the named
+leaf test files beside files in its graph-verified disjoint workspaces; any
+other file fails closed to the full mode. Narrow test modes do not combine, so
+a one-component web entry followed by a `services/cloud-agent-next` entry runs
+all web shards.
 
 ## Aggregators
 

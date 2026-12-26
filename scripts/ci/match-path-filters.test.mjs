@@ -3,7 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { DEPENDENCY_INPUTS, relativeReferences, workspaceDirs } from '../affected-workspaces.mjs';
+import {
+  DEPENDENCY_INPUTS,
+  isNeutral,
+  relativeReferences,
+  workspaceDirs,
+} from '../affected-workspaces.mjs';
 
 import {
   CAN_DISJOINT_PREFIXES,
@@ -288,7 +293,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   ]);
 });
 
-test('a neutral file under a web source root alone keeps full web tests', () => {
+test('a neutral file matching the web test filter alone keeps full web tests', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/scripts/mcp-catalog/skill-template.md'],
@@ -300,7 +305,7 @@ test('a neutral file under a web source root alone keeps full web tests', () => 
   }
 });
 
-test('a neutral file under a web source root cannot narrow web tests beside a web source', () => {
+test('a neutral file matching the web test filter cannot narrow web tests beside a web source', () => {
   const neutralFiles = [
     'apps/web/src/scripts/mcp-catalog/skill-template.md',
     'packages/web-shared/src/README.md',
@@ -319,7 +324,7 @@ test('a neutral file under a web source root cannot narrow web tests beside a we
   }
 });
 
-test('a neutral file outside the web source roots keeps related web tests', () => {
+test('a neutral file outside the web test filter keeps related web tests', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['README.md', 'apps/web/src/components/X.tsx'],
@@ -331,6 +336,84 @@ test('a neutral file outside the web source roots keeps related web tests', () =
       'apps/web/src/components/X.tsx',
       ...WEB_SOURCE_GUARD_TESTS,
     ]);
+  }
+});
+
+test('a doc file alone keeps full web tests', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['docs/kfactory-operations.md'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+  }
+});
+
+test('a doc file beside a web source keeps the doc-reading suite in related mode', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['docs/kfactory-operations.md', 'apps/web/src/components/X.tsx'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.ok(
+      JSON.parse(out.web_test_files).includes(
+        'apps/web/src/lib/kfactory/local-planning-skill.test.ts'
+      ),
+      eventName
+    );
+  }
+});
+
+test('the MCP skill doc beside a web source keeps the skill-reading suite in related mode', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['.kilo/skills/kilo-mcp/SKILL.md', 'apps/web/src/components/X.tsx'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.ok(
+      JSON.parse(out.web_test_files).includes('apps/web/src/scripts/mcp-catalog/skill.test.ts'),
+      eventName
+    );
+  }
+});
+
+test('a neutral file beside a web source is full whenever it alone starts web tests', () => {
+  const filters = loadFilters();
+  const startsWebTestsAlone = file =>
+    filters.kilocode_backend.some(pattern => matchesFilterPattern(file, pattern));
+  const neutralPaths = [
+    'README.md',
+    'docs/notes.md',
+    'docs/kfactory-operations.md',
+    'docs/kfactory-examples/x.json',
+    '.kilo/skills/kilo-mcp/SKILL.md',
+    'packages/usage-contracts/routing-metadata.md',
+    'apps/web/src/README.md',
+    'apps/web/src/scripts/mcp-catalog/README.md',
+    'packages/web-shared/README.md',
+    'apps/ai-gateway/src/README.md',
+    'packages/notifications/README.md',
+    'tools/lib/README.md',
+    'packages/trpc/README.md',
+    'apps/web/README.md',
+  ];
+  for (const file of neutralPaths) {
+    assert.equal(isNeutral(file), true, file);
+    const expected = startsWebTestsAlone(file) ? 'full' : 'related';
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({
+        changedFiles: [file, 'apps/web/src/components/X.tsx'],
+        baseValid: true,
+        eventName,
+      });
+      assert.equal(out.web_test_mode, expected, `${file} (${eventName})`);
+    }
   }
 });
 

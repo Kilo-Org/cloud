@@ -41,14 +41,12 @@ const RELATED_WEB_ROOTS = [
   /^apps\/ai-gateway\/src\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/,
 ];
 
-// Roots whose files can be read as web test behaviour even when their
-// extension is neutral (for example apps/web/src/scripts/mcp-catalog/skill-template.md).
-// A neutral file inside one of these roots alone selects the full web suite,
-// so pairing it with a web source file must not narrow to related tests.
-const WEB_BEHAVIOUR_ROOTS = ['apps/web/src/', 'packages/web-shared/src/', 'apps/ai-gateway/src/'];
-
-const isNeutralOutsideWebBehaviour = file =>
-  isNeutral(file) && !WEB_BEHAVIOUR_ROOTS.some(prefix => file.startsWith(prefix));
+// Whether changing this file alone would select the web-test job through the
+// same path filter evaluation the workflow uses for that gate (kilocode_backend).
+// A neutral file that alone starts web tests must not be ignored beside a web
+// source file, or the batch would narrow to related mode and skip its readers.
+const selectsWebTestsAlone = (file, filters) =>
+  (filters.kilocode_backend ?? []).some(pattern => matchesFilterPattern(file, pattern));
 
 // Shared web roots where --findRelatedTests typically matches 50-400 suites:
 // 16 shards keeps per-shard work fast while cutting jobs/slot-seconds 2.25x vs 36 full shards.
@@ -68,6 +66,7 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'apps/web/src/lib/cloud-agent-next/websocket-manager.test.ts',
   'apps/web/src/lib/cron-auth.test.ts',
   'apps/web/src/lib/email-literal-guardrail.test.ts',
+  'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
   'apps/web/src/lib/kfactory/route-layout.test.ts',
   'apps/web/src/lib/spend-writer-audit.test.ts',
   'apps/web/src/lib/auth/kilo-token-signing-boundary.test.ts',
@@ -78,6 +77,7 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
   'apps/web/src/routers/admin/support-access-router.test.ts',
   'apps/web/src/routers/trpc-parity-manifest.test.ts',
+  'apps/web/src/scripts/mcp-catalog/skill.test.ts',
   'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
@@ -291,7 +291,7 @@ export function evaluateFilters({
     changedFiles.every(
       file =>
         RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) ||
-        isNeutralOutsideWebBehaviour(file) ||
+        (isNeutral(file) && !selectsWebTestsAlone(file, filters)) ||
         isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
 

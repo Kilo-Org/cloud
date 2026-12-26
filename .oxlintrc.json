@@ -14,6 +14,10 @@
     {
       "name": "service-fetch-deadline",
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
+    },
+    {
+      "name": "query-retry-error",
+      "specifier": "./tools/oxlint/query-retry-error/index.ts"
     }
   ],
   "options": {
@@ -267,6 +271,28 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // React Query retry predicates must delegate canonical non-retryable tRPC
+      // error code handling to the shared helper instead of checking a partial
+      // subset. Tests, fixtures, and the three pre-existing legacy sites stay off.
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts",
+        "apps/web/src/components/security-agent/SecurityAuditReportPage.tsx",
+        "apps/web/src/app/**/requests/WebhookRequestLogs.tsx",
+        "apps/web/src/components/code-reviews/CodeReviewStreamView.tsx"
+      ],
+      "rules": {
+        "query-retry-error/require-canonical-non-retryable-codes": "error"
       }
     },
     {

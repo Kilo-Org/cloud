@@ -1,14 +1,19 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_agents,
+  agent_environment_profiles,
   type AgentEnvironmentProfileAgent,
 } from '@kilocode/db/schema';
 import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
-import { and, eq, count } from 'drizzle-orm';
+import { and, eq, count, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildOwnershipCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_PROFILE_AGENTS,
   MAX_AGENT_NAME_LENGTH,
@@ -35,6 +40,13 @@ export {
 export type { AgentCreateInput, AgentUpdateInput };
 
 type AgentWriteTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
+
+// Static join predicate: the two tables never change, so build it once instead
+// of reallocating the same SQL expression on every profile-agents read.
+const profileAgentsJoinCondition = eq(
+  agent_environment_profile_agents.profile_id,
+  agent_environment_profiles.id
+);
 
 function toResponse(row: AgentEnvironmentProfileAgent): ProfileAgentResponse {
   // Parse rather than cast so a malformed stored row surfaces as a clear
@@ -105,14 +117,48 @@ export async function listAgentsForProfile(
  * The new-session role picker and the session's active-profile chip map custom
  * modes from these agents only; reading the whole profile for them transfers
  * every skill's markdown and companion files for nothing.
+ *
+ * Ownership and the agent rows are resolved by one LEFT JOIN: an accessible
+ * profile with no agents yields a single row with no agent columns, while an
+ * absent or unowned profile yields no rows and throws `NOT_FOUND`. When the
+ * owner is an organization and `personalUserId` is supplied, the profile may
+ * also belong to that user, so an org-context session can read a personal
+ * profile without an extra ownership lookup.
  */
 export async function getProfileAgents(
   db: WorkerDb,
   profileId: string,
-  owner: ProfileOwner
+  owner: ProfileOwner,
+  options: { personalUserId?: string } = {}
 ): Promise<ProfileAgentResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listAgentsForProfile(db, profileId);
+  const ownership =
+    owner.type === 'organization' && options.personalUserId !== undefined
+      ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${options.personalUserId})`
+      : buildOwnershipCondition(owner);
+  const profileAndOwnership = sql`${agent_environment_profiles.id} = ${profileId} AND ${ownership}`;
+
+  const rows = await db
+    .select()
+    .from(agent_environment_profiles)
+    .leftJoin(agent_environment_profile_agents, profileAgentsJoinCondition)
+    .where(profileAndOwnership)
+    .orderBy(agent_environment_profile_agents.slug);
+
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const agents: ProfileAgentResponse[] = [];
+  for (const row of rows) {
+    const agent = row.agent_environment_profile_agents;
+    if (agent) {
+      agents.push(toResponse(agent));
+    }
+  }
+  return agents;
 }
 
 export async function createAgent(

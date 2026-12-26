@@ -363,6 +363,9 @@ export function invalidateAgentProfileSection(
     }
     case 'agents': {
       void queryClient.invalidateQueries(trpc.agents.queryFilter(input));
+      // A personal profile's agents can also be cached under an organization
+      // context that requested the personal fallback for this profile.
+      void queryClient.invalidateQueries(trpc.agents.queryFilter({ profileId }));
       return;
     }
     default: {

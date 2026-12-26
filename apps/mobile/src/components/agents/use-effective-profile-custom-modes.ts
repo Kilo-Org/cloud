@@ -22,8 +22,9 @@ export type EffectiveProfileCustomModes = {
  * personal context uses the first `list` row with `isDefault`; org context uses
  * `listCombined.effectiveDefaultId`. An explicit `profileId` (the session's own
  * recorded or bound profile) wins, so an in-session role picker offers that
- * profile's agents rather than the context default's. A failed or missing
- * profile degrades to empty custom options (built-ins only), matching web.
+ * profile's agents rather than the context default's and reads them immediately
+ * without the context lookup. A failed or missing profile degrades to empty
+ * custom options (built-ins only), matching web.
  */
 export function useEffectiveProfileCustomModes(
   organizationId?: string,
@@ -38,13 +39,16 @@ export function useEffectiveProfileCustomModes(
   const trpc = useTRPC();
   const enabled = options.enabled ?? true;
 
+  // An explicit `profileId` already names the profile, so neither list read is
+  // needed: the agents procedure verifies ownership and, in an organization
+  // context, may also resolve the caller's personal profile in one request.
   const list = useQuery(
-    trpc.agentProfiles.list.queryOptions({}, { enabled: enabled && !organizationId })
+    trpc.agentProfiles.list.queryOptions({}, { enabled: enabled && !organizationId && !profileId })
   );
   const listCombined = useQuery(
     trpc.agentProfiles.listCombined.queryOptions(
       { organizationId: organizationId ?? '' },
-      { enabled: enabled && Boolean(organizationId) }
+      { enabled: enabled && Boolean(organizationId) && !profileId }
     )
   );
 
@@ -53,38 +57,20 @@ export function useEffectiveProfileCustomModes(
     : (list.data?.find(profile => profile.isDefault)?.id ?? null);
   const targetProfileId = profileId ?? effectiveId;
 
-  // Scope the read by the profile's own owner. In an org context the combined
-  // read carries both buckets, so a personal profile referenced from a session
-  // is fetched without the organization id, exactly as an org profile is
-  // fetched with it.
-  const isOrgProfile =
-    Boolean(targetProfileId) &&
-    Boolean(organizationId) &&
-    (listCombined.data?.orgProfiles.some(profile => profile.id === targetProfileId) ?? false);
-  const getOrg = isOrgProfile ? organizationId : undefined;
-
-  // An explicit `profileId` can enable the read before the combined read has
-  // resolved, so its owner is not yet known. Firing then without the
-  // organization id resolves the personal owner and throws `Profile not found`
-  // for an org profile, projecting an empty role list until the query re-keys.
-  // Gate the read on the ownership lookup; a personal context has no such
-  // lookup and is always resolved.
-  const ownershipResolved = !organizationId || listCombined.data !== undefined;
-
-  const agentsQuery = useAgentProfileAgents(
-    targetProfileId ?? '',
-    getOrg,
-    enabled && Boolean(targetProfileId) && ownershipResolved
-  );
+  const agentsQuery = useAgentProfileAgents(targetProfileId ?? '', organizationId, {
+    enabled: enabled && Boolean(targetProfileId),
+    includePersonal: Boolean(organizationId),
+  });
 
   // A held caller sees no profile agents until its scope resolves, matching the
   // context read it also holds.
   const profileAgents = enabled ? visibleProfileAgents(agentsQuery.data ?? []) : [];
   const customOptions = dedupeCustomModeOptions(customModeOptionsFromProfileAgents(profileAgents));
-  // True once the profile's agent list is known: the context lookup answered
-  // and the selected profile (if any) loaded. A failed read is not settled.
+  // True once the selected profile's agent list is known. An explicit
+  // `profileId` needs no context lookup; otherwise the context lookup answers
+  // first. A failed read is not settled.
   const contextResolved =
-    enabled && (organizationId ? listCombined.isSuccess : Boolean(profileId) || list.isSuccess);
+    enabled && (Boolean(profileId) || (organizationId ? listCombined.isSuccess : list.isSuccess));
   const settled = contextResolved && (!targetProfileId || agentsQuery.isSuccess);
 
   return {

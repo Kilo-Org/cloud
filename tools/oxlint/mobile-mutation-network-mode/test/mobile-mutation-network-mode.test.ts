@@ -67,11 +67,11 @@ test('reports mutations without an explicit networkMode', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 9);
+  assert.equal(expected.length, 13);
   assert.equal(exitCode, 1);
 });
 
-test('accepts explicit modes, MUTATE_WHILE_OFFLINE, derived options, and unrelated calls', async () => {
+test('accepts offline-settling modes, MUTATE_WHILE_OFFLINE, derived options, and unrelated calls', async () => {
   const { exitCode, stdout } = await runOxlint('valid.ts');
   const report = JSON.parse(stdout) as OxlintOutput;
 

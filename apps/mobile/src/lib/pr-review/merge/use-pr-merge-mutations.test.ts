@@ -465,6 +465,21 @@ describe('useMergePullRequestMutation (P0-B-08 wiring)', () => {
     });
   });
 
+  it('onSuccess fires the cache refresh without pinning the mutation settle on a paused refetch', () => {
+    invalidateQueriesMock.mockReturnValue(new Promise<never>(() => undefined));
+    useMergePullRequestMutation(REF);
+
+    const result = lastCapturedOptions?.onSuccess?.(
+      { merged: true, sha: INPUT.expectedHeadSha, branchDeleted: false },
+      INPUT
+    );
+
+    expect(result).toBeUndefined();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+  });
+
   it('fire-and-forget refreshes the overview and files when the merge fails', () => {
     useMergePullRequestMutation(REF);
     lastCapturedOptions?.onError?.(new Error('boom'), INPUT);
@@ -749,6 +764,18 @@ describe('useEnableAutoMergeMutation (s6 provider arms)', () => {
     });
   });
 
+  it('enable onSuccess does not return the overview refetch promise', () => {
+    invalidateQueriesMock.mockReturnValue(new Promise<never>(() => undefined));
+    useEnableAutoMergeMutation(REF);
+
+    const result = lastCapturedOptions?.onSuccess?.({ enabled: true }, undefined);
+
+    expect(result).toBeUndefined();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+  });
+
   it('gitlab: enable onSuccess invalidates only the MR overview cache', async () => {
     scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
     useEnableAutoMergeMutation(GITLAB_REF);
@@ -787,6 +814,18 @@ describe('useDisableAutoMergeMutation (auto-merge overview invalidation)', () =>
     await lastCapturedOptions?.onSuccess?.({}, undefined);
 
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+  });
+
+  it('disable onSuccess does not return the overview refetch promise', () => {
+    invalidateQueriesMock.mockReturnValue(new Promise<never>(() => undefined));
+    useDisableAutoMergeMutation(REF);
+
+    const result = lastCapturedOptions?.onSuccess?.({}, undefined);
+
+    expect(result).toBeUndefined();
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest', REF],
     });
@@ -861,6 +900,23 @@ describe('useUpdateBranchMutation (github-only arm)', () => {
         'listChecks',
         { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
       ],
+    });
+  });
+
+  it('update-branch onSuccess fires the refresh without returning the refetch promise', () => {
+    invalidateQueriesMock.mockReturnValue(new Promise<never>(() => undefined));
+    useUpdateBranchMutation({ platform: 'github', ...REF });
+
+    const result = updateBranchOptions?.onSuccess?.(undefined, {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      expectedHeadSha: INPUT.expectedHeadSha,
+    });
+
+    expect(result).toBeUndefined();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
     });
   });
 

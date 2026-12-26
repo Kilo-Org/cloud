@@ -31,7 +31,6 @@ const networkMode = { networkMode: 'always' } as const;
 const conditionalCallbacks = flag ? { networkMode: callbacks.networkMode } : callbacks;
 
 export const always = useMutation({ networkMode: 'always', mutationFn });
-export const online = useMutation({ networkMode: 'online', mutationFn });
 export const offlineFirst = useMutation({ networkMode: 'offlineFirst', mutationFn });
 export const settleSpread = useMutation({ ...MUTATE_WHILE_OFFLINE, mutationFn });
 export const mutationOptionsCall = useMutation(
@@ -44,10 +43,33 @@ export const helperCall = useMutation(trpc.item.update.mutationOptions(helperCal
 export const blockHelperCall = useMutation(blockHelper());
 export const localNetworkModeSpread = useMutation({ ...networkMode, mutationFn });
 export const conditionalOption = useMutation({
-  ...(flag ? { networkMode: 'always' } : { networkMode: 'online' }),
+  ...(flag ? { networkMode: 'always' } : { networkMode: 'offlineFirst' }),
   mutationFn,
 });
 export const conditionalBinding = useMutation(conditionalCallbacks);
+
+const callbacksWithoutMode = { onError: () => {} };
+export const preservedAfterKnownSpread = useMutation({
+  networkMode: 'always',
+  ...callbacksWithoutMode,
+  mutationFn,
+});
+
+const earlyReturnHelper = (shouldUse: boolean) => {
+  if (shouldUse) {
+    return { networkMode: 'always', mutationFn };
+  }
+  return { networkMode: 'always', mutationFn };
+};
+export const earlyReturnHelperCall = useMutation(earlyReturnHelper(flag));
+
+const throwingBranchHelper = (shouldReturn: boolean) => {
+  if (shouldReturn) {
+    return { networkMode: 'always', mutationFn };
+  }
+  throw new Error('nothing to return');
+};
+export const throwingBranchHelperCall = useMutation(throwingBranchHelper(flag));
 export const wrapped = useMutation(
   withOrganization(trpc.item.update.mutationOptions(callbacks), 'org')
 );
@@ -58,5 +80,45 @@ export const typeOnly = typeOnlyUseMutation({ mutationFn });
 
 export function shadowed() {
   const useMutation = (options: Record<string, unknown>) => options;
+  return useMutation({ mutationFn });
+}
+
+export function shadowedInCatch() {
+  try {
+    throw new Error('caught');
+  } catch (useMutation) {
+    return (useMutation as (options: Record<string, unknown>) => unknown)({ mutationFn });
+  }
+}
+
+export function shadowedInForOf(handlers: Array<(options: Record<string, unknown>) => unknown>) {
+  for (const useMutation of handlers) {
+    useMutation({ mutationFn });
+  }
+}
+
+export function shadowedInSwitchCase(
+  value: number,
+  handler: (options: Record<string, unknown>) => unknown
+) {
+  switch (value) {
+    case 1:
+      const useMutation = handler;
+      return useMutation({ mutationFn });
+    default:
+      return null;
+  }
+}
+
+export const shadowedNamedFunctionExpression = function useMutation(
+  options: Record<string, unknown>
+) {
+  return useMutation(options);
+};
+
+export function shadowedHoistedVar(shouldAssign: boolean) {
+  if (shouldAssign) {
+    var useMutation = (options: Record<string, unknown>) => options;
+  }
   return useMutation({ mutationFn });
 }

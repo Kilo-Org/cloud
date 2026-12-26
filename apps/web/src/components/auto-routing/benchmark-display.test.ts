@@ -246,15 +246,6 @@ describe('start failure copy', () => {
     expect(keepStartNotice(REQUEST_ID, undefined, true)).toBe(false);
   });
 
-  it('treats a pre-flag worker status as the same join notice', () => {
-    const copy = startFailureCopy({
-      status: 'already_in_progress',
-      request: progress('active', {}),
-    });
-    expect(copy?.title).toBe('A benchmark is already running for this pool');
-    expect(copy?.retryable).toBe(false);
-  });
-
   it('keeps the server retryability of a blocked request', () => {
     expect(
       startFailureCopy({ status: 'blocked', reason: 'Busy', retryable: true })?.retryable

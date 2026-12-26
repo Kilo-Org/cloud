@@ -68,3 +68,17 @@ export function nonConstraintProperties(error: { detail?: string; message?: stri
     error.message?.includes('already connected') === true
   );
 }
+
+export function directCauseMemberChain(error: {
+  cause?: { constraint?: string; message?: string };
+}): boolean {
+  return (
+    error.cause?.constraint === 'UQ_platform_integrations_slack_platform_inst' ||
+    (error.cause?.message ?? '').includes('UQ_platform_integrations_slack_platform_inst')
+  );
+}
+
+export function wrappedCauseMemberChain(error: { cause?: { constraint?: string } }): boolean {
+  const constraint = error.cause?.constraint ?? null;
+  return constraint === 'UQ_platform_integrations_slack_platform_inst';
+}

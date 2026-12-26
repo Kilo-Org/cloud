@@ -73,3 +73,35 @@ export function messageImportedConstant(error: { message?: string }): boolean {
 export function messageTemplate(error: { message?: string }): boolean {
   return error.message?.includes(`UQ_platform_integrations_${'local'}`) ?? false; // reported
 }
+
+export function wrappedOrConstraint(error: DbError): boolean {
+  const constraint = error?.constraint ?? null;
+  return constraint === 'UQ_platform_integrations_linear_platform_inst'; // reported
+}
+
+export function wrappedLogicalOrConstraint(error: DbError): boolean {
+  const constraint = error.constraint || null;
+  return constraint === 'UQ_platform_integrations_linear_platform_inst'; // reported
+}
+
+export function wrappedConditionalConstraint(error: DbError, flag: boolean): boolean {
+  const constraint = flag ? error.constraint : null;
+  return constraint === 'UQ_platform_integrations_linear_platform_inst'; // reported
+}
+
+export function wrappedMessageCall(error: { message?: string }): boolean {
+  return (error.message ?? '').includes('UQ_platform_integrations_'); // reported
+}
+
+export function logicalOrMessageCall(error: { message?: string }): boolean {
+  return (error.message || '').includes('UQ_platform_integrations_'); // reported
+}
+
+export function conditionalMessageCall(error: { message?: string }, flag: boolean): boolean {
+  return (flag ? error.message : '').includes('UQ_platform_integrations_'); // reported
+}
+
+export function wrappedMessageEquality(error: { message?: string }): boolean {
+  const message = error.message ?? '';
+  return message === 'duplicate key UQ_platform_integrations_'; // reported
+}

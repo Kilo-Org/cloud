@@ -343,11 +343,6 @@ function argumentExpression(
   return argument as ESTree.Expression;
 }
 
-function isUniqueIndexMember(expression: ESTree.Expression, property: string): boolean {
-  const target = unwrap(expression);
-  return target.type === 'MemberExpression' && memberPropertyName(target) === property;
-}
-
 function isCauseChainHelperCall(expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
   if (target.type !== 'CallExpression') return false;
@@ -522,6 +517,18 @@ function propertyAccessInfo(
   if (target.type === 'MemberExpression' && memberPropertyName(target) === property) {
     return { source: target.object as ESTree.Expression, property };
   }
+  if (target.type === 'LogicalExpression') {
+    return (
+      propertyAccessInfo(sourceCode, target.left, property, new Set(visited)) ??
+      propertyAccessInfo(sourceCode, target.right, property, new Set(visited))
+    );
+  }
+  if (target.type === 'ConditionalExpression') {
+    return (
+      propertyAccessInfo(sourceCode, target.consequent, property, new Set(visited)) ??
+      propertyAccessInfo(sourceCode, target.alternate, property, new Set(visited))
+    );
+  }
   if (target.type !== 'Identifier') return null;
   const variable = resolveVariable(sourceCode, target);
   if (variable === null || visited.has(variable)) return null;
@@ -560,6 +567,7 @@ function isCauseInspectedExpression(
 ): boolean {
   let current = unwrap(expression);
   while (current.type === 'MemberExpression') {
+    if (memberPropertyName(current) === 'cause') return true;
     current = unwrap(current.object as ESTree.Expression);
   }
   if (current.type === 'Identifier') {

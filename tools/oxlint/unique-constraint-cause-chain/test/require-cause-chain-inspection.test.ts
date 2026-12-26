@@ -67,7 +67,7 @@ test('reports top-level unique-constraint checks without cause-chain inspection'
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 15);
+  assert.equal(expected.length, 22);
   assert.equal(exitCode, 1);
 });
 

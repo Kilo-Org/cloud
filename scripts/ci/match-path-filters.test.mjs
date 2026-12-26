@@ -288,6 +288,52 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   ]);
 });
 
+test('a neutral file under a web source root alone keeps full web tests', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/scripts/mcp-catalog/skill-template.md'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+  }
+});
+
+test('a neutral file under a web source root cannot narrow web tests beside a web source', () => {
+  const neutralFiles = [
+    'apps/web/src/scripts/mcp-catalog/skill-template.md',
+    'packages/web-shared/src/README.md',
+    'apps/ai-gateway/src/README.md',
+  ];
+  for (const neutral of neutralFiles) {
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({
+        changedFiles: [neutral, 'apps/web/src/components/X.tsx'],
+        baseValid: true,
+        eventName,
+      });
+      assert.equal(out.web_test_mode, 'full', `${neutral} (${eventName})`);
+      assert.deepEqual(JSON.parse(out.web_test_files), [], `${neutral} (${eventName})`);
+    }
+  }
+});
+
+test('a neutral file outside the web source roots keeps related web tests', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['README.md', 'apps/web/src/components/X.tsx'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/components/X.tsx',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
+  }
+});
+
 test('browser ACL and firewall rule filters match their inputs and not docs', () => {
   const cases = [
     [

@@ -41,6 +41,19 @@ const RELATED_WEB_ROOTS = [
   /^apps\/ai-gateway\/src\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/,
 ];
 
+// Roots whose files can be read as web test behaviour even when their
+// extension is neutral (for example apps/web/src/scripts/mcp-catalog/skill-template.md).
+// A neutral file inside one of these roots alone selects the full web suite,
+// so pairing it with a web source file must not narrow to related tests.
+const WEB_BEHAVIOUR_ROOTS = [
+  'apps/web/src/',
+  'packages/web-shared/src/',
+  'apps/ai-gateway/src/',
+];
+
+const isNeutralOutsideWebBehaviour = file =>
+  isNeutral(file) && !WEB_BEHAVIOUR_ROOTS.some(prefix => file.startsWith(prefix));
+
 // Shared web roots where --findRelatedTests typically matches 50-400 suites:
 // 16 shards keeps per-shard work fast while cutting jobs/slot-seconds 2.25x vs 36 full shards.
 const SHARDED_RELATED_WEB_PATTERNS = ['apps/web/src/lib/**', 'packages/web-shared/src/**'];
@@ -282,7 +295,7 @@ export function evaluateFilters({
     changedFiles.every(
       file =>
         RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) ||
-        isNeutral(file) ||
+        isNeutralOutsideWebBehaviour(file) ||
         isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
 

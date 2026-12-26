@@ -85,9 +85,17 @@ Secret scanning falls back to the full-history scan, and its step sets
 because a filtered fetch turns the checkout into a partial clone that the local
 `file://` clone the scanner uses cannot lazily fetch from.
 
-The cost is the union of the per-entry selections, which is a lower bound:
-narrow test modes do not combine, so a one-component web entry followed by a
-`services/cloud-agent-next` entry runs all web shards.
+An entry's selection is not guaranteed to be a superset of an earlier entry's.
+Related web-test mode selects only the cumulative web source files plus the
+guard tests, so a file that forced full web mode alone but is ignored in a
+related batch does not bring the full mode back: this is limited to neutral
+files outside the web source roots (`apps/web/src/`, `packages/web-shared/src/`,
+`apps/ai-gateway/src/`), which are not web test behaviour, and files in the
+graph-verified web-disjoint workspaces, which web Jest does not read. The
+cloud-agent-next targeted mode similarly runs only the named leaf test files
+beside files in its graph-verified disjoint workspaces; any other file fails
+closed to the full mode. Narrow test modes do not combine, so a one-component
+web entry followed by a `services/cloud-agent-next` entry runs all web shards.
 
 ## Aggregators
 

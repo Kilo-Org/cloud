@@ -1,5 +1,10 @@
 declare function memo<T>(component: T): T;
 declare function forwardRef<T>(component: T): T;
+declare const React: {
+  readonly memo: <T>(component: T) => T;
+  readonly forwardRef: <T>(component: T) => T;
+};
+declare const flag: boolean;
 
 export const ModuleArrow = () => <span>module arrow</span>;
 
@@ -10,6 +15,12 @@ export function ModuleFunction() {
 export const ModuleMemo = memo(() => <span>memo</span>);
 
 export const ModuleForwardRef = forwardRef(() => <span>forward ref</span>);
+
+export const ModuleReactMemo = React.memo(() => <span>react memo</span>);
+
+export const ModuleReactForwardRef = React.forwardRef(() => <span>react forward ref</span>);
+
+export const Inner = () => <span>module inner</span>;
 
 export function OuterWithUnusedNested() {
   const NotRendered = () => <span>never rendered</span>;
@@ -35,7 +46,18 @@ export function OuterWithShadowedLocal() {
   return render();
 }
 
-export function OuterWithNestedMemo() {
-  const Wrapped = memo(() => <span>wrapped</span>);
-  return <Wrapped />;
+export function OuterWithBlockLocalNotVisible() {
+  if (flag) {
+    const Inner = () => <span>block local</span>;
+    void Inner;
+  }
+  return <Inner />;
+}
+
+export function OuterWithNamedFunctionExpressionSelfReference() {
+  const Inner = () => <span>outer</span>;
+  const render = function Inner() {
+    return <Inner />;
+  };
+  return render();
 }

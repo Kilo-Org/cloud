@@ -6,11 +6,19 @@ type ComponentDeclaration = {
   readonly name: string;
 };
 
-type FunctionScope = {
+type LexicalScope = {
+  readonly parent: LexicalScope | null;
   readonly bindings: Map<string, ComponentDeclaration | null>;
+  readonly isFunction: boolean;
+};
+
+type PendingJsxReference = {
+  readonly name: string;
+  readonly scope: LexicalScope;
 };
 
 const COMPONENT_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
+const COMPONENT_WRAPPERS = new Set(['memo', 'forwardRef']);
 
 function isComponentName(name: string): boolean {
   return COMPONENT_NAME_PATTERN.test(name);
@@ -36,10 +44,46 @@ function unwrapExpression(expression: ESTree.Expression): ESTree.Expression {
   }
 }
 
+function getMemberPropertyName(node: ESTree.MemberExpression): string | null {
+  if (!node.computed) {
+    return node.property.type === 'Identifier' ? node.property.name : null;
+  }
+  return node.property.type === 'Literal' && typeof node.property.value === 'string'
+    ? node.property.value
+    : null;
+}
+
+function isComponentWrapperCallee(callee: ESTree.Expression): boolean {
+  const target = unwrapExpression(callee);
+  if (target.type === 'Identifier') {
+    return COMPONENT_WRAPPERS.has(target.name);
+  }
+  if (target.type === 'MemberExpression') {
+    const propertyName = getMemberPropertyName(target);
+    if (propertyName === null || !COMPONENT_WRAPPERS.has(propertyName)) return false;
+    const object = unwrapExpression(target.object);
+    return object.type === 'Identifier' && object.name === 'React';
+  }
+  return false;
+}
+
 function isComponentInitializer(initializer: ESTree.Expression | null): boolean {
   if (initializer === null) return false;
   const target = unwrapExpression(initializer);
-  return target.type === 'ArrowFunctionExpression' || target.type === 'FunctionExpression';
+  if (
+    target.type === 'ArrowFunctionExpression' ||
+    target.type === 'FunctionExpression' ||
+    target.type === 'ClassExpression'
+  ) {
+    return true;
+  }
+  if (target.type === 'CallExpression') {
+    if (!isComponentWrapperCallee(target.callee as ESTree.Expression)) return false;
+    const [argument] = target.arguments;
+    if (argument === undefined || argument.type === 'SpreadElement') return false;
+    return isComponentInitializer(argument as ESTree.Expression);
+  }
+  return false;
 }
 
 function collectPatternNames(
@@ -78,16 +122,21 @@ function collectPatternNames(
   }
 }
 
-function createFunctionScope(params: readonly ESTree.ParamPattern[]): FunctionScope {
+function createFunctionScope(
+  parent: LexicalScope | null,
+  params: readonly ESTree.ParamPattern[],
+  name: string | undefined
+): LexicalScope {
   const bindings = new Map<string, ComponentDeclaration | null>();
   const parameterNames = new Set<string>();
   for (const param of params) {
     collectPatternNames(param, parameterNames);
   }
-  for (const name of parameterNames) {
-    if (isComponentName(name)) bindings.set(name, null);
+  if (name !== undefined) parameterNames.add(name);
+  for (const parameterName of parameterNames) {
+    if (isComponentName(parameterName)) bindings.set(parameterName, null);
   }
-  return { bindings };
+  return { parent, bindings, isFunction: true };
 }
 
 /**
@@ -108,82 +157,192 @@ export const noNestedComponentRule = defineRule({
     },
   },
   createOnce(context) {
-    const scopes: FunctionScope[] = [];
+    const scopes: LexicalScope[] = [];
+    const pendingJsx: PendingJsxReference[] = [];
     const reported = new Set<ESTree.Node>();
+    let functionDepth = 0;
 
-    const currentScope = (): FunctionScope | null => scopes[scopes.length - 1] ?? null;
+    const currentScope = (): LexicalScope | null => scopes[scopes.length - 1] ?? null;
 
-    const registerFunctionDeclaration = (node: ESTree.FunctionDeclaration): void => {
-      const name = node.id?.name;
-      if (name === undefined || !isComponentName(name)) return;
-      const scope = currentScope();
-      if (scope === null) return;
-      scope.bindings.set(name, { node, name });
+    const pushScope = (isFunction: boolean): LexicalScope => {
+      const scope: LexicalScope = {
+        parent: currentScope(),
+        bindings: new Map(),
+        isFunction,
+      };
+      scopes.push(scope);
+      return scope;
+    };
+
+    const popScope = (): void => {
+      scopes.pop();
+    };
+
+    const nearestFunctionScope = (): LexicalScope | null => {
+      for (let index = scopes.length - 1; index >= 0; index -= 1) {
+        const scope = scopes[index];
+        if (scope?.isFunction === true) return scope;
+      }
+      return null;
+    };
+
+    const registerFunction = (
+      node: ESTree.FunctionDeclaration | ESTree.FunctionExpression | ESTree.ArrowFunctionExpression,
+      name: string | undefined
+    ): void => {
+      functionDepth += 1;
+      const scope = createFunctionScope(currentScope(), node.params, name);
+      scopes.push(scope);
+    };
+
+    const registerDeclarationShadow = (pattern: ESTree.Pattern, scope: LexicalScope): void => {
+      const names = new Set<string>();
+      collectPatternNames(pattern, names);
+      for (const name of names) {
+        if (isComponentName(name)) scope.bindings.set(name, null);
+      }
+    };
+
+    const resolveDeclaration = (
+      name: string,
+      scope: LexicalScope | null
+    ): ComponentDeclaration | null => {
+      let current = scope;
+      while (current !== null) {
+        if (current.bindings.has(name)) {
+          return current.bindings.get(name) ?? null;
+        }
+        current = current.parent;
+      }
+      return null;
     };
 
     return {
       Program() {
         scopes.length = 0;
+        pendingJsx.length = 0;
         reported.clear();
+        functionDepth = 0;
       },
-      FunctionDeclaration(node) {
-        registerFunctionDeclaration(node);
-        scopes.push(createFunctionScope(node.params));
+      FunctionDeclaration(node: ESTree.FunctionDeclaration) {
+        const name = node.id?.name;
+        if (functionDepth > 0 && name !== undefined && isComponentName(name)) {
+          const scope = currentScope();
+          if (scope !== null) scope.bindings.set(name, { node, name });
+        }
+        registerFunction(node, undefined);
       },
       'FunctionDeclaration:exit'() {
-        scopes.pop();
+        popScope();
+        functionDepth -= 1;
       },
-      FunctionExpression(node) {
-        scopes.push(createFunctionScope(node.params));
+      FunctionExpression(node: ESTree.FunctionExpression) {
+        registerFunction(node, node.id?.name);
       },
       'FunctionExpression:exit'() {
-        scopes.pop();
+        popScope();
+        functionDepth -= 1;
       },
-      ArrowFunctionExpression(node) {
-        scopes.push(createFunctionScope(node.params));
+      ArrowFunctionExpression(node: ESTree.ArrowFunctionExpression) {
+        registerFunction(node, undefined);
       },
       'ArrowFunctionExpression:exit'() {
-        scopes.pop();
+        popScope();
+        functionDepth -= 1;
       },
-      VariableDeclarator(node) {
-        const scope = currentScope();
+      BlockStatement() {
+        pushScope(false);
+      },
+      'BlockStatement:exit'() {
+        popScope();
+      },
+      CatchClause(node: ESTree.CatchClause) {
+        const scope = pushScope(false);
+        if (node.param !== null && functionDepth > 0) {
+          registerDeclarationShadow(node.param, scope);
+        }
+      },
+      'CatchClause:exit'() {
+        popScope();
+      },
+      ForStatement() {
+        pushScope(false);
+      },
+      'ForStatement:exit'() {
+        popScope();
+      },
+      ForInStatement() {
+        pushScope(false);
+      },
+      'ForInStatement:exit'() {
+        popScope();
+      },
+      ForOfStatement() {
+        pushScope(false);
+      },
+      'ForOfStatement:exit'() {
+        popScope();
+      },
+      SwitchStatement() {
+        pushScope(false);
+      },
+      'SwitchStatement:exit'() {
+        popScope();
+      },
+      VariableDeclaration(node: ESTree.VariableDeclaration) {
+        if (functionDepth === 0) return;
+        const scope = node.kind === 'var' ? nearestFunctionScope() : currentScope();
         if (scope === null) return;
-        if (node.id.type === 'Identifier') {
-          const name = node.id.name;
-          if (isComponentName(name) && isComponentInitializer(node.init)) {
-            scope.bindings.set(name, { node, name });
-            return;
+        for (const declarator of node.declarations) {
+          if (declarator.id.type === 'Identifier') {
+            const name = declarator.id.name;
+            if (isComponentName(name)) {
+              if (isComponentInitializer(declarator.init)) {
+                scope.bindings.set(name, { node: declarator, name });
+              } else {
+                scope.bindings.set(name, null);
+              }
+            }
+            continue;
           }
-        }
-        const names = new Set<string>();
-        collectPatternNames(node.id, names);
-        for (const name of names) {
-          if (isComponentName(name)) scope.bindings.set(name, null);
+          registerDeclarationShadow(declarator.id, scope);
         }
       },
-      ClassDeclaration(node) {
+      ClassDeclaration(node: ESTree.ClassDeclaration) {
+        if (functionDepth === 0) return;
         const name = node.id?.name;
         if (name === undefined || !isComponentName(name)) return;
         const scope = currentScope();
-        if (scope !== null) scope.bindings.set(name, null);
+        if (scope !== null) scope.bindings.set(name, { node, name });
       },
-      JSXOpeningElement(node) {
+      ClassExpression(node: ESTree.ClassExpression) {
+        const scope = pushScope(false);
+        if (node.id !== null && functionDepth > 0 && isComponentName(node.id.name)) {
+          scope.bindings.set(node.id.name, null);
+        }
+      },
+      'ClassExpression:exit'() {
+        popScope();
+      },
+      JSXOpeningElement(node: ESTree.JSXOpeningElement) {
+        if (functionDepth === 0) return;
         if (node.name.type !== 'JSXIdentifier') return;
         const name = node.name.name;
         if (!isComponentName(name)) return;
-        for (let index = scopes.length - 1; index >= 0; index -= 1) {
-          const scope = scopes[index];
-          if (scope === undefined || !scope.bindings.has(name)) continue;
-          const declaration = scope.bindings.get(name);
-          if (declaration === null || declaration === undefined) return;
-          if (reported.has(declaration.node)) return;
+        const scope = currentScope();
+        if (scope === null) return;
+        pendingJsx.push({ name, scope });
+      },
+      'Program:exit'() {
+        for (const reference of pendingJsx) {
+          const declaration = resolveDeclaration(reference.name, reference.scope);
+          if (declaration === null || reported.has(declaration.node)) continue;
           reported.add(declaration.node);
           context.report({
             node: declaration.node,
             messageId: 'noNestedComponent',
             data: { name: declaration.name },
           });
-          return;
         }
       },
     };

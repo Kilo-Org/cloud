@@ -66,7 +66,7 @@ test('reports nested components rendered as JSX once per declaration', async () 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 9);
+  assert.equal(expected.length, 18);
   assert.equal(exitCode, 1);
 });
 

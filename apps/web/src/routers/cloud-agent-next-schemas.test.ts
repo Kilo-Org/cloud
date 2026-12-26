@@ -867,6 +867,65 @@ describe('basePrepareSessionNextSchema cloneFromKiloSessionId union', () => {
     ).toBe(true);
   });
 
+  describe('repository path validation', () => {
+    const base = {
+      prompt: 'Continue',
+      mode: 'code',
+      model: 'kilo/test-model',
+    };
+    const overLongRepo = `acme/${'a'.repeat(507)}`;
+
+    it.each([
+      ['parent segment', 'acme/../repo'],
+      ['current segment', 'acme/./repo'],
+      ['over length', overLongRepo],
+    ])('rejects an invalid GitHub repository path with a %s', (_label, githubRepo) => {
+      expect(basePrepareSessionNextSchema.safeParse({ ...base, githubRepo }).success).toBe(false);
+    });
+
+    it.each([
+      ['parent segment', 'acme/../repo'],
+      ['current segment', 'acme/./repo'],
+      ['over length', overLongRepo],
+    ])('rejects an invalid GitLab project path with a %s', (_label, gitlabProject) => {
+      expect(basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject }).success).toBe(
+        false
+      );
+    });
+
+    it('rejects an invalid Bitbucket repository full name', () => {
+      const result = basePrepareSessionNextSchema.safeParse({
+        ...base,
+        bitbucketRepo: {
+          fullName: 'acme/../repo',
+          workspaceUuid: '00000000-0000-4000-8000-000000000001',
+          repositoryUuid: '00000000-0000-4000-8000-000000000002',
+        },
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('accepts valid GitHub, nested GitLab, and Bitbucket repository paths', () => {
+      expect(
+        basePrepareSessionNextSchema.safeParse({ ...base, githubRepo: 'acme/repo' }).success
+      ).toBe(true);
+      expect(
+        basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject: 'acme/subgroup/repo' })
+          .success
+      ).toBe(true);
+      expect(
+        basePrepareSessionNextSchema.safeParse({
+          ...base,
+          bitbucketRepo: {
+            fullName: 'acme/repo',
+            workspaceUuid: '00000000-0000-4000-8000-000000000001',
+            repositoryUuid: '00000000-0000-4000-8000-000000000002',
+          },
+        }).success
+      ).toBe(true);
+    });
+  });
+
   it('drops a client environmentId: the server resolves the environment from the repository', () => {
     const result = personalPrepareSessionNextSchema.parse({
       githubRepo: 'acme/repo',

@@ -179,6 +179,46 @@ export function cloudAgentFileLabel(path: string): string {
  */
 export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
 
+/**
+ * Maximum repository path length shared by every boundary that accepts a
+ * GitHub, GitLab, or Bitbucket repository identifier.
+ */
+export const REPOSITORY_PATH_MAX_LENGTH = 511;
+
+/** GitHub and Bitbucket repository paths are exactly `owner/repo`. */
+export const GITHUB_REPO_PATH_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+
+/** GitLab project paths are `group/project` or a nested `group/subgroup/project`. */
+export const GITLAB_PROJECT_PATH_PATTERN = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/;
+
+/** Reject `.`/`..` path segments so a shape-valid value cannot smuggle traversal. */
+export function hasNoDotPathSegments(value: string): boolean {
+  return value.split('/').every(segment => segment !== '.' && segment !== '..');
+}
+
+/**
+ * Canonical GitHub/Bitbucket repository path contract shared by the review-md
+ * conversion route, prepareSession schemas, fork derivation, and the worker
+ * authority.
+ */
+export const githubRepoPathSchema = z
+  .string()
+  .min(1)
+  .max(REPOSITORY_PATH_MAX_LENGTH)
+  .regex(GITHUB_REPO_PATH_PATTERN, 'Invalid repository path')
+  .refine(hasNoDotPathSegments, 'Invalid repository path');
+
+/**
+ * Canonical GitLab project path contract shared by the same boundaries as
+ * `githubRepoPathSchema`.
+ */
+export const gitlabProjectPathSchema = z
+  .string()
+  .min(1)
+  .max(REPOSITORY_PATH_MAX_LENGTH)
+  .regex(GITLAB_PROJECT_PATH_PATTERN, 'Invalid repository path')
+  .refine(hasNoDotPathSegments, 'Invalid repository path');
+
 /** Web search providers a Cloud Agent workspace may select. */
 export const WEB_SEARCH_PROVIDERS = ['exa', 'firecrawl', 'parallel', 'tavily', 'tinyfish'] as const;
 

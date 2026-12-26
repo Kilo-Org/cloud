@@ -567,4 +567,18 @@ describe('POST /cloud-agent-fork/review-md', () => {
     expectErrorRedirect(response, 'invalid_conversion_request');
     expectNoMutation();
   });
+
+  it.each([
+    { platform: 'github', repo: 'owner/sub/repo', label: 'multi-segment GitHub path' },
+    { platform: 'github', repo: 'owner/../repo', label: 'GitHub traversal segment' },
+    { platform: 'gitlab', repo: 'group/../project', label: 'GitLab traversal segment' },
+    { platform: 'github', repo: `owner/${'x'.repeat(510)}`, label: 'over-length GitHub path' },
+  ])('rejects $label without authenticating or starting a session', async ({ platform, repo }) => {
+    const response = await postRoute(makeRequest({ platform, repo }));
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expectErrorRedirect(response, 'invalid_conversion_request');
+    expectNoMutation();
+  });
 });

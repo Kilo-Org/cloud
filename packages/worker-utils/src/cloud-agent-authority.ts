@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
+import { githubRepoPathSchema, gitlabProjectPathSchema } from '@kilocode/app-shared/cloud-agent';
 import {
   CLOUD_AGENT_SESSION_ID_PATTERN,
   cloudAgentSessionIdSchema,
@@ -149,7 +150,6 @@ export const requestedEnvironmentSchema = z
   })
   .strict();
 
-const repositoryName = z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
 const repositoryPlatform = z.enum(['github', 'gitlab', 'bitbucket']);
 const childTarget = z.object({ cloudAgentSessionId: cloudAgentSessionIdSchema }).strict();
 const childSessionTarget = z.object({ sessionId: cloudAgentSessionIdSchema }).strict();
@@ -180,13 +180,10 @@ export const cloudAgentPromptSchema = z
 
 const scopedPrepareSessionSchema = z
   .object({
-    githubRepo: repositoryName.optional(),
-    gitlabProject: z
-      .string()
-      .regex(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/)
-      .optional(),
+    githubRepo: githubRepoPathSchema.optional(),
+    gitlabProject: gitlabProjectPathSchema.optional(),
     bitbucketRepo: z
-      .object({ fullName: repositoryName, workspaceUuid: z.uuid(), repositoryUuid: z.uuid() })
+      .object({ fullName: githubRepoPathSchema, workspaceUuid: z.uuid(), repositoryUuid: z.uuid() })
       .strict()
       .optional(),
     publicRepoUrl: z.url({ protocol: /^https$/ }).optional(),

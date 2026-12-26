@@ -230,17 +230,37 @@ describe('Cloud Agent authority contract', () => {
     expect(CloudAgentAuthoritySchema.parse(scope)).toEqual(scope);
     expect(cloudAgentAuthorityProcedure(scope)).toBe('cloudAgentNext.prepareSession');
   });
-  it.each(['https://github.com/acme/repo', 'acme/repo/sub', 'acme', 'acme/'])(
-    'rejects invalid repository %s',
-    githubRepo => {
+  it.each([
+    ['URL', 'https://github.com/acme/repo'],
+    ['three segments', 'acme/repo/sub'],
+    ['one segment', 'acme'],
+    ['empty segment', 'acme/'],
+    ['parent segment', 'acme/../repo'],
+    ['current segment', 'acme/./repo'],
+    ['over length', `acme/${'a'.repeat(507)}`],
+  ])('rejects invalid repository with a %s', (_label, githubRepo) => {
+    expect(() =>
+      validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', {
+        ...launch,
+        githubRepo,
+      })
+    ).toThrow();
+  });
+  it('validates GitLab project paths through the shared contract', () => {
+    const { githubRepo: _githubRepo, ...withoutRepo } = launch;
+    const request = { ...withoutRepo, gitlabProject: 'acme/subgroup/repo' };
+    expect(
+      validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', request)
+    ).toEqual(request);
+    for (const gitlabProject of ['acme/../repo', 'acme/./repo', `acme/${'a'.repeat(507)}`]) {
       expect(() =>
         validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', {
-          ...launch,
-          githubRepo,
+          ...withoutRepo,
+          gitlabProject,
         })
       ).toThrow();
     }
-  );
+  });
   it.each([
     { remainingDepth: 2 },
     { extra: true },

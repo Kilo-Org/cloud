@@ -255,6 +255,19 @@ describe('deriveCloudSessionForkFields', () => {
     expect(result).toEqual({ ok: false, reason: 'missing-repository' });
   });
 
+  it.each([
+    ['parent segment', 'kilocode/../kilo'],
+    ['current segment', 'kilocode/./kilo'],
+    ['over length', `kilocode/${'a'.repeat(503)}`],
+  ])('rejects a GitHub repository path with a %s', (_label, githubRepo) => {
+    const result = deriveCloudSessionForkFields({
+      session: CLOUD_SESSION,
+      runtime: runtime({ githubRepo }),
+    });
+
+    expect(result).toEqual({ ok: false, reason: 'unparseable-repository' });
+  });
+
   it('derives a GitLab fork from the runtime git URL', () => {
     const result = deriveCloudSessionForkFields({
       session: CLOUD_SESSION,
@@ -284,6 +297,19 @@ describe('deriveCloudSessionForkFields', () => {
         platform: 'gitlab',
         githubRepo: undefined,
         gitUrl: 'https://gitlab.com/not-a-nested-project',
+      }),
+    });
+
+    expect(result).toEqual({ ok: false, reason: 'unparseable-repository' });
+  });
+
+  it('rejects a GitLab session whose repository path contains a parent segment', () => {
+    const result = deriveCloudSessionForkFields({
+      session: CLOUD_SESSION,
+      runtime: runtime({
+        platform: 'gitlab',
+        githubRepo: undefined,
+        gitUrl: 'git@gitlab.com:acme/../widgets.git',
       }),
     });
 
@@ -383,6 +409,9 @@ describe('parseGitLabProjectPath', () => {
     ['not a url', 'not a URL'],
     ['https://gitlab.com/', 'empty path'],
     ['', 'empty input'],
+    ['git@gitlab.com:group/../project', 'dot segment'],
+    ['git@gitlab.com:group/./project', 'single-dot segment'],
+    [`https://gitlab.com/group/${'a'.repeat(506)}`, 'over length'],
   ])('returns null for %s (%s)', url => {
     expect(parseGitLabProjectPath(url)).toBeNull();
   });

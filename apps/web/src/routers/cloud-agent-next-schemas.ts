@@ -1,6 +1,10 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import * as z from 'zod';
-import { permissionResponseSchema } from '@kilocode/app-shared/cloud-agent';
+import {
+  githubRepoPathSchema,
+  gitlabProjectPathSchema,
+  permissionResponseSchema,
+} from '@kilocode/app-shared/cloud-agent';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { createEncryptedEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
@@ -289,25 +293,15 @@ export const sendMessageNextSendPayloadSchema = z.discriminatedUnion('type', [
 const PrepareSessionSharedFields = {
   callbackTarget: ParentCallbackTargetSchema.optional(),
   // Repository source (mutually exclusive - must provide exactly one)
-  githubRepo: z
-    .string()
-    .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format')
-    .optional(),
+  githubRepo: githubRepoPathSchema.optional(),
   githubIntegrationId: z.uuid().optional(),
-  gitlabProject: z
-    .string()
-    .regex(
-      /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/,
-      'Invalid project path format. Expected: group/project or group/subgroup/project'
-    )
+  gitlabProject: gitlabProjectPathSchema
     .optional()
     .describe('GitLab project path (e.g., group/project or group/subgroup/project)'),
   expectedGitLabInstanceUrl: z.url().max(2048).optional(),
   bitbucketRepo: z
     .object({
-      fullName: z
-        .string()
-        .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid Bitbucket repository'),
+      fullName: githubRepoPathSchema,
       workspaceUuid: z.uuid(),
       repositoryUuid: z.uuid(),
     })

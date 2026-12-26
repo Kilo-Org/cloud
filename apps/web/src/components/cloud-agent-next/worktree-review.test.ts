@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { MAX_WORKTREE_REVIEW_PROMPT_LENGTH } from '@kilocode/app-shared/worktree-review';
@@ -33,6 +34,12 @@ it('passes the worktree review ESM domain regressions', () => {
     error: '',
   });
 }, 30_000);
+
+it('does not statically import the worktree diff parser from verification', () => {
+  const source = readFileSync(join(__dirname, 'worktree-review-verify.ts'), 'utf8');
+  expect(source).not.toMatch(/^\s*import\s+(?:[^'"]*from\s+)?['"]\.\/worktree-file-diff['"]/m);
+  expect(source).not.toMatch(/^\s*import\s+(?:[^'"]*from\s+)?['"]@pierre\/diffs(?:\/[^'"]*)?['"]/m);
+});
 
 it('keeps the shared review prompt cap equal to the cloud agent prompt cap', () => {
   // The shared module cannot import the SDK (the SDK builds on it), so the two

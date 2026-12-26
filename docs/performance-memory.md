@@ -1,5 +1,14 @@
 # Performance Memory
 
+## Worktree review diff parser deferred loading
+
+- Area: `apps/web/src/components/cloud-agent-next/worktree-review-verify.ts`
+- Interaction: loading the personal Cloud Chat route before any worktree review verification, versus verifying review comments after a file has been fetched.
+- Change: load the worktree diff module dynamically inside the async verification group after the fetched file is validated, instead of statically importing it at module scope. Verification statuses, rebasing, concurrency, fetch arguments, and error handling are unchanged.
+- Measurement method: production Next.js Turbopack compilation of `apps/web` for the base and candidate revisions, comparing the client chunks emitted for the personal Cloud Chat route in the route client-reference manifest and `build-manifest.json`, then scanning every emitted client chunk for the parser's unique error strings. The page-data collection phase needs application secrets not available here and failed after the client bundle was emitted; the comparison uses that emitted client bundle only.
+- Evidence: base initial route client JS was 5,232,887 bytes (5,110.2 KiB) and contained the diff parser in an initial page chunk. Candidate initial route client JS was 5,214,935 bytes (5,092.7 KiB), a reduction of 17,952 bytes (17.5 KiB, 0.34%), and no initial route chunk contains the parser. The parser strings appear only in two deferred chunks (57,780 bytes and 18,296 bytes) outside the initial route set.
+- Regression guard: `worktree-review.test.ts` asserts that `worktree-review-verify.ts` has no static import of `worktree-file-diff` or `@pierre/diffs`, so restoring the eager import fails the test. Existing review, hook, and diff parser suites cover verification outcomes, concurrency grouping, fetch failures, and parser behavior.
+
 ## Markdown diagram renderer deferred loading
 
 - Area: `apps/mobile/src/components/agents/markdown-text.tsx`

@@ -24,6 +24,12 @@ function expectPassedThrough(response: Response) {
   expect(response.headers.get('x-middleware-next')).toBe('1');
 }
 
+function expectBadRequest(response: Response) {
+  expect(response.status).toBe(400);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('x-middleware-next')).toBeNull();
+}
+
 const VALID_ROUTER_STATES: [string, unknown][] = [
   ['a static root', ['', { children: ['', {}] }]],
   ['a dynamic segment', ['', { children: [['id', '42', 'd', null], {}] }]],
@@ -296,6 +302,37 @@ describe('baseProxy RSC admission', () => {
       const response = baseProxy(request('/users/sign_in', headers));
 
       expectPassedThrough(response);
+    }
+  );
+});
+
+describe('baseProxy encoded path rejection', () => {
+  test.each([
+    '/profile%5C',
+    '/profile%5c',
+    '/config.json%5C',
+    '/config%2Ejson',
+    '/models/gpt-4%2E1',
+  ])('rejects the encoded path %s with 400', path => {
+    expectBadRequest(baseProxy(request(path)));
+  });
+
+  test.each([
+    '/c/my%20campaign',
+    '/consent/openai%2Fgpt-4',
+    '/models/claude-3.5-sonnet',
+    '/s/ses_123',
+  ])('passes through the legitimate percent-encoded path %s', path => {
+    expectPassedThrough(baseProxy(request(path)));
+  });
+
+  test.each(['/admin%5Cusers', '/admin%5C', '/admin/%2Eusers'])(
+    'keeps the admin guard refusal for encoded admin path %s',
+    async path => {
+      const response = await proxy(request(path), event);
+      if (!(response instanceof Response)) throw new Error('Expected a response');
+
+      expect(response.status).toBe(403);
     }
   );
 });

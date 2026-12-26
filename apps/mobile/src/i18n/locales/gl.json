@@ -4974,7 +4974,8 @@
       "unassignedMember": "Sen asignar",
       "page": "Páxina {{page}} · Ata 100 filas",
       "previous": "Anterior",
-      "next": "Seguinte"
+      "next": "Seguinte",
+      "selectOneOrg": "Selecciona unha organización para inspeccionar os seus cargos de computación."
     },
     "filters": {
       "title": "Filtrar o uso",
@@ -5013,6 +5014,15 @@
       "csvCost": "Custo (USD)",
       "rowSummary": "{{requests}} solicitudes · {{tokens}}",
       "emptyTitle": "Sen datos de uso"
+    },
+    "scope": {
+      "title": "Ámbito",
+      "allUsage": "Todo o uso",
+      "myUsage": "O meu uso",
+      "allOrganizations": "Todas as organizacións",
+      "myUsageNotice": "Estás a ver O meu uso en {{organization}}.",
+      "thisOrganization": "esta organización",
+      "viewOrgWide": "Ver o uso de toda a organización"
     }
   },
   "integrations": {

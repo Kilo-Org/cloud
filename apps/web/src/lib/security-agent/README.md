@@ -69,7 +69,6 @@ src/lib/security-agent/
 └── services/
     ├── audit-log-service.ts
     ├── auto-dismiss-service.ts
-    ├── extraction-service.ts
     ├── manual-analysis-client.ts
     ├── manual-dismiss-client.ts
     ├── manual-remediation-client.ts
@@ -134,7 +133,6 @@ parsing (`parseDependabotAlert()`) lives in
 ### 5. LLM Analysis
 
 - `services/triage-service.ts` - Tier 1 triage that assesses finding relevance and filters noise before sandbox analysis
-- `services/extraction-service.ts` - Tier 3 extraction that converts sandbox markdown output into structured analysis
 - `services/structured-output.ts` - Shared structured-output, metrics, and fallback plumbing
 - `services/manual-analysis-client.ts` - Requests manual analysis through the security worker route
 - `db/security-analysis.ts` - Analysis reservations, queue state, and persistence

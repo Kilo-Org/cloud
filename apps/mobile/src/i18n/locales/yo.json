@@ -4894,7 +4894,8 @@
       "unassignedMember": "A kò yàn",
       "page": "Ojú-ìwé {{page}} · Títí dé 100 ìlà",
       "previous": "Tẹ́lẹ̀",
-      "next": "Tókàn"
+      "next": "Tókàn",
+      "selectOneOrg": "Yan àjọ kan láti ṣàyẹ̀wò àwọn ìsanwó ìṣirò rẹ̀."
     },
     "filters": {
       "title": "Ṣe àṣẹ́ ìlò",
@@ -4933,6 +4934,15 @@
       "csvCost": "Iye owó (USD)",
       "rowSummary": "{{requests}} àwọn ìbéèrè · {{tokens}}",
       "emptyTitle": "Kò sí dátà ìlò"
+    },
+    "scope": {
+      "title": "Ìwọ̀n",
+      "allUsage": "Gbogbo ìlò",
+      "myUsage": "Ìlò tìrẹ",
+      "allOrganizations": "Gbogbo àwọn àjọ",
+      "myUsageNotice": "Ìlò tìrẹ nínú {{organization}} ni ò ń rí.",
+      "thisOrganization": "àjọ yìí",
+      "viewOrgWide": "Wo ìlò jákèjádò àjọ"
     }
   },
   "integrations": {

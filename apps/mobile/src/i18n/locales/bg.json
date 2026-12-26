@@ -4974,7 +4974,8 @@
       "unassignedMember": "Невъзложен",
       "page": "Страница {{page}} · До 100 реда",
       "previous": "Предишна",
-      "next": "Следваща"
+      "next": "Следваща",
+      "selectOneOrg": "Изберете една организация, за да разгледате разходите ѝ за изчисления."
     },
     "filters": {
       "title": "Филтриране на потреблението",
@@ -5013,6 +5014,15 @@
       "csvCost": "Разход (USD)",
       "rowSummary": "{{requests}} заявки · {{tokens}}",
       "emptyTitle": "Няма данни за потреблението"
+    },
+    "scope": {
+      "title": "Обхват",
+      "allUsage": "Цялото потребление",
+      "myUsage": "Моето потребление",
+      "allOrganizations": "Всички организации",
+      "myUsageNotice": "Виждате Моето потребление в {{organization}}.",
+      "thisOrganization": "тази организация",
+      "viewOrgWide": "Вижте потреблението за цялата организация"
     }
   },
   "integrations": {

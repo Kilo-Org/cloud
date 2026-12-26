@@ -186,7 +186,6 @@ export async function runOfflineSweep(
         !benchCase ||
         result.rep >= reps ||
         result.routeKey !== taxonomyRouteKey(benchCase) ||
-        result.split !== caseSplitForId(result.caseId) ||
         done.has(key)
       ) {
         throw new Error('Resume sweep has incompatible or duplicate case results');

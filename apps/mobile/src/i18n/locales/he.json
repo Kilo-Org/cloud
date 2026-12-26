@@ -5068,7 +5068,8 @@
       "unassignedMember": "לא משויך",
       "page": "עמוד {{page}} · עד 100 שורות",
       "previous": "הקודם",
-      "next": "הבא"
+      "next": "הבא",
+      "selectOneOrg": "יש לבחור ארגון אחד כדי להציג את חיובי המחשוב שלו."
     },
     "filters": {
       "title": "סינון שימוש",
@@ -5107,6 +5108,15 @@
       "csvCost": "עלות (USD)",
       "rowSummary": "{{requests}} בקשות · {{tokens}}",
       "emptyTitle": "אין נתוני שימוש"
+    },
+    "scope": {
+      "title": "היקף",
+      "allUsage": "כל השימוש",
+      "myUsage": "השימוש שלי",
+      "allOrganizations": "כל הארגונים",
+      "myUsageNotice": "מוצג השימוש שלי ב{{organization}}.",
+      "thisOrganization": "ארגון זה",
+      "viewOrgWide": "הצגת שימוש ברמת הארגון"
     }
   },
   "integrations": {

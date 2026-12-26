@@ -4974,7 +4974,8 @@
       "unassignedMember": "Չնշանակված",
       "page": "Էջ {{page}} · Մինչև 100 տող",
       "previous": "Նախորդ",
-      "next": "Հաջորդ"
+      "next": "Հաջորդ",
+      "selectOneOrg": "Ընտրեք մեկ կազմակերպություն՝ դրա հաշվողական վճարները դիտելու համար։"
     },
     "filters": {
       "title": "Զտել օգտագործումը",
@@ -5013,6 +5014,15 @@
       "csvCost": "Արժեք (USD)",
       "rowSummary": "{{requests}} հարցում · {{tokens}}",
       "emptyTitle": "Օգտագործման տվյալներ չկան"
+    },
+    "scope": {
+      "title": "Շրջանակ",
+      "allUsage": "Ողջ օգտագործումը",
+      "myUsage": "Իմ օգտագործումը",
+      "allOrganizations": "Բոլոր կազմակերպությունները",
+      "myUsageNotice": "Դուք դիտում եք «Իմ օգտագործումը» {{organization}}-ում։",
+      "thisOrganization": "այս կազմակերպությունը",
+      "viewOrgWide": "Դիտել կազմակերպության ողջ օգտագործումը"
     }
   },
   "integrations": {

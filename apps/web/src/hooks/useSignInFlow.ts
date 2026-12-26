@@ -3,6 +3,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { signIn } from 'next-auth/react';
+import { STANDARD_OAUTH_ERRORS } from '@/components/auth/auth-error-classification';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { useSignInHint, type SignInHint } from '@/hooks/useSignInHint';
@@ -30,6 +31,7 @@ export type Tier = 'returning' | 'new' | 'invite';
 
 export const callbackAuthErrors: ReadonlySet<string> = new Set([
   ...AUTH_ERROR_CODES,
+  ...Object.keys(STANDARD_OAUTH_ERRORS),
   ...Object.values(MAGIC_LINK_EMAIL_ERRORS),
 ]);
 

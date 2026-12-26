@@ -436,6 +436,101 @@ describe('batched profile claims and routing-table reads', () => {
     }
   });
 
+  it('refuses a queued remeasure while a permanent sibling exists', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const db = sqliteD1(sqlite);
+    const now = '2026-03-01T00:00:00.000Z';
+    const row = `'efficient', ?, '', 'engine-1', ?, ?, ?, ?, ?, 1, 0`;
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+         VALUES (${row}),
+                (${row}),
+                (${row}),
+                (${row})`
+      )
+      .run(
+        'permanent-sibling',
+        1,
+        'ready',
+        'prior-run',
+        now,
+        now,
+        'permanent-sibling',
+        2,
+        'unavailable',
+        null,
+        now,
+        now,
+        'live',
+        1,
+        'ready',
+        'prior-run',
+        now,
+        now,
+        'other-engine',
+        1,
+        'ready',
+        'prior-run',
+        now,
+        now
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'other-engine', '', 'engine-2', 2, 'unavailable', NULL, ?, ?, 1, 0)`
+      )
+      .run(now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO profile_remeasures
+          (router, model, variant, engine_identity, repetitions, run_id, requested_at)
+         VALUES ('efficient', 'permanent-sibling', '', 'engine-1', 1, NULL, ?),
+                ('efficient', 'live', '', 'engine-1', 1, NULL, ?),
+                ('efficient', 'other-engine', '', 'engine-1', 1, NULL, ?)`
+      )
+      .run(now, now, now);
+    try {
+      const claimed = await markProfilesRunningForRun(
+        db,
+        'run-1',
+        [
+          { model: 'permanent-sibling', variant: null },
+          { model: 'live', variant: null },
+          { model: 'other-engine', variant: null },
+        ],
+        { engineIdentity: 'engine-1', repetitions: 1 },
+        now
+      );
+      expect(claimed).toEqual([
+        { model: 'live', variant: null },
+        { model: 'other-engine', variant: null },
+      ]);
+      expect(
+        sqlite.prepare('SELECT model, run_id FROM profile_remeasures ORDER BY model').all()
+      ).toEqual([
+        { model: 'live', run_id: 'run-1' },
+        { model: 'other-engine', run_id: 'run-1' },
+        { model: 'permanent-sibling', run_id: null },
+      ]);
+      expect(
+        sqlite
+          .prepare(
+            `SELECT status, run_id FROM benchmark_profiles
+             WHERE model = 'permanent-sibling' AND repetitions = 1`
+          )
+          .get()
+      ).toEqual({ status: 'ready', run_id: 'prior-run' });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('reads ready profiles and summaries over 30 entries in one batched round trip', async () => {
     const sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);

@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users, organization_sso_domains } from '@kilocode/db/schema';
 import type { admitsInteractiveOrganizationCredentialFromRow } from '@kilocode/worker-utils/organization-sso';
@@ -47,6 +49,7 @@ type AuthorityRow = {
 type DatabaseRows = {
   account?: AccountRow[];
   membership?: { role: string }[];
+  inheritedRole?: string;
   organization?: OrganizationRow;
   authorities?: AuthorityRow[];
 };
@@ -60,12 +63,15 @@ function database(rows: DatabaseRows) {
     selects: 0,
     selections: [] as string[][],
     joins: [] as unknown[][],
+    joinConditions: [] as unknown[][],
   };
   const select = (selection?: Record<string, unknown>) => {
     calls.selects += 1;
     calls.selections.push(Object.keys(selection ?? {}));
     const joined: unknown[] = [];
     calls.joins.push(joined);
+    const joinedConditions: unknown[] = [];
+    calls.joinConditions.push(joinedConditions);
     let table: unknown;
     const result = () => {
       if (table === kilocode_users) {
@@ -77,6 +83,7 @@ function database(rows: DatabaseRows) {
           {
             ...account,
             organizationRole: membership?.role ?? null,
+            inheritedOrganizationRole: rows.inheritedRole ?? null,
             organizationDeletedAt: organization.deletedAt ?? null,
             id: organization.id ?? ORGANIZATION_ID,
             domains: organization.domains ?? [],
@@ -98,8 +105,9 @@ function database(rows: DatabaseRows) {
         table = value;
         return chain;
       },
-      leftJoin: (value: unknown) => {
+      leftJoin: (value: unknown, condition?: unknown) => {
         joined.push(value);
+        joinedConditions.push(condition);
         return chain;
       },
       innerJoin: (value: unknown) => {
@@ -163,6 +171,40 @@ describe('findAttributionIdentityVerdict', () => {
     await expect(
       findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
     ).resolves.toEqual(admitted('member'));
+  });
+
+  it('admits an inherited parent-organization owner with no direct membership', async () => {
+    const db = database({
+      account: activeMember('pepper-current'),
+      membership: [],
+      inheritedRole: 'owner',
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
+    ).resolves.toEqual(admitted('owner'));
+  });
+
+  it('uses the strongest of the direct and inherited roles', async () => {
+    const db = database({
+      account: activeMember(null),
+      membership: [{ role: 'member' }],
+      inheritedRole: 'owner',
+    });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(admitted('owner'));
+  });
+
+  it('applies UTS role eligibility to the inherited role', async () => {
+    const db = database({
+      account: activeMember(null),
+      membership: [],
+      inheritedRole: 'admin',
+    });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      refused('role_not_allowed')
+    );
   });
 
   it('refuses a legacy token whose pepper is not the account pepper', async () => {
@@ -393,7 +435,7 @@ describe('findAttributionIdentityVerdict', () => {
     ).resolves.toEqual(admitted('member'));
   });
 
-  it('runs a legacy token as one query without parent or SSO-domain reads', async () => {
+  it('runs a legacy token as one query without parent SSO-domain reads', async () => {
     const db = database({
       account: activeMember('pepper-current'),
       membership: [{ role: 'member' }],
@@ -405,10 +447,10 @@ describe('findAttributionIdentityVerdict', () => {
     expect(db.calls.selects).toBe(1);
     expect(db.calls.selections[0]).not.toContain('domains');
     expect(db.calls.selections[0]).not.toContain('parentId');
-    expect(db.calls.joins[0]).toHaveLength(2);
+    expect(db.calls.joins[0]).toHaveLength(4);
   });
 
-  it('runs a workload token as one query without parent or SSO-domain reads', async () => {
+  it('runs a workload token as one query without parent SSO-domain reads', async () => {
     const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
 
     await expect(
@@ -417,7 +459,33 @@ describe('findAttributionIdentityVerdict', () => {
     expect(db.calls.selects).toBe(1);
     expect(db.calls.selections[0]).not.toContain('domains');
     expect(db.calls.selections[0]).not.toContain('parentId');
-    expect(db.calls.joins[0]).toHaveLength(2);
+    expect(db.calls.joins[0]).toHaveLength(4);
+  });
+
+  it('renders canonical membership joins that exclude inactive service accounts and gate deleted parents', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      admitted('member')
+    );
+
+    const dialect = new PgDialect();
+    const conditions = db.calls.joinConditions[0]!;
+    expect(conditions).toHaveLength(4);
+    const directSql = dialect.sqlToQuery(conditions[1] as SQL).sql;
+    expect(directSql).toContain('organization_memberships');
+    expect(directSql).toContain('NOT EXISTS');
+    expect(directSql).toContain('organization_service_accounts');
+    expect(directSql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+    expect(directSql).toContain(`"organization_service_accounts"."deleted_at" IS NOT NULL`);
+
+    const inheritedSql = dialect.sqlToQuery(conditions[3] as SQL).sql;
+    expect(inheritedSql).toContain('parent_organization_memberships');
+    expect(inheritedSql).toContain('"parent_organizations"."deleted_at" is null');
+    expect(inheritedSql).toContain('NOT EXISTS');
+    expect(inheritedSql).toContain('organization_service_accounts');
+    expect(inheritedSql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+    expect(inheritedSql).toContain(`"organization_service_accounts"."deleted_at" IS NOT NULL`);
   });
 
   it('runs an interactive token on an organization without SSO domains as one query', async () => {
@@ -436,7 +504,7 @@ describe('findAttributionIdentityVerdict', () => {
     expect(db.calls.selects).toBe(1);
     expect(db.calls.selections[0]).toContain('domains');
     expect(db.calls.selections[0]).toContain('parentId');
-    expect(db.calls.joins[0]).toHaveLength(3);
+    expect(db.calls.joins[0]).toHaveLength(4);
   });
 
   it('runs an interactive token on an SSO organization as at most two queries', async () => {

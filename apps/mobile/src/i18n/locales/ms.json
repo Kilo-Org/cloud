@@ -4888,7 +4888,8 @@
       "unassignedMember": "Tidak ditetapkan",
       "page": "Halaman {{page}} · Sehingga 100 baris",
       "previous": "Sebelumnya",
-      "next": "Seterusnya"
+      "next": "Seterusnya",
+      "selectOneOrg": "Pilih satu organisasi untuk melihat caj komputasinya."
     },
     "filters": {
       "title": "Tapis penggunaan",
@@ -4927,6 +4928,15 @@
       "csvCost": "Kos (USD)",
       "rowSummary": "{{requests}} permintaan · {{tokens}}",
       "emptyTitle": "Tiada data penggunaan"
+    },
+    "scope": {
+      "title": "Skop",
+      "allUsage": "Semua Penggunaan",
+      "myUsage": "Penggunaan Saya",
+      "allOrganizations": "Semua Organisasi",
+      "myUsageNotice": "Anda sedang melihat Penggunaan Saya dalam {{organization}}.",
+      "thisOrganization": "organisasi ini",
+      "viewOrgWide": "Lihat penggunaan seluruh organisasi"
     }
   },
   "integrations": {

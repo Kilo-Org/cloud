@@ -4974,7 +4974,8 @@
       "unassignedMember": "Óúthlutað",
       "page": "Síða {{page}} · Allt að 100 raðir",
       "previous": "Fyrri",
-      "next": "Næsta"
+      "next": "Næsta",
+      "selectOneOrg": "Veldu eitt fyrirtæki til að skoða reiknigjöld þess."
     },
     "filters": {
       "title": "Sía notkun",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kostnaður (USD)",
       "rowSummary": "{{requests}} beiðnir · {{tokens}}",
       "emptyTitle": "Engin notkunargögn"
+    },
+    "scope": {
+      "title": "Umfang",
+      "allUsage": "Öll notkun",
+      "myUsage": "Notkun mín",
+      "allOrganizations": "Öll fyrirtæki",
+      "myUsageNotice": "Þú sérð notkun mína í {{organization}}.",
+      "thisOrganization": "þetta fyrirtæki",
+      "viewOrgWide": "Skoða notkun fyrir allt fyrirtækið"
     }
   },
   "integrations": {

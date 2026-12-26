@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { consumeGitHubConnectionOAuthState } from '@/lib/integrations/github/connection-state';
+import {
+  consumeGitHubConnectionOAuthState,
+  verifyGitHubConnectionOAuthState,
+} from '@/lib/integrations/github/connection-state';
 import {
   completeGitHubConnectionAttempt,
   recordGitHubConnectionDiscovery,
@@ -81,6 +84,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 const mockedGetUser = jest.mocked(getUserFromAuth);
+const mockedVerifyState = jest.mocked(verifyGitHubConnectionOAuthState);
 const mockedConsumeState = jest.mocked(consumeGitHubConnectionOAuthState);
 const mockedExchange = jest.mocked(exchangeGitHubOAuthCode);
 const mockedDiscover = jest.mocked(discoverAuthorizedGitHubInstallations);
@@ -104,6 +108,11 @@ beforeEach(() => {
     user: { id: 'oauth/user' },
     authFailedResponse: null,
   } as never);
+  mockedVerifyState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+  });
   mockedExchange.mockResolvedValue({ id: '12', login: 'owner', accessToken: 'token' });
   mockedEnsureMemberOrganizationAccess.mockResolvedValue('admin');
   mockedBuildInteractiveOrganizationSsoContext.mockReturnValue(ssoContext as never);
@@ -164,6 +173,8 @@ test('refuses an organization attempt when the credential is bound to another te
   expect(response.status).toBe(403);
   expect(response.headers.get('cache-control')).toBe('no-store');
   await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedVerifyState).toHaveBeenCalledWith('state', 'oauth/user');
+  expect(mockedConsumeState).not.toHaveBeenCalled();
   expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
   expect(mockedAssertOAuthOrganizationSso).not.toHaveBeenCalled();
   expect(mockedExchange).not.toHaveBeenCalled();
@@ -191,6 +202,8 @@ test('refuses an organization attempt when the credential is personal-scope-only
   expect(response.status).toBe(403);
   expect(response.headers.get('cache-control')).toBe('no-store');
   await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedVerifyState).toHaveBeenCalledWith('state', 'oauth/user');
+  expect(mockedConsumeState).not.toHaveBeenCalled();
   expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
   expect(mockedAssertOAuthOrganizationSso).not.toHaveBeenCalled();
   expect(mockedExchange).not.toHaveBeenCalled();

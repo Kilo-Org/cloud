@@ -2,7 +2,10 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { consumeGitHubConnectionOAuthState } from '@/lib/integrations/github/connection-state';
+import {
+  consumeGitHubConnectionOAuthState,
+  verifyGitHubConnectionOAuthState,
+} from '@/lib/integrations/github/connection-state';
 import {
   completeGitHubConnectionAttempt,
   recordGitHubConnectionDiscovery,
@@ -84,15 +87,15 @@ export async function GET(request: NextRequest) {
   if (auth.authFailedResponse) return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
   const { user } = auth;
   const ssoContext = buildInteractiveOrganizationSsoContext(auth);
-  const state = await consumeGitHubConnectionOAuthState(
-    request.nextUrl.searchParams.get('state'),
-    user.id
-  );
-  if (!state) return redirect('/github-app', 'invalid_state');
+  const rawState = request.nextUrl.searchParams.get('state');
+  // Verify the signed payload first so a tenant mismatch cannot burn the
+  // single-use PKCE verifier before the request is refused.
+  const verifiedState = await verifyGitHubConnectionOAuthState(rawState, user.id);
+  if (!verifiedState) return redirect('/github-app', 'invalid_state');
   const [attempt] = await db
     .select()
     .from(github_connection_attempts)
-    .where(eq(github_connection_attempts.id, state.attemptId))
+    .where(eq(github_connection_attempts.id, verifiedState.attemptId))
     .limit(1);
   if (
     !attempt ||
@@ -110,6 +113,8 @@ export async function GET(request: NextRequest) {
     attempt.owner_type === 'org' ? attempt.owner_id : undefined
   );
   if (scopeMismatch) return scopeMismatch;
+  const state = await consumeGitHubConnectionOAuthState(rawState, user.id);
+  if (!state) return redirect('/github-app', 'invalid_state');
   if (request.nextUrl.searchParams.get('error')) return redirect(path, 'access_denied');
   const code = request.nextUrl.searchParams.get('code');
   if (!code || !/^[A-Za-z0-9._~+/-]{1,2048}$/.test(code)) return redirect(path, 'missing_code');

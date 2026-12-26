@@ -62,6 +62,7 @@ import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
+  checkInstallState,
   consumeInstallState,
   type InstallStateRejectionReason,
 } from '@/lib/integrations/github/install-state';
@@ -294,6 +295,24 @@ export async function GET(request: NextRequest) {
     // 3. Atomically consume a database-backed install state before attempting
     // bot-link parsing. Database tokens are opaque and unambiguous once found.
     if (rawState) {
+      // A tenant-bound credential is checked against the non-consuming state
+      // owner before consumption so a mismatch cannot burn the one-time state.
+      if (
+        !flow &&
+        credential &&
+        (credential.signedOrganizationId !== undefined ||
+          credential.utsSignedOrganizationId !== undefined ||
+          credential.utsPersonalScopeOnly === true)
+      ) {
+        const preflight = await checkInstallState(rawState, user.id);
+        if (preflight.status === 'valid') {
+          const scopeMismatch = signedOrganizationScopeMismatchResponse(
+            credential,
+            preflight.ownerType === 'org' ? preflight.ownerId : undefined
+          );
+          if (scopeMismatch) return scopeMismatch;
+        }
+      }
       const result = flow
         ? await consumeInstallState(rawState, user.id, 'shell')
         : await consumeInstallState(rawState, user.id);

@@ -26,7 +26,11 @@ beforeEach(() => {
   mockedGetUser.mockResolvedValue({ id: browserUserId } as Awaited<
     ReturnType<typeof getUserFromAuthOrRedirect>
   >);
-  mockedCheckInstallState.mockResolvedValue({ status: 'valid' });
+  mockedCheckInstallState.mockResolvedValue({
+    status: 'valid',
+    ownerType: 'user',
+    ownerId: browserUserId,
+  });
   mockedDetails.mockImplementation(() => React.createElement('button', null, 'Open GitHub setup'));
 });
 

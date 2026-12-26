@@ -5,6 +5,7 @@ import { githubConnectionPkceRedisKey } from '@kilocode/web-shared/lib/redis-key
 import {
   consumeGitHubConnectionOAuthState,
   createGitHubConnectionOAuthState,
+  verifyGitHubConnectionOAuthState,
 } from './connection-state';
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
@@ -129,6 +130,36 @@ describe('GitHub connection OAuth state', () => {
     await expect(consumeGitHubConnectionOAuthState(otherFlow, userId)).resolves.toBeNull();
     await expect(consumeGitHubConnectionOAuthState('malformed', userId)).resolves.toBeNull();
     expect(mockedGetDel).not.toHaveBeenCalled();
+  });
+
+  test('verifies the signed payload without consuming the PKCE verifier', async () => {
+    const created = await createGitHubConnectionOAuthState({
+      attemptId,
+      userId,
+      stage: 'discover',
+    });
+    await expect(verifyGitHubConnectionOAuthState(created.state, userId)).resolves.toEqual({
+      attemptId,
+      stage: 'discover',
+      verifierRef: expect.any(String),
+    });
+    expect(mockedGetDel).not.toHaveBeenCalled();
+    await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toMatchObject({
+      attemptId,
+      stage: 'discover',
+    });
+  });
+
+  test('does not verify state presented by another Kilo user', async () => {
+    const created = await createGitHubConnectionOAuthState({
+      attemptId,
+      userId,
+      stage: 'discover',
+    });
+    await expect(
+      verifyGitHubConnectionOAuthState(created.state, 'oauth/other-user')
+    ).resolves.toBeNull();
+    await expect(verifyGitHubConnectionOAuthState(created.state, userId)).resolves.not.toBeNull();
   });
 
   test('returns null when transient storage fails during consumption', async () => {

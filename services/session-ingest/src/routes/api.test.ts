@@ -506,7 +506,7 @@ describe('api routes', () => {
   });
 
   it('POST /workspaces/notify matches the bound organization id case-insensitively', async () => {
-    const organizationId = '00000000-0000-4000-8000-000000000001';
+    const organizationId = '550e8400-e29b-41d4-a716-446655440000';
     const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
       new Request('http://local/workspaces/notify', {
         method: 'POST',

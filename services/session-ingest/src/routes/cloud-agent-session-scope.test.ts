@@ -412,7 +412,7 @@ describe('Cloud Agent session scope routes', () => {
       cloud_agent_session_scope_id: null,
       cloud_agent_worktree_id: null,
     });
-    const { db, updateSets } = makeDb(
+    const { db, updateSets, selectConditions } = makeDb(
       [
         [
           {
@@ -448,6 +448,11 @@ describe('Cloud Agent session scope routes', () => {
     );
 
     expect(response.status).toBe(200);
+    const orphanLookup = selectConditions.at(-1);
+    if (!orphanLookup) throw new Error('Expected orphan lookup');
+    const orphanLookupQuery = queryOf(orphanLookup);
+    expect(orphanLookupQuery.sql).toContain('"organization_id" is null');
+    expect(orphanLookupQuery.params).toEqual([childSessionId, 'usr_test', organizationId]);
     expect(updateSets).toContainEqual(
       expect.objectContaining({
         parent_session_id: rootSessionId,
@@ -902,7 +907,7 @@ describe('Cloud Agent session scope routes', () => {
 
 describe('Cloud Agent session scope v2 routes', () => {
   const v2WorktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
-  const v2OrganizationId = '33333333-3333-4333-8333-333333333333';
+  const v2OrganizationId = '550e8400-e29b-41d4-a716-446655440000';
   const memberRootId = rootSessionId;
 
   function v2Headers(overrides: Record<string, string> = {}) {

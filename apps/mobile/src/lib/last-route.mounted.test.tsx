@@ -236,4 +236,23 @@ describe('useRecordLastRoute with an explicit clear (mounted)', () => {
     });
     expect(getLastRouteSnapshot()?.href).toBe('/(app)/(tabs)/(0_home)');
   });
+
+  it('records the same route again after a clear when the layout commits again', async () => {
+    await mountProbe('u1');
+    expect(getLastRouteSnapshot()?.href).toBe('/(app)/agent-chat/ses_gone');
+
+    clearLastRoute();
+    expect(getLastRouteSnapshot()).toBeNull();
+
+    // A fresh commit on the same route (the router hands out a new segment
+    // array) must record the route again after the clear.
+    routerState.segments = [...routerState.segments];
+    rerenderProbe();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(getLastRouteSnapshot()?.href).toBe('/(app)/agent-chat/ses_gone');
+    expect(getLastRoute('u1')).toBe('/(app)/agent-chat/ses_gone');
+  });
 });

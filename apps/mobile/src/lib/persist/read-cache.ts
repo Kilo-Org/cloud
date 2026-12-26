@@ -14,7 +14,11 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { isForceStateHoldingReadCache } from '@/lib/force-state-fixture';
-import { READ_CACHE_SCOPE_PREFIX, readCacheScope } from '@/lib/persist/cache-scope';
+import {
+  READ_CACHE_SCOPE_PREFIX,
+  readCacheScope,
+  readCacheUserScopePrefix,
+} from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { exceedsUtf8ByteLimit, utf8ByteLength } from '@/lib/utf8-utils';
@@ -39,7 +43,11 @@ import { exceedsUtf8ByteLimit, utf8ByteLength } from '@/lib/utf8-utils';
 // own persisted records into this scope) never pull the SQLCipher store into
 // their import graph. Re-exported here: the existing callers import them from
 // this module.
-export { readCacheScope, SCHEMA_VERSION } from '@/lib/persist/cache-scope';
+export {
+  readCacheScope,
+  readCacheUserScopePrefix,
+  SCHEMA_VERSION,
+} from '@/lib/persist/cache-scope';
 
 export const READ_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const READ_CACHE_MAX_BYTES = 2 * 1024 * 1024;
@@ -1200,7 +1208,7 @@ export function recordActiveReadCacheUser(userId: string): string | null {
 export async function clearCacheScopeForAccount(knownUserId: string | null): Promise<void> {
   try {
     await encryptedKv.clearScopePrefix(
-      knownUserId ? `${READ_CACHE_SCOPE_PREFIX}${knownUserId}:` : READ_CACHE_SCOPE_PREFIX
+      knownUserId ? readCacheUserScopePrefix(knownUserId) : READ_CACHE_SCOPE_PREFIX
     );
   } catch {
     // Best effort: query and auth state reset still run after this returns.
@@ -1247,7 +1255,7 @@ export async function clearCacheScopeForSignOut(knownUserId: string | null): Pro
   const restoredScopeCleared =
     coldStartRestoredScope !== null &&
     (knownUserId === null ||
-      coldStartRestoredScope.startsWith(`${READ_CACHE_SCOPE_PREFIX}${knownUserId}:`));
+      coldStartRestoredScope.startsWith(readCacheUserScopePrefix(knownUserId)));
   if (restoredScopeCleared) {
     coldStartRestoredScope = null;
   }

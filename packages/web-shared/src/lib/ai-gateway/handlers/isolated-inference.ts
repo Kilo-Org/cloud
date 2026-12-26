@@ -160,6 +160,7 @@ const localInput: z.ZodType<LocalInput> = z.lazy(() =>
 
 const isolatedBody = z.strictObject({
   model: z.literal(ISOLATED_INFERENCE_MODEL),
+  cache_control: cacheControl.optional(),
   messages: z.array(localInput).optional(),
   input: z.union([z.string(), z.array(localInput)]).optional(),
   instructions: z.string().optional(),

@@ -1,5 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import { ReasoningDetailType } from '../custom-llm/reasoning-details';
+import { addCacheBreakpoints } from '../providers/openrouter/request-helpers';
+import type { GatewayRequest } from '../providers/openrouter/types';
 import { ISOLATED_INFERENCE_MODEL, readIsolatedInferenceBody } from './isolated-inference';
 
 function isolatedRequest(reasoningDetails: unknown[]) {
@@ -10,6 +12,14 @@ function isolatedRequest(reasoningDetails: unknown[]) {
       model: ISOLATED_INFERENCE_MODEL,
       messages: [{ role: 'assistant', reasoning_details: reasoningDetails }],
     }),
+  });
+}
+
+function isolatedMessagesRequest(body: Record<string, unknown>) {
+  return new Request('https://example.test/api/v1/isolated/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: ISOLATED_INFERENCE_MODEL, ...body }),
   });
 }
 
@@ -84,5 +94,95 @@ describe('readIsolatedInferenceBody reasoning details', () => {
     );
 
     expect(parsed).toBeNull();
+  });
+});
+
+describe('readIsolatedInferenceBody top-level cache_control', () => {
+  test.each([
+    { type: 'ephemeral' },
+    { type: 'ephemeral', ttl: '5m' },
+    { type: 'ephemeral', ttl: '1h' },
+  ])('accepts and preserves %j', async cache_control => {
+    const parsed = await readIsolatedInferenceBody(
+      isolatedMessagesRequest({
+        cache_control,
+        system: 'Stable system prefix',
+        messages: [{ role: 'user', content: 'hello' }],
+      })
+    );
+
+    expect(parsed?.cache_control).toEqual(cache_control);
+  });
+
+  test.each([
+    ['a string', 'ephemeral'],
+    ['null', null],
+    ['an array', []],
+    ['an unknown type', { type: 'persistent' }],
+    ['a missing type', { ttl: '5m' }],
+    ['an invalid ttl', { type: 'ephemeral', ttl: '2h' }],
+    ['an unknown key', { type: 'ephemeral', extra: true }],
+  ])('rejects %s', async (_label, cache_control) => {
+    const parsed = await readIsolatedInferenceBody(
+      isolatedMessagesRequest({
+        cache_control,
+        messages: [{ role: 'user', content: 'hello' }],
+      })
+    );
+
+    expect(parsed).toBeNull();
+  });
+
+  test('translates valid top-level cache_control into stable provider breakpoints', async () => {
+    const buildRequest = async (prompt: string) => {
+      const parsed = await readIsolatedInferenceBody(
+        isolatedMessagesRequest({
+          system: [{ type: 'text', text: 'Stable system prefix' }],
+          tools: [
+            {
+              name: 'read_file',
+              description: 'Read a file',
+              input_schema: { type: 'object' },
+            },
+          ],
+          cache_control: { type: 'ephemeral', ttl: '1h' },
+          messages: [
+            { role: 'assistant', content: 'warmup' },
+            { role: 'user', content: prompt },
+          ],
+        })
+      );
+      expect(parsed).not.toBeNull();
+      const request = {
+        kind: 'messages',
+        body: parsed,
+      } as unknown as Extract<GatewayRequest, { kind: 'messages' }>;
+      addCacheBreakpoints(request);
+      return request;
+    };
+
+    const first = await buildRequest('first turn');
+    const second = await buildRequest('second turn');
+    const stablePrefix = (request: Extract<GatewayRequest, { kind: 'messages' }>) => {
+      const { messages: _messages, ...stable } = request.body;
+      return JSON.stringify(stable);
+    };
+
+    expect(stablePrefix(first)).toBe(stablePrefix(second));
+    expect(first.body).not.toHaveProperty('cache_control');
+    expect(first.body.system).toEqual([
+      {
+        type: 'text',
+        text: 'Stable system prefix',
+        cache_control: { type: 'ephemeral', ttl: '1h' },
+      },
+    ]);
+    const lastMessage = first.body.messages.at(-1);
+    expect(lastMessage?.content).toEqual([
+      { type: 'text', text: 'first turn', cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ]);
+    expect(second.body.messages.at(-1)?.content).toEqual([
+      { type: 'text', text: 'second turn', cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ]);
   });
 });

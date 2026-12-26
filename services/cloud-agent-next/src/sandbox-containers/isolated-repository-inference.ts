@@ -3,6 +3,7 @@ import { consumeBoundedRequestBodyBytes } from '../bounded-request-body.js';
 const MAX_INFERENCE_BODY_BYTES = 4 * 1024 * 1024;
 const requestFields = new Set([
   'model',
+  'cache_control',
   'messages',
   'input',
   'instructions',
@@ -93,6 +94,13 @@ const reasoningDetailTypes = new Set([
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function cacheControl(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (Object.keys(value).some(key => key !== 'type' && key !== 'ttl')) return false;
+  if (value.type !== 'ephemeral') return false;
+  return value.ttl === undefined || value.ttl === '5m' || value.ttl === '1h';
 }
 
 function base64Image(value: unknown): boolean {
@@ -218,6 +226,7 @@ export async function isolatedInferenceBody(request: Request): Promise<string | 
     if (
       !isRecord(body) ||
       Object.keys(body).some(key => !requestFields.has(key)) ||
+      (body.cache_control !== undefined && !cacheControl(body.cache_control)) ||
       body.model !== ISOLATED_REPOSITORY_MODEL ||
       ![body.messages, body.input, body.system, body.instructions].every(value =>
         localModelInput(value)

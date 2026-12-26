@@ -207,6 +207,11 @@ const modelSchema = z.object({
   alias_target: z.string().optional(),
 });
 
+const searchModelsOutputSchema = z.object({
+  models: z.array(modelSchema),
+  hasMore: z.boolean(),
+});
+
 const generateMessageIdArgs = z.object({}).strict();
 
 export const CHILD_SESSION_TOOL_NAMES = [
@@ -337,28 +342,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
       description:
         'Find model IDs and supported variants. Copy the exact ID into model and pass any variant separately; do not invent IDs or variants.',
       inputSchema: z.toJSONSchema(searchModelsArgs, { io: 'input' }),
-      outputSchema: {
-        type: 'object',
-        properties: {
-          models: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'string' },
-                name: { type: 'string' },
-                supportsVision: { type: 'boolean' },
-                isPreferred: { type: 'boolean' },
-                variants: { type: 'array', items: { type: 'string' } },
-                alias_target: { type: 'string' },
-              },
-              required: ['id', 'name', 'supportsVision', 'isPreferred', 'variants'],
-            },
-          },
-          hasMore: { type: 'boolean' },
-        },
-        required: ['models', 'hasMore'],
-      },
+      outputSchema: z.toJSONSchema(searchModelsOutputSchema, { io: 'output' }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

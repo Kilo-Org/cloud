@@ -3491,11 +3491,7 @@ test('warm check hits transfer no dependency store', () => {
       0,
       `${name} installs nothing on a warm check hit`
     );
-    assert.equal(
-      pnpmActionSetups(job, context).length,
-      0,
-      `${name} sets up pnpm only to install`
-    );
+    assert.equal(pnpmActionSetups(job, context).length, 0, `${name} sets up pnpm only to install`);
   }
 });
 
@@ -3605,10 +3601,7 @@ test('trpc mounts only for selected misses', () => {
   assert.equal(mounts.length, 1, 'a selected lint miss mounts one store');
   assert.equal(installs.length, 1, 'a selected lint miss installs once');
   assert.equal(pnpmActionSetups(trpc, lintMiss).length, 1, 'a selected lint miss sets up pnpm');
-  assert.ok(
-    mounts[0].index < installs[0].index,
-    'the warm trpc store mount precedes its install'
-  );
+  assert.ok(mounts[0].index < installs[0].index, 'the warm trpc store mount precedes its install');
 });
 
 test('delegated extension row avoids dependency setup', () => {

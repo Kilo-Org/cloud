@@ -1,11 +1,27 @@
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { BuiltinAgentSettings } from '@kilocode/cloud-agent-profile';
+import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
+import {
+  getCloudAgentBuiltinAgent,
+  type BuiltinAgentSettings,
+} from '@kilocode/cloud-agent-profile';
 import { CloudAgentModeCombobox } from './CloudAgentModeCombobox';
 
 let mockAgents: BuiltinAgentSettings | undefined;
 let mockIsLoading = false;
 let mockIsError = false;
+
+jest.mock('@kilocode/cloud-agent-profile', () => {
+  const actual = jest.requireActual('@kilocode/cloud-agent-profile');
+  return {
+    ...actual,
+    getCloudAgentBuiltinAgent: jest.fn(actual.getCloudAgentBuiltinAgent),
+  };
+});
+
+const actualCloudAgentProfile = jest.requireActual<typeof CloudAgentProfileModule>(
+  '@kilocode/cloud-agent-profile'
+);
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useBuiltinAgentSettings: () => ({
@@ -31,6 +47,9 @@ beforeEach(() => {
   mockAgents = {};
   mockIsLoading = false;
   mockIsError = false;
+  jest
+    .mocked(getCloudAgentBuiltinAgent)
+    .mockImplementation(actualCloudAgentProfile.getCloudAgentBuiltinAgent);
 });
 
 describe.each(['compact', 'full'] as const)('CloudAgentModeCombobox (%s)', variant => {
@@ -60,6 +79,25 @@ describe.each(['compact', 'full'] as const)('CloudAgentModeCombobox (%s)', varia
       expect(html).not.toContain(`>${label}<`);
     }
     expect(html).not.toContain('Could not load mode preferences');
+  });
+
+  it('keeps non-disableable built-in modes visible even with a disable override', () => {
+    mockAgents = { code: { disable: true }, plan: { disable: true } };
+
+    const html = render('plan');
+    expect(html).toContain('>Code<');
+    expect(html.match(/>Plan</g)).toHaveLength(2);
+  });
+
+  it('derives always-visible modes from built-in metadata instead of a fixed mode name', () => {
+    jest.mocked(getCloudAgentBuiltinAgent).mockImplementation(slug => {
+      const definition = actualCloudAgentProfile.getCloudAgentBuiltinAgent(slug);
+      return slug === 'plan' && definition ? { ...definition, canDisable: false } : definition;
+    });
+    mockAgents = { plan: { disable: true } };
+
+    const html = render('code');
+    expect(html).toContain('>Plan<');
   });
 
   it('keeps modes with model overrides or an explicit disable: false', () => {

@@ -269,6 +269,41 @@ it('migration 0345 preserves retry safety around its concurrent indexes', () => 
   expect(statements[0]).toMatch(/END IF;\s*END \$\$;$/);
 });
 
+it('migration 0578 adds retry-safe concurrent effective-date indexes on security_audit_log', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0578_security_audit_log_effective_at_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_security_audit_log_org_effective_at";',
+    'CREATE INDEX CONCURRENTLY "IDX_security_audit_log_org_effective_at" ON "security_audit_log" USING btree ("owned_by_organization_id",COALESCE("occurred_at", "created_at"),"id") WHERE "security_audit_log"."owned_by_organization_id" IS NOT NULL;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_security_audit_log_user_effective_at";',
+    'CREATE INDEX CONCURRENTLY "IDX_security_audit_log_user_effective_at" ON "security_audit_log" USING btree ("owned_by_user_id",COALESCE("occurred_at", "created_at"),"id") WHERE "security_audit_log"."owned_by_user_id" IS NOT NULL;',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const snapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0578_snapshot.json'), 'utf8')
+  ) as { tables: Record<string, { indexes: Record<string, unknown> }> };
+  const indexes = snapshot.tables['public.security_audit_log']?.indexes;
+  expect(indexes?.['IDX_security_audit_log_org_effective_at']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: `"security_audit_log"."owned_by_organization_id" IS NOT NULL`,
+  });
+  expect(indexes?.['IDX_security_audit_log_user_effective_at']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: `"security_audit_log"."owned_by_user_id" IS NOT NULL`,
+  });
+});
+
 it('migration 0370 keeps one busy-table lock per transaction', () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0370_anthropic_user_profiles.sql'),

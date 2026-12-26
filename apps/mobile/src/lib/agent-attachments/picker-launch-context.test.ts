@@ -1,7 +1,10 @@
 /* eslint-disable max-lines -- record transitions and legacy cleanup share one store harness. */
 import * as SecureStore from 'expo-secure-store';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   clearPickerLaunchContext,
   clearPickerRestoreRecord,
@@ -44,14 +47,9 @@ const pendingRecord = {
 };
 
 async function settle(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
 }
 
 function storedRecord(): Record<string, unknown> {
@@ -61,6 +59,11 @@ function storedRecord(): Record<string, unknown> {
 beforeEach(() => {
   vi.clearAllMocks();
   store.clear();
+  setSignOutActive(false);
+});
+
+afterEach(() => {
+  setSignOutActive(false);
 });
 
 describe('picker launch context', () => {
@@ -399,5 +402,105 @@ describe('consumePickerRestoreRecord', () => {
     expect(await consumePickerRestoreRecord()).toEqual(context);
     await settle();
     expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
+  });
+
+  it('does not write the consumed record back after an auth-epoch change fences the restore retirement', async () => {
+    const oldRaw = JSON.stringify(pendingRecord);
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, oldRaw);
+    let releaseRead: () => void = () => {
+      // Replaced by the read mock below.
+    };
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => {
+        releaseRead = resolve;
+      });
+      return oldRaw;
+    });
+
+    const pendingConsume = consumePickerRestoreRecord();
+    bumpAuthEpoch();
+    await deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY);
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+
+    releaseRead();
+    expect(await pendingConsume).toEqual(context);
+    await settle();
+
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('skips a queued restore-flag retirement once sign-out starts', async () => {
+    await writePickerLaunchRecords(context);
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    const { promise: writeStarted, resolve: markWriteStarted } = Promise.withResolvers<undefined>();
+    let releaseBlockingWrite: () => void = () => {
+      // Replaced by the write mock below.
+    };
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
+      async (key: string, value: string) => {
+        markWriteStarted(undefined);
+        await new Promise<void>(resolve => {
+          releaseBlockingWrite = resolve;
+        });
+        store.set(key, value);
+      }
+    );
+
+    const pendingBlockingWrite = writePickerLaunchRecords({
+      ...context,
+      launchedAt: context.launchedAt + 1,
+    });
+    await writeStarted;
+    const pendingClear = clearPickerRestoreRecord();
+    setSignOutActive(true);
+    const pendingDelete = deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY);
+
+    releaseBlockingWrite();
+    await pendingBlockingWrite;
+    await pendingClear;
+    await pendingDelete;
+
+    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledTimes(1);
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('serializes the canonical record through the sign-out delete chain', async () => {
+    await writePickerLaunchRecords(context);
+    vi.mocked(SecureStore.deleteItemAsync).mockClear();
+    const { promise: writeStarted, resolve: markWriteStarted } = Promise.withResolvers<undefined>();
+    let releaseFlagWrite: () => void = () => {
+      // Replaced by the write mock below.
+    };
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
+      async (key: string, value: string) => {
+        markWriteStarted(undefined);
+        await new Promise<void>(resolve => {
+          releaseFlagWrite = resolve;
+        });
+        store.set(key, value);
+      }
+    );
+
+    const pendingClear = clearPickerRestoreRecord();
+    await writeStarted;
+    const pendingDelete = deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY);
+    await Promise.resolve();
+    expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
+
+    releaseFlagWrite();
+    await pendingClear;
+    await pendingDelete;
+    expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_LAUNCH_CONTEXT_KEY);
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('does not repopulate the record while sign-out is active', async () => {
+    setSignOutActive(true);
+
+    await writePickerLaunchRecords(context);
+
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
   });
 });

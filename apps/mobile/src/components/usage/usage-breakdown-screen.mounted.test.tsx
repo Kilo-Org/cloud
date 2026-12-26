@@ -624,6 +624,28 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     loaded.unmount();
   });
 
+  it('prefers cached memberships when a background membership refetch fails', async () => {
+    const initial: UsageBreakdownParams = {
+      range: '30d',
+      dimension: 'model',
+      filters: clearUsageFilters(),
+      scope: 'org-1',
+    };
+    personalOrganizations.data = [{ organizationId: 'org-1', organizationName: 'Acme' }];
+    personalOrganizations.isError = true;
+    personalOrganizations.isFetching = true;
+    const cached = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(cached.renderer.root.findAll(type('QueryError'))).toHaveLength(0);
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'personal',
+      includeOrgs: true,
+      organizationId: 'org-1',
+    });
+    cached.unmount();
+  });
+
   it('resolves admin organization, child and all-organizations breakdown scopes', async () => {
     tableState.rows = ROWS;
     orgState.role = 'owner';

@@ -653,6 +653,7 @@ function PersonalOrganizationUsageBreakdownScreen({
   const { t } = useTranslation();
   const colors = useThemeColors();
   const organizations = useOrganizationsList();
+  const loadFailed = organizations.isError && organizations.data === undefined;
   const scope = useMemo(
     () =>
       organizations.isLoading || organizations.data === undefined
@@ -660,11 +661,11 @@ function PersonalOrganizationUsageBreakdownScreen({
         : personalUsageScopeForSelection(initial.scope, organizations.data),
     [initial.scope, organizations.isLoading, organizations.data]
   );
-  if (organizations.isError || scope === null) {
+  if (loadFailed || scope === null) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t('usage.breakdown.title')} backFallback={'/(app)/usage' as Href} />
-        {organizations.isError ? (
+        {loadFailed ? (
           <QueryError
             title={t('organization.boundary.loadErrorTitle')}
             message={t('organization.boundary.loadErrorMessage')}

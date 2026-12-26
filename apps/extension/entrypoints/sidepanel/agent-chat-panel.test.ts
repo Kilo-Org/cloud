@@ -37,6 +37,12 @@ const panelFixture = vi.hoisted(() => ({
   listRenders: 0,
   runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
+  hydrateStoredDrafts: vi.fn(async () => ({})),
+  loadRemoteMcpStore: vi.fn(async () => ({ servers: [] })),
+  refreshRemoteMcpServersOnMount: vi.fn<
+    (options: { readonly signal: AbortSignal }) => Promise<undefined>
+  >(async () => undefined),
+  storageWatch: vi.fn((_key: string, _listener: () => void) => () => {}),
 }));
 
 // Agent-chat-panel transitively imports the WXT '#imports' virtual module; stub it so the graph loads under vitest.
@@ -49,12 +55,10 @@ vi.mock('#imports', () => ({
     },
   },
   storage: {
-    getItem: vi.fn(),
+    getItem: vi.fn(() => Promise.withResolvers<unknown>().promise),
     removeItem: vi.fn(),
     setItem: vi.fn(),
-    watch: vi.fn(() => () => {
-      /* No-op unwatch */
-    }),
+    watch: panelFixture.storageWatch,
   },
 }));
 
@@ -112,7 +116,7 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
 });
 
 vi.mock('./agent-draft-storage', () => ({
-  hydrateStoredDrafts: async () => ({}),
+  hydrateStoredDrafts: panelFixture.hydrateStoredDrafts,
   persistDraft: vi.fn(),
 }));
 
@@ -174,26 +178,7 @@ vi.mock('./agent-footer-controls', () => ({
 }));
 
 vi.mock('./remote-mcp-client', () => ({
-  refreshRemoteMcpServersOnMount: async () => undefined,
-}));
-
-vi.mock('./use-agent-memories', () => ({
-  useAgentMemories: () => ({
-    isLoaded: true,
-    loadError: false,
-    memories: [],
-    pendingDraft: undefined,
-    reload: vi.fn(),
-  }),
-}));
-
-vi.mock('./use-agent-workflows', () => ({
-  useAgentWorkflows: () => ({
-    isLoaded: true,
-    loadError: false,
-    reload: vi.fn(),
-    workflows: [],
-  }),
+  refreshRemoteMcpServersOnMount: panelFixture.refreshRemoteMcpServersOnMount,
 }));
 
 vi.mock('./use-gateway-models', () => {
@@ -232,7 +217,16 @@ vi.mock('./use-tab-debugger', async importOriginal => {
   };
 });
 
+vi.mock('@/src/shared/agent-memories-storage', () => ({
+  AGENT_MEMORIES_STORAGE_KEY: 'kiloAgentMemories',
+  PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY: 'kiloPendingAgentMemoryDraft',
+  loadAgentMemories: vi.fn(async () => []),
+  loadPendingAgentMemoryDraft: vi.fn(async () => undefined),
+}));
+
 vi.mock('@/src/shared/agent-workflows-storage', () => ({
+  AGENT_WORKFLOWS_INDEX_STORAGE_KEY: 'kiloAgentWorkflowsIndex',
+  AGENT_WORKFLOWS_STORAGE_KEY: 'kiloAgentWorkflows',
   captureWorkflowWriteScope: () => ({
     generation: 0,
     indexKey: 'local:kiloAgentWorkflowsIndex',
@@ -240,6 +234,7 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
     revisionKey: 'local:kiloAgentWorkflowsIndexRevision',
     workflowsKey: 'local:kiloAgentWorkflows',
   }),
+  loadAgentWorkflows: vi.fn(async () => []),
   loadWorkflowSettings: vi.fn(async () => ({
     allowWorkflowsInSafeMode: true,
     autoApproveWorkflowChanges: true,
@@ -248,7 +243,7 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 }));
 
 vi.mock('@/src/shared/remote-mcp-storage', () => ({
-  loadRemoteMcpStore: async () => ({ servers: [] }),
+  loadRemoteMcpStore: panelFixture.loadRemoteMcpStore,
 }));
 
 vi.mock('@/src/shared/web-mcp-settings', () => ({
@@ -265,6 +260,7 @@ import {
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
+  runningConversationIdsAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
   streamingThinkingMessageIdAtomFamily,
@@ -1202,5 +1198,189 @@ describe('streamed conversation updates', () => {
     expect(finalizedDetails?.querySelector('.agent-message-markdown p')).toBe(paragraph);
     expect(finalizedDetails?.open).toBe(true);
     expect(paragraph?.textContent).toBe('final thought');
+  });
+});
+
+const renderPanelWithVisibility = (isVisible: boolean) =>
+  createElement(AgentChatPanel, {
+    auth: { email: 'test@example.test', identity: 'identity-1' },
+    isVisible,
+    organizationId: undefined,
+  });
+
+describe('hidden panel idle work', () => {
+  const store = getDefaultStore();
+
+  beforeEach(() => {
+    clearPerConversationAtoms();
+    panelFixture.composer = undefined;
+    panelFixture.conversationStore = createPanelConversationStore();
+    panelFixture.flushCalls = 0;
+    panelFixture.inspectableTabs = [{ id: 2, title: 'Tab', url: 'https://example.test/' }];
+    panelFixture.runAgentHandler = undefined;
+    panelFixture.runAgentOptions = undefined;
+    panelFixture.hydrateStoredDrafts.mockReset();
+    panelFixture.hydrateStoredDrafts.mockImplementation(async () => ({}));
+    panelFixture.loadRemoteMcpStore.mockReset();
+    panelFixture.loadRemoteMcpStore.mockImplementation(async () => ({ servers: [] }));
+    panelFixture.refreshRemoteMcpServersOnMount.mockReset();
+    panelFixture.refreshRemoteMcpServersOnMount.mockImplementation(async () => undefined);
+    panelFixture.storageWatch.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('skips watchers, pagehide listeners, draft hydration, and remote MCP refresh while hidden', async () => {
+    const addEventListener = vi.spyOn(globalThis, 'addEventListener');
+    try {
+      render(renderPanelWithVisibility(false));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect({
+        drafts: panelFixture.hydrateStoredDrafts.mock.calls.length,
+        mcpLoads: panelFixture.loadRemoteMcpStore.mock.calls.length,
+        mcpRefreshes: panelFixture.refreshRemoteMcpServersOnMount.mock.calls.length,
+        pageHideAdds: addEventListener.mock.calls.filter(([type]) => type === 'pagehide').length,
+        watchers: panelFixture.storageWatch.mock.calls.length,
+      }).toStrictEqual({
+        drafts: 0,
+        mcpLoads: 0,
+        mcpRefreshes: 0,
+        pageHideAdds: 0,
+        watchers: 0,
+      });
+    } finally {
+      addEventListener.mockRestore();
+    }
+  });
+
+  it('aborts an in-flight remote MCP refresh on hide and retries once when shown again', async () => {
+    const firstRefresh = Promise.withResolvers<undefined>();
+    const secondRefresh = Promise.withResolvers<undefined>();
+    const signals: AbortSignal[] = [];
+    panelFixture.refreshRemoteMcpServersOnMount.mockImplementationOnce(options => {
+      signals.push(options.signal);
+      return firstRefresh.promise;
+    });
+    panelFixture.refreshRemoteMcpServersOnMount.mockImplementationOnce(options => {
+      signals.push(options.signal);
+      return secondRefresh.promise;
+    });
+
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(signals).toHaveLength(1);
+    });
+    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+
+    view.rerender(renderPanelWithVisibility(false));
+    expect(signals[0]?.aborted).toBe(true);
+    firstRefresh.resolve(undefined);
+
+    view.rerender(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(signals).toHaveLength(2);
+    });
+    expect(signals[1]?.aborted).toBe(false);
+    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+
+    await act(async () => {
+      secondRefresh.resolve(undefined);
+      await Promise.resolve();
+    });
+    view.rerender(renderPanelWithVisibility(false));
+    view.rerender(renderPanelWithVisibility(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(signals).toHaveLength(2);
+    expect(panelFixture.refreshRemoteMcpServersOnMount.mock.calls).toHaveLength(2);
+    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+  });
+
+  it('retries draft hydration on show when hidden before it completes', async () => {
+    const firstHydration = Promise.withResolvers<Record<string, string>>();
+    panelFixture.hydrateStoredDrafts.mockImplementationOnce(() => firstHydration.promise);
+    panelFixture.hydrateStoredDrafts.mockImplementationOnce(async () => ({}));
+
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(1);
+    });
+    view.rerender(renderPanelWithVisibility(false));
+    await act(async () => {
+      firstHydration.resolve({});
+      await Promise.resolve();
+    });
+
+    view.rerender(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    view.rerender(renderPanelWithVisibility(false));
+    view.rerender(renderPanelWithVisibility(true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(panelFixture.hydrateStoredDrafts.mock.calls).toHaveLength(2);
+  });
+
+  it('keeps an active run and pagehide flushing alive while hidden', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'Part',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+    panelFixture.conversationStore = createPanelConversationStore([assistant]);
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      options.updateAssistantMessage(assistant.id, 'Partial');
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+    const options = panelFixture.runAgentOptions;
+    expect(options?.signal.aborted).toBe(false);
+
+    view.rerender(renderPanelWithVisibility(false));
+    expect(options?.signal.aborted).toBe(false);
+    expect(store.get(runningConversationIdsAtom)).toContain('conversation-1');
+
+    act(() => {
+      store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+        eventId: assistant.id,
+        text: 'saved while hidden',
+      });
+      globalThis.dispatchEvent(new Event('pagehide'));
+    });
+    expect(getAssistantText(panelFixture.conversationStore, assistant.id)).toBe(
+      'saved while hidden'
+    );
+
+    view.unmount();
+    expect(options?.signal.aborted).toBe(true);
+    finishRun.resolve();
+    await act(async () => {
+      await Promise.resolve();
+    });
   });
 });

@@ -137,18 +137,18 @@ const removedKeys = (callIndex = -1): readonly string[] =>
 
 let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
 
-const Harness = (): null => {
-  hook = useStoredAgentConversations();
+const Harness = ({ enabled = true }: { readonly enabled?: boolean }): null => {
+  hook = useStoredAgentConversations({ enabled });
   return null;
 };
 
-const renderHook = () => {
+const renderHook = (enabled = true) => {
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
-      <Harness />
+      <Harness enabled={enabled} />
     </QueryClientProvider>
   );
 };
@@ -1797,5 +1797,71 @@ describe('useStoredAgentConversations persistence', () => {
     });
 
     expect(atomStore.get(conversationModeAtom)).toBe('dangerous');
+  });
+
+  it('skips loading and pagehide listeners while disabled and flushes pending writes on hide', async () => {
+    const streamingStore: StoredAgentConversationStore = {
+      activeConversationId: 'stored',
+      conversations: [
+        {
+          events: [{ id: 'assistant-1', role: 'assistant', text: '', type: 'message' }],
+          id: 'stored',
+          title: 'Stored',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['stored'],
+    };
+    seedPartitionedStore(streamingStore);
+    const addEventListener = vi.spyOn(globalThis, 'addEventListener');
+    const client = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    });
+    const tree = (enabled: boolean) => (
+      <QueryClientProvider client={client}>
+        <Harness enabled={enabled} />
+      </QueryClientProvider>
+    );
+    const pageHideAdds = () =>
+      addEventListener.mock.calls.filter(([type]) => type === 'pagehide').length;
+
+    try {
+      const view = render(tree(false));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockGetItem).not.toHaveBeenCalled();
+      expect(mockGetItems).not.toHaveBeenCalled();
+      expect(pageHideAdds()).toBe(0);
+
+      view.rerender(tree(true));
+      await waitForInitialSync();
+      clearWrites();
+      expect(pageHideAdds()).toBe(1);
+      mockGetItem.mockClear();
+      mockGetItems.mockClear();
+
+      await act(async () => {
+        hook![4](current => setAssistantText(current, 'dirty'));
+      });
+      view.rerender(tree(false));
+      await waitFor(() => {
+        expect(storedValues.get(itemKey('stored'))).toStrictEqual({
+          events: [expect.objectContaining({ text: 'dirty' })],
+        });
+      });
+      expect(pageHideAdds()).toBe(1);
+
+      view.rerender(tree(true));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockGetItem).not.toHaveBeenCalled();
+      expect(mockGetItems).not.toHaveBeenCalled();
+      expect(pageHideAdds()).toBe(2);
+      view.unmount();
+    } finally {
+      addEventListener.mockRestore();
+    }
   });
 });

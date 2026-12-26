@@ -1026,7 +1026,11 @@ const MAX_HYDRATION_RETRY_DELAY_MS = 30_000;
 const hydrationRetryDelayMs = (attempt: number): number =>
   Math.min(50 * 2 ** Math.min(attempt - 1, 10), MAX_HYDRATION_RETRY_DELAY_MS);
 
-export const useStoredAgentConversations = (): readonly [
+export const useStoredAgentConversations = ({
+  enabled = true,
+}: {
+  readonly enabled?: boolean;
+} = {}): readonly [
   StoredAgentConversationStore,
   Dispatch<SetStateAction<StoredAgentConversationStore>>,
   boolean,
@@ -1043,6 +1047,7 @@ export const useStoredAgentConversations = (): readonly [
     isError,
     isSuccess,
   } = useQuery({
+    enabled: enabled && !isLoaded,
     gcTime: 0,
     queryFn: () => loadStoredConversationStore(),
     queryKey: conversationStoreQueryKey,
@@ -1373,6 +1378,9 @@ export const useStoredAgentConversations = (): readonly [
   }, [enqueueWrite, isLoaded, storeState]);
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
     const handlePageHide = (): void => {
       flush();
     };
@@ -1381,7 +1389,7 @@ export const useStoredAgentConversations = (): readonly [
       globalThis.removeEventListener('pagehide', handlePageHide);
       flush();
     };
-  }, [flush]);
+  }, [enabled, flush]);
 
   return [storeState, setStore, isLoaded, isSuccess || isError, setTransient, flush];
 };

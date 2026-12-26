@@ -24,14 +24,16 @@ interface UseGatewayModelsResult {
 
 export const useGatewayModels = ({
   auth,
+  enabled = true,
   organizationId,
 }: {
   auth: SignedInAccount;
+  enabled?: boolean;
   organizationId: string | undefined;
 }): UseGatewayModelsResult => {
   const credential = useAccountCredential();
   const query = useQuery({
-    enabled: auth.identity !== '',
+    enabled: enabled && auth.identity !== '',
     gcTime: GATEWAY_MODELS_GC_TIME_MS,
     queryFn: async ({ signal }) =>
       fetchKiloGatewayModels({

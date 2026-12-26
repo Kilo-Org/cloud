@@ -41,8 +41,13 @@ export interface UseAgentMemoriesResult {
   readonly reload: () => void;
 }
 
-export const useAgentMemories = (): UseAgentMemoriesResult => {
+export const useAgentMemories = ({
+  enabled = true,
+}: {
+  readonly enabled?: boolean;
+} = {}): UseAgentMemoriesResult => {
   const { isLoaded, loadError, reload, value } = useWatchedStorage<MemoriesData>({
+    enabled,
     getWatchKeys: getMemoryWatchKeys,
     initialValue: EMPTY_MEMORIES_DATA,
     load: loadMemoriesData,

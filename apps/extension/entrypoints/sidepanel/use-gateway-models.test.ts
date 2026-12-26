@@ -215,6 +215,33 @@ describe('useGatewayModels hook', () => {
     }
   });
 
+  it('does not fetch the catalog while disabled and fetches when enabled', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(catalogResponse('kilo/auto')));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new QueryClient({
+      defaultOptions: { queries: { refetchOnWindowFocus: false, retry: false } },
+    });
+    const wrapper = createWrapper(client, createCredential());
+
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { readonly enabled: boolean }) =>
+        useGatewayModels({ auth: signedIn('grant-a'), enabled, organizationId: undefined }),
+      { initialProps: { enabled: false }, wrapper }
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.modelOptions).toStrictEqual([]);
+
+    rerender({ enabled: true });
+    await waitFor(() => {
+      expect(result.current.modelOptions).toHaveLength(1);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
   it('bounds the cached catalog staleTime and gcTime', async () => {
     vi.stubGlobal(
       'fetch',

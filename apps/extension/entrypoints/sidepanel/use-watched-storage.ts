@@ -12,6 +12,8 @@ const waitMs = (ms: number): Promise<void> =>
   });
 
 export interface UseWatchedStorageOptions<TValue> {
+  /** When false, skip loading and watching while preserving the last loaded value. */
+  readonly enabled?: boolean;
   /** Resolved at subscription time so account-scoped keys follow the active account. */
   readonly getWatchKeys: () => readonly StorageItemKey[];
   readonly initialValue: TValue;
@@ -26,6 +28,7 @@ export interface UseWatchedStorageResult<TValue> {
 }
 
 export const useWatchedStorage = <TValue>({
+  enabled = true,
   getWatchKeys,
   initialValue,
   load,
@@ -35,6 +38,8 @@ export const useWatchedStorage = <TValue>({
   const [loadError, setLoadError] = useState(false);
   const refreshControlRef = useRef(createLatestOnlyRefresh());
   const initialRetryUsedRef = useRef(false);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   const refresh = useCallback(async (): Promise<'applied' | 'failed' | 'stale'> => {
     const result = await refreshControlRef.current.run(load);
@@ -64,6 +69,9 @@ export const useWatchedStorage = <TValue>({
       if (isInitialLoad && !initialRetryUsedRef.current) {
         initialRetryUsedRef.current = true;
         await waitMs(INITIAL_LOAD_RETRY_MS);
+        if (!enabledRef.current) {
+          return;
+        }
         const retryOutcome = await refresh();
         if (retryOutcome === 'applied' || retryOutcome === 'stale') {
           return;
@@ -83,6 +91,11 @@ export const useWatchedStorage = <TValue>({
   }, [refreshWithFailureHandling]);
 
   useEffect(() => {
+    if (!enabled) {
+      refreshControlRef.current.begin();
+      return;
+    }
+
     void refreshWithFailureHandling({ isInitialLoad: true });
 
     const unwatchCallbacks = getWatchKeys().map(key =>
@@ -95,8 +108,9 @@ export const useWatchedStorage = <TValue>({
       for (const unwatch of unwatchCallbacks) {
         unwatch();
       }
+      refreshControlRef.current.begin();
     };
-  }, [getWatchKeys, refreshWithFailureHandling]);
+  }, [enabled, getWatchKeys, refreshWithFailureHandling]);
 
   return {
     isLoaded,

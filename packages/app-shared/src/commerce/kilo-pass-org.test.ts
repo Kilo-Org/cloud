@@ -5,14 +5,19 @@ import {
   KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_LIVE_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_STATES,
   KiloPassOrgAgreementState,
   KiloPassOrgBonusState,
   KiloPassOrgProcessingCondition,
+  KiloPassOrgState,
+  getKiloPassOrgConditionKind,
   isKiloPassOrgLiveAgreementState,
   type KiloPassOrgAgreementState as KiloPassOrgAgreementStateValue,
   type KiloPassOrgBonusState as KiloPassOrgBonusStateValue,
+  type KiloPassOrgConditionKind,
   type KiloPassOrgLiveAgreementState,
   type KiloPassOrgProcessingCondition as KiloPassOrgProcessingConditionValue,
+  type KiloPassOrgState as KiloPassOrgStateValue,
 } from './kilo-pass-org';
 
 describe('Organization Kilo Pass contract', () => {
@@ -63,6 +68,36 @@ describe('Organization Kilo Pass contract', () => {
     expectTypeOf<KiloPassOrgProcessingConditionValue>().toEqualTypeOf<
       (typeof KILO_PASS_ORG_PROCESSING_CONDITIONS)[number]
     >();
+  });
+
+  it('keeps canonical Org Kilo Pass states and derived tuples in sync', () => {
+    expect(KILO_PASS_ORG_STATES).toEqual([
+      'unavailable',
+      'pending_payment',
+      'active',
+      'cancel_at_period_end',
+      'ended',
+      'blocked',
+      'failed',
+    ]);
+    expect(Object.values(KiloPassOrgState)).toEqual([...KILO_PASS_ORG_STATES]);
+    expect(KILO_PASS_ORG_STATES).not.toContain('requires_action');
+    expect(KILO_PASS_ORG_STATES).not.toContain('activating');
+    expectTypeOf<KiloPassOrgStateValue>().toEqualTypeOf<(typeof KILO_PASS_ORG_STATES)[number]>();
+  });
+
+  it('classifies every processing condition into a UI attention kind or null', () => {
+    const expected: Record<KiloPassOrgProcessingConditionValue, KiloPassOrgConditionKind | null> = {
+      ready: null,
+      manual: 'manual',
+      blocked: 'blocked',
+      overallocated: 'overallocated',
+      failed: 'failed',
+      suspended_for_review: 'payment_review',
+    };
+    for (const condition of KILO_PASS_ORG_PROCESSING_CONDITIONS) {
+      expect(getKiloPassOrgConditionKind(condition)).toBe(expected[condition]);
+    }
   });
 
   it('keeps canonical bonus states and derived tuples in sync', () => {

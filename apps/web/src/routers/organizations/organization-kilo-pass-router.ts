@@ -8,6 +8,7 @@ import {
   KILO_PASS_ORG_AGREEMENT_STATES,
   KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_STATES,
   KILO_PASS_TIERS,
 } from '@kilocode/app-shared/commerce';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
@@ -56,15 +57,7 @@ const BillingHistoryInputSchema = OrganizationIdInputSchema.extend({
   cursor: z.string().optional(),
 });
 
-const OrganizationKiloPassStateSchema = z.enum([
-  'unavailable',
-  'pending_payment',
-  'active',
-  'cancel_at_period_end',
-  'ended',
-  'blocked',
-  'failed',
-]);
+const OrganizationKiloPassStateSchema = z.enum(KILO_PASS_ORG_STATES);
 const CommercialStateSchema = z.enum(KILO_PASS_ORG_AGREEMENT_STATES);
 const BonusStateSchema = z.enum(KILO_PASS_ORG_BONUS_STATES);
 const ProcessingConditionSchema = z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS);

@@ -1,4 +1,29 @@
 /**
+ * Canonical Organization Kilo Pass summary/detail states for API and UI clients.
+ */
+export const KiloPassOrgState = {
+  Unavailable: 'unavailable',
+  PendingPayment: 'pending_payment',
+  Active: 'active',
+  CancelAtPeriodEnd: 'cancel_at_period_end',
+  Ended: 'ended',
+  Blocked: 'blocked',
+  Failed: 'failed',
+} as const;
+
+export type KiloPassOrgState = (typeof KiloPassOrgState)[keyof typeof KiloPassOrgState];
+
+export const KILO_PASS_ORG_STATES = [
+  KiloPassOrgState.Unavailable,
+  KiloPassOrgState.PendingPayment,
+  KiloPassOrgState.Active,
+  KiloPassOrgState.CancelAtPeriodEnd,
+  KiloPassOrgState.Ended,
+  KiloPassOrgState.Blocked,
+  KiloPassOrgState.Failed,
+] as const;
+
+/**
  * Canonical Organization Kilo Pass agreement states.
  *
  * The runtime object is the source of truth for persisted and wire values;
@@ -54,6 +79,33 @@ export const KILO_PASS_ORG_PROCESSING_CONDITIONS = [
   KiloPassOrgProcessingCondition.Failed,
   KiloPassOrgProcessingCondition.SuspendedForReview,
 ] as const;
+
+/** UI-facing attention condition kinds derived from processing conditions. */
+export type KiloPassOrgConditionKind =
+  | 'manual'
+  | 'blocked'
+  | 'overallocated'
+  | 'failed'
+  | 'payment_review';
+
+const KILO_PASS_ORG_CONDITION_KIND_BY_PROCESSING_CONDITION = {
+  [KiloPassOrgProcessingCondition.Ready]: null,
+  [KiloPassOrgProcessingCondition.Manual]: 'manual',
+  [KiloPassOrgProcessingCondition.Blocked]: 'blocked',
+  [KiloPassOrgProcessingCondition.Overallocated]: 'overallocated',
+  [KiloPassOrgProcessingCondition.Failed]: 'failed',
+  [KiloPassOrgProcessingCondition.SuspendedForReview]: 'payment_review',
+} as const satisfies Record<KiloPassOrgProcessingCondition, KiloPassOrgConditionKind | null>;
+
+/**
+ * Classifies a processing condition into the attention state clients render, or
+ * null when no attention condition applies. Client copy stays localized.
+ */
+export function getKiloPassOrgConditionKind(
+  condition: KiloPassOrgProcessingCondition
+): KiloPassOrgConditionKind | null {
+  return KILO_PASS_ORG_CONDITION_KIND_BY_PROCESSING_CONDITION[condition] ?? null;
+}
 
 /**
  * Canonical Organization Kilo Pass bonus states.

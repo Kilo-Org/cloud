@@ -82,7 +82,6 @@ describe('getOrgKiloPassRowState', () => {
       summary({ state: 'active', commercialState: 'active' }),
       summary({ state: 'cancel_at_period_end', commercialState: 'cancel_at_period_end' }),
       summary({ state: 'pending_payment', commercialState: 'pending_payment' }),
-      summary({ state: 'activating', commercialState: null }),
       summary({ state: 'ended', commercialState: 'ended', processingCondition: null }),
       summary({ state: 'blocked', commercialState: 'active', processingCondition: 'blocked' }),
     ];
@@ -93,7 +92,7 @@ describe('getOrgKiloPassRowState', () => {
     }
   });
 
-  it('distinguishes pending payment and activating from active', () => {
+  it('distinguishes pending payment from active', () => {
     expect(
       getOrgKiloPassRowState({
         data: summary({
@@ -103,12 +102,6 @@ describe('getOrgKiloPassRowState', () => {
         isError: false,
       }).subtitle
     ).toBe('Payment pending');
-    expect(
-      getOrgKiloPassRowState({
-        data: summary({ state: 'activating', commercialState: null }),
-        isError: false,
-      }).subtitle
-    ).toBe('Activating');
   });
 
   it('distinguishes cancel-at-period-end, with the paid-through date when present', () => {

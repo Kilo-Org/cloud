@@ -27,6 +27,7 @@ describe('organization Kilo Pass mappers', () => {
     expect(toCondition('failed')?.kind).toBe('failed');
     expect(toCondition('suspended_for_review')?.kind).toBe('payment_review');
     expect(toCondition('ready')).toBeUndefined();
+    expect(toCondition(null)).toBeUndefined();
   });
 
   test('maps current allocation microdollars onto USD view amounts', () => {

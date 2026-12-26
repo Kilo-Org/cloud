@@ -1,7 +1,9 @@
 import {
+  getKiloPassOrgConditionKind,
   KILO_PASS_TIER_CONFIG,
   type KiloPassOrgAgreementState,
   type KiloPassOrgProcessingCondition,
+  type KiloPassOrgState,
   type KiloPassTier,
   type KiloPassTierValue,
 } from '@kilocode/app-shared/commerce';
@@ -17,16 +19,7 @@ import { parseTimestamp } from '@/lib/utils';
  * real tRPC result; structural typing keeps the two in lockstep.
  */
 export type OrgKiloPassSummary = {
-  state:
-    | 'unavailable'
-    | 'pending_payment'
-    | 'requires_action'
-    | 'activating'
-    | 'active'
-    | 'cancel_at_period_end'
-    | 'ended'
-    | 'blocked'
-    | 'failed';
+  state: KiloPassOrgState;
   commercialState: KiloPassOrgAgreementState | null;
   processingCondition: KiloPassOrgProcessingCondition | null;
   agreement: {
@@ -128,20 +121,24 @@ function held(subtitle: string): OrgKiloPassRowState {
 function conditionRow(
   condition: OrgKiloPassSummary['processingCondition']
 ): OrgKiloPassRowState | null {
-  if (condition === 'suspended_for_review') {
-    return settled(i18n.t('organization.kiloPass.paymentNeedsAttention'), true);
+  if (condition === null) {
+    return null;
   }
-  if (condition === 'manual') {
+  const kind = getKiloPassOrgConditionKind(condition);
+  if (kind === 'manual') {
     return settled(i18n.t('organization.kiloPass.processingNeedsReview'), true);
   }
-  if (condition === 'blocked') {
+  if (kind === 'blocked') {
     return settled(i18n.t('organization.kiloPass.processingBlocked'), true);
   }
-  if (condition === 'overallocated') {
+  if (kind === 'overallocated') {
     return settled(i18n.t('organization.kiloPass.overallocated'), true);
   }
-  if (condition === 'failed') {
+  if (kind === 'failed') {
     return settled(i18n.t('organization.kiloPass.creditProcessingDelayed'), true);
+  }
+  if (kind === 'payment_review') {
+    return settled(i18n.t('organization.kiloPass.paymentNeedsAttention'), true);
   }
   return null;
 }
@@ -197,12 +194,6 @@ export function getOrgKiloPassRowState(params: {
   }
   if (data.commercialState === 'pending_payment' || data.state === 'pending_payment') {
     return held(i18n.t('organization.kiloPass.paymentPending'));
-  }
-  if (data.state === 'requires_action') {
-    return settled(i18n.t('organization.kiloPass.paymentNeedsAttention'), true);
-  }
-  if (data.state === 'activating') {
-    return held(i18n.t('organization.kiloPass.activating'));
   }
   if (data.commercialState === 'ended' || data.state === 'ended') {
     return settled(i18n.t('organization.kiloPass.ended'));

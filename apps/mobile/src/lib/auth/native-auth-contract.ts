@@ -5,7 +5,6 @@ import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
   type AdmissionRecoveryHint,
   parseAdmissionRecoveryHint,
-  parsePendingLinkFailureReason,
   type PendingLinkFailureReason,
 } from '@kilocode/app-shared/auth';
 
@@ -38,11 +37,6 @@ const pendingLinkOfferSchema = z.object({
   expiresAt: z.iso.datetime({ offset: true }),
 });
 
-const pendingLinkResultSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('linked'), provider: z.string().min(1) }),
-  z.object({ status: z.literal('failed'), reason: z.string().min(1) }),
-]);
-
 /**
  * A sign-in method waiting to be attached to the existing account that owns its
  * email. `token` is the secret every resolving request sends back as
@@ -74,123 +68,6 @@ export function parsePendingLinkOffer(value: unknown): PendingLinkOffer | undefi
   return { ...result.data, expiresAt };
 }
 
-export function parsePendingLinkResult(value: unknown): PendingLinkResult | undefined {
-  const result = pendingLinkResultSchema.safeParse(value);
-  if (!result.success) {
-    return undefined;
-  }
-  const parsed = result.data;
-  if (parsed.status === 'linked') {
-    return parsed;
-  }
-  // A reason this build does not know still tells the person the link did not happen.
-  return { status: 'failed', reason: parsePendingLinkFailureReason(parsed.reason) };
-}
-
-/** `{ pendingLink }` when present, so callers spread it without adding an undefined key. */
-function pendingLinkField(value: unknown): { pendingLink?: PendingLinkResult } {
-  const pendingLink = parsePendingLinkResult(value);
-  return pendingLink ? { pendingLink } : {};
-}
-
-const deviceAuthTokenStatusSchema = z.enum(['pending', 'approved', 'denied', 'expired']);
-
-const deviceAuthTokenResponseSchema = z.object({
-  status: deviceAuthTokenStatusSchema,
-  token: z.string().min(1).optional(),
-  refreshToken: z.string().min(1).optional(),
-  expiresIn: z.number().positive().optional(),
-  pendingLink: z.unknown().optional(),
-});
-
-const deviceAuthCodeResponseSchema = z.object({
-  code: z.string().min(1),
-  user_code: z.string().min(1).optional(),
-  device_code: z.string().min(1).optional(),
-  verificationUrl: z.string().min(1),
-  expiresIn: z.number().positive().optional(),
-});
-
-export type DeviceAuthTokenResult =
-  | {
-      status: 'approved';
-      token: string;
-      refreshToken: string;
-      expiresIn: number;
-      pendingLink?: PendingLinkResult;
-    }
-  | {
-      status: 'approved';
-      token: string;
-      refreshToken?: undefined;
-      expiresIn?: undefined;
-      pendingLink?: PendingLinkResult;
-    }
-  | { status: 'pending' | 'denied' | 'expired' };
-
-export type DeviceAuthCodeResult = {
-  userCode: string;
-  deviceCode: string;
-  verificationUrl: string;
-  /** Seconds until the server's code expires. */
-  expiresIn?: number;
-};
-
-export function buildDeviceAuthPollRequest(deviceCode: string) {
-  return { deviceCode, supportsRefresh: true as const };
-}
-
-export function shouldRefreshBeforeRequest(
-  expiresAt: number,
-  now: number,
-  margin: number
-): boolean {
-  return now >= expiresAt - margin;
-}
-
-export function parseDeviceAuthCodeResponse(value: unknown): DeviceAuthCodeResult | null {
-  const result = deviceAuthCodeResponseSchema.safeParse(value);
-  if (!result.success) {
-    return null;
-  }
-  const userCode = result.data.user_code ?? result.data.code;
-  const deviceCode = result.data.device_code ?? result.data.code;
-  // device_code is a polling secret that redeems the token; unlike the displayable
-  // user_code, it must never leak into a user-facing verification URL.
-  if (result.data.device_code && result.data.verificationUrl.includes(deviceCode)) {
-    return null;
-  }
-  return {
-    userCode,
-    deviceCode,
-    verificationUrl: result.data.verificationUrl,
-    expiresIn: result.data.expiresIn,
-  };
-}
-
-export function parseDeviceAuthTokenResponse(value: unknown): DeviceAuthTokenResult | null {
-  const result = deviceAuthTokenResponseSchema.safeParse(value);
-  if (!result.success) {
-    return null;
-  }
-  const { status, token, refreshToken, expiresIn } = result.data;
-  if (status === 'approved' && token) {
-    const extras = pendingLinkField(result.data.pendingLink);
-    // Require a complete pair: both refreshToken AND expiresIn must be
-    // present. An incomplete pair (one without the other) is dropped to
-    // token-only so signIn never stores a refresh token with no expiry;
-    // proactive refresh relies on TOKEN_EXPIRES_AT_KEY to decide rotation.
-    if (refreshToken && expiresIn) {
-      return { status, token, refreshToken, expiresIn, ...extras };
-    }
-    return { status, token, ...extras };
-  }
-  if (status !== 'approved') {
-    return { status };
-  }
-  return null;
-}
-
 export function parseEmailCodeResponse(value: unknown) {
   const result = emailCodeResponseSchema.safeParse(value);
   return result.success ? result.data : null;
@@ -219,20 +96,4 @@ export function parseAuthError(value: unknown):
     ...(pendingLink ? { pendingLink } : {}),
     ...(recovery ? { recovery } : {}),
   };
-}
-
-export type ChallengeEntry = { email: string; challengeId: string };
-
-export function buildChallengeEntry(
-  parsed: NonNullable<ReturnType<typeof parseEmailCodeResponse>>,
-  email: string
-): ChallengeEntry | null {
-  if (parsed.challengeId) {
-    return { email, challengeId: parsed.challengeId };
-  }
-  return null;
-}
-
-export function selectChallengeId(entry: ChallengeEntry | null, email: string): string | undefined {
-  return entry?.email === email ? entry.challengeId : undefined;
 }

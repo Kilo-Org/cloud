@@ -8,7 +8,7 @@
 import { act } from '@/test/renderer';
 import { type OrgGuardrails } from '@/lib/organization/guardrails-draft';
 
-export type WidgetProps = Record<string, unknown>;
+type WidgetProps = Record<string, unknown>;
 
 export type TestNode = {
   type: unknown;
@@ -67,7 +67,7 @@ export function payload(): OrgGuardrails {
 }
 
 /** The strings a node's Text descendants render, by `children` prop. */
-export function textOf(node: TestNode): string {
+function textOf(node: TestNode): string {
   const parts: string[] = [];
   const visit = (value: unknown): void => {
     if (value === null || value === undefined || typeof value === 'boolean') {
@@ -92,7 +92,7 @@ export function textOf(node: TestNode): string {
   return parts.join(' ').replaceAll(/\s+/g, ' ').trim();
 }
 
-export function findAll(root: TestNode, type: string): TestNode[] {
+function findAll(root: TestNode, type: string): TestNode[] {
   return root.findAll(node => typeof node.type === 'string' && node.type === type);
 }
 

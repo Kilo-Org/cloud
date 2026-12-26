@@ -213,9 +213,9 @@ const refusedCharacters = [...safeComponentBody.matchAll(/segment\.contains\("([
   match => swiftLiteral(match[1] ?? '')
 );
 
-/** A Swift literal's text: the guard's `\0` escape stands for the NUL byte. */
+/** A Swift literal's text: `\\` is one backslash and `\0` the NUL byte. */
 function swiftLiteral(text: string): string {
-  return text.replaceAll(String.raw`\0`, String.fromCodePoint(0));
+  return text.replaceAll(String.raw`\\`, '\\').replaceAll(String.raw`\0`, String.fromCodePoint(0));
 }
 
 /** `ArtifactPath.isSafeComponent`: one non-empty, plain path component. */
@@ -234,6 +234,41 @@ function isSafePath(sessionId: string, fileId: string): boolean {
   }
   const segments = fileId.split('/');
   return segments.length > 0 && segments.every(segment => isSafeComponent(segment));
+}
+
+/**
+ * `ArtifactFileName.isValid` and the deterministic fallback, read clause by
+ * clause out of the extension source. A manifest name that passes is used
+ * verbatim; anything else resolves to the fallback component, so a stale or
+ * malformed index can never reach the Files app unsanitized.
+ */
+const filenameValidatorBody = swiftBlockBody('static func isValid(_ name: String) -> Bool {');
+const filenameFallback = swiftStringConstant('fallbackName');
+const filenameMaxBytes = swiftNumberConstant('maxBytes');
+
+const refusedFilenameComponents = new Set(
+  [...filenameValidatorBody.matchAll(/name != "([^"]*)"/gu)].map(match =>
+    swiftLiteral(match[1] ?? '')
+  )
+);
+
+const refusedFilenameCharacters = [
+  ...filenameValidatorBody.matchAll(/name\.unicodeScalars\.contains\("([^"]*)"\)/gu),
+].map(match => swiftLiteral(match[1] ?? ''));
+
+/** `ArtifactFileName.isValid`: one non-empty, plain bounded filename. */
+function isValidArtifactName(name: string): boolean {
+  return (
+    name !== '' &&
+    !refusedFilenameComponents.has(name) &&
+    !refusedFilenameCharacters.some(character => name.includes(character)) &&
+    new TextEncoder().encode(name).byteLength <= filenameMaxBytes
+  );
+}
+
+/** `ArtifactFileName.resolve`: the manifest name when valid, else the fallback. */
+function resolveArtifactName(name: string): string {
+  return isValidArtifactName(name) ? name : filenameFallback;
 }
 
 type Decoded = { ok: true; value: unknown } | { ok: false; reason: string };
@@ -355,7 +390,7 @@ function enumerateSession(manifest: ExtensionManifest, sessionId: string): Files
   return (session?.files ?? []).map(file => ({
     identifier: `${swiftContract.filePrefix}${sessionId}/${file.id}`,
     parent: `${swiftContract.sessionPrefix}${sessionId}`,
-    filename: file.name,
+    filename: resolveArtifactName(file.name),
     isDirectory: false,
     contentType: file.mime,
   }));
@@ -398,9 +433,14 @@ function fileIdOf(item: FilesAppItem, sessionId: string): string {
   return item.identifier.slice(`${swiftContract.filePrefix}${sessionId}/`.length);
 }
 
-/** `NSFileProviderItem.filename` requires one non-empty path component. */
+/** `NSFileProviderItem.filename` requires one non-empty bounded path component. */
 function isSinglePathComponent(filename: string): boolean {
-  return filename !== '' && filename !== '.' && filename !== '..' && !filename.includes('/');
+  return (
+    isValidArtifactName(filename) &&
+    !filename.includes('/') &&
+    !filename.includes('\\') &&
+    !filename.includes('\0')
+  );
 }
 
 // One app-group container for the suite, written the way the app writes it:
@@ -607,6 +647,62 @@ describe('artifacts File Provider browse (iOS)', () => {
 
     // The Windows-separator name survives as one component, like Android shows.
     expect(enumerateSession(manifest, 'sess_02AB')[0]?.filename).toBe('report.csv');
+  });
+
+  it('uses canonical manifest names verbatim and falls back safely for stale names', () => {
+    // Canonical names written by the app pass through unchanged, including
+    // spaces, punctuation and non-ASCII text.
+    const canonicalNames = ['quarterly report (2).md', 'résumé — final.pdf'];
+    // A stale or malformed index can still carry unsafe names. Each must
+    // resolve to the deterministic fallback inside its session folder instead
+    // of reaching the Files app as a path or multi-component value.
+    const staleNames = [
+      '',
+      '.',
+      '..',
+      String.raw`dir\report.csv`,
+      // A separator fused with a combining scalar into one extended grapheme
+      // cluster must still be refused; a `Character`-level check misses it.
+      `../${String.fromCodePoint(0x0301)}escape.txt`,
+      `dir\\${String.fromCodePoint(0x0301)}report.csv`,
+      '../escape.txt',
+      '/etc/passwd',
+      `bad${String.fromCodePoint(0)}name`,
+      'a'.repeat(201),
+    ];
+    const staleManifest: ExtensionManifest = {
+      version: swiftContract.supportedManifestVersion,
+      sessions: [
+        {
+          id: 'sess_stale',
+          title: 'Stale',
+          files: [...canonicalNames, ...staleNames].map((name, index) => ({
+            id: `stale_file_${index}`,
+            name,
+            mime: 'text/plain',
+            size: 0,
+          })),
+        },
+      ],
+    };
+
+    expect(isValidArtifactName(String.raw`dir\report.csv`)).toBe(false);
+    expect(isValidArtifactName(`../${String.fromCodePoint(0x0301)}escape.txt`)).toBe(false);
+    expect(isValidArtifactName(`dir\\${String.fromCodePoint(0x0301)}report.csv`)).toBe(false);
+    expect(isValidArtifactName(`bad${String.fromCodePoint(0)}name`)).toBe(false);
+    expect(isSinglePathComponent(filenameFallback)).toBe(true);
+
+    const items = enumerateSession(staleManifest, 'sess_stale');
+    for (const [index, canonicalName] of canonicalNames.entries()) {
+      expect(items[index]?.filename).toBe(canonicalName);
+    }
+    for (const item of items.slice(canonicalNames.length)) {
+      expect(item.filename).toBe(filenameFallback);
+      expect(isSinglePathComponent(item.filename)).toBe(true);
+      expect(item.filename).not.toContain('/');
+      expect(item.filename).not.toContain('\\');
+      expect(item.filename).not.toContain(String.fromCodePoint(0));
+    }
   });
 
   it('shows an empty location until the app has mirrored something', () => {

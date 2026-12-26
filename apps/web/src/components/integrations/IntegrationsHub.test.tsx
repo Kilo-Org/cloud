@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act } from 'react';
+import React, { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Platform } from '@/lib/integrations/platform-definitions';
@@ -16,6 +16,7 @@ type GetPlatformDefinitionCount = (organizationId?: string) => number;
 let IntegrationsHub: IntegrationsHubComponent;
 let buildPlatforms: BuildPlatforms;
 let getPlatformDefinitionCountForOwner: GetPlatformDefinitionCount;
+let actualBuildPlatforms: BuildPlatforms;
 
 Object.assign(globalThis, { React });
 
@@ -95,6 +96,22 @@ jest.mock('@/lib/integrations/platform-definitions', () => {
 
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 
+// Linkedom dispatches input events but does not emulate the browser change-event plugin.
+jest.mock('@/components/ui/input', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  const { inputClassName } = jest.requireActual('@/components/ui/primitive-classnames') as {
+    inputClassName: string;
+  };
+  return {
+    Input: ({ className, onChange, ...props }: ComponentProps<'input'>) =>
+      ReactActual.createElement('input', {
+        ...props,
+        className: className ? `${inputClassName} ${className}` : inputClassName,
+        onInput: onChange,
+      }),
+  };
+});
+
 type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
 };
@@ -173,6 +190,51 @@ function findButton(container: Element, label: string): HTMLButtonElement {
   return button as HTMLButtonElement;
 }
 
+function findTab(container: Element, label: string): HTMLElement {
+  const tab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+    element => element.textContent?.trim() === label
+  );
+  if (!tab) throw new Error(`Missing tab: ${label}`);
+  return tab as HTMLElement;
+}
+
+async function selectTab(container: Element, label: string) {
+  const tab = findTab(container, label);
+  await act(async () => {
+    const event = new Event('keydown', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'key', { value: 'Enter' });
+    tab.dispatchEvent(event);
+    await Promise.resolve();
+  });
+}
+
+async function typeSearch(container: HTMLElement, value: string) {
+  const input = container.querySelector('input[type="search"]') as HTMLInputElement | null;
+  if (!input) throw new Error('Missing search input');
+  await act(async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value');
+    if (descriptor?.set) {
+      descriptor.set.call(input, value);
+    } else {
+      input.value = value;
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await Promise.resolve();
+  });
+}
+
+function getRenderedPlatformIds(container: Element): string[] {
+  return Array.from(container.querySelectorAll('[data-platform-id]')).map(
+    element => element.getAttribute('data-platform-id') ?? ''
+  );
+}
+
+function getSearchInput(container: HTMLElement): HTMLInputElement {
+  const input = container.querySelector('input[type="search"]') as HTMLInputElement | null;
+  if (!input) throw new Error('Missing search input');
+  return input;
+}
+
 function integrationStatus(
   platform: PlatformIntegrationSetupStatus['platform'],
   installed: boolean
@@ -185,13 +247,19 @@ beforeAll(async () => {
     import('./IntegrationsHub'),
     import('@/lib/integrations/platform-definitions'),
   ]);
+  const actualDefinitionsModule = jest.requireActual<{
+    buildPlatforms: BuildPlatforms;
+  }>('@/lib/integrations/platform-definitions');
   IntegrationsHub = hubModule.IntegrationsHub;
   buildPlatforms = definitionsModule.buildPlatforms as BuildPlatforms;
   getPlatformDefinitionCountForOwner = definitionsModule.getPlatformDefinitionCountForOwner;
+  actualBuildPlatforms = actualDefinitionsModule.buildPlatforms;
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(buildPlatforms).mockReset();
+  jest.mocked(buildPlatforms).mockImplementation(actualBuildPlatforms);
   mockQueryState.installation = { data: [] };
   mockQueryState.github = { data: { connected: false, revoked: false } };
 });
@@ -408,6 +476,289 @@ describe('IntegrationsHub resting states', () => {
 
     expect(html).not.toContain('Identity connected');
     expect(html).toContain('Configure');
+  });
+
+  test('defaults to All with accessible filters and distinct provider icons', () => {
+    mockQueryState.installation = {
+      data: [
+        integrationStatus('github', true),
+        integrationStatus('slack', false),
+        integrationStatus('gitlab', false),
+      ],
+    };
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('aria-label="Filter integrations by status"');
+    expect(html).toContain('role="tab"');
+    expect(html).toContain('aria-selected="true"');
+    expect(html).toContain('>All<');
+    expect(html).toContain('>Connected<');
+    expect(html).toContain('>Available<');
+    expect(html).toContain('Search integrations');
+    expect(html).toContain('type="search"');
+    expect(html).toContain('placeholder="Search by name or description"');
+    expect(html).toContain('min-h-control-touch');
+    expect(html).toContain('data-platform-icon="github"');
+    expect(html).toContain('data-platform-icon="slack"');
+    expect(html).toContain('data-platform-icon="gitlab"');
+  });
+
+  test('shows GitHub repository installation and identity badges side by side', () => {
+    mockQueryState.installation = { data: [integrationStatus('github', true)] };
+    mockQueryState.github = { data: { connected: true, revoked: false } };
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('Installed');
+    expect(html).toContain('Identity connected');
+    expect(html).toContain('Manage Integration');
+  });
+
+  test('shows revoked GitHub identity separately from repository installation', () => {
+    mockQueryState.installation = { data: [integrationStatus('github', false)] };
+    mockQueryState.github = { data: { connected: false, revoked: true } };
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('Not Installed');
+    expect(html).toContain('Reconnect identity');
+    expect(html).toContain(
+      'Reconnect your GitHub identity to let Cloud Agent act as you. Repository access is managed separately.'
+    );
+    expect(html).toContain('Configure');
+  });
+
+  test('renders a decorative fallback icon for legacy providers without a logo', () => {
+    jest.mocked(buildPlatforms).mockReturnValueOnce([
+      {
+        id: 'legacy' as Platform['id'],
+        name: 'Legacy',
+        description: 'Legacy integration',
+        status: 'not_installed',
+        enabled: true,
+      },
+    ]);
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('data-platform-icon="legacy"');
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('>L<');
+  });
+});
+
+describe('IntegrationsHub filtering and search', () => {
+  async function renderHub() {
+    const dom = installDom();
+    let root: Root | undefined;
+    await act(async () => {
+      root = createRoot(dom.container);
+      root.render(<IntegrationsHub />);
+    });
+    return {
+      dom,
+      cleanup: () => {
+        if (root) {
+          act(() => {
+            root?.unmount();
+          });
+        }
+        dom.cleanup();
+      },
+    };
+  }
+
+  test('labels search and keeps tabs focusable with touch targets', async () => {
+    mockQueryState.installation = { data: [integrationStatus('github', false)] };
+    const { dom, cleanup } = await renderHub();
+    try {
+      const input = getSearchInput(dom.container);
+      const label = dom.container.querySelector(`label[for="${input.id}"]`);
+      expect(label?.textContent?.trim()).toBe('Search integrations');
+      expect(input.className).toContain('min-h-control-touch');
+      expect(input.className).toContain('focus-visible:ring-[3px]');
+
+      const tabs = Array.from(dom.container.querySelectorAll('[role="tab"]')) as HTMLElement[];
+      expect(tabs.map(tab => tab.textContent?.trim())).toEqual(['All', 'Connected', 'Available']);
+      for (const tab of tabs) {
+        expect(tab.className).toContain('min-h-control-touch');
+        expect(tab.className).toContain('focus-visible:ring');
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('Connected filter includes an installed integration', async () => {
+    mockQueryState.installation = {
+      data: [integrationStatus('slack', true), integrationStatus('linear', false)],
+    };
+    const { dom, cleanup } = await renderHub();
+    try {
+      await selectTab(dom.container, 'Connected');
+
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['slack']);
+      expect(dom.container.textContent).toContain('Slack');
+      expect(dom.container.textContent).not.toContain('Linear');
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('Connected includes a connected GitHub identity without installation', async () => {
+    mockQueryState.installation = { data: [integrationStatus('github', false)] };
+    mockQueryState.github = { data: { connected: true, revoked: false } };
+    const { dom, cleanup } = await renderHub();
+    try {
+      await selectTab(dom.container, 'Connected');
+
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['github']);
+      expect(dom.container.textContent).toContain('Identity connected');
+      expect(dom.container.textContent).toContain('Not Installed');
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('Available excludes installed and coming-soon providers', async () => {
+    const customPlatforms: Platform[] = [
+      {
+        id: 'slack',
+        name: 'Slack',
+        description: 'Coming soon chat integration',
+        status: 'coming_soon',
+        enabled: false,
+      },
+      {
+        id: 'linear',
+        name: 'Linear',
+        description: 'Available issue integration',
+        status: 'not_installed',
+        enabled: true,
+      },
+      {
+        id: 'github',
+        name: 'GitHub',
+        description: 'Identity-connected integration',
+        status: 'not_installed',
+        enabled: true,
+      },
+      {
+        id: 'discord',
+        name: 'Discord',
+        description: 'Installed chat integration',
+        status: 'installed',
+        enabled: true,
+      },
+    ];
+    jest.mocked(buildPlatforms).mockImplementation(() => customPlatforms);
+    mockQueryState.github = { data: { connected: true, revoked: false } };
+
+    const { dom, cleanup } = await renderHub();
+    try {
+      expect(getRenderedPlatformIds(dom.container)).toEqual([
+        'slack',
+        'linear',
+        'github',
+        'discord',
+      ]);
+
+      await selectTab(dom.container, 'Available');
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['linear']);
+
+      await selectTab(dom.container, 'Connected');
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['github', 'discord']);
+
+      await selectTab(dom.container, 'All');
+      expect(getRenderedPlatformIds(dom.container)).toEqual([
+        'slack',
+        'linear',
+        'github',
+        'discord',
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('searches names and descriptions with status filters in order', async () => {
+    mockQueryState.installation = {
+      data: [integrationStatus('github', true), integrationStatus('gitlab', false)],
+    };
+    const { dom, cleanup } = await renderHub();
+    try {
+      expect(getRenderedPlatformIds(dom.container)).toEqual([
+        'github',
+        'slack',
+        'gitlab',
+        'linear',
+        'dolthub',
+      ]);
+
+      await typeSearch(dom.container, 'REVIEW');
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['github', 'gitlab']);
+
+      await selectTab(dom.container, 'Connected');
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['github']);
+
+      await selectTab(dom.container, 'Available');
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['gitlab']);
+
+      await typeSearch(dom.container, 'GITLAB');
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['gitlab']);
+
+      await selectTab(dom.container, 'All');
+      expect(getRenderedPlatformIds(dom.container)).toEqual(['gitlab']);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('shows no-match state and clears search and status filters', async () => {
+    mockQueryState.installation = {
+      data: [integrationStatus('github', false), integrationStatus('slack', false)],
+    };
+    const { dom, cleanup } = await renderHub();
+    try {
+      await typeSearch(dom.container, 'not-a-real-provider');
+
+      expect(dom.container.textContent).toContain('No integrations match your filters');
+      expect(dom.container.textContent).not.toContain('No integrations available');
+      expect(getRenderedPlatformIds(dom.container)).toEqual([]);
+
+      await act(async () => {
+        findButton(dom.container, 'Clear filters').click();
+      });
+      expect(getSearchInput(dom.container).value).toBe('');
+      expect(getRenderedPlatformIds(dom.container)).toEqual([
+        'github',
+        'slack',
+        'gitlab',
+        'linear',
+        'dolthub',
+      ]);
+      expect(findTab(dom.container, 'All').getAttribute('aria-selected')).toBe('true');
+
+      await selectTab(dom.container, 'Connected');
+      expect(dom.container.textContent).toContain('No integrations match your filters');
+      expect(dom.container.textContent).toContain('No integrations are connected right now.');
+
+      await act(async () => {
+        findButton(dom.container, 'Clear filters').click();
+      });
+      expect(findTab(dom.container, 'All').getAttribute('aria-selected')).toBe('true');
+      expect(getRenderedPlatformIds(dom.container)).toEqual([
+        'github',
+        'slack',
+        'gitlab',
+        'linear',
+        'dolthub',
+      ]);
+    } finally {
+      cleanup();
+    }
   });
 });
 

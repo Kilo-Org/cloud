@@ -1,10 +1,15 @@
 'use client';
 
+import type { ComponentType } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { CheckCircle2, XCircle, Clock, ArrowRight, GitBranch } from 'lucide-react';
-import type { Platform } from '@/lib/integrations/platform-definitions';
+import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
+import { DiscordLogo } from '@/components/auth/DiscordLogo';
+import { GitHubLogo } from '@/components/auth/GitHubLogo';
+import { GitLabLogo } from '@/components/auth/GitLabLogo';
+import { CheckCircle2, XCircle, Clock, ArrowRight, CircleDot, Database, Hash } from 'lucide-react';
+import type { Platform, PlatformType } from '@/lib/integrations/platform-definitions';
 import { cn } from '@/lib/utils';
 
 export type GitHubIdentityStatus = 'connected' | 'revoked';
@@ -15,9 +20,29 @@ type PlatformCardProps = {
   onNavigate?: (platformId: string) => void;
 };
 
-const PlatformIcon = () => {
-  // Using GitBranch as placeholder for all, we can add specific icons later
-  return <GitBranch className="size-5" aria-hidden="true" />;
+type PlatformIconComponent = ComponentType<{ className?: string }>;
+
+const PLATFORM_ICONS: Partial<Record<PlatformType, PlatformIconComponent>> = {
+  github: ({ className }) => <GitHubLogo className={className} />,
+  gitlab: ({ className }) => <GitLabLogo className={className} />,
+  bitbucket: ({ className }) => <BitbucketLogo className={className} />,
+  discord: ({ className }) => <DiscordLogo className={className} />,
+  slack: ({ className }) => <Hash className={className} aria-hidden="true" />,
+  linear: ({ className }) => <CircleDot className={className} aria-hidden="true" />,
+  dolthub: ({ className }) => <Database className={className} aria-hidden="true" />,
+};
+
+const PlatformIcon = ({ platform }: { platform: Platform }) => {
+  const Icon = PLATFORM_ICONS[platform.id];
+  if (Icon) {
+    return <Icon className="size-5" />;
+  }
+
+  return (
+    <span className="text-sm font-semibold tracking-tight uppercase" aria-hidden="true">
+      {platform.name.slice(0, 1)}
+    </span>
+  );
 };
 
 const StatusBadge = ({ status }: { status: Platform['status'] }) => {
@@ -82,6 +107,7 @@ export function PlatformCard({ platform, githubIdentityStatus, onNavigate }: Pla
 
   return (
     <Card
+      data-platform-id={platform.id}
       className={cn(
         'flex flex-col justify-between transition-colors focus-within:border-border-strong',
         platform.enabled ? 'cursor-pointer hover:border-border-strong' : 'cursor-not-allowed'
@@ -90,19 +116,20 @@ export function PlatformCard({ platform, githubIdentityStatus, onNavigate }: Pla
     >
       <CardHeader>
         <div className="flex items-start gap-3">
-          <div className="bg-surface-inset text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border border-border">
-            <PlatformIcon />
+          <div
+            className="bg-surface-inset text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border border-border"
+            aria-hidden="true"
+            data-platform-icon={platform.id}
+          >
+            <PlatformIcon platform={platform} />
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <CardTitle>{platform.name}</CardTitle>
-              {githubIdentityStatus ? (
-                <GitHubIdentityBadge status={githubIdentityStatus} />
-              ) : (
-                <StatusBadge status={platform.status} />
-              )}
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <CardTitle>{platform.name}</CardTitle>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <StatusBadge status={platform.status} />
+              {githubIdentityStatus ? <GitHubIdentityBadge status={githubIdentityStatus} /> : null}
             </div>
-            <CardDescription className="mt-2">{description}</CardDescription>
+            <CardDescription>{description}</CardDescription>
           </div>
         </div>
       </CardHeader>

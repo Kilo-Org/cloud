@@ -1,8 +1,9 @@
 'use client';
 
+import { useId, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, Plug, RefreshCw } from 'lucide-react';
+import { AlertCircle, Plug, RefreshCw, Search, X } from 'lucide-react';
 import {
   PlatformCard,
   type GitHubIdentityStatus,
@@ -10,16 +11,75 @@ import {
 import {
   buildPlatforms,
   getPlatformDefinitionCountForOwner,
+  type Platform,
 } from '@/lib/integrations/platform-definitions';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
 
 type IntegrationsHubProps = {
   organizationId?: string;
 };
+
+type StatusFilter = 'all' | 'connected' | 'available';
+
+const STATUS_FILTERS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'connected', label: 'Connected' },
+  { value: 'available', label: 'Available' },
+];
+
+function hasConnectedGitHubIdentity(
+  platform: Platform,
+  githubIdentityStatus?: GitHubIdentityStatus
+): boolean {
+  return platform.id === 'github' && githubIdentityStatus === 'connected';
+}
+
+function matchesStatusFilter(
+  platform: Platform,
+  filter: StatusFilter,
+  githubIdentityStatus?: GitHubIdentityStatus
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'connected') {
+    return (
+      platform.status === 'installed' || hasConnectedGitHubIdentity(platform, githubIdentityStatus)
+    );
+  }
+  return (
+    platform.enabled &&
+    platform.status === 'not_installed' &&
+    !hasConnectedGitHubIdentity(platform, githubIdentityStatus)
+  );
+}
+
+function matchesSearchQuery(platform: Platform, normalizedQuery: string): boolean {
+  if (!normalizedQuery) return true;
+  return (
+    platform.name.toLowerCase().includes(normalizedQuery) ||
+    platform.description.toLowerCase().includes(normalizedQuery)
+  );
+}
+
+function filterPlatforms(
+  platforms: Platform[],
+  searchQuery: string,
+  statusFilter: StatusFilter,
+  githubIdentityStatus?: GitHubIdentityStatus
+): Platform[] {
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  return platforms.filter(
+    platform =>
+      matchesSearchQuery(platform, normalizedQuery) &&
+      matchesStatusFilter(platform, statusFilter, githubIdentityStatus)
+  );
+}
 
 function getErrorContent(code: string | undefined, organizationId?: string) {
   if (code === 'UNAUTHORIZED') {
@@ -98,6 +158,47 @@ function PlatformCardSkeleton() {
   );
 }
 
+function NoMatchingPlatforms({
+  searchQuery,
+  statusFilter,
+  onClearFilters,
+}: {
+  searchQuery: string;
+  statusFilter: StatusFilter;
+  onClearFilters: () => void;
+}) {
+  const trimmedQuery = searchQuery.trim();
+  const filterLabel =
+    STATUS_FILTERS.find(filter => filter.value === statusFilter)?.label ?? 'selected';
+  const description = trimmedQuery
+    ? `No integrations match “${trimmedQuery}”${statusFilter !== 'all' ? ` in ${filterLabel}` : ''}. Try a different search or clear the filters to see all integrations.`
+    : `No integrations are ${filterLabel.toLowerCase()} right now. Clear the filters to see all integrations.`;
+
+  return (
+    <Card data-slot="no-matching-platforms">
+      <CardContent className="flex flex-col items-center gap-3 p-8 text-center">
+        <div
+          className="bg-surface-inset text-muted-foreground mb-1 flex size-10 items-center justify-center rounded-lg border border-border"
+          aria-hidden="true"
+        >
+          <Search className="size-5" />
+        </div>
+        <h2 className="type-heading text-foreground">No integrations match your filters</h2>
+        <p className="type-body text-muted-foreground max-w-md">{description}</p>
+        <Button
+          type="button"
+          variant="secondary"
+          className="min-h-control-touch sm:min-h-9"
+          onClick={onClearFilters}
+        >
+          <X aria-hidden="true" />
+          Clear filters
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 function IntegrationsErrorState({
   organizationId,
   errorCode,
@@ -148,6 +249,9 @@ function IntegrationsErrorState({
 export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
   const router = useRouter();
   const trpc = useTRPC();
+  const searchInputId = useId();
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const input = organizationId ? { organizationId } : undefined;
 
   const installationStatusesQuery = useQuery(
@@ -251,16 +355,91 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
         ? 'revoked'
         : undefined;
 
-  return (
-    <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-      {platforms.map(platform => (
-        <PlatformCard
-          key={platform.id}
-          platform={platform}
-          githubIdentityStatus={platform.id === 'github' ? githubIdentityStatus : undefined}
-          onNavigate={handleNavigate}
+  const handleClearFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+  };
+
+  const renderPlatformResults = (filter: StatusFilter) => {
+    const visiblePlatforms = filterPlatforms(platforms, searchQuery, filter, githubIdentityStatus);
+
+    if (visiblePlatforms.length === 0) {
+      return (
+        <NoMatchingPlatforms
+          searchQuery={searchQuery}
+          statusFilter={filter}
+          onClearFilters={handleClearFilters}
         />
+      );
+    }
+
+    return (
+      <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+        {visiblePlatforms.map(platform => (
+          <PlatformCard
+            key={platform.id}
+            platform={platform}
+            githubIdentityStatus={platform.id === 'github' ? githubIdentityStatus : undefined}
+            onNavigate={handleNavigate}
+          />
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <Tabs
+      value={statusFilter}
+      onValueChange={value => setStatusFilter(value as StatusFilter)}
+      className="flex flex-col gap-4"
+    >
+      <div className="flex flex-col gap-4 border-b border-border pb-4 md:flex-row md:items-end md:justify-between">
+        <div role="search" className="flex w-full flex-col gap-1.5 md:max-w-sm">
+          <Label htmlFor={searchInputId} className="type-label text-muted-foreground">
+            Search integrations
+          </Label>
+          <div className="relative">
+            <Search
+              className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
+              aria-hidden="true"
+            />
+            <Input
+              id={searchInputId}
+              type="search"
+              value={searchQuery}
+              onChange={event => setSearchQuery(event.target.value)}
+              placeholder="Search by name or description"
+              autoComplete="off"
+              className="min-h-control-touch pl-9 sm:min-h-9"
+            />
+          </div>
+        </div>
+        <TabsList
+          aria-label="Filter integrations by status"
+          className="h-auto min-h-9 w-fit max-w-full flex-wrap justify-start p-1"
+        >
+          {STATUS_FILTERS.map(filter => (
+            <TabsTrigger
+              key={filter.value}
+              value={filter.value}
+              className="min-h-control-touch px-3 sm:min-h-7"
+            >
+              {filter.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </div>
+      {STATUS_FILTERS.map(filter => (
+        <TabsContent
+          key={filter.value}
+          value={filter.value}
+          forceMount
+          hidden={filter.value !== statusFilter}
+          className="mt-0"
+        >
+          {filter.value === statusFilter ? renderPlatformResults(filter.value) : null}
+        </TabsContent>
       ))}
-    </div>
+    </Tabs>
   );
 }

@@ -47,6 +47,7 @@ import {
   usePrReviewViewedFiles,
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
+import { isPrReviewFileListTruncated } from '@/lib/pr-review/diff/pr-review-truncation';
 import { countViewedFiles } from '@/lib/pr-review/diff/viewed-files-store';
 import {
   filterPreparedNavigatorFiles,
@@ -361,7 +362,12 @@ export function PrDiffFileNavigator({
   const retryAction = showLoadAllRetry ? fetchAll.run : query.fetchNextPage;
   // Truncated when pagination hasn't finished, errored, or GitHub's 3,000-file
   // listing cap left fewer listed files than the overview's changed-file count.
-  const isTruncated = query.hasNextPage || fetchAll.failure !== null || changedFiles > files.length;
+  const isTruncated = isPrReviewFileListTruncated({
+    hasNextPage: query.hasNextPage,
+    fetchAllFailed: fetchAll.failure !== null,
+    changedFiles,
+    listedCount: files.length,
+  });
 
   // Two direct children only: react-native-screens honors a formSheet's pinned
   // header when the content is `[header, scroll view]`, so the header and the

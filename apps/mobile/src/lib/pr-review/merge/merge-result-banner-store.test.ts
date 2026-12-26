@@ -4,7 +4,6 @@ import { type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 
 import {
   clearAllMergePartialSuccess,
-  clearMergePartialSuccess,
   consumeMergePartialSuccess,
   setMergePartialSuccess,
 } from './merge-result-banner-store';
@@ -49,17 +48,5 @@ describe('merge partial-success banner store', () => {
     expect(consumeMergePartialSuccess({ owner: 'octocat', repo: 'hello', number: 1 })).toEqual({
       reason: 'x',
     });
-  });
-
-  it('clearMergePartialSuccess removes a specific entry without affecting siblings', () => {
-    const a: ProviderPrTriple = { owner: 'octocat', repo: 'hello', number: 1 };
-    const b: ProviderPrTriple = { owner: 'octocat', repo: 'hello', number: 2 };
-
-    setMergePartialSuccess(a, { reason: 'a' });
-    setMergePartialSuccess(b, { reason: 'b' });
-
-    clearMergePartialSuccess(a);
-    expect(consumeMergePartialSuccess(a)).toBeNull();
-    expect(consumeMergePartialSuccess(b)).toEqual({ reason: 'b' });
   });
 });

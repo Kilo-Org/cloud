@@ -1,7 +1,7 @@
 import { appShellHandoffStartPath, type AppShellTarget } from '@kilocode/app-shared/auth';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { WEB_BASE_URL } from '@/lib/config';
 import {
   openAuthorizationAndWaitForReturn,
@@ -38,10 +38,10 @@ export async function openAppShellHandoff(
   const couldNotOpen = () => {
     const message = i18n.t('common.couldNotOpen', { label });
     if (!retryOnError) {
-      toast.error(message);
+      announcingToast.error(message);
       return;
     }
-    toast.error(message, {
+    announcingToast.error(message, {
       action: {
         label: i18n.t('common.tryAgain'),
         onClick: () => {

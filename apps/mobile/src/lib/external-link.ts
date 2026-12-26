@@ -1,8 +1,8 @@
 import * as WebBrowser from 'expo-web-browser';
 import { Linking } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 type ExternalLinkOptions = {
   label?: string;
@@ -33,11 +33,11 @@ export async function openExternalUrl(
   } catch {
     const message = i18n.t('common.couldNotOpen', { label });
     if (!retryOnError) {
-      toast.error(message);
+      announcingToast.error(message);
       return;
     }
 
-    toast.error(message, {
+    announcingToast.error(message, {
       action: {
         label: i18n.t('common.tryAgain'),
         onClick: () => {

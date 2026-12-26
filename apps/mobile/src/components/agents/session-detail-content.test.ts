@@ -3660,14 +3660,16 @@ describe('session detail coordinated metadata refresh', () => {
   });
 
   it('cancels the delayed PR follow-up on blur and ignores a late result', async () => {
-    associatedPrMountOption = null;
+    associatedPrMountOption = pendingPr;
+    const latePr: AssociatedPrData = {
+      ...pendingPr,
+      number: 43,
+      url: 'https://github.com/acme/repo/pull/43',
+    };
     const listeners = new Set<(result: { associatedPr: AssociatedPrData | null }) => void>();
     const deferred = Promise.withResolvers<{ associatedPr: AssociatedPrData | null }>();
     const refreshSessionMetadata = vi.fn(async () => {
       const resolved = await deferred.promise;
-      for (const listener of listeners) {
-        listener(resolved);
-      }
       return resolved;
     });
     const subscribeSessionMetadata = vi.fn(
@@ -3686,12 +3688,96 @@ describe('session detail coordinated metadata refresh', () => {
     await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
     const effects = focusEffectsFrom(focusStart);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const scheduleTimeout = vi.spyOn(globalThis, 'setTimeout');
     try {
       let cleanups: ReturnType<typeof collectCleanups> = [];
+      let lateListener: ((result: { associatedPr: AssociatedPrData | null }) => void) | undefined =
+        undefined;
+      act(() => {
+        cleanups = collectCleanups(effects);
+        lateListener = [...listeners][0];
+      });
+      expect(lateListener).toBeTypeOf('function');
+      expect(listeners.size).toBe(1);
+      expect(scheduleTimeout).toHaveBeenCalledWith(expect.any(Function), 4000);
+
+      // The landed pending PR armed the one-shot follow-up; blurring before it
+      // fires must cancel it and unsubscribe the listener.
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      expect(listeners.size).toBe(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).not.toHaveBeenCalled();
+
+      // Regain focus so a refresh request is in flight, then blur it.
       act(() => {
         cleanups = collectCleanups(effects);
       });
-      // Blur, then regain focus so the refresh request is in flight.
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      expect(listeners.size).toBe(0);
+
+      // A late listener call after blur must not apply the late PR or arm
+      // another follow-up.
+      act(() => {
+        lateListener?.({ associatedPr: latePr });
+      });
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+        pendingPr
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+
+      // A late direct refresh resolution must be ignored too.
+      await act(async () => {
+        deferred.resolve({ associatedPr: latePr });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+        pendingPr
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+    } finally {
+      scheduleTimeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a standalone focus refresh that resolves after blur', async () => {
+    associatedPrMountOption = null;
+    const deferred = Promise.withResolvers<{ associatedPr: AssociatedPrData | null }>();
+    directRuntimeStateQuery.mockReturnValue(deferred.promise);
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([]);
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // First focus seeds the session; blurring and regaining focus issues the
+      // standalone metadata read that stays in flight across the next blur.
+      let cleanups: ReturnType<typeof collectCleanups> = collectCleanups(effects);
       act(() => {
         for (const cleanup of cleanups) {
           if (typeof cleanup === 'function') {
@@ -3705,10 +3791,8 @@ describe('session detail coordinated metadata refresh', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(directRuntimeStateQuery).toHaveBeenCalledTimes(1);
 
-      // Blurring removes the listener and cancels follow-up work; a late
-      // resolution must not touch the now-unfocused session.
       act(() => {
         for (const cleanup of cleanups) {
           if (typeof cleanup === 'function') {
@@ -3721,11 +3805,13 @@ describe('session detail coordinated metadata refresh', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+
+      // The late result must not reach the blurred session or arm a follow-up.
       expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toBeNull();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
-      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(directRuntimeStateQuery).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

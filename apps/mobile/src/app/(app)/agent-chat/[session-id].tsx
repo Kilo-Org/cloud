@@ -49,13 +49,10 @@ type SessionRefreshCoordinator = {
   key: string;
   metadataInFlight: Promise<SessionRuntimeStateResult> | null;
   refreshInFlight: Promise<SessionRuntimeStateResult> | null;
-  listeners: Set<SessionMetadataRefreshListener>;
 };
 
 export default function SessionDetailScreen() {
   const owner = useSyncExternalStore(subscribeAuthenticatedOwner, getAuthenticatedOwner);
-  const ownerRef = useRef(owner);
-  ownerRef.current = owner;
   const confirmation = useIdentityConfirmation();
   const {
     'session-id': rawSessionId,
@@ -214,83 +211,132 @@ export default function SessionDetailScreen() {
     sessionId !== null &&
     isAddressableStoredSessionId(sessionId);
 
-  // One in-flight refresh per open identity (owner generation, account,
-  // session, and route organization). The coordinator keeps no completed
-  // result: once settled its in-flight entries clear, so the next return
-  // refetches, while overlapping focus/foreground callers share one request.
+  // One in-flight refresh per metadata snapshot identity (owner generation,
+  // account, auth epoch, session, route organization, and query enabled state).
+  // The coordinator keeps no completed result: once settled its in-flight
+  // entries clear, so the next return refetches, while overlapping
+  // focus/foreground callers share one request.
+  const refreshSnapshotIdentity = `${providerKey}:${metadataQueryHash}:${
+    metadataQueryEnabled ? '1' : '0'
+  }`;
   const refreshCoordinatorRef = useRef<SessionRefreshCoordinator | null>(null);
-  if (refreshCoordinatorRef.current === null || refreshCoordinatorRef.current.key !== providerKey) {
-    refreshCoordinatorRef.current = {
-      key: providerKey,
+  let coordinator = refreshCoordinatorRef.current;
+  if (coordinator === null || coordinator.key !== refreshSnapshotIdentity) {
+    coordinator = {
+      key: refreshSnapshotIdentity,
       metadataInFlight: null,
       refreshInFlight: null,
-      listeners: new Set(),
     };
+    refreshCoordinatorRef.current = coordinator;
   }
 
-  const metadataRefreshTargetRef = useRef<{
-    queryKey: typeof metadataQueryKey;
-    queryHash: string;
-    options: typeof metadataQueryOptions;
+  // Listeners belong to the mounted route scope, not one coordinator instance:
+  // a same-provider identity change (e.g. restored identity confirmed) swaps
+  // the coordinator without remounting the session subtree.
+  const sessionMetadataListenersRef = useRef<{
+    key: string;
+    listeners: Set<SessionMetadataRefreshListener>;
   } | null>(null);
-  metadataRefreshTargetRef.current = metadataQueryEnabled
-    ? {
-        queryKey: metadataQueryKey,
-        queryHash: metadataQueryHash,
-        options: metadataQueryOptions,
-      }
-    : null;
+  let listenerScope = sessionMetadataListenersRef.current;
+  if (listenerScope === null || listenerScope.key !== providerKey) {
+    listenerScope = { key: providerKey, listeners: new Set() };
+    sessionMetadataListenersRef.current = listenerScope;
+  }
+
+  // Bind the coordinator, target query key/hash, and session id to the full
+  // snapshot identity rather than resolving mutable refs when a query runs. A
+  // TanStack query from a previous identity can still resume or retry after
+  // the route instance is reused; it must keep using its own snapshot so it
+  // cannot fetch the next session's metadata into the old cache entry, share
+  // another identity's in-flight slot, or notify the next session's listeners.
+  // Owner and query options stay current per request while the identity is
+  // unchanged, since they can change without changing the identity key.
+  const refreshSnapshotRef = useRef<{
+    identity: string;
+    coordinator: SessionRefreshCoordinator;
+    owner: typeof owner;
+    sessionId: typeof sessionId;
+    target: {
+      queryKey: typeof metadataQueryKey;
+      queryHash: string;
+      options: typeof metadataQueryOptions;
+    } | null;
+  } | null>(null);
+  let snapshot = refreshSnapshotRef.current;
+  if (snapshot === null || snapshot.identity !== refreshSnapshotIdentity) {
+    snapshot = {
+      identity: refreshSnapshotIdentity,
+      coordinator,
+      owner,
+      sessionId,
+      target: metadataQueryEnabled
+        ? {
+            queryKey: metadataQueryKey,
+            queryHash: metadataQueryHash,
+            options: metadataQueryOptions,
+          }
+        : null,
+    };
+    refreshSnapshotRef.current = snapshot;
+  } else {
+    // Same snapshot identity: refresh the request-time values read when a
+    // request starts, without re-binding the session-scoped coordinator or
+    // query key/hash.
+    snapshot.owner = owner;
+    if (snapshot.target !== null) {
+      snapshot.target.options = metadataQueryOptions;
+    }
+  }
+  const refreshSnapshot = snapshot;
 
   const fetchSessionMetadata = useCallback(
     (
       context?: Parameters<NonNullable<typeof metadataQueryOptions.queryFn>>[0]
     ): Promise<SessionRuntimeStateResult> => {
-      const coordinator = refreshCoordinatorRef.current;
-      if (coordinator === null || sessionId === null) {
+      const {
+        coordinator: requestCoordinator,
+        owner: ownerAtRequest,
+        target,
+        sessionId: targetSessionId,
+      } = refreshSnapshot;
+      if (targetSessionId === null) {
         return Promise.reject(new Error('Session metadata refresh unavailable'));
       }
-      if (coordinator.metadataInFlight !== null) {
-        return coordinator.metadataInFlight;
+      if (requestCoordinator.metadataInFlight !== null) {
+        return requestCoordinator.metadataInFlight;
       }
-      const coordinatorKey = coordinator.key;
-      const ownerAtRequest = ownerRef.current;
-      const rawQueryFn = metadataRefreshTargetRef.current?.options.queryFn;
+      const rawQueryFn = target?.options.queryFn;
       const request = (async () => {
         try {
           const result = rawQueryFn
             ? await rawQueryFn(context as never)
             : await trpcClient.cliSessionsV2.getWithRuntimeState.query({
-                session_id: sessionId,
+                session_id: targetSessionId,
               });
           if (
-            refreshCoordinatorRef.current === coordinator &&
-            coordinator.key === coordinatorKey &&
+            refreshCoordinatorRef.current === requestCoordinator &&
             isCurrentOwner(ownerAtRequest)
           ) {
-            for (const listener of coordinator.listeners) {
+            for (const listener of sessionMetadataListenersRef.current?.listeners ?? []) {
               listener(result);
             }
           }
           return result;
         } finally {
-          coordinator.metadataInFlight = null;
+          requestCoordinator.metadataInFlight = null;
         }
       })();
-      coordinator.metadataInFlight = request;
+      requestCoordinator.metadataInFlight = request;
       return request;
     },
-    [sessionId]
+    [refreshSnapshot]
   );
 
   const refreshSessionMetadata = useCallback((): Promise<SessionRuntimeStateResult> => {
-    const coordinator = refreshCoordinatorRef.current;
-    if (coordinator === null) {
-      return fetchSessionMetadata();
+    const { coordinator: refreshCoordinator, target } = refreshSnapshot;
+    if (refreshCoordinator.refreshInFlight !== null) {
+      return refreshCoordinator.refreshInFlight;
     }
-    if (coordinator.refreshInFlight !== null) {
-      return coordinator.refreshInFlight;
-    }
-    const target = metadataRefreshTargetRef.current;
     const request = (async () => {
       try {
         if (target !== null) {
@@ -308,21 +354,21 @@ export default function SessionDetailScreen() {
         }
         return await fetchSessionMetadata();
       } finally {
-        coordinator.refreshInFlight = null;
+        refreshCoordinator.refreshInFlight = null;
       }
     })();
-    coordinator.refreshInFlight = request;
+    refreshCoordinator.refreshInFlight = request;
     return request;
-  }, [fetchSessionMetadata, queryClient]);
+  }, [fetchSessionMetadata, queryClient, refreshSnapshot]);
 
   const subscribeSessionMetadata = useCallback((listener: SessionMetadataRefreshListener) => {
-    const coordinator = refreshCoordinatorRef.current;
-    if (coordinator === null) {
+    const listeners = sessionMetadataListenersRef.current?.listeners;
+    if (listeners === undefined) {
       return () => undefined;
     }
-    coordinator.listeners.add(listener);
+    listeners.add(listener);
     return () => {
-      coordinator.listeners.delete(listener);
+      listeners.delete(listener);
     };
   }, []);
 

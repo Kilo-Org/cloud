@@ -14,7 +14,6 @@ export {
   needsInputVisibility,
   sessionNeedsInput,
   shouldShowNeedsInput,
-  type NeedsInputVisibility,
   type SessionAttentionHydration,
 } from '@/lib/session-attention-visibility';
 

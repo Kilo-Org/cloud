@@ -1,5 +1,6 @@
 import type { ProviderResponseTransforms } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { isJsonResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
   ChatCompletionChunk,
   OpenRouterUsage,
@@ -48,7 +49,7 @@ export async function rewriteModelResponse_ChatCompletions(
   } = params;
   const headers = getOutputHeaders(response);
 
-  if (headers.get('content-type')?.includes('application/json')) {
+  if (isJsonResponseBody(headers.get('content-type'), usageContext.isStreaming)) {
     return rewriteJsonResponse<OpenAI.ChatCompletion & ResponseMetadata>({
       response,
       headers,

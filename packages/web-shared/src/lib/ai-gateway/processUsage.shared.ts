@@ -539,6 +539,32 @@ export function reportUpstreamStreamError(params: {
 
 export type ResponseTiming = Pick<NotYetCostedUsageStats, 'latency' | 'generation_time'>;
 
+const JSON_CONTENT_TYPE = /^application\/(?:[\w.-]+\+)?json\s*(?:;|$)/i;
+const EVENT_STREAM_CONTENT_TYPE = /^text\/event-stream\s*(?:;|$)/i;
+
+export function isJsonContentType(contentType: string | null | undefined): boolean {
+  return contentType != null && JSON_CONTENT_TYPE.test(contentType);
+}
+
+export function isEventStreamContentType(contentType: string | null | undefined): boolean {
+  return contentType != null && EVENT_STREAM_CONTENT_TYPE.test(contentType);
+}
+
+/**
+ * Whether a chat completions response body is a non-streamed JSON document rather than an
+ * SSE stream. Shared by the usage tap selection and the response rewriter so both take the
+ * same branch for `application/*+json`, mixed-case media types, and responses whose content
+ * type is missing or reports only the requested streaming mode.
+ */
+export function isJsonResponseBody(
+  contentType: string | null | undefined,
+  isStreaming: boolean | undefined
+): boolean {
+  if (isJsonContentType(contentType)) return true;
+  if (isEventStreamContentType(contentType)) return false;
+  return isStreaming !== true;
+}
+
 export async function parseUsageWithRecovery(
   response: Response,
   context: MicrodollarUsageContext,
@@ -574,9 +600,7 @@ export async function parseUsageWithRecovery(
       finish_reason: null,
       latency: null,
       generation_time: null,
-      streamed: contentType?.includes('application/json')
-        ? false
-        : contentType?.includes('text/event-stream') || context.isStreaming,
+      streamed: !isJsonResponseBody(contentType, context.isStreaming),
       cancelled: null,
       status_code: response.status,
       cost_mUsd: 0,

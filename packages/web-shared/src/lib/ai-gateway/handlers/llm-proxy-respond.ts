@@ -207,12 +207,24 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
       providerMetadataCapture: usageContext.providerMetadataCapture,
       onUsageLimit: upstream.onUsageLimit,
       keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
+      isStreaming: usageContext.isStreaming,
       ...(usageTap ? { usageTap, requestStartedAt: usageContext.requestStartedAt } : {}),
     });
   } catch (error) {
     usageTap?.fail(error);
+    cancelUnconsumedResponseBody(response, error);
     throw error;
   }
 
   return declineAfterAnswer(setResolvedModelHeader(rewritten, model, input.requestedModel));
+}
+
+function cancelUnconsumedResponseBody(response: Response, reason: unknown) {
+  const body = response.body;
+  if (!body || body.locked) return;
+  try {
+    void body.cancel(reason).catch(() => undefined);
+  } catch {
+    // Releasing an unused upstream body is best-effort on this error path.
+  }
 }

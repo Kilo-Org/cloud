@@ -77,6 +77,8 @@ export type RewriteModelResponseParams = {
   /** Usage accounting fed from the response body decoded and parsed by the rewriter. */
   usageTap?: ChatCompletionsUsageTap;
   requestStartedAt?: number;
+  /** Requested streaming mode, used with the response content type to pick the rewrite branch. */
+  isStreaming?: boolean;
 };
 
 type CapturedResponseBody =
@@ -304,6 +306,7 @@ export async function rewriteModelResponse({
   keepAliveUntilFirstByte,
   usageTap,
   requestStartedAt,
+  isStreaming,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
   const usageContext: ResponseUsageContext = {
@@ -313,6 +316,7 @@ export async function rewriteModelResponse({
     is_free: isFree,
     user_byok: userByok,
     pricing,
+    isStreaming: isStreaming ?? logging.request.body.stream === true,
   };
   const responseIds: ResponseIdRewrite = {
     usageId: logging.usage_id,

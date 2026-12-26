@@ -127,6 +127,7 @@ import {
   nonEmptyStringSchema,
   extractVercelIsByok,
   parseUsageWithRecovery,
+  isJsonResponseBody,
   reportUpstreamStreamError,
   readResponseText,
   appendResponseContent,
@@ -2601,9 +2602,7 @@ export function countAndStoreUsage(
   const metadataCapture =
     usageContext.provider === 'vercel' ? usageContext.providerMetadataCapture : undefined;
   const contentType = clonedReponse.headers.get('content-type');
-  const isStreaming = contentType?.includes('application/json')
-    ? false
-    : contentType?.includes('text/event-stream') || usageContext.isStreaming;
+  const isStreaming = !isJsonResponseBody(contentType, usageContext.isStreaming);
 
   const parseResponseText = async (
     body: ReadableStream<Uint8Array>,
@@ -3326,9 +3325,7 @@ export function countAndStoreChatCompletionsUsage(
   const metadataCapture =
     usageContext.provider === 'vercel' ? usageContext.providerMetadataCapture : undefined;
   const contentType = response.headers.get('content-type');
-  const isStreaming = contentType?.includes('application/json')
-    ? false
-    : contentType?.includes('text/event-stream') || usageContext.isStreaming;
+  const isStreaming = !isJsonResponseBody(contentType, usageContext.isStreaming);
   const usesUserCredentials =
     usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider);
   const { tap, stats } = isStreaming

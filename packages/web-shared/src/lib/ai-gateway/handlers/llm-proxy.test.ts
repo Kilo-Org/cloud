@@ -938,6 +938,33 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     );
   });
 
+  it('cancels the upstream body when the response rewrite rejects before consuming it', async () => {
+    const bodyCancel = jest.fn();
+    const upstreamResponse = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{}'));
+        },
+        cancel: bodyCancel,
+      }),
+      { headers: { 'content-type': 'application/json' } }
+    );
+    mockedUpstreamRequest.mockResolvedValue({ type: 'success', response: upstreamResponse });
+    const rewriteError = new Error('rewrite failed before reading upstream');
+    mockedRewriteModelResponse.mockImplementationOnce(async () => {
+      throw rewriteError;
+    });
+    setUserAuth();
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    await expect(handleLlmProxyRequest(makeRequest(makeBody()) as never)).rejects.toBe(
+      rewriteError
+    );
+
+    expect(bodyCancel).toHaveBeenCalledTimes(1);
+    expect(bodyCancel).toHaveBeenCalledWith(rewriteError);
+  });
+
   it('serves a free model to a client that sends the anonymous sentinel', async () => {
     mockedGetProvider.mockResolvedValueOnce(
       providerResult({

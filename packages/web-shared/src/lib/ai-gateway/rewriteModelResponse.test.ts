@@ -12,6 +12,7 @@ import {
   createChatCompletionsUsageJsonTap,
   createChatCompletionsUsageStreamTap,
 } from './processUsage';
+import { isJsonResponseBody } from './processUsage.shared';
 import { rewriteModelResponse_Messages } from './rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from './rewriteModelResponse.responses';
 import {
@@ -1973,6 +1974,251 @@ describe('chat completions single-pass usage accounting', () => {
       hasError: false,
     });
     expect(JSON.parse(outputText)).toMatchObject({ id: ignoredResponseIds.usageId });
+  });
+
+  test.each([
+    ['application/vnd.api+json', 'application/vnd.api+json'],
+    ['Application/JSON', 'Application/JSON'],
+    ['text/plain', 'text/plain'],
+    ['missing content-type', undefined],
+  ])(
+    'uses the JSON path and JSON tap for %s on a non-streaming response',
+    async (_label, contentType) => {
+      // Tap selection and the rewriter share this predicate, so both must take the JSON path.
+      expect(isJsonResponseBody(contentType, false)).toBe(true);
+      const upstreamText = JSON.stringify({
+        id: 'gen-json',
+        model: 'upstream/model',
+        provider: 'openrouter',
+        choices: [{ message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          cost: 0.5,
+          is_byok: true,
+        },
+      });
+      const upstream = new Response(upstreamText, {
+        ...(contentType ? { headers: { 'content-type': contentType } } : {}),
+      });
+      const { tap, stats } = createChatCompletionsUsageJsonTap({
+        kiloUserId: 'user-1',
+        provider: 'openrouter',
+        statusCode: 200,
+      });
+
+      const result = await rewriteModelResponse_ChatCompletions({
+        response: upstream,
+        responseIds: ignoredResponseIds,
+        usageContext: { ...usageContext, isStreaming: false },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+        responseTransforms: null,
+        usageTap: tap,
+        requestStartedAt: 0,
+      });
+      const outputText = await result.text();
+
+      await expect(stats).resolves.toMatchObject({
+        messageId: 'gen-json',
+        responseContent: 'hello',
+        inputTokens: 10,
+        outputTokens: 5,
+        streamed: false,
+        hasError: false,
+      });
+      expect(JSON.parse(outputText)).toMatchObject({ id: ignoredResponseIds.usageId });
+    }
+  );
+
+  test('drains trailing usage while the client is not reading', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    const output = await readOutputStream(result);
+    expect(dataPayloads(output).at(-1)).toBe('[DONE]');
+    expect(dataObjects(output)).toHaveLength(2);
+  });
+
+  test('preserves usage when the client cancels as an upstream read resolves', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    const firstRead = reader.read();
+    // Let the rewriter occupy the upstream reader before the chunk resolves.
+    await Promise.resolve();
+    upstreamController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify(firstChunk)}\n\ndata: ${JSON.stringify(usageChunk)}\n\n`
+      )
+    );
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+    // Cancel in the microtask right after the pending read resolves.
+    queueMicrotask(() => {
+      void reader.cancel();
+    });
+    void firstRead.catch(() => undefined);
+
+    await expect(stats).resolves.toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+  });
+
+  test('cancels the upstream reader when stream setup fails after acquiring it', async () => {
+    const upstreamCancel = jest.fn();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel: upstreamCancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const intervalSpy = jest.spyOn(globalThis, 'setInterval').mockImplementationOnce(() => {
+      throw new Error('stream setup failed');
+    });
+    try {
+      await expect(
+        rewriteModelResponse_ChatCompletions({
+          response: upstream,
+          responseIds: ignoredResponseIds,
+          usageContext: { ...usageContext, isStreaming: true },
+          capture: null,
+          vercelRequestId: null,
+          reasoningEffort: null,
+          responseTransforms: null,
+        })
+      ).rejects.toThrow('stream setup failed');
+    } finally {
+      intervalSpy.mockRestore();
+    }
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(upstream.body?.locked).toBe(false);
+  });
+
+  test('decodes drained usage chunks in bounded slices', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    await expect(reader.read()).resolves.toMatchObject({ done: false });
+    await reader.cancel();
+
+    const decodeSpy = jest.spyOn(TextDecoder.prototype, 'decode');
+    const padding = 'x'.repeat(260);
+    const drainedChunk = Array.from(
+      { length: 300 },
+      () => `data: {"choices":[{"index":0,"delta":{"content":"${padding}"}}]}\n\n`
+    ).join('');
+    upstreamController.enqueue(encoder.encode(drainedChunk));
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    const largestDecode = decodeSpy.mock.calls.reduce((largest, [input]) => {
+      const size = input instanceof Uint8Array ? input.byteLength : 0;
+      return Math.max(largest, size);
+    }, 0);
+    decodeSpy.mockRestore();
+    expect(largestDecode).toBeGreaterThan(0);
+    expect(largestDecode).toBeLessThanOrEqual(64 * 1024);
   });
 });
 

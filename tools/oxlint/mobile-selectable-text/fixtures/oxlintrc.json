@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-selectable-text", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-selectable-text/no-raw-selectable-text": "error"
+  }
+}

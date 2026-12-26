@@ -1,10 +1,6 @@
 import 'server-only';
 
-import { createPublicKey, randomUUID } from 'node:crypto';
-import {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID,
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { randomUUID } from 'node:crypto';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
@@ -26,6 +22,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { BitbucketOAuthTokens, BitbucketUser } from './adapter';
+import { requirePlatformCredentialEncryptionKey } from '../credential-encryption-key';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
 
 export { BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME, buildBitbucketOAuthCredentialAad };
@@ -49,28 +46,6 @@ export type StoreBitbucketIntegrationInput = {
 function normalizeBitbucketUuid(value: string): string {
   const unbraced = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
   return unbraced.toLowerCase();
-}
-
-function requireCredentialEncryptionKey(): { keyId: string; publicKeyPem: Buffer } {
-  const keyId = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-  const encodedPublicKey = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-  if (!keyId || keyId.trim() !== keyId || !encodedPublicKey) {
-    throw new Error('Bitbucket OAuth credential encryption is not configured');
-  }
-
-  const publicKeyPem = Buffer.from(encodedPublicKey, 'base64');
-  try {
-    if (publicKeyPem.toString('utf8').includes('PRIVATE KEY')) {
-      throw new Error('Private key material is not allowed');
-    }
-    const publicKey = createPublicKey(publicKeyPem);
-    if (publicKey.asymmetricKeyType !== 'rsa') {
-      throw new Error('RSA public key is required');
-    }
-  } catch {
-    throw new Error('Bitbucket OAuth credential encryption is not configured');
-  }
-  return { keyId, publicKeyPem };
 }
 
 function ownerCondition(owner: Owner) {
@@ -126,7 +101,9 @@ async function encryptBitbucketOAuthTokens(
     ]);
     return { accessTokenEncrypted, refreshTokenEncrypted };
   }
-  const encryptionKey = requireCredentialEncryptionKey();
+  const encryptionKey = requirePlatformCredentialEncryptionKey(
+    () => new Error('Bitbucket OAuth credential encryption is not configured')
+  );
   return {
     accessTokenEncrypted: encryptKeyedEnvelope(
       tokens.accessToken,

@@ -36,37 +36,196 @@ export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
 
 export type EnkryptPiiGroup = (typeof ENKRYPT_PII_GROUPS)[number];
 
+/*
+ * Policy violation detection is no longer supported: the gateway never sends it to Enkrypt and
+ * admins cannot configure it. The policy constants and schemas below stay because saved detectors
+ * and guardrail reports may hold policies, and support may be re-added in the future.
+ */
+export const ENKRYPT_RULE_RISK_CATEGORIES = [
+  'security_fraud',
+  'safety_harm',
+  'privacy_data_protection',
+  'brand_reputation_trust',
+  'bias_fairness_ethical',
+  'legal_ip_liability',
+  'product_misuse_abuse',
+  'performance_reliability_quality',
+] as const;
+
+/** Only rules that apply to user input matter while the guardrail scans inputs alone. */
+export const ENKRYPT_RULE_APPLICABILITIES = ['user', 'user_assistant'] as const;
+
+export const ENKRYPT_RULE_SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
+
+export const ENKRYPT_RULE_FRAMEWORKS = [
+  'hipaa',
+  'finra',
+  'gdpr',
+  'ccpa',
+  'owasp_llm_2025',
+  'nist_ai_rmf',
+  'eu_ai_act',
+  'iso_42001',
+] as const;
+
+export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
+
+export const ENKRYPT_DETECTOR_LIMITS = {
+  topics: 50,
+  topicLength: 100,
+  keywords: 200,
+  keywordLength: 100,
+  policyTextLength: 10_000,
+  rules: 5,
+  ruleIdLength: 64,
+  ruleDisplayTextLength: 120,
+  ruleTextLength: 1_000,
+  serializedLength: 64_000,
+} as const;
+
+/**
+ * Policies saved before rules were capped at `ENKRYPT_DETECTOR_LIMITS.rules` can hold up to this
+ * many. Saved detectors accept them so the gateway keeps enforcing those policies instead of
+ * rejecting every request; only a save applies the lower cap.
+ */
+export const ENKRYPT_SAVED_RULES_LIMIT = 50;
+
+const enkryptLimits = ENKRYPT_DETECTOR_LIMITS;
+
+export const EnkryptToggleDetectorSchema = z.strictObject({ enabled: z.boolean() });
+
+/**
+ * Prompt injection and policy violation detections always blocked before admins could choose Log
+ * only, so detectors saved without an action keep blocking.
+ */
+export const EnkryptConfigurableInputDetectorActionSchema =
+  EnkryptReviseDetectorActionSchema.default('block');
+
+function enkryptListItemSchema(noun: string, maxLength: number) {
+  return z
+    .string()
+    .trim()
+    .min(1, `Remove empty ${noun}s.`)
+    .max(maxLength, `Each ${noun} can be up to ${maxLength} characters.`);
+}
+
+export const EnkryptBannedKeywordsSchema = z
+  .array(enkryptListItemSchema('keyword', enkryptLimits.keywordLength))
+  .max(enkryptLimits.keywords, `Add up to ${enkryptLimits.keywords} keywords.`);
+
+export const EnkryptTopicsSchema = z
+  .array(enkryptListItemSchema('topic', enkryptLimits.topicLength))
+  .max(enkryptLimits.topics, `Add up to ${enkryptLimits.topics} topics.`);
+
+export const EnkryptPolicyRuleSchema = z.strictObject({
+  id: z
+    .string()
+    .trim()
+    .min(1, 'Enter a rule ID.')
+    .max(
+      enkryptLimits.ruleIdLength,
+      `Rule IDs can be up to ${enkryptLimits.ruleIdLength} characters.`
+    )
+    .regex(
+      /^[A-Za-z0-9._-]+$/,
+      'Rule IDs can only contain letters, numbers, dots, dashes, and underscores.'
+    ),
+  display_text: z
+    .string()
+    .trim()
+    .max(
+      enkryptLimits.ruleDisplayTextLength,
+      `Rule names can be up to ${enkryptLimits.ruleDisplayTextLength} characters.`
+    ),
+  text: z
+    .string()
+    .trim()
+    .min(1, 'Describe what the rule forbids or requires.')
+    .max(
+      enkryptLimits.ruleTextLength,
+      `Rules can be up to ${enkryptLimits.ruleTextLength} characters.`
+    ),
+  risk_category: z.enum(ENKRYPT_RULE_RISK_CATEGORIES),
+  applicability: z.enum(ENKRYPT_RULE_APPLICABILITIES),
+  severity: z.enum(ENKRYPT_RULE_SEVERITIES),
+  frameworks: z.array(z.enum(ENKRYPT_RULE_FRAMEWORKS)).max(ENKRYPT_RULE_FRAMEWORKS.length),
+});
+
+export type EnkryptPolicyRule = z.infer<typeof EnkryptPolicyRuleSchema>;
+
+export const EnkryptPolicyFields = {
+  format: z.enum(ENKRYPT_POLICY_FORMATS),
+  policy_text: z
+    .string()
+    .trim()
+    .max(
+      enkryptLimits.policyTextLength,
+      `Policy text can be up to ${enkryptLimits.policyTextLength.toLocaleString('en-US')} characters.`
+    ),
+  rules: z
+    .array(EnkryptPolicyRuleSchema)
+    .max(ENKRYPT_SAVED_RULES_LIMIT, `Add up to ${enkryptLimits.rules} rules.`),
+};
+
+export const EnkryptPiiGroupsSchema = z.array(EnkryptPiiGroupSchema).max(ENKRYPT_PII_GROUPS.length);
+
+export const EnkryptPiiDetectorSchema = z.strictObject({
+  enabled: z.boolean(),
+  action: EnkryptReviseDetectorActionSchema,
+  groups: EnkryptPiiGroupsSchema,
+});
+
+export const EnkryptKeywordDetectorSchema = z.strictObject({
+  enabled: z.boolean(),
+  action: EnkryptReviseDetectorActionSchema,
+  banned_keywords: EnkryptBannedKeywordsSchema,
+});
+
+export const EnkryptActionDetectorSchema = z.strictObject({
+  enabled: z.boolean(),
+  action: EnkryptReviseDetectorActionSchema,
+});
+
+type EnkryptConfigurableInputDetectors = Record<
+  (typeof ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS)[number],
+  { enabled: boolean }
+>;
+
+/** Whether at least one input detector the guardrail page configures is on. */
+export function hasEnabledConfigurableInputDetector(
+  detectors: EnkryptConfigurableInputDetectors
+): boolean {
+  return ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.some(id => detectors[id].enabled);
+}
+
+/** Whether PII detection has the group selection a save requires. */
+export function hasRequiredPiiGroups(pii: {
+  enabled: boolean;
+  groups: readonly EnkryptPiiGroup[];
+}): boolean {
+  return !pii.enabled || pii.groups.length > 0;
+}
+
+/** Whether each PII group is selected at most once. */
+export function hasUniquePiiGroups(groups: readonly EnkryptPiiGroup[]): boolean {
+  return new Set(groups).size === groups.length;
+}
+
 // The stored guardrails draft has the router's field shapes and each selectable PII group can
 // appear once. Allow a draft with PII on and no groups selected: the screen reports that on Save.
-const formDraftActionSchema = EnkryptReviseDetectorActionSchema;
-const formDraftToggleDetectorSchema = z.object({ enabled: z.boolean() });
-const formDraftActionDetectorSchema = z.object({
+const formDraftPiiDetectorSchema = z.strictObject({
   enabled: z.boolean(),
-  action: formDraftActionSchema,
+  action: EnkryptReviseDetectorActionSchema,
+  groups: EnkryptPiiGroupsSchema.refine(hasUniquePiiGroups),
 });
-const formDraftPiiDetectorSchema = formDraftActionDetectorSchema.extend({
-  groups: z.array(EnkryptPiiGroupSchema).refine(groups => new Set(groups).size === groups.length),
-});
-const formDraftKeywordDetectorSchema = formDraftActionDetectorSchema.extend({
-  banned_keywords: z.array(z.string()),
-});
-const formDraftInputTopicDetectorSchema = z.object({
+const formDraftInputTopicDetectorSchema = z.strictObject({
   enabled: z.boolean(),
-  topic: z.array(z.string()),
+  topic: EnkryptTopicsSchema,
 });
-const formDraftPolicyRuleSchema = z.object({
-  id: z.string(),
-  display_text: z.string(),
-  text: z.string(),
-  risk_category: z.string(),
-  applicability: z.string(),
-  severity: z.string(),
-  frameworks: z.array(z.string()),
-});
-const formDraftPolicyDetectorSchema = formDraftActionDetectorSchema.extend({
-  format: z.string(),
-  policy_text: z.string(),
-  rules: z.array(formDraftPolicyRuleSchema),
+const formDraftPolicyDetectorSchema = z.strictObject({
+  enabled: z.boolean(),
+  action: EnkryptReviseDetectorActionSchema,
+  ...EnkryptPolicyFields,
 });
 
 /**
@@ -75,15 +234,15 @@ const formDraftPolicyDetectorSchema = formDraftActionDetectorSchema.extend({
  * configures and the gateway enforces, and the rest travel unchanged.
  */
 const formDraftInputDetectorsSchema = z.object({
-  injection_attack: formDraftActionDetectorSchema,
+  injection_attack: EnkryptActionDetectorSchema,
   pii: formDraftPiiDetectorSchema,
-  keyword_detector: formDraftKeywordDetectorSchema,
+  keyword_detector: EnkryptKeywordDetectorSchema,
   topic_detector: formDraftInputTopicDetectorSchema,
   policy_violation: formDraftPolicyDetectorSchema,
-  toxicity: formDraftToggleDetectorSchema,
-  nsfw: formDraftToggleDetectorSchema,
-  bias: formDraftActionDetectorSchema,
-  sponge_attack: formDraftToggleDetectorSchema,
+  toxicity: EnkryptToggleDetectorSchema,
+  nsfw: EnkryptToggleDetectorSchema,
+  bias: EnkryptActionDetectorSchema,
+  sponge_attack: EnkryptToggleDetectorSchema,
 });
 
 /**

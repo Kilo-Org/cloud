@@ -3,12 +3,17 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   detectorChoice,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
+  ENKRYPT_DETECTOR_LIMITS,
   ENKRYPT_PII_GROUPS,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
   EnkryptGuardrailsFormDraftSchema,
   EnkryptPiiGroupSchema,
+  EnkryptPolicyRuleSchema,
   EnkryptReviseDetectorActionSchema,
   hasBlockingDetector,
+  hasEnabledConfigurableInputDetector,
+  hasRequiredPiiGroups,
+  hasUniquePiiGroups,
   isEnkryptGuardrailsFormDraft,
   isKiloEncryptEnabled,
   withInputDetectorChoice,
@@ -121,5 +126,110 @@ describe('Enkrypt detector contracts', () => {
         detectors: { ...draft.detectors, injection_attack: { enabled: true, action: 'warn' } },
       })
     ).toBe(false);
+  });
+
+  it('rejects policy rules with values outside the shared detector contract', () => {
+    const rule = {
+      id: 'rule-1',
+      display_text: 'No secrets',
+      text: 'Do not request or reveal credentials.',
+      risk_category: 'security_fraud',
+      applicability: 'user',
+      severity: 'high',
+      frameworks: ['owasp_llm_2025'],
+    };
+    const draft = {
+      inputEnabled: true,
+      groupId: null,
+      detectors: {
+        injection_attack: { enabled: true, action: 'log' },
+        pii: { enabled: false, action: 'log', groups: [] },
+        keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
+        topic_detector: { enabled: false, topic: [] },
+        policy_violation: {
+          enabled: false,
+          action: 'block',
+          format: 'rules',
+          policy_text: '',
+          rules: [rule],
+        },
+        toxicity: { enabled: false },
+        nsfw: { enabled: false },
+        bias: { enabled: false, action: 'log' },
+        sponge_attack: { enabled: false },
+      },
+    };
+    const withRule = (overrides: Partial<typeof rule>) => ({
+      ...draft,
+      detectors: {
+        ...draft.detectors,
+        policy_violation: {
+          ...draft.detectors.policy_violation,
+          rules: [{ ...rule, ...overrides }],
+        },
+      },
+    });
+    const withPolicy = (overrides: Partial<typeof draft.detectors.policy_violation>) => ({
+      ...draft,
+      detectors: {
+        ...draft.detectors,
+        policy_violation: { ...draft.detectors.policy_violation, ...overrides },
+      },
+    });
+
+    expect(EnkryptGuardrailsFormDraftSchema.safeParse(draft).success).toBe(true);
+    expect(EnkryptPolicyRuleSchema.safeParse(rule).success).toBe(true);
+    expect(isEnkryptGuardrailsFormDraft(withRule({ risk_category: 'unknown' }))).toBe(false);
+    expect(isEnkryptGuardrailsFormDraft(withRule({ applicability: 'assistant' }))).toBe(false);
+    expect(isEnkryptGuardrailsFormDraft(withRule({ severity: 'none' }))).toBe(false);
+    expect(isEnkryptGuardrailsFormDraft(withRule({ frameworks: ['unknown'] }))).toBe(false);
+    expect(isEnkryptGuardrailsFormDraft(withPolicy({ format: 'unknown' }))).toBe(false);
+    expect(
+      isEnkryptGuardrailsFormDraft(
+        withPolicy({
+          format: 'policy_text',
+          policy_text: 'x'.repeat(ENKRYPT_DETECTOR_LIMITS.policyTextLength + 1),
+        })
+      )
+    ).toBe(false);
+    expect(
+      isEnkryptGuardrailsFormDraft({
+        ...draft,
+        detectors: {
+          ...draft.detectors,
+          keyword_detector: {
+            enabled: false,
+            action: 'block',
+            banned_keywords: Array.from(
+              { length: ENKRYPT_DETECTOR_LIMITS.keywords + 1 },
+              (_, index) => `keyword-${index}`
+            ),
+          },
+        },
+      })
+    ).toBe(false);
+  });
+
+  it('shares the input-detector and PII-group save predicates', () => {
+    const off = {
+      injection_attack: { enabled: false },
+      pii: { enabled: false },
+    };
+    expect(hasEnabledConfigurableInputDetector(off)).toBe(false);
+    expect(
+      hasEnabledConfigurableInputDetector({
+        ...off,
+        injection_attack: { enabled: true },
+      })
+    ).toBe(true);
+    expect(hasEnabledConfigurableInputDetector({ ...off, pii: { enabled: true } })).toBe(true);
+    const withKeywordDetector = { ...off, keyword_detector: { enabled: true } };
+    expect(hasEnabledConfigurableInputDetector(withKeywordDetector)).toBe(false);
+
+    expect(hasRequiredPiiGroups({ enabled: false, groups: [] })).toBe(true);
+    expect(hasRequiredPiiGroups({ enabled: true, groups: [] })).toBe(false);
+    expect(hasRequiredPiiGroups({ enabled: true, groups: ['api_key'] })).toBe(true);
+    expect(hasUniquePiiGroups(['api_key', 'credentials'])).toBe(true);
+    expect(hasUniquePiiGroups(['api_key', 'api_key'])).toBe(false);
   });
 });

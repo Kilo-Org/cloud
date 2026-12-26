@@ -49,6 +49,156 @@ describe('fetchByokPrivateProvider', () => {
       expect(String(error)).not.toContain('header-secret');
     }
   );
+
+  test('reports a body that aborts on the timeout signal as a provider timeout', async () => {
+    const controller = new AbortController();
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const started = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        streamController = stream;
+      },
+      pull() {
+        started.resolve();
+      },
+    });
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(body, { status: 200 }));
+
+    try {
+      const request = fetchByokPrivateProvider({
+        url: 'https://llm.example.com/v1/models',
+        method: 'GET',
+        auth: { apiKey: 'secret', apiKeyHeader: null },
+        timeoutMs: 1000,
+      });
+      await started.promise;
+      const abort = Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+      controller.abort(abort);
+      streamController.error(abort);
+
+      await expect(request).rejects.toThrow(
+        new ByokPrivateProviderRequestError(
+          'The private provider did not respond within 1 seconds.'
+        )
+      );
+      expect(timeoutSpy).toHaveBeenCalledWith(1000);
+      expect(fetchSpy.mock.calls[0][1]?.signal).toBe(controller.signal);
+    } finally {
+      fetchSpy.mockRestore();
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  test('still reports an oversized response body as too large', async () => {
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(new Uint8Array(5 * 1024 * 1024 + 1), { status: 200 }));
+
+    try {
+      await expect(
+        fetchByokPrivateProvider({
+          url: 'https://llm.example.com/v1/models',
+          method: 'GET',
+          auth: { apiKey: 'secret', apiKeyHeader: null },
+        })
+      ).rejects.toThrow(
+        new ByokPrivateProviderRequestError('The private provider response is too large.')
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('rethrows a caller abort instead of reporting a provider timeout', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('Request cancelled by the caller'), {
+      name: 'AbortError',
+    });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const response = Promise.withResolvers<Response>();
+      const signal = init?.signal;
+      if (!signal) return Promise.reject(new Error('missing abort signal'));
+      signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+      controller.abort(abort);
+      // Pre-fix requests do not follow the caller's signal; answer without waiting.
+      if (!signal.aborted) return Promise.resolve(new Response('{}', { status: 200 }));
+      return response.promise;
+    });
+
+    try {
+      const error = await fetchByokPrivateProvider({
+        url: 'https://llm.example.com/v1/models',
+        method: 'GET',
+        auth: { apiKey: 'secret', apiKeyHeader: null },
+        signal: controller.signal,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBe(abort);
+      expect(fetchSpy.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('rethrows a caller abort named TimeoutError instead of reporting a provider timeout', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('caller timed out'), { name: 'TimeoutError' });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const response = Promise.withResolvers<Response>();
+      const signal = init?.signal;
+      if (!signal) return Promise.reject(new Error('missing abort signal'));
+      signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+      controller.abort(abort);
+      if (!signal.aborted) return Promise.resolve(new Response('{}', { status: 200 }));
+      return response.promise;
+    });
+
+    try {
+      const error = await fetchByokPrivateProvider({
+        url: 'https://llm.example.com/v1/models',
+        method: 'GET',
+        auth: { apiKey: 'secret', apiKeyHeader: null },
+        signal: controller.signal,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBe(abort);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('rethrows the caller abort when both the caller signal and timeout signal are aborted', async () => {
+    const callerController = new AbortController();
+    const timeoutController = new AbortController();
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutController.signal);
+    const abort = Object.assign(new Error('caller timed out'), { name: 'TimeoutError' });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const response = Promise.withResolvers<Response>();
+      const signal = init?.signal;
+      if (!signal) return Promise.reject(new Error('missing abort signal'));
+      signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+      callerController.abort(abort);
+      timeoutController.abort(
+        Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+      );
+      if (!signal.aborted) return Promise.resolve(new Response('{}', { status: 200 }));
+      return response.promise;
+    });
+
+    try {
+      const error = await fetchByokPrivateProvider({
+        url: 'https://llm.example.com/v1/models',
+        method: 'GET',
+        auth: { apiKey: 'secret', apiKeyHeader: null },
+        signal: callerController.signal,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBe(abort);
+    } finally {
+      fetchSpy.mockRestore();
+      timeoutSpy.mockRestore();
+    }
+  });
 });
 
 describe('fetchByokPrivateProviderModels', () => {

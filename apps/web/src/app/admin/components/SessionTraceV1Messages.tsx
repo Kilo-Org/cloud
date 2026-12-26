@@ -1,7 +1,7 @@
 'use client';
 
 import { MessageBubble } from '@/components/cloud-agent/MessageBubble';
-import { MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
+import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import type { Message } from '@/components/cloud-agent/types';
 
 export type SessionTraceV1Message = Message & {

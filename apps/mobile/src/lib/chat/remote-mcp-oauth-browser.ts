@@ -3,6 +3,8 @@ import { AppState, Platform } from 'react-native';
 
 import { REMOTE_MCP_REDIRECT_URL } from './remote-mcp-oauth-provider';
 
+const REMOTE_MCP_REDIRECT = new URL(REMOTE_MCP_REDIRECT_URL);
+
 /**
  * The browser a remote MCP sign-in runs in, and the redirect it ends on.
  *
@@ -34,7 +36,10 @@ function authorizationState(authorizationUrl: string): string | null {
 function redirectOf(path: string): URL | undefined {
   try {
     const url = new URL(path, REMOTE_MCP_REDIRECT_URL);
-    return url.protocol === 'kiloapp:' && url.pathname === '/remote-mcp' ? url : undefined;
+    return url.protocol === REMOTE_MCP_REDIRECT.protocol &&
+      url.pathname === REMOTE_MCP_REDIRECT.pathname
+      ? url
+      : undefined;
   } catch {
     return undefined;
   }

@@ -2,7 +2,6 @@ import { type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Eye } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
@@ -10,8 +9,6 @@ import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
 import { CodeBlock } from '../code-block';
-import { FixedPartRow } from '../fixed-part-row';
-import { useOpenPartDetail } from '../open-part-detail-context';
 import { ReadMarkdownBody } from '../read-markdown-body';
 import {
   isMarkdownPath,
@@ -20,10 +17,8 @@ import {
   resolveReadCodeBody,
 } from '../read-tool-markdown';
 import { getToolImageAttachments } from '../tool-card-attachments';
-import { toolPartHasDetails } from '../tool-card-display';
 import { READ_CODE_CHARACTER_CAP } from '../mono-scroll-block-model';
-import { toolStatusLabel } from '../tool-status-label';
-import { useToolDisplay } from '../use-tool-display';
+import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
 
 // A completed code read can exceed what a detail sheet renders comfortably;
@@ -106,29 +101,5 @@ export function ReadToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
 }
 
 export function ReadToolCard({ part }: Readonly<{ part: ToolPart }>) {
-  const openPartDetail = useOpenPartDetail();
-  const { t } = useTranslation();
-  const display = useToolDisplay(part);
-  const hasDetails = toolPartHasDetails(part);
-
-  return (
-    <FixedPartRow
-      icon={Eye}
-      label={display.subtitle ?? display.title}
-      translatable={display.translatable}
-      {...(display.badge ? { badge: display.badge } : {})}
-      status={part.state.status}
-      accessibilityLabel={t('agentChat.toolCard.accessibilityLabel', {
-        name: display.subtitle ?? display.title,
-        status: toolStatusLabel(t, part.state.status),
-      })}
-      onPress={
-        hasDetails && openPartDetail
-          ? () => {
-              openPartDetail(part.id);
-            }
-          : undefined
-      }
-    />
-  );
+  return <ToolCardRow part={part} icon={Eye} />;
 }

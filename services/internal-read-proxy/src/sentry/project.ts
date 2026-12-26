@@ -36,6 +36,27 @@ const ALLOWED_TAG_KEYS: ReadonlyMap<string, SentryTagKey> = new Map(
   SentryTagKeySchema.options.map(option => [option, option])
 );
 
+function scanClosingBracketRun(text: string, index: number): { delimiter: boolean; next: number } {
+  let next = index + 1;
+  while (next < text.length) {
+    const char = text[next];
+    if (char === ']' || char === ' ' || char === '\t') next++;
+    else break;
+  }
+  const after = text[next];
+  return {
+    delimiter:
+      after === undefined ||
+      after === '\r' ||
+      after === '\n' ||
+      after === ',' ||
+      after === '}' ||
+      after === ')' ||
+      after === ';',
+    next,
+  };
+}
+
 function isSecretValueDelimiter(text: string, index: number): boolean {
   const char = text[index];
   if (
@@ -50,19 +71,7 @@ function isSecretValueDelimiter(text: string, index: number): boolean {
     return true;
   }
   if (char === ']') {
-    let next = index + 1;
-    while (next < text.length && (text[next] === ' ' || text[next] === '\t')) next++;
-    const after = text[next];
-    return (
-      after === undefined ||
-      after === '\r' ||
-      after === '\n' ||
-      after === ',' ||
-      after === '}' ||
-      after === ']' ||
-      after === ')' ||
-      after === ';'
-    );
+    return scanClosingBracketRun(text, index).delimiter;
   }
   return false;
 }
@@ -144,7 +153,17 @@ function secretValueEnd(text: string, start: number): number {
           let ws = end;
           while (ws < scanLimit && (text[ws] === ' ' || text[ws] === '\t')) ws++;
           if (!isSecretValueDelimiter(text, ws)) {
-            while (end < scanLimit && !isSecretValueDelimiter(text, end)) end++;
+            end = ws;
+            while (end < scanLimit) {
+              if (text[end] === ']') {
+                const run = scanClosingBracketRun(text, end);
+                if (run.delimiter) break;
+                end = run.next;
+                continue;
+              }
+              if (isSecretValueDelimiter(text, end)) break;
+              end++;
+            }
           }
           return end;
         }
@@ -156,7 +175,14 @@ function secretValueEnd(text: string, start: number): number {
   // `token: Bearer abc def`, or `api_key=part1 part2`): consume through the next structural
   // delimiter or line boundary so multi-word credentials cannot leak their trailing words.
   let cursor = start;
-  while (cursor < scanLimit && !isSecretValueDelimiter(text, cursor)) {
+  while (cursor < scanLimit) {
+    if (text[cursor] === ']') {
+      const run = scanClosingBracketRun(text, cursor);
+      if (run.delimiter) return cursor;
+      cursor = run.next;
+      continue;
+    }
+    if (isSecretValueDelimiter(text, cursor)) return cursor;
     cursor++;
   }
   return cursor;

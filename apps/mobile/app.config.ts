@@ -19,6 +19,9 @@ import APP_INTENT_COPY from './plugins/app-intent-copy.json';
 // The iOS app group and File Provider testing-mode contract shared by the app
 // config, prebuild plugins, JS mirror paths and build assertions.
 import IOS_APP_CONTRACT from './plugins/ios-app-contract.json';
+// The Android widget name and derived resource naming contract shared by the
+// expo config, prebuild plugins, and runtime widget code.
+import { ANDROID_WIDGET_NAME } from './plugins/android-widget-contract.js';
 import { SENTRY_NATIVE_OPTIONS } from './src/lib/sentry-dsn';
 import {
   SPLASH_BACKGROUND_COLOR,
@@ -607,7 +610,7 @@ const config: ExpoConfig = {
     [
       './plugins/withAndroidWidgetLocalizations',
       {
-        widgetName: 'ActiveAgentsWidget',
+        widgetName: ANDROID_WIDGET_NAME,
         languages: [...SUPPORTED_LANGUAGES],
         copy: WIDGET_GALLERY_COPY,
       },

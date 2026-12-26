@@ -11,6 +11,7 @@ import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import {
   getSandboxAllocation,
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION,
   getSandboxAllocationProvider,
   isSandboxAllocationAvailable,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -141,7 +142,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           message:
             'Environment setup needs a sandbox with network auditing, and none is available for this account.',
         });
-      const setupAllocation = 'cloudflare-containers-standard-4';
+      const setupAllocation = CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION;
       if (
         !sandboxOptions.includes(setupAllocation) ||
         !sandboxOptions.includes(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION)

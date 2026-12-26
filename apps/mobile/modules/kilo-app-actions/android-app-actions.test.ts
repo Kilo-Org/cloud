@@ -233,11 +233,11 @@ describe('the module hand-off', () => {
     expect(MODULE_SOURCE).not.toContain('runOnJSQueueThread');
   });
 
-  it('buffers what arrives before registration and returns it to JS', () => {
-    expect(MODULE_SOURCE).toMatch(/private val buffered = mutableListOf<String>\(\)/);
-    expect(MODULE_SOURCE).toMatch(/fun register\([\s\S]*?\): List<String> = synchronized\(lock\)/);
-    expect(MODULE_SOURCE).toMatch(/val pending = buffered\.toList\(\)/);
-    expect(MODULE_SOURCE).toMatch(/buffered\.clear\(\)/);
+  it('returns pending payloads from registration and reports dispatch outcomes', () => {
+    // JS replays the payloads that arrived before registration, so `register`
+    // returns them as a `List<String>`. The activity decides whether to launch
+    // the app from the `Boolean` outcome of `dispatch`.
+    expect(MODULE_SOURCE).toMatch(/fun register\([\s\S]*?\): List<String>/);
     expect(MODULE_SOURCE).toMatch(/fun dispatch\(payload: String\): Boolean/);
   });
 

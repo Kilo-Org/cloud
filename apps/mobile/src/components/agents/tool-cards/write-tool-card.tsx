@@ -8,14 +8,10 @@ import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
 import { CodeBlock } from '../code-block';
-import { FixedPartRow } from '../fixed-part-row';
-import { useOpenPartDetail } from '../open-part-detail-context';
 import { ReadMarkdownBody } from '../read-markdown-body';
 import { isMarkdownPath } from '../read-tool-markdown';
-import { toolPartHasDetails } from '../tool-card-display';
 import { toolPartInput } from '../tool-part-input';
-import { toolStatusLabel } from '../tool-status-label';
-import { useToolDisplay } from '../use-tool-display';
+import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
 
 const WRITE_CODE_CHARACTER_CAP = 50_000;
@@ -65,28 +61,5 @@ export function WriteToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
 }
 
 export function WriteToolCard({ part }: Readonly<{ part: ToolPart }>) {
-  const openPartDetail = useOpenPartDetail();
-  const { t } = useTranslation();
-  const display = useToolDisplay(part);
-  const hasDetails = toolPartHasDetails(part);
-
-  return (
-    <FixedPartRow
-      icon={FilePlus}
-      label={display.subtitle ?? display.title}
-      translatable={display.translatable}
-      status={part.state.status}
-      accessibilityLabel={t('agentChat.toolCard.accessibilityLabel', {
-        name: display.subtitle ?? display.title,
-        status: toolStatusLabel(t, part.state.status),
-      })}
-      onPress={
-        hasDetails && openPartDetail
-          ? () => {
-              openPartDetail(part.id);
-            }
-          : undefined
-      }
-    />
-  );
+  return <ToolCardRow part={part} icon={FilePlus} />;
 }

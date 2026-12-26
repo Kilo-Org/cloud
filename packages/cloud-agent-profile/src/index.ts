@@ -246,6 +246,8 @@ export {
   agentUpdateInputSchema,
   listAgentsForProfile,
   getProfileAgents,
+  getResolvedProfileAgents,
+  type ResolveProfileAgentsInput,
   createAgent,
   updateAgent,
   deleteAgent,

@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
     get: vi.fn(),
     overview: vi.fn(),
     agents: vi.fn(),
+    resolvedAgents: vi.fn(),
     vars: vi.fn(),
     commands: vi.fn(),
     mcpServers: vi.fn(),
@@ -38,6 +39,7 @@ const mocks = vi.hoisted(() => ({
     get: undefined as unknown,
     overview: undefined as unknown,
     agents: undefined as unknown,
+    resolvedAgents: undefined as unknown,
     vars: undefined as unknown,
     commands: undefined as unknown,
     mcpServers: undefined as unknown,
@@ -108,6 +110,7 @@ vi.mock('@/lib/trpc', () => {
       get: queryProcedure('get', 'get'),
       overview: queryProcedure('overview', 'overview'),
       agents: queryProcedure('agents', 'agents'),
+      resolvedAgents: queryProcedure('resolvedAgents', 'resolvedAgents'),
       vars: queryProcedure('vars', 'vars'),
       commands: queryProcedure('commands', 'commands'),
       mcpServers: queryProcedure('mcpServers', 'mcpServers'),
@@ -535,7 +538,7 @@ describe('useAgentProfileMutations', () => {
       value: 'secret-value',
       isSecret: false,
     });
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const invalidatedKeys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(invalidatedKeys).toEqual(
       expect.arrayContaining([
@@ -544,6 +547,7 @@ describe('useAgentProfileMutations', () => {
         ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
         ['agentProfiles', 'list', { organizationId: 'org-1' }],
         ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+        ['agentProfiles', 'resolvedAgents', { organizationId: 'org-1' }],
       ])
     );
     expect(invalidatedKeys).not.toContainEqual(['agentProfiles']);
@@ -570,11 +574,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).deleteProfile.mutateAsync({ profileId: 'profile-1' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 3);
+    await waitFor(() => invalidateSpy.mock.calls.length === 4);
     const keys = invalidateSpy.mock.calls.map(([arg]) => invalidateArg.parse(arg).queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: undefined }],
       ['agentProfiles', 'listCombined'],
+      ['agentProfiles', 'resolvedAgents'],
       ['agentProfiles', 'listRepoBindings', { organizationId: undefined }],
     ]);
     for (const key of keys) {
@@ -604,11 +609,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    await waitFor(() => invalidateSpy.mock.calls.length === 3);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'resolvedAgents', { organizationId: 'org-1' }],
     ]);
     unmount();
   });
@@ -624,11 +630,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Personal profile' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    await waitFor(() => invalidateSpy.mock.calls.length === 3);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: undefined }],
       ['agentProfiles', 'listCombined'],
+      ['agentProfiles', 'resolvedAgents'],
     ]);
     unmount();
   });
@@ -644,11 +651,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile', organizationId: 'org-1' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    await waitFor(() => invalidateSpy.mock.calls.length === 3);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'resolvedAgents', { organizationId: 'org-1' }],
     ]);
     unmount();
   });
@@ -664,11 +672,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile', setAsDefault: true });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'resolvedAgents', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
     ]);
@@ -686,11 +695,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).update.mutateAsync({ profileId: 'profile-1', name: 'Renamed' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'resolvedAgents', { organizationId: 'org-1' }],
       ['agentProfiles', 'listRepoBindings', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
@@ -720,11 +730,12 @@ describe('useAgentProfileMutations', () => {
       await mutate(current(holder));
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'resolvedAgents', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
     ]);
@@ -1202,7 +1213,7 @@ describe('useAgentProfileSectionMutations', () => {
       });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual(
       expect.arrayContaining([
@@ -1211,6 +1222,7 @@ describe('useAgentProfileSectionMutations', () => {
         ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
         ['agentProfiles', 'list', { organizationId: 'org-1' }],
         ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+        ['agentProfiles', 'resolvedAgents', { organizationId: 'org-1' }],
       ])
     );
     unmount();

@@ -262,3 +262,24 @@ export function useAgentProfileAgents(
     ...PROFILE_READ_OPTIONS,
   });
 }
+
+/**
+ * A profile's agents resolved server-side, or the effective default profile's
+ * agents when `profileId` is omitted. This is one server read that also resolves
+ * ownership, used by the role picker's custom modes.
+ */
+export function useResolvedAgentProfileAgents(
+  profileId: string | null | undefined,
+  organizationId: string | undefined,
+  enabled = true
+) {
+  const trpc = useTRPC();
+  const input = {
+    ...(profileId ? { profileId } : {}),
+    ...(organizationId ? { organizationId } : {}),
+  };
+  return useQuery({
+    ...trpc.agentProfiles.resolvedAgents.queryOptions(input, { enabled }),
+    ...PROFILE_READ_OPTIONS,
+  });
+}

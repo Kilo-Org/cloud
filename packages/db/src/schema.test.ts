@@ -521,6 +521,79 @@ it('migration 0588 adds retry-safe concurrent deletion queue list and summary in
   }
 });
 
+it('migration 0589 adds a retry-safe concurrent partial trigram index for organization search', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0589_organizations_live_non_oss_name_trgm_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_organizations_live_non_oss_name_trgm";',
+    'CREATE INDEX CONCURRENTLY "IDX_organizations_live_non_oss_name_trgm" ON "organizations" USING gin ("name" gin_trgm_ops) WHERE "organizations"."deleted_at" IS NULL AND "organizations"."settings"->>\'oss_sponsorship_tier\' IS NULL;',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const declaredIndex = {
+    name: 'IDX_organizations_live_non_oss_name_trgm',
+    columns: [
+      {
+        expression: 'name',
+        isExpression: false,
+        asc: true,
+        nulls: 'last',
+        opclass: 'gin_trgm_ops',
+      },
+    ],
+    isUnique: false,
+    where:
+      '"organizations"."deleted_at" IS NULL AND "organizations"."settings"->>\'oss_sponsorship_tier\' IS NULL',
+    concurrently: true,
+    method: 'gin',
+    with: {},
+  };
+  const generated = generateDrizzleJson(schema) as unknown as {
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(generated.tables['public.organizations']?.indexes[declaredIndex.name]).toEqual(
+    declaredIndex
+  );
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0589_organizations_live_non_oss_name_trgm_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(589);
+  const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+  expect(previous?.tag).toBe('0588_user_deletion_queue_indexes');
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0588_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0589_snapshot.json'), 'utf8')
+  ) as {
+    id: string;
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(currentSnapshot.tables['public.organizations']?.indexes[declaredIndex.name]).toEqual(
+    declaredIndex
+  );
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

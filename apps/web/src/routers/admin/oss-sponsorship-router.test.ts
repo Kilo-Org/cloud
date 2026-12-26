@@ -15,6 +15,8 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import type * as PromotionalCreditsModule from '@kilocode/web-shared/lib/promotionalCredits';
+import { recordAdminActions } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import type * as AdminActionAuditModule from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   sendOssInviteExistingUserEmail,
   sendOssInviteNewUserEmail,
@@ -35,6 +37,16 @@ jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => {
     grantEntityCreditForCategory: jest.fn(
       (...args: Parameters<typeof actual.grantEntityCreditForCategory>) =>
         actual.grantEntityCreditForCategory(...args)
+    ),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/admin/admin-action-audit', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/admin/admin-action-audit');
+  return {
+    ...actual,
+    recordAdminActions: jest.fn((...args: Parameters<typeof actual.recordAdminActions>) =>
+      actual.recordAdminActions(...args)
     ),
   };
 });
@@ -63,12 +75,18 @@ const actualGrantEntityCreditForCategory = jest.requireActual<typeof Promotional
 const existingUserMock = jest.mocked(sendOssInviteExistingUserEmail);
 const newUserMock = jest.mocked(sendOssInviteNewUserEmail);
 const grantMock = jest.mocked(grantEntityCreditForCategory);
+const recordAdminActionsMock = jest.mocked(recordAdminActions);
+const actualRecordAdminActions = jest.requireActual<typeof AdminActionAuditModule>(
+  '@kilocode/web-shared/lib/admin/admin-action-audit'
+).recordAdminActions;
 
 beforeEach(() => {
   existingUserMock.mockReset();
   newUserMock.mockReset();
   grantMock.mockReset();
   grantMock.mockImplementation(actualGrantEntityCreditForCategory);
+  recordAdminActionsMock.mockReset();
+  recordAdminActionsMock.mockImplementation(actualRecordAdminActions);
 });
 
 async function cleanupOrganizations(organizationIds: string[], kiloclawInstanceIds: string[] = []) {
@@ -277,6 +295,140 @@ describe('OSS sponsorship router', () => {
       expect(rows).toHaveLength(1);
     } finally {
       if (orgId) await cleanupOrganizations([orgId]);
+    }
+  });
+
+  it('batches CSV user and repository lookups and records one audit entry per successful enrollment', async () => {
+    const caller = await createStaffCaller(true);
+    const existingOwner = await insertTestUser();
+    const rows = [
+      ossOrgRow(),
+      ossOrgRow({ email: existingOwner.google_user_email }),
+      ossOrgRow(),
+      ossOrgRow(),
+      ossOrgRow(),
+    ];
+    const createdOrgIds: string[] = [];
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      const results = await caller.processOssCsv(rows);
+
+      createdOrgIds.push(
+        ...results.map(result => result.orgId).filter((orgId): orgId is string => orgId !== null)
+      );
+      expect(results.map(result => result.email)).toEqual(rows.map(row => row.email));
+      expect(results.every(result => result.success)).toBe(true);
+      expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(recordAdminActionsMock).toHaveBeenCalledTimes(1);
+      expect(recordAdminActionsMock.mock.calls[0]?.[1]).toHaveLength(rows.length);
+    } finally {
+      selectSpy.mockRestore();
+      await cleanupOrganizations(createdOrgIds);
+    }
+  });
+
+  it('skips writer transactions for repositories already enrolled in OSS', async () => {
+    const caller = await createStaffCaller(true);
+    const rows = [ossOrgRow(), ossOrgRow(), ossOrgRow()];
+    const orgIds: string[] = [];
+    for (const row of rows) {
+      const [org] = await db
+        .insert(organizations)
+        .values({
+          name: extractRepoNameFromUrl(row.githubUrl)!,
+          plan: 'enterprise',
+          settings: { oss_sponsorship_tier: 2 },
+        })
+        .returning({ id: organizations.id });
+      orgIds.push(org.id);
+    }
+    const selectSpy = jest.spyOn(db, 'select');
+    const transactionSpy = jest.spyOn(db, 'transaction');
+
+    try {
+      const results = await caller.processOssCsv(rows);
+
+      expect(results).toMatchObject(
+        rows.map(row => ({
+          email: row.email,
+          orgId: null,
+          success: false,
+          error: expect.stringContaining('already exists in OSS program'),
+        }))
+      );
+      expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(transactionSpy).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+      transactionSpy.mockRestore();
+      await cleanupOrganizations(orgIds);
+    }
+  });
+
+  it('reports duplicate repositories within one CSV in input order while enrolling only the first', async () => {
+    const caller = await createStaffCaller(true);
+    const first = ossOrgRow();
+    const repo = extractRepoNameFromUrl(first.githubUrl)!;
+    const duplicate = {
+      ...ossOrgRow(),
+      githubUrl: `https://github.com/example/${repo.toUpperCase()}`,
+    };
+    const createdOrgIds: string[] = [];
+
+    try {
+      const results = await caller.processOssCsv([first, duplicate]);
+      createdOrgIds.push(
+        ...results.map(result => result.orgId).filter((orgId): orgId is string => orgId !== null)
+      );
+
+      expect(results).toMatchObject([
+        { email: first.email, success: true },
+        {
+          email: duplicate.email,
+          orgId: null,
+          success: false,
+          error: expect.stringContaining('already exists in OSS program'),
+        },
+      ]);
+    } finally {
+      await cleanupOrganizations(createdOrgIds);
+    }
+  });
+
+  it('awaits every invite email only after all batch enrollments commit and isolates send failures', async () => {
+    const caller = await createStaffCaller(true);
+    const rows = [ossOrgRow(), ossOrgRow(), ossOrgRow()];
+    const names = rows.map(row => extractRepoNameFromUrl(row.githubUrl)!);
+    let sawIncompleteBatch = false;
+    let sendAttempts = 0;
+    newUserMock.mockImplementation(async () => {
+      sendAttempts += 1;
+      const committed = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(inArray(organizations.name, names));
+      if (committed.length !== rows.length) {
+        sawIncompleteBatch = true;
+      }
+      if (sendAttempts === 1) {
+        throw new Error('transient smtp failure');
+      }
+      return { sent: true as const };
+    });
+    const createdOrgIds: string[] = [];
+
+    try {
+      const results = await caller.processOssCsv(rows);
+      createdOrgIds.push(
+        ...results.map(result => result.orgId).filter((orgId): orgId is string => orgId !== null)
+      );
+
+      expect(results.every(result => result.success)).toBe(true);
+      expect(newUserMock).toHaveBeenCalledTimes(rows.length);
+      expect(sawIncompleteBatch).toBe(false);
+    } finally {
+      await cleanupOrganizations(createdOrgIds);
     }
   });
 
@@ -578,6 +730,68 @@ describe('OSS sponsorship router', () => {
       });
     } finally {
       await cleanupOrganizations(orgIds, kiloclawIds);
+    }
+  });
+
+  it('searches non-OSS organizations by trimmed substring without requiring a UUID', async () => {
+    const caller = await createStaffCaller(true);
+    const prefix = uniq('oss-search');
+    const [organization] = await db
+      .insert(organizations)
+      .values({ name: `${prefix}-alpha` })
+      .returning({ id: organizations.id });
+
+    try {
+      const results = await caller.searchOrganizations({ query: `  ${prefix}  ` });
+      expect(results).toEqual([
+        expect.objectContaining({ id: organization.id, name: `${prefix}-alpha` }),
+      ]);
+    } finally {
+      await cleanupOrganizations([organization.id]);
+    }
+  });
+
+  it('returns no organizations for whitespace-only search', async () => {
+    const caller = await createStaffCaller(true);
+
+    await expect(caller.searchOrganizations({ query: '   ' })).resolves.toEqual([]);
+  });
+
+  it('searches an exact organization UUID without matching names that contain it', async () => {
+    const caller = await createStaffCaller(true);
+    const targetId = randomUUID();
+    const namePrefix = uniq('oss-search-uuid');
+    const [target, nameMatch] = await db
+      .insert(organizations)
+      .values([
+        { id: targetId, name: `${namePrefix}-target` },
+        { name: `${namePrefix}-${targetId}` },
+      ])
+      .returning({ id: organizations.id, name: organizations.name });
+
+    try {
+      const results = await caller.searchOrganizations({ query: targetId });
+      expect(results).toEqual([expect.objectContaining({ id: target.id, name: target.name })]);
+      expect(results.some(result => result.id === nameMatch.id)).toBe(false);
+    } finally {
+      await cleanupOrganizations([target.id, nameMatch.id]);
+    }
+  });
+
+  it('treats ILIKE wildcards literally in organization search', async () => {
+    const caller = await createStaffCaller(true);
+    const prefix = uniq('oss-search-wildcard');
+    const [literal, plain] = await db
+      .insert(organizations)
+      .values([{ name: `${prefix}-%_` }, { name: `${prefix}-ab` }])
+      .returning({ id: organizations.id });
+
+    try {
+      const results = await caller.searchOrganizations({ query: `${prefix}-%_` });
+      expect(results.map(result => result.id)).toEqual([literal.id]);
+      expect(results.some(result => result.id === plain.id)).toBe(false);
+    } finally {
+      await cleanupOrganizations([literal.id, plain.id]);
     }
   });
 

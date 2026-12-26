@@ -166,6 +166,9 @@ export async function prepareTemplateDatabase(originalUrl: string): Promise<void
     );
     const testPool = new Pool({ connectionString: templateUrl });
     try {
+      // Test migrations assume pg_trgm is available (the trigram search index
+      // depends on it); provision it on the fresh template before migrating.
+      await testPool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
       const testDb = drizzle(testPool);
       await migrate(testDb, { migrationsFolder: '../../packages/db/src/migrations' });
       await provisionTestPartitions(testDb);

@@ -4468,6 +4468,14 @@ export const organizations = pgTable(
         sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
       )
       .concurrently(),
+    // Supports admin substring search over live non-OSS organizations. The predicate
+    // matches the search filter; trigram GIN serves the leading-wildcard ILIKE.
+    index('IDX_organizations_live_non_oss_name_trgm')
+      .using('gin', table.name.op('gin_trgm_ops'))
+      .where(
+        sql`${table.deleted_at} IS NULL AND ${table.settings}->>'oss_sponsorship_tier' IS NULL`
+      )
+      .concurrently(),
     index('IDX_organizations_live_enterprise_id')
       .on(table.id)
       .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)

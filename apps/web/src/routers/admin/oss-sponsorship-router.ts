@@ -14,6 +14,7 @@ import {
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import * as z from 'zod';
+import pLimit from 'p-limit';
 import { asc, eq, isNull, and, or, ilike, inArray, max, desc, type SQL } from 'drizzle-orm';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -34,6 +35,7 @@ import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotion
 import {
   organizationActionTarget,
   recordAdminAction,
+  recordAdminActions,
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { TRPCError } from '@trpc/server';
@@ -104,31 +106,75 @@ type ProcessOssCsvResult = {
   error?: string;
 };
 
+const CSV_ENROLLMENT_CONCURRENCY = 5;
+const CSV_EMAIL_CONCURRENCY = 8;
+
+type PreparedOssCsvRow = {
+  row: z.infer<typeof OssCsvRowSchema>;
+  orgName: string | null;
+  repositoryKey: string | null;
+  duplicateInBatch: boolean;
+  normalizedEmail: string;
+};
+
+type PendingOssInviteEmail =
+  | {
+      kind: 'existing-user';
+      to: string;
+      organizationName: string;
+      organizationId: string;
+      tier: OssTier;
+      monthlyCreditsUsd: number;
+    }
+  | {
+      kind: 'new-user';
+      to: string;
+      organizationName: string;
+      organizationId: string;
+      inviteToken: string;
+      tier: OssTier;
+      monthlyCreditsUsd: number;
+    };
+
+type ProcessOssRowOutcome = {
+  result: ProcessOssCsvResult;
+  email?: PendingOssInviteEmail;
+};
+
 async function processOssRow(
   adminUser: User,
-  row: z.infer<typeof OssCsvRowSchema>
-): Promise<ProcessOssCsvResult> {
+  preparedRow: PreparedOssCsvRow,
+  existingUserIdByEmail: ReadonlyMap<string, string>,
+  activeOssRepositoryKeys: ReadonlySet<string>
+): Promise<ProcessOssRowOutcome> {
+  const { row, orgName, repositoryKey, normalizedEmail } = preparedRow;
   const { githubUrl, email, creditsDollars, tier } = row;
   const normalizedCreditsDollars = normalizeOssCreditsForTier(tier, creditsDollars);
-  const normalizedEmail = email.toLowerCase();
 
   try {
-    const orgName = extractRepoNameFromUrl(githubUrl);
-    if (!orgName) {
+    if (!orgName || !repositoryKey) {
       return {
-        email,
-        orgId: null,
-        success: false,
-        error: 'Invalid GitHub URL - could not extract repository name',
+        result: {
+          email,
+          orgId: null,
+          success: false,
+          error: 'Invalid GitHub URL - could not extract repository name',
+        },
       };
     }
 
-    const [existingUser] = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.google_user_email, normalizedEmail))
-      .limit(1);
+    if (preparedRow.duplicateInBatch || activeOssRepositoryKeys.has(repositoryKey)) {
+      return {
+        result: {
+          email,
+          orgId: null,
+          success: false,
+          error: `Organization "${orgName}" already exists in OSS program`,
+        },
+      };
+    }
 
+    const existingUserId = existingUserIdByEmail.get(normalizedEmail);
     const now = new Date();
     const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
     const creditsMicrodollars =
@@ -137,7 +183,6 @@ async function processOssRow(
     const result = await withWebAuthorityWriter(async (tx: DrizzleTransaction) => {
       // Two uploads naming the same repository must not both create and fund an organization.
       // GitHub names ignore case, so the lock and the lookup do too.
-      const repositoryKey = orgName.toLowerCase();
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oss-sponsorship:${repositoryKey}`}, 0))`
       );
@@ -177,10 +222,10 @@ async function processOssRow(
       }
 
       let inviteToken: string | null = null;
-      if (existingUser) {
+      if (existingUserId) {
         await tx.insert(organization_memberships).values({
           organization_id: organization.id,
-          kilo_user_id: existingUser.id,
+          kilo_user_id: existingUserId,
           role: 'owner',
           invited_by: adminUser.id,
         });
@@ -221,45 +266,44 @@ async function processOssRow(
 
     if (result === null) {
       return {
-        email,
-        orgId: null,
-        success: false,
-        error: `Organization "${orgName}" already exists in OSS program`,
+        result: {
+          email,
+          orgId: null,
+          success: false,
+          error: `Organization "${orgName}" already exists in OSS program`,
+        },
       };
     }
     const { organization, inviteToken } = result;
 
-    try {
-      if (existingUser) {
-        await sendOssInviteExistingUserEmail({
+    const emailPayload: PendingOssInviteEmail | undefined = existingUserId
+      ? {
+          kind: 'existing-user',
           to: normalizedEmail,
           organizationName: orgName,
           organizationId: organization.id,
           tier,
           monthlyCreditsUsd: normalizedCreditsDollars,
-        });
-      } else if (inviteToken) {
-        const acceptInviteUrl = getAcceptInviteUrl(inviteToken);
-        await sendOssInviteNewUserEmail({
-          to: normalizedEmail,
-          organizationName: orgName,
-          organizationId: organization.id,
-          acceptInviteUrl,
-          tier,
-          monthlyCreditsUsd: normalizedCreditsDollars,
-        });
-      }
-    } catch (emailError) {
-      console.error(
-        `[oss-sponsorship] Failed to send invite email for organization ${organization.id}:`,
-        emailError
-      );
-    }
+        }
+      : inviteToken
+        ? {
+            kind: 'new-user',
+            to: normalizedEmail,
+            organizationName: orgName,
+            organizationId: organization.id,
+            inviteToken,
+            tier,
+            monthlyCreditsUsd: normalizedCreditsDollars,
+          }
+        : undefined;
 
-    return { email, orgId: organization.id, success: true };
+    return {
+      result: { email, orgId: organization.id, success: true },
+      email: emailPayload,
+    };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    return { email, orgId: null, success: false, error: errorMessage };
+    return { result: { email, orgId: null, success: false, error: errorMessage } };
   }
 }
 
@@ -268,14 +312,122 @@ export const ossSponsorshipRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['oss_sponsorship.enroll'] } })
     .input(ProcessOssCsvInputSchema)
     .mutation(async ({ input, ctx }): Promise<ProcessOssCsvResult[]> => {
-      const results: ProcessOssCsvResult[] = [];
+      const seenRepositoryKeys = new Set<string>();
+      const preparedRows: PreparedOssCsvRow[] = input.map(row => {
+        const orgName = extractRepoNameFromUrl(row.githubUrl);
+        const repositoryKey = orgName?.toLowerCase() ?? null;
+        // Duplicate repository rows within one upload are resolved in input order
+        // before concurrent transactions are dispatched, so the first row always wins.
+        const duplicateInBatch = repositoryKey !== null && seenRepositoryKeys.has(repositoryKey);
+        if (repositoryKey !== null) {
+          seenRepositoryKeys.add(repositoryKey);
+        }
+        return {
+          row,
+          orgName,
+          repositoryKey,
+          duplicateInBatch,
+          normalizedEmail: row.email.toLowerCase(),
+        };
+      });
 
-      for (const row of input) {
-        const result = await processOssRow(ctx.user, row);
-        results.push(result);
-        if (result.success && result.orgId) {
-          await recordAdminAction(ctx, {
-            action: 'oss_sponsorship.enroll',
+      const normalizedEmails = [
+        ...new Set(
+          preparedRows
+            .filter(preparedRow => preparedRow.orgName !== null)
+            .map(preparedRow => preparedRow.normalizedEmail)
+        ),
+      ];
+      const repositoryKeys = [
+        ...new Set(
+          preparedRows
+            .map(preparedRow => preparedRow.repositoryKey)
+            .filter((key): key is string => key !== null)
+        ),
+      ];
+
+      const [existingUsers, activeOssOrganizations] = await Promise.all([
+        normalizedEmails.length > 0
+          ? db
+              .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
+              .from(kilocode_users)
+              .where(inArray(kilocode_users.google_user_email, normalizedEmails))
+          : Promise.resolve([]),
+        repositoryKeys.length > 0
+          ? db
+              .select({ name: organizations.name })
+              .from(organizations)
+              .where(
+                and(
+                  inArray(sql`lower(${organizations.name})`, repositoryKeys),
+                  sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
+                  isNull(organizations.deleted_at)
+                )
+              )
+          : Promise.resolve([]),
+      ]);
+
+      const existingUserIdByEmail = new Map(
+        existingUsers.map(user => [user.email.toLowerCase(), user.id])
+      );
+      const activeOssRepositoryKeys = new Set(
+        activeOssOrganizations.map(organization => organization.name.toLowerCase())
+      );
+
+      const limitEnrollments = pLimit(CSV_ENROLLMENT_CONCURRENCY);
+      const outcomes = await Promise.all(
+        preparedRows.map(preparedRow =>
+          limitEnrollments(() =>
+            processOssRow(ctx.user, preparedRow, existingUserIdByEmail, activeOssRepositoryKeys)
+          )
+        )
+      );
+      const results = outcomes.map(outcome => outcome.result);
+
+      const pendingEmails = outcomes.flatMap(outcome => (outcome.email ? [outcome.email] : []));
+      if (pendingEmails.length > 0) {
+        const limitEmails = pLimit(CSV_EMAIL_CONCURRENCY);
+        await Promise.all(
+          pendingEmails.map(pendingEmail =>
+            limitEmails(async () => {
+              try {
+                if (pendingEmail.kind === 'existing-user') {
+                  await sendOssInviteExistingUserEmail({
+                    to: pendingEmail.to,
+                    organizationName: pendingEmail.organizationName,
+                    organizationId: pendingEmail.organizationId,
+                    tier: pendingEmail.tier,
+                    monthlyCreditsUsd: pendingEmail.monthlyCreditsUsd,
+                  });
+                } else {
+                  await sendOssInviteNewUserEmail({
+                    to: pendingEmail.to,
+                    organizationName: pendingEmail.organizationName,
+                    organizationId: pendingEmail.organizationId,
+                    acceptInviteUrl: getAcceptInviteUrl(pendingEmail.inviteToken),
+                    tier: pendingEmail.tier,
+                    monthlyCreditsUsd: pendingEmail.monthlyCreditsUsd,
+                  });
+                }
+              } catch (emailError) {
+                console.error(
+                  `[oss-sponsorship] Failed to send invite email for organization ${pendingEmail.organizationId}:`,
+                  emailError
+                );
+              }
+            })
+          )
+        );
+      }
+
+      const auditEntries = outcomes.flatMap((outcome, index) => {
+        const { result } = outcome;
+        if (!result.success || !result.orgId) return [];
+        const row = preparedRows[index]?.row;
+        if (!row) return [];
+        return [
+          {
+            action: 'oss_sponsorship.enroll' as const,
             target: organizationActionTarget(result.orgId),
             message: `Created OSS sponsorship organization (tier ${row.tier})`,
             metadata: {
@@ -284,18 +436,23 @@ export const ossSponsorshipRouter = createTRPCRouter({
               tier: row.tier,
               initialCreditsUsd: normalizeOssCreditsForTier(row.tier, row.creditsDollars),
             },
-          });
-        }
-      }
+          },
+        ];
+      });
 
-      if (!results.some(result => result.success && result.orgId)) {
-        await recordAdminAction(ctx, {
-          action: 'oss_sponsorship.enroll',
-          target: null,
-          message: 'Enrolled no OSS sponsorship organizations from CSV',
-          metadata: { source: 'csv', rowCount: input.length },
-        });
-      }
+      await recordAdminActions(
+        ctx,
+        auditEntries.length > 0
+          ? auditEntries
+          : [
+              {
+                action: 'oss_sponsorship.enroll' as const,
+                target: null,
+                message: 'Enrolled no OSS sponsorship organizations from CSV',
+                metadata: { source: 'csv', rowCount: input.length },
+              },
+            ]
+      );
 
       return results;
     }),
@@ -612,7 +769,15 @@ export const ossSponsorshipRouter = createTRPCRouter({
   searchOrganizations: adminProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ input }) => {
-      const { query } = input;
+      const query = input.query.trim();
+      if (!query) {
+        return [];
+      }
+
+      const isUuid = z.string().uuid().safeParse(query).success;
+      const nameCondition = isUuid
+        ? eq(organizations.id, query)
+        : ilike(organizations.name, `%${escapeIlikePattern(query)}%`);
 
       const results = await db
         .select({
@@ -627,10 +792,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
           and(
             isNull(organizations.deleted_at),
             sql`${organizations.settings}->>'oss_sponsorship_tier' IS NULL`,
-            or(
-              ilike(organizations.name, `%${escapeIlikePattern(query)}%`),
-              eq(organizations.id, query)
-            )
+            nameCondition
           )
         )
         .limit(20);

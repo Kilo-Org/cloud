@@ -95,6 +95,9 @@ export { KMS_CALL_CONCURRENCY, mapWithKmsConcurrency } from './kms-concurrency';
 
 export {
   GCP_CLOUD_PLATFORM_SCOPE,
+  GCP_TOKEN_EXPIRY_MARGIN_MS,
+  GCP_BEARER_TOKEN_PATTERN,
+  gcpBearerTokenSchema,
   createServiceAccountJwtTokenSource,
   createVercelWifAccessTokenSource,
 } from './gcp-kms-auth';

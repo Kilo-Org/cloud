@@ -8,6 +8,7 @@ import {
 import type { Context } from 'hono';
 import { doCapabilityArgs } from '../do-capability.js';
 import type { HonoContext } from '../hono-context.js';
+import { readBoundedBody } from '../utils/read-bounded-body.js';
 
 const issuer = 'https://token.actions.githubusercontent.com';
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'));
@@ -48,9 +49,16 @@ export async function releaseHealth(c: Context<HonoContext>) {
       'Kilo-Org/cloud/.github/workflows/byoc-proxy-release.yml@refs/heads/main'
   )
     return c.notFound();
-  const parsed = awsStackProxyReleaseHealthRequestSchema.safeParse(
-    await c.req.json().catch(() => null)
-  );
+  const bodyText = await readBoundedBody(c.req.raw, 64 * 1024);
+  let body: unknown = null;
+  if (bodyText !== null) {
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      body = null;
+    }
+  }
+  const parsed = awsStackProxyReleaseHealthRequestSchema.safeParse(body);
   if (!parsed.success) return new Response('Bad Request', { status: 400 });
   const { installation, account, region } = parsed.data;
   const capability = doCapabilityArgs(c.env, 'AwsStackProxy', 'releaseHealth', installation);

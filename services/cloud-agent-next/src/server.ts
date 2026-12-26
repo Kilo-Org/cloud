@@ -1396,14 +1396,21 @@ app.get('/terminal', async (c: Context<HonoContext>) => {
 /** Concurrent revocation closes per wave. */
 const ORG_STREAM_CLOSE_CONCURRENCY = 8;
 
+type StreamCloseBody = { userId?: unknown; organizationId?: unknown };
+
 app.post('/internal/streams/close', async (c: Context<HonoContext>) => {
   const unauthorized = await requireInternalApi(c, 'streamsClose');
   if (unauthorized) return unauthorized;
 
-  const body = (await c.req.json().catch(() => null)) as {
-    userId?: unknown;
-    organizationId?: unknown;
-  } | null;
+  const bodyText = await readBoundedBody(c.req.raw, 64 * 1024);
+  let body: StreamCloseBody | null = null;
+  if (bodyText !== null) {
+    try {
+      body = JSON.parse(bodyText) as StreamCloseBody;
+    } catch {
+      body = null;
+    }
+  }
   const userId = body?.userId;
   const organizationId = body?.organizationId;
   if (
@@ -1469,7 +1476,16 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
   if (unauthorized) return unauthorized;
 
-  const parsed = widgetApprovalKeyRequestSchema.safeParse(await c.req.json().catch(() => null));
+  const bodyText = await readBoundedBody(c.req.raw, 64 * 1024);
+  let body: unknown = null;
+  if (bodyText !== null) {
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      body = null;
+    }
+  }
+  const parsed = widgetApprovalKeyRequestSchema.safeParse(body);
   if (!parsed.success) {
     return c.text('Invalid request', 400);
   }

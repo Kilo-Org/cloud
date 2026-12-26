@@ -18,14 +18,19 @@ function context(options: { body?: unknown; jsonError?: boolean } = {}) {
     releaseHealth: vi.fn(async () => ({ protocol: 3, version: 'fixture', heartbeat: 1 })),
   }));
   const headers = new Map<string, string>();
+  const body = options.jsonError
+    ? '{'
+    : options.body === undefined
+      ? undefined
+      : JSON.stringify(options.body);
+  const raw = new Request('https://worker.test/aws-stack-proxy/release-health', {
+    method: 'POST',
+    ...(body === undefined ? {} : { body }),
+  });
   const c = {
     req: {
       header: (name: string) => (name === 'Authorization' ? 'Bearer token' : undefined),
-      json: options.jsonError
-        ? async () => {
-            throw new SyntaxError('Unexpected token');
-          }
-        : async () => options.body,
+      raw,
     },
     env: { ENVIRONMENT: 'production', AWS_STACK_PROXY: { getByName } },
     header: (name: string, value: string) => headers.set(name, value),

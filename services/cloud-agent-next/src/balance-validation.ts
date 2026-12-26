@@ -10,6 +10,7 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret, secretReadFailure } from './secrets.js';
+import { readBoundedBody } from './utils/read-bounded-body.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
@@ -31,6 +32,10 @@ export type BalanceOnlyResult =
   | { success: false; status: 402 | 404 | 500 | 503; message: string };
 
 export const BALANCE_VALIDATION_TIMEOUT_MS = 5_000;
+
+// Matches TRPC_MAX_BODY_BYTES in server.ts; kept local so this module does not
+// import the server module that depends on it.
+const MAX_TRPC_RAW_INPUT_BYTES = 16 * 1024 * 1024;
 
 const RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG = 'runtime_balance_authorization_failed';
 
@@ -328,8 +333,11 @@ async function readRawInputs(
     }
   }
 
+  if (!request.body) return { success: true, value: undefined };
+
   try {
-    const text = await request.clone().text();
+    const text = await readBoundedBody(request.clone(), MAX_TRPC_RAW_INPUT_BYTES);
+    if (text === null) return { success: false };
     if (text.length === 0) return { success: true, value: undefined };
     return { success: true, value: JSON.parse(text) };
   } catch {

@@ -8,6 +8,7 @@ import {
 import { sql, type SQL } from 'drizzle-orm';
 import { stripVTControlCharacters } from 'node:util';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
+import { terminalProfileSql, UNAVAILABLE_PROFILE_STATUS } from './profile-readiness';
 
 export type ProfileFailure = { failureClass: BenchmarkProfileFailureClass; reason: string };
 export type BenchmarkLaneFailureClass = BenchmarkProfileFailureClass | 'server_misconfigured';
@@ -58,6 +59,37 @@ const RETRY_BACKOFF_MAX_HOURS = 24;
 export function parseFailureClass(value: string | null): BenchmarkProfileFailureClass {
   const parsed = BenchmarkProfileFailureClassSchema.safeParse(value);
   return parsed.success ? parsed.data : 'unknown';
+}
+
+/** Stored profile status of a permanent failure. */
+export const PERMANENT_PROFILE_FAILURE_STATUS: BenchmarkProfileRowStatus =
+  UNAVAILABLE_PROFILE_STATUS;
+
+/** Whether a stored profile row carries a permanent failure verdict. */
+export function isPermanentProfileFailure(row: { status: string | null }): boolean {
+  return row.status === PERMANENT_PROFILE_FAILURE_STATUS;
+}
+
+/** SQL predicate: the `alias` profile row is permanently failed. */
+export function permanentProfileFailureSql(alias: string): string {
+  return terminalProfileSql(alias);
+}
+
+/**
+ * Pair-level permanent-failure predicate. A permanent verdict belongs to
+ * `(router, model, variant, engine_identity)` at every repetition count of that engine, so
+ * repetition columns are never part of the match. Scope values are SQL expressions over
+ * the profile row or its join partner.
+ */
+export function permanentProfileFailureMatchSql(
+  alias: string,
+  scope: { router: string; model: string; variant: string; engineIdentity: string }
+): string {
+  return `${alias}.router = ${scope.router}
+    AND ${alias}.model = ${scope.model}
+    AND ${alias}.variant = ${scope.variant}
+    AND ${alias}.engine_identity = ${scope.engineIdentity}
+    AND ${permanentProfileFailureSql(alias)}`;
 }
 
 /** The class that says most about the model: a dead lane caused by the model outranks an outage. */

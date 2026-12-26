@@ -4974,7 +4974,8 @@
       "unassignedMember": "تخصیص‌نیافته",
       "page": "صفحه {{page}} · حداکثر ۱۰۰ ردیف",
       "previous": "قبلی",
-      "next": "بعدی"
+      "next": "بعدی",
+      "selectOneOrg": "برای مشاهده هزینه‌های محاسبات، یک سازمان انتخاب کنید."
     },
     "filters": {
       "title": "فیلتر مصرف",
@@ -5013,6 +5014,15 @@
       "csvCost": "هزینه (دلار آمریکا)",
       "rowSummary": "{{requests}} درخواست · {{tokens}}",
       "emptyTitle": "داده مصرفی موجود نیست"
+    },
+    "scope": {
+      "title": "محدوده",
+      "allUsage": "همه مصرف",
+      "myUsage": "مصرف من",
+      "allOrganizations": "همه سازمان‌ها",
+      "myUsageNotice": "شما «مصرف من» را در {{organization}} می‌بینید.",
+      "thisOrganization": "این سازمان",
+      "viewOrgWide": "مشاهده مصرف کل سازمان"
     }
   },
   "integrations": {

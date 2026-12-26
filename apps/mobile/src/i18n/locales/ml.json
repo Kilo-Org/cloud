@@ -4974,7 +4974,8 @@
       "unassignedMember": "നിയോഗിക്കാത്തത്",
       "page": "പേജ് {{page}} · പരമാവധി 100 വരികൾ",
       "previous": "മുൻപത്തെ",
-      "next": "അടുത്തത്"
+      "next": "അടുത്തത്",
+      "selectOneOrg": "അതിന്റെ കമ്പ്യൂട്ട് ചാർജുകൾ പരിശോധിക്കാൻ ഒരു ഓർഗനൈസേഷൻ തിരഞ്ഞെടുക്കുക."
     },
     "filters": {
       "title": "ഉപയോഗം ഫിൽട്ടർ ചെയ്യുക",
@@ -5013,6 +5014,15 @@
       "csvCost": "ചെലവ് (USD)",
       "rowSummary": "{{requests}} അഭ്യർത്ഥനകൾ · {{tokens}}",
       "emptyTitle": "ഉപയോഗ ഡാറ്റയില്ല"
+    },
+    "scope": {
+      "title": "സ്കോപ്പ്",
+      "allUsage": "എല്ലാ ഉപയോഗവും",
+      "myUsage": "എന്റെ ഉപയോഗം",
+      "allOrganizations": "എല്ലാ ഓർഗനൈസേഷനുകളും",
+      "myUsageNotice": "{{organization}}-ലെ എന്റെ ഉപയോഗം നിങ്ങൾ കാണുന്നു.",
+      "thisOrganization": "ഈ ഓർഗനൈസേഷൻ",
+      "viewOrgWide": "ഓർഗനൈസേഷൻ-വ്യാപക ഉപയോഗം കാണുക"
     }
   },
   "integrations": {

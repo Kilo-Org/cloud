@@ -4976,7 +4976,8 @@
       "unassignedMember": "కేటాయించని",
       "page": "పేజీ {{page}} · 100 వరకు వరుసలు",
       "previous": "మునుపటి",
-      "next": "తదుపరి"
+      "next": "తదుపరి",
+      "selectOneOrg": "దాని కంప్యూట్ ఛార్జీలను తనిఖీ చేయడానికి ఒక సంస్థను ఎంచుకోండి."
     },
     "filters": {
       "title": "వినియోగాన్ని ఫిల్టర్ చేయండి",
@@ -5015,6 +5016,15 @@
       "csvCost": "ఖర్చు (USD)",
       "rowSummary": "{{requests}} అభ్యర్థనలు · {{tokens}}",
       "emptyTitle": "వినియోగ డేటా లేదు"
+    },
+    "scope": {
+      "title": "పరిధి",
+      "allUsage": "మొత్తం వినియోగం",
+      "myUsage": "నా వినియోగం",
+      "allOrganizations": "అన్ని సంస్థలు",
+      "myUsageNotice": "మీరు {{organization}}లో నా వినియోగాన్ని చూస్తున్నారు.",
+      "thisOrganization": "ఈ సంస్థ",
+      "viewOrgWide": "సంస్థవ్యాప్త వినియోగాన్ని చూడండి"
     }
   },
   "integrations": {

@@ -5350,7 +5350,8 @@
       "unassignedMember": "Heb ei neilltuo",
       "page": "Tudalen {{page}} · Hyd at 100 o resi",
       "previous": "Blaenorol",
-      "next": "Nesaf"
+      "next": "Nesaf",
+      "selectOneOrg": "Dewiswch un sefydliad i archwilio ei gostau cyfrifo."
     },
     "filters": {
       "title": "Hidlo defnydd",
@@ -5389,6 +5390,15 @@
       "csvCost": "Cost (USD)",
       "rowSummary": "{{requests}} o geisiadau · {{tokens}}",
       "emptyTitle": "Dim data defnydd"
+    },
+    "scope": {
+      "title": "Cwmpas",
+      "allUsage": "Yr holl ddefnydd",
+      "myUsage": "Fy nefnydd",
+      "allOrganizations": "Yr holl sefydliadau",
+      "myUsageNotice": "Rydych chi'n gweld Fy nefnydd yn {{organization}}.",
+      "thisOrganization": "y sefydliad hwn",
+      "viewOrgWide": "Gweld defnydd ar draws y sefydliad"
     }
   },
   "integrations": {

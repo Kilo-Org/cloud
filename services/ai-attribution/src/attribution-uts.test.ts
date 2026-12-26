@@ -81,6 +81,7 @@ function database() {
         {
           ...account,
           organizationRole: membership?.role ?? null,
+          inheritedOrganizationRole: null,
           organizationDeletedAt: null,
           id: ORGANIZATION_ID,
           domains: [],

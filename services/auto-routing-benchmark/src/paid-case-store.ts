@@ -45,7 +45,8 @@ import {
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import { formatError } from './error-log';
-import { liveBenchmarkRunSql, readyProfileSql, terminalProfileSql } from './profile-readiness';
+import { liveBenchmarkRunSql, readyProfileSql } from './profile-readiness';
+import { permanentProfileFailureMatchSql, permanentProfileFailureSql } from './profile-failure';
 import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
@@ -1997,17 +1998,18 @@ export function admitPaidModelRequestStatements(
     FROM benchmark_case_runs AS run
     JOIN benchmark_runs AS executor ON executor.id = run.executor_run_id
     JOIN benchmark_profiles AS profile
-      ON profile.router = executor.router
-      AND profile.model = run.model
-      AND profile.variant = run.variant
-      AND profile.engine_identity = run.engine_identity
+      ON ${permanentProfileFailureMatchSql('profile', {
+        router: 'executor.router',
+        model: 'run.model',
+        variant: 'run.variant',
+        engineIdentity: 'run.engine_identity',
+      })}
     WHERE run.engine_identity = paid_model_requests.engine_identity
       AND run.model = paid_model_requests.model
       AND run.variant = paid_model_requests.variant
       AND run.rep = paid_model_requests.rep
       AND run.case_id = paid_model_requests.case_id
       AND run.generation = paid_model_requests.generation
-      AND ${terminalProfileSql('profile')}
   )`;
   const notDetached = `NOT EXISTS (
     SELECT 1 FROM benchmark_case_payers AS detached
@@ -4325,7 +4327,7 @@ export function failUnavailablePaidRequestStatements(
       AND EXISTS (
         SELECT 1 FROM benchmark_profiles AS unavailable_pair
         WHERE unavailable_pair.router = ? AND unavailable_pair.engine_identity = ?
-          AND ${terminalProfileSql('unavailable_pair')}
+          AND ${permanentProfileFailureSql('unavailable_pair')}
           AND (unavailable_pair.model || char(31) || unavailable_pair.variant)
             IN (SELECT value FROM json_each(?))
       )`,

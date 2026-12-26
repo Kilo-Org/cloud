@@ -13,6 +13,11 @@ import {
   productBotUserId,
 } from '@kilocode/uts-contracts';
 import { provisionBotUserForOrg } from '@kilocode/worker-utils/account-access';
+import {
+  hasOrganizationAccess,
+  liveOrganizationCondition,
+  organizationMembershipJoinCondition,
+} from '@kilocode/worker-utils/organization-membership';
 import { eq, and, isNull } from 'drizzle-orm';
 
 export { getWorkerDb, type WorkerDb };
@@ -87,7 +92,7 @@ export async function organizationExists(db: WorkerDb, orgId: string): Promise<b
   const rows = await db
     .select({ id: organizations.id })
     .from(organizations)
-    .where(and(eq(organizations.id, orgId), isNull(organizations.deleted_at)))
+    .where(and(eq(organizations.id, orgId), liveOrganizationCondition(organizations)))
     .limit(1);
 
   return rows.length > 0;
@@ -120,12 +125,12 @@ export async function findCreatorExecutionAuthorization(
     .leftJoin(kilocode_users, eq(kilocode_users.id, userId))
     .leftJoin(
       organization_memberships,
-      and(
-        eq(organization_memberships.organization_id, orgId),
-        eq(organization_memberships.kilo_user_id, userId)
-      )
+      organizationMembershipJoinCondition({
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+      })
     )
-    .where(and(eq(organizations.id, orgId), isNull(organizations.deleted_at)))
+    .where(and(eq(organizations.id, orgId), liveOrganizationCondition(organizations)))
     .limit(1);
 
   const row = rows[0];
@@ -144,22 +149,8 @@ export async function findCreatorExecutionAuthorization(
   };
 }
 
-export async function isDirectOrgMember(
-  db: WorkerDb,
-  orgId: string,
-  userId: string
-): Promise<boolean> {
-  const rows = await db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, orgId),
-        eq(organization_memberships.kilo_user_id, userId)
-      )
-    )
-    .limit(1);
-  return rows.length > 0;
+export function isDirectOrgMember(db: WorkerDb, orgId: string, userId: string): Promise<boolean> {
+  return hasOrganizationAccess(db, { organizationId: orgId, kiloUserId: userId });
 }
 
 export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<BotUserForToken> {

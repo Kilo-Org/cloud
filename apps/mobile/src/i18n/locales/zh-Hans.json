@@ -4886,7 +4886,8 @@
       "unassignedMember": "未分配",
       "page": "第 {{page}} 页 · 最多 100 行",
       "previous": "上一页",
-      "next": "下一页"
+      "next": "下一页",
+      "selectOneOrg": "选择一个组织以查看其计算费用。"
     },
     "filters": {
       "title": "筛选用量",
@@ -4925,6 +4926,15 @@
       "csvCost": "费用（USD）",
       "rowSummary": "{{requests}} 次请求 · {{tokens}}",
       "emptyTitle": "无用量数据"
+    },
+    "scope": {
+      "title": "范围",
+      "allUsage": "全部用量",
+      "myUsage": "我的用量",
+      "allOrganizations": "所有组织",
+      "myUsageNotice": "你正在查看 {{organization}} 中的“我的用量”。",
+      "thisOrganization": "此组织",
+      "viewOrgWide": "查看整个组织的用量"
     }
   },
   "integrations": {

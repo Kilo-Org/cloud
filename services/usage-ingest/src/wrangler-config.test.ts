@@ -1,6 +1,12 @@
 import { fileURLToPath } from 'node:url';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LLM_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
+import { KILO_WEB_ORIGIN } from '@kilocode/worker-utils';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
+import { CANONICAL_WEB_ORIGINS, pinnedOrigin } from './pinned-destination';
+import { WEB_CANARY_PATH } from './sts-canary';
+import { stsVerifyConfig } from './sts';
 
 // Resolves the effective config Wrangler deploys, inheritance applied, rather than the raw file,
 // so a route or subdomain switch a block silently inherits is caught too.
@@ -29,6 +35,29 @@ describe('usage-ingest wrangler.jsonc ingress', () => {
   it('refuses an undeclared staging environment instead of rendering production', () => {
     expect(() => unstable_readConfig({ config, env: 'staging' })).toThrow(
       'No environment found in configuration with name "staging".'
+    );
+  });
+
+  it('keeps production vars aligned with code-level origin and issuer allowlists', () => {
+    const production = unstable_readConfig({ config });
+    const vars = (production.vars ?? {}) as unknown as Record<string, string | undefined>;
+    const environment = vars.STS_ENVIRONMENT;
+    const origin = CANONICAL_WEB_ORIGINS.production;
+
+    expect(environment).toBe('production');
+    expect(vars.STS_URL).toBe(STS_ISSUERS.production);
+    expect(stsVerifyConfig(vars)).toEqual({
+      stsUrl: STS_ISSUERS.production,
+      environment: 'production',
+    });
+    expect(CANONICAL_WEB_ORIGINS.production).toBe(KILO_WEB_ORIGIN);
+    expect(vars.USAGE_WRITER_URL).toBe(`${origin}${LLM_USAGE_WRITE_PATH}`);
+    expect(vars.WEB_STS_CANARY_URL).toBe(`${origin}${WEB_CANARY_PATH}`);
+    expect(pinnedOrigin(vars.USAGE_WRITER_URL, LLM_USAGE_WRITE_PATH, origin, environment)).toBe(
+      origin
+    );
+    expect(pinnedOrigin(vars.WEB_STS_CANARY_URL, WEB_CANARY_PATH, origin, environment)).toBe(
+      origin
     );
   });
 });

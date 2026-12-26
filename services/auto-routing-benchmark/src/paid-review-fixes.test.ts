@@ -538,7 +538,7 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
     expect(scoped.map(intent => intent.case_id)).toEqual(['new-case']);
   });
 
-  it('scopes the permanent veto to the exact router, engine, model and variant pair', async () => {
+  it('scopes the permanent veto to the exact router, engine, model and variant pair across repetitions', async () => {
     const profile = (
       engine: string,
       router: string,

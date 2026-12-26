@@ -4974,7 +4974,8 @@
       "unassignedMember": "Nicht zugewiesen",
       "page": "Seite {{page}} · Bis zu 100 Zeilen",
       "previous": "Zurück",
-      "next": "Weiter"
+      "next": "Weiter",
+      "selectOneOrg": "Wähle eine Organisation aus, um ihre Compute-Kosten zu prüfen."
     },
     "filters": {
       "title": "Nutzung filtern",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kosten (USD)",
       "rowSummary": "{{requests}} Anfragen · {{tokens}}",
       "emptyTitle": "Keine Nutzungsdaten"
+    },
+    "scope": {
+      "title": "Geltungsbereich",
+      "allUsage": "Gesamte Nutzung",
+      "myUsage": "Meine Nutzung",
+      "allOrganizations": "Alle Organisationen",
+      "myUsageNotice": "Du siehst „Meine Nutzung“ in {{organization}}.",
+      "thisOrganization": "diese Organisation",
+      "viewOrgWide": "Organisationsweite Nutzung anzeigen"
     }
   },
   "integrations": {

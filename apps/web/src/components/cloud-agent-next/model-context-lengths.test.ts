@@ -3,7 +3,7 @@ import {
   buildContextLengthByModelId,
   buildContextLengthByProviderAndModel,
   resolveContextWindow,
-} from './model-context-lengths';
+} from '@kilocode/cloud-agent-sdk/model-context-lengths';
 
 const contextUsage = {
   contextTokens: 32_418,

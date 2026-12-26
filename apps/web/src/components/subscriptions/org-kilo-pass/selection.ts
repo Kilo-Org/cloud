@@ -35,11 +35,20 @@ export function childAllocationInput(allocations: OrgKiloPassAllocation[]) {
 }
 
 export function saveOrgKiloPassSelection(organizationId: string, selection: OrgKiloPassSelection) {
-  sessionStorage.setItem(storageKey(organizationId), JSON.stringify(selection));
+  try {
+    sessionStorage.setItem(storageKey(organizationId), JSON.stringify(selection));
+  } catch {
+    // Storage can be blocked or full; the checkout still proceeds with live state.
+  }
 }
 
 export function loadOrgKiloPassSelection(organizationId: string): OrgKiloPassSelection | null {
-  const raw = sessionStorage.getItem(storageKey(organizationId));
+  let raw: string | null;
+  try {
+    raw = sessionStorage.getItem(storageKey(organizationId));
+  } catch {
+    return null;
+  }
   if (!raw) return null;
   try {
     const selection = orgKiloPassSelectionSchema.safeParse(JSON.parse(raw));
@@ -50,7 +59,11 @@ export function loadOrgKiloPassSelection(organizationId: string): OrgKiloPassSel
 }
 
 export function clearOrgKiloPassSelection(organizationId: string) {
-  sessionStorage.removeItem(storageKey(organizationId));
+  try {
+    sessionStorage.removeItem(storageKey(organizationId));
+  } catch {
+    // Storage can be blocked; there is no draft left to clear.
+  }
 }
 
 /**

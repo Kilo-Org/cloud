@@ -72,6 +72,8 @@ describe('SignUpPage', () => {
     const html = renderToStaticMarkup(
       await SignUpPage({ searchParams: Promise.resolve({ error: 'OAuthCallback' }) })
     );
+    expect(html).toContain('Sign-In Could Not Be Completed');
+    expect(html).toContain('We could not complete sign-in with your provider.');
     expect(html).toContain('The sign-up did not finish.');
     expect(html).toContain('Try again');
     expect(html).toContain(`href="${START_PATH.replaceAll('&', '&amp;')}"`);

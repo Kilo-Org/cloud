@@ -4974,7 +4974,8 @@
       "unassignedMember": "පැවරී නොමැති",
       "page": "පිටුව {{page}} · පේළි 100ක් දක්වා",
       "previous": "පෙර",
-      "next": "ඊළඟ"
+      "next": "ඊළඟ",
+      "selectOneOrg": "එහි ගණනය ගාස්තු පරීක්ෂා කිරීමට එක් සංවිධානයක් තෝරන්න."
     },
     "filters": {
       "title": "භාවිතය පෙරහන් කරන්න",
@@ -5013,6 +5014,15 @@
       "csvCost": "පිරිවැය (USD)",
       "rowSummary": "{{requests}} ඉල්ලීම් · {{tokens}}",
       "emptyTitle": "භාවිත දත්ත නැත"
+    },
+    "scope": {
+      "title": "විෂය පථය",
+      "allUsage": "සියලු භාවිතය",
+      "myUsage": "මගේ භාවිතය",
+      "allOrganizations": "සියලු සංවිධාන",
+      "myUsageNotice": "ඔබ දකින්නේ {{organization}} හි මගේ භාවිතයයි.",
+      "thisOrganization": "මෙම සංවිධානය",
+      "viewOrgWide": "සංවිධානය පුරා භාවිතය බලන්න"
     }
   },
   "integrations": {

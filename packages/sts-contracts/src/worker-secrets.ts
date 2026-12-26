@@ -84,6 +84,17 @@ export const WORKER_SECRET_CONTRACTS = {
     localOnlySecrets: [],
     localOnlyReaderNames: [],
   },
+  'kilo-ai-attribution': {
+    baseSecrets: ['NEXTAUTH_SECRET'],
+    productionSecrets: [],
+    aliases: {},
+    bindings: {
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+      AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: ['AI_ATTRIBUTION_ADMIN_SECRET'],
+  },
   'security-auto-analysis': {
     baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
     productionSecrets: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],

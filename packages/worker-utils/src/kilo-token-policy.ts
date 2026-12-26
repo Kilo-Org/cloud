@@ -285,20 +285,42 @@ export type KiloCredentialExchangeEligibilityPolicy = {
   legacy: 'deny' | 'five-year-api';
 };
 
-export const KILO_EXCHANGE_SAFE_CLAIM_NAMES: ReadonlySet<string> = new Set([
+const BASE_CREDENTIAL_CLAIM_NAMES = [
   'version',
   'kiloUserId',
   'apiTokenPepper',
   'env',
   'iat',
   'exp',
+] as const satisfies (keyof KiloTokenPolicyClaims)[];
+
+const MODERN_POLICY_CLAIM_NAMES = [
   'aud',
   'tokenPurpose',
   'credentialExchange',
+] as const satisfies (keyof KiloTokenPolicyClaims)[];
+
+export const KILO_EXCHANGE_SAFE_CLAIM_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_CREDENTIAL_CLAIM_NAMES,
+  ...MODERN_POLICY_CLAIM_NAMES,
   'deviceAuthRequestCode',
 ] satisfies (keyof KiloTokenPolicyClaims)[]);
 
-const legacyExchangeSafeClaimNames: ReadonlySet<string> = new Set([
+export const KILO_LEGACY_CREDENTIAL_CLAIM_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_CREDENTIAL_CLAIM_NAMES,
+  'deviceAuthRequestCode',
+  'deviceSessionId',
+] satisfies (keyof KiloTokenPolicyClaims)[]);
+
+export const KILO_DEVICE_ACCESS_CLAIM_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_CREDENTIAL_CLAIM_NAMES,
+  ...MODERN_POLICY_CLAIM_NAMES,
+  'deviceSessionId',
+] satisfies (keyof KiloTokenPolicyClaims)[]);
+
+// deviceSessionId is recognized here so human-api delegation reports it as not exchangeable
+// rather than as an unexpected restricted claim.
+const HUMAN_API_DELEGATION_CLAIM_NAMES: ReadonlySet<string> = new Set([
   ...KILO_EXCHANGE_SAFE_CLAIM_NAMES,
   'deviceSessionId',
 ]);
@@ -363,12 +385,108 @@ export function isKiloCredentialExchangeEligible(
       hasSoleAudience(claims.aud, KILO_API_AUDIENCE)
     );
   }
-  if (!auth.claimNames.every(name => legacyExchangeSafeClaimNames.has(name))) return false;
+  if (!auth.claimNames.every(name => KILO_LEGACY_CREDENTIAL_CLAIM_NAMES.has(name))) return false;
   return (
     policy.legacy === 'five-year-api' &&
     claims.aud === undefined &&
     LEGACY_API_TOKEN_LIFETIMES_SECONDS.some(lifetime => claims.exp - claims.iat === lifetime)
   );
+}
+
+export type KiloDelegationCredentialKind = 'human-api' | 'device-access';
+
+export type KiloDelegationCredentialFailureReason =
+  | 'unverified'
+  | 'expired'
+  | 'missing_pepper'
+  | 'unsupported_purpose'
+  | 'invalid_audience'
+  | 'restricted_claims'
+  | 'not_exchangeable'
+  | 'missing_device_session'
+  | 'unsupported_legacy';
+
+export type KiloDelegationCredentialClassification =
+  | {
+      eligible: true;
+      credentialKind: KiloDelegationCredentialKind;
+      legacy: boolean;
+      deviceSessionId?: string;
+    }
+  | { eligible: false; reason: KiloDelegationCredentialFailureReason };
+
+/**
+ * Classifies a verified bearer for resource delegation and credential exchange. Both layers share
+ * these claim allowlists and eligibility rules so their decisions cannot drift.
+ */
+export function classifyKiloDelegationCredential(
+  auth: VerifiedKiloBearerContext
+): KiloDelegationCredentialClassification {
+  const verified: VerifiedKiloAuthContext = auth;
+  if (!verifiedContexts.has(verified) || verified.type !== 'bearer') {
+    return { eligible: false, reason: 'unverified' };
+  }
+  const { claims, claimNames } = verified;
+  const now = Math.floor(Date.now() / 1000);
+  if (claims.iat > now || claims.exp <= now || claims.exp <= claims.iat) {
+    return { eligible: false, reason: 'expired' };
+  }
+  if (claims.apiTokenPepper === undefined) {
+    return { eligible: false, reason: 'missing_pepper' };
+  }
+
+  if (claims.tokenPurpose !== undefined) {
+    if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
+      return { eligible: false, reason: 'unsupported_purpose' };
+    }
+    if (!hasSoleAudience(claims.aud, KILO_API_AUDIENCE)) {
+      return { eligible: false, reason: 'invalid_audience' };
+    }
+    if (claims.tokenPurpose === 'human-api') {
+      if (!claimNames.every(name => HUMAN_API_DELEGATION_CLAIM_NAMES.has(name))) {
+        return { eligible: false, reason: 'restricted_claims' };
+      }
+      if (!isKiloCredentialExchangeEligible(verified, { legacy: 'deny' })) {
+        return { eligible: false, reason: 'not_exchangeable' };
+      }
+      return { eligible: true, credentialKind: 'human-api', legacy: false };
+    }
+    if (!claimNames.every(name => KILO_DEVICE_ACCESS_CLAIM_NAMES.has(name))) {
+      return { eligible: false, reason: 'restricted_claims' };
+    }
+    if (typeof claims.deviceSessionId !== 'string' || claims.deviceSessionId.length === 0) {
+      return { eligible: false, reason: 'missing_device_session' };
+    }
+    return {
+      eligible: true,
+      credentialKind: 'device-access',
+      legacy: false,
+      deviceSessionId: claims.deviceSessionId,
+    };
+  }
+
+  if (!claimNames.every(name => KILO_LEGACY_CREDENTIAL_CLAIM_NAMES.has(name))) {
+    return { eligible: false, reason: 'unsupported_legacy' };
+  }
+  if (claims.deviceSessionId !== undefined) {
+    if (
+      !LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.some(
+        lifetime => lifetime === claims.exp - claims.iat
+      )
+    ) {
+      return { eligible: false, reason: 'unsupported_legacy' };
+    }
+    return {
+      eligible: true,
+      credentialKind: 'device-access',
+      legacy: true,
+      deviceSessionId: claims.deviceSessionId,
+    };
+  }
+  if (!isKiloCredentialExchangeEligible(verified, { legacy: 'five-year-api' })) {
+    return { eligible: false, reason: 'unsupported_legacy' };
+  }
+  return { eligible: true, credentialKind: 'human-api', legacy: true };
 }
 
 const modernTokenExtra = kiloTokenPayload

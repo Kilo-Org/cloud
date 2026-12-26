@@ -4974,7 +4974,8 @@
       "unassignedMember": "Tayinlanmagan",
       "page": "Sahifa {{page}} · 100 qatorgacha",
       "previous": "Oldingi",
-      "next": "Keyingi"
+      "next": "Keyingi",
+      "selectOneOrg": "Hisoblash xarajatlarini ko'rish uchun bitta tashkilotni tanlang."
     },
     "filters": {
       "title": "Foydalanish filtri",
@@ -5013,6 +5014,15 @@
       "csvCost": "Xarajat (USD)",
       "rowSummary": "{{requests}} ta so'rov · {{tokens}}",
       "emptyTitle": "Foydalanish ma'lumotlari yo'q"
+    },
+    "scope": {
+      "title": "Qamrov",
+      "allUsage": "Barcha foydalanish",
+      "myUsage": "Mening foydalanishim",
+      "allOrganizations": "Barcha tashkilotlar",
+      "myUsageNotice": "Siz {{organization}} tashkilotida Mening foydalanishimni ko'ryapsiz.",
+      "thisOrganization": "ushbu tashkilot",
+      "viewOrgWide": "Tashkilot bo'ylab foydalanishni ko'rish"
     }
   },
   "integrations": {

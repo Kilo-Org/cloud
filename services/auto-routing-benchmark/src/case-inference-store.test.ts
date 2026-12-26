@@ -836,6 +836,34 @@ describe('case inference end to end through the store (A/B, refusal rotation)', 
     ).toBe(0);
   });
 
+  it('stops a permanently failed pair recorded at another repetition count', async () => {
+    seedPool();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (model, variant, engine_identity, repetitions, status, failure_reason, requested_at,
+            updated_at)
+        VALUES ('vendor/alpha', 'high', 'engine-test', 2, 'unavailable',
+          'Model or variant is unavailable in the executable benchmark catalog.', ?, ?)`
+      )
+      .run(AT, AT);
+    const resolved = await createCaseInferenceDeps(bindings);
+    const response = await handleCaseInference(
+      {
+        ...resolved,
+        fetchImpl: (async () => {
+          throw new Error('no provider call may happen');
+        }) as unknown as typeof fetch,
+      },
+      { api: 'chat/completions', request: await caseRequest(crypto.randomUUID()), db }
+    );
+    expect(response.status).toBe(409);
+    expect(response.headers.get('x-kilo-benchmark-stop')).toBe('model_permanently_failed');
+    expect(
+      (sqlite.prepare('SELECT COUNT(*) AS c FROM paid_model_requests').get() as { c: number }).c
+    ).toBe(0);
+  });
+
   it('keeps an admitted call terminal on a raw provider 402', async () => {
     seedPool();
     vi.stubGlobal(

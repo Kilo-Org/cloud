@@ -731,7 +731,7 @@ describe('classifyProfileAdmission', () => {
     });
   });
 
-  it('reports a permanent sibling instead of a pending or retryable current row', () => {
+  it('reports a permanent sibling over any current row at the queried repetition', () => {
     const permanentSibling = profileRow({
       model: 'm',
       status: 'unavailable',
@@ -740,12 +740,13 @@ describe('classifyProfileAdmission', () => {
       failure_class: 'catalog_absent',
       failure_attempts: 1,
     });
-    for (const status of ['pending', 'failed'] as const) {
-      const currentRow = profileRow({
-        model: 'm',
-        status,
-        failure_reason: status === 'failed' ? 'boom' : null,
-      });
+    const currentRows = [
+      profileRow({ model: 'm', status: 'pending' }),
+      profileRow({ model: 'm', status: 'failed', failure_reason: 'boom' }),
+      profileRow({ model: 'm', status: 'ready', run_id: 'measuring-run' }),
+      profileRow({ model: 'm', status: 'ready', run_id: null }),
+    ];
+    for (const currentRow of currentRows) {
       expect(classifyProfileAdmission([currentRow, permanentSibling], current, e, true)).toEqual({
         kind: 'report',
         status: 'failed',
@@ -753,15 +754,6 @@ describe('classifyProfileAdmission', () => {
         failure: expect.objectContaining({ kind: 'permanent', failureClass: 'catalog_absent' }),
       });
     }
-    // A ready measurement keeps serving; the terminal verdict only blocks new claims.
-    expect(
-      classifyProfileAdmission(
-        [profileRow({ model: 'm', status: 'ready' }), permanentSibling],
-        current,
-        e,
-        false
-      )
-    ).toEqual({ kind: 'report', status: 'ready' });
   });
 
   it('keeps an unavailable current row ahead of sibling verdict metadata', () => {

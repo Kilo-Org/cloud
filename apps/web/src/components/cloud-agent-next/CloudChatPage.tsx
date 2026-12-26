@@ -142,7 +142,7 @@ import { ToolDetailScopeProvider } from './ToolPartDetail';
 import { usePreviewController } from './use-preview-controller';
 import { createRemoteModelOverride, validateRemoteModelOverride } from '@kilocode/cloud-agent-sdk';
 import { useSessionModels } from './hooks/useSessionModels';
-import { resolveContextWindow } from './model-context-lengths';
+import { resolveContextWindow } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import type { KnownModel } from './known-models';
 import { useSlashCommandSets } from '@/hooks/useSlashCommandSets';
 import { useCelebrationSound } from '@/hooks/useCelebrationSound';

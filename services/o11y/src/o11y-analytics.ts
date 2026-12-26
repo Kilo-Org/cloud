@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { AlertingModelIdSchema } from '@kilocode/app-shared/observability';
+import {
+  AlertingModelIdSchema,
+  API_METRICS_BLOB_FIELDS,
+  API_METRICS_DOUBLE_FIELDS,
+  type ApiMetricsBlobField,
+  type ApiMetricsDoubleField,
+} from '@kilocode/app-shared/observability';
 import type { z } from 'zod';
 import type { ApiMetricsParamsSchema } from './api-metrics-routes';
 import { scheduleStreamSend } from './stream-export';
@@ -123,33 +129,9 @@ function serializeToolList(tools: readonly string[]): string {
  * Write an API metrics data point to Analytics Engine for alerting queries,
  * and dual-write a structured event to a Stream for R2/Snowflake export.
  *
- * AE Schema:
- *   index1  = resolvedModel (sampling key, bounded to valid model IDs <= 96 bytes; else "unknown")
- *   blob1   = provider
- *   blob2   = resolvedModel
- *   blob3   = clientName
- *   blob4   = "1" if error (statusCode >= 400), "0" otherwise
- *   blob5   = inferenceProvider (best-effort)
- *   blob6   = "1" if userByok, "0" otherwise
- *   blob7   = SHA-256 hex digest of kiloUserId ("" when empty)
- *   blob8   = streamOutcome ("" when an older sender omits it)
- *   blob9   = organizationId ("" when omitted)
- *   blob10  = requestedModel
- *   blob11  = mode ("" when omitted)
- *   blob12  = "1" if isStreaming, "0" otherwise
- *   blob13  = "1" if isAnonymous, "0" otherwise
- *   blob14  = toolsAvailable as a bounded JSON array string
- *   blob15  = toolsUsed as a bounded JSON array string
- *   double1 = ttfbMs
- *   double2 = completeRequestMs
- *   double3 = statusCode
- *   double4 = full toolsAvailable.length (before bounding the blob)
- *   double5 = full toolsUsed.length (before bounding the blob)
- *   double6 = inputTokens (-1 when omitted)
- *   double7 = outputTokens (-1 when omitted)
- *   double8 = cacheWriteTokens (-1 when omitted)
- *   double9 = cacheHitTokens (-1 when omitted)
- *   double10 = totalTokens (-1 when omitted)
+ * AE Schema: field order and `blobN`/`doubleN` columns live in
+ * `API_METRICS_BLOB_FIELDS` / `API_METRICS_DOUBLE_FIELDS`
+ * (`packages/app-shared/src/observability/api-metrics.ts`).
  */
 export function writeApiMetricsDataPoint(
   params: ApiMetricsParams,
@@ -161,37 +143,40 @@ export function writeApiMetricsDataPoint(
   const toolsAvailableJson = serializeToolList(params.toolsAvailable);
   const toolsUsedJson = serializeToolList(params.toolsUsed);
 
+  const blobValues: Record<ApiMetricsBlobField, string> = {
+    provider: params.provider,
+    resolvedModel: params.resolvedModel,
+    clientName,
+    isError: isError ? '1' : '0',
+    inferenceProvider: params.inferenceProvider,
+    userByok: params.userByok ? '1' : '0',
+    kiloUserId: hashApiMetricsUserId(params.kiloUserId),
+    streamOutcome: params.streamOutcome ?? '',
+    organizationId: params.organizationId ?? '',
+    requestedModel: params.requestedModel,
+    mode: params.mode ?? '',
+    isStreaming: params.isStreaming ? '1' : '0',
+    isAnonymous: params.isAnonymous ? '1' : '0',
+    toolsAvailable: toolsAvailableJson,
+    toolsUsed: toolsUsedJson,
+  };
+  const doubleValues: Record<ApiMetricsDoubleField, number> = {
+    ttfbMs: params.ttfbMs,
+    completeRequestMs: params.completeRequestMs,
+    statusCode: params.statusCode,
+    toolsAvailableCount: params.toolsAvailable.length,
+    toolsUsedCount: params.toolsUsed.length,
+    inputTokens: params.tokens?.inputTokens ?? -1,
+    outputTokens: params.tokens?.outputTokens ?? -1,
+    cacheWriteTokens: params.tokens?.cacheWriteTokens ?? -1,
+    cacheHitTokens: params.tokens?.cacheHitTokens ?? -1,
+    totalTokens: params.tokens?.totalTokens ?? -1,
+  };
+
   env.O11Y_API_METRICS.writeDataPoint({
     indexes: [normalizeApiMetricsModelIndex(params.resolvedModel)],
-    blobs: [
-      params.provider,
-      params.resolvedModel,
-      clientName,
-      isError ? '1' : '0',
-      params.inferenceProvider,
-      params.userByok ? '1' : '0',
-      hashApiMetricsUserId(params.kiloUserId),
-      params.streamOutcome ?? '',
-      params.organizationId ?? '',
-      params.requestedModel,
-      params.mode ?? '',
-      params.isStreaming ? '1' : '0',
-      params.isAnonymous ? '1' : '0',
-      toolsAvailableJson,
-      toolsUsedJson,
-    ],
-    doubles: [
-      params.ttfbMs,
-      params.completeRequestMs,
-      params.statusCode,
-      params.toolsAvailable.length,
-      params.toolsUsed.length,
-      params.tokens?.inputTokens ?? -1,
-      params.tokens?.outputTokens ?? -1,
-      params.tokens?.cacheWriteTokens ?? -1,
-      params.tokens?.cacheHitTokens ?? -1,
-      params.tokens?.totalTokens ?? -1,
-    ],
+    blobs: API_METRICS_BLOB_FIELDS.map(([field]) => blobValues[field]),
+    doubles: API_METRICS_DOUBLE_FIELDS.map(([field]) => doubleValues[field]),
   });
 
   // Changing this schema? Stream schemas are immutable — run:

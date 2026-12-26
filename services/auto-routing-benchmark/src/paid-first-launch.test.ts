@@ -220,7 +220,7 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     return requestId;
   }
 
-  function profileRow(model: string, repetitions = 3) {
+  function profileRow(model: string, repetitions = REPETITIONS) {
     return sqlite
       .prepare(
         `SELECT status, run_id, platform_requested, user_requested FROM benchmark_profiles
@@ -1145,11 +1145,11 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
           (router, model, variant, engine_identity, repetitions, status, run_id,
             failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
             platform_requested, user_requested)
-        VALUES ('efficient', 'vendor/beta', '', ?, 1, 'unavailable', NULL,
+        VALUES ('efficient', 'vendor/beta', '', ?, ?, 'unavailable', NULL,
           'catalog_absent', 1, '2026-11-20T01:00:00.000Z',
           '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
       )
-      .run(engineIdentity);
+      .run(engineIdentity, REPETITIONS + 1);
 
     const result = await startPaidRequestRun(env, requestId);
 
@@ -1162,7 +1162,7 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       platform_requested: 0,
       user_requested: 0,
     });
-    expect(profileRow('vendor/beta', 1)?.status).toBe('unavailable');
+    expect(profileRow('vendor/beta', REPETITIONS + 1)?.status).toBe('unavailable');
     expect(runCount()).toBe(0);
     expect(sent).toEqual([]);
     expect(

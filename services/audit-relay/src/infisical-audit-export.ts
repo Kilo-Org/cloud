@@ -31,7 +31,7 @@ import {
   type InfisicalWindow,
   type SanitizedInfisicalAuditLog,
 } from './relay/infisical-audit';
-import { secretsFor } from './secrets';
+import { AUDIT_RELAY_SECRET_NAMES, secretsFor } from './secrets';
 
 async function readCursor(env: Env): Promise<InfisicalAuditCursor> {
   const capability = await mintDoCapability(
@@ -104,7 +104,6 @@ type WindowExport = {
   key: string;
 };
 
-const AXIOM_TOKEN_SECRET = 'AUDIT_RELAY_AXIOM_TOKEN';
 const AXIOM_EVENTS_PER_POST = 500;
 const UTF8_ENCODER = new TextEncoder();
 
@@ -227,7 +226,7 @@ async function postAxiom(
 ): Promise<'ok' | 'skipped'> {
   if (logs.length === 0) return 'skipped';
   if (cursor.axiomDigests[key] === digest) return 'skipped';
-  const axiomToken = await secretsFor(env).get(AXIOM_TOKEN_SECRET);
+  const axiomToken = await secretsFor(env).get(AUDIT_RELAY_SECRET_NAMES.axiomToken);
   const environment = resolveAuditEnvironment(env.AUDIT_ENVIRONMENT);
   const events = logs.map(log => infisicalAuditEvent(log, environment));
   for (let start = 0; start < events.length; start += AXIOM_EVENTS_PER_POST) {

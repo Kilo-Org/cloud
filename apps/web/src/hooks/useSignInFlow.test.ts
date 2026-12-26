@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { SignInFlowProps, SignInFlowReturn } from './useSignInFlow';
 import type { SignInHint } from './useSignInHint';
 import type { SendMagicLinkResult } from '@/lib/auth/send-magic-link';
+import { STANDARD_OAUTH_ERRORS } from '@/components/auth/auth-error-classification';
 import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
 
 const mockSignIn =
@@ -620,6 +621,21 @@ describe('useSignInFlow discovery cancellation', () => {
       expect(callbackAuthErrors.has(code)).toBe(true);
     }
   });
+
+  it('allows every standard OAuth error code from the callback', () => {
+    for (const code of Object.keys(STANDARD_OAUTH_ERRORS)) {
+      expect(callbackAuthErrors.has(code)).toBe(true);
+    }
+  });
+
+  it.each(Object.keys(STANDARD_OAUTH_ERRORS))(
+    'preserves the standard OAuth callback error %s',
+    error => {
+      mounted = mountFlow({ searchParams: {}, error });
+
+      expect(mounted.container.querySelector('#error')?.textContent).toBe(error);
+    }
+  );
 
   it.each(Object.values(MAGIC_LINK_EMAIL_ERRORS))(
     'preserves the magic-link email validation error %s from the callback',

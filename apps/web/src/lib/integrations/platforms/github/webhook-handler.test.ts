@@ -717,7 +717,7 @@ describe('handleGitHubWebhook', () => {
     {
       name: 'code-review pull_request',
       request: () => signedGitHubRequest('pull_request', pullRequestPayload()),
-      expectedAfterCallbacks: 2,
+      expectedAfterCallbacks: 3,
       deferredProbes: [
         'observeWatchPrWebhook',
         'observePrWebhook',
@@ -1160,10 +1160,67 @@ describe('handleGitHubWebhook', () => {
       expect.objectContaining(payload),
       integration
     );
+    await waitForAfterTask();
     expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
       STORED_WEBHOOK_EVENT,
       expect.objectContaining({ handlers_triggered: ['code_review', 'cli_session_pr_upsert'] })
     );
+  });
+
+  it('defers marking a code-review pull_request webhook processed until after the response', async () => {
+    const payload = pullRequestPayload();
+    const afterCallbacks: Array<() => unknown> = [];
+    jest.mocked(after).mockImplementation(task => {
+      afterCallbacks.push(typeof task === 'function' ? task : () => task);
+    });
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', payload),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'review queued' });
+    expect(mockHandlePullRequest).toHaveBeenCalledTimes(1);
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    expect(afterCallbacks).toHaveLength(3);
+
+    for (const callback of afterCallbacks) {
+      await callback();
+    }
+
+    expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
+      STORED_WEBHOOK_EVENT,
+      expect.objectContaining({
+        processed: true,
+        handlers_triggered: ['code_review', 'cli_session_pr_upsert'],
+        errors: null,
+      })
+    );
+  });
+
+  it('looks up the primary organization integration while runtime authorization is pending for review events', async () => {
+    const authorization = Promise.withResolvers<void>();
+    const lookupStarted = Promise.withResolvers<void>();
+    mockAssertGitHubInstallationRuntimeAuthorized.mockImplementationOnce(
+      () => authorization.promise
+    );
+    mockGetIntegrationForOrganization.mockImplementationOnce(() => {
+      lookupStarted.resolve();
+      return Promise.resolve(integration);
+    });
+
+    const pending = handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
+      'standard'
+    );
+    await lookupStarted.promise;
+    authorization.resolve();
+
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org_1', 'github');
+    await waitForAfterTask();
   });
 
   it.each([

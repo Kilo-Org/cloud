@@ -24,6 +24,7 @@ import text_tariffs
 os.environ["MSWEA_SILENT_STARTUP"] = "1"
 
 HERE = Path(__file__).resolve().parent
+RUNTIME_MODULES = ("study.py", "text_tariffs.py", "modern_panel.py", "modern_eval.py", "census_panel.py", "census.py")
 CONTAINER_MEMORY_BYTES = 6 * 1024 ** 3
 CONTAINER_CPUS = 2
 CONTAINER_ISOLATION = {
@@ -125,6 +126,10 @@ def digest(value):
 
 def config():
     return load(HERE / "study.json")
+
+
+def implementation_hashes():
+    return {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in RUNTIME_MODULES}
 
 
 def verify_pins():
@@ -1110,20 +1115,43 @@ def evidence_manifest(out):
     return {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
 
 
+STATUS_COMPLETED = "completed"
+STATUS_BUDGET_LIMITED = "budget_limited"
+STATUS_TRANSPORT_UNKNOWN = "transport_unknown"
+STATUS_PROVIDER_UNAVAILABLE = "provider_unavailable"
+STATUS_PROVIDER_REFUSED = "provider_refused"
+STATUS_INFRA_INVALID = "infra_invalid"
+
+OPERATIONAL_STATUSES = frozenset({STATUS_PROVIDER_UNAVAILABLE, STATUS_PROVIDER_REFUSED})
+CONTINUING_STATUSES = frozenset({STATUS_COMPLETED, STATUS_BUDGET_LIMITED})
+NON_RESOLVING_STATUSES = frozenset({STATUS_BUDGET_LIMITED, STATUS_TRANSPORT_UNKNOWN})
+ACCEPTED_RESULT_STATUSES = frozenset({STATUS_COMPLETED, STATUS_TRANSPORT_UNKNOWN, "candidate_test_timeout"})
+
+
+def is_excluded_outcome_status(status):
+    """Provider-operational and infrastructure-invalid outcomes are not cognitive attempts."""
+    return status in OPERATIONAL_STATUSES or status == STATUS_INFRA_INVALID
+
+
+def continues_after_rollout(status):
+    """Only completed and budget-limited rollouts may capture patches and continue."""
+    return status in CONTINUING_STATUSES
+
+
 def classify_rollout(ledger_out, run, result, timed_out, route_unavailable=lambda receipt: False):
     """Single rollout outcome classifier over the durable request ledger."""
     with sqlite3.connect(Path(ledger_out) / "budget.sqlite") as db:
         rows = request_rows(db)
     if any(row["state"] not in {"settled", "accounted_unknown"} for row in rows):
-        return "transport_unknown"
+        return STATUS_TRANSPORT_UNKNOWN
     unknown = [row for row in rows if row["run"] == run and row["state"] == "accounted_unknown"]
     if unknown:
-        return "provider_unavailable" if all(route_unavailable(load(row["receipt"])) for row in unknown) else "transport_unknown"
+        return STATUS_PROVIDER_UNAVAILABLE if all(route_unavailable(load(row["receipt"])) for row in unknown) else STATUS_TRANSPORT_UNKNOWN
     if result.get("exit_status") == "ProviderRefused":
-        return "provider_refused"
+        return STATUS_PROVIDER_REFUSED
     if timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}:
-        return "budget_limited"
-    return "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
+        return STATUS_BUDGET_LIMITED
+    return STATUS_COMPLETED if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else STATUS_INFRA_INVALID
 
 
 def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger_out=None, metadata_extra=None):
@@ -1140,8 +1168,8 @@ def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger
     try:
         env = solver_environment(task, out, cfg=cfg)
     except Exception as error:
-        save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": "infra_invalid", "result": {"exit_status": type(error).__name__, "message": str(error)}})
-        save(run_dir / "evaluation.json", {"grade_valid": False, "reason": "infra_invalid"})
+        save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": STATUS_INFRA_INVALID, "result": {"exit_status": type(error).__name__, "message": str(error)}})
+        save(run_dir / "evaluation.json", {"grade_valid": False, "reason": STATUS_INFRA_INVALID})
         raise
     deadline = time.monotonic() + cfg["wall_seconds"]
     original_execute = env.execute
@@ -1164,12 +1192,12 @@ def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger
         timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
         refused = result.get("exit_status") == "ProviderRefused"
         status = classify_rollout(ledger_out, run, result, timed_out)
-        stopped = status == "transport_unknown"
+        stopped = status == STATUS_TRANSPORT_UNKNOWN
         patch = None
         if not timed_out and not stopped and not refused:
             patch_result = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})
             if patch_result["returncode"] != 0:
-                status = "infra_invalid"
+                status = STATUS_INFRA_INVALID
                 result = {"exit_status": "PatchCaptureError", "message": patch_result["exception_info"]}
             else:
                 patch = patch_result["output"]

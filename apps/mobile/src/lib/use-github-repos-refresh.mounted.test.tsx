@@ -77,10 +77,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 function Harness() {
-  const hook = useGitHubReposRefresh({
-    organizationId: undefined,
-    integrationInstalled: undefined,
-  });
+  const hook = useGitHubReposRefresh({ organizationId: undefined });
   world.refresh = hook.refreshReposForceFresh;
   world.open = hook.openGitHubIntegration;
   return null;

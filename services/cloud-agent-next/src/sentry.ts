@@ -33,7 +33,7 @@ import {
 import {
   type DurableObjectSentryContext,
   currentDurableObjectSentryContext,
-  markDurableObjectWaitUntilPromise,
+  prepareDurableObjectWaitUntilPromise,
   registerDurableObjectSentryContext,
   rpcMethodForError,
   runInDurableObjectSentryContext,
@@ -381,8 +381,11 @@ function instrumentDurableObjectWaitUntil(ctx: DurableObjectState): void {
       configurable: true,
       writable: true,
       value(promise: Promise<unknown>) {
-        markDurableObjectWaitUntilPromise(promise);
-        return callWaitUntil(promise);
+        const nativePromise = prepareDurableObjectWaitUntilPromise(
+          promise,
+          captureDurableObjectException
+        );
+        return callWaitUntil(nativePromise as Promise<unknown>);
       },
     });
   } catch {

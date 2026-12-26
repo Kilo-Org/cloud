@@ -153,7 +153,83 @@ function makeNestedRejectionProbeClass() {
       }
       throw new Error('unreachable');
     }
+
+    async outerDetachedThen(): Promise<string> {
+      void this.background().then(() => {});
+      return 'value';
+    }
+
+    async outerCatchingThenChain(): Promise<string> {
+      try {
+        await this.background().then(() => {});
+      } catch {
+        return 'caught';
+      }
+      return 'unreachable';
+    }
+
+    async outerReturningThenChain(): Promise<unknown> {
+      return this.background().then(() => {});
+    }
   };
+}
+
+class NestedCustomThenableProbe {
+  failure = new TypeError('nested-rpc-failure');
+  thenCalls = 0;
+
+  rpcResult(): PromiseLike<never> {
+    return {
+      then: (onFulfilled, onRejected) => {
+        this.thenCalls += 1;
+        return Promise.reject(this.failure).then(onFulfilled, onRejected);
+      },
+    };
+  }
+
+  async catchesRpcResult(): Promise<string> {
+    try {
+      await this.rpcResult();
+    } catch {
+      return 'caught';
+    }
+    return 'unreachable';
+  }
+
+  async ignoresThenChain(): Promise<string> {
+    void this.rpcResult().then(() => {});
+    await Promise.resolve();
+    await Promise.resolve();
+    return 'value';
+  }
+
+  async returnsRpcResult(): Promise<never> {
+    return await this.rpcResult();
+  }
+}
+
+class SharedDetachedErrorProbe {
+  readonly failure = new TypeError('shared-detached-failure');
+
+  first(): Promise<never> {
+    return Promise.reject(this.failure);
+  }
+
+  second(): Promise<never> {
+    return Promise.reject(this.failure);
+  }
+
+  async outerDetachedSameError(): Promise<string> {
+    void this.first();
+    void this.second();
+    return 'value';
+  }
+
+  async outerPropagatingSameError(): Promise<never> {
+    void this.first();
+    void this.second();
+    throw this.failure;
+  }
 }
 
 class SyncNestedExceptionProbe {
@@ -276,15 +352,15 @@ describe('Durable Object error-only method wrapper', () => {
     expect(probe.returnsNestedPromise()).toBe(held);
   });
 
-  it('returns a custom thenable untouched without invoking then eagerly', async () => {
+  it('observes a custom thenable lazily without invoking then eagerly', async () => {
     const onError = vi.fn();
     wrapDurableObjectPrototype(LazyThenableProbe.prototype, onError);
     const probe = new LazyThenableProbe();
     registerDurableObjectSentryContext(probe, context);
     const result = probe.thenable();
-    expect(result).toBe(probe.thenableValue);
     expect(result).not.toBeInstanceOf(Promise);
     expect(probe.thenCalls).toBe(0);
+    expect(onError).not.toHaveBeenCalled();
     const error = await result.then(
       () => undefined,
       (rejection: unknown) => rejection
@@ -293,7 +369,9 @@ describe('Durable Object error-only method wrapper', () => {
     expect(error).toBeInstanceOf(Error);
     if (!(error instanceof Error)) throw new Error('Expected Error');
     expect(error.message).toBe('lazy-thenable-failure');
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(error, context, 'thenable');
+    expect(rpcMethodForError(error)).toBe('thenable');
   });
 
   it('does not double-consume a nested lazy thenable', async () => {
@@ -304,6 +382,30 @@ describe('Durable Object error-only method wrapper', () => {
     await expect(probe.outerAwaitingLazyThenable()).resolves.toBe('lazy-value');
     expect(probe.thenCalls).toBe(1);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('observes nested custom thenables without double-consuming them', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(NestedCustomThenableProbe.prototype, onError);
+    const probe = new NestedCustomThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    await expect(probe.catchesRpcResult()).resolves.toBe('caught');
+    expect(probe.thenCalls).toBe(1);
+    expect(onError).not.toHaveBeenCalled();
+
+    await expect(probe.ignoresThenChain()).resolves.toBe('value');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(probe.thenCalls).toBe(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
+
+    onError.mockClear();
+    await expect(probe.returnsRpcResult()).rejects.toBe(probe.failure);
+    expect(probe.thenCalls).toBe(3);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'returnsRpcResult');
   });
 
   it('captures detached nested rejections without labeling the outer call', async () => {
@@ -336,6 +438,47 @@ describe('Durable Object error-only method wrapper', () => {
       expect(rpcMethodForError(error)).toBe(methodName);
     }
   );
+
+  it('reports an ignored then chain and a caught then chain correctly', async () => {
+    const onError = vi.fn();
+    const NestedRejectionProbe = makeNestedRejectionProbeClass();
+    wrapDurableObjectPrototype(NestedRejectionProbe.prototype, onError);
+    const probe = new NestedRejectionProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    await expect(probe.outerCatchingThenChain()).resolves.toBe('caught');
+    expect(onError).not.toHaveBeenCalled();
+
+    await expect(probe.outerDetachedThen()).resolves.toBe('value');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    const detachedError = onError.mock.calls[0]?.[0];
+    expect(detachedError).toBeInstanceOf(TypeError);
+    expect((detachedError as TypeError).message).toBe('background-failure');
+
+    onError.mockClear();
+    const propagatedError = await probe.outerReturningThenChain().catch((error: unknown) => error);
+    expect(propagatedError).toBeInstanceOf(TypeError);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(propagatedError, context, 'outerReturningThenChain');
+  });
+
+  it('deduplicates detached rejections of the same error object', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SharedDetachedErrorProbe.prototype, onError);
+    const probe = new SharedDetachedErrorProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    await expect(probe.outerDetachedSameError()).resolves.toBe('value');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
+
+    onError.mockClear();
+    await expect(probe.outerPropagatingSameError()).rejects.toBe(probe.failure);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'outerPropagatingSameError');
+  });
 
   it('does not report nested rejections the outer method catches or wraps', async () => {
     const onError = vi.fn();

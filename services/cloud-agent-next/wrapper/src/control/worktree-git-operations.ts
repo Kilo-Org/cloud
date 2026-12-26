@@ -14,6 +14,7 @@ import {
   type WorkloadIdentity,
 } from '../control-plane/workload-identity.js';
 import { isMissingRemoteRef } from '../git-errors.js';
+import { isStrippedRepositorySelectionGitEnvVar } from '../../../src/shared/runtime-environment.js';
 
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DURABLE_REF_PREFIX = 'refs/kilo/last-known-remote/';
@@ -52,6 +53,24 @@ let changesRemoteBranchInvalidationEpoch = 0;
 
 function canonicalDirectory(directory: string): string {
   return path.resolve(directory);
+}
+
+function stripRepositorySelectionGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = { ...env };
+  for (const name of Object.keys(sanitized)) {
+    if (isStrippedRepositorySelectionGitEnvVar(name)) delete sanitized[name];
+  }
+  return sanitized;
+}
+
+function isStrictlyInsideDirectory(directory: string, candidate: string): boolean {
+  const relative = path.relative(directory, candidate);
+  return (
+    relative.length > 0 &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
 }
 
 function changesRemoteCacheKey(directory: string, branch: string): string {
@@ -329,7 +348,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   const hardenedEnv: NodeJS.ProcessEnv =
     baseEnv !== undefined
       ? {
-          ...baseEnv,
+          ...stripRepositorySelectionGitEnv(baseEnv),
           ...(baseEnv.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
           GIT_CONFIG_NOSYSTEM: '1',
           GIT_CONFIG_GLOBAL: '/dev/null',
@@ -427,6 +446,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   async function resolveStatePaths(): Promise<WorktreeGitStatePaths | null> {
     const result = await exec([
       'rev-parse',
+      '--git-dir',
       '--git-path',
       'rebase-merge',
       '--git-path',
@@ -439,16 +459,28 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
       .split('\n')
       .map(value => value.trim())
       .filter(value => value.length > 0);
-    if (values.length < 3) return null;
-    const [rebaseMerge, rebaseApply, pendingRestack] = values;
-    if (rebaseMerge === undefined || rebaseApply === undefined || pendingRestack === undefined) {
+    if (values.length !== 4) return null;
+    const [gitDirectoryValue, rebaseMergeValue, rebaseApplyValue, pendingRestackValue] = values;
+    if (
+      gitDirectoryValue === undefined ||
+      rebaseMergeValue === undefined ||
+      rebaseApplyValue === undefined ||
+      pendingRestackValue === undefined
+    ) {
       return null;
     }
-    return {
-      rebaseMerge: path.resolve(options.directory, rebaseMerge),
-      rebaseApply: path.resolve(options.directory, rebaseApply),
-      pendingRestack: path.resolve(options.directory, pendingRestack),
-    };
+    const gitDirectory = path.resolve(options.directory, gitDirectoryValue);
+    const rebaseMerge = path.resolve(options.directory, rebaseMergeValue);
+    const rebaseApply = path.resolve(options.directory, rebaseApplyValue);
+    const pendingRestack = path.resolve(options.directory, pendingRestackValue);
+    if (
+      !isStrictlyInsideDirectory(gitDirectory, rebaseMerge) ||
+      !isStrictlyInsideDirectory(gitDirectory, rebaseApply) ||
+      !isStrictlyInsideDirectory(gitDirectory, pendingRestack)
+    ) {
+      return null;
+    }
+    return { rebaseMerge, rebaseApply, pendingRestack };
   }
 
   async function rebaseInProgress(): Promise<boolean> {

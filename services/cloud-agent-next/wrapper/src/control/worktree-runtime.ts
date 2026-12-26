@@ -34,6 +34,7 @@ import {
   isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
   isStrippedInheritedEnvVar,
+  isStrippedRepositorySelectionGitEnvVar,
   type GitSigningEnvironment,
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
@@ -136,6 +137,7 @@ export function buildWorktreeKiloEnvironment(
       !isStrippedInheritedEnvVar(name) &&
       !INHERITED_GIT_CREDENTIALS.has(name) &&
       !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name) &&
       // The agent can read this environment, so a proxy credential stays in the wrapper.
       (!PROXY_ENV_NAME.test(name) || isCredentialFreeProxy(value))
     ) {
@@ -145,7 +147,8 @@ export function buildWorktreeKiloEnvironment(
   for (const [name, value] of Object.entries(environment)) {
     if (
       (!isReservedProfileEnvVar(name) || BITBUCKET_METADATA_ENV_VARS.has(name)) &&
-      !isStrippedGitConfigEnvVar(name)
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name)
     ) {
       env[name] = value;
     }

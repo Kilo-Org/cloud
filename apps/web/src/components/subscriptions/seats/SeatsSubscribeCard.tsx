@@ -66,11 +66,10 @@ export function SeatsSubscribeCard({
 
     seededFromDefaults.current = true;
     setBillingCycle(resubscribeDefaults.billingCycle);
-    setSeatCount(
-      clampOrganizationSeatCount(
-        Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats)
-      )
-    );
+    // Keep the seed unclamped: legacy enterprise subscriptions can have more
+    // than the self-serve maximum seats, and resubscribing must not silently
+    // lower their paid quantity.
+    setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats));
   }, [resubscribeDefaultsQuery.data, seatUsageQuery.data]);
 
   const defaultSeatCount = clampOrganizationSeatCount(

@@ -71,11 +71,10 @@ export function UpgradeTrialDialog({
     if (resubscribeDefaults && seatUsage) {
       seededFromDefaults.current = true;
       setBillingCycle(resubscribeDefaults.billingCycle);
-      setSeatCount(
-        clampOrganizationSeatCount(
-          Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats)
-        )
-      );
+      // Keep the seed unclamped: legacy enterprise subscriptions can have more
+      // than the self-serve maximum seats, and resubscribing must not silently
+      // lower their paid quantity.
+      setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats));
     }
   }, [resubscribeDefaults, seatUsage]);
   // Default to current seat usage (excludes billing managers) clamped to the shared bounds.

@@ -851,10 +851,9 @@ describe('seat count updates', () => {
     expect(handleUpdateSeatCount).not.toHaveBeenCalled();
   });
 
-  it('allows seat updates above the self-serve maximum for existing enterprise organizations', async () => {
+  it('allows seat updates above the self-serve maximum', async () => {
     jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 150 });
     jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
-    jest.mocked(assertChargeAllowed).mockResolvedValueOnce(undefined);
     jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
     jest.mocked(retrieveSubscription).mockReset();
     jest.mocked(retrieveSubscription).mockResolvedValueOnce(
@@ -873,6 +872,7 @@ describe('seat count updates', () => {
       message: 'ok',
     });
 
+    expect(assertChargeAllowed).not.toHaveBeenCalled();
     expect(handleUpdateSeatCount).toHaveBeenCalledWith(
       subscriptionId,
       140,

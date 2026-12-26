@@ -72,7 +72,6 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'components/pr-review/discussion/pr-review-discussion-list.tsx': 'login comparison',
   'components/pr-review/pr-review-submit-view.ts': 'login comparison',
   'components/agents/attachment-picker.ts': 'file-extension/mime normalization',
-  'components/agents/code-block-model.ts': 'language-identifier normalization',
   'components/agents/markdown-html.tsx': 'HTML tag-name comparison',
   'components/agents/markdown-html-sanitization.ts': 'HTML tag-name comparison',
   'components/agents/markdown-html-tree.ts': 'HTML tag-name comparison',

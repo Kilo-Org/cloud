@@ -15,6 +15,7 @@
 import * as z from 'zod';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /**
@@ -62,12 +63,12 @@ const AUTH_TERMINAL_ROUTES = [
   '/api/auth/native/otp',
   '/api/auth/native/token',
   STORED_CREDENTIAL_ROUTE,
-  '/api/auth/passkey/authenticate',
-  '/api/auth/passkey/register',
-  '/api/auth/passkey/management/authorize',
-  '/api/auth/passkey/management/email-code',
-  '/api/auth/passkey/management/sso/start',
-  '/api/auth/passkey/management/sso/collect',
+  PASSKEY_ROUTES.authenticate,
+  PASSKEY_ROUTES.register,
+  PASSKEY_ROUTES.managementAuthorize,
+  PASSKEY_ROUTES.managementEmailCode,
+  PASSKEY_ROUTES.managementSsoStart,
+  PASSKEY_ROUTES.managementSsoCollect,
 ] as const;
 
 export type AuthTerminalRoute = (typeof AUTH_TERMINAL_ROUTES)[number];

@@ -122,7 +122,7 @@ describe('fetchTranscriptionModels', () => {
       Authorization: 'Bearer token-1',
     });
 
-    gatewayAccessToken.mockRejectedValue(new MobileUtsError('not_authenticated'));
+    gatewayAccessToken.mockRejectedValue(new MobileUtsError('resource_not_available'));
     await fetchTranscriptionModels();
     const unauthenticatedCall = fetchMock.mock.calls[2];
     expect(unauthenticatedCall?.[1]?.headers).toEqual({ Accept: 'application/json' });

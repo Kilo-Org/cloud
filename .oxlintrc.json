@@ -14,6 +14,10 @@
     {
       "name": "new-tab-noopener",
       "specifier": "./tools/oxlint/new-tab-noopener/index.ts"
+    },
+    {
+      "name": "service-fetch-deadline",
+      "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
     }
   ],
   "options": {
@@ -270,6 +274,24 @@
       ],
       "rules": {
         "new-tab-noopener/require-noopener-noreferrer": "error"
+      }
+    },
+    {
+      // Outbound fetch calls in the git-token-service must carry an unconditional
+      // abort deadline signal so an unresponsive upstream cannot hang the Worker.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-fetch-deadline/require-abort-deadline": "error"
       }
     },
     {

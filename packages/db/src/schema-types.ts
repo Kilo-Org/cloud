@@ -2630,7 +2630,9 @@ export type GcpKmsCredentialEnvelope = {
  */
 export type ByocCredentialEnvelope = KeyedEncryptedEnvelope | GcpKmsCredentialEnvelope;
 
-export type ByocSetupStatus = 'pending' | 'building' | 'ready' | 'failed';
+export const BYOC_SETUP_STATUSES = ['pending', 'building', 'ready', 'failed'] as const;
+export type ByocSetupStatus = (typeof BYOC_SETUP_STATUSES)[number];
+export const ByocSetupStatusSchema = z.enum(BYOC_SETUP_STATUSES);
 export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
 
 // --- AuthProviderId ---

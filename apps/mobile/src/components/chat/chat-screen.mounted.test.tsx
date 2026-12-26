@@ -26,6 +26,7 @@ import { type AddCreditsDestination } from '@/lib/credits/add-credits-destinatio
  */
 
 const state = vi.hoisted(() => ({
+  sessionId: 's1',
   status: 'opening' as 'opening' | 'idle' | 'working',
   messages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
   asked: null as string | null,
@@ -136,31 +137,47 @@ vi.mock('@/lib/billing/external-purchase-link', () => ({
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: externalLink.open }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://example.com' }));
 
-vi.mock('@/lib/chat/use-chat', () => ({
-  useChatPlace: () => chatPlace.value,
-  useChat: () => ({
-    state: {
-      sessionId: 's1',
-      model: state.model,
-      effort: state.effort,
-      turns: [],
-      answering: [],
-      status: state.status,
-      asked: state.asked,
-      askedFrom: state.askedFrom,
-      askedAnswer: state.askedAnswer,
-      displaced: state.displaced,
-      waiting: [],
-      failed: state.failed,
-      failureKey: state.failureKey,
-      record: state.record,
+const chatListeners = vi.hoisted(() => new Set<() => void>());
+const chatRevision = vi.hoisted(() => ({ current: 0 }));
+
+vi.mock('@/lib/chat/use-chat', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    chatListeners.add(listener);
+    return () => {
+      chatListeners.delete(listener);
+    };
+  };
+  const getSnapshot = () => chatRevision.current;
+  return {
+    useChatPlace: () => chatPlace.value,
+    useChat: () => {
+      useSyncExternalStore(subscribe, getSnapshot);
+      return {
+        state: {
+          sessionId: state.sessionId,
+          model: state.model,
+          effort: state.effort,
+          turns: [],
+          answering: [],
+          status: state.status,
+          asked: state.asked,
+          askedFrom: state.askedFrom,
+          askedAnswer: state.askedAnswer,
+          displaced: state.displaced,
+          waiting: [],
+          failed: state.failed,
+          failureKey: state.failureKey,
+          record: state.record,
+        },
+        send: state.send,
+        stop: vi.fn(),
+        retry: state.retry,
+      };
     },
-    send: state.send,
-    stop: vi.fn(),
-    retry: state.retry,
-  }),
-  useChatList: () => ({ chats: [], rename: vi.fn() }),
-}));
+    useChatList: () => ({ chats: [], rename: vi.fn() }),
+  };
+});
 vi.mock('@/lib/chat/turns', () => ({
   asMessages: () => state.messages,
   askedMessageId: (sessionId: string) => `${sessionId}:asked`,
@@ -301,6 +318,7 @@ vi.mock('react-native-safe-area-context', () => ({
 let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 
 beforeEach(() => {
+  state.sessionId = 's1';
   state.status = 'opening';
   state.messages = [];
   state.asked = null;
@@ -325,7 +343,26 @@ beforeEach(() => {
   platform.OS = 'ios';
   storefrontRule.linkAllowed = false;
   externalLink.open.mockReset();
+  chatListeners.clear();
+  chatRevision.current = 0;
 });
+
+/** Simulates the chat registry moving this chat onto another session and target. */
+function moveChat(to: {
+  sessionId: string;
+  model: string;
+  effort: (typeof state)['effort'];
+}): void {
+  act(() => {
+    state.sessionId = to.sessionId;
+    state.model = to.model;
+    state.effort = to.effort;
+    chatRevision.current += 1;
+    for (const listener of chatListeners) {
+      listener();
+    }
+  });
+}
 afterEach(() => {
   view?.unmount();
   view = undefined;
@@ -844,6 +881,48 @@ describe('the thinking effort of a chat', () => {
     });
 
     expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('follows the canonical model and effort when a session move replaces the pick', async () => {
+    state.status = 'idle';
+    state.model = target;
+    const other: StoredChatBackend = {
+      ...backend,
+      id: 'reasoner-two',
+      name: 'Reasoner Two',
+      models: [{ id: 'r2', name: 'R2', tools: false, images: false, reasoning: true }],
+    };
+    const movedTarget = backendTargetId(other, 'r2');
+    backendUi.profiles = [backend, other];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    expect(composerOf(tree).variant).toBe('high');
+
+    moveChat({ sessionId: 's2', model: movedTarget, effort: 'medium' });
+
+    const composer = tree.root.find(node => (node.type as string) === 'ChatComposer').props as {
+      model: string;
+      variant: string;
+      onSend: (text: string) => void;
+    };
+    const headerRight = tree.root.find(node => (node.type as string) === 'ScreenHeader').props
+      .headerRight as ReactElement<{ children: readonly ReactElement[] }>;
+    const header = headerRight.props.children[1]?.props as { selectedModel: string };
+
+    expect(composer.model).toBe(movedTarget);
+    expect(composer.variant).toBe('medium');
+    expect(header.selectedModel).toBe(movedTarget);
+    act(() => {
+      composer.onSend('After the move');
+    });
+    expect(state.send).toHaveBeenCalledWith(
+      'After the move',
+      { model: movedTarget, effort: 'medium' },
+      []
+    );
   });
 });
 

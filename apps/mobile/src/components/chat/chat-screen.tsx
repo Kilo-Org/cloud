@@ -23,7 +23,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
 import { useChat, useChatList, useChatPlace } from '@/lib/chat/use-chat';
 import { remoteServerView } from '@/lib/chat/remote-mcp-surface';
-import { CHAT_UNAVAILABLE_KEY } from '@/lib/chat/state';
+import { CHAT_UNAVAILABLE_KEY, type ChatState } from '@/lib/chat/state';
 import { asMessages } from '@/lib/chat/turns';
 import { getChatBackendsHasLoaded, useChatBackends } from '@/lib/chat/backend-store';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
@@ -167,15 +167,32 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // is on and changes the moment the person picks another, which is what makes
   // the switch apply to the next message and not to what was already said. The
   // effort works the same way: a reopened chat shows the one it was opened with.
-  const [picked, setPicked] = useState<string | null>(null);
-  const [pickedVariant, setPickedVariant] = useState<string | null>(null);
-  const model = picked ?? state.model;
+  //
+  // A pick is recorded with the canonical chat state it was made against, and
+  // only applies while that state still matches: a registry move onto another
+  // session, model, or effort drops the local override so the composer, header
+  // control, and send target follow the chat's canonical target again.
+  const [pick, setPick] = useState<{
+    readonly sessionId: string;
+    readonly model: string;
+    readonly effort: ChatState['effort'];
+    readonly modelId: string;
+    readonly variantId: string | null;
+  } | null>(null);
+  const activePick =
+    pick !== null &&
+    pick.sessionId === state.sessionId &&
+    pick.model === state.model &&
+    pick.effort === state.effort
+      ? pick
+      : null;
+  const model = activePick?.modelId ?? state.model;
   const pickedOption = availableOptionsById.get(model);
   const choices: EffortChoices = {
     variants: pickedOption?.variants ?? [],
     efforts: modelsById.get(model)?.variantEfforts,
   };
-  const variant = pickedVariant ?? variantOfEffort(choices, state.effort);
+  const variant = activePick?.variantId ?? variantOfEffort(choices, state.effort);
   // Until the list loads, the chat keeps the effort it was opened with rather
   // than dropping it for a model the screen cannot see yet.
   const effort = pickedOption === undefined ? state.effort : effortOfVariant(choices, variant);
@@ -189,8 +206,13 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       nextModelName: availableOptionsById.get(modelId)?.name ?? modelId,
       t,
       accept: () => {
-        setPicked(modelId);
-        setPickedVariant(variantId);
+        setPick({
+          sessionId: state.sessionId,
+          model: state.model,
+          effort: state.effort,
+          modelId,
+          variantId,
+        });
       },
     });
   };

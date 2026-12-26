@@ -168,4 +168,34 @@ describe('credit category stats cache', () => {
     ]);
     expect(secondPaidLoader).toHaveBeenCalledTimes(1);
   });
+
+  it('removes a rejected in-flight loader so later calls retry and cache the result', async () => {
+    let rejectFirst!: (reason: Error) => void;
+    const firstLoader = jest.fn(
+      () =>
+        new Promise<CreditCategoryAggregateStats[]>((_resolve, reject) => {
+          rejectFirst = reject;
+        })
+    );
+    const retryLoader = jest.fn(async () => [PAID_CATEGORY]);
+
+    const firstPromise = getCachedCreditCategoryStats('paid', firstLoader);
+    const concurrentPromise = getCachedCreditCategoryStats('paid', firstLoader);
+    await Promise.resolve();
+    expect(firstLoader).toHaveBeenCalledTimes(1);
+
+    rejectFirst(new Error('loader failed'));
+    await expect(firstPromise).rejects.toThrow('loader failed');
+    await expect(concurrentPromise).rejects.toThrow('loader failed');
+
+    await expect(getCachedCreditCategoryStats('paid', retryLoader)).resolves.toEqual([
+      PAID_CATEGORY,
+    ]);
+    expect(retryLoader).toHaveBeenCalledTimes(1);
+
+    await expect(getCachedCreditCategoryStats('paid', retryLoader)).resolves.toEqual([
+      PAID_CATEGORY,
+    ]);
+    expect(retryLoader).toHaveBeenCalledTimes(1);
+  });
 });

@@ -6,7 +6,6 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { EmptyState, StateAction } from '@/components/empty-state';
-import { toast } from 'sonner-native';
 
 import { PrReviewContextLine } from '@/components/pr-review/pr-review-context-line';
 import { PrReviewGateActionGroup } from '@/components/pr-review/pr-review-gate-action-group';
@@ -17,6 +16,7 @@ import { PrReviewGateSurface } from '@/components/pr-review/pr-review-gate-surfa
 import { OrgOnlyDescription } from '@/components/pr-review/pr-review-org-only-description';
 import { QueryError } from '@/components/query-error';
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
@@ -163,7 +163,7 @@ export function ProviderConnectGate({
         }),
         {
           signal: controller.signal,
-          onOpenFailure: () => void toast.error(t('authErrors.couldNotOpenBrowser')),
+          onOpenFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
           onReturn: () => {
             // Detached on purpose: the browser closing is the user's edge, so the
             // CTA returns to idle as soon as it happens. A status read that stays
@@ -181,7 +181,7 @@ export function ProviderConnectGate({
       // it. `launchConnectGateBrowser` reports a failed launch through
       // `onOpenFailure`; the status read's own states carry the rest.
       if (!controller.signal.aborted) {
-        void toast.error(t('authErrors.couldNotOpenBrowser'));
+        void announcingToast.error(t('authErrors.couldNotOpenBrowser'));
       }
     } finally {
       if (!controller.signal.aborted) {

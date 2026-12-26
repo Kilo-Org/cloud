@@ -380,8 +380,8 @@ test('undeclared drift is listed without changing state, counts, or exit code', 
             name: 'declared',
             change: {
               actions: ['update'],
-              before: { etag: `${CANARY}_old` },
-              after: { etag: `${CANARY}_new` },
+              before: { etag: `${CANARY}_old`, name: `${CANARY}_new` },
+              after: { etag: `${CANARY}_new`, name: `${CANARY}_old` },
               before_unknown: {},
               after_unknown: {},
             },
@@ -400,7 +400,8 @@ test('undeclared drift is listed without changing state, counts, or exit code', 
       /^counts: import=0 create=0 update=1 delete=0 replace=0 forget=0 move=0$/m
     );
     assert.match(result.stdout, /^cloudflare_queue\.declared: update \[name\]$/m);
-    assert.match(result.stdout, /^undeclared: 2$/m);
+    assert.match(result.stdout, /^undeclared: 3$/m);
+    assert.match(result.stdout, /^cloudflare_queue\.declared: update \[etag\]$/m);
     assert.match(result.stdout, /^cloudflare_queue\.jobs: update \[etag\]$/m);
     assert.match(result.stdout, /^terraform_data\.gone: delete \[input\]$/m);
     assert.equal(result.stdout.includes('password_protection'), false);

@@ -249,7 +249,7 @@ function summarizePlan(plan, keys) {
   }
   const counts = Object.fromEntries(CATEGORIES.map(category => [category, 0]));
   const lines = [];
-  const changedAddresses = new Set();
+  const planned = new Map();
   for (const resource of plan.resource_changes ?? []) {
     const change = resource?.change;
     const labels = [];
@@ -272,12 +272,9 @@ function summarizePlan(plan, keys) {
       }
     }
     if (labels.length === 0) continue;
-    changedAddresses.add(resource.address);
-    lines.push({
-      address: sanitizeAddress(resource.address, keys),
-      actions: labels,
-      attributes: labels.includes('update') ? changedAttributeNames(change) : [],
-    });
+    const attributes = labels.includes('update') ? changedAttributeNames(change) : [];
+    planned.set(resource.address, { labels, attributes });
+    lines.push({ address: sanitizeAddress(resource.address, keys), actions: labels, attributes });
   }
   if (plan.resource_drift != null) {
     if (!Array.isArray(plan.resource_drift)) throw new Error('malformed plan');
@@ -294,7 +291,9 @@ function summarizePlan(plan, keys) {
   }
   const undeclared = [];
   for (const resource of plan.resource_drift ?? []) {
-    if (changedAddresses.has(resource.address)) continue;
+    // A planned update names only its own attributes; any other planned action covers the resource.
+    const plannedChange = planned.get(resource.address);
+    if (plannedChange && !plannedChange.labels.includes('update')) continue;
     const { change } = resource;
     const labels =
       change.actions.includes('delete') && change.actions.includes('create')
@@ -303,7 +302,7 @@ function summarizePlan(plan, keys) {
     if (!labels.some(label => label === 'update' || label === 'delete' || label === 'replace'))
       continue;
     const attributes = changedAttributeNames(change).filter(
-      name => !UNREPORTED_ATTRIBUTES.has(name)
+      name => !UNREPORTED_ATTRIBUTES.has(name) && !plannedChange?.attributes.includes(name)
     );
     if (attributes.length === 0) continue;
     undeclared.push({

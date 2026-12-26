@@ -6,6 +6,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { UsageTableColumn, UsageTableRow } from '@/components/usage/UsageTableBase';
 import type { Dimension } from './types';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
+import { MAX_USER_LABEL_LOOKUP_IDS } from '@/routers/usage-analytics-schemas';
 
 const mockEmptyFilters = {
   features: [],
@@ -741,6 +742,47 @@ describe('UsageAnalyticsDashboard error state', () => {
     const row = mockLastTableProps?.data[0];
     if (!userColumn || !row) throw new Error('User table column missing');
     expect(userColumn.render?.('user-1', row)).toBe('alice@example.test');
+  });
+
+  it('caps the settled fallback user-label lookup after excluding preloaded users', () => {
+    const preloadedUserId = 'user-preloaded';
+    const missingUserIds = Array.from(
+      { length: MAX_USER_LABEL_LOOKUP_IDS + 2 },
+      (_, index) => `user-missing-${index}`
+    );
+    const expectedLookupIds = missingUserIds.slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+    mockDashboardGroupBy = 'user';
+    mockUserBreakdown = {
+      breakdown: [preloadedUserId, ...missingUserIds].map(key => ({ key, value: 1 })),
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? {
+              data: {
+                users: [
+                  {
+                    id: preloadedUserId,
+                    name: 'Preloaded User',
+                    email: 'preloaded@example.test',
+                  },
+                ],
+              },
+              isPending: false,
+              isSuccess: true,
+            }
+          : { data: undefined, isPending: false }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) =>
+        userIds !== undefined && options?.enabled === true && userIds.length > 0
+    );
+    expect(enabledTargetedCalls).toHaveLength(1);
+    expect(enabledTargetedCalls[0]?.[0]).toEqual(['org-1']);
+    expect(enabledTargetedCalls[0]?.[1]).toEqual(expectedLookupIds);
   });
 
   it('formats inference provider display labels for table rows, chart series, and filters', () => {

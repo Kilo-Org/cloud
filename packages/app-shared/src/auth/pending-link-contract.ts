@@ -14,8 +14,14 @@ export const PendingLinkKindSchema = z.enum(PENDING_LINK_KINDS);
 export type PendingLinkKind = (typeof PENDING_LINK_KINDS)[number];
 
 /**
- * Every wire error code the pending-link routes can return. Extends the shared
+ * Every wire error code owned by the pending-link flow. Extends the shared
  * failure reasons so their five strings have one definition.
+ *
+ * The routes can also forward codes defined outside this contract: `SSO_ERROR`
+ * from the domain sign-in eligibility check, and the
+ * `SIGN_IN_METHOD_CHANGE_REFUSAL_CODES` values from the completion route's
+ * sign-in method change checks. `PendingLinkErrorResponseSchema.error` stays a
+ * plain string for that reason.
  */
 export const PENDING_LINK_ERROR_CODES = {
   ...PENDING_LINK_FAILURES,

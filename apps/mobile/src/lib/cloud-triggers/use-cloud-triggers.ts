@@ -8,7 +8,6 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -122,7 +121,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
         ) {
           queryClient.setQueryData(listKey, context.previous);
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
       },
       onSettled: settleList,
     })
@@ -139,7 +138,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
         void queryClient.invalidateQueries(trpc.webhookTriggers.listRequests.pathFilter());
         settleList();
       },
-      onError: error => toast.error(error.message),
+      onError: error => announcingToast.error(error.message),
     })
   );
 
@@ -149,7 +148,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
         announcingToast.success(i18n.t('cloudAgent.triggers.runStarted'));
         void queryClient.invalidateQueries(trpc.webhookTriggers.listRequests.pathFilter());
       },
-      onError: error => toast.error(error.message),
+      onError: error => announcingToast.error(error.message),
     })
   );
 

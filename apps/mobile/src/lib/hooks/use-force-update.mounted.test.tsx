@@ -78,13 +78,15 @@ function textChildren(renderer: TestRenderer.ReactTestRenderer): string[] | null
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-async function renderProbe(): Promise<TestRenderer.ReactTestRenderer> {
+async function renderProbe(strict = false): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(Probe));
+    // Root-level StrictMode is what makes test-renderer replay mount effects;
+    // a <StrictMode> wrapper inside the renderer's host anchor does not.
+    rendererRef.current = TestRenderer.create(createElement(Probe), { isStrictMode: strict });
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -126,6 +128,25 @@ describe('useForceUpdate mounted', () => {
     online.listeners.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('runs the launch check under StrictMode effect replay', async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    fetchMock.mockImplementation((_url: unknown, init?: { signal?: AbortSignal }) => {
+      signals.push(init?.signal);
+      if (signals.length === 1) {
+        // Keep the first, soon-aborted check pending so it cannot settle state.
+        return new Promise<never>(() => undefined);
+      }
+      return Promise.resolve(okResponse({ ios: '1.0.5', android: '1.0.5' }));
+    });
+
+    const renderer = await renderProbe(true);
+    await flush();
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(textChildren(renderer)).toEqual(['true:false']);
   });
 
   it('sends the mobile client-dimension headers on the min-version check', async () => {

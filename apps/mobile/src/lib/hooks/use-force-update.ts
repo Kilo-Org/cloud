@@ -87,6 +87,10 @@ export function useForceUpdate() {
         clearTimeout(timeoutRef.current);
         timeoutRef.current = null;
       }
+      // StrictMode's effect replay runs this cleanup before re-running the
+      // mount effect; reset the spacing timestamp so the replayed check
+      // actually launches instead of being skipped.
+      lastCheckAtRef.current = 0;
     },
     []
   );

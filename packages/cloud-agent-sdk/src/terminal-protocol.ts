@@ -227,7 +227,7 @@ export function readTerminalErrorSignal(error: unknown): TerminalErrorSignal {
   return signal;
 }
 
-export function readTerminalErrorMessage(error: unknown): string {
+function readTerminalErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   const root = asRecord(error);
   const message = root?.message;
@@ -377,7 +377,7 @@ export function terminalReconnectDelayMs(
   return Math.min(baseDelayMs * 2 ** normalizedAttempt, maxDelayMs);
 }
 
-export type TerminalSocketCloseOutcome =
+type TerminalSocketCloseOutcome =
   | { kind: 'replaced' }
   | { kind: 'exited' }
   | { kind: 'disconnected' }

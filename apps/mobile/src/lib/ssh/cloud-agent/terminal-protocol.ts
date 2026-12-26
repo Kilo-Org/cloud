@@ -7,13 +7,7 @@
  */
 import {
   classifyTerminalFailure as classifyTerminalFailureShared,
-  classifyTerminalSocketClose,
-  isPtyControlFrame,
-  parseTerminalFrame,
-  resolveTerminalWsUrl,
   TERMINAL_ERROR_CODES,
-  type TerminalFrame,
-  terminalReconnectDelayMs,
 } from '@kilocode/cloud-agent-sdk/terminal-protocol';
 
 import { MobileUtsError } from '@/lib/auth/uts-error';
@@ -25,7 +19,7 @@ export {
   resolveTerminalWsUrl,
   terminalReconnectDelayMs,
   type TerminalFrame,
-};
+} from '@kilocode/cloud-agent-sdk/terminal-protocol';
 
 /**
  * Transient UTS ticket refusals worth another attempt. Every other OAuth error

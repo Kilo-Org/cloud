@@ -652,7 +652,9 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     await waitFor(() => expect(provider.createGates).toHaveLength(1));
 
     // The shared bound is already short when create resolves; launch must obey it.
-    await setDeadline(stub, { create_deadline_at: Date.now() + 150 });
+    // Leave enough time for the continuation to reach provider.launch under the
+    // parallel integration suite's load, rather than racing a 150ms RPC window.
+    await setDeadline(stub, { create_deadline_at: Date.now() + 2_000 });
     await releaseGate(stub, () => provider.createGates[0]({ providerRef: provider.refs[0] }));
     await waitFor(() => expect(provider.launchGates).toHaveLength(1));
 

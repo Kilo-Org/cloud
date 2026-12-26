@@ -66,7 +66,11 @@ export type PendingLinkOffer = {
   expiresAt: number;
 };
 
-/** What happened to the pending link a successful sign-in carried. */
+/**
+ * What happened to the pending link a successful sign-in carried.
+ *
+ * @public
+ */
 export type PendingLinkResult =
   | { status: 'linked'; provider: string }
   | { status: 'failed'; reason: PendingLinkFailureReason };

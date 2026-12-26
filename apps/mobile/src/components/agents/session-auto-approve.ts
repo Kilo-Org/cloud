@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { createSessionBooleanStore, useSessionBoolean } from './session-boolean-store';
 
 /**
  * Session-scoped auto-approve.
@@ -122,15 +122,11 @@ export function rememberRequestId(remembered: Set<string>, requestId: string): v
   }
 }
 
-/** Session ids with auto-approve on. Absence means off. */
-const enabledBySession = new Map<string, true>();
-
-/** Per-session listener sets. A session gets an entry only while subscribed. */
-const listenersBySession = new Map<string, Set<() => void>>();
+const autoApproveStore = createSessionBooleanStore();
 
 /** True when auto-approve is on for this session. Unknown sessions are off. */
 export function getSessionAutoApproveEnabled(sessionId: string): boolean {
-  return enabledBySession.has(sessionId);
+  return autoApproveStore.get(sessionId);
 }
 
 /**
@@ -138,15 +134,7 @@ export function getSessionAutoApproveEnabled(sessionId: string): boolean {
  * subscribers, so a re-set of the current value does not re-render.
  */
 export function setSessionAutoApproveEnabled(sessionId: string, enabled: boolean): void {
-  if (enabledBySession.has(sessionId) === enabled) {
-    return;
-  }
-  if (enabled) {
-    enabledBySession.set(sessionId, true);
-  } else {
-    enabledBySession.delete(sessionId);
-  }
-  notifySession(sessionId);
+  autoApproveStore.set(sessionId, enabled);
 }
 
 /**
@@ -156,47 +144,10 @@ export function setSessionAutoApproveEnabled(sessionId: string, enabled: boolean
  * how off appears) and does not touch the global auto-approve config.
  */
 export function clearSessionAutoApprove(): void {
-  if (enabledBySession.size === 0) {
-    return;
-  }
-  const sessionIds = [...enabledBySession.keys()];
-  enabledBySession.clear();
-  for (const sessionId of sessionIds) {
-    notifySession(sessionId);
-  }
+  autoApproveStore.clear();
 }
 
 /** React binding for the row: subscribes to one session's toggle value. */
 export function useSessionAutoApproveEnabled(sessionId: string): boolean {
-  const subscribe = useCallback(
-    (listener: () => void) => subscribeSession(sessionId, listener),
-    [sessionId]
-  );
-  const getSnapshot = useCallback(() => getSessionAutoApproveEnabled(sessionId), [sessionId]);
-  return useSyncExternalStore(subscribe, getSnapshot);
-}
-
-function notifySession(sessionId: string): void {
-  const listeners = listenersBySession.get(sessionId);
-  if (listeners === undefined) {
-    return;
-  }
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribeSession(sessionId: string, listener: () => void): () => void {
-  let listeners = listenersBySession.get(sessionId);
-  if (listeners === undefined) {
-    listeners = new Set();
-    listenersBySession.set(sessionId, listeners);
-  }
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) {
-      listenersBySession.delete(sessionId);
-    }
-  };
+  return useSessionBoolean(autoApproveStore, sessionId);
 }

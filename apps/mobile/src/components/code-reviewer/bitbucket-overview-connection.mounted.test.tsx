@@ -5,7 +5,7 @@
 // bitbucket-overview.mounted.test.tsx.
 
 import { type TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
@@ -16,9 +16,14 @@ import {
   renderScreen,
   resetHarness,
   status,
+  unmountMountedRenderers,
 } from './bitbucket-overview.test-helpers';
 
 beforeEach(resetHarness);
+
+afterEach(() => {
+  unmountMountedRenderers();
+});
 
 /** The OAuth connected shape; a case changes the fields its state differs in. */
 function oauthStatus(over: Record<string, unknown> = {}) {

@@ -199,7 +199,43 @@ describe('security_audit_log finding occurred index', () => {
       'IDX_security_audit_log_org_occurred',
       'IDX_security_audit_log_user_occurred',
       INDEX_NAME,
+      'IDX_security_audit_log_org_effective_at',
+      'IDX_security_audit_log_user_effective_at',
     ]);
+    expect(indexes.get('IDX_security_audit_log_org_effective_at')).toEqual({
+      columns: [
+        { name: 'owned_by_organization_id', order: 'asc', nulls: 'last' },
+        {
+          name: 'COALESCE("security_audit_log"."occurred_at", "security_audit_log"."created_at")',
+          order: 'asc',
+          nulls: 'last',
+        },
+        { name: 'id', order: 'asc', nulls: 'last' },
+      ],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"security_audit_log"."owned_by_organization_id" IS NOT NULL`,
+        params: [],
+      },
+    });
+    expect(indexes.get('IDX_security_audit_log_user_effective_at')).toEqual({
+      columns: [
+        { name: 'owned_by_user_id', order: 'asc', nulls: 'last' },
+        {
+          name: 'COALESCE("security_audit_log"."occurred_at", "security_audit_log"."created_at")',
+          order: 'asc',
+          nulls: 'last',
+        },
+        { name: 'id', order: 'asc', nulls: 'last' },
+      ],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"security_audit_log"."owned_by_user_id" IS NOT NULL`,
+        params: [],
+      },
+    });
     expect(indexes.get('IDX_security_audit_log_action')).toEqual({
       columns: [
         { name: 'action', order: 'asc', nulls: 'last' },

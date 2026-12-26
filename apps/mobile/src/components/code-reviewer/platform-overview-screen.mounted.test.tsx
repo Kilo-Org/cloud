@@ -15,6 +15,7 @@ import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { i18n } from '@/i18n';
 
 import { PlatformOverviewScreen } from './platform-overview-screen';
+import { ProviderConnectState } from './provider-connect-state';
 
 const config = vi.hoisted(() => ({
   isLoading: false,
@@ -56,7 +57,11 @@ const handoffUrl = vi.hoisted(() =>
     Promise.resolve('https://app.kilo.ai/app-shell/handoff?token=handoff-token')
   )
 );
-const launchBrowser = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const launchBrowser = vi.hoisted(() =>
+  vi.fn((_url: string, _signal?: AbortSignal): Promise<unknown> => Promise.resolve())
+);
+const lateLaunchFailure = vi.hoisted(() => vi.fn());
+const toastError = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 /** Every focus effect the screen registered, in call order; the test re-runs one. */
 const focusEffects = vi.hoisted(() => [] as (() => undefined | (() => void))[]);
@@ -126,9 +131,9 @@ vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: handoffUrl }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: openExternal }));
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   openAuthorizationAndWaitForReturn: launchBrowser,
-  reportLateLaunchFailure: vi.fn(),
+  reportLateLaunchFailure: lateLaunchFailure,
 }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
 }));
@@ -381,7 +386,10 @@ beforeEach(() => {
   centeredState.mockClear();
   scrollView.mockClear();
   handoffUrl.mockClear();
-  launchBrowser.mockClear();
+  launchBrowser.mockReset();
+  launchBrowser.mockImplementation(() => Promise.resolve());
+  lateLaunchFailure.mockReset();
+  toastError.mockReset();
   routerPush.mockClear();
   focusEffects.length = 0;
   openExternal.mockClear();
@@ -915,6 +923,143 @@ describe('PlatformOverviewScreen rows entrance', () => {
     const renderer = await render();
 
     expect(rowsContainer(renderer)?.props.entering).toBeDefined();
+  });
+});
+
+async function renderProviderConnect(onConnected: () => Promise<void>) {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    ref.current = TestRenderer.create(
+      createElement(ProviderConnectState, {
+        scope: 'personal',
+        platform: 'github',
+        onConnected,
+      })
+    );
+    await Promise.resolve();
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  return renderer;
+}
+
+function connectButtonPress(renderer: TestRenderer.ReactTestRenderer): () => void {
+  const control = renderer.root
+    .findAllByType('Pressable')
+    .find(node => node.props.accessibilityLabel === i18n.t('common.connect'));
+  if (!control) {
+    throw new Error('the connect action was not rendered');
+  }
+  return control.props.onPress as () => void;
+}
+
+async function flushPromises(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe('ProviderConnectState lifecycle', () => {
+  it('aborts the connect wait and ignores its result after unmount', async () => {
+    let resolveLaunch: ((value: unknown) => void) | undefined = undefined;
+    launchBrowser.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveLaunch = resolve;
+        })
+    );
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    const signal = launchBrowser.mock.calls[0]?.[1];
+    expect(launchBrowser).toHaveBeenCalledWith(
+      'https://app.kilo.ai/app-shell/handoff?token=handoff-token',
+      signal
+    );
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    renderer.unmount();
+    expect(signal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveLaunch?.({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      await flushPromises();
+    });
+
+    expect(lateLaunchFailure).not.toHaveBeenCalled();
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('aborts the prior attempt when a retry starts a new wait', async () => {
+    const pending: { signal: AbortSignal | undefined; resolve: (value: unknown) => void }[] = [];
+    launchBrowser.mockImplementation(
+      (_url, signal) =>
+        new Promise(resolve => {
+          pending.push({ signal, resolve });
+        })
+    );
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+    expect(pending).toHaveLength(1);
+    const firstSignal = pending[0]?.signal;
+    expect(firstSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    expect(pending).toHaveLength(2);
+    const secondSignal = pending[1]?.signal;
+    expect(firstSignal?.aborted).toBe(true);
+    expect(secondSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      pending[0]?.resolve({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      await flushPromises();
+    });
+
+    expect(lateLaunchFailure).not.toHaveBeenCalled();
+    expect(onConnected).not.toHaveBeenCalled();
+
+    renderer.unmount();
+    expect(secondSignal?.aborted).toBe(true);
+  });
+
+  it('passes the attempt signal to the late-launch failure report', async () => {
+    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
+    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    const signal = launchBrowser.mock.calls[0]?.[1];
+    expect(lateLaunchFailure).toHaveBeenCalledWith(wait, expect.objectContaining({ signal }));
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    renderer.unmount();
   });
 });
 

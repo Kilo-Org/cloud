@@ -18,7 +18,6 @@
  * A peer tab's sign-out reaches the provider as a `storage` event on `window`; the browser sets
  * `storageArea` to `localStorage`, which linkedom lacks, so the synthetic event leaves it null.
  */
-import { createRequire } from 'node:module';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import React, { act, createElement, useState } from 'react';
 import { SessionContext, type SessionContextValue } from 'next-auth/react';
@@ -33,25 +32,7 @@ import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { useUser } from '@/hooks/useUser';
 import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
-
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-};
-
-const requireFromHere = createRequire(__filename);
-const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-const { parseHTML } = requireFromNext('linkedom') as LinkedomModule;
-
-const DOM_GLOBALS = [
-  'window',
-  'document',
-  'HTMLElement',
-  'Element',
-  'Node',
-  'Event',
-  'React',
-  'IS_REACT_ACT_ENVIRONMENT',
-] as const;
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
 const SESSION_PATH = '/api/auth/uts/session';
@@ -124,42 +105,32 @@ type TestDom = {
 };
 
 function installDom(): TestDom {
-  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-  const globals = globalThis as unknown as Record<string, unknown>;
-  const saved = new Map<string, PropertyDescriptor | undefined>();
-  for (const name of DOM_GLOBALS) {
-    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-  }
+  const { window, document, container, cleanup } = installLinkedom({
+    html: '<html><body><div id="root"></div></body></html>',
+    globals: {
+      // The web Jest harness compiles TSX with SWC's classic runtime, so components
+      // (including UtsSessionProvider's JSX) resolve this global, as other tests do.
+      React,
+    },
+  });
   // TanStack's focus fallback reads `document.visibilityState`; linkedom has no
   // Visibility API, so pin a visible document instead of relying on `undefined`.
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   // React DOM reads this property to decide whether modern input events are available,
   // so it is cleared before `react-dom/client` is loaded (see the linkedom test skill).
   document.oninput = null;
-  Object.assign(globals, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    // The web Jest harness compiles TSX with SWC's classic runtime, so components
-    // (including UtsSessionProvider's JSX) resolve this global, as other tests do.
-    React,
-    IS_REACT_ACT_ENVIRONMENT: true,
+  // React DOM's development build reads `window.location.protocol` when the linkedom
+  // navigator identifies as Chrome, so provide a location before importing it.
+  Object.defineProperty(window, 'location', {
+    value: { href: 'https://example.test/', protocol: 'https:' },
+    configurable: true,
+    writable: true,
   });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing test root');
   return {
     window,
     document,
     container,
-    restore: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globals, name);
-      }
-    },
+    restore: cleanup,
   };
 }
 

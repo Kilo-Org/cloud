@@ -13,6 +13,7 @@ import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type TOptions } from 'i18next';
 
 import {
+  type GlanceableClockFormat,
   type GlanceableCountFormat,
   glanceableCountLines,
   glanceableScheduledAt,
@@ -29,10 +30,7 @@ import {
   type AndroidWidgetCount,
   type AndroidWidgetHomeCopy,
   buildAndroidHomeCopy,
-  type GlanceableClockFormat,
 } from './home-copy';
-
-export type GlanceableAgoFormat = (at: string) => string;
 
 /** Home-only titles never enter the counts-only ongoing notification snapshot. */
 export type AndroidWidgetProps = {
@@ -78,7 +76,6 @@ export function buildAndroidWidgetProps(
   flags: GlanceableSurfaceFlags,
   translate: GlanceableTranslate,
   formatCount: GlanceableCountFormat = String,
-  _formatAgo: GlanceableAgoFormat = String,
   formatClock: GlanceableClockFormat = String,
   homeData?: HomeWidgetData
 ): AndroidWidgetProps {
@@ -124,7 +121,6 @@ export function buildCurrentWidgetProps(
   snapshot: GlanceableAgentsSnapshot,
   translate: GlanceableTranslate,
   formatCount: GlanceableCountFormat,
-  formatAgo: GlanceableAgoFormat,
   formatClock: GlanceableClockFormat,
   homeData?: HomeWidgetData
 ): AndroidWidgetProps {
@@ -154,7 +150,6 @@ export function buildCurrentWidgetProps(
     {},
     translate,
     formatCount,
-    formatAgo,
     formatClock,
     homeData ?? { snapshot, details: emptyHomeWidgetDetails() }
   );

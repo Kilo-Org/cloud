@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 
 import {
   addCommand,
-  commandRowA11yLabel,
   MAX_SETUP_COMMANDS,
   moveCommand,
   removeCommand,
@@ -15,11 +14,10 @@ import {
   variableRows,
 } from '@/components/profiles/profile-variables-model';
 import { VariableEditForm, VariableRowView } from '@/components/profiles/profile-variables-rows';
-import { ReorderableItem, ReorderableItemActions } from '@/components/profiles/reorderable-item';
-import { SetupCommandField } from '@/components/profiles/setup-command-field';
+import { SetupCommandRow } from '@/components/profiles/setup-command-row';
+import { RowGroup } from '@/components/ui/row-group';
 import { Button } from '@/components/ui/button';
 import { Plus } from '@/components/ui/icons';
-import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@/lib/agent-profile-forms';
@@ -144,65 +142,27 @@ export function ManualSetupCommandsEditor({
   return (
     <Section label={t('profiles.commandsTitle')}>
       <RowGroup>
-        {commands.map((command, index) => {
-          const isFirst = index === 0;
-          const isLast = index === commands.length - 1;
-          // Every row is a command slot, so a blank draft row keeps the position
-          // it occupies in the list and its controls name that command.
-          const position = index + 1;
-          const rowHint = commandRowA11yLabel(index, commands.length);
-          const upLabel = t('profiles.moveCommandUp', { position });
-          const downLabel = t('profiles.moveCommandDown', { position });
-          const deleteLabel = t('profiles.deleteCommand', { position });
-          // The field's label is also its accessible name, so it carries the same
-          // position the row's move and delete controls announce.
-          const commandLabel = t('profiles.commandLabelPosition', { position });
-          return (
-            <ReorderableItem
-              key={`${generation}-${index}`}
-              actions={
-                <ReorderableItemActions
-                  moveUp={{
-                    label: upLabel,
-                    hint: rowHint,
-                    disabled: isFirst,
-                    onPress: () => {
-                      onChange(moveCommand(commands, index, -1));
-                      setGeneration(current => current + 1);
-                    },
-                  }}
-                  moveDown={{
-                    label: downLabel,
-                    hint: rowHint,
-                    disabled: isLast,
-                    onPress: () => {
-                      onChange(moveCommand(commands, index, 1));
-                      setGeneration(current => current + 1);
-                    },
-                  }}
-                  remove={{
-                    label: deleteLabel,
-                    hint: rowHint,
-                    onPress: () => {
-                      onChange(removeCommand(commands, index));
-                      setGeneration(current => current + 1);
-                    },
-                  }}
-                />
-              }
-            >
-              <SetupCommandField
-                command={command}
-                label={commandLabel}
-                disabled={disabled}
-                accessibilityHint={rowHint}
-                onChangeText={value => {
-                  onChange(replaceCommand(commands, index, value));
-                }}
-              />
-            </ReorderableItem>
-          );
-        })}
+        {commands.map((command, index) => (
+          <SetupCommandRow
+            key={`${generation}-${index}`}
+            command={command}
+            index={index}
+            count={commands.length}
+            canManage
+            disabled={disabled}
+            onChange={(rowIndex, value) => {
+              onChange(replaceCommand(commands, rowIndex, value));
+            }}
+            onMove={(rowIndex, delta) => {
+              onChange(moveCommand(commands, rowIndex, delta));
+              setGeneration(current => current + 1);
+            }}
+            onRemove={rowIndex => {
+              onChange(removeCommand(commands, rowIndex));
+              setGeneration(current => current + 1);
+            }}
+          />
+        ))}
       </RowGroup>
       <Button
         variant="outline"

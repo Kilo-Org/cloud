@@ -1,6 +1,7 @@
 import { type ElementType } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { type BriefingReport } from '@/lib/agent-briefing';
 import { BRIEFING_PREVIEW_MAX_GRAPHEMES } from '@/lib/agent-briefing-format';
 import { formatNumber } from '@/lib/format';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
@@ -52,15 +53,46 @@ vi.mock('@/lib/utils', () => ({
   cn: (...classes: (string | undefined)[]) => classes.filter(Boolean).join(' '),
 }));
 
-type Scorecard = Parameters<typeof BriefingScorecard>[0]['report']['scorecard'];
+type Scorecard = BriefingReport['scorecard'];
+
+const briefingReport: BriefingReport = {
+  id: 'report-1',
+  createdAt: '2026-11-02T06:00:00.000Z',
+  capturedAt: '2026-11-02T06:00:00.000Z',
+  truncated: false,
+  timezone: 'UTC',
+  context: { id: 'context-1', organizationId: null, name: 'Personal' },
+  localDate: '2026-11-02',
+  nightStartAt: '2026-11-01T22:00:00.000Z',
+  cutoffAt: '2026-11-02T06:00:00.000Z',
+  morningEndAt: '2026-11-02T08:00:00.000Z',
+  publishedAt: '2026-11-02T06:00:00.000Z',
+  updatedAt: '2026-11-02T06:00:00.000Z',
+  readAt: null,
+  dismissedAt: null,
+  scorecard: { sessions: 2, pullRequests: 1, blockers: 1 },
+  coverage: { activity: 'partial', blockers: 'partial', pullRequests: 'partial' },
+  sessions: [],
+  sources: [],
+  summary: {
+    status: 'ready',
+    text: 'Overnight work',
+    model: null,
+    costMicrodollars: 0,
+    chargeStatus: 'settled',
+    estimatedCostMicrodollars: null,
+    startedAt: null,
+    finishedAt: null,
+    error: null,
+  },
+  expiresAt: '2026-11-09T06:00:00.000Z',
+};
 
 function renderScorecard(scorecard: Scorecard): ReactTestRenderer {
   const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
     ref.current = TestRenderer.create(
-      <BriefingScorecard
-        report={{ scorecard } as unknown as Parameters<typeof BriefingScorecard>[0]['report']}
-      />
+      <BriefingScorecard report={{ ...briefingReport, scorecard }} />
     );
   });
   if (!ref.current) {
@@ -98,14 +130,6 @@ describe('BriefingScorecard', () => {
     ).toEqual(['3', '1', '0']);
   });
 });
-
-// Only the fields BriefingCard reads: the summary line and the scorecard counts.
-const briefingReport = {
-  id: 'report-1',
-  localDate: '2026-11-02',
-  summary: { status: 'ready', text: 'Overnight work' },
-  scorecard: { sessions: 2, pullRequests: 1, blockers: 1 },
-} as unknown as Parameters<typeof BriefingCard>[0]['report'];
 
 function renderCardInFrame(layer: 'drawn' | 'reserved'): ReactTestRenderer {
   const card = <BriefingCard report={briefingReport} />;
@@ -163,10 +187,10 @@ describe('BriefingCard in the Home card frame', () => {
   it('names the summary control with a bounded excerpt of a long summary', () => {
     const summary = 'Word '.repeat(80).trim();
     expect(summary.length).toBe(399);
-    const longReport = {
+    const longReport: BriefingReport = {
       ...briefingReport,
-      summary: { status: 'ready', text: summary },
-    } as unknown as Parameters<typeof BriefingCard>[0]['report'];
+      summary: { ...briefingReport.summary, status: 'ready', text: summary },
+    };
     const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
     act(() => {
       ref.current = TestRenderer.create(<BriefingCard report={longReport} />);

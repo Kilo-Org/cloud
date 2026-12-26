@@ -7,6 +7,7 @@ import {
   clearDraft,
   draftScope,
   loadDraft,
+  reportDraftFailure,
   saveDraft,
   securityDismissDraftKey,
 } from '@/lib/persist/drafts';
@@ -261,11 +262,15 @@ export function useSecurityDismissFailures(scope: string) {
       return;
     }
     void (async () => {
-      const found = await listSecurityDismissFailures(userId, scope);
-      if (generationRef.current !== generation) {
-        return;
+      try {
+        const found = await listSecurityDismissFailures(userId, scope);
+        if (generationRef.current !== generation) {
+          return;
+        }
+        setState({ targetKey, failures: found });
+      } catch (error) {
+        reportDraftFailure(error, 'read');
       }
-      setState({ targetKey, failures: found });
     })();
   }, [userId, scope, targetKey]);
 

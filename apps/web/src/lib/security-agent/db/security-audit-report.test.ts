@@ -261,9 +261,13 @@ describe('getSecurityAgentAuditReport', () => {
     }
     if (!report) throw new Error('Audit report was not produced');
     const selects = statements.filter(statement => /^\s*(select|with)\b/i.test(statement));
+    const setLocalStatements = statements.filter(statement =>
+      /^\s*set\s+local\s+statement_timeout\b/i.test(statement)
+    );
 
     expect(report.summary.activityCount).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE);
     expect(selects).toHaveLength(3);
+    expect(setLocalStatements).toHaveLength(1);
     expect(selects.some(statement => /\bcount\s*\(/i.test(statement))).toBe(false);
     expect(
       selects.filter(
@@ -443,18 +447,49 @@ describe('getSecurityAgentAuditReport', () => {
       }))
     );
 
-    const report = await getSecurityAgentAuditReport({
-      owner,
-      input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
-      isRequestingUserKiloAdmin: false,
-    });
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    let report: SecurityAgentAuditReport | undefined;
+    let statements: string[] = [];
+    try {
+      report = await getSecurityAgentAuditReport({
+        owner,
+        input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+        isRequestingUserKiloAdmin: false,
+      });
+      statements = querySpy.mock.calls.map((call: unknown[]) => {
+        const first = call[0];
+        if (typeof first === 'string') return first;
+        if (first && typeof first === 'object' && 'text' in first) {
+          const text = (first as { text?: unknown }).text;
+          return typeof text === 'string' ? text : '';
+        }
+        return '';
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+    if (!report) throw new Error('Audit report was not produced');
     const scannedEventIds = report.findings.flatMap(finding =>
       finding.events.map(event => event.id)
+    );
+    const orderedAuditScans = statements.filter(
+      statement =>
+        /^\s*(select|with)\b/i.test(statement) &&
+        /security_audit_log/i.test(statement) &&
+        /order by/i.test(statement) &&
+        !/full outer join/i.test(statement)
+    );
+    const setLocalStatements = statements.filter(statement =>
+      /^\s*set\s+local\s+statement_timeout\b/i.test(statement)
     );
 
     expect(report.summary.activityCount).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE + 1);
     expect(scannedEventIds).toEqual([...eventIds].sort());
     expect(new Set(scannedEventIds).size).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE + 1);
+    expect(orderedAuditScans).toHaveLength(1);
+    expect(orderedAuditScans[0]).toMatch(/\blimit\s+\$?\d+/i);
+    expect(statements.some(statement => /\bcount\s*\(/i.test(statement))).toBe(false);
+    expect(setLocalStatements).toHaveLength(1);
   }, 20_000);
 
   it('uses latest recorded state through cutoff without adding out-of-period events', async () => {

@@ -22,6 +22,7 @@ import { collator } from '@/lib/intl-cache';
 import { formatShortModelDisplayName } from '@/lib/model-display-name';
 import { catalogVariantEfforts } from '@/lib/chat/effort';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
+import { lookup } from '@/lib/utils';
 import { ModelCatalogFetchError, parseCatalogResponse } from './model-catalog-read';
 
 const THINKING_EFFORT_KEYS = {
@@ -35,11 +36,6 @@ const THINKING_EFFORT_KEYS = {
   off: 'common.off',
   on: 'securityAgent.settingsOverview.on',
 } satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 // ── Types ─────────────────────────────────────────────────────────────
 

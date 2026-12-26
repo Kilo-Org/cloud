@@ -2,6 +2,7 @@ import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agent
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
+import { selectSessionRowStatusKind } from '@/lib/session-row-status';
 import { listFormat } from '@/lib/intl-cache';
 import { platformLabel } from '@/lib/platform-label';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
@@ -174,15 +175,16 @@ export function sessionRowAccessibilityLabel({
   platform,
 }: SessionRowAccessibilityLabelInputs): string {
   const parts: string[] = [title];
-  if (needsInput) {
+  const status = selectSessionRowStatusKind({ needsInput, statusKind, live });
+  if (status === 'needsInput') {
     parts.push(i18n.t('agents.sessionRow.needsInput'));
-  } else if (statusKind === 'scheduled') {
+  } else if (status === 'scheduled') {
     // A scheduled row draws the Clock and the SCHEDULED label whether or not
     // it is live (a stored history row reads SCHEDULED too), so the state word
     // is spoken without the live gate. The wake time, when known, rides in
     // `meta` and is appended below.
     parts.push(i18n.t('common.scheduled'));
-  } else if (live) {
+  } else if (status === 'live') {
     if (statusKind != null) {
       // Name the state the glyph draws. The ui row renders the running glyph
       // for any set kind but idle, so a `needsInput` kind with the attention

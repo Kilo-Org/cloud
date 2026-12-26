@@ -693,4 +693,20 @@ describe('Agents ActivityKit Settings recovery', () => {
       renderer.unmount();
     });
   });
+
+  it('skips the iOS widget press sweep on Android focus and foreground', async () => {
+    platformMock.OS = 'android';
+    widgetActionsMock.runPendingWidgetActions.mockClear();
+    const renderer = mountRoute();
+    await flushMicrotasks();
+    expect(widgetActionsMock.runPendingWidgetActions).not.toHaveBeenCalled();
+
+    changeAppState('background');
+    changeAppState('active');
+    await flushMicrotasks();
+    expect(widgetActionsMock.runPendingWidgetActions).not.toHaveBeenCalled();
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });

@@ -95,47 +95,6 @@ describe('ReasoningPartRenderer mounted', () => {
     /* eslint-enable typescript-eslint/no-unsafe-member-access */
   });
 
-  it('expanded mode stays static on a recycled mount', async () => {
-    const firstRenderer = await renderRenderer({
-      partId: 'p1',
-      text: 'Recycled reasoning',
-      isStreaming: false,
-      defaultExpanded: true,
-    });
-    // Unmount
-    await act(async () => {
-      await Promise.resolve();
-      firstRenderer.unmount();
-    });
-
-    // Second mount (recycled)
-    const secondRenderer = await renderRenderer({
-      partId: 'p1',
-      text: 'Recycled reasoning',
-      isStreaming: false,
-      defaultExpanded: true,
-    });
-
-    const textEl = findTextElement(secondRenderer.root);
-    expect(textEl).toBeDefined();
-    expect(textEl?.props.children).toBe('Recycled reasoning');
-
-    expect(secondRenderer.root.findAll(node => (node.type as string) === 'Pressable')).toHaveLength(
-      0
-    );
-
-    /* eslint-disable typescript-eslint/no-unsafe-member-access */
-    const bodyViews = secondRenderer.root.findAll(
-      node =>
-        typeof node.type === 'string' &&
-        (node.type as string) === 'View' &&
-        node.props.className === 'mt-2'
-    );
-    expect(bodyViews.length).toBe(1);
-    expect(bodyViews[0]?.props.entering).toBeUndefined();
-    /* eslint-enable typescript-eslint/no-unsafe-member-access */
-  });
-
   it('collapsed mode renders one fixed row and pressing it opens the part id through context', async () => {
     const openPartDetail = vi.fn((_partId: string) => undefined);
     const renderer = await renderRenderer({

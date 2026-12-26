@@ -2,9 +2,9 @@ package ai.kilo.reactnativessh
 
 import ai.kilo.reactnativessh.background.BackgroundSessions
 import ai.kilo.reactnativessh.background.IdleNotifications
-import ai.kilo.reactnativessh.uniffi.AuthMethod
 import ai.kilo.reactnativessh.uniffi.CancelToken
 import ai.kilo.reactnativessh.uniffi.ConnectConfig
+import ai.kilo.reactnativessh.uniffi.ConnectConfigInput
 import ai.kilo.reactnativessh.uniffi.Entry
 import ai.kilo.reactnativessh.uniffi.EntryKind
 import ai.kilo.reactnativessh.uniffi.ForwardConfig
@@ -21,8 +21,10 @@ import ai.kilo.reactnativessh.uniffi.decryptExport
 import ai.kilo.reactnativessh.uniffi.encryptExport
 import ai.kilo.reactnativessh.uniffi.generateEd25519Key
 import ai.kilo.reactnativessh.uniffi.parsePrivateKey
+import ai.kilo.reactnativessh.uniffi.validateConnectConfig
+import ai.kilo.reactnativessh.uniffi.validateForwardConfig
+import ai.kilo.reactnativessh.uniffi.validateShellSize
 import android.content.Context
-import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -333,9 +335,12 @@ class ReactNativeSshModule : Module() {
 
   private suspend fun openShell(sessionId: String, options: ShellOptionsRecord): String {
     val session = session(sessionId)
+    val size = translateFailures {
+      validateShellSize(options.cols.toLong(), options.rows.toLong())
+    }
     val shellId = sshRegistry.shellIds.next()
     val source = translateSuspendFailures {
-      SshShellSource.open(sessionId, session, options.term, options.cols, options.rows) {
+      SshShellSource.open(sessionId, session, options.term, size.cols, size.rows) {
         sshRegistry.closeShell(shellId)
       }
     }
@@ -483,39 +488,22 @@ private fun EntryKind.eventName(): String = when (this) {
   EntryKind.OTHER -> "other"
 }
 
-private fun ForwardConfigRecord.toNative(): ForwardConfig {
-  require(bindPort in 0..65535) { "bindPort must be between 0 and 65535" }
-  require(destPort in 1..65535) { "destPort must be between 1 and 65535" }
-
-  return ForwardConfig(
-    bindHost = bindHost,
-    bindPort = bindPort.toUShort(),
-    destHost = destHost,
-    destPort = destPort.toUShort(),
-  )
+private fun ForwardConfigRecord.toNative(): ForwardConfig = translateFailures {
+  validateForwardConfig(bindHost, bindPort.toLong(), destHost, destPort.toLong())
 }
 
-private fun AuthRecord.toNative(): AuthMethod = when (type) {
-  "password" -> AuthMethod.Password(requireNotNull(password) { "password auth needs a password" })
-  "key" -> AuthMethod.Key(
-    privateKeyOpenssh = requireNotNull(privateKeyOpenssh) { "key auth needs privateKeyOpenssh" },
-    passphrase = passphrase,
-  )
-  "keyboardInteractive" -> AuthMethod.KeyboardInteractive
-  else -> throw CodedException("Protocol", "unknown auth type: $type", null)
-}
-
-private fun ConnectConfigRecord.toNative(): ConnectConfig {
-  require(port in 1..65535) { "port must be between 1 and 65535" }
-  require(connectTimeoutMs > 0) { "connectTimeoutMs must be positive" }
-  require(keepaliveIntervalS >= 0) { "keepaliveIntervalS must not be negative" }
-
-  return ConnectConfig(
-    host = host,
-    port = port.toUShort(),
-    username = username,
-    auth = auth.toNative(),
-    connectTimeoutMs = connectTimeoutMs.toUInt(),
-    keepaliveIntervalS = keepaliveIntervalS.toUInt(),
+private fun ConnectConfigRecord.toNative(): ConnectConfig = translateFailures {
+  validateConnectConfig(
+    ConnectConfigInput(
+      host = host,
+      port = port.toLong(),
+      username = username,
+      authType = auth.type,
+      password = auth.password,
+      privateKeyOpenssh = auth.privateKeyOpenssh,
+      passphrase = auth.passphrase,
+      connectTimeoutMs = connectTimeoutMs.toLong(),
+      keepaliveIntervalS = keepaliveIntervalS.toLong(),
+    ),
   )
 }

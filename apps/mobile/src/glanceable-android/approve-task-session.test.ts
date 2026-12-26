@@ -128,6 +128,41 @@ describe('handleApproveTask for a session notification', () => {
     expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
   });
 
+  it('resolves when the card scope restore rejects, and answers nothing', async () => {
+    mocks.restoreFollowedSessionsFromStorage.mockRejectedValueOnce(
+      new Error('storage unavailable')
+    );
+
+    await expect(
+      handleApproveTask({
+        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+        session_id: 'session-1',
+        approval_key: 'a'.repeat(64),
+      })
+    ).resolves.toBeUndefined();
+
+    expect(mocks.approveFollowedSession).not.toHaveBeenCalled();
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
+
+  it('resolves when answering the session rejects, so the worker completes', async () => {
+    mocks.approveFollowedSession.mockRejectedValueOnce(new Error('offline'));
+
+    await expect(
+      handleApproveTask({
+        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+        session_id: 'session-1',
+        approval_key: 'a'.repeat(64),
+      })
+    ).resolves.toBeUndefined();
+
+    expect(mocks.approveFollowedSession).toHaveBeenCalledExactlyOnceWith(
+      'session-1',
+      'a'.repeat(64)
+    );
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
+
   it('never restores the followed set for a dismissal', async () => {
     await handleApproveTask({ action: SESSION_DISMISS_ACTION, session_id: 'session-1' });
 

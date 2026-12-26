@@ -48,17 +48,12 @@ final class SshShellSource: TerminalByteSource, @unchecked Sendable {
   }
 
   func resize(cols: Int, rows: Int) {
-    guard
-      let cols = UInt32(exactly: cols),
-      let rows = UInt32(exactly: rows),
-      cols > 0,
-      rows > 0
-    else {
+    guard let size = try? validateShellSize(cols: Int64(cols), rows: Int64(rows)) else {
       return
     }
 
     do {
-      try channel.resize(cols: cols, rows: rows)
+      try channel.resize(cols: size.cols, rows: size.rows)
     } catch {
       delivery.onClosed(exitStatus: nil, error: message(for: error))
     }

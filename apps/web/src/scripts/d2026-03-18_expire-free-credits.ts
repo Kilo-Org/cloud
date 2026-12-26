@@ -33,7 +33,6 @@ import '../lib/load-env';
 import { createWriteStream, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { parse as csvParse } from 'csv-parse/sync';
 import pLimit from 'p-limit';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
@@ -44,6 +43,12 @@ import {
   computeExpiration,
   type ExpiringTransaction,
 } from '@kilocode/db/credit-expiration';
+import {
+  confirmProceed,
+  formatMicrodollars,
+  getDatabaseHost,
+  parseExpiryScriptArgs,
+} from './lib/expire-credits-script-utils';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -185,42 +190,16 @@ function parseArgs(): {
   input: string;
 } {
   const args = process.argv.slice(2);
-  let execute = false;
-  let yes = false;
-  let batchSize = 10_000;
-  let concurrency = 50;
-  let input = '';
-
-  for (const arg of args) {
-    if (arg === '--execute') {
-      execute = true;
-    } else if (arg === '--yes' || arg === '-y') {
-      yes = true;
-    } else if (arg.startsWith('--batch-size=')) {
-      const value = parseInt(arg.split('=')[1], 10);
-      if (isNaN(value) || value <= 0) {
-        console.error(`Invalid --batch-size value: ${arg}`);
-        process.exit(1);
-      }
-      batchSize = value;
-    } else if (arg.startsWith('--concurrency=')) {
-      const value = parseInt(arg.split('=')[1], 10);
-      if (isNaN(value) || value <= 0) {
-        console.error(`Invalid --concurrency value: ${arg}`);
-        process.exit(1);
-      }
-      concurrency = value;
-    } else if (arg.startsWith('--input=')) {
-      input = arg.slice('--input='.length);
-    }
-  }
+  const parsed = parseExpiryScriptArgs(args, { batchSize: 10_000 });
+  const inputArg = args.find(arg => arg.startsWith('--input='));
+  const input = inputArg ? inputArg.slice('--input='.length) : '';
 
   if (!input) {
     console.error('Missing required argument: --input=<path>');
     process.exit(1);
   }
 
-  return { execute, yes, batchSize, concurrency, input };
+  return { ...parsed, input };
 }
 
 // ── Process a single user ────────────────────────────────────────────────────
@@ -498,25 +477,9 @@ async function main() {
   console.log();
 
   // Show DB target and ask for confirmation
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '(unknown)';
-  const dbHost = (() => {
-    try {
-      return new URL(dbUrl).hostname;
-    } catch {
-      return dbUrl;
-    }
-  })();
-  console.log(`Database: ${dbHost}`);
-  if (!yes) {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise<string>(resolve => {
-      rl.question(`\nProceed? (y/N) `, resolve);
-    });
-    rl.close();
-    if (answer.trim().toLowerCase() !== 'y') {
-      console.log('Aborted.');
-      return;
-    }
+  console.log(`Database: ${getDatabaseHost()}`);
+  if (!(await confirmProceed(yes, `\nProceed? (y/N) `))) {
+    return;
   }
   console.log();
 
@@ -648,25 +611,22 @@ async function main() {
   errorLog.end();
   mutationLog.end();
 
-  const fmt = (microdollars: number) =>
-    `$${(microdollars / 1_000_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
   console.log('\n--- Per-category breakdown ---');
   for (const [key, stats] of pairStats) {
     if (stats.credits === 0) {
       console.log(`  ${key}: no matching credits found`);
     } else {
-      console.log(`  ${key}: ${stats.credits} credits, ${fmt(stats.amount)} total`);
+      console.log(`  ${key}: ${stats.credits} credits, ${formatMicrodollars(stats.amount)} total`);
     }
   }
 
   console.log('\n--- Summary ---');
   console.log(
-    `Total credits:               ${totalCredits} (${fmt(totalCredits > 0 ? [...pairStats.values()].reduce((s, v) => s + v.amount, 0) : 0)})`
+    `Total credits:               ${totalCredits} (${formatMicrodollars(totalCredits > 0 ? [...pairStats.values()].reduce((s, v) => s + v.amount, 0) : 0)})`
   );
   console.log(`Users processed:             ${usersProcessed}`);
   console.log(`Credits skipped (neg bal):   ${totalCreditsSkipped}`);
-  console.log(`Projected expiration:        ${fmt(totalProjectedExpiration)}`);
+  console.log(`Projected expiration:        ${formatMicrodollars(totalProjectedExpiration)}`);
   console.log(`Errors:                      ${totalErrors}`);
   console.log(`Mode:                        ${execute ? 'EXECUTED' : 'DRY RUN'}`);
 }

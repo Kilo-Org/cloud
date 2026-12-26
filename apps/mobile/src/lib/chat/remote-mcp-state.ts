@@ -9,8 +9,11 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
  * server looks like and which tools a chat may name.
  */
 
+/** Why a discovery answered as it did: only `ready` contributes tools, views or reuse. */
+type RemoteMcpOutcome = 'ready' | 'failed' | 'signIn';
+
 /** Why a server's tools are, or are not, on hand. */
-type RemoteMcpStatus = 'idle' | 'connecting' | 'ready' | 'failed' | 'signIn';
+type RemoteMcpStatus = 'idle' | 'connecting' | RemoteMcpOutcome;
 
 /** One server's discovery result, keyed by the server's id. */
 export type RemoteMcpDiscovery = {
@@ -19,9 +22,12 @@ export type RemoteMcpDiscovery = {
   readonly views: ReadonlyMap<string, RemoteMcpToolView>;
   /** The tools as the server names them, which is what a view calls them by. */
   readonly serverTools: readonly string[];
-  /** True when the discovery did not reach the server, so none of its tools are offered. */
-  readonly failed?: boolean;
-  readonly signIn?: boolean;
+  /**
+   * Why the discovery answered as it did. Only `ready` contributes tools,
+   * views or reusable answers; `signIn` asks the person for credentials and
+   * `failed` is a transient failure the row can retry.
+   */
+  readonly outcome: RemoteMcpOutcome;
 };
 
 /**
@@ -90,10 +96,10 @@ export function remoteServerStates(
     if (found === undefined) {
       return stateOf(server, { status: 'idle', toolCount: 0, retryable: false });
     }
-    if (found.signIn === true) {
+    if (found.outcome === 'signIn') {
       return stateOf(server, { status: 'signIn', toolCount: 0, retryable: false });
     }
-    if (found.failed === true) {
+    if (found.outcome === 'failed') {
       return stateOf(server, { status: 'failed', toolCount: 0, retryable: true });
     }
     const toolCount = found.tools.length;
@@ -110,8 +116,8 @@ export function connectingOf(state: RemoteMcpServerState): RemoteMcpServerState 
  * What the enabled servers whose discovery answered offered, in stored order.
  * A disabled server is left out whatever a cached entry says, because it is the
  * list that decides and the entry is left for `reconcile` to drop. A server
- * with no entry has not been asked yet, and a failed discovery is a server the
- * app cannot currently reach, so neither of them has an answer to offer.
+ * with no entry has not been asked yet, and a failed or sign-in discovery is a
+ * server the app cannot currently use, so none of them has an answer to offer.
  */
 function answeredDiscoveries(
   servers: readonly StoredRemoteMcpServer[],
@@ -120,7 +126,7 @@ function answeredDiscoveries(
   const answered: RemoteMcpDiscovery[] = [];
   for (const server of servers) {
     const found = server.enabled ? discovered.get(server.id) : undefined;
-    if (found !== undefined && found.failed !== true) {
+    if (found?.outcome === 'ready') {
       answered.push(found);
     }
   }
@@ -177,13 +183,13 @@ export function discoveryOf(
       });
     }
   }
-  return { tools, views, serverTools: tools.map(tool => tool.serverToolName) };
+  return { outcome: 'ready', tools, views, serverTools: tools.map(tool => tool.serverToolName) };
 }
 
 /**
  * The views the enabled servers' discovered tools carry, by the name the model
- * calls each tool by. A disabled or failed server contributes none, which is
- * the same rule its tools follow.
+ * calls each tool by. A disabled, failed or sign-in server contributes none,
+ * which is the same rule its tools follow.
  *
  * The name has the one owner the tool list gave it: the first server to offer
  * it. The seen set covers every tool a server offers, not only the ones that

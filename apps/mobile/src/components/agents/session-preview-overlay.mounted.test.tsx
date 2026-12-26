@@ -351,6 +351,48 @@ describe('SessionPreviewOverlay', () => {
     expect(textWith(renderer, '\u2066$0.12\u2069')).toHaveLength(1);
   });
 
+  it('shows Scheduled for a scheduled live preview instead of Working or Idle', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        statusKind: 'scheduled',
+        needsInput: false,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(1);
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+  });
+
+  it('shows Scheduled for a stored scheduled preview', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: false,
+        statusKind: 'scheduled',
+        needsInput: false,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(1);
+  });
+
+  it('keeps needs input above Scheduled in the preview header', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        statusKind: 'scheduled',
+        needsInput: true,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(1);
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(0);
+  });
+
   it('contains VoiceOver in the card and menu column on open', () => {
     const renderer = mountOverlay();
     openPreview(

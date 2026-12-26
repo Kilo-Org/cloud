@@ -520,13 +520,3 @@ export function useFeatureFlag(key: FeatureFlagKey, defaultValue = false): boole
   const getSnapshot = useCallback(() => isFeatureEnabled(key, defaultValue), [key, defaultValue]);
   return useSyncExternalStore(subscribe, getSnapshot);
 }
-
-/**
- * Read a boolean feature flag once, outside React. One-shot actions (a
- * long-press menu item, a sheet's PR tap) need the current value at press time,
- * not a subscription. Same fail-open contract as `useFeatureFlag`: an
- * uninitialized client or unloaded flag returns `defaultValue`.
- */
-export function isFeatureFlagEnabled(key: FeatureFlagKey, defaultValue = false): boolean {
-  return isFeatureEnabled(key, defaultValue);
-}

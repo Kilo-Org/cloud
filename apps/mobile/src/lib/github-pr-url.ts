@@ -1,19 +1,16 @@
+import { parseGitHubPrUrl as parseCanonicalGitHubPrUrl } from '@kilocode/app-shared/cloud-agent';
+
 export type GitHubPrUrl = {
   owner: string;
   repo: string;
   number: number;
 };
 
-const GITHUB_PR_PATTERN =
-  /^https?:\/\/(www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#][^\s]*)?$/i;
-
-function isValidIdentifier(value: string): boolean {
-  return value !== '.' && value !== '..';
-}
-
 /** Deepest wrapper stack the peeler walks before it gives up. */
 const MAX_PEEL_STEPS = 64;
-const SCHEME_PREFIX = /^https?:\/\//i;
+// A pasted URL that carries its own transport: HTTP(S), `ssh://`, or the
+// SCP-style `git@host:path` clone form the shared parser also accepts.
+const SCHEME_PREFIX = /^(?:(?:https?|ssh):\/\/|git@[^:/\s]+:)/i;
 // Quote glyphs platforms borrow as link delimiters, peeled at string edges.
 const EDGE_QUOTES =
   /^["'\u00AB\u00BB\u201A\u201E\u2019\u2018\u201C\u201D`]+|["'\u00AB\u00BB\u201A\u201E\u2019\u2018\u201C\u201D`]+$/g;
@@ -186,7 +183,8 @@ function settle(innermost: string, layers: string[]): string {
  *
  * Layer order matters and each layer repeats until it no longer matches:
  *   1. A wrapper the inner layer leaves intact: `(...)`, `<...>` — only when
- *      the inside starts with a scheme — and markdown `[title](url)`.
+ *      the inside starts with a recognized transport (`http(s)://`, `ssh://`
+ *      or `git@host:`) — and markdown `[title](url)`.
  *   2. Whitespace and edge quote glyphs (" ' « » „ " ' ' `).
  *   3. Trailing sentence punctuation, but only while the remainder still ends
  *      in a digit, so `/path.md` survives and `/pull/42.` stops at the 2.
@@ -211,9 +209,9 @@ export function tidyReviewLinkCandidate(href: string): string {
       candidate = unwrapped;
     } else if (candidate.length >= 2 && candidate.startsWith('(') && candidate.endsWith(')')) {
       // A paren/angle layer peels when the inside, itself tidied, still starts
-      // with a scheme — the gate keeps `(see <url>)` or plain `(text)` intact
-      // while `(<url>)` and `(url)` unwrap. Remember the enclosing string and
-      // descend; the gate is applied while unwinding.
+      // with a recognized transport — the gate keeps `(see <url>)` or plain
+      // `(text)` intact while `(<url>)` and `(url)` unwrap. Remember the
+      // enclosing string and descend; the gate is applied while unwinding.
       layers.push(candidate);
       candidate = candidate.slice(1, -1);
     } else if (candidate.length >= 2 && candidate.startsWith('<') && candidate.endsWith('>')) {
@@ -233,34 +231,16 @@ export function tidyReviewLinkCandidate(href: string): string {
  *
  * The candidate first passes through `tidyReviewLinkCandidate`, so review-link
  * decoration (markdown/quoted/paren wrappers, trailing sentence punctuation)
- * does not hide an otherwise parseable PR link. Then matches
- * `http(s)://(www.)github.com/<owner>/<repo>/pull/<digits>`
- * case-insensitively and tolerates any trailing subpath (e.g. `/files`), query
- * string and trailing slash. Returns `null` for non-PR URLs (issues, tree, plain
- * repo), non-GitHub hosts, or malformed input.
+ * does not hide an otherwise parseable PR link. The tidied candidate is then
+ * delegated to the shared parser in `@kilocode/app-shared/cloud-agent`, which
+ * accepts HTTP(S) and SSH PR URLs and applies GitHub's owner/repo charset and
+ * strict positive-integer PR number rules. Returns `null` for non-PR URLs
+ * (issues, tree, plain repo), non-GitHub hosts, or malformed input.
  */
 export function parseGitHubPrUrl(href: string): GitHubPrUrl | null {
   const candidate = tidyReviewLinkCandidate(href);
   if (candidate.length === 0) {
     return null;
   }
-  const match = GITHUB_PR_PATTERN.exec(candidate);
-  if (!match) {
-    return null;
-  }
-  // The pattern guarantees the digit group is present when exec returns.
-  const numberString = match[4];
-  if (numberString === undefined) {
-    return null;
-  }
-  const number = Number.parseInt(numberString, 10);
-  if (!Number.isInteger(number) || number <= 0) {
-    return null;
-  }
-  const owner = match[2] ?? '';
-  const repo = match[3] ?? '';
-  if (!isValidIdentifier(owner) || !isValidIdentifier(repo)) {
-    return null;
-  }
-  return { owner, repo, number };
+  return parseCanonicalGitHubPrUrl(candidate);
 }

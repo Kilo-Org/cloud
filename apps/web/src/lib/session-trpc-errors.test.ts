@@ -4,9 +4,11 @@ import { TRPCError } from '@trpc/server';
 import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import {
+  isTransientRuntimeError,
   sessionReadNotRegisteredError,
   sessionReadTrpcError,
   sessionReadUnavailableError,
+  sessionTrpcErrorCode,
   throwIfCallerAborted,
 } from './session-trpc-errors';
 
@@ -260,6 +262,42 @@ describe('throwIfCallerAborted', () => {
   it('does nothing when the caller signal is live or absent', () => {
     expect(() => throwIfCallerAborted(undefined)).not.toThrow();
     expect(() => throwIfCallerAborted(new AbortController().signal)).not.toThrow();
+  });
+});
+
+describe('sessionTrpcErrorData', () => {
+  it('ignores wrong-typed worker envelope fields', () => {
+    const malformed = workerClientError('busy', {
+      code: 503,
+      httpStatus: '503',
+    });
+
+    expect(sessionTrpcErrorCode(malformed)).toBeUndefined();
+    expect(isTransientRuntimeError(malformed)).toBe(false);
+  });
+
+  it('does not trust retryability carried beside a numeric code', () => {
+    const malformed = workerClientError('busy', {
+      code: 503,
+      clientError: { retryable: true },
+    });
+
+    expect(isTransientRuntimeError(malformed)).toBe(false);
+  });
+
+  it('ignores a malformed clientError that is not an object', () => {
+    const malformed = workerClientError('busy', {
+      code: 'PRECONDITION_FAILED',
+      clientError: 'retryable',
+    });
+
+    expect(isTransientRuntimeError(malformed)).toBe(false);
+    expect(sessionTrpcErrorCode(malformed)).toBe('PRECONDITION_FAILED');
+  });
+
+  it('returns no envelope for a non-client error or one without data', () => {
+    expect(sessionTrpcErrorCode(new Error('plain'))).toBeUndefined();
+    expect(sessionTrpcErrorCode(TRPCClientError.from(new Error('transport')))).toBeUndefined();
   });
 });
 

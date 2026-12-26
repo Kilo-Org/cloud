@@ -113,10 +113,6 @@ vi.mock('@/lib/pr-review/use-pr-review-mutations', () => ({
     isPending: false,
     error: null,
   }),
-  buildProviderSubmitInput: (summary: string, items: readonly unknown[]) => ({
-    body: summary,
-    comments: items,
-  }),
 }));
 
 vi.mock('@/components/pr-review/discussion/reply-input', () => ({

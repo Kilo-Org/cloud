@@ -48,7 +48,7 @@ vi.mock('@/lib/auth/uts-api', async () => {
         throw new Error('keystore read failed');
       }
       if (world.token === null) {
-        throw new MobileUtsError('not_authenticated');
+        throw new MobileUtsError('resource_not_available');
       }
       return world.token;
     },

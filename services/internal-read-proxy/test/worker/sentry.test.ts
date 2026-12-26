@@ -1399,6 +1399,37 @@ describe('Sentry internal read proxy', () => {
     ).not.toContain('tail-value');
   });
 
+  it('preserves standalone placeholders and redacts tails glued after closing brackets', () => {
+    for (const intact of [
+      'token: [secret]',
+      'token: [secret], next',
+      'token: [secret]; next',
+      '{token:[secret]}',
+      '[[token: [secret]]]',
+    ]) {
+      expect(projectText(intact), intact).toBe(intact);
+    }
+    const syntheticKey = ['s', 'k', '-'].join('') + 'a'.repeat(20);
+    for (const raw of [
+      'token: [secret]]tail',
+      'token: [secret]]]tail',
+      'token: [secret]+tail',
+      '"token":[secret]]]tail',
+      '"token":[secret]+tail',
+      'api_key=[secret]]]tail',
+      'Authorization: Bearer [secret]]tail',
+      `token: ${syntheticKey}]]]tail`,
+      `token: ${']'.repeat(5000)}tail`,
+    ]) {
+      const scrubbed = projectText(raw);
+      expect(scrubbed, raw).not.toContain('tail');
+      expect(scrubbed, raw).not.toContain('aaa');
+    }
+    expect(projectText('token: [secret]]]tail, next: ok')).toBe(
+      '[redacted-header]=[secret], next: ok'
+    );
+  });
+
   it('redacts multi-word unquoted credentials completely in event text and release versions', () => {
     for (const [raw, leakedWords] of [
       ['password: correct horse battery staple', ['correct', 'horse', 'battery', 'staple']],

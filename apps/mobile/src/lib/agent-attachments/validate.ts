@@ -10,7 +10,7 @@ import {
   type AgentAttachmentExtension,
   type AgentAttachmentMime,
 } from './constants';
-import { truncateUtf8, utf8ByteLength } from '../utf8-utils';
+import { truncateFilenameUtf8 } from '../utf8-utils';
 import { i18n } from '@/i18n';
 
 const IMAGE_EXTENSIONS = new Set<AgentAttachmentExtension>([
@@ -102,31 +102,7 @@ export function sanitizeAttachmentFilename(raw: string): string {
 
   // Truncate to the byte budget, preserving the extension when
   // truncation removes characters from the name part.
-  if (utf8ByteLength(sanitized) > AGENT_ATTACHMENT_SAFE_FILENAME_MAX_LENGTH) {
-    const dot = sanitized.lastIndexOf('.');
-    if (dot > 0 && dot < sanitized.length - 1) {
-      // Filename has a non-leading, non-trailing dot → extension present.
-      const ext = sanitized.slice(dot + 1);
-      const name = sanitized.slice(0, dot);
-      const extBytes = utf8ByteLength(ext);
-      const dotByte = 1;
-      const nameBudget = AGENT_ATTACHMENT_SAFE_FILENAME_MAX_LENGTH - extBytes - dotByte;
-      if (nameBudget > 0) {
-        const truncatedName = truncateUtf8(name, nameBudget);
-        // When no complete code point fits in the name budget, the
-        // truncated name is empty. Emitting `.ext` alone would create a
-        // leading-dot name — fall back to unadorned truncation instead.
-        sanitized =
-          truncatedName.length > 0
-            ? `${truncatedName}.${ext}`
-            : truncateUtf8(sanitized, AGENT_ATTACHMENT_SAFE_FILENAME_MAX_LENGTH);
-      } else {
-        sanitized = truncateUtf8(sanitized, AGENT_ATTACHMENT_SAFE_FILENAME_MAX_LENGTH);
-      }
-    } else {
-      sanitized = truncateUtf8(sanitized, AGENT_ATTACHMENT_SAFE_FILENAME_MAX_LENGTH);
-    }
-  }
+  sanitized = truncateFilenameUtf8(sanitized, AGENT_ATTACHMENT_SAFE_FILENAME_MAX_LENGTH);
 
   if (sanitized.length === 0) {
     return `file.${AGENT_ATTACHMENT_FALLBACK_EXTENSION}`;

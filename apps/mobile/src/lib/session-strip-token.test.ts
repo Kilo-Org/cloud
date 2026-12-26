@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { compositeOver } from '@/lib/pr-review/diff/syntax-colors';
+import { contrastRatio } from '@/test/wcag-contrast.test-helpers';
+
 /** One parsed sRGB colour: channels 0–255 and an alpha in 0–1. */
 type Rgba = { r: number; g: number; b: number; a: number };
 
@@ -33,30 +36,6 @@ function parseColor(value: string): Rgba {
   throw new Error(`Unsupported colour value in global.css: ${value}`);
 }
 
-/** The 8-bit colour a source colour paints over an opaque backplate. */
-function composite(source: Rgba, backplate: Rgba): Rgba {
-  const mix = (front: number, back: number) => Math.round(source.a * front + (1 - source.a) * back);
-  return {
-    r: mix(source.r, backplate.r),
-    g: mix(source.g, backplate.g),
-    b: mix(source.b, backplate.b),
-    a: 1,
-  };
-}
-
-function luminance({ r, g, b }: Rgba): number {
-  const channel = (value: number) => {
-    const c = value / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-}
-
-function contrast(a: Rgba, b: Rgba): number {
-  const [high, low] = [luminance(a), luminance(b)].sort((left, right) => right - left);
-  return ((high ?? 0) + 0.05) / ((low ?? 0) + 0.05);
-}
-
 /** One palette's value of a property; index 0 is the light block, 1 the dark block. */
 function palette(name: string): [string, string] {
   const values = declarations(name);
@@ -78,27 +57,27 @@ describe('session row strip token', () => {
   });
 
   it('stands the dark strip off the page and off the card', () => {
-    const strip = parseColor(palette('session-strip')[1]);
-    const background = parseColor(palette('background')[1]);
-    const card = parseColor(palette('card')[1]);
+    const strip = palette('session-strip')[1];
+    const background = palette('background')[1];
+    const card = palette('card')[1];
 
-    expect(contrast(composite(strip, background), background)).toBeGreaterThanOrEqual(3);
-    expect(contrast(composite(strip, card), card)).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(compositeOver(strip, background), background)).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(compositeOver(strip, card), card)).toBeGreaterThanOrEqual(3);
   });
 
   it('keeps the dark strip quieter than the row ink it groups', () => {
     // The strip marks where a row starts; it must not carry the weight of the
     // eyebrow text beside it or of the accent strips on live rows.
-    const strip = parseColor(palette('session-strip')[1]);
-    const background = parseColor(palette('background')[1]);
-    const mutedInk = parseColor(palette('muted-foreground')[1]);
-    const accent = parseColor(palette('agent-sky')[1]);
+    const strip = palette('session-strip')[1];
+    const background = palette('background')[1];
+    const mutedInk = palette('muted-foreground')[1];
+    const accent = palette('agent-sky')[1];
 
-    expect(contrast(composite(strip, background), background)).toBeLessThan(
-      contrast(mutedInk, background)
+    expect(contrastRatio(compositeOver(strip, background), background)).toBeLessThan(
+      contrastRatio(mutedInk, background)
     );
-    expect(contrast(composite(strip, background), background)).toBeLessThan(
-      contrast(accent, background)
+    expect(contrastRatio(compositeOver(strip, background), background)).toBeLessThan(
+      contrastRatio(accent, background)
     );
   });
 });

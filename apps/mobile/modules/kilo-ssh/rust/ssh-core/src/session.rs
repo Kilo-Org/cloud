@@ -20,6 +20,7 @@ use crate::key::load_private_key;
 use crate::runtime;
 use crate::sftp::{self, SftpClient};
 use crate::shell::{ByteSink, ShellChannel};
+use crate::validation::validate_shell_size;
 
 /// The keepalives a session may miss before russh gives up on the server.
 const KEEPALIVE_MAX: usize = 3;
@@ -201,6 +202,7 @@ impl SshSession {
         rows: u32,
         sink: Arc<dyn ByteSink>,
     ) -> Result<Arc<ShellChannel>, SshError> {
+        validate_shell_size(i64::from(cols), i64::from(rows))?;
         let mut channel = self.handle.channel_open_session().await?;
 
         channel

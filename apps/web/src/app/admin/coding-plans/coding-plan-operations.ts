@@ -347,7 +347,7 @@ function calculateRate(numerator: number, denominator: number): number | null {
   return denominator === 0 ? null : numerator / denominator;
 }
 
-function formatCurrencyValue(value: number): string {
+export function formatCurrencyValue(value: number): string {
   return value.toLocaleString('en-US', {
     style: 'currency',
     currency: 'USD',
@@ -368,7 +368,7 @@ function formatPercentValue(value: number | null): string {
   });
 }
 
-function formatIntegerValue(value: number): string {
+export function formatIntegerValue(value: number): string {
   return value.toLocaleString('en-US');
 }
 

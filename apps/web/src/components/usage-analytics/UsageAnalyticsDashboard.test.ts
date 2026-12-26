@@ -8,6 +8,13 @@ import type { Dimension } from './types';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
 import { MAX_USER_LABEL_LOOKUP_IDS } from '@/routers/usage-analytics-schemas';
 
+type DynamicOptions = { ssr?: boolean; loading?: React.ComponentType };
+type ContentComponent = React.ComponentType<Record<string, unknown>>;
+
+const mockDynamicOptions: DynamicOptions[] = [];
+const mockDynamicInvocations: number[] = [];
+const mockResolvedPanels: (string | null)[] = [];
+
 const mockEmptyFilters = {
   features: [],
   excludedFeatures: [],
@@ -53,6 +60,7 @@ let mockDashboardUsageView:
   | 'compute'
   | 'spend-alerts' = 'ai-usage';
 let mockDashboardOrgScope = 'org-1';
+let mockBenchmarkCharges: { status: string } | undefined;
 const mockSetDashboardState = jest.fn();
 let mockScopeQueryResult: { data?: unknown; isLoading?: boolean } = {};
 let mockUserBreakdown: { breakdown: { key: string; value: number }[] } | undefined;
@@ -214,7 +222,7 @@ jest.mock('./hooks', () => {
               modelBreakdown: undefined,
               projectBreakdown: undefined,
               userBreakdown: mockUserBreakdown,
-              benchmarkCharges: undefined,
+              benchmarkCharges: mockBenchmarkCharges,
               users: mockDashboardUsers,
               ...(Object.keys(widgetErrors).length > 0 ? { errors: widgetErrors } : {}),
             },
@@ -280,20 +288,66 @@ jest.mock('./UsageViewNavigation', () => {
   };
 });
 
+jest.mock('next/dynamic', () => {
+  const react = jest.requireActual<typeof React>('react');
+  return {
+    __esModule: true,
+    default: (loader: () => Promise<unknown>, options: DynamicOptions) => {
+      const index = mockDynamicOptions.length;
+      mockDynamicOptions.push(options);
+      mockDynamicInvocations[index] = 0;
+      mockResolvedPanels[index] = null;
+      return function MockDynamic(props: Record<string, unknown>) {
+        const [Component, setComponent] = react.useState<ContentComponent | null>(null);
+        react.useEffect(() => {
+          mockDynamicInvocations[index] = (mockDynamicInvocations[index] ?? 0) + 1;
+          let cancelled = false;
+          void Promise.resolve()
+            .then(() => loader())
+            .then(result => {
+              if (cancelled) return;
+              const resolved =
+                typeof result === 'function'
+                  ? (result as ContentComponent)
+                  : (result as { default?: ContentComponent }).default;
+              mockResolvedPanels[index] =
+                resolved && typeof resolved === 'function'
+                  ? ((resolved as { name?: string }).name ?? null)
+                  : null;
+              setComponent(() => resolved ?? null);
+            });
+          return () => {
+            cancelled = true;
+          };
+        }, []);
+        if (!Component) {
+          const Loading = options.loading;
+          return Loading ? react.createElement(Loading) : null;
+        }
+        return react.createElement(Component, props);
+      };
+    },
+  };
+});
+
 jest.mock('./AIAdoptionScoreCard', () => {
   const react = jest.requireActual('react');
   return {
-    AIAdoptionScoreCard: () => react.createElement('div', { 'data-ai-adoption-score': 'true' }),
+    AIAdoptionScoreCard: function AIAdoptionScoreCard() {
+      return react.createElement('div', { 'data-ai-adoption-score': 'true' });
+    },
   };
 });
 jest.mock('./ActiveKiloclawsTable', () => {
   const react = jest.requireActual('react');
   return {
-    ActiveKiloclawsTable: () => react.createElement('div', { 'data-active-kiloclaws': 'true' }),
+    ActiveKiloclawsTable: function ActiveKiloclawsTable() {
+      return react.createElement('div', { 'data-active-kiloclaws': 'true' });
+    },
   };
 });
 jest.mock('./BenchmarkChargesCard', () => ({
-  BenchmarkChargesCard: () => {
+  BenchmarkChargesCard: function BenchmarkChargesCard() {
     mockPanelRenders.benchmark += 1;
     return null;
   },
@@ -312,8 +366,16 @@ jest.mock('./BreakdownPieChart', () => ({
     return null;
   },
 }));
-jest.mock('./ComputeUsageSection', () => ({ ComputeUsageSection: () => null }));
-jest.mock('./FeatureAdoptionView', () => ({ FeatureAdoptionView: () => null }));
+jest.mock('./ComputeUsageSection', () => ({
+  ComputeUsageSection: function ComputeUsageSection() {
+    return null;
+  },
+}));
+jest.mock('./FeatureAdoptionView', () => ({
+  FeatureAdoptionView: function FeatureAdoptionView() {
+    return null;
+  },
+}));
 jest.mock('./PrimaryChart', () => ({
   PrimaryChart: ({ seriesLabelFor }: { seriesLabelFor?: (value: string) => string }) => {
     mockLastSeriesLabelFor = seriesLabelFor;
@@ -321,7 +383,11 @@ jest.mock('./PrimaryChart', () => ({
     return null;
   },
 }));
-jest.mock('./RecommendationsView', () => ({ RecommendationsView: () => null }));
+jest.mock('./RecommendationsView', () => ({
+  RecommendationsView: function RecommendationsView() {
+    return null;
+  },
+}));
 jest.mock('./SummarySection', () => ({
   SummarySection: ({ isError, onRetry }: { isError?: boolean; onRetry?: () => void }) => {
     mockPanelRenders.summary += 1;
@@ -382,7 +448,9 @@ jest.mock('@/components/usage/UsageTableBase', () => ({
 }));
 jest.mock('@/components/usage/UsageWarning', () => ({ UsageWarning: () => null }));
 jest.mock('@/components/spend-alerts/SpendAlertsPanel', () => ({
-  SpendAlertsPanel: () => null,
+  SpendAlertsPanel: function SpendAlertsPanel() {
+    return null;
+  },
 }));
 
 // @swc/jest does not hoist `jest.mock` above static imports, so the component is
@@ -445,6 +513,7 @@ beforeEach(() => {
   mockDashboardGroupBy = 'none';
   mockDashboardUsageView = 'ai-usage';
   mockDashboardOrgScope = 'org-1';
+  mockBenchmarkCharges = undefined;
   mockUserBreakdown = undefined;
   mockTableData = undefined;
   mockLastTableProps = undefined;
@@ -454,11 +523,15 @@ beforeEach(() => {
   for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
     mockPanelRenders[key] = 0;
   }
+  for (let index = 0; index < mockDynamicInvocations.length; index++) {
+    mockDynamicInvocations[index] = 0;
+    mockResolvedPanels[index] = null;
+  }
 });
 
 async function mountDashboard(
   props: Parameters<typeof DashboardModule.UsageAnalyticsDashboard>[0]
-): Promise<{ unmount: () => void }> {
+): Promise<{ unmount: () => void; container: HTMLElement }> {
   const { parseHTML } = createRequire(__filename)('linkedom') as {
     parseHTML: (html: string) => { window: typeof globalThis; document: Document };
   };
@@ -479,10 +552,12 @@ async function mountDashboard(
   if (!element) throw new Error('Test root missing');
   const { createRoot } = await import('react-dom/client');
   const root: Root = createRoot(element);
-  act(() => {
+  await act(async () => {
     root.render(renderDashboard(props));
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
   return {
+    container: element,
     unmount: () => {
       act(() => root.unmount());
       for (const [key, descriptor] of previous) {
@@ -491,6 +566,15 @@ async function mountDashboard(
       }
     },
   };
+}
+
+function loadedPanels(): string[] {
+  return mockResolvedPanels
+    .map((name, index) =>
+      (mockDynamicInvocations[index] ?? 0) > 0 ? (name ?? 'unresolved') : null
+    )
+    .filter((name): name is string => name !== null)
+    .sort();
 }
 
 describe('UsageAnalyticsDashboard error state', () => {
@@ -597,38 +681,70 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(mockPanelRenders.table).toBe(1);
   });
 
-  it.each([
-    { usageView: 'overview', isSupport: false, shown: true },
-    { usageView: 'ai-usage', isSupport: false, shown: false },
-    { usageView: 'ai-usage', isSupport: true, shown: true },
-  ] as const)(
+  it.each<{
+    usageView: 'overview' | 'ai-usage';
+    isSupport: boolean;
+    shown: boolean;
+    panels: string[];
+  }>([
+    {
+      usageView: 'overview',
+      isSupport: false,
+      shown: true,
+      panels: ['AIAdoptionScoreCard', 'FeatureAdoptionView'],
+    },
+    {
+      usageView: 'ai-usage',
+      isSupport: false,
+      shown: false,
+      panels: ['ActiveKiloclawsTable'],
+    },
+    {
+      usageView: 'ai-usage',
+      isSupport: true,
+      shown: true,
+      panels: ['AIAdoptionScoreCard'],
+    },
+  ])(
     'shows the enterprise adoption score on $usageView (support: $isSupport): $shown',
-    ({ usageView, isSupport, shown }) => {
+    async ({ usageView, isSupport, shown, panels }) => {
       mockDashboardUsageView = usageView;
 
-      const html = renderToStaticMarkup(
-        renderDashboard({ ...ORG_PROPS, organizationPlan: 'enterprise', isSupport })
-      );
-
-      expect(html.includes('data-ai-adoption-score="true"')).toBe(shown);
+      const mounted = await mountDashboard({
+        ...ORG_PROPS,
+        organizationPlan: 'enterprise',
+        isSupport,
+      });
+      try {
+        expect(mounted.container.querySelector('[data-ai-adoption-score="true"]') !== null).toBe(
+          shown
+        );
+        expect(loadedPanels()).toEqual([...panels].sort());
+      } finally {
+        mounted.unmount();
+      }
     }
   );
 
-  it('keeps independent org panels visible when the usage report fails', () => {
+  it('keeps independent org panels visible when the usage report fails', async () => {
     failEveryQuery();
 
-    const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
-
-    expect(html).toContain('Usage data is unavailable');
-    expect(html).toContain('data-ai-adoption-score="true"');
-    expect(html).toContain('data-active-kiloclaws="true"');
-    expect(html).toContain('data-usage-toolbar="true"');
-    expect(html).toContain('data-usage-mobile-filters="true"');
-    expect(html).toContain('Try again');
-    expect(mockScopeQueryOptions).toHaveBeenCalledWith(
-      { organizationId: 'org-1' },
-      { trpc: { context: { skipBatch: true } } }
-    );
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(mounted.container.textContent).toContain('Usage data is unavailable');
+      expect(mounted.container.querySelector('[data-ai-adoption-score="true"]')).not.toBeNull();
+      expect(mounted.container.querySelector('[data-active-kiloclaws="true"]')).not.toBeNull();
+      expect(loadedPanels()).toEqual(['AIAdoptionScoreCard', 'ActiveKiloclawsTable'].sort());
+      expect(mounted.container.querySelector('[data-usage-toolbar="true"]')).not.toBeNull();
+      expect(mounted.container.querySelector('[data-usage-mobile-filters="true"]')).not.toBeNull();
+      expect(mounted.container.textContent).toContain('Try again');
+      expect(mockScopeQueryOptions).toHaveBeenCalledWith(
+        { organizationId: 'org-1' },
+        { trpc: { context: { skipBatch: true } } }
+      );
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it('preloads org user labels in parallel without waiting for breakdown or table data', () => {
@@ -1204,6 +1320,120 @@ describe('UsageAnalyticsDashboard org scope reconciliation', () => {
     const mounted = await mountDashboard({ context: 'personal' });
     try {
       expect(mockSetDashboardState).not.toHaveBeenCalledWith({ orgScope: expect.anything() });
+    } finally {
+      mounted.unmount();
+    }
+  });
+});
+
+describe('UsageAnalyticsDashboard deferred panel loading', () => {
+  it('registers every conditional panel as a server-rendered dynamic import with a loading fallback', () => {
+    expect(mockDynamicOptions).toHaveLength(7);
+    for (const options of mockDynamicOptions) {
+      expect(options.ssr).toBeUndefined();
+      expect(typeof options.loading).toBe('function');
+    }
+  });
+
+  it('loads no deferred panels on the personal overview', async () => {
+    const mounted = await mountDashboard({ context: 'personal' });
+    try {
+      expect(loadedPanels()).toEqual([]);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads only the adoption score for a non-enterprise organization member', async () => {
+    const mounted = await mountDashboard({ ...ORG_PROPS, callerRole: 'member' });
+    try {
+      expect(loadedPanels()).toEqual(['AIAdoptionScoreCard']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads the adoption score and active kiloclaws for a non-enterprise organization owner', async () => {
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(loadedPanels()).toEqual(['AIAdoptionScoreCard', 'ActiveKiloclawsTable']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads feature adoption and the adoption score on the enterprise overview', async () => {
+    mockDashboardUsageView = 'overview';
+    const mounted = await mountDashboard({ ...ORG_PROPS, organizationPlan: 'enterprise' });
+    try {
+      expect(loadedPanels()).toEqual(['AIAdoptionScoreCard', 'FeatureAdoptionView']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads feature adoption and recommendations on the enterprise feature adoption view', async () => {
+    mockDashboardUsageView = 'feature-adoption';
+    const mounted = await mountDashboard({ ...ORG_PROPS, organizationPlan: 'enterprise' });
+    try {
+      expect(loadedPanels()).toEqual(['FeatureAdoptionView', 'RecommendationsView']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads only compute usage on the compute view', async () => {
+    mockDashboardUsageView = 'compute';
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(loadedPanels()).toEqual(['ComputeUsageSection']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads only spend alerts on the spend alerts view', async () => {
+    mockDashboardUsageView = 'spend-alerts';
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(loadedPanels()).toEqual(['SpendAlertsPanel']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('does not load benchmark charges when they are absent', async () => {
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(loadedPanels()).toEqual(['AIAdoptionScoreCard', 'ActiveKiloclawsTable']);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads benchmark charges when they are available', async () => {
+    mockBenchmarkCharges = { status: 'ok' };
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(loadedPanels()).toEqual([
+        'AIAdoptionScoreCard',
+        'ActiveKiloclawsTable',
+        'BenchmarkChargesCard',
+      ]);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads benchmark charges when loading them fails', async () => {
+    mockErrors.benchmark = true;
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(loadedPanels()).toEqual([
+        'AIAdoptionScoreCard',
+        'ActiveKiloclawsTable',
+        'BenchmarkChargesCard',
+      ]);
     } finally {
       mounted.unmount();
     }

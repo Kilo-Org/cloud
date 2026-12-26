@@ -290,7 +290,7 @@ export function workspaceChatTabsState(
 ): WorktreeChatTabsState {
   return {
     closedSessionIds: workspaces.flatMap(workspace =>
-      (workspace.closedChats ?? []).toReversed().map(chat => chat.sessionId)
+      [...(workspace.closedChats ?? [])].reverse().map(chat => chat.sessionId)
     ),
     sessionOrderByWorktree: Object.fromEntries(
       workspaces.map(workspace => [
@@ -318,7 +318,7 @@ export function getClosedWorktreeChatSessionIds(
   closedSessionIds: readonly string[]
 ): string[] {
   const knownIds = new Set(sessionIds);
-  return closedSessionIds.toReversed().filter(sessionId => knownIds.has(sessionId));
+  return [...closedSessionIds].reverse().filter(sessionId => knownIds.has(sessionId));
 }
 
 export function getLatestOpenChatSessionId(

@@ -73,6 +73,8 @@ vi.mock('@/components/ui/text', () => ({
 // of the real catalogue, matching how the other mounted suites isolate it.
 vi.mock('@/lib/utils', () => ({
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
 }));
 // The row localizes a command the catalogue accounts for through this instance,
 // so mock it like the sibling mounted suites instead of initializing the real

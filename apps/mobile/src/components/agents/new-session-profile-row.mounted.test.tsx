@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { i18n } from '@/i18n';
 import { TestRenderer } from '@/test/renderer';
 
-import { renderProfileRow } from './new-session-profile-row';
+import { renderProfileRowBody } from './new-session-profile-row';
 import { useEffectiveAgentProfile } from './use-effective-agent-profile';
 
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -20,7 +20,7 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 
-type RowProps = Parameters<typeof renderProfileRow>[0];
+type RowProps = Parameters<typeof renderProfileRowBody>[0];
 
 const PROFILE = {
   id: 'profile-1',
@@ -45,7 +45,7 @@ afterEach(() => {
 
 function QueryProfileRow({ organizationId }: { organizationId?: string }): ReactNode {
   const result = useEffectiveAgentProfile(organizationId);
-  return renderProfileRow({
+  return renderProfileRowBody({
     t: i18n.t.bind(i18n),
     profile: result.profile,
     isProfileLoading: result.isLoading,
@@ -59,7 +59,7 @@ function QueryProfileRow({ organizationId }: { organizationId?: string }): React
 function renderRow(overrides: Partial<RowProps> = {}) {
   const element = (
     <>
-      {renderProfileRow({
+      {renderProfileRowBody({
         t: i18n.t.bind(i18n),
         profile: null,
         isProfileLoading: false,
@@ -95,7 +95,7 @@ describe('new-session environment feedback', () => {
     const root = renderRow({ isProfileLoading: true, profile: PROFILE });
 
     // The card is its title line: the loading copy is the one line it shows.
-    expect(text(root)).toEqual(['Environment', 'Loading…']);
+    expect(text(root)).toEqual(['Loading…']);
     expect(root.findByProps({ children: 'Loading…' }).props).toMatchObject({
       accessibilityLiveRegion: 'polite',
       accessibilityState: { busy: true },
@@ -107,7 +107,6 @@ describe('new-session environment feedback', () => {
     const root = renderRow({ profile: PROFILE });
 
     expect(text(root)).toEqual([
-      'Environment',
       'Production',
       '2 vars · 1 MCP · 2 skills · 1 cmd · 2 setup cmds · 4 agents',
     ]);
@@ -117,7 +116,7 @@ describe('new-session environment feedback', () => {
   it('shows the default only after the query settles empty, on its title line alone', () => {
     const root = renderRow();
 
-    expect(text(root)).toEqual(['Environment', 'Default environment']);
+    expect(text(root)).toEqual(['Default environment']);
     expect(root.findAllByType('Button')).toHaveLength(0);
   });
 

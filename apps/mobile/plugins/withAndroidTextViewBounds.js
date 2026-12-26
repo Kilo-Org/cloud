@@ -1,4 +1,5 @@
 const { withAndroidStyles } = require('expo/config-plugins');
+const { setStyleItem: setItem } = require('./android-style-helpers');
 
 /**
  * Measures and draws every Android TextView from glyph advances, matching
@@ -39,16 +40,6 @@ const TEXT_STYLE_NAME = 'AppTextView';
 const TEXT_STYLE_PARENT = 'Widget.AppCompat.TextView';
 const TEXT_VIEW_STYLE_ITEM = 'android:textViewStyle';
 const USE_BOUNDS_ITEM = 'android:useBoundsForWidth';
-
-function setItem(style, name, value) {
-  style.item ??= [];
-  const existing = style.item.find(item => item.$?.name === name);
-  if (existing) {
-    existing._ = value;
-    return;
-  }
-  style.item.push({ $: { name }, _: value });
-}
 
 function withTextViewBoundsStyles(config) {
   return withAndroidStyles(config, config => {

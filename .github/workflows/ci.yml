@@ -828,10 +828,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
+      - name: Setup pnpm (Blacksmith)
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
-      - name: Mount pnpm store
+      - name: Mount pnpm store (Blacksmith)
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
@@ -922,6 +924,14 @@ jobs:
             echo "lint=$lint"
             echo "any=$any"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm (warm)
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store (warm)
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}
+        uses: ./.github/actions/pnpm-store
 
       # The trpc rows read the declaration program (web + trpc), the extension
       # closure (typecheck), and the mobile and harness SDK closures (a full
@@ -1126,7 +1136,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Mount pnpm store
+      - name: Mount pnpm store (Blacksmith)
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
@@ -1158,6 +1169,10 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
+
+      - name: Mount pnpm store (warm)
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.check_cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -1305,7 +1320,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Mount pnpm store
+      - name: Mount pnpm store (Blacksmith)
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
@@ -1337,6 +1353,10 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
+
+      - name: Mount pnpm store (warm)
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.check_cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -3826,7 +3846,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Mount pnpm store
+      - name: Mount pnpm store (Blacksmith)
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
@@ -3864,8 +3885,12 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
+      - name: Mount pnpm store (warm)
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup pnpm
-        if: steps.check_cache.outputs.cache-hit != 'true'
+        if: ${{ (!startsWith(runner.name, 'kwf-spot-') || matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       # Only the workspace's dependency closure and the root project are

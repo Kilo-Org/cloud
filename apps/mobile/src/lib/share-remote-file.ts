@@ -10,7 +10,7 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { registerTempFile, replaceTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
 import { isPublicHttpsUrl, resolveAllowedRedirectTarget } from './url-authority';
-import { truncateUtf8, utf8ByteLength } from './utf8-utils';
+import { truncateFilenameUtf8, truncateUtf8, utf8ByteLength } from './utf8-utils';
 
 const MAX_CACHE_FILENAME_BYTES = 255;
 
@@ -481,7 +481,7 @@ export function getSafeCacheFilename({ id, filename }: { id: string; filename: s
     return truncateUtf8(prefix, MAX_CACHE_FILENAME_BYTES);
   }
 
-  return `${prefix}${boundFilenameSegment(safePathSegment(filename), filenameBudget)}`;
+  return `${prefix}${truncateFilenameUtf8(safePathSegment(filename), filenameBudget)}`;
 }
 
 /** One process-wide counter, so two attempts in the same millisecond differ. */
@@ -531,24 +531,6 @@ function deleteQuietly(file: File): void {
 function safePathSegment(value: string): string {
   const sanitized = value.trim().replaceAll(/[^a-zA-Z0-9._-]/g, '_');
   return sanitized.length > 0 ? sanitized : 'attachment';
-}
-
-function boundFilenameSegment(filename: string, maxBytes: number): string {
-  if (utf8ByteLength(filename) <= maxBytes) {
-    return filename;
-  }
-
-  const extension = getExtension(filename);
-  const extensionBytes = utf8ByteLength(extension);
-  if (extension.length > 0 && extensionBytes < maxBytes) {
-    const stem = filename.slice(0, -extension.length);
-    const truncatedStem = truncateUtf8(stem, maxBytes - extensionBytes);
-    if (truncatedStem.length > 0) {
-      return `${truncatedStem}${extension}`;
-    }
-  }
-
-  return truncateUtf8(filename, maxBytes);
 }
 
 function getExtension(filename: string): string {

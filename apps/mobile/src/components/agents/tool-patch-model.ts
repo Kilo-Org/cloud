@@ -43,6 +43,12 @@
 // uses `listPatchFilePaths`, a cheap header scan, instead of this parser.
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import {
+  findApplyPatchEnvelope,
+  readApplyPatchFileHeader,
+  readApplyPatchMoveHeader,
+  readApplyPatchPaths,
+} from '@kilocode/session-ingest-contracts';
 
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
@@ -52,8 +58,6 @@ import { toolInputFields } from './tool-input-fields';
 const PATCH_FILE_CAP = 50;
 const PATCH_FILE_LINE_CAP = 500;
 const PATCH_TOTAL_LINE_CAP = 2000;
-
-const PATCH_FILE_HEADER_RE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm;
 
 /** First-character → row type for a chunk body line. */
 // oxlint-disable-next-line anti-slop/no-known-value-widening -- looked up by an arbitrary character from patch text, not a closed key set
@@ -149,40 +153,11 @@ export function slicePatchFiles(
  * and a corrupt chunk still names its files.
  */
 export function listPatchFilePaths(patchText: string): string[] {
-  const paths: string[] = [];
-  let inEnvelope = false;
-  let pos = 0;
-
-  while (pos <= patchText.length) {
-    const markerIndex = patchText.indexOf('***', pos);
-    if (markerIndex === -1) {
-      return [];
-    }
-
-    const lineStart = patchText.lastIndexOf('\n', markerIndex - 1) + 1;
-    const nextNewline = patchText.indexOf('\n', markerIndex);
-    const lineEnd = nextNewline === -1 ? patchText.length : nextNewline;
-    const line = patchText.slice(lineStart, lineEnd);
-    pos = nextNewline === -1 ? patchText.length + 1 : nextNewline + 1;
-
-    const marker = line.trim();
-    if (marker === '*** Begin Patch') {
-      inEnvelope = true;
-    } else if (inEnvelope) {
-      if (marker === '*** End Patch') {
-        return paths;
-      }
-
-      for (const match of line.matchAll(PATCH_FILE_HEADER_RE)) {
-        const path = match[1]?.trim() ?? '';
-        if (path) {
-          paths.push(path);
-        }
-      }
-    }
-  }
-
-  return [];
+  return readApplyPatchPaths(patchText, {
+    requireEnvelope: true,
+    includeMoveTo: false,
+    unique: false,
+  });
 }
 
 /**
@@ -219,29 +194,28 @@ export function buildToolPatchModel(part: ToolPart): ToolPatchModel | null {
  */
 function parsePatchText(patchText: string): ToolPatchModel | null {
   const lines = patchText.replaceAll('\r\n', '\n').split('\n');
-  const begin = lines.findIndex(line => line.trim() === '*** Begin Patch');
-  const end = lines.findIndex(line => line.trim() === '*** End Patch');
-  if (begin === -1 || end === -1 || begin >= end) {
+  const envelope = findApplyPatchEnvelope(lines);
+  if (!envelope) {
     return null;
   }
-
+  const { begin, end } = envelope;
   const files: ToolPatchFile[] = [];
   let truncated = false;
   let totalLines = 0;
-  let index = begin + 1;
 
-  while (index < end) {
-    const line = lines[index] ?? '';
-    if (line.startsWith('*** Add File:')) {
-      const path = line.slice('*** Add File:'.length).trim();
-      if (!path) {
-        return null;
-      }
-      index += 1;
-      const maxRows = retentionCap(files.length, totalLines);
-      if (maxRows === 0) {
-        truncated = true;
-      }
+  for (let index = begin + 1; index < end;) {
+    const header = readApplyPatchFileHeader(lines[index] ?? '');
+    if (!header) {
+      return null;
+    }
+    const { operation, path } = header;
+    index += 1;
+    const maxRows = retentionCap(files.length, totalLines);
+    if (maxRows === 0) {
+      truncated = true;
+    }
+
+    if (operation === 'add') {
       const rows: ParsedDiffLine[] = [];
       while (index < lines.length && !lines[index]?.startsWith('***')) {
         const content = lines[index] ?? '';
@@ -260,36 +234,17 @@ function parsePatchText(patchText: string): ToolPatchModel | null {
         }
         index += 1;
       }
-      retainFile(files, maxRows, { path, operation: 'add', lines: rows });
+      retainFile(files, maxRows, { path, operation, lines: rows });
       totalLines += rows.length;
-    } else if (line.startsWith('*** Delete File:')) {
-      const path = line.slice('*** Delete File:'.length).trim();
-      if (!path) {
-        return null;
-      }
-      index += 1;
-      const maxRows = retentionCap(files.length, totalLines);
-      if (maxRows === 0) {
-        truncated = true;
-      }
-      retainFile(files, maxRows, { path, operation: 'delete', lines: [] });
-    } else if (line.startsWith('*** Update File:')) {
-      const path = line.slice('*** Update File:'.length).trim();
-      if (!path) {
-        return null;
-      }
-      index += 1;
-      const moveTo = lines[index];
-      if (moveTo?.startsWith('*** Move to:')) {
-        const movePath = moveTo.slice('*** Move to:'.length).trim();
+    } else if (operation === 'delete') {
+      retainFile(files, maxRows, { path, operation, lines: [] });
+    } else {
+      const movePath = readApplyPatchMoveHeader(lines[index] ?? '');
+      if (movePath !== null) {
         if (!movePath) {
           return null;
         }
         index += 1;
-      }
-      const maxRows = retentionCap(files.length, totalLines);
-      if (maxRows === 0) {
-        truncated = true;
       }
       const parsed = parseUpdateChunks(lines, index, maxRows);
       if (!parsed || parsed.chunks === 0) {
@@ -298,11 +253,9 @@ function parsePatchText(patchText: string): ToolPatchModel | null {
       if (parsed.dropped) {
         truncated = true;
       }
-      retainFile(files, maxRows, { path, operation: 'update', lines: parsed.lines });
+      retainFile(files, maxRows, { path, operation, lines: parsed.lines });
       totalLines += parsed.lines.length;
       index = parsed.next;
-    } else {
-      return null;
     }
   }
 

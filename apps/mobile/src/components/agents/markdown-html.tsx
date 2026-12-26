@@ -28,9 +28,10 @@ import {
   type MarkdownLinkPressHandler,
 } from './markdown-handlers';
 import { HtmlDetails } from './markdown-html-details';
-import { isSupportedScheme, resolveHtmlImageAspectRatio } from './markdown-html-image';
+import { resolveHtmlImageAspectRatio } from './markdown-html-image';
 import { REMOVED_HTML_TAGS } from './markdown-html-sanitization';
 import { MarkdownImage } from './markdown-image';
+import { classifyMarkdownImageUri } from './markdown-image-src';
 import { confirmAndOpenMarkdownLink } from './markdown-link-confirm';
 import { getLinkAccessibilityActions, resolveLinkAccessibilityLabel } from './markdown-link';
 import {
@@ -846,7 +847,7 @@ export const MarkdownHtml = memo(function MarkdownHtml({
     };
     const HtmlImage: CustomBlockRenderer = ({ tnode }) => {
       const src = tnode.attributes.src ?? '';
-      if (!isSupportedScheme(src)) {
+      if (classifyMarkdownImageUri(src) === null) {
         // Alt text is document content: a body with its own direction names
         // both halves of the direction — the interface mark would keep it
         // mirrored on iOS, where `writingDirection` is the paragraph's base.

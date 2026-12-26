@@ -1,6 +1,6 @@
 import { createInterface } from 'readline';
 
-export async function cliConfirm(message: string): Promise<void> {
+export async function cliConfirm(message: string): Promise<boolean> {
   const rl = createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -13,10 +13,10 @@ export async function cliConfirm(message: string): Promise<void> {
       const response = answer.trim().toLowerCase();
 
       if (response === 'y' || response === 'yes') {
-        resolve();
+        resolve(true);
       } else {
         console.log("Exiting because you didn't confirm");
-        process.exit(0);
+        resolve(false);
       }
     });
   });

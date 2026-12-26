@@ -73,6 +73,10 @@
       "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
     },
     {
+      "name": "no-script-process-exit",
+      "specifier": "./tools/oxlint/no-script-process-exit/index.ts"
+    },
+    {
       "name": "pagination-int",
       "specifier": "./tools/oxlint/pagination-int/index.ts"
     },
@@ -740,6 +744,26 @@
       "rules": {
         "git-url-normalization/require-case-insensitive-git-suffix": "error",
         "git-url-normalization/require-lowercase-git-host": "error"
+      }
+    },
+    {
+      // Script modules run through apps/web/src/scripts/index.ts must let the
+      // runner close Drizzle connections and flush piped stdout before exiting
+      // instead of terminating the process directly.
+      "files": ["apps/web/src/scripts/**/*.ts"],
+      "excludeFiles": [
+        "apps/web/src/scripts/index.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-script-process-exit/no-script-process-exit": "error"
       }
     },
     {

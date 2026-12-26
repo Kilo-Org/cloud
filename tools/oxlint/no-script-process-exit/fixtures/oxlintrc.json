@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "no-script-process-exit", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "no-script-process-exit/no-script-process-exit": "error" }
+}

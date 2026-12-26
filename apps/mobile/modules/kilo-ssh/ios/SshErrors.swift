@@ -10,41 +10,41 @@ extension SshError {
   var category: String {
     switch self {
     case .Network:
-      return "Network"
+      return SshErrorCodes.network
     case .Timeout:
-      return "Timeout"
+      return SshErrorCodes.timeout
     case .HostKeyRejected:
-      return "HostKeyRejected"
+      return SshErrorCodes.hostKeyRejected
     case .AuthFailed:
-      return "AuthFailed"
+      return SshErrorCodes.authFailed
     case .AuthCancelled:
-      return "AuthCancelled"
+      return SshErrorCodes.authCancelled
     case .UnsupportedAlgorithm:
-      return "UnsupportedAlgorithm"
+      return SshErrorCodes.unsupportedAlgorithm
     case .KeyParse:
-      return "KeyParse"
+      return SshErrorCodes.keyParse
     case .WrongPassphrase:
-      return "WrongPassphrase"
+      return SshErrorCodes.wrongPassphrase
     case .InvalidExport:
-      return "InvalidExport"
+      return SshErrorCodes.invalidExport
     case .ChannelClosed:
-      return "ChannelClosed"
+      return SshErrorCodes.channelClosed
     case .Protocol:
-      return "Protocol"
+      return SshErrorCodes.`protocol`
     case .OutputLimit:
-      return "OutputLimit"
+      return SshErrorCodes.outputLimit
     case .KeyGeneration:
-      return "KeyGeneration"
+      return SshErrorCodes.keyGeneration
     case .NotFound:
-      return "NotFound"
+      return SshErrorCodes.notFound
     case .PermissionDenied:
-      return "PermissionDenied"
+      return SshErrorCodes.permissionDenied
     case .Cancelled:
-      return "Cancelled"
+      return SshErrorCodes.cancelled
     case .Forwarding:
-      return "Forwarding"
+      return SshErrorCodes.forwarding
     case .LocalIo:
-      return "LocalIo"
+      return SshErrorCodes.localIo
     }
   }
 

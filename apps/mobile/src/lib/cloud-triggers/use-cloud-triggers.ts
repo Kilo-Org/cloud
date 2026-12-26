@@ -23,7 +23,12 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import {
+  hasRetentionBudget,
+  reconcileFirstPage,
+  stoppedAtRetentionBound,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 import { type CloudTriggerListRow } from './trigger-draft';
@@ -85,12 +90,21 @@ export function buildTriggerListQueryOptions(
       queryKey: trpc.webhookTriggers.list.queryKey(input),
       initialPageParam: 0,
       enabled,
-      queryFn: ({ pageParam }: { pageParam: number }): Promise<TriggerListPage> =>
-        trpcClient.webhookTriggers.list.query({
-          ...input,
-          limit: TRIGGERS_LIST_REQUEST_SIZE,
-          offset: pageParam,
-        }),
+      queryFn: ({
+        pageParam,
+        signal,
+      }: {
+        pageParam: number;
+        signal?: AbortSignal;
+      }): Promise<TriggerListPage> =>
+        trpcClient.webhookTriggers.list.query(
+          {
+            ...input,
+            limit: TRIGGERS_LIST_REQUEST_SIZE,
+            offset: pageParam,
+          },
+          { signal }
+        ),
       getNextPageParam: (
         lastPage: TriggerListPage,
         pages: TriggerListPage[],
@@ -104,6 +118,22 @@ export function buildTriggerListQueryOptions(
   );
 }
 
+/**
+ * Whether the retention bound stopped the list while the server still had more
+ * rows: the last loaded page explains the probe row it still carried.
+ */
+export function isTriggerListRetentionLimited(pages: readonly TriggerListPage[]): boolean {
+  const lastPage = pages.at(-1);
+  return (
+    lastPage !== undefined &&
+    stoppedAtRetentionBound(
+      pages.length,
+      lastPage.length > TRIGGERS_LIST_PAGE_SIZE,
+      TRIGGERS_LIST_MAX_PAGES
+    )
+  );
+}
+
 export function useCloudTriggers(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
   const query = useInfiniteQuery(buildTriggerListQueryOptions(trpc, organizationId, enabled));
@@ -112,7 +142,8 @@ export function useCloudTriggers(organizationId: string | undefined, enabled: bo
     () => (pages === undefined ? undefined : flattenTriggerListPages(pages)),
     [pages]
   );
-  return { ...query, data };
+  const isRetentionLimited = pages !== undefined && isTriggerListRetentionLimited(pages);
+  return { ...query, data, isRetentionLimited };
 }
 
 export function useCloudTrigger(
@@ -163,7 +194,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
   const listGenerationKey = `webhook-triggers-list:${organizationId ?? 'personal'}`;
 
   const settleList = () => {
-    void queryClient.invalidateQueries(trpc.webhookTriggers.list.pathFilter());
+    void reconcileFirstPage(queryClient, trpc.webhookTriggers.list.pathFilter().queryKey);
   };
 
   const setActive = useMutation(

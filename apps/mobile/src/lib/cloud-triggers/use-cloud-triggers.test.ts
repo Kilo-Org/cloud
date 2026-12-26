@@ -6,6 +6,7 @@ import { type CloudTriggerListRow } from './trigger-draft';
 import { flattenTriggerListPages } from './trigger-list-pagination';
 import {
   buildTriggerListQueryOptions,
+  isTriggerListRetentionLimited,
   TRIGGERS_LIST_MAX_PAGES,
   TRIGGERS_LIST_PAGE_SIZE,
   TRIGGERS_LIST_REQUEST_SIZE,
@@ -28,6 +29,7 @@ type TriggerToggleInput = {
 };
 
 const listQueryMock = vi.hoisted(() => vi.fn());
+const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const mutationOptions = vi.hoisted(() => {
   const captured: ({ procedure?: string } & MutationOptions)[] = [];
   const useMutation = vi.fn((options: { procedure?: string } & MutationOptions) => {
@@ -98,6 +100,10 @@ vi.mock('sonner-native', () => ({ toast: { error: toastErrorMock, success: vi.fn
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
+vi.mock('@/lib/query/infinite-retention', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  reconcileFirstPage: reconcileFirstPageMock,
+}));
 
 function row(index: number): CloudTriggerListRow {
   return {
@@ -124,6 +130,7 @@ function pageOf(count: number, start = 0): CloudTriggerListRow[] {
 
 beforeEach(() => {
   listQueryMock.mockReset();
+  reconcileFirstPageMock.mockClear();
   mutationOptions.captured.length = 0;
   mutationOptions.useMutation.mockClear();
   queryClientMock.cancelQueries.mockClear();
@@ -154,15 +161,19 @@ describe('buildTriggerListQueryOptions offset paging', () => {
     expect(TRIGGERS_LIST_PAGE_SIZE).toBe(50);
     expect(TRIGGERS_LIST_REQUEST_SIZE).toBe(51);
 
-    await options.queryFn({ pageParam: 100 });
+    const controller = new AbortController();
+    await options.queryFn({ pageParam: 100, signal: controller.signal });
 
-    expect(listQueryMock).toHaveBeenCalledWith({
-      organizationId: 'org-1',
-      targetType: 'cloud_agent',
-      withEditability: true,
-      limit: TRIGGERS_LIST_REQUEST_SIZE,
-      offset: 100,
-    });
+    expect(listQueryMock).toHaveBeenCalledWith(
+      {
+        organizationId: 'org-1',
+        targetType: 'cloud_agent',
+        withEditability: true,
+        limit: TRIGGERS_LIST_REQUEST_SIZE,
+        offset: 100,
+      },
+      { signal: controller.signal }
+    );
   });
 
   it('advances by the display page only while the probe row is present', () => {
@@ -182,15 +193,26 @@ describe('buildTriggerListQueryOptions offset paging', () => {
 describe('flattenTriggerListPages', () => {
   it('hides probe rows and deduplicates ids across pages', () => {
     const firstPage = pageOf(TRIGGERS_LIST_REQUEST_SIZE);
-    const secondPage = [row(49), row(50), row(51)];
+    const secondPage = [row(49), row(51)];
 
     const rows = flattenTriggerListPages([firstPage, secondPage]);
 
     expect(rows.map(item => item.id)).toEqual([
       ...Array.from({ length: TRIGGERS_LIST_PAGE_SIZE }, (_, index) => `row-${index}`),
-      'row-50',
       'row-51',
     ]);
+  });
+});
+
+describe('isTriggerListRetentionLimited', () => {
+  it('reports a cap only when the retained pages reach the bound with a probe row', () => {
+    const fullPage = pageOf(TRIGGERS_LIST_REQUEST_SIZE);
+    const finalPage = pageOf(TRIGGERS_LIST_PAGE_SIZE);
+    const cappedPages = Array.from({ length: TRIGGERS_LIST_MAX_PAGES }, () => fullPage);
+
+    expect(isTriggerListRetentionLimited(cappedPages)).toBe(true);
+    expect(isTriggerListRetentionLimited([...cappedPages.slice(0, -1), finalPage])).toBe(false);
+    expect(isTriggerListRetentionLimited(cappedPages.slice(0, -1))).toBe(false);
   });
 });
 
@@ -228,6 +250,24 @@ describe('useTriggerMutations list cache updates', () => {
     expect(toastErrorMock).toHaveBeenCalledWith('toggle failed');
   });
 
+  it('settles the list by reconciling page one instead of invalidating every page', () => {
+    useTriggerMutations(null, 'org-1');
+    const update = mutationOptions.captured.find(options => options.procedure === 'update');
+    if (!update?.onSettled) {
+      throw new Error('missing update mutation options');
+    }
+
+    update.onSettled();
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(
+      queryClientMock,
+      trpcMock.webhookTriggers.list.pathFilter().queryKey
+    );
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith(
+      trpcMock.webhookTriggers.list.pathFilter()
+    );
+  });
+
   it('does not roll back a newer toggle when an older toggle fails', async () => {
     const queryOptions = buildTriggerListQueryOptions(useTRPC(), 'org-1', true);
     const initial = { pages: [pageOf(1)], pageParams: [0] };
@@ -250,12 +290,14 @@ describe('useTriggerMutations list cache updates', () => {
       organizationId: 'org-1',
     });
 
+    queryClientMock.setQueryData.mockClear();
     update.onError(
       new Error('older failure'),
       { triggerId: 'trigger-0', isActive: false, organizationId: 'org-1' },
       first
     );
 
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
     const afterOlderFailure = cache.get(JSON.stringify(queryOptions.queryKey)) as typeof initial;
     expect(afterOlderFailure.pages[0]?.[0]).toMatchObject({ isActive: true });
   });

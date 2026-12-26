@@ -23,6 +23,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -74,8 +75,16 @@ const listState = vi.hoisted(() => ({
   rows: null as unknown[] | null,
   hasNextPage: false,
   isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  isRetentionLimited: false,
   fetchNextPage: vi.fn(),
   refetch: vi.fn(),
+}));
+const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const trpcMock = vi.hoisted(() => ({
+  webhookTriggers: {
+    list: { pathFilter: () => ({ queryKey: [['webhookTriggers', 'list']] }) },
+  },
 }));
 
 vi.mock('@shopify/flash-list', () => ({
@@ -85,6 +94,7 @@ vi.mock('@shopify/flash-list', () => ({
     renderItem?: (info: { item: unknown; index: number }) => ReactElement;
     ListHeaderComponent?: ReactNode;
     ListFooterComponent?: ReactNode;
+    contentContainerStyle?: unknown;
     onEndReached?: () => void;
     onEndReachedThreshold?: number;
   }) => {
@@ -94,6 +104,7 @@ vi.mock('@shopify/flash-list', () => ({
       {
         testID: props.testID,
         data,
+        contentContainerStyle: props.contentContainerStyle,
         onEndReached: props.onEndReached,
         onEndReachedThreshold: props.onEndReachedThreshold,
       },
@@ -121,6 +132,10 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => new Proxy({}, { get: () => '#000000' }),
 }));
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh: vi.fn() }));
+vi.mock('@/lib/query/infinite-retention', () => ({
+  reconcileFirstPage: reconcileFirstPageMock,
+}));
+vi.mock('@/lib/trpc', () => ({ useTRPC: () => trpcMock }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => ({
     organizationId: null,
@@ -139,6 +154,8 @@ vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
     refetch: listState.refetch,
     hasNextPage: listState.hasNextPage,
     isFetchingNextPage: listState.isFetchingNextPage,
+    isFetchNextPageError: listState.isFetchNextPageError,
+    isRetentionLimited: listState.isRetentionLimited,
     fetchNextPage: listState.fetchNextPage,
   }),
   useTriggerMutations: () => ({
@@ -204,8 +221,12 @@ afterEach(() => {
   listState.rows = null;
   listState.hasNextPage = false;
   listState.isFetchingNextPage = false;
+  listState.isFetchNextPageError = false;
+  listState.isRetentionLimited = false;
   listState.fetchNextPage.mockClear();
   listState.refetch.mockClear();
+  reconcileFirstPageMock.mockClear();
+  vi.mocked(useRouteForegroundRefresh).mockClear();
   copyWebhookUrl.mockClear();
   router.push.mockClear();
   setActive.mutate.mockClear();
@@ -407,5 +428,70 @@ describe('TriggersListScreen virtualization and pagination', () => {
     const root = await mount();
 
     expect(root.findAll(node => Object.is(node.type, 'ActivityIndicator'))).toHaveLength(1);
+  });
+
+  it('keeps loaded rows on a failed next page and retries from the footer only', async () => {
+    listState.hasNextPage = true;
+    listState.isFetchNextPageError = true;
+    const root = await mount();
+    const [list] = root.findAll(node => Object.is(node.type, 'FlashList'));
+    if (!list) {
+      throw new Error('missing the triggers FlashList');
+    }
+
+    expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toEqual([]);
+    expect(root.findAll(node => Object.is(node.type, 'RowGroupItem'))).toHaveLength(2);
+    act(() => {
+      (list.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).not.toHaveBeenCalled();
+
+    const retryLabel = i18n.t('common.retryLoadingMore');
+    const retry = root
+      .findAll(node => Object.is(node.type, 'Button'))
+      .find(node =>
+        node
+          .findAll(child => Object.is(child.type, TEXT))
+          .some(child => child.props.children === retryLabel)
+      );
+    if (!retry) {
+      throw new Error('missing the next-page retry control');
+    }
+    act(() => {
+      (retry.props.onPress as () => void)();
+    });
+    expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a capped footer when the retained pages hit the bound', async () => {
+    listState.isRetentionLimited = true;
+    const root = await mount();
+    const texts = root.findAll(node => Object.is(node.type, TEXT));
+
+    expect(texts.map(node => node.props.children)).toContain(i18n.t('common.contentTruncated'));
+  });
+
+  it('starts the loaded list at the pending branch top pad', async () => {
+    const root = await mount();
+    const [list] = root.findAll(node => Object.is(node.type, 'FlashList'));
+
+    expect(list?.props.contentContainerStyle).toMatchObject({
+      paddingHorizontal: 14,
+      paddingTop: 10.5,
+    });
+  });
+
+  it('reconciles page one when the route regains foreground', async () => {
+    await mount();
+    const [keys, options] = vi.mocked(useRouteForegroundRefresh).mock.calls[0] ?? [];
+
+    expect(keys).toEqual([[['webhookTriggers']]]);
+    if (!options?.onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
+    }
+    await options.onRefresh();
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(expect.anything(), [
+      ['webhookTriggers', 'list'],
+    ]);
   });
 });

@@ -42,7 +42,10 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@tanstack/react-query', async importOriginal => ({
   ...(await importOriginal<object>()),
   useMutation: () => h.createMutation,
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({
+    invalidateQueries: vi.fn(),
+    getQueryCache: () => ({ findAll: () => [] }),
+  }),
 }));
 
 vi.mock('@/components/ui/dialog', () => ({

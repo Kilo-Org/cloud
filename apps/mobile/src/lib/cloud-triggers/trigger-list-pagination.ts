@@ -5,6 +5,11 @@
  * extra row past the page size to learn whether another page exists without
  * changing the wire shape, then hides that probe row and deduplicates ids across
  * pages (offset paging can overlap when a trigger is added between requests).
+ * Offset paging cannot recover a row that shifts before the cursor because an
+ * earlier trigger was deleted between requests: a deletion moves every later
+ * row back one offset, past the probe row. The procedure's public input is
+ * limit/offset, so the list keeps that contract and accepts the deletion drift;
+ * a keyset cursor would require changing the procedure itself.
  * Kept free of React and React Native so the paging contract is testable in
  * isolation.
  */

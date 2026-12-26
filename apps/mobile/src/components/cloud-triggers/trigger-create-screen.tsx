@@ -33,6 +33,7 @@ import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { deviceTimeZone } from '@/lib/intl-cache';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
 import { TriggerForm } from './trigger-form';
@@ -109,7 +110,7 @@ export function TriggerCreateScreen({ organizationId }: TriggerCreateScreenProps
     }
     try {
       const created = await create.mutateAsync(input);
-      void queryClient.invalidateQueries(trpc.webhookTriggers.list.pathFilter());
+      void reconcileFirstPage(queryClient, trpc.webhookTriggers.list.pathFilter().queryKey);
       if (!attempt.succeed()) {
         return;
       }

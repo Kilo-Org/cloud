@@ -8,8 +8,6 @@ import {
   SESSION_LIVE_ACTIVITY_NAME,
 } from '@kilocode/notifications/schemas';
 
-import { launcherSessionUrl } from '@/lib/launcher-surfaces';
-
 import { glanceableLayoutCopy } from './layout-copy';
 import { refreshSessionLiveActivityCopy, sessionLiveActivityLayout } from './session-live-activity';
 
@@ -294,13 +292,16 @@ describe('session card layout: states', () => {
   });
 
   it('builds the Open link from the baked session prefix', () => {
-    const { banner } = renderWithCopy(glanceableLayoutCopy())({
+    const { banner } = renderWithCopy({
+      ...glanceableLayoutCopy(),
+      sessionUrlPrefix: 'kiloapp:///test-prefix',
+    })({
       ...BASE,
       statusKind: 'needsInput',
       awaitingPermission: false,
     });
     const open = collect(banner).find(item => item.kind === 'Link');
-    expect(open?.props.destination).toBe(launcherSessionUrl('ses_1'));
+    expect(open?.props.destination).toBe('kiloapp:///test-prefix/ses_1');
   });
 
   it('answers a question with the step count and Open', () => {

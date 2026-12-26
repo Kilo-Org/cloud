@@ -14,9 +14,10 @@ vi.mock('@/lib/config', () => ({
   WEB_BASE_URL: 'https://api.example.com',
 }));
 
-const { gatewayAccessToken, getItemAsync } = vi.hoisted(() => ({
+const { gatewayAccessToken, getItemAsync, reportSecureStoreFailure } = vi.hoisted(() => ({
   gatewayAccessToken: vi.fn<(epoch?: number) => Promise<string>>(),
   getItemAsync: vi.fn(),
+  reportSecureStoreFailure: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/uts-api', () => ({
@@ -24,6 +25,7 @@ vi.mock('@/lib/auth/uts-api', () => ({
   gatewayOrigin: () => 'https://api.example.com',
 }));
 vi.mock('expo-secure-store', () => ({ getItemAsync }));
+vi.mock('@/lib/telemetry/secure-store-events', () => ({ reportSecureStoreFailure }));
 
 const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 
@@ -112,6 +114,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   gatewayAccessToken.mockReset();
   getItemAsync.mockReset();
+  reportSecureStoreFailure.mockReset();
   gatewayAccessToken.mockResolvedValue('token-1');
   getItemAsync.mockResolvedValue('org-1');
 });
@@ -236,13 +239,15 @@ describe('requestToolSummaryTranslations', () => {
   });
 
   it('returns one null per text without calling the gateway when the organization read fails', async () => {
-    getItemAsync.mockRejectedValue(new Error('protected data unavailable'));
+    const error = new Error('keychain read failed');
+    getItemAsync.mockRejectedValue(error);
 
     expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
       null,
       null,
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
   });
 
   it('returns one null per text on non-2xx responses', async () => {

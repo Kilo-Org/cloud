@@ -6,6 +6,7 @@ import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 /**
  * The single Kilo gateway entry point for tool-summary translation, one
@@ -241,7 +242,8 @@ export async function requestToolSummaryTranslations({
     organizationId = organizationIdFromStoredSelection(
       await readStoredValue(ORGANIZATION_STORAGE_KEY)
     );
-  } catch {
+  } catch (error) {
+    reportSecureStoreFailure('read', error);
     return nullResults(texts.length);
   }
   // Both reads await a secure store, long enough for a sign-out, a profile

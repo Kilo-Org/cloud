@@ -301,7 +301,7 @@ describe('useKeyBarLayout across mounted terminals', () => {
 
   it('retries a failed initial load when another terminal mounts later', async () => {
     kv.getItem.mockRejectedValueOnce(new Error('locked'));
-    const first = await mount(single);
+    const first = await mount(createElement(Fragment, null, single));
     await flush();
     expect(states[0]?.status).toBe('error');
     expect(kv.getItem).toHaveBeenCalledTimes(1);

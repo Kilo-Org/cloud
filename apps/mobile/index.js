@@ -25,7 +25,10 @@ require('./src/lib/dev-logbox').applyDevLogBoxFilters(LogBox);
 
 if (Platform.OS === 'android') {
   const { registerWidgetTaskHandler } = require('react-native-android-widget');
-  const { registerApproveTask } = require('./src/glanceable-android/approve-task');
+  const {
+    APPROVE_WORKER_TASK_KEY,
+    registerApproveTask,
+  } = require('./src/glanceable-android/approve-task');
 
   registerWidgetTaskHandler(async task => {
     const { handleWidgetTask } = require('./src/glanceable-android/register');
@@ -39,7 +42,7 @@ if (Platform.OS === 'android') {
 
   // The Kotlin approval worker starts this key without a foreground Activity.
   AppRegistry.registerHeadlessTask(
-    'KiloActiveAgentsApprove',
+    APPROVE_WORKER_TASK_KEY,
     () => require('./src/glanceable-android/approve-task').handleApproveTask
   );
 

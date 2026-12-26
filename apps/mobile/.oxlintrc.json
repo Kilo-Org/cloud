@@ -42,6 +42,10 @@
     {
       "name": "mobile-auth-boundary",
       "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
+    },
+    {
+      "name": "mobile-mutation-network-mode",
+      "specifier": "../../tools/oxlint/mobile-mutation-network-mode/index.ts"
     }
   ],
   "options": {
@@ -754,6 +758,31 @@
       "files": ["src/lib/auth/**/*.test.ts", "src/lib/auth/**/*.test.tsx"],
       "rules": {
         "mobile-auth-boundary/require-typed-boundary-error": "off"
+      }
+    },
+    {
+      // These mobile mutation modules already configure offline behavior; the
+      // rule catches a future mutation that drops its explicit networkMode.
+      "files": [
+        "src/components/organization/create-organization-screen.tsx",
+        "src/components/todos/save-draft-as-todo-sheet.tsx",
+        "src/lib/agent-briefing.ts",
+        "src/lib/hooks/use-agent-profile-instruction-mutations.ts",
+        "src/lib/hooks/use-agent-profile-mutations.ts",
+        "src/lib/hooks/use-agent-profile-section-mutations.ts",
+        "src/lib/hooks/use-code-reviewer.ts",
+        "src/lib/hooks/use-config-import-mutations.ts",
+        "src/lib/hooks/use-council-config-save.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/hooks/use-repo-bindings.ts",
+        "src/lib/hooks/use-review-memory.ts",
+        "src/lib/hooks/use-security-findings.ts",
+        "src/lib/hooks/use-security-orphaned-findings.ts",
+        "src/lib/hooks/use-security-remediation.ts",
+        "src/lib/pr-review/merge/use-pr-merge-mutations.ts"
+      ],
+      "rules": {
+        "mobile-mutation-network-mode/require-network-mode": "error"
       }
     }
   ]

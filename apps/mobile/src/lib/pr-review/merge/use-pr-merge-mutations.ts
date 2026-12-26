@@ -51,6 +51,7 @@ import {
 } from '@/lib/pr-review/provider-write-identity';
 import { type ReviewWriteRef, useReviewWriteScope } from '@/lib/pr-review/use-pr-review-mutations';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import {
   assertMergeResult,
   gateMergeResult,
@@ -282,6 +283,7 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
   // a retry from a merge screen that was dismissed and reopened, which is why
   // the key lives in the merge domain's store rather than in this hook.
   return useMutation<MergePullRequestResult, Error, MergeVars>({
+    ...MUTATE_WHILE_OFFLINE,
     mutationFn: async input => {
       const fingerprint = mergeIntentFingerprint(scope, input);
       const operationKey = mergeOperationKey(fingerprint);
@@ -345,6 +347,7 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
 
   return useMutation(
     trpc.githubPrReview.updateBranch.mutationOptions({
+      ...MUTATE_WHILE_OFFLINE,
       onError: (error: { message: string }, vars) => {
         announcingToast.error(error.message);
         // A stale-head rejection still means the head moved; refresh the
@@ -378,6 +381,7 @@ export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
   const { getKey, rotateKey } = useHoistedOperationKey();
 
   return useMutation<AutoMergeOutcome, Error, EnableAutoMergeVars>({
+    ...MUTATE_WHILE_OFFLINE,
     mutationFn: async (vars: EnableAutoMergeVars) => {
       if (scope.ref.platform === 'github') {
         return trpcClient.githubPrReview.enableAutoMerge.mutate(vars as GithubAutoMergeInput);
@@ -431,6 +435,7 @@ export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
   const { getKey, rotateKey } = useHoistedOperationKey();
 
   return useMutation({
+    ...MUTATE_WHILE_OFFLINE,
     mutationFn: async (vars: DisableAutoMergeVars) => {
       if (scope.ref.platform === 'github') {
         return trpcClient.githubPrReview.disableAutoMerge.mutate(

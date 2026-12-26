@@ -5,6 +5,8 @@ const {
   withAndroidStyles,
 } = require('expo/config-plugins');
 const { assignColorValue } = AndroidConfig.Colors;
+const { darkColors, lightColors } = require('../src/lib/hooks/theme-colors.generated.ts');
+const { APP_BACKGROUND_COLOR_NAME } = require('./android-splash-window-background');
 
 /**
  * Pins the Android window background to the app's own theme background while
@@ -16,20 +18,18 @@ const { assignColorValue } = AndroidConfig.Colors;
  * `android:windowBackground` — the AppCompat DayNight default (foreign white
  * in light mode, near-black in dark mode), which is exactly the blank frame a
  * screen capture taken during the rotation records. Pointing the attribute at
- * the same tokens `src/global.css` resolves (`--background`: #FBFAF5 light,
- * #0E0E10 dark, via values-night) makes every such gap render the app's own
- * screen color in both UI modes instead of a foreign blank.
+ * the same tokens `src/global.css` resolves (`--background` light and dark,
+ * via values-night) makes every such gap render the app's own screen color in
+ * both UI modes instead of a foreign blank.
+ *
+ * The colors come from the generated theme tokens (which `assert:colors` pins
+ * to `src/global.css`) and the resource name is shared with the splash plugin's
+ * MainActivity hand-back, so neither can drift from its owner.
  *
  * The splash theme (`Theme.App.SplashScreen`, yellow) is untouched: it only
  * governs the launch frame before `postSplashScreenTheme` (AppTheme) applies.
  */
 
-/** Mirrors src/global.css `--background` (light). */
-const APP_BACKGROUND_LIGHT = '#FBFAF5';
-/** Mirrors src/global.css `--background` (dark, prefers-color-scheme). */
-const APP_BACKGROUND_DARK = '#0E0E10';
-
-const COLOR_NAME = 'app_background';
 const THEME_NAME = 'AppTheme';
 const WINDOW_BACKGROUND_ITEM = 'android:windowBackground';
 
@@ -46,8 +46,8 @@ function setItem(theme, name, value) {
 function withRotationSurfaceColors(config) {
   return withAndroidColors(config, config => {
     assignColorValue(config.modResults, {
-      name: COLOR_NAME,
-      value: APP_BACKGROUND_LIGHT,
+      name: APP_BACKGROUND_COLOR_NAME,
+      value: lightColors.background,
     });
     return config;
   });
@@ -56,8 +56,8 @@ function withRotationSurfaceColors(config) {
 function withRotationSurfaceColorsNight(config) {
   return withAndroidColorsNight(config, config => {
     assignColorValue(config.modResults, {
-      name: COLOR_NAME,
-      value: APP_BACKGROUND_DARK,
+      name: APP_BACKGROUND_COLOR_NAME,
+      value: darkColors.background,
     });
     return config;
   });
@@ -68,7 +68,7 @@ function withRotationSurfaceStyles(config) {
     const themes = config.modResults.resources.style ?? [];
     const appTheme = themes.find(theme => theme.$?.name === THEME_NAME);
     if (appTheme) {
-      setItem(appTheme, WINDOW_BACKGROUND_ITEM, `@color/${COLOR_NAME}`);
+      setItem(appTheme, WINDOW_BACKGROUND_ITEM, `@color/${APP_BACKGROUND_COLOR_NAME}`);
     }
     return config;
   });

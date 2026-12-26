@@ -375,6 +375,14 @@ describe('useDisconnectIntegration audit log refresh', () => {
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [['organizations', 'bitbucket'], { organizationId: 'org_1' }],
     });
+    // Disconnect refreshes the same repository reads as connect, including the
+    // force-fresh list the new session form requests.
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        ['organizations', 'repositories'],
+        { organizationId: 'org_1', forceRefresh: true },
+      ],
+    });
   });
 
   it('reconciles nothing on the audit log for a GitHub disconnect', async () => {

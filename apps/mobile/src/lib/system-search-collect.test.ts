@@ -1,9 +1,11 @@
 /* eslint-disable max-lines -- the collector suites for every source shape share one owned file */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
+import { SECURITY_FINDING_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as RecentPrsModule from '@/lib/pr-review/recent-prs';
+import { AGENT_SESSION_NARROWING_KEYS } from './agent-session-input';
 import {
   clearRecentPrsCollectionCache,
   collectSystemSearchDocuments,
@@ -426,6 +428,70 @@ describe('collectSystemSearchDocuments', () => {
     const { observedSources } = await collectSystemSearchDocuments(client);
 
     expect(observedSources.has('findings:personal')).toBe(true);
+  });
+
+  it('treats every canonical session narrowing key as a narrowed list', async () => {
+    const values: Record<(typeof AGENT_SESSION_NARROWING_KEYS)[number], unknown> = {
+      createdOnPlatform: 'cli',
+      gitUrl: 'acme/api',
+    };
+    const results = await Promise.all(
+      AGENT_SESSION_NARROWING_KEYS.map(async key => {
+        const client = new QueryClient();
+        client.setQueryData(
+          [
+            ['cliSessionsV2', 'list'],
+            {
+              type: 'infinite',
+              input: {
+                organizationId: null,
+                limit: 30,
+                orderBy: 'updated_at',
+                [key]: values[key],
+              },
+            },
+          ],
+          storedSessions
+        );
+
+        const { observedSources } = await collectSystemSearchDocuments(client);
+        return { key, observed: observedSources.has('sessions:personal') };
+      })
+    );
+
+    for (const { key, observed } of results) {
+      expect(observed, key).toBe(false);
+    }
+  });
+
+  it('treats every canonical findings narrowing key as a filtered list', async () => {
+    const values: Record<(typeof SECURITY_FINDING_NARROWING_KEYS)[number], unknown> = {
+      status: 'open',
+      severity: 'critical',
+      outcomeFilter: 'exploitable',
+      repoFullName: 'acme/api',
+      overdue: true,
+    };
+    const results = await Promise.all(
+      SECURITY_FINDING_NARROWING_KEYS.map(async key => {
+        const client = new QueryClient();
+        client.setQueryData(
+          [
+            ['securityAgent', 'listFindings'],
+            { type: 'query' },
+            { sortBy: 'severity_desc', limit: 50, offset: 0, [key]: values[key] },
+          ],
+          findings
+        );
+
+        const { observedSources } = await collectSystemSearchDocuments(client);
+        return { key, observed: observedSources.has('findings:personal') };
+      })
+    );
+
+    for (const { key, observed } of results) {
+      expect(observed, key).toBe(false);
+    }
   });
 
   it('does not claim the sessions scope from a narrowed list', async () => {

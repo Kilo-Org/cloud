@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  AGENT_SESSION_NARROWING_KEYS,
   buildActiveSessionsInput,
   buildAgentSessionListInput,
   buildAgentSessionSearchInput,
@@ -62,6 +63,12 @@ describe('buildAgentSessionListInput', () => {
       gitUrl: ['https://github.com/foo/bar'],
       organizationId: 'org-1',
     });
+  });
+});
+
+describe('AGENT_SESSION_NARROWING_KEYS', () => {
+  it('classifies every narrowing filter field of AgentSessionListInput', () => {
+    expect(AGENT_SESSION_NARROWING_KEYS).toEqual(['createdOnPlatform', 'gitUrl']);
   });
 });
 

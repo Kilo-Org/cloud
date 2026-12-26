@@ -171,6 +171,28 @@ export type SecurityFindingQuery = {
   overdue?: boolean;
 };
 
+// Every filter key on `SecurityFindingQuery` that narrows the returned list to
+// a subset of its scope. The `satisfies` clause makes a new query filter key a
+// compile error until it is classified here, so a consumer deciding whether a
+// cached list enumerates its whole scope cannot silently treat a filtered
+// query as complete.
+const SECURITY_FINDING_NARROWING_KEY_MAP = {
+  status: true,
+  severity: true,
+  outcomeFilter: true,
+  repoFullName: true,
+  overdue: true,
+} as const satisfies Record<
+  Exclude<keyof SecurityFindingQuery, 'sortBy' | 'limit' | 'offset'>,
+  true
+>;
+
+type SecurityFindingNarrowingKey = keyof typeof SECURITY_FINDING_NARROWING_KEY_MAP;
+
+export const SECURITY_FINDING_NARROWING_KEYS: readonly SecurityFindingNarrowingKey[] = Object.keys(
+  SECURITY_FINDING_NARROWING_KEY_MAP
+) as SecurityFindingNarrowingKey[];
+
 export function getNextSecurityFindingsOffset(
   initialOffset: number,
   loadedCount: number,

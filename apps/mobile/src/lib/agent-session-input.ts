@@ -21,6 +21,24 @@ type AgentSessionListInput = {
   organizationId?: string | null;
 };
 
+// Every filter key on `AgentSessionListInput` that narrows the list to a subset
+// of its scope. The `satisfies` clause makes a new list filter key a compile
+// error until it is classified here, so the search index collector never
+// mistakes a filtered list for a full-scope enumeration.
+const AGENT_SESSION_NARROWING_KEY_MAP = {
+  createdOnPlatform: true,
+  gitUrl: true,
+} as const satisfies Record<
+  Exclude<keyof AgentSessionListInput, 'limit' | 'orderBy' | 'includeChildren' | 'organizationId'>,
+  true
+>;
+
+type AgentSessionNarrowingKey = keyof typeof AGENT_SESSION_NARROWING_KEY_MAP;
+
+export const AGENT_SESSION_NARROWING_KEYS: readonly AgentSessionNarrowingKey[] = Object.keys(
+  AGENT_SESSION_NARROWING_KEY_MAP
+) as AgentSessionNarrowingKey[];
+
 const SESSIONS_PAGE_SIZE = 30;
 
 function resolveSortBy(sortBy: AgentSessionSortBy | undefined): AgentSessionSortBy {

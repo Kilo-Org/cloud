@@ -3,18 +3,19 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
   DEPENDABOT_ALERT_STATES,
-  SECURITY_AUTOMATION_MIN_SEVERITIES,
-  SECURITY_FINDING_DB_STATUSES,
-  SECURITY_FINDING_STATUSES,
-  SECURITY_SEVERITIES,
-  SecurityAutomationMinSeveritySchema,
-  SecuritySeveritySchema,
   getNextSecurityFindingsOffset,
   hasActiveSecurityFindingFilters,
   isSecurityFindingDbStatus,
   isSecuritySeverity,
   mapDependabotAlertStateToFindingStatus,
   parseSecurityFindingFilters,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+  SECURITY_FINDING_DB_STATUSES,
+  SECURITY_FINDING_NARROWING_KEYS,
+  SECURITY_FINDING_STATUSES,
+  SECURITY_SEVERITIES,
+  SecurityAutomationMinSeveritySchema,
+  SecuritySeveritySchema,
   selectSecurityFindingOutcome,
   selectSecurityFindingStatus,
   toSecurityFindingParams,
@@ -51,6 +52,18 @@ const STATUS_IMPLYING_OUTCOMES_IN_TEST = [
   'fixed',
   'dismissed',
 ] as const;
+
+describe('SECURITY_FINDING_NARROWING_KEYS', () => {
+  it('classifies every narrowing filter field of SecurityFindingQuery', () => {
+    expect(SECURITY_FINDING_NARROWING_KEYS).toEqual([
+      'status',
+      'severity',
+      'outcomeFilter',
+      'repoFullName',
+      'overdue',
+    ]);
+  });
+});
 
 describe('DEFAULT_SECURITY_FINDING_FILTERS', () => {
   it('opens on open findings, unfiltered otherwise, sorted by severity', () => {

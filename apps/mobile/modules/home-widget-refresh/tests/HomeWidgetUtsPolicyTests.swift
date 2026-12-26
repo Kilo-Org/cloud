@@ -24,6 +24,19 @@
       refreshExpiresAt: nil, refreshLimited: false, now: now, replacementMargin: replacementMargin
     ) == "refused")
 
+    // Renewal marks the persisted grant limited only when the remaining refresh
+    // lifetime falls strictly inside the replacement margin; the exact boundary
+    // is not limited.
+    precondition(HomeWidgetUtsPolicy.refreshLimited(
+      refreshExpiresAt: now + replacementMargin - 1, now: now, replacementMargin: replacementMargin
+    ))
+    precondition(!HomeWidgetUtsPolicy.refreshLimited(
+      refreshExpiresAt: now + replacementMargin, now: now, replacementMargin: replacementMargin
+    ))
+    precondition(!HomeWidgetUtsPolicy.refreshLimited(
+      refreshExpiresAt: now + replacementMargin + 1, now: now, replacementMargin: replacementMargin
+    ))
+
     // Only the UTS child is a credential this client stores or sends.
     precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: true) == "uts")
     precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: false) == "invalid")

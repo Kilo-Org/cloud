@@ -36,6 +36,7 @@ export type CloudMessagePresentation = {
   segments: readonly CloudProjectedSegment[];
   displayTimestamp: number;
   isStreaming: boolean;
+  error?: Extract<StoredMessage['info'], { role: 'assistant' }>['error'];
   deliveryState?: MessageDeliveryState;
   isSending: boolean;
   preparations: readonly PreparationAttempt[];
@@ -53,6 +54,7 @@ export type CloudProjectionInput = {
   messageGroups?: readonly (readonly StoredMessage[])[];
   /** Consecutive-assistant grouping skips user/parent/commit barriers. */
   groupingMode?: 'consecutive-assistant';
+  presentationMode?: 'live' | 'historical';
   isStreaming: boolean;
   pendingMessages?: ReadonlyMap<string, MessageDeliveryState>;
   sendingMessageIds?: ReadonlySet<string>;

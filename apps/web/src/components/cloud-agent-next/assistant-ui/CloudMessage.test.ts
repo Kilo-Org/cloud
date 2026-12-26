@@ -152,4 +152,60 @@ describe('CloudMessage assistant copy text', () => {
     // Invoking the getter performs fresh text accesses rather than returning a precomputed string.
     expect(accesses).toBe(parts.length);
   });
+
+  it('renders only the projected grouped error instead of reading the first source', () => {
+    const first = assistantMessage('assistant-1', []);
+    const last = assistantMessage('assistant-2', []);
+    const groupedError: NonNullable<CloudMessagePresentation['error']> = {
+      name: 'UnknownError',
+      data: { message: 'Grouped failure' },
+    };
+    Object.assign(last.info, { error: groupedError });
+    const failed = {
+      ...presentationFor(first),
+      messageIds: [first.info.id, last.info.id],
+      sources: [first, last],
+      error: groupedError,
+    };
+    const failedHtml = renderToStaticMarkup(
+      React.createElement(
+        CloudPresentationContext.Provider,
+        { value: actions },
+        React.createElement(
+          CloudMessagePresentationContext.Provider,
+          { value: failed },
+          React.createElement(CloudMessage, {})
+        )
+      )
+    );
+    expect(failedHtml).toContain('Grouped failure');
+    expect(failedHtml).toContain('Failed');
+
+    const staleFirst = assistantMessage('assistant-3', []);
+    Object.assign(staleFirst.info, {
+      error: {
+        name: 'UnknownError',
+        data: { message: 'Stale first error' },
+      } satisfies NonNullable<CloudMessagePresentation['error']>,
+    });
+    const cleanLast = assistantMessage('assistant-4', []);
+    const clean = {
+      ...presentationFor(cleanLast),
+      messageIds: [staleFirst.info.id, cleanLast.info.id],
+      sources: [staleFirst, cleanLast],
+    };
+    const cleanHtml = renderToStaticMarkup(
+      React.createElement(
+        CloudPresentationContext.Provider,
+        { value: actions },
+        React.createElement(
+          CloudMessagePresentationContext.Provider,
+          { value: clean },
+          React.createElement(CloudMessage, {})
+        )
+      )
+    );
+    expect(cleanHtml).not.toContain('Stale first error');
+    expect(cleanHtml).not.toContain('Failed');
+  });
 });

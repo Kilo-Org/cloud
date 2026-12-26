@@ -86,12 +86,16 @@ function projectPart(part: Part, streaming: boolean): ContentPart {
   }
 }
 
-function messageStatus(last: StoredMessage, streaming: boolean): ThreadMessageLike['status'] {
+function messageStatus(
+  last: StoredMessage,
+  streaming: boolean,
+  error: Extract<StoredMessage['info'], { role: 'assistant' }>['error']
+): ThreadMessageLike['status'] {
   if (last.info.role !== 'assistant') return undefined;
-  if (last.info.error) {
+  if (error) {
     return {
       type: 'incomplete',
-      reason: isAssistantInterruptError(last.info.error) ? 'cancelled' : 'error',
+      reason: isAssistantInterruptError(error) ? 'cancelled' : 'error',
     };
   }
   return streaming ? { type: 'running' } : { type: 'complete', reason: 'stop' };
@@ -145,6 +149,7 @@ export function createCloudMessageProjector(options?: {
   let previousHasDuplicateIds = false;
   let previousHadExplicitGroups = false;
   let previousGroupingMode: CloudProjectionInput['groupingMode'];
+  let previousPresentationMode: NonNullable<CloudProjectionInput['presentationMode']> = 'live';
   let previousIsStreaming = false;
   let previousPreparations: ReadonlyMap<string, readonly PreparationAttempt[]> = noPreparations;
   let previousCommits: ReadonlyMap<string, readonly SessionCommit[]> = noCommits;
@@ -155,6 +160,9 @@ export function createCloudMessageProjector(options?: {
 
   return (input: CloudProjectionInput): readonly CloudProjectedMessage[] => {
     const groupingMode = input.groupingMode ?? defaultGroupingMode;
+    const presentationMode = input.presentationMode ?? 'live';
+    const segmentMode = presentationMode === 'historical' ? 'shared' : 'live';
+    const modeChanged = hasPrevious && presentationMode !== previousPresentationMode;
     const preparations = input.preparationByMessageId ?? noPreparations;
     const commits = input.commitsAfterMessage ?? noCommits;
     const pending = input.pendingMessages ?? noPending;
@@ -171,6 +179,7 @@ export function createCloudMessageProjector(options?: {
         throw new Error('Cannot project an empty message group');
       }
       const streaming = input.isStreaming && isMessageStreaming(last);
+      const error = isAssistantMessage(last.info) ? last.info.error : undefined;
       const deliveryState = pending.get(first.info.id);
       const isSending = sending.has(first.info.id);
       const anchoredPreparations = preparations.get(first.info.id) ?? emptyPreparations;
@@ -181,6 +190,8 @@ export function createCloudMessageProjector(options?: {
         old &&
         sameSources(old.sources, sources) &&
         old.isStreaming === streaming &&
+        old.error === error &&
+        !modeChanged &&
         old.deliveryState === deliveryState &&
         old.isSending === isSending &&
         old.preparations === anchoredPreparations &&
@@ -201,10 +212,10 @@ export function createCloudMessageProjector(options?: {
       const visible =
         first.info.role === 'assistant' ? getVisibleAssistantParts(sourceParts) : sourceParts;
       const visiblePartIndices = new Map(visible.map((part, index) => [part, index]));
-      const segments = groupAssistantParts(visible, 'live');
+      const segments = groupAssistantParts(visible, segmentMode);
       const segmentIds = reconcileGroupIdentities(
         segments.map(segment => segment.parts.map(part => part.id)),
-        old?.segments.map(segment => ({
+        (modeChanged ? [] : old?.segments)?.map(segment => ({
           id: segment.id,
           itemIds: segment.parts.map(part => part.id),
         })) ?? []
@@ -225,7 +236,10 @@ export function createCloudMessageProjector(options?: {
             return index;
           });
           if (segment.type === 'chat') return { ...segment, id, partIndices };
-          const activePart = streaming ? segment.parts.findLast(isPartStreaming) : undefined;
+          const activePart =
+            segmentMode === 'live' && streaming
+              ? segment.parts.findLast(isPartStreaming)
+              : undefined;
           const working = activePart !== undefined;
           const summary = working ? summarizeAgentWork(segment.parts, true) : segment.summary;
           return {
@@ -244,6 +258,7 @@ export function createCloudMessageProjector(options?: {
         }),
         displayTimestamp: last.info.time.created,
         isStreaming: streaming,
+        ...(error !== undefined ? { error } : {}),
         deliveryState,
         isSending,
         preparations: anchoredPreparations,
@@ -264,7 +279,7 @@ export function createCloudMessageProjector(options?: {
           role: first.info.role,
           createdAt: new Date(last.info.time.created),
           content,
-          status: messageStatus(last, streaming),
+          status: messageStatus(last, streaming, error),
           metadata: { custom: { cloud: presentation } },
         },
       };
@@ -334,6 +349,7 @@ export function createCloudMessageProjector(options?: {
       previousHasDuplicateIds = hasDuplicateIds;
       previousHadExplicitGroups = input.messageGroups !== undefined;
       previousGroupingMode = groupingMode;
+      previousPresentationMode = presentationMode;
       previousIsStreaming = input.isStreaming;
       previousPreparations = preparations;
       previousCommits = commits;
@@ -348,6 +364,7 @@ export function createCloudMessageProjector(options?: {
       previousHadExplicitGroups ||
       input.messageGroups !== undefined ||
       groupingMode !== previousGroupingMode ||
+      presentationMode !== previousPresentationMode ||
       !sameLookup(preparations, previousPreparations) ||
       !sameLookup(commits, previousCommits) ||
       input.isStreaming !== previousIsStreaming ||

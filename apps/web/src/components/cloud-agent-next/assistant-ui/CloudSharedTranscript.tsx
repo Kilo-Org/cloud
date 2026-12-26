@@ -3,10 +3,7 @@ import React from 'react';
 
 import { MessagePrimitive } from '@assistant-ui/react';
 import { isCompactionPart, type StoredMessage } from '../types';
-import {
-  groupAssistantParts,
-  readKiloV1BackgroundTaskResult,
-} from '../shared-transcript-presentation';
+import { readKiloV1BackgroundTaskResult } from '../shared-transcript-presentation';
 import { BackgroundResultCard } from '../BackgroundResultCard';
 import { CloudMessage } from './CloudMessage';
 import { CloudMessagePartByIndex } from './CloudMessageParts';
@@ -28,8 +25,7 @@ const SharedMessage = React.memo(function SharedMessage() {
     );
   }
   if (parts.some(isCompactionPart)) return <CloudMessage />;
-  const indices = new Map(presentation.visibleParts.map((part, index) => [part, index]));
-  const segments = groupAssistantParts(parts);
+  const segments = presentation.segments;
   if (segments.length === 0) return null;
   return (
     <MessagePrimitive.Root
@@ -40,25 +36,21 @@ const SharedMessage = React.memo(function SharedMessage() {
       {presentation.messageIds.slice(1).map(id => (
         <span key={id} data-message-id={id} aria-hidden="true" />
       ))}
-      {segments.map((segment, index) => {
-        const projectedIndices = segment.parts.flatMap(part => {
-          const value = indices.get(part);
-          return value === undefined ? [] : [value];
-        });
-        return segment.type === 'chat' ? (
-          <div key={index} className="space-y-2">
-            {projectedIndices.map(partIndex => (
+      {segments.map(segment =>
+        segment.type === 'chat' ? (
+          <div key={segment.id} className="space-y-2">
+            {segment.partIndices.map(partIndex => (
               <CloudMessagePartByIndex key={partIndex} index={partIndex} />
             ))}
           </div>
         ) : (
-          <AgentWorkGroup key={index} summary={segment.summary}>
-            {projectedIndices.map(partIndex => (
+          <AgentWorkGroup key={segment.id} summary={segment.summary}>
+            {segment.partIndices.map(partIndex => (
               <CloudMessagePartByIndex key={partIndex} index={partIndex} />
             ))}
           </AgentWorkGroup>
-        );
-      })}
+        )
+      )}
     </MessagePrimitive.Root>
   );
 });

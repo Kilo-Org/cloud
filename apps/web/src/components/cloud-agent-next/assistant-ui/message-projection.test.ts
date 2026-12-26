@@ -654,6 +654,84 @@ it('projects streaming tool activity and working summaries for agent-work segmen
   ]);
 });
 
+it('derives grouped assistant error and status from the last source message', () => {
+  const failedFirst = assistant(
+    'failed-first',
+    { error: { name: 'UnknownError', data: { message: 'Provider failed' } } },
+    [text('p1', 'failed-first')]
+  );
+  const cleanLast = assistant('clean-last', {}, [text('p2', 'clean-last')]);
+  const [cleanRow] = createCloudMessageProjector()({
+    messages: [failedFirst, cleanLast],
+    messageGroups: [[failedFirst, cleanLast]],
+    isStreaming: false,
+  });
+  expect(cleanRow.presentation.error).toBeUndefined();
+  expect(cleanRow.message.status).toEqual({ type: 'complete', reason: 'stop' });
+
+  const cleanFirst = assistant('clean-first', {}, [text('p3', 'clean-first')]);
+  const abortedLast = assistant(
+    'aborted-last',
+    { error: { name: 'MessageAbortedError', data: { message: 'Cancelled' } } },
+    [text('p4', 'aborted-last')]
+  );
+  const [abortedRow] = createCloudMessageProjector()({
+    messages: [cleanFirst, abortedLast],
+    messageGroups: [[cleanFirst, abortedLast]],
+    isStreaming: false,
+  });
+  expect(abortedRow.presentation.error).toEqual(abortedLast.info.error);
+  expect(abortedRow.message.status).toEqual({ type: 'incomplete', reason: 'cancelled' });
+});
+
+it('projects historical shared segments without live activity and recomputes on mode changes', () => {
+  const project = createCloudMessageProjector();
+  const progress: TextPart = {
+    id: 'progress',
+    type: 'text',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    text: 'Initializing snapshot...',
+    synthetic: true,
+  };
+  const runningTool: ToolPart = {
+    id: 'running-tool',
+    type: 'tool',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    callID: 'call-running',
+    tool: 'bash',
+    state: { status: 'running', input: { command: 'ls -la' }, time: { start: 1 } },
+  };
+  const source = assistant('a', { time: { created: 1 } }, [progress, runningTool]);
+  const live = project({ messages: [source], isStreaming: true })[0];
+  expect(live.presentation.segments.map(segment => segment.type)).toEqual(['chat', 'agent-work']);
+  const liveWork = live.presentation.segments[1];
+  if (liveWork?.type !== 'agent-work') throw new Error('Expected live agent-work segment');
+  expect(liveWork).toMatchObject({ working: true, activity: 'bash: ls -la' });
+
+  const historical = project({
+    messages: [source],
+    isStreaming: true,
+    presentationMode: 'historical',
+  })[0];
+  expect(historical).not.toBe(live);
+  expect(historical.presentation.segments.map(segment => segment.type)).toEqual(['agent-work']);
+  const historicalWork = historical.presentation.segments[0];
+  if (historicalWork?.type !== 'agent-work') {
+    throw new Error('Expected historical agent-work segment');
+  }
+  expect(historicalWork).toMatchObject({ working: false, summary: '1 tool call' });
+  expect(historicalWork.activity).toBeUndefined();
+
+  const liveAgain = project({ messages: [source], isStreaming: true, presentationMode: 'live' })[0];
+  expect(liveAgain).not.toBe(historical);
+  expect(liveAgain.presentation.segments.map(segment => segment.type)).toEqual([
+    'chat',
+    'agent-work',
+  ]);
+});
+
 it('projects streaming reasoning as thinking activity with working summary', () => {
   const hiddenStep: Part = {
     id: 'step',

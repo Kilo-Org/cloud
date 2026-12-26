@@ -91,11 +91,12 @@ alone selects no web test run. A neutral file that alone matches the web-test
 gate filter keeps full mode beside a web source, neutral files outside that
 filter stay related with the file-reading guard suites in `web_test_files`, and
 graph-verified web-disjoint workspaces remain ignored because web Jest does not
-read them. The cloud-agent-next targeted mode similarly runs only the named
-leaf test files beside files in its graph-verified disjoint workspaces; any
-other file fails closed to the full mode. Narrow test modes do not combine, so
-a one-component web entry followed by a `services/cloud-agent-next` entry runs
-all web shards.
+read them. Neutral files that web Jest declares as inputs are in the web-test
+gate filter, and a test keeps the two lists in step. The cloud-agent-next
+targeted mode similarly runs only the named leaf test files beside files in its
+graph-verified disjoint workspaces; any other file fails closed to the full
+mode. Narrow test modes do not combine, so a one-component web entry followed
+by a `services/cloud-agent-next` entry runs all web shards.
 
 ## Aggregators
 

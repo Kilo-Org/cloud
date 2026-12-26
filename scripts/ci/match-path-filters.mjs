@@ -66,7 +66,6 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'apps/web/src/lib/cloud-agent-next/websocket-manager.test.ts',
   'apps/web/src/lib/cron-auth.test.ts',
   'apps/web/src/lib/email-literal-guardrail.test.ts',
-  'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
   'apps/web/src/lib/kfactory/route-layout.test.ts',
   'apps/web/src/lib/spend-writer-audit.test.ts',
   'apps/web/src/lib/auth/kilo-token-signing-boundary.test.ts',
@@ -77,7 +76,6 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
   'apps/web/src/routers/admin/support-access-router.test.ts',
   'apps/web/src/routers/trpc-parity-manifest.test.ts',
-  'apps/web/src/scripts/mcp-catalog/skill.test.ts',
   'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];

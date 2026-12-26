@@ -1889,6 +1889,8 @@ test('main pushes seed the tRPC declaration cache without gating anything', () =
   // group that could cancel or replace another push's seed.
   assert.deepEqual(seed.on, { push: { branches: ['main'] } });
   assert.equal(seed.concurrency, undefined);
+  assert.equal(seed.jobs['seed-trpc-declarations'].concurrency, undefined);
+  assert.doesNotMatch(JSON.stringify(seed), /secrets\./, 'the seed reads no secret');
 
   assert.deepEqual(seed.permissions, { contents: 'read' });
   const job = seed.jobs['seed-trpc-declarations'];

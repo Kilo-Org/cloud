@@ -8,7 +8,7 @@ name: Seed tRPC declarations
 # A failed seed therefore raises no alert; readers then build as before.
 # To remove it, delete this file, drop its name from notify-main-failure.yml
 # and from services/sts/test/worker/cloud-workflow-files.ts, and delete its
-# test in scripts/typecheck-ci.test.mjs.
+# test and its entry in the workflow list in scripts/typecheck-ci.test.mjs.
 
 on:
   push:

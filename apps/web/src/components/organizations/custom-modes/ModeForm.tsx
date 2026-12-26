@@ -26,10 +26,7 @@ import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { Save, FileText } from 'lucide-react';
 import { useModeTemplates } from './useModeTemplates';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
-import {
-  isOrganizationAutoTargetModel,
-  isOrganizationCustomRouterTarget,
-} from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import { isOrganizationAutoRouteEligible } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   MODE_TOOL_GROUPS,
   type ModeToolGroup,
@@ -170,18 +167,9 @@ export function ModeForm({
   } = useModelSelectorList(organizationId, isDefaultModelConfigEnabled && canSetDefaultModel);
   const modelOptions = useMemo(
     () =>
-      (modelsData?.data || []).filter(model => {
-        if (model.isCustomLlm) {
-          return false;
-        }
-        if (isOrganizationCustomRouterTarget(model.id)) {
-          return true;
-        }
-        if (model.id.startsWith('kilo-auto/')) {
-          return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
-        }
-        return true;
-      }),
+      (modelsData?.data || []).filter(model =>
+        isOrganizationAutoRouteEligible(model, hasActiveModelPolicy)
+      ),
     [hasActiveModelPolicy, modelsData?.data]
   );
   const hasCurrentDefaultModelOption =

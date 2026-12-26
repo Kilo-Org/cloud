@@ -34,8 +34,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   hasActiveOrganizationModelPolicy,
-  isOrganizationAutoTargetModel,
-  isOrganizationCustomRouterTarget,
+  isOrganizationAutoRouteEligible,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
@@ -196,14 +195,7 @@ export function DefaultModelDialog({
   );
   const autoTargetModels = useMemo(
     () =>
-      availableModels.filter(model => {
-        if (model.isCustomLlm) return false;
-        if (isOrganizationCustomRouterTarget(model.id)) return true;
-        if (model.id.startsWith('kilo-auto/')) {
-          return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
-        }
-        return true;
-      }),
+      availableModels.filter(model => isOrganizationAutoRouteEligible(model, hasActiveModelPolicy)),
     [availableModels, hasActiveModelPolicy]
   );
   const defaultAutoFallback = hasActiveModelPolicy ? '' : KILO_AUTO_BALANCED_MODEL.id;

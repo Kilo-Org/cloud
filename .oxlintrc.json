@@ -31,6 +31,10 @@
     {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "trpc-error-envelope",
+      "specifier": "./tools/oxlint/trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -359,6 +363,29 @@
       ],
       "rules": {
         "no-abort-signal-timeout/no-abort-signal-timeout": "error"
+      }
+    },
+    {
+      // Shared observability and cloud-agent-next error classifiers must read
+      // tRPC client errors through the dual-envelope helpers instead of direct
+      // `.data` or `.shape.data` reads. Tests and fixtures exercise invalid
+      // shapes and stay outside this rule.
+      "files": [
+        "packages/web-shared/src/lib/observability/**/*.ts",
+        "apps/web/src/lib/cloud-agent-next/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "trpc-error-envelope/require-shape-aware-reader": "error"
       }
     },
     {

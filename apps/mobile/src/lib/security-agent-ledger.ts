@@ -83,6 +83,24 @@ class SecurityMutationError extends Error {
   }
 }
 
+const abortedSecuritySyncWrites = new WeakSet<Error>();
+
+/**
+ * Signals that a security mutation was aborted before dispatch because its
+ * outbox write was fenced off as stale (auth transition or store reset). The
+ * surfaces treat it as silence, not a failure.
+ */
+export function createSecuritySyncWriteAbortedError(): Error {
+  const error = new Error('Security sync aborted before dispatch');
+  error.name = 'SecuritySyncWriteAbortedError';
+  abortedSecuritySyncWrites.add(error);
+  return error;
+}
+
+export function isSecuritySyncWriteAborted(error: unknown): boolean {
+  return error instanceof Error && abortedSecuritySyncWrites.has(error);
+}
+
 /**
  * Card copy for a reconcile-first sync row: a crash mid-sync left the outcome
  * uncertain, so the card offers a same-key reconcile retry instead of a blind

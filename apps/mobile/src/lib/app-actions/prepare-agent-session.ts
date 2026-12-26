@@ -87,6 +87,11 @@ type SafeRetryRowInput = {
   input: unknown;
 };
 
+/** Outcome of persisting the safe-retry row before the prepare mutate. */
+export type SafeRetryWriteResult =
+  | { ok: true; operationKey: string }
+  | { ok: false; reason: 'stale' | 'unreadable' };
+
 /** The caller-owned pieces `prepareAgentSession` needs. */
 export type PrepareAgentSessionDeps = {
   /** One key per submit intent; the in-app creators hoist it, the action path mints it. */
@@ -94,7 +99,14 @@ export type PrepareAgentSessionDeps = {
   /** Ends the current intent so the next submit mints a fresh key. */
   rotateKey: () => void;
   getStoredOperationKey: (fingerprint: string) => string | null;
-  writeSafeRetry: (row: SafeRetryRowInput) => Promise<void>;
+  /**
+   * Persists the safe-retry row and resolves the `operationKey` the row owns
+   * (the stored key when another writer persisted one first, so the wire POST
+   * must carry it). A stale outcome (the auth epoch or store moved while it
+   * waited) aborts silently; an unreadable outcome (durable read failure while
+   * the account is still valid) refuses with `outbox-unreadable`.
+   */
+  writeSafeRetry: (row: SafeRetryRowInput) => Promise<SafeRetryWriteResult>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
   /**
    * Resolves after the launch load settled. `false` means the stored rows
@@ -240,7 +252,7 @@ export async function prepareAgentSession(
   }
   operationKey ??= deps.getKey(fingerprint);
 
-  const body = prepareSessionBody(input, operationKey);
+  let body = prepareSessionBody(input, operationKey);
   try {
     // Persist the safe-retry row BEFORE the mutate so a crash mid-flight
     // reuses the same key on relaunch instead of minting a duplicate. The
@@ -250,9 +262,28 @@ export async function prepareAgentSession(
     if (isStale()) {
       return aborted();
     }
-    await deps.writeSafeRetry({ operationKey, fingerprint, input: body });
+    const persisted = await deps.writeSafeRetry({ operationKey, fingerprint, input: body });
     if (isStale()) {
       return aborted();
+    }
+    if (!persisted.ok) {
+      if (persisted.reason === 'stale') {
+        return aborted();
+      }
+      return {
+        ok: false,
+        reason: 'outbox-unreadable',
+        retryable: false,
+        message: i18n.t('agentChat.newSession.couldNotReadPendingSessions'),
+        trialRefusal: false,
+      };
+    }
+    // Another writer may have persisted a safe-retry row for this fingerprint
+    // first; the outbox preserved that row's key, so the request must send the
+    // row's own key instead of the fresh in-memory one.
+    if (persisted.operationKey !== operationKey) {
+      operationKey = persisted.operationKey;
+      body = prepareSessionBody(input, operationKey);
     }
     if (legacyRowToDrop !== null) {
       await deps.removeOutboxRow(legacyRowToDrop);

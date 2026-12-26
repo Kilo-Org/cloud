@@ -8,6 +8,7 @@ import {
   getMutationOutboxSnapshot,
   getStoredMutationOutboxKey,
   type OutboxRowInput,
+  type OutboxWriteResult,
   refreshMutationOutbox,
   removeMutationOutboxRow,
   subscribeMutationOutbox,
@@ -45,7 +46,11 @@ export type { OutboxRowInput };
  *   taxonomy. `never-replay` has no write helper and is never enqueued.
  * - Both write helpers preserve an existing stored row's `operationKey` for the
  *   same fingerprint: a fresh in-memory key must never overwrite it, including
- *   a row another mounted instance wrote.
+ *   a row another mounted instance wrote. Both return the write outcome: an
+ *   `ok` result carries the row's resolved `operationKey` so the caller sends
+ *   that key on the wire, while `stale` (an auth transition or store reset
+ *   skipped the write) means abort silently and `unreadable` means the durable
+ *   key read failed so the caller must report a failure.
  * - `writeReconcileFirst` requires a `scope` so a dashboard can filter
  *   `needsReconcile` to its own scope.
  * - `needsReconcile` surfaces the `reconcile-first` rows that must show a card
@@ -110,18 +115,24 @@ export function useMutationOutbox() {
   }, [isLoading, userId]);
 
   const waitForIdentity = useCallback((): Promise<boolean> => {
+    // Read through a helper so TypeScript does not narrow a ref's `.current`
+    // across awaits: the cleanup can flip it while this wait is pending.
+    const isMounted = (): boolean => mountedRef.current;
     async function wait(): Promise<boolean> {
+      if (!isMounted()) {
+        return false;
+      }
       if (!identityRef.current.isLoading) {
-        return mountedRef.current;
+        return true;
       }
       await new Promise<void>(resolve => {
-        if (!identityRef.current.isLoading) {
+        if (!isMounted() || !identityRef.current.isLoading) {
           resolve();
           return;
         }
         identityWaitersRef.current.push(resolve);
       });
-      if (!mountedRef.current) {
+      if (!isMounted()) {
         return false;
       }
       return wait();
@@ -140,31 +151,56 @@ export function useMutationOutbox() {
     return whenMutationOutboxLoaded(settledUserId);
   }, [waitForIdentity]);
 
+  // Keep a known render-time user as the target: an async callback captured
+  // under account A must never retarget account B after a switch. Only a
+  // callback captured before identity settled falls back to the settled ref.
+  const resolveTargetUserId = useCallback((): string | undefined => {
+    const identity = identityRef.current;
+    if (identity.isLoading) {
+      return undefined;
+    }
+    return userId ?? identity.userId;
+  }, [userId]);
+
   const getStoredOperationKey = useCallback(
-    (fingerprint: string): string | null => getStoredMutationOutboxKey(userId, fingerprint),
-    [userId]
+    (fingerprint: string): string | null => {
+      const targetUserId = resolveTargetUserId();
+      if (!targetUserId) {
+        return null;
+      }
+      return getStoredMutationOutboxKey(targetUserId, fingerprint);
+    },
+    [resolveTargetUserId]
   );
 
   const writeSafeRetry = useCallback(
-    async (row: OutboxRowInput): Promise<void> => {
-      await writeMutationOutboxSafeRetry(userId, row);
+    (row: OutboxRowInput): Promise<OutboxWriteResult> => {
+      if (identityRef.current.isLoading) {
+        return Promise.resolve({ ok: false, reason: 'stale' });
+      }
+      return writeMutationOutboxSafeRetry(resolveTargetUserId(), row);
     },
-    [userId]
+    [resolveTargetUserId]
   );
 
   const writeReconcileFirst = useCallback(
-    (row: OutboxRowInput & { scope: string }): Promise<string> =>
-      writeMutationOutboxReconcileFirst(userId, row),
-    [userId]
+    (row: OutboxRowInput & { scope: string }): Promise<OutboxWriteResult> => {
+      if (identityRef.current.isLoading) {
+        return Promise.resolve({ ok: false, reason: 'stale' });
+      }
+      return writeMutationOutboxReconcileFirst(resolveTargetUserId(), row);
+    },
+    [resolveTargetUserId]
   );
 
   const remove = useCallback(
-    (fingerprint: string): Promise<boolean> => removeMutationOutboxRow(userId, fingerprint),
-    [userId]
+    (fingerprint: string): Promise<boolean> =>
+      removeMutationOutboxRow(resolveTargetUserId(), fingerprint),
+    [resolveTargetUserId]
   );
 
   const refresh = useCallback(() => {
-    if (isLoading || !userId) {
+    if (!mountedRef.current || isLoading || !userId) {
       return;
     }
     refreshMutationOutbox(userId);

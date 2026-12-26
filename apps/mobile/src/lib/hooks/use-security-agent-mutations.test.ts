@@ -25,10 +25,12 @@ import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import type * as ReactQuery from '@tanstack/react-query';
 import type * as ReactI18nextModule from 'react-i18next';
 
+import { i18n } from '@/i18n';
 import type * as OperationKeyModule from '@/lib/operation-key';
 import {
   isSecuritySyncInProgress,
   isSecuritySyncRetryable,
+  isSecuritySyncWriteAborted,
   localizedSecurityMarkerMessage,
   mapSecurityDismissOperationError,
   mapSecuritySyncOperationError,
@@ -80,7 +82,13 @@ vi.mock('@/lib/operation-key', async importOriginal => {
 });
 
 const outboxMock = vi.hoisted(() => ({
-  writeReconcileFirst: vi.fn(async (row: { operationKey: string }) => row.operationKey),
+  writeReconcileFirst: vi.fn(
+    async (row: {
+      operationKey: string;
+    }): Promise<
+      { ok: true; operationKey: string } | { ok: false; reason: 'stale' | 'unreadable' }
+    > => ({ ok: true, operationKey: row.operationKey })
+  ),
   remove: vi.fn(async (): Promise<void> => undefined),
   whenLoaded: vi.fn(async (): Promise<boolean> => true),
 }));
@@ -247,9 +255,10 @@ describe('useTriggerSecuritySync (P1-A-08e wiring)', () => {
     hoistedKeys.getKey.mockClear();
     hoistedKeys.rotateKey.mockClear();
     outboxMock.writeReconcileFirst.mockReset();
-    outboxMock.writeReconcileFirst.mockImplementation(
-      async (row: { operationKey: string }) => row.operationKey
-    );
+    outboxMock.writeReconcileFirst.mockImplementation(async (row: { operationKey: string }) => ({
+      ok: true,
+      operationKey: row.operationKey,
+    }));
     outboxMock.remove.mockReset();
     outboxMock.remove.mockResolvedValue(undefined);
     outboxMock.whenLoaded.mockReset();
@@ -440,7 +449,7 @@ describe('useTriggerSecuritySync (P1-A-08e wiring)', () => {
     });
     outboxMock.writeReconcileFirst.mockImplementation(async (row: { operationKey: string }) => {
       order.push('writeReconcileFirst');
-      return row.operationKey;
+      return { ok: true, operationKey: row.operationKey };
     });
     personalTriggerSyncMutateMock.mockResolvedValueOnce({ success: true, commandId: 'cmd-1' });
     useTriggerSecuritySync('personal');
@@ -448,6 +457,36 @@ describe('useTriggerSecuritySync (P1-A-08e wiring)', () => {
     await lastCapturedOptions?.mutationFn?.({ repoFullName: 'kilo/repo' });
 
     expect(order).toEqual(['whenLoaded', 'writeReconcileFirst']);
+  });
+
+  it('reports an unreadable outbox when the reconcile-first read fails', async () => {
+    outboxMock.writeReconcileFirst.mockResolvedValue({ ok: false, reason: 'unreadable' });
+    useTriggerSecuritySync('personal');
+
+    await expect(
+      lastCapturedOptions?.mutationFn?.({ repoFullName: 'kilo/repo' })
+    ).rejects.toMatchObject({
+      message: i18n.t('securityAgent.mutations.couldNotReadPendingSyncs'),
+    });
+    expect(personalTriggerSyncMutateMock).not.toHaveBeenCalled();
+    expect(hoistedKeys.rotateKey).not.toHaveBeenCalled();
+  });
+
+  it('aborts silently when the reconcile-first write is skipped as stale', async () => {
+    outboxMock.writeReconcileFirst.mockResolvedValue({ ok: false, reason: 'stale' });
+    useTriggerSecuritySync('personal');
+
+    let rejection: unknown = null;
+    try {
+      await lastCapturedOptions?.mutationFn?.({ repoFullName: 'kilo/repo' });
+    } catch (error) {
+      rejection = error;
+    }
+
+    expect(isSecuritySyncWriteAborted(rejection)).toBe(true);
+    expect(personalTriggerSyncMutateMock).not.toHaveBeenCalled();
+    lastCapturedOptions?.onError?.(rejection);
+    expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
   it('keeps the reconcile-first row on a retryable (ambiguous) failure', async () => {

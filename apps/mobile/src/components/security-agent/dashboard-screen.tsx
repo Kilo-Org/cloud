@@ -53,6 +53,7 @@ import {
 import {
   isSecuritySyncInProgress,
   isSecuritySyncRetryable,
+  isSecuritySyncWriteAborted,
   isSecurityTrialRefusal,
   isSecurityTrialRefusalCopyKey,
   securitySyncPreconditionFor,
@@ -609,7 +610,8 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
 
   // A non-retryable sync outcome ended the intent, so both sync controls
   // disable and the inline copy below explains the state.
-  const syncFailure = triggerSync.error ?? lastSyncAttempt?.error ?? null;
+  const rawSyncFailure = triggerSync.error ?? lastSyncAttempt?.error ?? null;
+  const syncFailure = isSecuritySyncWriteAborted(rawSyncFailure) ? null : rawSyncFailure;
   const syncPrecondition = securitySyncPreconditionFor(syncFailure);
   const syncBlocked = syncFailure !== null && !isSecuritySyncRetryable(syncFailure);
   // A sync outlives the request that started it. `syncWatch` marks a submit whose

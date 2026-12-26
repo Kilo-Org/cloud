@@ -117,7 +117,7 @@ export function publishOutboxSnapshot(state: UserOutboxState, next: MutationOutb
   }
 }
 
-export function releaseOutboxWaiters(state: UserOutboxState): void {
+function releaseOutboxWaiters(state: UserOutboxState): void {
   const waiters = [...state.waiters];
   state.waiters.clear();
   for (const resolve of waiters) {

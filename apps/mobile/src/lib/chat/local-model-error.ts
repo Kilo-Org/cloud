@@ -29,6 +29,11 @@ const LOCAL_ERROR_KEYS = {
   checkFailed: 'modelChat.localModels.reasons.checkFailed',
 } as const satisfies Record<LocalModelProblem, string>;
 
+/** The catalog key for a problem class's fixed copy. */
+export function localModelProblemKey(problem: LocalModelProblem): string {
+  return LOCAL_ERROR_KEYS[problem];
+}
+
 /** An on-device model refused or failed a request. It is never a reason to route elsewhere. */
 export class LocalModelError extends Error {
   readonly problem: LocalModelProblem;

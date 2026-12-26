@@ -17,6 +17,7 @@ import {
   captureTelemetry,
   TELEMETRY_DESCRIPTION_KEY,
   type TelemetryDescription,
+  TelemetryDescriptionSchema,
 } from '@/lib/telemetry/error-sink';
 import { isTransportFailure } from '@/lib/telemetry/network-errors';
 import { fingerprintMessage } from '@/lib/telemetry/sentry-scrub';
@@ -34,17 +35,6 @@ const REQUEST_DEADLINE_ERROR_NAME = 'RequestDeadlineError';
 const NamedErrorSchema = z.looseObject({ name: z.string() });
 const StringValueSchema = z.string();
 const JsonTextSchema = z.string();
-
-// The self-description a typed domain error carries. Validated before use so a
-// hostile or half-built value can never reach the Sentry options.
-const TelemetryDescriptionSchema = z.looseObject({
-  fingerprint: z.array(z.string()).min(1),
-  level: z.enum(['warning', 'error']).optional(),
-  report: z.enum(['event', 'none']).optional(),
-  tags: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  contexts: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
-  extra: z.record(z.string(), z.unknown()).optional(),
-});
 
 const DeclaredTelemetrySchema = z.looseObject({
   [TELEMETRY_DESCRIPTION_KEY]: TelemetryDescriptionSchema,

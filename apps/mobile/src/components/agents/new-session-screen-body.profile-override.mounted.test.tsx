@@ -304,7 +304,7 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
   useSinglePushRoute: () => vi.fn(),
 }));
 
-vi.mock('@/lib/hooks/use-session-model-options', () => ({
+vi.mock('@kilocode/cloud-agent-sdk/session-model-options', () => ({
   createRemoteModelOverride: () => null,
 }));
 

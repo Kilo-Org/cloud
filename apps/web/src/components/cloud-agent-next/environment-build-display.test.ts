@@ -1,6 +1,13 @@
 import {
+  ENVIRONMENT_BUILD_FAILURE_CODES,
   ENVIRONMENT_BUILD_PUBLIC_STATES,
+  ENVIRONMENT_BUILD_STAGE_CODES,
+  classifyEnvironmentBuildAction,
+  classifyEnvironmentBuildFailure,
+  classifyEnvironmentBuildStage,
   isEnvironmentBuildActive,
+  type EnvironmentBuildFailureCode,
+  type EnvironmentBuildStageCode,
 } from '@cloud-agent-shared/environment-build-status';
 import {
   backoffText,
@@ -151,5 +158,177 @@ describe('environment build display', () => {
       'The selected runtime release could not be installed.'
     );
     expect(formatAge(NOW - 30_000, NOW)).toBe('just now');
+  });
+
+  it('presents every canonical stage through the shared descriptor', () => {
+    const cases: Record<
+      EnvironmentBuildStageCode,
+      { summary: Partial<EnvironmentBuildSummary>; text: string }
+    > = {
+      queued: { summary: { state: 'queued' }, text: 'Queued' },
+      preparing_clone: { summary: { step: 'clone' }, text: 'Cloning the default branch' },
+      preparing_setup: { summary: { step: 'setup' }, text: 'Running setup commands' },
+      preparing_cleanup: { summary: { step: 'cleanup' }, text: 'Removing credentials' },
+      preparing_other: { summary: { step: 'archive' }, text: 'Starting the builder' },
+      capturing: { summary: { state: 'capturing' }, text: 'Capturing the snapshot' },
+      publishing: { summary: { state: 'publishing' }, text: 'Publishing the snapshot' },
+      stopping_succeeded: {
+        summary: { state: 'stopping', outcome: 'succeeded' },
+        text: 'Published; stopping the builder',
+      },
+      stopping_canceled: { summary: { state: 'stopping', outcome: 'canceled' }, text: 'Canceling' },
+      stopping_cleanup_failing: {
+        summary: { state: 'stopping', cleanup: 'failing' },
+        text: 'Stopping the builder (retrying)',
+      },
+      stopping: { summary: { state: 'stopping' }, text: 'Stopping the builder' },
+      succeeded: { summary: { state: 'succeeded' }, text: 'Succeeded' },
+      failed: { summary: { state: 'failed' }, text: 'Failed' },
+      canceled: { summary: { state: 'canceled' }, text: 'Canceled' },
+      obsolete: { summary: { state: 'obsolete' }, text: 'Superseded' },
+    };
+    expect(Object.keys(cases).sort()).toEqual([...ENVIRONMENT_BUILD_STAGE_CODES].sort());
+    for (const code of ENVIRONMENT_BUILD_STAGE_CODES) {
+      const build = summary(cases[code].summary);
+      expect(classifyEnvironmentBuildStage(build)).toBe(code);
+      expect(buildStageLabel(build)).toBe(cases[code].text);
+    }
+  });
+
+  it('presents every canonical failure reason through the shared descriptor', () => {
+    const texts: Record<EnvironmentBuildFailureCode, string> = {
+      clone_failed: 'The repository could not be cloned.',
+      setup_failed: 'A setup command failed. See the build log.',
+      setup_timeout: 'A setup command timed out. See the build log.',
+      cleanup_failed: 'Credentials could not be removed, so no snapshot was taken.',
+      capture_failed: 'The snapshot could not be captured.',
+      capture_uncertain: 'The snapshot result was lost; the build was not published.',
+      deadline: 'The build did not finish within 30 minutes.',
+      builder_lost: 'The builder stopped reporting.',
+      builder_start_failed: 'The builder could not start.',
+      input_unavailable: 'The builder could not read its inputs.',
+      repository_unauthorized: 'Repository access is no longer authorized.',
+      actor_unauthorized: 'The person who started the build no longer has access.',
+      account_blocked: 'This account is blocked.',
+      billing_blocked: 'Builds need available credits.',
+      billing_unavailable: 'Billing could not admit the build. Try again.',
+      container_limit_reached: 'The concurrent container limit is reached.',
+      configuration_changed: 'The configuration changed during the build.',
+      runtime_changed: 'The runtime changed before the build could run.',
+      snapshots_disabled: 'Snapshot builds are unavailable for this environment.',
+      environment_deleted: 'The environment was deleted.',
+      canceled: 'The build was canceled.',
+      not_found: 'The environment was not found.',
+      unsupported_provider: 'Snapshot builds are unavailable for this account.',
+      unsupported: 'The environment build target is no longer supported.',
+      sandbox_v1_not_enabled: 'Environment builds are not enabled for this account.',
+      byoc_not_enrolled: 'Environment builds require an enrolled Bring Your Own Cloud connection.',
+      byoc_or_paid_compute_required:
+        'Environment builds require a ready Bring Your Own Cloud connection or paid managed compute.',
+      provider_retired: 'This compute provider is no longer supported.',
+      organization_access_revoked: 'Organization access was revoked.',
+      network_secrets_require_cloudflare: 'Network secrets require a Cloudflare snapshot builder.',
+      network_secret_configuration_invalid:
+        'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
+      runtime: 'The selected runtime release could not be installed.',
+      unknown: 'The build failed.',
+    };
+    expect(Object.keys(texts).sort()).toEqual([...ENVIRONMENT_BUILD_FAILURE_CODES].sort());
+    const inputs: Record<EnvironmentBuildFailureCode, string> = {
+      clone_failed: 'clone_failed',
+      setup_failed: 'setup_failed',
+      setup_timeout: 'setup_timeout',
+      cleanup_failed: 'cleanup_failed',
+      capture_failed: 'capture_failed',
+      capture_uncertain: 'capture_uncertain',
+      deadline: 'deadline',
+      builder_lost: 'builder_lost',
+      builder_start_failed: 'builder_start_failed',
+      input_unavailable: 'input_unavailable',
+      repository_unauthorized: 'repository_unauthorized',
+      actor_unauthorized: 'actor_unauthorized',
+      account_blocked: 'account_blocked',
+      billing_blocked: 'billing_blocked',
+      billing_unavailable: 'billing_unavailable',
+      container_limit_reached: 'container_limit_reached',
+      configuration_changed: 'configuration_changed',
+      runtime_changed: 'runtime_changed',
+      snapshots_disabled: 'snapshots_disabled',
+      environment_deleted: 'environment_deleted',
+      canceled: 'canceled',
+      not_found: 'not_found',
+      unsupported_provider: 'unsupported_provider',
+      unsupported: 'unsupported',
+      sandbox_v1_not_enabled: 'sandbox_v1_not_enabled',
+      byoc_not_enrolled: 'byoc_not_enrolled',
+      byoc_or_paid_compute_required: 'byoc_or_paid_compute_required',
+      provider_retired: 'provider_retired',
+      organization_access_revoked: 'organization_access_revoked',
+      network_secrets_require_cloudflare: 'network_secrets_require_cloudflare',
+      network_secret_configuration_invalid: 'network_secret_configuration_invalid',
+      runtime: 'runtime_base_incompatible',
+      unknown: 'a_reason_from_a_newer_worker',
+    };
+    for (const code of ENVIRONMENT_BUILD_FAILURE_CODES) {
+      const reason = inputs[code];
+      expect(classifyEnvironmentBuildFailure(reason)).toBe(code);
+      expect(failureText(reason)).toBe(texts[code]);
+    }
+    expect(failureText(null)).toBeNull();
+  });
+
+  it('presents every canonical action through the shared descriptor', () => {
+    const options = { canManage: true, hasUnsavedChanges: false };
+    const active = summary({ state: 'capturing' });
+    const cases = [
+      {
+        status: status(),
+        options: { canManage: false, hasUnsavedChanges: false },
+        expected: { kind: 'not_manager' as const },
+        action: { kind: 'none', reason: 'Only managers can build snapshots.' },
+      },
+      {
+        status: undefined,
+        options,
+        expected: { kind: 'loading' as const },
+        action: { kind: 'none', reason: 'Loading build status.' },
+      },
+      {
+        status: status({ supported: false, unsupportedReason: 'Not enabled' }),
+        options,
+        expected: { kind: 'unsupported' as const, unsupportedReason: 'Not enabled' },
+        action: { kind: 'none', reason: 'Not enabled' },
+      },
+      {
+        status: status({ activeBuild: summary({ state: 'stopping' }) }),
+        options,
+        expected: { kind: 'stopping' as const },
+        action: { kind: 'none', reason: 'Wait for the builder to stop before building again.' },
+      },
+      {
+        status: status({ activeBuild: active }),
+        options,
+        expected: { kind: 'cancel' as const, buildId: active.buildId },
+        action: { kind: 'cancel', buildId: active.buildId },
+      },
+      {
+        status: status(),
+        options,
+        expected: { kind: 'build' as const },
+        action: { kind: 'build', disabledReason: null },
+      },
+      {
+        status: status({ published: PUBLISHED }),
+        options,
+        expected: { kind: 'refresh' as const },
+        action: { kind: 'refresh', disabledReason: null },
+      },
+    ];
+    for (const testCase of cases) {
+      expect(classifyEnvironmentBuildAction(testCase.status, testCase.options)).toEqual(
+        testCase.expected
+      );
+      expect(buildAction(testCase.status, testCase.options)).toEqual(testCase.action);
+    }
   });
 });

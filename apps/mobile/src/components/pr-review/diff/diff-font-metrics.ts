@@ -40,6 +40,8 @@ export const DIFF_CODE_BASE_FONT_SIZE = 12;
 export const DIFF_LABEL_BASE_FONT_SIZE = 11;
 /** Unscaled line height used for the code text. */
 export const DIFF_BASE_LINE_HEIGHT = 18;
+/** Unscaled width of the line-number gutter in both unified and side-by-side rows. */
+export const DIFF_GUTTER_WIDTH = 56;
 /** Unscaled vertical padding above + below the code text inside a row. */
 export const DIFF_VERTICAL_PADDING = 2;
 /** Unscaled minimum row height (lineHeight + 2 * vertical padding). */

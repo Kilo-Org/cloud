@@ -14,6 +14,7 @@ import {
   DIFF_BASE_LINE_HEIGHT,
   DIFF_BASE_ROW_MIN_HEIGHT,
   DIFF_CODE_BASE_FONT_SIZE,
+  DIFF_GUTTER_WIDTH,
   DIFF_LABEL_BASE_FONT_SIZE,
   DIFF_MAX_FONT_SCALE,
   DIFF_VERTICAL_PADDING,
@@ -42,12 +43,17 @@ vi.mock('react-native', () => ({
 
 describe('computeBoundedDiffFontMetrics', () => {
   it('returns base sizes when the system reports a 1.0 scale', () => {
+    // Pin the concrete geometry so both row renderers stay in lockstep with
+    // the shared gutter width and vertical padding they consume.
+    expect(DIFF_GUTTER_WIDTH).toBe(56);
+    expect(DIFF_VERTICAL_PADDING).toBe(2);
     const m = computeBoundedDiffFontMetrics(1);
     expect(m.scale).toBe(1);
     expect(m.codeFontSize).toBe(DIFF_CODE_BASE_FONT_SIZE);
     expect(m.labelFontSize).toBe(DIFF_LABEL_BASE_FONT_SIZE);
     expect(m.lineHeight).toBe(DIFF_BASE_LINE_HEIGHT);
     expect(m.rowMinHeight).toBe(DIFF_BASE_ROW_MIN_HEIGHT);
+    expect(m.rowMinHeight).toBe(22);
   });
 
   it('keeps text dimensions unscaled; rowMinHeight grows with the bounded scale', () => {

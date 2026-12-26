@@ -61,10 +61,12 @@ const ReferralCursorSchema = z.object({
   id: z.string().uuid(),
 });
 
+const DEFAULT_REFERRAL_PAGE_SIZE = 50;
+
 const ReferralInvestigationInputSchema = z.object({
   search: z.string().trim().min(1),
   product: ReferralProductSchema.default(ImpactReferralProduct.KiloPass),
-  limit: z.number().int().min(1).max(200).optional(),
+  limit: z.number().int().min(1).max(200).default(DEFAULT_REFERRAL_PAGE_SIZE),
   cursor: ReferralCursorSchema.optional(),
 });
 
@@ -288,7 +290,7 @@ async function findReferrer(search: string) {
 async function investigateReferrer(
   search: string,
   product: ImpactReferralProduct,
-  options: { limit?: number; cursor?: { createdAt: string; id: string } }
+  options: { limit: number; cursor?: { createdAt: string; id: string } }
 ): Promise<ReferralInvestigationOutput> {
   const referrer = await findReferrer(search);
   if (!referrer) {
@@ -337,7 +339,8 @@ async function investigateReferrer(
         cursorFilter
       )
     )
-    .orderBy(desc(impact_referrals.created_at), desc(impact_referrals.id));
+    .orderBy(desc(impact_referrals.created_at), desc(impact_referrals.id))
+    .limit(limit + 1);
 
   const [participantRows, referralRowsWithExtra] = await Promise.all([
     db
@@ -359,11 +362,10 @@ async function investigateReferrer(
       )
       .orderBy(desc(impact_advocate_participants.created_at))
       .limit(50),
-    limit === undefined ? referralQuery : referralQuery.limit(limit + 1),
+    referralQuery,
   ]);
-  const hasMore = limit !== undefined && referralRowsWithExtra.length > limit;
-  const referralRows =
-    limit !== undefined && hasMore ? referralRowsWithExtra.slice(0, limit) : referralRowsWithExtra;
+  const hasMore = referralRowsWithExtra.length > limit;
+  const referralRows = hasMore ? referralRowsWithExtra.slice(0, limit) : referralRowsWithExtra;
   const lastReferral = referralRows[referralRows.length - 1];
   const nextCursor =
     hasMore && lastReferral

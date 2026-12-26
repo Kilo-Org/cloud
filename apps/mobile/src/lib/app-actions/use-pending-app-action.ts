@@ -8,8 +8,8 @@
 
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
@@ -129,7 +129,7 @@ export function usePendingAppAction({
     // and no navigation — correcting the link is the fix.
     const refusal = unresolvedOpenActionRefusal(request);
     if (refusal !== null) {
-      toast.error(refusal.message);
+      announcingToast.error(refusal.message);
     }
   }, [
     pendingAppAction,

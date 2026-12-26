@@ -231,6 +231,49 @@ describe('addCacheBreakpoints', () => {
     expect(blocks[3]).toHaveProperty('cache_control');
   });
 
+  test('deletes top-level cache_control when a system breakpoint already exists', () => {
+    const system = [
+      { type: 'text', text: 'system', cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ];
+    const request = messagesRequest('hello');
+    const withTopLevel = {
+      kind: 'messages',
+      body: {
+        ...request.body,
+        system,
+        cache_control: { type: 'ephemeral', ttl: '5m' },
+      },
+    } as unknown as Extract<GatewayRequest, { kind: 'messages' }>;
+
+    addCacheBreakpoints(withTopLevel);
+
+    expect(withTopLevel.body).not.toHaveProperty('cache_control');
+    expect(withTopLevel.body.system).toEqual(system);
+    expect(withTopLevel.body.messages).toEqual([{ role: 'user', content: 'hello' }]);
+  });
+
+  test('deletes top-level cache_control when a message breakpoint already exists', () => {
+    const content: Extract<
+      GatewayRequest,
+      { kind: 'messages' }
+    >['body']['messages'][number]['content'] = [
+      { type: 'text', text: 'hello', cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ];
+    const request = messagesRequest(content);
+    const withTopLevel = {
+      kind: 'messages',
+      body: {
+        ...request.body,
+        cache_control: { type: 'ephemeral' },
+      },
+    } as unknown as Extract<GatewayRequest, { kind: 'messages' }>;
+
+    addCacheBreakpoints(withTopLevel);
+
+    expect(withTopLevel.body).not.toHaveProperty('cache_control');
+    expect(withTopLevel.body.messages[0].content).toEqual(content);
+  });
+
   test('skips a messages request whose last message has only null content', () => {
     const request = {
       kind: 'messages',

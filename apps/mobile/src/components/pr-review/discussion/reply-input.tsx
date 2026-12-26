@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { Alert, TextInput, View } from 'react-native';
 
 import { CURRENT_UGC_TERMS_VERSION, UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 
 import { ComposerInlineError } from '@/components/pr-review/composer-inline-error';
 import { Button } from '@/components/ui/button';
@@ -23,7 +24,7 @@ import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { type ReplyMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
-import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import {
   captureUgcTermsAcceptanceFence,
   hasAcceptedUgcTermsCached,
@@ -235,9 +236,7 @@ export function ReplyInput({
   const positionReplyDraftKey = prReplyDraftKey(owner, repo, number, commentId);
   // Provider arms fold the collision-free ref identity into the key (identity
   // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const replyDraftKey = provider
-    ? `${positionReplyDraftKey}@${providerPrRefKey(provider.ref)}`
-    : positionReplyDraftKey;
+  const replyDraftKey = providerPrScopedKey(provider?.ref, positionReplyDraftKey);
   const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
   useDraftFlushOnBackground(userId, replyDraftKey, true);
 

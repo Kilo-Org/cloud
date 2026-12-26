@@ -117,6 +117,57 @@ describe('local worktree recovery', () => {
     }
   });
 
+  it('ignores caller-supplied repository selection variables', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-outside-'));
+    try {
+      await exec('git', ['init', root]);
+      const diff = await restoreWorktreeRecovery(
+        root,
+        { files: [{ path: 'added.txt', status: 'added', patch: added('added.txt', 'kept') }] },
+        {
+          ...process.env,
+          GIT_DIR: path.join(root, '.git'),
+          GIT_WORK_TREE: outside,
+        },
+        AbortSignal.timeout(10_000)
+      );
+      expect(diff).toMatchObject({ applied: 1, skipped: 0, total: 1 });
+      expect(await fs.readFile(path.join(root, 'added.txt'), 'utf8')).toBe('kept\n');
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores caller-supplied git configuration when applying patches', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-outside-'));
+    const marker = path.join(outside, 'filter-ran');
+    const config = path.join(root, 'global.gitconfig');
+    try {
+      await exec('git', ['init', root]);
+      await fs.writeFile(path.join(root, '.gitattributes'), '*.txt filter=outside\n');
+      await fs.writeFile(
+        config,
+        `[filter "outside"]\n\tsmudge = touch "${marker}"\n\tclean = cat\n`
+      );
+      const diff = await restoreWorktreeRecovery(
+        root,
+        { files: [{ path: 'added.txt', status: 'added', patch: added('added.txt', 'kept') }] },
+        { ...process.env, GIT_CONFIG_GLOBAL: config },
+        AbortSignal.timeout(10_000)
+      );
+      expect(diff).toMatchObject({ applied: 1, skipped: 0, total: 1 });
+      expect(await fs.readFile(path.join(root, 'added.txt'), 'utf8')).toBe('kept\n');
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it('applies a patch without a redundant pre-check subprocess', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
     const shim = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-shim-'));

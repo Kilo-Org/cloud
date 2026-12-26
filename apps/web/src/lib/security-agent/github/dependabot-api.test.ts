@@ -373,6 +373,53 @@ describe('dependabot-api', () => {
       mockRequest.mockResolvedValue({});
     });
 
+    it('truncates long dismissal comments for both alert endpoints', async () => {
+      const { dismissDependabotAlert, dismissDependabotAlertByRepositoryId } =
+        await import('./dependabot-api');
+      const longComment = 'y'.repeat(281);
+      const expected = `${'y'.repeat(279)}…`;
+
+      await dismissDependabotAlert(
+        'truncate-installation',
+        'acme',
+        'widgets',
+        1,
+        'not_used',
+        longComment
+      );
+      expect(mockUpdateAlert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ dismissed_comment: expected })
+      );
+
+      await dismissDependabotAlertByRepositoryId(
+        'truncate-installation',
+        404,
+        2,
+        'not_used',
+        longComment
+      );
+      expect(mockRequest).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ dismissed_comment: expected })
+      );
+    });
+
+    it('preserves empty dismissal comments for both alert endpoints', async () => {
+      const { dismissDependabotAlert, dismissDependabotAlertByRepositoryId } =
+        await import('./dependabot-api');
+
+      await dismissDependabotAlert('empty-installation', 'acme', 'widgets', 1, 'not_used', '');
+      expect(mockUpdateAlert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ dismissed_comment: '' })
+      );
+
+      await dismissDependabotAlertByRepositoryId('empty-installation', 405, 2, 'not_used', '');
+      expect(mockRequest).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ dismissed_comment: '' })
+      );
+    });
+
     it('reuses one installation token across repeated dismissals', async () => {
       const { dismissDependabotAlert } = await import('./dependabot-api');
 

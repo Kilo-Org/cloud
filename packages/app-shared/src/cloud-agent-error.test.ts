@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
   isCloudAgentRefusalStatus,
+  isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
   sessionReadUnavailableMessage,
 } from './cloud-agent-error';
@@ -133,6 +134,34 @@ describe('readCloudAgentErrorFields', () => {
 
   it.each([null, undefined, 'boom', 42])('returns no fields for the non-object %j', error => {
     expect(readCloudAgentErrorFields(error)).toEqual({ answeredByServer: false });
+  });
+});
+
+describe('isTerminalCloudAgentAccessError', () => {
+  it.each([
+    [{ data: { code: 'FORBIDDEN' } }],
+    [{ data: { code: 'UNAUTHORIZED' } }],
+    [{ data: { code: 'NOT_FOUND' } }],
+    [{ data: { httpStatus: 403 } }],
+    [{ data: { httpStatus: 404 } }],
+    [{ data: {}, shape: { code: 'FORBIDDEN' } }],
+    [{ data: {}, shape: { data: { code: 'NOT_FOUND', httpStatus: 404 } } }],
+    [{ shape: { data: { httpStatus: 403 } } }],
+  ])('treats %j as a terminal access error', error => {
+    expect(isTerminalCloudAgentAccessError(error)).toBe(true);
+  });
+
+  it.each([
+    null,
+    undefined,
+    'boom',
+    new Error('network'),
+    { data: { code: 'BAD_REQUEST', httpStatus: 400 } },
+    { data: { httpStatus: 503 } },
+    { shape: { code: -32000 } },
+    { shape: { data: { httpStatus: 500 } } },
+  ])('does not treat %j as a terminal access error', error => {
+    expect(isTerminalCloudAgentAccessError(error)).toBe(false);
   });
 });
 

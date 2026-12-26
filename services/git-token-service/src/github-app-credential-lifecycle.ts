@@ -514,15 +514,53 @@ export class GitHubAppCredentialLifecycle {
     }
   }
 
-  private async sealRefreshedCredentials(
-    writer: GitHubCredentialWriter,
-    data: { access_token: string; refresh_token: string }
-  ): Promise<{ access: string; refresh: string }> {
-    const [access, refresh] = await Promise.all([
-      writer.seal('access', data.access_token),
-      writer.seal('refresh', data.refresh_token),
-    ]);
-    return { access, refresh };
+  private async persistRefreshedCredentials(
+    tx: WorkerTransaction,
+    authorization: AuthorizationRow,
+    data: GitHubUserTokenResponse,
+    writer: GitHubCredentialWriter
+  ): Promise<
+    | { status: 'updated'; authorization: AuthorizationRow }
+    | { status: 'sealing_failed' }
+    | { status: 'conflict' }
+  > {
+    let access: string;
+    let refresh: string;
+    try {
+      // Local AES-GCM only: no Cloud KMS call runs under the identity or grant lock.
+      [access, refresh] = await Promise.all([
+        writer.seal('access', data.access_token),
+        writer.seal('refresh', data.refresh_token),
+      ]);
+    } catch {
+      return { status: 'sealing_failed' };
+    }
+    const now = Date.now();
+    const [updated] = await tx
+      .update(user_github_app_tokens)
+      .set({
+        access_token_encrypted: access,
+        access_token_expires_at: new Date(now + data.expires_in * 1000).toISOString(),
+        refresh_token_encrypted: refresh,
+        refresh_token_expires_at: new Date(
+          now + data.refresh_token_expires_in * 1000
+        ).toISOString(),
+        credential_version: sql`${user_github_app_tokens.credential_version} + 1`,
+        last_used_at: new Date().toISOString(),
+      })
+      .where(
+        and(
+          eq(user_github_app_tokens.id, authorization.id),
+          eq(user_github_app_tokens.credential_version, authorization.credential_version),
+          isNull(user_github_app_tokens.revoked_at)
+        )
+      )
+      .returning();
+    if (!updated) {
+      this.invalidateCredentialCaches(authorization.id);
+      return { status: 'conflict' };
+    }
+    return { status: 'updated', authorization: updated };
   }
 
   private writerMatches(writer: GitHubCredentialWriter, authorization: AuthorizationRow): boolean {
@@ -766,43 +804,22 @@ export class GitHubAppCredentialLifecycle {
     if (refreshed.status !== 'available') return refreshed.status;
     if (!this.writerMatches(writer, authorization)) return 'transient_failure';
 
-    let sealed: { access: string; refresh: string };
-    try {
-      // Local AES-GCM only: no Cloud KMS call runs under the grant lock.
-      sealed = await this.sealRefreshedCredentials(writer, refreshed.data);
-    } catch {
-      // The lease release above commits and the stored generation stays untouched.
-      return 'transient_failure';
-    }
-    const now = Date.now();
-    const [updated] = await tx
-      .update(user_github_app_tokens)
-      .set({
-        access_token_encrypted: sealed.access,
-        access_token_expires_at: new Date(now + refreshed.data.expires_in * 1000).toISOString(),
-        refresh_token_encrypted: sealed.refresh,
-        refresh_token_expires_at: new Date(
-          now + refreshed.data.refresh_token_expires_in * 1000
-        ).toISOString(),
-        credential_version: sql`${user_github_app_tokens.credential_version} + 1`,
-        last_used_at: new Date().toISOString(),
-      })
-      .where(
-        and(
-          eq(user_github_app_tokens.id, authorization.id),
-          eq(user_github_app_tokens.credential_version, authorization.credential_version),
-          isNull(user_github_app_tokens.revoked_at)
-        )
-      )
-      .returning();
-    if (updated) return 'refreshed';
+    const persisted = await this.persistRefreshedCredentials(
+      tx,
+      authorization,
+      refreshed.data,
+      writer
+    );
+    // The lease release above commits and a sealing failure leaves the stored
+    // generation untouched.
+    if (persisted.status === 'sealing_failed') return 'transient_failure';
+    if (persisted.status === 'updated') return 'refreshed';
 
     const [winner] = await tx
       .select()
       .from(user_github_app_tokens)
       .where(eq(user_github_app_tokens.id, authorization.id))
       .limit(1);
-    this.invalidateCredentialCaches(candidate.id);
     if (winner && !winner.revoked_at) return 'refreshed';
     return 'transient_failure';
   }
@@ -970,42 +987,13 @@ export class GitHubAppCredentialLifecycle {
         return { status: 'conflict' } as const;
       }
       const data = refreshed.data;
-      let sealed: { access: string; refresh: string };
-      try {
-        // Local AES-GCM only: no Cloud KMS call runs under the identity or grant lock.
-        sealed = await this.sealRefreshedCredentials(writer, data);
-      } catch {
-        return { status: 'failed' } as const;
-      }
-      const now = Date.now();
-      const [updated] = await tx
-        .update(user_github_app_tokens)
-        .set({
-          access_token_encrypted: sealed.access,
-          access_token_expires_at: new Date(now + data.expires_in * 1000).toISOString(),
-          refresh_token_encrypted: sealed.refresh,
-          refresh_token_expires_at: new Date(
-            now + data.refresh_token_expires_in * 1000
-          ).toISOString(),
-          credential_version: sql`${user_github_app_tokens.credential_version} + 1`,
-          last_used_at: new Date().toISOString(),
-        })
-        .where(
-          and(
-            eq(user_github_app_tokens.id, authorization.id),
-            eq(user_github_app_tokens.credential_version, authorization.credential_version),
-            isNull(user_github_app_tokens.revoked_at)
-          )
-        )
-        .returning();
-      if (!updated) {
-        this.invalidateCredentialCaches(authorization.id);
-        return { status: 'conflict' } as const;
-      }
+      const persisted = await this.persistRefreshedCredentials(tx, authorization, data, writer);
+      if (persisted.status === 'sealing_failed') return { status: 'failed' } as const;
+      if (persisted.status === 'conflict') return { status: 'conflict' } as const;
       this.invalidateCredentialCaches(authorization.id);
       return {
         status: 'refreshed',
-        authorization: updated,
+        authorization: persisted.authorization,
         accessToken: data.access_token,
       } as const;
     });

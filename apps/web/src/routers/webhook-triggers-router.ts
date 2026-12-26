@@ -101,6 +101,7 @@ import {
   resolveCanonicalTriggerConfig,
   resolveStoredWebhookAuth,
   type StoredWebhookAuthFields,
+  type WebhookAuthUpdateInput,
 } from '@/lib/webhook-agent/trigger-config';
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
@@ -671,6 +672,15 @@ function assertCanDeleteExecutionUserTrigger(
 function assertWebhookSecretStrength(secret: string): void {
   if (!meetsWebhookSecretStrength(secret)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: WEBHOOK_SECRET_LENGTH_MESSAGE });
+  }
+}
+
+function assertWebhookAuthUpdateIsNonEmpty(webhookAuth: WebhookAuthUpdateInput | undefined): void {
+  if (webhookAuth?.header != null && !webhookAuth.header.trim()) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Webhook auth header cannot be empty' });
+  }
+  if (webhookAuth?.secret != null && !webhookAuth.secret.trim()) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Webhook auth secret cannot be empty' });
   }
 }
 
@@ -1329,6 +1339,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       // Without a worker the insert below could only be rolled back, so nothing is written.
       if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
 
+      assertWebhookAuthUpdateIsNonEmpty(input.webhookAuth);
       const storedWebhookAuth = await resolveStoredWebhookAuth(null, input.webhookAuth);
 
       // Insert into PostgreSQL first - unique constraint is source of truth
@@ -1502,6 +1513,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       const liveCloudAgentSessionId = liveConfig.cloudAgentSessionId ?? null;
       assertSkipIfRunningTarget(liveTargetType, input.skipIfRunning);
       if (input.webhookAuth?.secret) assertWebhookSecretStrength(input.webhookAuth.secret);
+      assertWebhookAuthUpdateIsNonEmpty(input.webhookAuth);
       const storedWebhookAuth = await resolveStoredWebhookAuth(
         {
           header: dbTrigger.webhook_auth_header ?? liveConfig.webhookAuthHeader ?? null,

@@ -2006,7 +2006,7 @@ describe('webhook trigger variant inputs', () => {
       user_id: 'user-1',
       organization_id: null,
       execution_user_id: 'creator-1',
-      created_at: '2026-01-01T00:00:00.000Z',
+      created_at: '2026-01-01 00:00:00.123456+00',
       is_active: false,
       target_type: 'cloud_agent',
       cloud_agent_session_id: null,
@@ -2046,6 +2046,7 @@ describe('webhook trigger variant inputs', () => {
     expect(result).toEqual(
       expect.objectContaining({
         executionUserId: 'creator-1',
+        createdAt: '2026-01-01T00:00:00.123Z',
         githubRepo: 'canonical/repo',
         mode: 'code',
         model: 'canonical-model',

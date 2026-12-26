@@ -153,7 +153,10 @@ describe('catalog snapshot cache shared by both handlers', () => {
     });
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    const orgResponse = await handleModelsByProviderRequest(new Request('http://localhost'));
+    // A browser session: a request without any credential is never checked for an account.
+    const orgResponse = await handleModelsByProviderRequest(
+      new Request('http://localhost', { headers: { cookie: 'session=fixture' } })
+    );
     const orgBody = await orgResponse.json();
     const providersBody = await handleProvidersRequest().then(response => response.json());
 

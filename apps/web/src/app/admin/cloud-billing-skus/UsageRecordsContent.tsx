@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Cloud, Copy, Search } from 'lucide-react';
 import Link from 'next/link';
@@ -34,6 +34,18 @@ import {
   type ContainerUsageCloseReason,
 } from '@kilocode/db/schema-types';
 import type { ReconciliationStatus } from '@/routers/admin/cloud-billing-skus-router';
+import {
+  buildUsageSearchParams,
+  clearUsageSearchParams,
+  hasUsageSummaryWindow,
+  isSessionUsageSearch,
+  parseAppliedUsageSearch,
+  usageSearchKey,
+  usageSummaryRequestFromSearch,
+  type UsageSearchKind,
+  type UsageSearchRequest,
+  type UsageSummaryRequest,
+} from './usage-search-params';
 
 const CLOSE_REASON_LABELS: Record<ContainerUsageCloseReason, string> = {
   exit: 'Exit',
@@ -44,46 +56,8 @@ const CLOSE_REASON_LABELS: Record<ContainerUsageCloseReason, string> = {
   superseded: 'Superseded',
 };
 
-type SearchKind = 'interval' | 'session' | 'user' | 'org';
-type SearchRequest =
-  | {
-      kind: 'recent';
-      status?: 'open' | 'closed';
-      closeReason?: ContainerUsageCloseReason;
-      skuId?: string;
-    }
-  | {
-      kind: 'interval';
-      value: string;
-      status?: 'open' | 'closed';
-      closeReason?: ContainerUsageCloseReason;
-      skuId?: string;
-    }
-  | {
-      kind: 'session';
-      value: string;
-      summaryStart: string;
-      summaryEnd: string;
-      status?: 'open' | 'closed';
-      closeReason?: ContainerUsageCloseReason;
-      skuId?: string;
-    }
-  | {
-      kind: 'user' | 'org';
-      value: string;
-      status?: 'open' | 'closed';
-      closeReason?: ContainerUsageCloseReason;
-      skuId?: string;
-      summaryStart?: string;
-      summaryEnd?: string;
-    };
+type SearchKind = UsageSearchKind;
 type Cursor = { startedAt: string; id: string };
-type UsageSummaryRequest = {
-  subjectType: 'user' | 'org';
-  subjectId: string;
-  start: string;
-  end: string;
-};
 type UsageReconciliationRequest = UsageSummaryRequest & { intervalIds: string[] };
 
 function formatTimestamp(value: string | null): string {
@@ -173,12 +147,6 @@ function adminSubjectHref(type: 'user' | 'org', id: string): string {
   return type === 'user'
     ? `/admin/users/${encodeURIComponent(id)}`
     : `/admin/organizations/${encodeURIComponent(id)}`;
-}
-
-function parseCloseReason(value: string | null): ContainerUsageCloseReason | undefined {
-  return value !== null && (CONTAINER_USAGE_CLOSE_REASONS as readonly string[]).includes(value)
-    ? (value as ContainerUsageCloseReason)
-    : undefined;
 }
 
 function SegmentDetails({ intervalId }: { intervalId: string }) {
@@ -295,72 +263,86 @@ export default function UsageRecordsContent() {
   const pathname = usePathname();
   const trpc = useTRPC();
   const catalog = useQuery(trpc.admin.cloudBillingSkus.list.queryOptions());
-  const intervalIdParam = searchParams.get('intervalId');
-  const sessionIdParam = searchParams.get('sessionId');
-  const initialSummaryStart = toDateTimeLocalValue(
-    new Date(Date.now() - (sessionIdParam ? 7 : 1) * 24 * 60 * 60 * 1_000)
-  );
-  const initialSummaryEnd = toDateTimeLocalValue(new Date());
-  const [kind, setKind] = useState<SearchKind>(
-    sessionIdParam ? 'session' : intervalIdParam ? 'interval' : 'user'
-  );
-  const [value, setValue] = useState(sessionIdParam ?? intervalIdParam ?? '');
-  const [status, setStatus] = useState<'all' | 'open' | 'closed'>('all');
-  const urlCloseReason = parseCloseReason(searchParams.get('closeReason'));
-  const [closeReason, setCloseReason] = useState<'all' | ContainerUsageCloseReason>(
-    urlCloseReason ?? 'all'
-  );
-  const [skuId, setSkuId] = useState('all');
-  const [submitted, setSubmitted] = useState<SearchRequest>(() => {
-    const closeReasonValue = closeReason === 'all' ? undefined : closeReason;
-    if (sessionIdParam) {
-      return {
-        kind: 'session',
-        value: sessionIdParam,
-        summaryStart: new Date(initialSummaryStart).toISOString(),
-        summaryEnd: new Date(initialSummaryEnd).toISOString(),
-        closeReason: closeReasonValue,
-      };
-    }
-    if (intervalIdParam)
-      return { kind: 'interval', value: intervalIdParam, closeReason: closeReasonValue };
-    return { kind: 'recent', closeReason: closeReasonValue };
+  // Anchor fallback summary windows once per mount so URLs that omit start/end keep
+  // stable query keys while the component stays mounted.
+  const [defaultSummaryLocal] = useState(() => {
+    const end = new Date();
+    const start = new Date(
+      end.getTime() - (isSessionUsageSearch(searchParams) ? 7 : 1) * 24 * 60 * 60 * 1_000
+    );
+    return { start: toDateTimeLocalValue(start), end: toDateTimeLocalValue(end) };
   });
+  const fallbackSummaryWindow = useMemo(
+    () => ({
+      summaryStart: new Date(defaultSummaryLocal.start).toISOString(),
+      summaryEnd: new Date(defaultSummaryLocal.end).toISOString(),
+    }),
+    [defaultSummaryLocal]
+  );
+  // URL query params are the single source of truth for applied search filters.
+  const appliedSearch = useMemo(
+    () => parseAppliedUsageSearch(searchParams, fallbackSummaryWindow),
+    [searchParams, fallbackSummaryWindow]
+  );
+  const appliedSearchKey = usageSearchKey(appliedSearch);
+  const appliedSummaryLocal = hasUsageSummaryWindow(appliedSearch)
+    ? {
+        start: toDateTimeLocalValue(new Date(appliedSearch.summaryStart)),
+        end: toDateTimeLocalValue(new Date(appliedSearch.summaryEnd)),
+      }
+    : defaultSummaryLocal;
+  const summaryRequest = useMemo(
+    () => usageSummaryRequestFromSearch(appliedSearch),
+    [appliedSearch]
+  );
+
+  const [kind, setKind] = useState<SearchKind>(() =>
+    appliedSearch.kind === 'recent' ? 'user' : appliedSearch.kind
+  );
+  const [value, setValue] = useState(() =>
+    appliedSearch.kind === 'recent' ? '' : appliedSearch.value
+  );
+  const [status, setStatus] = useState<'all' | 'open' | 'closed'>(
+    () => appliedSearch.status ?? 'all'
+  );
+  const [closeReason, setCloseReason] = useState<'all' | ContainerUsageCloseReason>(
+    () => appliedSearch.closeReason ?? 'all'
+  );
+  const [skuId, setSkuId] = useState(() => appliedSearch.skuId ?? 'all');
   const [cursor, setCursor] = useState<Cursor | undefined>();
   const [previousCursors, setPreviousCursors] = useState<Array<Cursor | undefined>>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [summaryStart, setSummaryStart] = useState(initialSummaryStart);
-  const [summaryEnd, setSummaryEnd] = useState(initialSummaryEnd);
-  const [summaryRequest, setSummaryRequest] = useState<UsageSummaryRequest | null>(null);
+  const [summaryStart, setSummaryStart] = useState(() => appliedSummaryLocal.start);
+  const [summaryEnd, setSummaryEnd] = useState(() => appliedSummaryLocal.end);
   const [summaryInputError, setSummaryInputError] = useState<string | null>(null);
   const [rawResponseOpen, setRawResponseOpen] = useState(false);
   const [rawCopyStatus, setRawCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   const input = {
     search:
-      submitted.kind === 'recent'
+      appliedSearch.kind === 'recent'
         ? ({ kind: 'recent' } as const)
-        : submitted.kind === 'interval'
-          ? ({ kind: 'interval', id: submitted.value } as const)
-          : submitted.kind === 'session'
+        : appliedSearch.kind === 'interval'
+          ? ({ kind: 'interval', id: appliedSearch.value } as const)
+          : appliedSearch.kind === 'session'
             ? ({
                 kind: 'session',
-                id: submitted.value,
-                start: submitted.summaryStart,
-                end: submitted.summaryEnd,
+                id: appliedSearch.value,
+                start: appliedSearch.summaryStart,
+                end: appliedSearch.summaryEnd,
               } as const)
             : ({
                 kind: 'subject',
-                subjectType: submitted.kind,
-                subjectId: submitted.value,
-                start: submitted.summaryStart ?? '',
-                end: submitted.summaryEnd ?? '',
+                subjectType: appliedSearch.kind,
+                subjectId: appliedSearch.value,
+                start: appliedSearch.summaryStart,
+                end: appliedSearch.summaryEnd,
               } as const),
-    status: submitted.status,
-    closeReason: submitted.closeReason,
-    skuId: submitted.skuId,
+    status: appliedSearch.status,
+    closeReason: appliedSearch.closeReason,
+    skuId: appliedSearch.skuId,
     cursor,
-    limit: submitted.kind === 'recent' ? 10 : 15,
+    limit: appliedSearch.kind === 'recent' ? 10 : 15,
   };
   const results = useQuery(trpc.admin.cloudBillingSkus.searchUsageIntervals.queryOptions(input));
   const rows = results.data?.items ?? [];
@@ -402,22 +384,27 @@ export default function UsageRecordsContent() {
   };
 
   useEffect(() => {
-    const next = urlCloseReason ?? 'all';
-    setCloseReason(next);
-    if (urlCloseReason) setStatus('closed');
-    setSubmitted(current => {
-      const nextStatus = urlCloseReason && current.status === 'open' ? 'closed' : current.status;
-      if (current.closeReason === urlCloseReason && current.status === nextStatus) return current;
-      return { ...current, status: nextStatus, closeReason: urlCloseReason };
-    });
-    resetResultNavigation();
-  }, [urlCloseReason]);
-
-  useEffect(() => {
+    setKind(appliedSearch.kind === 'recent' ? 'user' : appliedSearch.kind);
+    setValue(appliedSearch.kind === 'recent' ? '' : appliedSearch.value);
+    setStatus(appliedSearch.status ?? 'all');
+    setCloseReason(appliedSearch.closeReason ?? 'all');
+    setSkuId(appliedSearch.skuId ?? 'all');
+    const nextWindow = hasUsageSummaryWindow(appliedSearch)
+      ? {
+          start: toDateTimeLocalValue(new Date(appliedSearch.summaryStart)),
+          end: toDateTimeLocalValue(new Date(appliedSearch.summaryEnd)),
+        }
+      : defaultSummaryLocal;
+    setSummaryStart(nextWindow.start);
+    setSummaryEnd(nextWindow.end);
+    setSummaryInputError(null);
+    setCursor(undefined);
+    setPreviousCursors([]);
+    setExpandedId(null);
     resetReconciliation();
     setRawResponseOpen(false);
     setRawCopyStatus('idle');
-  }, [summaryRequest, resetReconciliation]);
+  }, [appliedSearchKey]);
 
   return (
     <div className="space-y-6">
@@ -454,80 +441,41 @@ export default function UsageRecordsContent() {
                   summaryEnd: end.toISOString(),
                 };
               }
+              const closeReasonValue = closeReason === 'all' ? undefined : closeReason;
               const common = {
-                value: trimmed,
-                status: status === 'all' ? undefined : status,
-                closeReason: closeReason === 'all' ? undefined : closeReason,
+                status: closeReasonValue ? 'closed' : status === 'all' ? undefined : status,
+                closeReason: closeReasonValue,
                 skuId: skuId === 'all' ? undefined : skuId,
               };
-              const next: SearchRequest =
+              const next: UsageSearchRequest =
                 kind === 'interval'
-                  ? { kind, ...common }
+                  ? { kind, value: trimmed, ...common }
                   : kind === 'session'
                     ? {
                         kind,
+                        value: trimmed,
                         ...common,
                         summaryStart: summaryWindow.summaryStart ?? '',
                         summaryEnd: summaryWindow.summaryEnd ?? '',
                       }
-                    : { kind, ...common, ...summaryWindow };
-              const submittedValue = submitted.kind === 'recent' ? undefined : submitted.value;
-              const nextValue = next.value;
-              const nextSummaryStart =
-                next.kind === 'user' || next.kind === 'org' || next.kind === 'session'
-                  ? next.summaryStart
-                  : undefined;
-              const nextSummaryEnd =
-                next.kind === 'user' || next.kind === 'org' || next.kind === 'session'
-                  ? next.summaryEnd
-                  : undefined;
-              const submittedSummaryStart =
-                submitted.kind === 'user' ||
-                submitted.kind === 'org' ||
-                submitted.kind === 'session'
-                  ? submitted.summaryStart
-                  : undefined;
-              const submittedSummaryEnd =
-                submitted.kind === 'user' ||
-                submitted.kind === 'org' ||
-                submitted.kind === 'session'
-                  ? submitted.summaryEnd
-                  : undefined;
-              const unchanged =
-                cursor === undefined &&
-                submitted.kind === next.kind &&
-                submittedValue === nextValue &&
-                submitted.status === next.status &&
-                submitted.closeReason === next.closeReason &&
-                submitted.skuId === next.skuId &&
-                submittedSummaryStart === nextSummaryStart &&
-                submittedSummaryEnd === nextSummaryEnd;
+                    : {
+                        kind,
+                        value: trimmed,
+                        ...common,
+                        summaryStart: summaryWindow.summaryStart ?? '',
+                        summaryEnd: summaryWindow.summaryEnd ?? '',
+                      };
+              const unchanged = cursor === undefined && usageSearchKey(next) === appliedSearchKey;
               setSummaryInputError(null);
               reconciliation.reset();
               setRawResponseOpen(false);
               setRawCopyStatus('idle');
-              setSummaryRequest(
-                next.kind === 'user' || next.kind === 'org'
-                  ? {
-                      subjectType: next.kind,
-                      subjectId: next.value,
-                      start: next.summaryStart ?? '',
-                      end: next.summaryEnd ?? '',
-                    }
-                  : null
-              );
               // Sync the URL to the applied filter (not the draft dropdown value) so a
               // submitted search can be bookmarked/deep-linked without re-triggering a
               // search merely from changing the Close reason dropdown before submitting.
-              const params = new URLSearchParams(searchParams.toString());
-              if (next.closeReason) params.set('closeReason', next.closeReason);
-              else params.delete('closeReason');
-              if (next.kind === 'interval') params.set('intervalId', next.value);
-              else params.delete('intervalId');
-              if (next.kind === 'session') params.set('sessionId', next.value);
-              else params.delete('sessionId');
-              router.replace(`${pathname}?${params.toString()}`, { scroll: false });
-              setSubmitted(next);
+              const params = buildUsageSearchParams(searchParams, next);
+              const query = params.toString();
+              router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
               resetResultNavigation();
               if (unchanged) void results.refetch();
             }}
@@ -589,12 +537,7 @@ export default function UsageRecordsContent() {
                       reconciliation.reset();
                       setRawResponseOpen(false);
                       setRawCopyStatus('idle');
-                      setSummaryRequest(null);
-                      setSubmitted({ kind: 'recent' });
-                      const params = new URLSearchParams(searchParams.toString());
-                      params.delete('closeReason');
-                      params.delete('intervalId');
-                      params.delete('sessionId');
+                      const params = clearUsageSearchParams(searchParams);
                       const query = params.toString();
                       router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
                       resetResultNavigation();
@@ -722,7 +665,7 @@ export default function UsageRecordsContent() {
         </CardContent>
       </Card>
 
-      {(submitted.kind === 'user' || submitted.kind === 'org') && (
+      {(appliedSearch.kind === 'user' || appliedSearch.kind === 'org') && (
         <Card>
           <CardHeader>
             <CardTitle>Usage summary</CardTitle>
@@ -1126,11 +1069,11 @@ export default function UsageRecordsContent() {
         <Card>
           <CardHeader>
             <CardTitle>
-              {submitted.kind === 'recent' ? 'Recent usage activity' : 'Usage intervals'}
+              {appliedSearch.kind === 'recent' ? 'Recent usage activity' : 'Usage intervals'}
             </CardTitle>
             <CardDescription>
               {rows.length === 0
-                ? submitted.kind === 'recent'
+                ? appliedSearch.kind === 'recent'
                   ? 'No usage intervals have been recorded yet.'
                   : 'No intervals matched this exact search.'
                 : `${rows.length} interval${rows.length === 1 ? '' : 's'} on this page`}

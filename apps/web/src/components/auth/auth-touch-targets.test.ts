@@ -372,6 +372,8 @@ describe('sign-in touch targets', () => {
     );
 
     expect(html).toContain('← Back to sign in');
+    expect(html).toContain('The link will expire in 30 minutes.');
+    expect(html).not.toContain('24 hours');
     expect(controlsWithoutTouchTarget(html)).toHaveLength(0);
   });
 

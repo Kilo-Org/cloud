@@ -1299,6 +1299,48 @@ describe('fetchSharedSession', () => {
     expect(JSON.stringify(shared?.messages)).toContain('/src/a.ts');
   });
 
+  it('replaces a private non-worktree Cloud Agent session directory in public transcripts', async () => {
+    const orgId = '33c8c114-791f-463c-9f7f-fe74b284cfcf';
+    const userId = `bot-code-review-${orgId}`;
+    const sessionId = 'agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const directory = `/workspace/${orgId}/${userId}/sessions/${sessionId}`;
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          metadata,
+          snapshot: {
+            info: { id: 'ses_1' },
+            messages: [
+              {
+                info: {
+                  ...transcriptMessage.info,
+                  role: 'assistant',
+                  parentID: 'msg_0',
+                  modelID: 'test-model',
+                  providerID: 'test-provider',
+                  mode: 'code',
+                  path: { cwd: directory, root: directory },
+                  cost: 0,
+                  tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+                parts: [{ ...transcriptMessage.parts[0], text: `edited ${directory}/src/a.ts` }],
+              },
+            ],
+          },
+        }),
+    });
+
+    const shared = await fetchSharedSession('share.jwt.token');
+
+    const serialized = JSON.stringify(shared?.messages);
+    expect(serialized).not.toContain(orgId);
+    expect(serialized).not.toContain(userId);
+    expect(serialized).not.toContain(sessionId);
+    expect(serialized).toContain('/cloud-agent/workspace/src/a.ts');
+  });
+
   it('returns null when the token names no live share', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
 

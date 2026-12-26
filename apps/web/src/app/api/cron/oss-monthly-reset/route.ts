@@ -65,19 +65,27 @@ async function getOrganizationOwner(
 }
 
 /**
- * Whether an organization is due for a top-up in the current window. Evaluated
- * both for candidate discovery and again under the row lock, so a run that lost
- * the window to a concurrent run sees the committed reset timestamp.
+ * Eligibility predicate for an OSS organization in the current reset window.
+ * Shared verbatim by candidate discovery and the locked recheck so the two
+ * queries cannot drift as eligibility rules change.
  */
-function isDueForReset(settings: OrganizationSettings | null | undefined, cutoff: Date): boolean {
-  if (!settings) return false;
-  if (settings.oss_sponsorship_tier == null) return false;
-  const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
-  if (!(monthlyAmountMicrodollars > 0)) return false;
-
-  const lastResetAt = settings.oss_credits_last_reset_at;
-  if (!lastResetAt) return true;
-  return new Date(lastResetAt).getTime() < cutoff.getTime();
+function ossMonthlyResetEligibility(cutoff: Date) {
+  return and(
+    // Is an OSS organization (has oss_sponsorship_tier in settings)
+    sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
+    // Has a monthly credit amount configured and > 0
+    sql`(${organizations.settings}->>'oss_monthly_credit_amount_microdollars')::bigint > 0`,
+    // Not deleted
+    isNull(organizations.deleted_at),
+    // Due for reset: never reset OR last reset was 30+ days ago
+    or(
+      sql`${organizations.settings}->>'oss_credits_last_reset_at' IS NULL`,
+      lt(
+        sql`(${organizations.settings}->>'oss_credits_last_reset_at')::timestamptz`,
+        cutoff.toISOString()
+      )
+    )
+  );
 }
 
 /**
@@ -125,10 +133,13 @@ async function processOrganizationReset(
         const [lockedOrg] = await tx
           .select()
           .from(organizations)
-          .where(eq(organizations.id, org.id))
+          .where(and(eq(organizations.id, org.id), ossMonthlyResetEligibility(thirtyDaysAgo)))
           .for('update');
 
         if (!lockedOrg) {
+          console.log(
+            `[oss-monthly-reset] Skipped org ${org.name} (${org.id}): not due for a reset`
+          );
           return {
             previousBalance: org.currentBalance,
             newBalance: org.currentBalance,
@@ -140,18 +151,6 @@ async function processOrganizationReset(
         const currentBalance = lockedOrg.total_microdollars_acquired - lockedOrg.microdollars_used;
 
         const settings: OrganizationSettings = lockedOrg.settings ?? {};
-        if (lockedOrg.deleted_at !== null || !isDueForReset(settings, thirtyDaysAgo)) {
-          console.log(
-            `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): not due for a reset`
-          );
-          return {
-            previousBalance: currentBalance,
-            newBalance: currentBalance,
-            creditsGranted: 0,
-            skippedReason: 'not_due_anymore',
-          };
-        }
-
         const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
 
         // Calculate how much to top up (only if below monthly allocation).
@@ -295,24 +294,7 @@ export async function GET(request: Request) {
       microdollars_used: organizations.microdollars_used,
     })
     .from(organizations)
-    .where(
-      and(
-        // Is an OSS organization (has oss_sponsorship_tier in settings)
-        sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
-        // Has a monthly credit amount configured and > 0
-        sql`(${organizations.settings}->>'oss_monthly_credit_amount_microdollars')::bigint > 0`,
-        // Not deleted
-        isNull(organizations.deleted_at),
-        // Due for reset: never reset OR last reset was 30+ days ago
-        or(
-          sql`${organizations.settings}->>'oss_credits_last_reset_at' IS NULL`,
-          lt(
-            sql`(${organizations.settings}->>'oss_credits_last_reset_at')::timestamptz`,
-            thirtyDaysAgo.toISOString()
-          )
-        )
-      )
-    )
+    .where(ossMonthlyResetEligibility(thirtyDaysAgo))
     .orderBy(asc(organizations.name), asc(organizations.id))
     .limit(BATCH_SIZE + 1);
 

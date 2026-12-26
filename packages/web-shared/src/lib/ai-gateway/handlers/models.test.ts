@@ -117,6 +117,9 @@ function request(headers?: Record<string, string>, method = 'GET') {
   return new Request('https://example.test/api/v1/models', { method, headers });
 }
 
+/** A browser session: a request without any credential is never checked for an account. */
+const SESSION = { cookie: 'session=fixture' };
+
 function makeModel(id: string): OpenRouterCatalogModel {
   return {
     id,
@@ -226,7 +229,7 @@ describe('GET /api/openrouter/models', () => {
     } as never);
     mockedGetAvailableModelsForOrganization.mockResolvedValue({ data: [] } as never);
 
-    await handleModelsRequest(request({ 'x-vercel-ip-country': 'CU' }));
+    await handleModelsRequest(request({ ...SESSION, 'x-vercel-ip-country': 'CU' }));
 
     expect(mockedGetAvailableModelsForOrganization).toHaveBeenCalledWith(
       'org-1',
@@ -257,7 +260,7 @@ describe('GET /api/openrouter/models', () => {
     await expect(response.json()).resolves.toEqual({ error: 'upstream error' });
   });
 
-  test('leaves BYOK availability undefined for unauthenticated requests', async () => {
+  test('serves unauthenticated requests without BYOK availability or an account check', async () => {
     const response = await handleModelsRequest(request());
 
     expect(response.status).toBe(200);
@@ -270,10 +273,7 @@ describe('GET /api/openrouter/models', () => {
     expect(mockedAddUserByokAvailability).not.toHaveBeenCalled();
     expect(mockedGetCachedRoutingTable).not.toHaveBeenCalled();
     expect(mockedGetAutoFreeCandidates).not.toHaveBeenCalled();
-    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
   });
 
   test('returns BYOK availability for regular and direct authenticated models', async () => {
@@ -302,7 +302,12 @@ describe('GET /api/openrouter/models', () => {
       { ...publicModel, hasUserByokAvailable: true },
     ]);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+    });
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
@@ -332,7 +337,7 @@ describe('GET /api/openrouter/models', () => {
     mockedGetEnabledByokProviders.mockResolvedValue(enabledKeys);
     mockedAddUserByokAvailability.mockResolvedValue([model]);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(1);
@@ -358,7 +363,7 @@ describe('GET /api/openrouter/models', () => {
         )
     );
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
@@ -379,7 +384,7 @@ describe('GET /api/openrouter/models', () => {
     mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [claudeModel] });
     mockedAddUserByokAvailability.mockResolvedValue([claudeModel]);
 
-    await handleModelsRequest(request());
+    await handleModelsRequest(request(SESSION));
 
     expect(mockedTagClaudeBillingByokModels).toHaveBeenCalledWith(
       { kind: 'personal', kiloUserId: 'user-id' },
@@ -461,7 +466,7 @@ describe('GET /api/openrouter/models', () => {
       },
     } as never);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
@@ -503,7 +508,7 @@ describe('GET /api/openrouter/models', () => {
       },
     ]);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     expect(mockedListUsableCustomRouters).toHaveBeenCalledWith({
@@ -532,7 +537,7 @@ describe('GET /api/openrouter/models', () => {
     mockedAddUserByokAvailability.mockResolvedValue([publicModel]);
     mockedListUsableCustomRouters.mockRejectedValue(new Error('database unavailable'));
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ data: [publicModel] });
@@ -548,7 +553,7 @@ describe('GET /api/openrouter/models', () => {
     mockedGetAvailableModelsForOrganization.mockResolvedValue({ data: [allowedModel] } as never);
     mockedListUsableCustomRouters.mockRejectedValue(new Error('database unavailable'));
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ data: [allowedModel] });
@@ -711,7 +716,7 @@ describe('GET /api/openrouter/models', () => {
     mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
       models.map(model => ({ ...model, hasUserByokAvailable: false as const }))
     );
-    const pending = handleModelsRequest(request());
+    const pending = handleModelsRequest(request(SESSION));
 
     for (
       let i = 0;
@@ -746,7 +751,7 @@ describe('GET /api/openrouter/models', () => {
     const routers = Promise.withResolvers<never[]>();
     mockedListUsableCustomRouters.mockImplementationOnce(() => routers.promise);
 
-    const pending = handleModelsRequest(request());
+    const pending = handleModelsRequest(request(SESSION));
 
     for (let i = 0; i < 20 && mockedGetDirectByokModels.mock.calls.length === 0; i++) {
       await Promise.resolve();
@@ -776,7 +781,7 @@ describe('GET /api/openrouter/models', () => {
     mockedPrepareClaudeBillingByokEligibility.mockResolvedValue({ kind: 'inactive' });
     const stringifySpy = jest.spyOn(JSON, 'stringify');
 
-    const first = await handleModelsRequest(request());
+    const first = await handleModelsRequest(request(SESSION));
     expect(first.status).toBe(200);
     expect(first.headers.get('Cache-Control')).toBe('private, no-store');
     expect(first.headers.get('Vary')).toBeNull();
@@ -791,7 +796,7 @@ describe('GET /api/openrouter/models', () => {
 
     mockedPublishEnkryptModels.mockClear();
     stringifySpy.mockClear();
-    const second = await handleModelsRequest(request());
+    const second = await handleModelsRequest(request(SESSION));
     expect(second.status).toBe(200);
     expect(second.headers.get('Cache-Control')).toBe('private, no-store');
     expect(second.headers.get('Vary')).toBeNull();
@@ -803,12 +808,12 @@ describe('GET /api/openrouter/models', () => {
     expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
     expect(stringifySpy).not.toHaveBeenCalled();
 
-    const conditional = await handleModelsRequest(request({ 'If-None-Match': '*' }));
+    const conditional = await handleModelsRequest(request({ ...SESSION, 'If-None-Match': '*' }));
     expect(conditional.status).toBe(200);
     expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
     expect(stringifySpy).not.toHaveBeenCalled();
 
-    const head = await handleModelsRequest(request(undefined, 'HEAD'));
+    const head = await handleModelsRequest(request(SESSION, 'HEAD'));
     expect(head.status).toBe(200);
     expect(await head.text()).toBe('');
     expect(head.headers.get('Content-Length')).toBe(length);
@@ -835,7 +840,7 @@ describe('GET /api/openrouter/models', () => {
     } as never);
     mockedPublishEnkryptModels.mockClear();
     stringifySpy.mockClear();
-    const stillCached = await handleModelsRequest(request());
+    const stillCached = await handleModelsRequest(request(SESSION));
     await expect(stillCached.json()).resolves.toEqual({
       data: [{ ...model, hasUserByokAvailable: false }],
     });
@@ -862,8 +867,8 @@ describe('GET /api/openrouter/models', () => {
     mockedPrepareClaudeBillingByokEligibility.mockResolvedValue({ kind: 'inactive' });
     const stringifySpy = jest.spyOn(JSON, 'stringify');
 
-    await handleModelsRequest(request());
-    const second = await handleModelsRequest(request());
+    await handleModelsRequest(request(SESSION));
+    const second = await handleModelsRequest(request(SESSION));
 
     expect(second.status).toBe(200);
     expect(second.headers.get('Cache-Control')).toBe('private, no-store');
@@ -890,8 +895,8 @@ describe('GET /api/openrouter/models', () => {
     mockedListUsableCustomRouters.mockRejectedValue(new Error('router db unavailable'));
     const stringifySpy = jest.spyOn(JSON, 'stringify');
 
-    const first = await handleModelsRequest(request());
-    const second = await handleModelsRequest(request());
+    const first = await handleModelsRequest(request(SESSION));
+    const second = await handleModelsRequest(request(SESSION));
 
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
@@ -917,7 +922,7 @@ describe('GET /api/openrouter/models', () => {
     mockedPrepareOpenAiChatGptByokEligibility.mockReturnValue(new Promise(() => undefined));
     mockedPrepareClaudeBillingByokEligibility.mockReturnValue(new Promise(() => undefined));
 
-    const res = await handleModelsRequest(request());
+    const res = await handleModelsRequest(request(SESSION));
 
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual(passthrough);

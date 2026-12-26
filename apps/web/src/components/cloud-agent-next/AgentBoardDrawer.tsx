@@ -19,21 +19,14 @@ import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { cn } from '@/lib/utils';
 import { useManager } from './CloudAgentProvider';
 import type { OpenChildSession } from './ChildSessionSection';
-import { projectAgentBoard, type AgentBoardParticipant, type AgentBoardRow } from './agent-board';
-
-const AVATAR_COLOR_CLASSES = [
-  'text-blue-400',
-  'text-orange-400',
-  'text-green-400',
-  'text-purple-400',
-  'text-yellow-400',
-  'text-teal-400',
-  'text-red-400',
-  'text-pink-400',
-];
-const AVATAR_GRID = Array.from({ length: 25 }, (_, index) => index).filter(
-  index => ![0, 4, 20, 24].includes(index)
-);
+import {
+  AGENT_AVATAR_COLOR_CLASSES,
+  AGENT_AVATAR_GRID,
+  AGENT_AVATAR_GRID_SIZE,
+  projectAgentBoard,
+  type AgentBoardParticipant,
+  type AgentBoardRow,
+} from './agent-board';
 
 function markdownLink({ href, children }: { href?: string; children?: ReactNode }) {
   if (!href) return <>{children}</>;
@@ -82,13 +75,16 @@ function ParticipantAvatar({ participant }: { participant: AgentBoardParticipant
     <svg
       viewBox="0 0 19 19"
       aria-hidden="true"
-      className={cn('size-[18px] shrink-0 fill-current', AVATAR_COLOR_CLASSES[participant.color])}
+      className={cn(
+        'size-[18px] shrink-0 fill-current',
+        AGENT_AVATAR_COLOR_CLASSES[participant.color]
+      )}
     >
-      {AVATAR_GRID.map(cell => (
+      {AGENT_AVATAR_GRID.map(cell => (
         <circle
           key={cell}
-          cx={(cell % 5) * 4 + 1.5}
-          cy={Math.floor(cell / 5) * 4 + 1.5}
+          cx={(cell % AGENT_AVATAR_GRID_SIZE) * 4 + 1.5}
+          cy={Math.floor(cell / AGENT_AVATAR_GRID_SIZE) * 4 + 1.5}
           r={1.5}
           opacity={lit.has(cell) ? 1 : 0.1}
         />

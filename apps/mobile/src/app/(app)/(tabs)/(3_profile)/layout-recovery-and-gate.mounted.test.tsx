@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -17,15 +18,30 @@ vi.mock('@/components/app-unlock-screen', () => ({
 vi.mock('@/components/centered-state-surface', () => ({
   NativeStateSurface: ({ children }: { children: ReactElement }) => children,
 }));
-vi.mock('react-native', () => ({ View: 'View' }));
-const foregroundRefresh = vi.hoisted(() => ({
-  prefixes: undefined as readonly (readonly unknown[])[] | undefined,
-}));
-
-vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: (prefixes: readonly (readonly unknown[])[]) => {
-    foregroundRefresh.prefixes = prefixes;
-  },
+const appState = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      listeners.add(listener);
+      return {
+        remove: () => {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emit: (state: string) => {
+      for (const listener of listeners) {
+        listener(state);
+      }
+    },
+    clear: () => {
+      listeners.clear();
+    },
+  };
+});
+vi.mock('react-native', () => ({
+  View: 'View',
+  AppState: { addEventListener: appState.addEventListener },
 }));
 
 /**
@@ -75,12 +91,15 @@ vi.mock('expo-router', () => ({
   ),
   // The tab root settles its switch-input window on focus.
   useFocusEffect: () => undefined,
+  useNavigation: () => scene.navigation,
 }));
 
-function mount() {
+function mount(queryClient = new QueryClient()) {
   const mounted: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    mounted.current = TestRenderer.create(createElement(ProfileLayout));
+    mounted.current = TestRenderer.create(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(ProfileLayout))
+    );
   });
   const renderer = mounted.current;
   if (!renderer) {
@@ -97,18 +116,39 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 
 beforeEach(() => {
   scene.setFocused(true);
-  foregroundRefresh.prefixes = undefined;
+  appState.clear();
 });
 
-it('foreground-refreshes the profile stack prefixes except security-owned ones', () => {
-  const renderer = mount();
-  expect(foregroundRefresh.prefixes).toEqual([
-    [['user']],
-    [['organizations']],
-    [['personalReviewAgent']],
-    [['kiloPass']],
-    [['agentProfiles']],
-  ]);
+it('foreground-refreshes its prefixes except security-owned and credit-activity page reads', () => {
+  const queryClient = new QueryClient();
+  const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
+  const refreshedKeys: readonly (readonly unknown[])[] = [
+    trpcQueryKey(['user', 'getMe']),
+    trpcQueryKey(['organizations', 'list']),
+    trpcQueryKey(['personalReviewAgent', 'list']),
+    trpcQueryKey(['kiloPass', 'summary']),
+    trpcQueryKey(['agentProfiles', 'list']),
+  ];
+  const securityKey = trpcQueryKey(['securityAgent', 'list']);
+  const creditKey = [
+    ['organizations', 'creditTransactionsPage'],
+    { input: { organizationId: 'org-1' }, type: 'query' },
+  ] as const;
+  for (const key of [...refreshedKeys, securityKey, creditKey]) {
+    queryClient.setQueryData(key, { marker: true });
+  }
+  const renderer = mount(queryClient);
+  act(() => {
+    appState.emit('background');
+  });
+  act(() => {
+    appState.emit('active');
+  });
+  for (const key of refreshedKeys) {
+    expect(queryClient.getQueryState(key)?.isInvalidated, String(key[0])).toBe(true);
+  }
+  expect(queryClient.getQueryState(securityKey)?.isInvalidated).not.toBe(true);
+  expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
   act(() => {
     renderer.unmount();
   });

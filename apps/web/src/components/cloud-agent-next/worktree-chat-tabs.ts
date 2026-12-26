@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import {
+  parseLegacyWorkspaceTabImport,
   workspaceTabImportLimits,
-  workspaceTabSessionIdMaxLength,
 } from '@/lib/cloud-agent/workspace-tab-contract';
 import type { StoredSession } from './types';
 
@@ -140,27 +139,13 @@ export function parseWorktreeChatTabs(rawValue: string | null): WorktreeChatTabs
 }
 
 export function legacyWorkspaceTabImport(rawValue: string): WorktreeChatTabsState {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawValue);
-  } catch {
-    return { closedSessionIds: [], sessionOrderByWorktree: {} };
-  }
-  const result = z
-    .object({
-      closedSessionIds: z.array(z.unknown()).catch([]),
-      sessionOrderByWorktree: z.record(z.string(), z.array(z.unknown()).catch([])).catch({}),
-    })
-    .safeParse(Array.isArray(parsed) ? { closedSessionIds: parsed } : parsed);
-  if (!result.success) return { closedSessionIds: [], sessionOrderByWorktree: {} };
-  const tabs = result.data;
-  const validId = (id: unknown): id is string =>
-    typeof id === 'string' && id.length > 0 && id.length <= workspaceTabSessionIdMaxLength;
+  const tabs = parseLegacyWorkspaceTabImport(rawValue);
+  if (!tabs) return { closedSessionIds: [], sessionOrderByWorktree: {} };
   let remainingOrderIds: number = workspaceTabImportLimits.maxTotalOrderSessionIds;
-  const orders = Object.entries(tabs.sessionOrderByWorktree)
+  const orders = tabs.sessionOrderByWorktree
     .flatMap(([id, order]) => {
-      if (!cloudAgentWorktreeIdSchema.safeParse(id).success || remainingOrderIds === 0) return [];
-      const sessionIds = [...new Set(order.filter(validId))].slice(
+      if (remainingOrderIds === 0) return [];
+      const sessionIds = order.slice(
         0,
         Math.min(workspaceTabImportLimits.maxOrderSessionIdsPerWorktree, remainingOrderIds)
       );
@@ -169,38 +154,18 @@ export function legacyWorkspaceTabImport(rawValue: string): WorktreeChatTabsStat
     })
     .slice(0, workspaceTabImportLimits.maxWorktrees);
   return {
-    closedSessionIds: [...new Set(tabs.closedSessionIds.filter(validId).toReversed())]
-      .slice(0, workspaceTabImportLimits.maxClosedSessionIds)
-      .toReversed(),
+    closedSessionIds: tabs.closedSessionIds.slice(-workspaceTabImportLimits.maxClosedSessionIds),
     sessionOrderByWorktree: Object.fromEntries(orders),
   };
 }
 
 export function legacyWorkspaceTabImportBatches(rawValue: string): WorktreeChatTabsState[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawValue);
-  } catch {
-    return [];
-  }
-  const result = z
-    .object({
-      closedSessionIds: z.array(z.unknown()).catch([]),
-      sessionOrderByWorktree: z.record(z.string(), z.array(z.unknown()).catch([])).catch({}),
-    })
-    .safeParse(Array.isArray(parsed) ? { closedSessionIds: parsed } : parsed);
-  if (!result.success) return [];
-  const tabs = result.data;
-  const validId = (id: unknown): id is string =>
-    typeof id === 'string' && id.length > 0 && id.length <= workspaceTabSessionIdMaxLength;
-  const closedSessionIds = [
-    ...new Set(tabs.closedSessionIds.filter(validId).toReversed()),
-  ].toReversed();
-  const orderEntries = Object.entries(tabs.sessionOrderByWorktree).flatMap(([id, order]) => {
-    if (!cloudAgentWorktreeIdSchema.safeParse(id).success) return [];
-    const sessionIds = [...new Set(order.filter(validId))];
-    return sessionIds.length > 0 ? [[id, sessionIds] as const] : [];
-  });
+  const tabs = parseLegacyWorkspaceTabImport(rawValue);
+  if (!tabs) return [];
+  const closedSessionIds = tabs.closedSessionIds;
+  const orderEntries = tabs.sessionOrderByWorktree.filter(
+    ([, sessionIds]) => sessionIds.length > 0
+  );
   if (closedSessionIds.length === 0 && orderEntries.length === 0) return [];
 
   const totalOrderIds = orderEntries.reduce((count, [, ids]) => count + ids.length, 0);

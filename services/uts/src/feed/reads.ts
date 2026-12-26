@@ -43,6 +43,9 @@ export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
  */
 export const FEED_OBJECT_CALL_DEADLINE_MS = 950;
 
+/** Upper bound on the DO RPC bundle read a feed call may trigger before its own deadline. */
+export const FEED_DO_RPC_MINT_TIMEOUT_MS = 500;
+
 type Refused = { status: 'refused' };
 
 type Prepared =
@@ -130,7 +133,8 @@ async function mintDoRpcToken(
   ctx: ExecutionContext,
   target: { class: string; method: string; object: string },
   startedAt: number,
-  generation: number
+  generation: number,
+  totalDeadlineAt: number
 ): Promise<string> {
   const key = await cacheFingerprint([
     target.class,
@@ -140,7 +144,12 @@ async function mintDoRpcToken(
   ]);
   const cached = doRpcTokens.get(key, startedAt);
   if (cached !== undefined) return cached;
-  const minted = await mintDoRpcAuth(env, config, ctx, target, { nowMs: startedAt });
+  const remainingMs = totalDeadlineAt - Date.now();
+  if (remainingMs <= 0) return 'unavailable';
+  const minted = await mintDoRpcAuth(env, config, ctx, target, {
+    nowMs: startedAt,
+    bundleTimeoutMs: Math.min(FEED_DO_RPC_MINT_TIMEOUT_MS, remainingMs),
+  });
   const auth = doRpcAuthParam(minted);
   if (auth !== 'unavailable') {
     doRpcTokens.set(key, auth, utsRpcAuthBucketEndMs(startedAt), generation);
@@ -169,6 +178,9 @@ export async function feedCall<
   feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const startedAt = Date.now();
+  const totalDeadlineAt =
+    startedAt +
+    (method === 'head' ? FEED_HEAD_TOTAL_CALL_DEADLINE_MS : FEED_OBJECT_CALL_DEADLINE_MS);
   const admissionGeneration = feedProofAdmissions.generation;
   const tokenGeneration = doRpcTokens.generation;
   const operation: FeedRpcOperation = { entrypoint: 'FeedReads', method };
@@ -199,13 +211,11 @@ export async function feedCall<
             object: feedRpcIdentity(config, index.data),
           },
           startedAt,
-          tokenGeneration
+          tokenGeneration,
+          totalDeadlineAt
         )
       : null;
   if (mintPromise !== null) void mintPromise.catch(() => undefined);
-  const totalDeadlineAt =
-    startedAt +
-    (method === 'head' ? FEED_HEAD_TOTAL_CALL_DEADLINE_MS : FEED_OBJECT_CALL_DEADLINE_MS);
   const prepare = async (signal?: AbortSignal): Promise<Prepared> => {
     const admission = await admissionPromise;
     if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };
@@ -232,7 +242,8 @@ export async function feedCall<
           object: feedRpcIdentity(config, index.data),
         },
         startedAt,
-        tokenGeneration
+        tokenGeneration,
+        totalDeadlineAt
       );
     const auth = await tokenPromise;
     if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };

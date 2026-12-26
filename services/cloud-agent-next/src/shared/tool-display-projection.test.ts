@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  readApplyPatchPaths,
   readToolDetailMarker,
   TOOL_DETAIL_MARKER_FIELD,
   TOOL_DISPLAY_PROJECTION_VERSION,
@@ -213,6 +214,64 @@ describe('projectToolPartForDisplay', () => {
       3
     );
     expect(markerOf(projected)?.summary).toEqual({ paths: ['src/a.ts', 'src/b.ts', 'src/c.ts'] });
+  });
+
+  it('skips overlong apply_patch paths without consuming the summary limit', () => {
+    const overlong = `src/${'x'.repeat(512)}.ts`;
+    const headers = [
+      ...Array.from({ length: 199 }, (_, i) => `*** Update File: src/f${i}.ts`),
+      `*** Update File: ${overlong}`,
+      '*** Update File: src/last.ts',
+      '*** Update File: src/overflow.ts',
+    ];
+    const patchText = ['*** Begin Patch', ...headers, '*** End Patch'].join('\n');
+    const projected = projectToolPartForDisplay(
+      toolPart({
+        tool: 'apply_patch',
+        toolInput: { patchText },
+        output: 'Done',
+      }),
+      1
+    );
+    const paths = markerOf(projected)?.summary?.paths;
+    expect(paths).toHaveLength(200);
+    expect(paths?.[199]).toBe('src/last.ts');
+    expect(paths).not.toContain(overlong);
+  });
+
+  it('stops reading apply_patch headers once the limit is reached', () => {
+    const paths = Array.from({ length: 500 }, (_, i) => `src/f${i}.ts`);
+    let headersRead = 0;
+    const patchText = {
+      matchAll() {
+        let index = 0;
+        return (function* () {
+          while (index < paths.length) {
+            const path = paths[index++]!;
+            headersRead++;
+            yield ['', path] as unknown as RegExpMatchArray;
+          }
+        })();
+      },
+    } as unknown as string;
+
+    expect(readApplyPatchPaths(patchText, { limit: 200 })).toEqual(paths.slice(0, 200));
+    expect(headersRead).toBe(200);
+  });
+
+  it('caps apply_patch summary paths at the summary limit', () => {
+    const patchText = [
+      '*** Begin Patch',
+      ...Array.from({ length: 500 }, (_, i) => `*** Update File: src/f${i}.ts`),
+      '*** End Patch',
+    ].join('\n');
+    const projected = projectToolPartForDisplay(
+      toolPart({ tool: 'apply_patch', toolInput: { patchText }, output: 'Done' }),
+      1
+    );
+    expect(markerOf(projected)?.summary).toEqual({
+      paths: Array.from({ length: 200 }, (_, i) => `src/f${i}.ts`),
+    });
   });
 
   it('bounds the omitted path list', () => {

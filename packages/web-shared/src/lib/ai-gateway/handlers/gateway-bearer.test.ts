@@ -51,7 +51,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest
 jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { after, NextResponse } from 'next/server';
+import { after } from 'next/server';
 import { setImmediate } from 'node:timers/promises';
 import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
@@ -352,18 +352,51 @@ describe('legacy gateway organization header policy', () => {
     }
   );
 
-  test('reject_all preserves public access without a bearer even with an organization header', async () => {
-    setPolicy('reject_all');
-    legacyAuth.mockResolvedValue({
-      user: null,
-      authFailedResponse: NextResponse.json(
-        { success: false, error: 'Unauthorized' },
-        { status: 401 }
-      ),
-    });
+  test.each<{ name: string; credential: Record<string, string> }>([
+    { name: 'no Authorization header', credential: {} },
+    { name: 'the anonymous bearer', credential: { authorization: 'Bearer anonymous' } },
+  ])(
+    'reject_all serves the public catalog for $name without a cookie or an account check',
+    async ({ credential }) => {
+      setPolicy('reject_all');
 
-    await expect(getGatewayCatalogAuth(organizationHeaders())).resolves.toBeNull();
-    expect(ssoStatus).not.toHaveBeenCalled();
+      for (const headers of [
+        new Headers(credential),
+        new Headers({ ...credential, [ORGANIZATION_ID_HEADER]: ORG }),
+      ]) {
+        await expect(getGatewayCatalogAuth(headers)).resolves.toBeNull();
+      }
+      expect(legacyAuth).not.toHaveBeenCalled();
+      expect(ssoStatus).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each<{ authorization: string; bearer: GatewayBearer | undefined }>([
+    { authorization: 'Bearer  anonymous', bearer: undefined },
+    { authorization: 'Bearer  anonymous', bearer: { kind: 'legacy' } },
+    { authorization: 'Bearer   anonymous', bearer: undefined },
+  ])(
+    'checks a padded anonymous bearer $authorization for an account (bearer $bearer)',
+    async ({ authorization, bearer }) => {
+      legacyAuth.mockResolvedValue(personalAuth);
+
+      await expect(getGatewayCatalogAuth(new Headers({ authorization }), bearer)).resolves.toBe(
+        personalAuth
+      );
+      expect(legacyAuth).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test('admits a browser session cookie on the public catalog', async () => {
+    legacyAuth.mockResolvedValue(personalAuth);
+
+    await expect(getGatewayCatalogAuth(new Headers({ cookie: 'session=fixture' }))).resolves.toBe(
+      personalAuth
+    );
+    expect(legacyAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+    });
   });
 
   test('an unavailable policy preserves access in allow mode and is retryable during SSO enforcement', async () => {

@@ -3497,7 +3497,10 @@ describe('cli-sessions-v2-router', () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
       expect(mockGetSession).not.toHaveBeenCalled();
     });
   });
@@ -3728,11 +3731,19 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('throws NOT_FOUND when the session is owned by another user', async () => {
+    it('distinguishes a session owned by another user from a missing one', async () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionWithPr })
-      ).rejects.toThrow('Session not found');
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({
+          session_id: 'ses_never_ingested_unknown_id',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
     });
 
     it('rejects org-scoped reads for a user who is no longer an org member', async () => {

@@ -12,6 +12,7 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGuardrailRow } from './guardrail-types';
 import { CustomMcpForm } from './CustomMcpForm';
+import { invalidateMcpAllowListQueries } from './invalidate-mcp-guardrails';
 
 export function EditMcpGuardrailDialog({
   organizationId,
@@ -40,9 +41,7 @@ export function EditMcpGuardrailDialog({
           guardrail={guardrail}
           onCancel={onClose}
           onSaved={async () => {
-            await queryClient.invalidateQueries({
-              queryKey: trpc.organizations.mcpGuardrails.list.queryKey({ organizationId }),
-            });
+            await invalidateMcpAllowListQueries(queryClient, trpc, organizationId);
             toast.success('MCP server saved.');
             onClose();
           }}

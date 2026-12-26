@@ -43,26 +43,9 @@ import { cn } from '@/lib/utils';
 import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 import { AdminTimeLabel } from './AdminTimeLabel';
 import { formatRunProgress, formatTotalUsd, RoutingTableView } from './benchmark-formatting';
+import { CASE_STATUS_LABELS, CASE_STATUS_ORDER } from '@/components/auto-routing/benchmark-display';
 
 const REQUESTS_POLL_INTERVAL_MS = 30_000;
-
-const CASE_STATUS_ORDER: readonly PaidBenchmarkCaseStatus[] = [
-  'running',
-  'queued',
-  'done',
-  'reused',
-  'failed',
-  'paused',
-];
-
-const CASE_STATUS_LABELS: Record<PaidBenchmarkCaseStatus, string> = {
-  running: 'running',
-  queued: 'queued',
-  done: 'done',
-  reused: 'reused',
-  failed: 'failed',
-  paused: 'paused',
-};
 
 const STATUS_BADGE_VARIANT: Record<
   PaidBenchmarkAdminRequestStatus,
@@ -149,7 +132,7 @@ export function requestCaseLine(request: Pick<PaidBenchmarkAdminRequest, 'counts
   if (progress.total === 0) return 'No cases planned';
   const parts = progress.counts
     .filter(entry => entry.count > 0)
-    .map(entry => `${entry.count} ${CASE_STATUS_LABELS[entry.status]}`);
+    .map(entry => `${entry.count} ${CASE_STATUS_LABELS[entry.status].toLowerCase()}`);
   return `${progress.settled} / ${progress.total} cases settled · ${parts.join(' · ')}`;
 }
 

@@ -173,6 +173,7 @@ import jwt from 'jsonwebtoken';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { processSSOUserLogin, verifyWorkOsSignInAuthority } from '@/lib/user/sso';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { z } from 'zod';
 import {
   getUserFromSessionForCredentialIssuance,
@@ -657,10 +658,13 @@ function createSSOAccountInfo(
         ? profileWithIds.connection_id
         : null;
 
+  const rawHostedDomain = getLowerDomainFromEmail(user.email);
   return {
     google_user_email: user.email,
     google_user_name: user.name || '',
-    hosted_domain: getLowerDomainFromEmail(user.email) || '@@sso_unknown@@',
+    hosted_domain: rawHostedDomain
+      ? (normalizeSsoDomain(rawHostedDomain) ?? rawHostedDomain)
+      : '@@sso_unknown@@',
     google_user_image_url: user.image || '',
     provider: account.provider,
     provider_account_id: account.providerAccountId,

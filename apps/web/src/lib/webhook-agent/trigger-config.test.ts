@@ -34,7 +34,7 @@ const canonicalRow: CanonicalTriggerConfigRow = {
   user_id: 'user-1',
   organization_id: null,
   execution_user_id: 'creator-1',
-  created_at: '2026-01-01T00:00:00.000Z',
+  created_at: '2026-01-01 00:00:00.123456+00',
   is_active: false,
   target_type: 'cloud_agent',
   cloud_agent_session_id: null,
@@ -139,6 +139,7 @@ describe('resolveCanonicalTriggerConfig', () => {
         triggerId: 'trigger-1',
         namespace: 'user/user-1',
         executionUserId: 'creator-1',
+        createdAt: '2026-01-01T00:00:00.123Z',
         githubRepo: 'canonical/repo',
         mode: 'code',
         model: 'canonical-model',
@@ -196,6 +197,15 @@ describe('resolveCanonicalTriggerConfig', () => {
       authenticatedWorkerConfig
     );
     expect(resolved).toBe(authenticatedWorkerConfig);
+  });
+
+  it('hides a stored auth header when the canonical row has no secret hash', () => {
+    const resolved = resolveCanonicalTriggerConfig(
+      { ...canonicalRow, webhook_auth_header: 'x-secret', webhook_auth_secret_hash: null },
+      workerConfig
+    );
+    expect(resolved.webhookAuthHeader).toBeUndefined();
+    expect(resolved.webhookAuthConfigured).toBe(false);
   });
 
   it('exposes only auth presence and header for canonical authenticated rows', () => {

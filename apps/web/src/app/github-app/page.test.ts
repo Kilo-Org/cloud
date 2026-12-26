@@ -26,7 +26,11 @@ beforeEach(() => {
   mockedGetUser.mockResolvedValue({ id: browserUserId } as Awaited<
     ReturnType<typeof getUserFromAuthOrRedirect>
   >);
-  mockedCheckInstallState.mockResolvedValue({ status: 'valid' });
+  mockedCheckInstallState.mockResolvedValue({
+    status: 'valid',
+    ownerType: 'user',
+    ownerId: browserUserId,
+  });
   mockedDetails.mockImplementation(() => React.createElement('button', null, 'Open GitHub setup'));
 });
 
@@ -144,6 +148,40 @@ describe('GitHubAppPage install-state preflight', () => {
     expect(mockedDetails.mock.calls[0][0]).toMatchObject({
       installState: undefined,
       error: 'install_state_user_mismatch',
+    });
+  });
+
+  test('forwards canonical and legacy outcome aliases to the installation component', async () => {
+    await renderPage({ github_install: 'success' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({
+      success: true,
+      pendingApproval: false,
+      error: undefined,
+    });
+
+    await renderPage({ success: 'installed' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ success: true });
+
+    await renderPage({ github_pending_approval: 'true' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ pendingApproval: true });
+
+    await renderPage({ pending_approval: 'true' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ pendingApproval: true });
+
+    await renderPage({ error: 'installation_failed' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ error: 'installation_failed' });
+  });
+
+  test('resolves repeated outcome query params to the first value', async () => {
+    await renderPage({
+      github_install: ['other', 'success'],
+      pending_approval: ['true', 'false'],
+      error: ['first_error', 'second_error'],
+    } as unknown as Record<string, string>);
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({
+      success: false,
+      pendingApproval: true,
+      error: 'first_error',
     });
   });
 

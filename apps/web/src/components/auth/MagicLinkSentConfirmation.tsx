@@ -1,4 +1,5 @@
 import { Mail } from 'lucide-react';
+import { MAGIC_LINK_EXPIRY_MINUTES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 
 type MagicLinkSentConfirmationProps = {
   email: string;
@@ -18,7 +19,8 @@ export function MagicLinkSentConfirmation({ email, onBack }: MagicLinkSentConfir
           We've sent a magic link to <strong>{email}</strong>
         </p>
         <p className="text-muted-foreground mt-2 text-sm">
-          Click the link in the email to sign in. The link will expire in 24 hours.
+          Click the link in the email to sign in. The link will expire in{' '}
+          {`${MAGIC_LINK_EXPIRY_MINUTES} minutes`}.
         </p>
       </div>
       {onBack && (

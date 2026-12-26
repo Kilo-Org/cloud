@@ -5,6 +5,7 @@ import {
   buildCloudAgentAttachments,
   calculateUploadProgress,
   classifyCloudAgentAttachmentType,
+  formatUnsupportedCloudAgentAttachmentError,
   preprocessCloudAgentAttachmentFile,
   selectFilesWithinAttachmentLimit,
   shouldCancelCloudAgentAttachmentUpload,
@@ -59,6 +60,17 @@ describe('cloud agent attachment classification', () => {
     ).toBeNull();
   });
 
+  it('formats unsupported attachment errors from the shared type contract', () => {
+    expect(
+      formatUnsupportedCloudAgentAttachmentError(createFile('archive.zip', 'application/zip'))
+    ).toBe(
+      'File type not supported: application/zip. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.'
+    );
+    expect(formatUnsupportedCloudAgentAttachmentError(createFile('archive.zip', ''))).toBe(
+      'File type not supported: archive.zip. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.'
+    );
+  });
+
   it('accepts PDF, text, and CSV documents without accepting unsupported files', () => {
     expect(classifyCloudAgentAttachmentType(createFile('report.pdf', 'application/pdf'))).toBe(
       'application/pdf'
@@ -97,6 +109,14 @@ describe('cloud agent attachment preprocessing', () => {
       maxFileSizeBytes: CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
       resizeImages: { maxDimensionPx: 1536 },
     });
+  });
+
+  it('rejects unsupported files with the shared error copy', async () => {
+    await expect(
+      preprocessCloudAgentAttachmentFile(createFile('archive.zip', 'application/zip'))
+    ).rejects.toThrow(
+      'File type not supported: application/zip. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.'
+    );
   });
 
   it('does not transform documents and enforces the final upload size limit', async () => {

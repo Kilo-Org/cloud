@@ -8,12 +8,12 @@ import {
   security_findings,
 } from '@kilocode/db/schema';
 import {
-  INTERNAL_BOT_ORGANIZATION_ROLES,
   SecurityPrincipalRequestSchema,
   UTS_SECURITY_PRINCIPAL_SCOPE,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { defaultOrganizationPrincipalQuery } from '../../work-grants/job-link';
 
 const GRANTS = [{ scope: UTS_SECURITY_PRINCIPAL_SCOPE, workload: 'uts', caller: 'uts' }];
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -55,23 +55,18 @@ export async function POST(request: Request): Promise<Response> {
     )
     .innerJoin(
       organization_memberships,
-      eq(organization_memberships.organization_id, security_findings.owned_by_organization_id)
+      and(
+        eq(organization_memberships.organization_id, security_findings.owned_by_organization_id),
+        eq(organization_memberships.kilo_user_id, sql`(${defaultOrganizationPrincipalQuery(org)})`)
+      )
     )
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
     .where(
       and(
         eq(security_findings.id, target.slice('finding:'.length)),
         eq(security_findings.owned_by_organization_id, org),
-        eq(security_findings.status, 'open'),
-        inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
+        eq(security_findings.status, 'open')
       )
-    )
-    .orderBy(
-      sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
-      asc(kilocode_users.created_at),
-      asc(kilocode_users.id)
     )
     .limit(1);
 

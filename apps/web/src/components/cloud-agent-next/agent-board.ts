@@ -2,10 +2,35 @@ import type { AgentBoard, AgentBoardMessage } from '@kilocode/session-ingest-con
 
 const MAIN = 'main';
 const ALL = 'ALL';
-const AVATAR_COLORS = 8;
 const MIN_LIT = 6;
 const MAX_LIT = 9;
-const HALF_CELLS = 15;
+
+export const AGENT_AVATAR_COLOR_CLASSES = [
+  'text-blue-400',
+  'text-orange-400',
+  'text-green-400',
+  'text-purple-400',
+  'text-yellow-400',
+  'text-teal-400',
+  'text-red-400',
+  'text-pink-400',
+] as const;
+export const AGENT_AVATAR_GRID_SIZE = 5;
+const AGENT_AVATAR_HALF_WIDTH = 3;
+const AVATAR_COLORS = AGENT_AVATAR_COLOR_CLASSES.length;
+const HALF_CELLS = AGENT_AVATAR_GRID_SIZE * AGENT_AVATAR_HALF_WIDTH;
+// The round avatar omits the four grid corners.
+export const AGENT_AVATAR_GRID: readonly number[] = Array.from(
+  { length: AGENT_AVATAR_GRID_SIZE * AGENT_AVATAR_GRID_SIZE },
+  (_, index) => index
+).filter(index => {
+  const x = index % AGENT_AVATAR_GRID_SIZE;
+  const y = Math.floor(index / AGENT_AVATAR_GRID_SIZE);
+  return !(
+    (x === 0 || x === AGENT_AVATAR_GRID_SIZE - 1) &&
+    (y === 0 || y === AGENT_AVATAR_GRID_SIZE - 1)
+  );
+});
 
 export type AgentBoardParticipant =
   | { kind: 'main'; label: string }
@@ -25,11 +50,14 @@ function fnv(input: string, seed: number) {
   return hash;
 }
 
-// Mirror three columns into a five-column grid. A half-cell index is row * 3 + min(column, 4 - column).
+// Mirror half-width columns into the grid. A half-cell index is row * width + min(column, size - 1 - column).
 function expand(half: (index: number) => boolean) {
-  return Array.from({ length: 25 }, (_, index) => index).filter(index => {
-    const x = index % 5;
-    return half(Math.floor(index / 5) * 3 + Math.min(x, 4 - x));
+  return AGENT_AVATAR_GRID.filter(index => {
+    const x = index % AGENT_AVATAR_GRID_SIZE;
+    return half(
+      Math.floor(index / AGENT_AVATAR_GRID_SIZE) * AGENT_AVATAR_HALF_WIDTH +
+        Math.min(x, AGENT_AVATAR_GRID_SIZE - 1 - x)
+    );
   });
 }
 
@@ -39,18 +67,18 @@ export function agentAvatarIdentity(id: string) {
   const tone = fnv(id, 0x9747b28c);
   const count = MIN_LIT + (tone % (MAX_LIT - MIN_LIT + 1));
   const rank = (index: number) => Math.imul(shape ^ (index + 1), 0x27d4eb2d) >>> 0;
-  const lit = new Set([2 + (shape % 5) * 3]);
+  const lit = new Set([2 + (shape % AGENT_AVATAR_GRID_SIZE) * AGENT_AVATAR_HALF_WIDTH]);
   while (lit.size < count) {
     const edge = Array.from({ length: HALF_CELLS }, (_, index) => index).filter(index => {
       // Half-cells 0 and 12 are grid corners, which the round avatar does not draw.
       if (lit.has(index) || index === 0 || index === 12) return false;
-      const row = Math.floor(index / 3);
-      const col = index % 3;
+      const row = Math.floor(index / AGENT_AVATAR_HALF_WIDTH);
+      const col = index % AGENT_AVATAR_HALF_WIDTH;
       return (
         (col > 0 && lit.has(index - 1)) ||
-        (col < 2 && lit.has(index + 1)) ||
-        (row > 0 && lit.has(index - 3)) ||
-        (row < 4 && lit.has(index + 3))
+        (col < AGENT_AVATAR_HALF_WIDTH - 1 && lit.has(index + 1)) ||
+        (row > 0 && lit.has(index - AGENT_AVATAR_HALF_WIDTH)) ||
+        (row < AGENT_AVATAR_GRID_SIZE - 1 && lit.has(index + AGENT_AVATAR_HALF_WIDTH))
       );
     });
     lit.add(edge.reduce((best, index) => (rank(index) > rank(best) ? index : best)));

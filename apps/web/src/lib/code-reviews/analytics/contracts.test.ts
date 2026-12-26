@@ -1,7 +1,19 @@
+import {
+  CodeReviewAnalyticsChangeType,
+  CodeReviewAnalyticsClassificationConfidence,
+  CodeReviewAnalyticsComplexityLevel,
+  CodeReviewAnalyticsImpactLevel,
+  CodeReviewFindingCategory,
+  CodeReviewFindingSecurityClass,
+  CodeReviewFindingSeverity,
+} from '@kilocode/db/schema-types';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@/lib/cloud-agent/constants';
 import {
   appendCodeReviewAnalyticsPromptAppendix,
   CODE_REVIEW_ANALYTICS_CHANGE_TYPE_LABELS,
+  CODE_REVIEW_ANALYTICS_CLASSIFICATION_CONFIDENCE_LABELS,
+  CODE_REVIEW_ANALYTICS_COMPLEXITY_LEVEL_LABELS,
+  CODE_REVIEW_ANALYTICS_IMPACT_LEVEL_LABELS,
   CODE_REVIEW_ANALYTICS_IMPACT_POINTS,
   CODE_REVIEW_ANALYTICS_MARKER_PREFIX,
   CODE_REVIEW_ANALYTICS_MARKER_SUFFIX,
@@ -10,6 +22,9 @@ import {
   CODE_REVIEW_ANALYTICS_PROMPT_APPENDIX,
   CODE_REVIEW_ANALYTICS_SCHEMA_VERSION,
   CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION,
+  CODE_REVIEW_FINDING_CATEGORY_LABELS,
+  CODE_REVIEW_FINDING_SECURITY_CLASS_LABELS,
+  CODE_REVIEW_FINDING_SEVERITY_LABELS,
   CodeReviewAnalyticsManifestSchema,
   getCodeReviewAnalyticsImpactPoints,
   parseCodeReviewAnalyticsManifest,
@@ -270,5 +285,29 @@ describe('analytics prompt contract', () => {
     expect(CODE_REVIEW_ANALYTICS_IMPACT_POINTS).toEqual({ low: 1, medium: 2, high: 3 });
     expect(getCodeReviewAnalyticsImpactPoints('high', 'high')).toBe(3);
     expect(getCodeReviewAnalyticsImpactPoints('high', 'low')).toBe(0);
+  });
+
+  it('defines display labels for every canonical taxonomy value', () => {
+    expect(Object.keys(CODE_REVIEW_ANALYTICS_CHANGE_TYPE_LABELS)).toEqual(
+      Object.values(CodeReviewAnalyticsChangeType)
+    );
+    expect(Object.keys(CODE_REVIEW_ANALYTICS_IMPACT_LEVEL_LABELS)).toEqual(
+      Object.values(CodeReviewAnalyticsImpactLevel)
+    );
+    expect(Object.keys(CODE_REVIEW_ANALYTICS_COMPLEXITY_LEVEL_LABELS)).toEqual(
+      Object.values(CodeReviewAnalyticsComplexityLevel)
+    );
+    expect(Object.keys(CODE_REVIEW_ANALYTICS_CLASSIFICATION_CONFIDENCE_LABELS)).toEqual(
+      Object.values(CodeReviewAnalyticsClassificationConfidence)
+    );
+    expect(Object.keys(CODE_REVIEW_FINDING_SEVERITY_LABELS)).toEqual(
+      Object.values(CodeReviewFindingSeverity)
+    );
+    expect(Object.keys(CODE_REVIEW_FINDING_CATEGORY_LABELS)).toEqual(
+      Object.values(CodeReviewFindingCategory)
+    );
+    expect(Object.keys(CODE_REVIEW_FINDING_SECURITY_CLASS_LABELS)).toEqual(
+      Object.values(CodeReviewFindingSecurityClass)
+    );
   });
 });

@@ -11166,24 +11166,37 @@
       "name": "cloud_agent_webhook_triggers",
       "schema": "",
       "columns": {
-        "activation_mode": {
-          "name": "activation_mode",
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "trigger_id": {
+          "name": "trigger_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "target_type": {
+          "name": "target_type",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": "'webhook'"
-        },
-        "auto_commit": {
-          "name": "auto_commit",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "body_schema": {
-          "name": "body_schema",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
+          "default": "'cloud_agent'"
         },
         "cloud_agent_session_id": {
           "name": "cloud_agent_session_id",
@@ -11191,18 +11204,18 @@
           "primaryKey": false,
           "notNull": false
         },
-        "condense_on_complete": {
-          "name": "condense_on_complete",
-          "type": "boolean",
+        "kiloclaw_instance_id": {
+          "name": "kiloclaw_instance_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
+        "activation_mode": {
+          "name": "activation_mode",
+          "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": "now()"
+          "default": "'webhook'"
         },
         "cron_expression": {
           "name": "cron_expression",
@@ -11217,30 +11230,11 @@
           "notNull": false,
           "default": "'UTC'"
         },
-        "environment_id": {
-          "name": "environment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "execution_user_id": {
-          "name": "execution_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "github_repo": {
           "name": "github_repo",
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
         },
         "is_active": {
           "name": "is_active",
@@ -11249,66 +11243,18 @@
           "notNull": true,
           "default": true
         },
-        "kiloclaw_instance_id": {
-          "name": "kiloclaw_instance_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "mode": {
-          "name": "mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "model": {
-          "name": "model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "profile_id": {
           "name": "profile_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
-        "prompt_template": {
-          "name": "prompt_template",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sandbox_allocation": {
-          "name": "sandbox_allocation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "skip_if_running": {
-          "name": "skip_if_running",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "target_type": {
-          "name": "target_type",
-          "type": "text",
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true,
-          "default": "'cloud_agent'"
-        },
-        "trigger_id": {
-          "name": "trigger_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
+          "default": "now()"
         },
         "updated_at": {
           "name": "updated_at",
@@ -11316,30 +11262,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "variant": {
-          "name": "variant",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_auth_header": {
-          "name": "webhook_auth_header",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_auth_secret_hash": {
-          "name": "webhook_auth_secret_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -40629,6 +40551,62 @@
           ],
           "isUnique": false,
           "where": "\"security_findings\".\"status\" = 'fixed' AND \"security_findings\".\"fixed_at\" IS NOT NULL AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_org_status_repo": {
+          "name": "idx_security_findings_org_status_repo",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_user_status_repo": {
+          "name": "idx_security_findings_user_status_repo",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

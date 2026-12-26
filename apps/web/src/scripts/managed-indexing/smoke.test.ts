@@ -169,12 +169,14 @@ function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () =
 function knownMatch(index: MockIndex): Response {
   return jsonResponse(
     200,
-    index.uploadedPaths.map(filePath => ({
+    index.uploadedPaths.map((filePath, resultIndex) => ({
+      id: `00000000-0000-4000-8000-${String(resultIndex + 1).padStart(12, '0')}`,
       filePath,
       startLine: 1,
       endLine: 1,
       score: 0.9,
       gitBranch: index.branch,
+      fromPreferredBranch: true,
     }))
   );
 }
@@ -271,6 +273,34 @@ describe('managed-indexing smoke fixture', () => {
     expect(deleted).toHaveLength(2);
     expect(deleted.some(filePath => filePath.endsWith('a.ts'))).toBe(true);
     expect(deleted.some(filePath => filePath.endsWith('b.ts'))).toBe(true);
+  });
+
+  test.each([
+    [
+      'missing canonical fields',
+      { filePath: 'a.ts', startLine: 1, endLine: 1, score: 0.9, gitBranch: 'smoke/test' },
+    ],
+    [
+      'non-positive line bounds',
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        filePath: 'a.ts',
+        startLine: 0,
+        endLine: 0,
+        score: 0.9,
+        gitBranch: 'smoke/test',
+        fromPreferredBranch: true,
+      },
+    ],
+  ])('a search response with %s fails the run after cleanup', async (_label, result) => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(() => jsonResponse(200, [result]));
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'Search returned an unexpected body'
+    );
+
+    expect(index.deleteFilePaths).toHaveLength(1);
   });
 
   test('a search refusal still cleans up the uploads and fails the run', async () => {

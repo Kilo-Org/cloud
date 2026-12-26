@@ -66,9 +66,18 @@ jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 
 jest.mock('@/components/payment/CreditPurchaseOptions', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
+  const actual = jest.requireActual('@/components/payment/CreditPurchaseOptions') as {
+    DEFAULT_ORG_AMOUNTS: number[];
+  };
   return {
     __esModule: true,
-    default: () => ReactActual.createElement('div', null, 'Credit purchase options'),
+    DEFAULT_ORG_AMOUNTS: actual.DEFAULT_ORG_AMOUNTS,
+    default: ({ amounts }: { amounts?: number[] }) =>
+      ReactActual.createElement(
+        'div',
+        { 'data-amounts': JSON.stringify(amounts) },
+        'Credit purchase options'
+      ),
   };
 });
 
@@ -293,6 +302,7 @@ describe('OrganizationPaymentDetails read-only mode', () => {
     expect(html).toContain('All Time');
     expect(html).toContain('href="https://stripe.test/invoice"');
     expect(html).toContain('href="https://stripe.test/invoice.pdf"');
+    expect(lockedHtml).toContain('data-amounts="[100,500,1000]"');
   });
 
   it('renders mutating controls unlocked when the organization is not locked', () => {

@@ -14,7 +14,7 @@ import {
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
 import { defaultGranularityForPeriod, periodToDateRange } from '@/components/usage-analytics/hooks';
 import { PERIOD_LABELS, type PeriodOption } from '@/components/usage-analytics/types';
-import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+import { parseSubOrganizationPeopleSearchParams } from '@/lib/organizations/sub-organizations/people-filters';
 import {
   Select,
   SelectContent,
@@ -63,28 +63,10 @@ export function SubOrganizationsPage({
     enabled: activeSection === 'overview' || activeSection === 'credits',
   });
 
-  const peopleFilters = useMemo<Parameters<typeof useSubOrganizationPeople>[1]>(() => {
-    const role = ORGANIZATION_ROLES.find(candidate => candidate === searchParams.get('role'));
-    const status = searchParams.get('status');
-    const assignment = searchParams.get('assignment');
-    const sort = searchParams.get('sort');
-    const page = Number(searchParams.get('page'));
-    const subOrganizationId = searchParams.get('subOrganization');
-    return {
-      search: searchParams.get('search') || undefined,
-      subOrganizationId:
-        subOrganizationId && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(subOrganizationId)
-          ? subOrganizationId
-          : undefined,
-      role,
-      status: status === 'accepted' || status === 'pending' ? status : undefined,
-      assignment: assignment === 'assigned' || assignment === 'unassigned' ? assignment : undefined,
-      sortBy: sort === 'parentRole' || sort === 'membershipCount' ? sort : ('identity' as const),
-      sortDirection:
-        searchParams.get('direction') === 'desc' ? ('desc' as const) : ('asc' as const),
-      page: Number.isInteger(page) && page > 0 ? page : 1,
-    };
-  }, [searchParams]);
+  const peopleFilters = useMemo(
+    () => parseSubOrganizationPeopleSearchParams(searchParams),
+    [searchParams]
+  );
   const people = useSubOrganizationPeople(organizationId, peopleFilters, {
     enabled: activeSection === 'people',
   });

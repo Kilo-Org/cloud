@@ -67,6 +67,23 @@ describe('baselineStateReducer', () => {
 
     expect(state).toEqual({ m1: { status: 'loading' } });
   });
+
+  it('preserves other models when transitioning a model to loading', () => {
+    const state = apply(
+      {
+        m1: { status: 'ready', baseline: { value: 3 } },
+        m2: { status: 'ready', baseline: null },
+        m3: { status: 'error', message: 'boom' },
+      },
+      { type: 'setLoading', modelId: 'm1' }
+    );
+
+    expect(state).toEqual({
+      m1: { status: 'loading' },
+      m2: { status: 'ready', baseline: null },
+      m3: { status: 'error', message: 'boom' },
+    });
+  });
 });
 
 function renderCell(entry: BaselineEntry<TestBaseline> | undefined): string {

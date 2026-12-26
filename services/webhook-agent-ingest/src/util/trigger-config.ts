@@ -142,7 +142,7 @@ export async function readCanonicalTriggerConfig(
       orgId: row.organization_id,
       executionUserId: row.execution_user_id,
       utsWorkGrantId: doConfig.utsWorkGrantId,
-      createdAt: row.created_at,
+      createdAt: new Date(row.created_at).toISOString(),
       isActive: row.is_active,
       targetType,
       ...(cloudAgentSessionId ? { cloudAgentSessionId } : {}),

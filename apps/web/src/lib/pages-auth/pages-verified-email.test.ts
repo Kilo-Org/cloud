@@ -51,6 +51,17 @@ describe('hasPagesVerifiedPrimaryAddress', () => {
   });
 
   test.each([
+    ['canonical hosted_domain', 'xn--mnchen-3ya.example'],
+    ['stored Unicode hosted_domain', 'münchen.example'],
+  ])('matches an IDN WorkOS row with %s', (_label, hostedDomain) => {
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@münchen.example', [
+        row('workos', 'ada@münchen.example', hostedDomain),
+      ])
+    ).toBe(true);
+  });
+
+  test.each([
     ['SCIM-only WorkOS row (hosted_domain: null)', [row('workos', 'ada@kilo.test', null)]],
     [
       'WorkOS row with @@sso_unknown@@ hosted_domain',

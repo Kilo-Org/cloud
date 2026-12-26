@@ -18,19 +18,28 @@ jest.mock('next/link', () => {
   };
 });
 
+let mockViewerState: { status: string; isAdmin: boolean } = {
+  status: 'authenticated',
+  isAdmin: true,
+};
+let mockUserCalls = 0;
+
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ status: 'authenticated', isAdmin: true }),
+  useBrowserViewer: () => mockViewerState,
 }));
 
 jest.mock('@/hooks/useUser', () => ({
-  useUser: () => ({
-    data: {
-      id: 'user-1',
-      google_user_email: 'admin@example.com',
-      google_user_name: 'Admin',
-      is_admin: true,
-    },
-  }),
+  useUser: () => {
+    mockUserCalls++;
+    return {
+      data: {
+        id: 'user-1',
+        google_user_email: 'admin@example.com',
+        google_user_name: 'Admin',
+        is_admin: true,
+      },
+    };
+  },
 }));
 
 jest.mock('@/contexts/RoleTestingContext', () => ({
@@ -145,6 +154,8 @@ beforeAll(async () => {
 beforeEach(() => {
   mockPathname = '/admin/users';
   mockOpenShortcut = null;
+  mockViewerState = { status: 'authenticated', isAdmin: true };
+  mockUserCalls = 0;
 });
 
 afterEach(async () => {
@@ -202,5 +213,23 @@ describe('AdminOmnibox admin links', () => {
     act(() => link.click());
 
     expect(mounted!.container.querySelector('[data-dialog]')).toBeNull();
+  });
+});
+
+describe('AdminOmnibox authorization', () => {
+  it('stays unmounted and skips useUser when the viewer reports a non-admin user', () => {
+    mockViewerState = { status: 'authenticated', isAdmin: false };
+    mount();
+
+    expect(mounted!.container.innerHTML).toBe('');
+    expect(mockUserCalls).toBe(0);
+  });
+
+  it('stays unmounted and skips useUser when the viewer is unauthenticated', () => {
+    mockViewerState = { status: 'unauthenticated', isAdmin: true };
+    mount();
+
+    expect(mounted!.container.innerHTML).toBe('');
+    expect(mockUserCalls).toBe(0);
   });
 });

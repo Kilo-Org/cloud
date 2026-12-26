@@ -24,6 +24,7 @@ import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments'
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getEndedKiloPassStreakFields } from '@/lib/kilo-pass/subscription-accounting';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import type { CancelAndRefundKiloPassBlockOutcome } from '@/lib/admin/kilo-pass-bulk-cancel';
 
 type Db = typeof defaultDb;
 
@@ -37,10 +38,7 @@ export type CancelAndRefundKiloPassReason =
   | { kind: 'already_canceled' }
   | { kind: 'store_managed_subscription'; paymentProvider: 'apple' };
 
-export type CancelAndRefundKiloPassBlockOutcome =
-  | 'blocked'
-  | 'already_blocked'
-  | 'superadmin_not_blocked';
+export type { CancelAndRefundKiloPassBlockOutcome };
 
 export type CancelAndRefundKiloPassResult =
   | {

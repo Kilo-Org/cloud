@@ -479,6 +479,13 @@ export const SECURITY_DISMISSAL_REASONS = [
 ] as const;
 export type SecurityDismissalReason = (typeof SECURITY_DISMISSAL_REASONS)[number];
 
+export const MAX_DISMISS_COMMENT_LENGTH = 280;
+
+export function truncateDismissComment(comment: string): string {
+  if (comment.length <= MAX_DISMISS_COMMENT_LENGTH) return comment;
+  return `${comment.slice(0, MAX_DISMISS_COMMENT_LENGTH - 1)}…`;
+}
+
 const DISMISSAL_REASON_LABELS = {
   fix_started: 'a fix has already started',
   no_bandwidth: 'no bandwidth is available',

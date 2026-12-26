@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
   BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
   BITBUCKET_OAUTH_SCOPES,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
@@ -25,6 +27,7 @@ import {
   CanonicalBitbucketUuidSchema,
   NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketCodeReviewWebhookCallbackPath,
+  buildBitbucketOAuthCredentialAad,
   buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketOwnerCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
@@ -282,6 +285,33 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(aad).not.toContain('must-not-be-bound');
     expect(aad).not.toContain('must-also-not-be-bound');
     expect(buildBitbucketWorkspaceAccessTokenAad(aadInput)).toBe(aad);
+  });
+
+  it('pins the Bitbucket OAuth credential envelope scheme, version, and AAD layout', () => {
+    expect(BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME).toBe(
+      'bitbucket-oauth-credential-rsa-aes-256-gcm'
+    );
+    expect(BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION).toBe(1);
+    expect(
+      buildBitbucketOAuthCredentialAad({
+        credentialId: 'credential-1',
+        integrationId: 'integration-1',
+        owner: { type: 'org', id: '00000000-0000-4000-8000-000000000001' },
+        authorizedByUserId: '00000000-0000-4000-8000-000000000002',
+        kind: 'refresh',
+      })
+    ).toBe(
+      JSON.stringify({
+        scheme: 'bitbucket-oauth-credential-rsa-aes-256-gcm',
+        version: 1,
+        platform: 'bitbucket',
+        credentialId: 'credential-1',
+        integrationId: 'integration-1',
+        owner: { type: 'org', id: '00000000-0000-4000-8000-000000000001' },
+        authorizedByUserId: '00000000-0000-4000-8000-000000000002',
+        kind: 'refresh',
+      })
+    );
   });
 
   it('normalizes observed scopes without materializing implied scopes', () => {

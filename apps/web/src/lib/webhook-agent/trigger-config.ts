@@ -139,7 +139,7 @@ export function resolveCanonicalTriggerConfig(
       userId: row.user_id,
       orgId: row.organization_id,
       executionUserId: row.execution_user_id,
-      createdAt: row.created_at,
+      createdAt: new Date(row.created_at).toISOString(),
       isActive: row.is_active,
       targetType: row.target_type as TriggerConfigResponse['targetType'],
       cloudAgentSessionId: row.cloud_agent_session_id,
@@ -159,7 +159,7 @@ export function resolveCanonicalTriggerConfig(
         row.skip_if_running == null
           ? workerConfig.skipIfRunning
           : row.skip_if_running && supportsSkipIfRunning(row.target_type),
-      webhookAuthHeader: row.webhook_auth_header ?? undefined,
+      webhookAuthHeader: webhookAuthConfigured ? (row.webhook_auth_header ?? undefined) : undefined,
       webhookAuthConfigured,
       activationMode: row.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
       cronExpression: row.cron_expression,

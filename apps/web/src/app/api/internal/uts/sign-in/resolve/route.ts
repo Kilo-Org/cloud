@@ -21,6 +21,15 @@ import {
   type MailboxHandoffReceipt,
 } from '@/lib/user/verified-address';
 import {
+  activeImportHandoffHoldSql,
+  authorityVersionDeletedSql,
+  authorityVersionHoldRequiredSql,
+  authorityVersionMailboxUnconfirmedSql,
+  authorityQuarantineSql,
+  mailboxHandoffReceiptsSql,
+  mailboxProofCorrectionPendingSql,
+} from '@/lib/user/mailbox-proof-quarantine';
+import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
@@ -35,8 +44,6 @@ import {
   user_auth_provider as methods,
   user_deletion_requests,
   uts_auth_import_handoffs,
-  uts_mailbox_proof_corrections,
-  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   UTS_PROVIDER_CLIENT_HEADER,
@@ -71,6 +78,7 @@ import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizati
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  normalizedAuthorityClaimsForDomain,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -182,9 +190,9 @@ async function readMailboxEnrollState(
   email: string
 ) {
   const { rows } = await executor.execute<{
-    auth_deleted: boolean | null;
-    auth_mailbox_unconfirmed: boolean | null;
-    auth_hold_required: boolean | null;
+    auth_deleted: boolean;
+    auth_mailbox_unconfirmed: boolean;
+    auth_hold_required: boolean;
     pending_authority: boolean;
     correction_pending: boolean;
     handoff_hold: boolean;
@@ -192,31 +200,13 @@ async function readMailboxEnrollState(
     existing_method: { kilo_user_id: string; email: string } | null;
   }>(sql`
     SELECT
-      v.deleted AS auth_deleted,
-      v.mailbox_unconfirmed AS auth_mailbox_unconfirmed,
-      v.hold_required AS auth_hold_required,
+      ${authorityVersionDeletedSql(accountId)} AS auth_deleted,
+      ${authorityVersionMailboxUnconfirmedSql(accountId)} AS auth_mailbox_unconfirmed,
+      ${authorityVersionHoldRequiredSql(accountId)} AS auth_hold_required,
       ${hasPendingWebAuthorityEffectsSql(accountId)} AS pending_authority,
-      EXISTS (
-        SELECT 1 FROM ${uts_mailbox_proof_corrections}
-        WHERE ${uts_mailbox_proof_corrections.user_id} = ${accountId}
-      ) AS correction_pending,
-      EXISTS (
-        SELECT 1 FROM ${uts_auth_import_handoffs}
-        WHERE ${uts_auth_import_handoffs.user_id} = ${accountId}
-          AND ${uts_auth_import_handoffs.cancelled} = false
-          AND ${uts_auth_import_handoffs.hold_until} > now()
-      ) AS handoff_hold,
-      coalesce((
-        SELECT jsonb_agg(jsonb_build_object(
-          'provider', ${uts_auth_import_handoffs.receipt_provider},
-          'providerAccountId', ${uts_auth_import_handoffs.receipt_method},
-          'receiptAt', cast(${uts_auth_import_handoffs.receipt_at} as text)
-        ))
-        FROM ${uts_auth_import_handoffs}
-        WHERE ${uts_auth_import_handoffs.user_id} = ${accountId}
-          AND ${uts_auth_import_handoffs.cancelled} = false
-          AND ${uts_auth_import_handoffs.receipt_at} IS NOT NULL
-      ), '[]'::jsonb) AS handoff_receipts,
+      ${mailboxProofCorrectionPendingSql(accountId)} AS correction_pending,
+      ${activeImportHandoffHoldSql(accountId)} AS handoff_hold,
+      ${mailboxHandoffReceiptsSql(accountId)} AS handoff_receipts,
       (
         SELECT jsonb_build_object(
           'kilo_user_id', ${methods.kilo_user_id},
@@ -228,9 +218,6 @@ async function readMailboxEnrollState(
         LIMIT 1
       ) AS existing_method
     FROM (SELECT 1) AS anchor
-    LEFT JOIN ${uts_web_authority_versions} v
-      ON v.stream = 'user'
-      AND v.subject = ${accountId}
   `);
   return rows[0];
 }
@@ -343,20 +330,8 @@ async function mailboxWriteFence(
   }>(sql`
     SELECT
       (
-        EXISTS (
-          SELECT 1 FROM ${uts_web_authority_versions}
-          WHERE ${uts_web_authority_versions.stream} = 'user'
-            AND ${uts_web_authority_versions.subject} = ${accountId}
-            AND (
-              ${uts_web_authority_versions.deleted}
-              OR ${uts_web_authority_versions.mailbox_unconfirmed}
-              OR ${uts_web_authority_versions.hold_required}
-            )
-        )
-        OR EXISTS (
-          SELECT 1 FROM ${uts_mailbox_proof_corrections}
-          WHERE ${uts_mailbox_proof_corrections.user_id} = ${accountId}
-        )
+        ${authorityQuarantineSql(accountId)}
+        OR ${mailboxProofCorrectionPendingSql(accountId)}
       ) AS refused,
       ${hasPendingWebAuthorityEffectsSql(accountId)} AS pending
   `);
@@ -553,6 +528,11 @@ async function enrollMailbox(
 
 type WorkosSignIn = Extract<UtsSignInResolveRequest, { provider: 'workos' }>;
 
+function canonicalDomainFromEmail(email: string): string | null {
+  const domain = getLowerDomainFromEmail(email);
+  return domain === null ? null : normalizeSsoDomain(domain);
+}
+
 type ExistingAccount = {
   id: string;
   google_user_email: string;
@@ -564,16 +544,25 @@ type ExistingAccount = {
 
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
-  if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
+  const deliveredEmail = getDeliveredEmailAddress(input.email);
+  const rawEmailDomain = getLowerDomainFromEmail(deliveredEmail);
+  const emailDomain = rawEmailDomain === null ? null : normalizeSsoDomain(rawEmailDomain);
+  const inputDomain = normalizeSsoDomain(input.domain);
+  if (emailDomain === null || inputDomain === null || emailDomain !== inputDomain) return null;
   const policy = await resolveSsoAuthorityForDomain(input.domain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
   const workos = await lookupWorkosConnection(input.appOrganizationId, input.connection);
+  const verifiedDomains = new Set(
+    (workos?.verifiedDomains ?? []).map(
+      domain => normalizeSsoDomain(domain) ?? domain.trim().toLowerCase()
+    )
+  );
   if (
     !workos ||
     workos.id !== input.organization ||
     !workos.connectionIds.includes(input.connection) ||
-    !workos.verifiedDomains.includes(input.domain)
+    !verifiedDomains.has(inputDomain)
   )
     return null;
   return utsAuthMethodProofSchema.parse({
@@ -592,6 +581,8 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
 
 async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
   const email = getDeliveredEmailAddress(input.email);
+  const hostedDomain = normalizeSsoDomain(input.domain) ?? input.domain.trim().toLowerCase();
+  const ssoDomain = getLowerDomainFromEmail(email) ?? input.domain;
   const [blacklistedResult, blockedTldResult] = await Promise.allSettled([
     isEmailBlacklisted(email),
     isBlockedTLD(email),
@@ -615,7 +606,7 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
       google_user_email: email,
       google_user_name: provisionedName,
       google_user_image_url: input.imageUrl ?? '',
-      hosted_domain: input.domain,
+      hosted_domain: hostedDomain,
     },
     undefined,
     false,
@@ -626,7 +617,7 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
     undefined,
     {
       newAccountOnly: true,
-      ssoSignup: { organizationId: input.appOrganizationId, domain: input.domain, proof },
+      ssoSignup: { organizationId: input.appOrganizationId, domain: ssoDomain, proof },
     }
   );
   if (result.success) return { outcome: 'created', id: result.user.id } as const;
@@ -684,7 +675,11 @@ function workosIdentityRefusal(account: ExistingAccount, input: WorkosSignIn) {
   if (isGoneOrDeletingBlockedReason(account.blocked_reason)) return 'account_deleted';
   if (isBlockedAccount(account)) return 'account_blocked';
   if (hasPendingDeletionRequest(account)) return 'account_deletion_requested';
-  if (getLowerDomainFromEmail(account.google_user_email) !== input.domain) return 'domain_mismatch';
+  const accountDomain = canonicalDomainFromEmail(account.google_user_email);
+  const inputDomain = normalizeSsoDomain(input.domain);
+  if (accountDomain === null || inputDomain === null || accountDomain !== inputDomain) {
+    return 'domain_mismatch';
+  }
   return null;
 }
 
@@ -780,7 +775,8 @@ async function reconcileWorkosSignIn(
         const inlineSsoDomain =
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
-          ASCII_SSO_DOMAIN.test(normalizedInputDomain)
+          ASCII_SSO_DOMAIN.test(normalizedInputDomain) &&
+          !normalizedInputDomain.includes('xn--')
             ? normalizedInputDomain
             : null;
         const { rows: checkRows } = await tx.execute<{
@@ -797,38 +793,14 @@ async function reconcileWorkosSignIn(
         }>(sql`
         SELECT
           ${
-            authorityOn
-              ? sql`(
-                  SELECT ${uts_web_authority_versions.deleted}
-                  FROM ${uts_web_authority_versions}
-                  WHERE ${uts_web_authority_versions.stream} = 'user'
-                    AND ${uts_web_authority_versions.subject} = ${locked.id}
-                  LIMIT 1
-                )`
-              : sql`NULL::boolean`
+            authorityOn ? authorityVersionDeletedSql(locked.id) : sql`NULL::boolean`
           } AS auth_deleted,
           ${
-            authorityOn
-              ? sql`(
-                  SELECT ${uts_web_authority_versions.mailbox_unconfirmed}
-                  FROM ${uts_web_authority_versions}
-                  WHERE ${uts_web_authority_versions.stream} = 'user'
-                    AND ${uts_web_authority_versions.subject} = ${locked.id}
-                  LIMIT 1
-                )`
-              : sql`NULL::boolean`
+            authorityOn ? authorityVersionMailboxUnconfirmedSql(locked.id) : sql`NULL::boolean`
           } AS auth_mailbox_unconfirmed,
           ${hasPendingWebAuthorityEffectsSql(locked.id)} AS pending_authority,
-          EXISTS (
-            SELECT 1 FROM ${uts_mailbox_proof_corrections}
-            WHERE ${uts_mailbox_proof_corrections.user_id} = ${locked.id}
-          ) AS has_correction,
-          EXISTS (
-            SELECT 1 FROM ${uts_auth_import_handoffs}
-            WHERE ${uts_auth_import_handoffs.user_id} = ${locked.id}
-              AND ${uts_auth_import_handoffs.cancelled} = false
-              AND ${uts_auth_import_handoffs.hold_until} > now()
-          ) AS has_handoff,
+          ${mailboxProofCorrectionPendingSql(locked.id)} AS has_correction,
+          ${activeImportHandoffHoldSql(locked.id)} AS has_handoff,
           EXISTS (
             SELECT 1 FROM ${organization_membership_removals}
             WHERE ${organization_membership_removals.organization_id} = ${input.appOrganizationId}
@@ -872,7 +844,10 @@ async function reconcileWorkosSignIn(
                   FROM ${organization_sso_domains}
                   INNER JOIN ${organizations}
                     ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                  WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  WHERE (
+                    ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                    OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+                  )
                     AND ${organizations.deleted_at} IS NULL
                 )`
           } AS sso_claims
@@ -883,7 +858,7 @@ async function reconcileWorkosSignIn(
           inlineSsoDomain !== null
             ? domainAuthorityFromClaims(
                 inlineSsoDomain,
-                (check.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+                normalizedAuthorityClaimsForDomain(inlineSsoDomain, check.sso_claims ?? [])
               )
             : await resolveSsoAuthorityForDomain(input.domain, tx);
         if (
@@ -968,7 +943,8 @@ async function reconcileWorkosSignIn(
                 google_user_email: locked.google_user_email,
                 google_user_name: input.name ?? '',
                 google_user_image_url: input.imageUrl ?? '',
-                hosted_domain: input.domain,
+                hosted_domain:
+                  normalizeSsoDomain(input.domain) ?? input.domain.trim().toLowerCase(),
                 display_name: null,
               },
               { proof, workosConnectionId: proof.workosConnectionId ?? null }
@@ -1362,12 +1338,16 @@ async function resolve(
       if (!exact) return refuse('method_not_in_snapshot');
       const sso = snapshot.sso_authority;
       if (input.provider === 'workos') {
+        const snapshotDomain = canonicalDomainFromEmail(snapshot.primary_email);
+        const inputDomain = normalizeSsoDomain(input.domain);
         if (
           sso === null ||
           sso.app_organization_id !== input.appOrganizationId ||
           sso.workos_connection_id !== input.connection ||
           sso.workos_organization_id !== input.organization ||
-          getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
+          snapshotDomain === null ||
+          inputDomain === null ||
+          snapshotDomain !== inputDomain
         )
           return refuse('sso_authority_mismatch');
       } else if (sso !== null) return ssoRequired;

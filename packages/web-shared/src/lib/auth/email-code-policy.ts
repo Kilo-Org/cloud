@@ -48,6 +48,12 @@ export const NORMALIZED_EMAIL_CODE_PURPOSES = [
   MAGIC_LINK_TOKEN_PURPOSE.dataExportDownload,
 ] as const;
 
+/**
+ * Default lifetime of a magic-link sign-in token. Shared by token issuance,
+ * email copy, and confirmation UI so advertised expiry matches issued links.
+ */
+export const MAGIC_LINK_EXPIRY_MINUTES = 30;
+
 /** Shared defaults for one-time email codes. */
 export const EMAIL_CODE_EXPIRY_MINUTES = 10;
 export const EMAIL_CODE_MAX_FAILED_ATTEMPTS = 5;

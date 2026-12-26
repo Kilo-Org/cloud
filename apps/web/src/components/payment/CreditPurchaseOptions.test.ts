@@ -15,9 +15,11 @@ jest.mock('./CreditExpiryNotice', () => ({
   CreditExpiryNotice: () => createElement('p', { 'data-testid': 'expiry-notice' }, 'EXPIRY_NOTICE'),
 }));
 
-const { default: CreditPurchaseOptions } = require('./CreditPurchaseOptions') as {
-  default: (props: Record<string, unknown>) => React.ReactElement;
-};
+const { default: CreditPurchaseOptions, DEFAULT_ORG_AMOUNTS } =
+  require('./CreditPurchaseOptions') as {
+    default: (props: Record<string, unknown>) => React.ReactElement;
+    DEFAULT_ORG_AMOUNTS: number[];
+  };
 
 function render(props: Record<string, unknown> = {}): string {
   return renderToStaticMarkup(createElement(CreditPurchaseOptions, props));
@@ -86,5 +88,9 @@ describe('CreditPurchaseOptions', () => {
     expect(html).not.toContain('Buy Credits');
     expect(html).not.toContain('🎉');
     expect(html).not.toContain('border-gray-700');
+  });
+
+  it('exports the shared organization credit purchase presets', () => {
+    expect(DEFAULT_ORG_AMOUNTS).toEqual([100, 500, 1000]);
   });
 });

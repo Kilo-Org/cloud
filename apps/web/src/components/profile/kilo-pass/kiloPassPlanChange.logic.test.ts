@@ -19,12 +19,19 @@ describe('getPlanChangeBlockedReason', () => {
     );
   });
 
-  it.each(['past_due', 'paused', 'canceled', 'unpaid', 'incomplete_expired'] as const)(
-    'blocks a %s subscription with the server-compatible status reason',
-    status => {
-      expect(getPlanChangeBlockedReason({ status, cancelAtPeriodEnd: true })).toBe(
+  it.each([
+    'past_due',
+    'paused',
+    'canceled',
+    'unpaid',
+    'incomplete_expired',
+    'trialing',
+    'incomplete',
+  ] as const)('blocks a %s subscription with the server-compatible status reason', status => {
+    for (const cancelAtPeriodEnd of [false, true]) {
+      expect(getPlanChangeBlockedReason({ status, cancelAtPeriodEnd })).toBe(
         `Kilo Pass subscription is not active (status=${status}).`
       );
     }
-  );
+  });
 });

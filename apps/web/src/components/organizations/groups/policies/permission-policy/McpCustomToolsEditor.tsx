@@ -1,4 +1,5 @@
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   Select,
   SelectContent,
@@ -311,7 +312,7 @@ function ToolCategoryCardComponent<Rule extends PatternRule>({
         }
         const destinationPolicy = getPolicy(document, destination);
         const destinationRules = [...(destinationPolicy?.rules ?? [])];
-        if (destinationRules.length >= 100) {
+        if (destinationRules.length >= MAX_PERMISSION_POLICY_RULES) {
           setMoveError(
             `This would exceed the ${title} rule limit for ${permissionScopeLabels[destination]}.`
           );

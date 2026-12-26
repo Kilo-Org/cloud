@@ -144,6 +144,21 @@ describe('postWeb W3C trace context', () => {
     expect(captured[0]).toMatchObject({ traceparent: TRACE_A, tracestate: STATE_A });
   });
 
+  it('propagates explicit valid traceparent and tracestate without ambient fallback', async () => {
+    const captured = captureFetch();
+    await runWithTraceContext(
+      { traceparent: TRACE_B, tracestate: STATE_B, traceId: '11111111111111111111111111111111' },
+      () =>
+        postWeb(
+          sts(),
+          config,
+          ctx,
+          call({ headers: { traceparent: TRACE_A, tracestate: STATE_A } })
+        )
+    );
+    expect(captured[0]).toMatchObject({ traceparent: TRACE_A, tracestate: STATE_A });
+  });
+
   it('propagates traceparent alone when tracestate is absent', async () => {
     const captured = captureFetch();
     await runWithTraceContext(
@@ -160,6 +175,21 @@ describe('postWeb W3C trace context', () => {
       config,
       ctx,
       call({ headers: { traceparent: 'not-a-traceparent', tracestate: STATE_A } })
+    );
+    expect(captured[0]).toMatchObject({ traceparent: null, tracestate: null });
+  });
+
+  it('drops orphaned explicit tracestate without traceparent', async () => {
+    const captured = captureFetch();
+    await postWeb(sts(), config, ctx, call({ headers: { tracestate: STATE_A } }));
+    expect(captured[0]).toMatchObject({ traceparent: null, tracestate: null });
+  });
+
+  it('does not fall back to ambient context when explicit tracestate is orphaned', async () => {
+    const captured = captureFetch();
+    await runWithTraceContext(
+      { traceparent: TRACE_B, tracestate: STATE_B, traceId: '11111111111111111111111111111111' },
+      () => postWeb(sts(), config, ctx, call({ headers: { tracestate: STATE_A } }))
     );
     expect(captured[0]).toMatchObject({ traceparent: null, tracestate: null });
   });

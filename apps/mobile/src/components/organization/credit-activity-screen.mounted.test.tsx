@@ -6,7 +6,7 @@
 // loading), and the later-page failure footer (rows kept + Retry). The query layer
 // is mocked so each state is driven directly through the screen JSX.
 
-import { QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { OrganizationCreditActivityScreen } from './credit-activity-screen';
 import CreditActivityRoute from '@/app/(app)/(tabs)/(3_profile)/organization/credit-activity';
 
@@ -286,6 +287,97 @@ beforeEach(() => {
   route.dismissTo.mockClear();
   route.back.mockClear();
   route.push.mockClear();
+  vi.mocked(useRouteForegroundRefresh).mockClear();
+});
+
+describe('OrganizationCreditActivityScreen foreground refresh', () => {
+  it('registers only the credit transactions page prefix and reconciles page one', async () => {
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(OrganizationCreditActivityScreen)
+    );
+
+    expect(useRouteForegroundRefresh).toHaveBeenCalledTimes(1);
+    const [keys, options] = vi.mocked(useRouteForegroundRefresh).mock.calls[0] ?? [];
+    expect(keys).toEqual([[['organizations', 'creditTransactionsPage']]]);
+    const onRefresh = options?.onRefresh;
+    if (!onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
+    }
+
+    const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
+    const siblingKeys = [
+      trpcQueryKey(['organizations', 'list']),
+      trpcQueryKey(['organizations', 'withMembers']),
+      trpcQueryKey(['organizations', 'usageStats']),
+      trpcQueryKey(['organizations', 'invoicesPage']),
+      trpcQueryKey(['organizations', 'seats']),
+      trpcQueryKey(['organizations', 'autoTopUpConfig']),
+    ];
+    for (const key of siblingKeys) {
+      queryClient.setQueryData(key, { marker: key[0].join('.') });
+    }
+
+    // A mounted multi-page infinite query under the same prefix. A real
+    // page-one reconcile asks for the start cursor once; a plain invalidation
+    // over the cached page count would replay every retained page, and a no-op
+    // handler would request nothing at all.
+    const creditPrefix = [['organizations', 'creditTransactionsPage']] as const;
+    const creditQueryKey = [...creditPrefix, { input: { organizationId: 'org-1' } }] as const;
+    const calls: number[] = [];
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: creditQueryKey,
+      // eslint-disable-next-line require-await -- an async query function is required by InfiniteQueryObserver.
+      queryFn: async ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        if (hold) {
+          await new Promise<void>(resolve => {
+            gate.release = resolve;
+          });
+        }
+        return {
+          entries: [{ id: `p${pageParam}` }],
+          hasMore: true,
+          nextCursor: String(pageParam + 1),
+        };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    calls.length = 0;
+    hold = true;
+    const refresh = onRefresh();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+
+    // Only page one is requested, and the retained pages stay while it is in flight.
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    expect(queryClient.getQueryState(creditQueryKey)?.fetchStatus).toBe('fetching');
+
+    gate.release?.();
+    await refresh;
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    expect(queryClient.getQueryState(creditQueryKey)?.fetchStatus).toBe('idle');
+
+    for (const key of siblingKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, key[0].join('.')).not.toBe(true);
+    }
+    unsubscribe();
+    unmount();
+  });
 });
 
 describe('OrganizationCreditActivityScreen loading', () => {

@@ -28,6 +28,45 @@ export function buildAppReturnHref(
 }
 
 /**
+ * Reads the callback outcome params shared by the full-web and app-shell
+ * GitHub App landing pages. Repeated query params resolve to their first value.
+ */
+export function parseGitHubAppReturnOutcome(
+  search: Record<string, string | string[] | undefined>
+): GitHubAppReturnOutcome {
+  const read = (key: string) => {
+    const value = search[key];
+    return Array.isArray(value) ? value[0] : value;
+  };
+  return {
+    success: read('github_install') === 'success' || read('success') === 'installed',
+    pendingApproval:
+      read('github_pending_approval') === 'true' || read('pending_approval') === 'true',
+    error: read('error'),
+  };
+}
+
+export type GitHubAppReturnOutcome = {
+  success: boolean;
+  pendingApproval: boolean;
+  error: string | undefined;
+};
+
+/**
+ * Where a blocked install-state preflight sends the browser: the app's
+ * sessions page for an app start (carrying only the encoded query
+ * organization), or the dashboard for ordinary web setup.
+ */
+export function buildInstallStateBlockedHref(input: {
+  fromApp?: boolean;
+  error: string;
+  organizationId?: string;
+}): string {
+  if (!input.fromApp) return '/';
+  return buildAppReturnHref(`error=${encodeURIComponent(input.error)}`, input.organizationId);
+}
+
+/**
  * A canonical installation GitHub reports as suspended or deleted refuses the
  * completion, so the card must name that state instead of the
  * claimed-by-another-account reason.

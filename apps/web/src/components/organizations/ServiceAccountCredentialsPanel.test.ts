@@ -218,4 +218,88 @@ describe('ServiceAccountCredentialsPanel', () => {
       `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_MAX_TTL_SECONDS} seconds.`
     );
   });
+
+  it('initializes OIDC form state from the GitHub preset and matches re-selecting it', async () => {
+    mount();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    const presetSelect = (): HTMLSelectElement =>
+      mounted!.container.querySelector('select[id^="sa-oidc-preset-"]') as HTMLSelectElement;
+    const claimKeys = (): string[] =>
+      Array.from(mounted!.container.querySelectorAll('input[aria-label="Extra claim key"]')).map(
+        element => (element as HTMLInputElement).value
+      );
+    const selectPreset = (value: string) => {
+      act(() => {
+        reactProps(presetSelect()).onChange({ target: { value } });
+      });
+    };
+
+    expect(presetSelect().value).toBe('github');
+    const initialIssuer = input('sa-oidc-issuer-').value;
+    expect(initialIssuer).not.toBe('');
+    expect(claimKeys()).toEqual(['repository_id', 'repository_owner_id']);
+
+    selectPreset('custom');
+    expect(input('sa-oidc-issuer-').value).toBe('');
+    expect(input('sa-oidc-issuer-').getAttribute('placeholder')).toMatch(/^https:\/\//);
+    expect(input('sa-oidc-sub-').getAttribute('placeholder')).toBe('my-service:*');
+    expect(claimKeys()).toEqual([]);
+
+    selectPreset('github');
+    expect(input('sa-oidc-issuer-').value).toBe(initialIssuer);
+    expect(claimKeys()).toEqual(['repository_id', 'repository_owner_id']);
+  });
+
+  it('clones preset starter claims so editing, submitting, and resetting never mutate defaults', async () => {
+    mount();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    const claimKeys = (): string[] =>
+      Array.from(mounted!.container.querySelectorAll('input[aria-label="Extra claim key"]')).map(
+        element => (element as HTMLInputElement).value
+      );
+    const claimValues = (): string[] =>
+      Array.from(mounted!.container.querySelectorAll('input[aria-label="Extra claim value"]')).map(
+        element => (element as HTMLInputElement).value
+      );
+
+    expect(claimKeys()).toEqual(['repository_id', 'repository_owner_id']);
+
+    const firstKey = mounted!.container.querySelector(
+      'input[aria-label="Extra claim key"]'
+    ) as HTMLInputElement;
+    const firstValue = mounted!.container.querySelector(
+      'input[aria-label="Extra claim value"]'
+    ) as HTMLInputElement;
+    setInputValue(firstKey, 'custom_claim');
+    setInputValue(firstValue, 'abc');
+
+    setInputValue(input('sa-oidc-name-'), 'prod-deploy-ci');
+    setInputValue(input('sa-oidc-sub-'), 'repo:acme/app:ref:refs/heads/main');
+    submitForm();
+    await flush();
+
+    const posted = requests('POST').filter(request => request.url.includes('/oidc-policies'));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toMatchObject({
+      extra_claims: { custom_claim: 'abc' },
+    });
+
+    expect(claimKeys()).toEqual(['repository_id', 'repository_owner_id']);
+    expect(claimValues()).toEqual(['', '']);
+
+    const presetSelect = mounted!.container.querySelector(
+      'select[id^="sa-oidc-preset-"]'
+    ) as HTMLSelectElement;
+    act(() => {
+      reactProps(presetSelect).onChange({ target: { value: 'custom' } });
+    });
+    act(() => {
+      reactProps(presetSelect).onChange({ target: { value: 'github' } });
+    });
+    expect(claimKeys()).toEqual(['repository_id', 'repository_owner_id']);
+  });
 });

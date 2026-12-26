@@ -32,6 +32,7 @@ import {
   configKindLabel,
 } from './guardrail-display';
 import { formatConnectTime } from './format-connect-time';
+import { invalidateMcpAllowListQueries } from './invalidate-mcp-guardrails';
 import { McpConnectionUsersDialog } from './McpConnectionUsersDialog';
 
 const ALL = 'all';
@@ -87,14 +88,7 @@ export function McpAuditLog({ organizationId }: { organizationId: string }) {
   const approveMutation = useMutation(
     trpc.organizations.mcpGuardrails.approveConnection.mutationOptions({
       onSuccess: async result => {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: trpc.organizations.mcpGuardrails.list.queryKey({ organizationId }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: trpc.organizations.mcpGuardrails.listConnections.pathKey(),
-          }),
-        ]);
+        await invalidateMcpAllowListQueries(queryClient, trpc, organizationId);
         const source =
           result.matchedRegistry === 'kilo_marketplace'
             ? 'from the Kilo registry'

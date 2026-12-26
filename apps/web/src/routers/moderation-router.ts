@@ -2,7 +2,7 @@ import 'server-only';
 
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
-import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -25,6 +25,7 @@ import {
   MODERATION_TARGET_KIND,
   MODERATION_TRIAGE_STATUS,
   UGC_AGE_POSTURE,
+  isModerationReportAppealable,
 } from '@kilocode/app-shared/moderation';
 
 /**
@@ -319,6 +320,18 @@ export const moderationRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(AppealInput)
     .mutation(async ({ ctx, input }) => {
+      const report = await getOwnedReport(input.receiptId, ctx.user.id);
+      if (
+        !isModerationReportAppealable({
+          appealStatus: report.appeal_status,
+          triageStatus: report.triage_status,
+        })
+      ) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'appeal_not_allowed' });
+      }
+
+      // Guard the write with the state that was just checked so a concurrent
+      // status change cannot submit an appeal that is no longer allowed.
       const [updated] = await db
         .update(content_moderation_reports)
         .set({ appeal_status: MODERATION_APPEAL_STATUS.submitted })
@@ -326,18 +339,13 @@ export const moderationRouter = createTRPCRouter({
           and(
             eq(content_moderation_reports.receipt_id, input.receiptId),
             eq(content_moderation_reports.kilo_user_id, ctx.user.id),
-            eq(content_moderation_reports.appeal_status, MODERATION_APPEAL_STATUS.none),
-            inArray(content_moderation_reports.triage_status, [
-              MODERATION_TRIAGE_STATUS.actioned,
-              MODERATION_TRIAGE_STATUS.rejected,
-            ])
+            eq(content_moderation_reports.appeal_status, report.appeal_status),
+            eq(content_moderation_reports.triage_status, report.triage_status)
           )
         )
         .returning({ receipt_id: content_moderation_reports.receipt_id });
 
       if (!updated) {
-        // Distinguish a missing or foreign receipt from an ineligible one.
-        await getOwnedReport(input.receiptId, ctx.user.id);
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'appeal_not_allowed' });
       }
 

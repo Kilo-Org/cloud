@@ -293,6 +293,7 @@ describe('ReportReceiptScreen', () => {
     const root = await mount();
 
     expect(texts(root)).toContain(NEXT_STEP_SENTENCES[1]);
+    expect(appealButton(root)).toBeUndefined();
   });
 
   it('states where the outcome of a submitted appeal appears', async () => {

@@ -9,6 +9,8 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { PreparationGroup } from './preparation-group';
 
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   View: 'View',
 }));

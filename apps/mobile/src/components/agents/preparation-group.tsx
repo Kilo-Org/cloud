@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { useTranslation } from 'react-i18next';
 import { type TFunction } from 'i18next';
@@ -23,6 +23,7 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { useStatusAnnouncement } from '@/lib/a11y/status-announcement';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
@@ -62,6 +63,7 @@ export function PreparationGroup({ attempt }: { attempt: PreparationAttempt }) {
     );
   }, [attempt.id, attempt.status, incompleteReport, reportedFailure]);
   const copy = groupCopy(attempt, incompleteReport, t);
+  useStatusAnnouncement(copy.title);
   // The header names one step — the restore report, or the stage that failed —
   // so the body does not list that step under the same words again. It keeps
   // that step's own evidence instead, which the row would otherwise be the only
@@ -82,6 +84,7 @@ export function PreparationGroup({ attempt }: { attempt: PreparationAttempt }) {
         accessibilityRole="button"
         accessibilityLabel={copy.title}
         accessibilityState={{ expanded }}
+        accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
         hitSlop={ROW_TOUCH_SLOP}
         className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-3 px-4 py-3 active:opacity-70')}
       >

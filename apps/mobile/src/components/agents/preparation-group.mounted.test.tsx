@@ -3,14 +3,24 @@ import '@/i18n';
 import { createElement } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { type PreparationAttempt, type PreparationStepSnapshot } from '@kilocode/cloud-agent-sdk';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { PreparationGroup } from './preparation-group';
 
+const accessibilityMock = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn(),
+}));
+
+const platformMock = vi.hoisted(() => ({
+  OS: 'ios' as 'ios' | 'android',
+}));
+
 vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityMock,
+  Platform: platformMock,
   Pressable: 'Pressable',
   View: 'View',
 }));
@@ -219,6 +229,19 @@ const INCOMPLETE_ATTEMPT = restoreAttempt({
   ],
 });
 
+function politeStatusNodes(renderer: TestRenderer.ReactTestRenderer) {
+  return renderer.root.findAll(node => node.props.accessibilityLiveRegion === 'polite');
+}
+
+function announcements(): string[] {
+  return accessibilityMock.announceForAccessibility.mock.calls.map(call => call[0] as string);
+}
+
+beforeEach(() => {
+  platformMock.OS = 'ios';
+  accessibilityMock.announceForAccessibility.mockClear();
+});
+
 type Mount = Awaited<ReturnType<typeof renderWithProviders>>;
 
 async function mount(candidate: PreparationAttempt) {
@@ -399,6 +422,88 @@ describe('PreparationGroup incomplete restore', () => {
     mounted.update(INCOMPLETE_ATTEMPT);
     expect(mounted.group().props.accessibilityLabel).toBe('Session restore incomplete');
     expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
+    mounted.unmount();
+  });
+});
+
+describe('PreparationGroup status announcements', () => {
+  it('publishes the header title as a polite live region on Android without announcing imperatively', async () => {
+    platformMock.OS = 'android';
+    const mounted = await mount(restoreAttempt({ status: 'running' }));
+    const expectHeader = (title: string) => {
+      const statuses = politeStatusNodes(mounted.renderer);
+      expect(statuses).toHaveLength(1);
+      expect(statuses[0]?.props.accessibilityLabel).toBe(title);
+      expect(mounted.group().props.accessibilityLabel).toBe(title);
+    };
+
+    expectHeader('Preparing environment');
+    expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
+
+    mounted.update(restoreAttempt({ status: 'completed', completedAt: 13_400, steps: [] }));
+    expectHeader('Preparation complete');
+    expect(mounted.group().props.accessibilityState).toEqual({ expanded: false });
+
+    mounted.update(
+      restoreAttempt({ status: 'failed', safeError: 'preparation_cancelled', steps: [] })
+    );
+    expectHeader('Session stopped');
+    expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
+
+    mounted.update(INCOMPLETE_ATTEMPT);
+    expectHeader('Session restore incomplete');
+
+    mounted.update(
+      restoreAttempt({ status: 'failed', safeError: 'preparation_timeout', steps: [] })
+    );
+    expectHeader('Environment preparation timed out');
+
+    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('announces each header title transition once on iOS and stays silent for a repeat', async () => {
+    const mounted = await mount(restoreAttempt({ status: 'running' }));
+
+    expect(announcements()).toEqual(['Preparing environment']);
+    expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
+
+    mounted.update(restoreAttempt({ status: 'running' }));
+    expect(announcements()).toEqual(['Preparing environment']);
+
+    mounted.update(restoreAttempt({ status: 'completed', completedAt: 13_400, steps: [] }));
+    expect(announcements()).toEqual(['Preparing environment', 'Preparation complete']);
+
+    mounted.update(
+      restoreAttempt({ status: 'failed', safeError: 'preparation_cancelled', steps: [] })
+    );
+    expect(announcements()).toEqual([
+      'Preparing environment',
+      'Preparation complete',
+      'Session stopped',
+    ]);
+
+    mounted.update(INCOMPLETE_ATTEMPT);
+    expect(announcements()).toEqual([
+      'Preparing environment',
+      'Preparation complete',
+      'Session stopped',
+      'Session restore incomplete',
+    ]);
+
+    mounted.update(
+      restoreAttempt({ status: 'failed', safeError: 'preparation_timeout', steps: [] })
+    );
+    expect(announcements()).toEqual([
+      'Preparing environment',
+      'Preparation complete',
+      'Session stopped',
+      'Session restore incomplete',
+      'Environment preparation timed out',
+    ]);
+    expect(mounted.group().props.accessibilityLabel).toBe('Environment preparation timed out');
+    expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
+    expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
     mounted.unmount();
   });
 });

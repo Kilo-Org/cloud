@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, type TextInput, type TextInputProps, View } from 'react-native';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { DialogCard } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -186,7 +187,7 @@ export function RenameModal<TSaveResult>({
         returnKeyType={multiline ? undefined : 'done'}
         accessibilityState={{ disabled: pending }}
       />
-      {errorText ? <Text className="text-sm text-destructive">{errorText}</Text> : null}
+      <AccessibleStatus message={errorText} className="text-sm" />
       <View className="flex-row justify-end gap-3">
         <Button variant="outline" onPress={handleClose} disabled={pending}>
           <Text>{t('common.cancel')}</Text>

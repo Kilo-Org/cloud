@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
@@ -8,6 +8,19 @@ import { i18n } from '@/i18n';
 import ar from '@/i18n/locales/ar.json';
 import en from '@/i18n/locales/en.json';
 import { WorkingIndicator } from './working-indicator';
+
+const accessibilityMock = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn(),
+}));
+
+const platformMock = vi.hoisted(() => ({
+  OS: 'ios' as 'ios' | 'android',
+}));
+
+vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityMock,
+  Platform: platformMock,
+}));
 
 // The real `@/components/ui/text` loads `@rn-primitives/slot`, whose node_modules
 // `.mjs` contains JSX that this pipeline cannot transform. Provide a real context
@@ -96,12 +109,29 @@ function rowText(renderer: TestRenderer.ReactTestRenderer): string {
     .join('');
 }
 
+/** The polite live regions the row publishes on Android. */
+function statusLiveRegions(renderer: TestRenderer.ReactTestRenderer) {
+  return renderer.root.findAll(
+    node => (node.type as string) === 'Text' && node.props.accessibilityLiveRegion === 'polite'
+  );
+}
+
+/** Every imperative announcement the row made on iOS. */
+function announcements(): string[] {
+  return accessibilityMock.announceForAccessibility.mock.calls.map(call => call[0] as string);
+}
+
 /** Advances the clock inside `act`, so the interval's tick reaches the tree. */
 async function tick(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
 }
+
+beforeEach(() => {
+  platformMock.OS = 'ios';
+  accessibilityMock.announceForAccessibility.mockClear();
+});
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -176,5 +206,97 @@ describe('WorkingIndicator', () => {
     const renderer = await mount({ blockingInteraction: 'permission' });
 
     expect(rowText(renderer)).toContain(ar.agentChat.computeStatus.waitingForPermission);
+  });
+
+  it('keeps only the status label in the Android live region across timer ticks', async () => {
+    platformMock.OS = 'android';
+    vi.useFakeTimers();
+    const renderer = await mount();
+
+    const initial = statusLiveRegions(renderer);
+    expect(initial).toHaveLength(1);
+    expect(initial[0]?.props.children).toBe(en.agentChat.computeStatus.runningCommands);
+    expect(initial[0]?.props.children).not.toContain('·');
+
+    await tick(3000);
+    const ticking = statusLiveRegions(renderer);
+    expect(ticking).toHaveLength(1);
+    expect(ticking[0]?.props.children).toBe(en.agentChat.computeStatus.runningCommands);
+    expect(rowText(renderer)).toContain('3 sec');
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: blockedBashMessages(),
+          isStreaming: true,
+          blockingInteraction: 'permission',
+        })
+      );
+    });
+    expect(statusLiveRegions(renderer)[0]?.props.children).toBe(
+      en.agentChat.computeStatus.waitingForPermission
+    );
+    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
+  });
+
+  it('announces status transitions once on iOS and stays silent across timer ticks', async () => {
+    vi.useFakeTimers();
+    const renderer = await mount();
+
+    expect(announcements()).toEqual([en.agentChat.computeStatus.runningCommands]);
+    expect(statusLiveRegions(renderer)).toHaveLength(0);
+
+    await tick(3000);
+    expect(announcements()).toEqual([en.agentChat.computeStatus.runningCommands]);
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: blockedBashMessages(),
+          isStreaming: true,
+          blockingInteraction: 'permission',
+        })
+      );
+    });
+    expect(announcements()).toEqual([
+      en.agentChat.computeStatus.runningCommands,
+      en.agentChat.computeStatus.waitingForPermission,
+    ]);
+
+    // A repeated status does not announce again.
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: blockedBashMessages(),
+          isStreaming: true,
+          blockingInteraction: 'permission',
+        })
+      );
+    });
+    expect(announcements()).toHaveLength(2);
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: blockedBashMessages(),
+          isStreaming: true,
+          blockingInteraction: 'question',
+        })
+      );
+    });
+    expect(announcements()).toHaveLength(3);
+    expect(announcements()[2]).toBe(en.agentChat.computeStatus.askingQuestion);
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: blockedBashMessages(),
+          isStreaming: true,
+          blockingInteraction: 'none',
+        })
+      );
+    });
+    expect(announcements()).toHaveLength(4);
+    expect(announcements()[3]).toBe(en.agentChat.computeStatus.runningCommands);
   });
 });

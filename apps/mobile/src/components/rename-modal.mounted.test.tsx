@@ -22,7 +22,12 @@ import { RenameModal } from './rename-modal';
 // a test can mount either.
 const platform = vi.hoisted((): { os: 'android' | 'ios' } => ({ os: 'ios' }));
 
+const accessibilityMock = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn(),
+}));
+
 vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityMock,
   Platform: {
     get OS() {
       return platform.os;
@@ -66,6 +71,7 @@ const mounted: TestRenderer.ReactTestRenderer[] = [];
 
 beforeEach(() => {
   platform.os = 'ios';
+  accessibilityMock.announceForAccessibility.mockClear();
   for (const renderer of mounted.splice(0)) {
     renderer.unmount();
   }
@@ -307,5 +313,44 @@ describe('RenameModal save gate', () => {
       fieldProps(renderer).onChangeText?.('  Acme  ');
     });
     expect(saveDisabled(renderer)).toBe(false);
+  });
+});
+
+describe('RenameModal save failure announcement', () => {
+  async function submitFailingSave(): Promise<TestRenderer.ReactTestRenderer> {
+    const onSave = vi
+      .fn<(name: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Rename refused'));
+    const renderer = mount(false, { onSave, initialValue: 'Old name' });
+    act(() => {
+      fieldProps(renderer).onChangeText?.('Neue Organisation');
+    });
+    await act(async () => {
+      fieldProps(renderer).onSubmitEditing?.();
+      await Promise.resolve();
+    });
+    return renderer;
+  }
+
+  function errorNode(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.find(
+      node => (node.type as string) === 'Text' && node.props.children === 'Rename refused'
+    );
+  }
+
+  it('exposes the inline save error as a polite live region on Android without announcing imperatively', async () => {
+    platform.os = 'android';
+    const renderer = await submitFailingSave();
+
+    expect(errorNode(renderer).props.accessibilityLiveRegion).toBe('polite');
+    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
+  });
+
+  it('announces the inline save error once on iOS without a live region', async () => {
+    const renderer = await submitFailingSave();
+
+    expect(errorNode(renderer).props.accessibilityLiveRegion).toBeUndefined();
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith('Rename refused');
   });
 });

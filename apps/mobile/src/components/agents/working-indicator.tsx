@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
@@ -97,6 +98,13 @@ export function WorkingIndicator({
       <Text className="text-sm text-muted-foreground">
         {statusText} · {time}
       </Text>
+      {/* The elapsed time ticks every second, so only the status label rides
+          the shared status channel; the visible line keeps both. */}
+      <AccessibleStatus
+        message={statusText}
+        tone="status"
+        className="absolute size-px overflow-hidden"
+      />
     </Animated.View>
   );
 }

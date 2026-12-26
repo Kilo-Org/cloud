@@ -66,6 +66,10 @@
     {
       "name": "mobile-trpc-error-envelope",
       "specifier": "../../tools/oxlint/mobile-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "mobile-refusal-toast",
+      "specifier": "../../tools/oxlint/mobile-refusal-toast/index.ts"
     }
   ],
   "options": {
@@ -411,6 +415,7 @@
     "mobile-selectable-text/no-raw-selectable-text": "error",
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
     "mobile-trpc-error-envelope/require-envelope-helper": "error",
+    "mobile-refusal-toast/require-refusal-copy": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -575,6 +580,7 @@
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
         "mobile-trpc-error-envelope/require-envelope-helper": "off",
+        "mobile-refusal-toast/require-refusal-copy": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
       }
@@ -844,6 +850,39 @@
       ],
       "rules": {
         "mobile-trpc-error-envelope/require-envelope-helper": "off"
+      }
+    },
+    {
+      // Existing mobile mutation onError handlers still toast raw
+      // `error.message`; they are grandfathered here so new handlers route
+      // through knownServerErrorMessage()/organizationErrorMessage() or
+      // localized copy. Remove a file from this list when it is migrated.
+      "files": [
+        "src/components/account-settings-screen.tsx",
+        "src/components/account/blocked-people-screen.tsx",
+        "src/components/account/data-export-screen.tsx",
+        "src/components/account/profile-edit-screen.tsx",
+        "src/components/account/provider-keys-screen.tsx",
+        "src/components/agents/session-sandbox-section.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/kilo-pass/kilo-pass-management.tsx",
+        "src/components/moderation/report-receipt-screen.tsx",
+        "src/components/notifications-screen.tsx",
+        "src/components/pr-review/pr-review-connect-gate.tsx",
+        "src/components/use-delete-account.ts",
+        "src/lib/cloud-triggers/use-cloud-triggers.ts",
+        "src/lib/hooks/use-code-reviews.ts",
+        "src/lib/hooks/use-repo-bindings.ts",
+        "src/lib/passkeys/use-passkey-management.ts",
+        "src/lib/pr-review/discussion/use-review-discussion-mutations.ts",
+        "src/lib/pr-review/merge/use-pr-merge-mutations.ts",
+        "src/lib/pr-review/use-check-github-connection.ts",
+        "src/lib/pr-review/use-check-provider-connection.ts",
+        "src/lib/ssh/use-forwards.ts",
+        "src/lib/ssh/use-ssh.ts"
+      ],
+      "rules": {
+        "mobile-refusal-toast/require-refusal-copy": "off"
       }
     },
     {

@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-refusal-toast", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-refusal-toast/require-refusal-copy": "error"
+  }
+}

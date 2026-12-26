@@ -13,6 +13,7 @@ import { i18n } from '@/i18n';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { openExternalUrl } from '@/lib/external-link';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { knownServerErrorMessage, organizationErrorMessage } from '@/lib/server-error-copy';
 import { isCloudAgentSessionId } from '@/lib/session-compute-total';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
@@ -134,14 +135,14 @@ function SessionPreviewSheet({
   const personalPreview = useMutation(
     trpc.cloudAgentNext.createPreview.mutationOptions({
       onError: error => {
-        toast.error(error.message);
+        toast.error(knownServerErrorMessage(error) ?? t('common.somethingWentWrong'));
       },
     })
   );
   const organizationPreview = useMutation(
     trpc.organizations.cloudAgentNext.createPreview.mutationOptions({
       onError: error => {
-        toast.error(error.message);
+        toast.error(organizationErrorMessage(error));
       },
     })
   );

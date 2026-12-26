@@ -22,13 +22,18 @@ import { shareSshBackup, sshBackupFailure } from '@/lib/ssh/backup-file';
 import { BACKUP_COLLECTIONS } from '@/lib/ssh/backup-payload';
 import { SSH_HOST_NEW_ROUTE, SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { requireKeyAccess } from '@/lib/ssh/session/biometric';
-import { useSshBackup } from '@/lib/ssh/use-backup';
+import { useSshBackup, useSshExportMinPassphraseChars } from '@/lib/ssh/use-backup';
+
+function passphraseLength(value: string): number {
+  return value.match(/[\s\S]/gu)?.length ?? 0;
+}
 
 export function SshBackupExportScreen({ dev }: { dev?: string }) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const router = useRouter();
   const backup = useSshBackup();
+  const minPassphraseChars = useSshExportMinPassphraseChars().data;
   const passphrase = useRef('');
   const confirmation = useRef('');
   const [length, setLength] = useState(0);
@@ -44,7 +49,8 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
     if (
       backup.data === undefined ||
       busy ||
-      passphrase.current.length < 8 ||
+      minPassphraseChars === undefined ||
+      passphraseLength(passphrase.current) < minPassphraseChars ||
       passphrase.current !== confirmation.current
     ) {
       return;
@@ -69,10 +75,12 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
   }
 
   let strengthKey = 'ssh.backup.strengthShort';
-  if (length >= 12) {
-    strengthKey = 'ssh.backup.strengthLong';
-  } else if (length >= 8) {
-    strengthKey = 'ssh.backup.strengthGood';
+  if (minPassphraseChars !== undefined) {
+    if (length >= minPassphraseChars + 4) {
+      strengthKey = 'ssh.backup.strengthLong';
+    } else if (length >= minPassphraseChars) {
+      strengthKey = 'ssh.backup.strengthGood';
+    }
   }
   let body: ReactNode = null;
   if (backup.isPending || dev === 'loading') {
@@ -120,7 +128,7 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
             disabled={busy}
             onChangeText={value => {
               passphrase.current = value;
-              setLength(value.length);
+              setLength(passphraseLength(value));
               setConfirmed(value === confirmation.current);
             }}
           />
@@ -142,7 +150,9 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
         />
         <Button
           className={STATE_ACTION_CLASS}
-          disabled={busy || length < 8 || !confirmed}
+          disabled={
+            busy || minPassphraseChars === undefined || length < minPassphraseChars || !confirmed
+          }
           onPress={() => void exportBackup()}
         >
           <View className="h-5 w-5 items-center justify-center">

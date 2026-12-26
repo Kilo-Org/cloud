@@ -19,6 +19,7 @@ import ai.kilo.reactnativessh.uniffi.categoryIsRetryable
 import ai.kilo.reactnativessh.uniffi.coreVersion
 import ai.kilo.reactnativessh.uniffi.decryptExport
 import ai.kilo.reactnativessh.uniffi.encryptExport
+import ai.kilo.reactnativessh.uniffi.exportMinPassphraseChars
 import ai.kilo.reactnativessh.uniffi.generateEd25519Key
 import ai.kilo.reactnativessh.uniffi.parsePrivateKey
 import ai.kilo.reactnativessh.uniffi.validateConnectConfig
@@ -75,6 +76,10 @@ class ReactNativeSshModule : Module() {
 
     Function("coreVersion") {
       coreVersion()
+    }
+
+    Function("exportMinPassphraseChars") {
+      exportMinPassphraseChars().toInt()
     }
 
     AsyncFunction("generateEd25519Key") { comment: String ->

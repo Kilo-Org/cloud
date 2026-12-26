@@ -14,7 +14,7 @@ import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { queueWorkspaceUpdates } from './session-events';
 import {
-  workspaceTabImportLimits,
+  workspaceTabImportPayloadSchema,
   workspaceTabSessionIdSchema as sessionIdSchema,
 } from './workspace-tab-contract';
 import { isBindableSessionValue } from './workspace-scope';
@@ -40,24 +40,9 @@ export const replaceWorkspaceTabInputSchema = scopeSchema.extend({
   oldSessionId: sessionIdSchema,
   newSessionId: sessionIdSchema,
 });
-export const importWorkspaceTabsInputSchema = scopeSchema.extend({
-  closedSessionIds: z.array(sessionIdSchema).max(workspaceTabImportLimits.maxClosedSessionIds),
-  sessionOrderByWorktree: z
-    .record(
-      cloudAgentWorktreeIdSchema,
-      z.array(sessionIdSchema).max(workspaceTabImportLimits.maxOrderSessionIdsPerWorktree)
-    )
-    .refine(
-      orders => Object.keys(orders).length <= workspaceTabImportLimits.maxWorktrees,
-      'Too many workspaces'
-    )
-    .refine(
-      orders =>
-        Object.values(orders).reduce((count, ids) => count + ids.length, 0) <=
-        workspaceTabImportLimits.maxTotalOrderSessionIds,
-      'Too many chat tabs'
-    ),
-});
+export const importWorkspaceTabsInputSchema = scopeSchema.extend(
+  workspaceTabImportPayloadSchema.shape
+);
 
 export type WorkspaceTabScope = { userId: string; organizationId: string | null };
 type WorkspaceTabDatabase = Pick<typeof db, 'select' | 'update' | 'transaction'>;

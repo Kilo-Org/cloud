@@ -13,6 +13,7 @@ import { SwitchField } from '@/components/ssh/switch-field';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { forwardLabel, type SshForward, SshForwardConflictError } from '@/lib/ssh/forwards';
+import { parsePort } from '@/lib/ssh/ports';
 import { useSshForwardMutations } from '@/lib/ssh/use-forwards';
 
 type ForwardEditorSheetProps = Readonly<{
@@ -98,11 +99,11 @@ function ForwardDraft({
   const labelRef = useRef(forward?.label ?? '');
 
   function submit() {
-    const bindPort = Number(bindPortRef.current.trim());
-    const destinationPort = Number(destinationPortRef.current.trim());
+    const bindPort = parsePort(bindPortRef.current);
+    const destinationPort = parsePort(destinationPortRef.current);
     const bindHost = bindHostRef.current.trim();
     const destinationHost = destinationHostRef.current.trim();
-    if (!isPort(bindPort) || !isPort(destinationPort)) {
+    if (bindPort === null || destinationPort === null) {
       setIssue(t('ssh.errors.invalidPort'));
       return;
     }
@@ -261,8 +262,4 @@ function ForwardDraft({
       {dialog}
     </>
   );
-}
-
-function isPort(value: number): boolean {
-  return Number.isInteger(value) && value >= 1 && value <= 65535;
 }

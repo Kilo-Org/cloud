@@ -51,9 +51,14 @@ vi.mock('react-i18next', () => ({
 }));
 // The section is tested for which rows it renders and with what counts; the
 // row component owns the collapsed/expanded interaction (its own suite).
-vi.mock('@/components/pr-review/pr-review-checks-status-row', () => ({
-  PrReviewChecksStatusRow: 'PrReviewChecksStatusRow',
-}));
+vi.mock('@/components/pr-review/pr-review-checks-status-row', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    PrReviewChecksStatusRow: 'PrReviewChecksStatusRow',
+    STATUS_COLOR: actual.STATUS_COLOR,
+    STATUS_ICON: actual.STATUS_ICON,
+  };
+});
 vi.mock('@/components/pr-review/pr-review-reconnect-notice', () => ({
   PrReviewReconnectNotice: 'PrReviewReconnectNotice',
 }));
@@ -63,9 +68,9 @@ vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/icons', () => ({
-  AlertTriangle: 'AlertTriangle',
   CheckCircle2: 'CheckCircle2',
-  Circle: 'Circle',
+  ChevronDown: 'ChevronDown',
+  ChevronUp: 'ChevronUp',
   ExternalLink: 'ExternalLink',
   Loader2: 'Loader2',
   MinusCircle: 'MinusCircle',

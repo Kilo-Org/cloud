@@ -107,8 +107,9 @@ vi.mock('sonner-native', () => ({
 vi.mock('@/lib/persist/use-mutation-outbox', () => ({
   useMutationOutbox: () => ({
     getStoredOperationKey: vi.fn(() => null),
-    writeSafeRetry: vi.fn(async () => {
+    writeSafeRetry: vi.fn(async (row: { operationKey: string }) => {
       await Promise.resolve();
+      return row.operationKey;
     }),
     writeReconcileFirst: vi.fn(async (row: { operationKey: string }) => {
       await Promise.resolve();

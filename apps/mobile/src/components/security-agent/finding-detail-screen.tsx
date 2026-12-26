@@ -14,6 +14,7 @@ import {
 } from '@/components/security-agent/finding-detail-undelivered-body';
 import { PanelErrorBoundary } from '@/components/security-agent/panel-error-boundary';
 import { SecurityCommandRetryCard } from '@/components/security-agent/security-command-retry-card';
+import { isDismissDraftRetryable } from '@/components/security-agent/dismiss-finding-failure';
 import { SettingsRecoveryStatus } from '@/components/security-agent/settings-recovery-status';
 import { IconButton } from '@/components/ui/icon-button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -276,7 +277,7 @@ export function FindingDetailScreen({ scope, findingId }: Readonly<FindingDetail
           <View className="px-4 pb-2">
             <SecurityCommandRetryCard
               lastError={securityDismissFailureCopy(draft, canManageBilling)}
-              retryable={draft.retryable === true}
+              retryable={isDismissDraftRetryable(draft)}
               action={isSecurityTrialRefusalCopyKey(draft.lastErrorKey) ? billingAction : undefined}
               onRetry={() => {
                 pushOnce(getSecurityAgentPath(scope, `dismiss/${findingId}`));

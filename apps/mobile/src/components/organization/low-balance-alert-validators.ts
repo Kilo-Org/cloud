@@ -1,4 +1,7 @@
-import { z } from 'zod';
+import {
+  MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS,
+  minimumBalanceAlertEmailSchema,
+} from '@kilocode/app-shared/organizations';
 
 import {
   aboveMaximumError,
@@ -20,15 +23,6 @@ const MAX_THRESHOLD_USD = 1_000_000_000;
 export function parseThreshold(value: string): number | null {
   return readAmountAtMost(value, MAX_THRESHOLD_USD).amount;
 }
-
-/**
- * The procedure's own address rule (`z.string().email()` in
- * `organization-settings-router.ts`, the same validator as `z.email()`).
- * Mirroring it here means the field can never accept an entry the server
- * rejects, so a malformed address is reported where it was typed instead of
- * after a round trip.
- */
-const EMAIL_SCHEMA = z.email();
 
 export function parseEmails(value: string): string[] {
   return value
@@ -78,7 +72,13 @@ export function emailsError(value: string): string | null {
   if (emails.length === 0) {
     return required;
   }
-  return emails.some(email => !EMAIL_SCHEMA.safeParse(email).success) ? invalid : null;
+  if (
+    emails.length > MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS ||
+    emails.some(email => !minimumBalanceAlertEmailSchema.safeParse(email).success)
+  ) {
+    return invalid;
+  }
+  return null;
 }
 
 /** Where a failed save belongs and what it says, both localized. */

@@ -20,6 +20,7 @@ import {
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
   readDevRsaPrivateKey,
   readGitTokenServiceSecret,
@@ -527,9 +528,11 @@ export class BitbucketAuthorizationService {
       return { status: 'temporarily_unavailable' };
     }
 
+    const stream = response.body;
+    if (!stream) return { status: 'temporarily_unavailable' };
     let responseBody: unknown;
     try {
-      responseBody = await response.json();
+      responseBody = await readBoundedJsonBody(stream, 64 * 1024);
     } catch {
       return { status: 'temporarily_unavailable' };
     }

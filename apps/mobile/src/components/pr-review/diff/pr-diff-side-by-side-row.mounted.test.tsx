@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { HunkSideBySideHeader, SideBySideRow } from './pr-diff-side-by-side-row';
+import { DIFF_GUTTER_WIDTH, DIFF_VERTICAL_PADDING } from './diff-font-metrics';
 import { escapeBidiControls } from '@/lib/bidi';
 import { MUTED_COLOR, tokenColorFor } from '@/lib/pr-review/diff/syntax-colors';
 import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
@@ -75,6 +76,25 @@ function paintedColors(root: TestRenderer.ReactTestInstance): string[] {
     .map(node => (node.props.style as { color: string }).color);
 }
 
+function columnParts(
+  renderer: TestRenderer.ReactTestRenderer
+): { gutter: TestRenderer.ReactTestInstance; code: TestRenderer.ReactTestInstance }[] {
+  const columns = renderer.root.findAll(
+    node =>
+      node.type === ('View' as never) &&
+      typeof node.props.className === 'string' &&
+      node.props.className.includes('flex-1 flex-row items-stretch')
+  );
+  expect(columns).toHaveLength(2);
+  return columns.map(column => {
+    const [gutter, code] = column.props.children as TestRenderer.ReactTestInstance[];
+    if (gutter === undefined || code === undefined) {
+      throw new Error('the column rendered without its gutter or code container');
+    }
+    return { gutter, code };
+  });
+}
+
 describe('SideBySideRow syntax palette follows the color scheme', () => {
   // Same defect class as the unified DiffLine: the palette must come from the
   // color scheme, never from comparing a theme token to a hex literal.
@@ -124,21 +144,7 @@ describe('SideBySideRow code end inset', () => {
   // the column's mirrored end. Every column's code container names a logical
   // end inset instead, and the empty column keeps the same shape.
   function codeContainers(renderer: TestRenderer.ReactTestRenderer) {
-    const columns = renderer.root.findAll(
-      node =>
-        node.type === ('View' as never) &&
-        typeof node.props.className === 'string' &&
-        node.props.className.includes('flex-1 flex-row items-stretch')
-    );
-    expect(columns).toHaveLength(2);
-    return columns.map(column => {
-      const children = column.props.children as TestRenderer.ReactTestInstance[];
-      const code = children[1];
-      if (code === undefined) {
-        throw new Error('the column rendered without a code container');
-      }
-      return code;
-    });
+    return columnParts(renderer).map(({ code }) => code);
   }
 
   function expectEndInset(code: TestRenderer.ReactTestInstance) {
@@ -199,23 +205,17 @@ describe('SideBySideRow gutter alignment', () => {
       })
     );
 
-    const columns = renderer.root.findAll(
-      node =>
-        node.type === ('View' as never) &&
-        typeof node.props.className === 'string' &&
-        node.props.className.includes('flex-1 flex-row items-stretch')
-    );
-    expect(columns).toHaveLength(2);
-
-    for (const column of columns) {
-      const children = column.props.children as TestRenderer.ReactTestInstance[];
-      const gutter = children[0];
-      if (gutter === undefined) {
-        throw new Error('the column rendered without a gutter');
-      }
+    for (const { gutter, code } of columnParts(renderer)) {
       expect(gutter.props.className).toContain('justify-start');
       expect(gutter.props.className).not.toContain('justify-center');
-      expect((gutter.props.style as { paddingTop: number }).paddingTop).toBe(2);
+      const gutterStyle = gutter.props.style as { width: number; paddingTop: number };
+      expect(gutterStyle.width).toBe(56);
+      expect(gutterStyle.width).toBe(DIFF_GUTTER_WIDTH);
+      expect(gutterStyle.paddingTop).toBe(2);
+      expect(gutterStyle.paddingTop).toBe(DIFF_VERTICAL_PADDING);
+      const codeStyle = code.props.style as { paddingVertical: number };
+      expect(codeStyle.paddingVertical).toBe(2);
+      expect(codeStyle.paddingVertical).toBe(DIFF_VERTICAL_PADDING);
     }
   });
 });

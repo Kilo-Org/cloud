@@ -11,124 +11,18 @@
 // leaves it out until the inbox settles, so the section can appear at the
 // height the settled body leaves it instead of reserving the placeholder's.
 import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, type TestRenderer } from '@/test/renderer';
+import { beforeEach, describe, expect, it } from 'vitest';
 
+import { inboxState, mountInboxList } from './pr-review-inbox-list.test-helpers';
 import { PrReviewInboxList } from './pr-review-inbox-list';
-
-const inboxState = vi.hoisted(() => ({
-  isPending: true,
-  items: [] as { owner: string; repo: string; number: number; title: string }[],
-  firstPageErrorState: null as { kind: string } | null,
-  firstPageErrorPlatform: null as 'github' | 'gitlab' | 'bitbucket' | null,
-  organizationId: null as string | null,
-  laterPageError: false,
-}));
-
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@shopify/flash-list', async () => {
-  // A `vi.mock` factory is hoisted above the imports, so React is reached here
-  // through a dynamic import.
-  const react = await import('react');
-  return {
-    FlashList: (props: {
-      data?: unknown[];
-      renderItem?: (args: { item: unknown }) => React.ReactElement | null;
-      ListEmptyComponent?: React.ReactElement;
-      ListFooterComponent?: React.ReactElement;
-    }) => {
-      const rows = props.data ?? [];
-      return react.createElement(
-        'FlashList',
-        null,
-        ...rows.map(item => props.renderItem?.({ item }) ?? null),
-        rows.length === 0 ? (props.ListEmptyComponent ?? null) : null,
-        props.ListFooterComponent ?? null
-      );
-    },
-  };
-});
-vi.mock('@/components/empty-state', () => ({
-  EmptyState: 'EmptyState',
-  StateAction: 'StateAction',
-}));
-vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/pr-review/pr-review-reconnect-notice', () => ({
-  PrReviewReconnectNotice: 'PrReviewReconnectNotice',
-}));
-vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
-vi.mock('@/components/ui/icons', () => ({
-  Clock: 'Clock',
-  GitPullRequest: 'GitPullRequest',
-  Inbox: 'Inbox',
-}));
-vi.mock('@/components/ui/directional-icons', () => ({
-  DirectionalChevronRight: 'DirectionalChevronRight',
-}));
-vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#6F6A61' }),
-}));
-vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({
-    organizationId: inboxState.organizationId,
-    setOrganizationId: vi.fn(),
-  }),
-}));
-vi.mock('@/lib/pr-review/use-provider-inbox', () => ({
-  useProviderInbox: () => ({
-    isPending: inboxState.isPending,
-    isFetching: inboxState.isPending,
-    githubNeedsReconnect: false,
-    items: inboxState.items.map(item => ({
-      ref: { platform: 'github' as const, owner: item.owner, repo: item.repo, number: item.number },
-      key: `${item.owner}/${item.repo}#${item.number}`,
-      title: item.title,
-      isDraft: false,
-      updatedAt: '2026-09-01T12:00:00Z',
-    })),
-    firstPageErrorState: inboxState.firstPageErrorState,
-    firstPageErrorPlatform: inboxState.firstPageErrorPlatform,
-    laterPageError: inboxState.laterPageError,
-    organizationScopeAccess: 'granted' as const,
-    hasNextPage: false,
-    isFetchingNextPage: false,
-    refetch: vi.fn(),
-    fetchNextPage: vi.fn(),
-    retryFailedPages: vi.fn(),
-  }),
-}));
-vi.mock('@/lib/utils', () => ({
-  cn: (...classes: unknown[]) => classes.flat().filter(Boolean).join(' '),
-  parseTimestamp: (value: string) => new Date(value),
-  timeAgo: () => 'just now',
-}));
 
 const LOADING_LABEL = 'prReview.inbox.loading';
 
-function mountInboxList(): TestRenderer.ReactTestRenderer {
-  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-  act(() => {
-    ref.current = TestRenderer.create(
-      createElement(PrReviewInboxList, { header: null, recents: null })
-    );
-  });
-  const renderer = ref.current;
-  if (!renderer) {
-    throw new Error('renderer was not created');
-  }
-  return renderer;
-}
-
 describe('PrReviewInboxList empty-state accessibility identity', () => {
   beforeEach(() => {
-    inboxState.isPending = true;
+    inboxState.query.isPending = true;
+    inboxState.query.isFetching = true;
     inboxState.items = [];
     inboxState.firstPageErrorState = null;
     inboxState.firstPageErrorPlatform = null;
@@ -170,7 +64,8 @@ describe('PrReviewInboxList empty-state accessibility identity', () => {
     // pin, holding its title 133 dp under the eyebrow and pushing the RECENT
     // state under the tab bar on a compact phone. Compact drops both, and the
     // caller's `pt-4` is the separation the dropped pin used to give.
-    inboxState.isPending = false;
+    inboxState.query.isPending = false;
+    inboxState.query.isFetching = false;
     const renderer = mountInboxList();
     const [empty] = renderer.root.findAll(node => String(node.type) === 'EmptyState');
     expect(empty?.props.compact).toBe(true);
@@ -185,7 +80,8 @@ describe('PrReviewInboxList empty-state accessibility identity', () => {
 
     // The first page fails with the code the reconnect view owns, in the slot
     // the skeletons already filled.
-    inboxState.isPending = false;
+    inboxState.query.isPending = false;
+    inboxState.query.isFetching = false;
     inboxState.firstPageErrorState = { kind: 'reconnect' };
     inboxState.firstPageErrorPlatform = 'bitbucket';
     act(() => {
@@ -208,7 +104,8 @@ describe('PrReviewInboxList empty-state accessibility identity', () => {
 });
 
 function settleOnReconnect(renderer: TestRenderer.ReactTestRenderer): void {
-  inboxState.isPending = false;
+  inboxState.query.isPending = false;
+  inboxState.query.isFetching = false;
   inboxState.firstPageErrorState = { kind: 'reconnect' };
   inboxState.firstPageErrorPlatform = 'bitbucket';
   act(() => {
@@ -222,7 +119,8 @@ function settleOnReconnect(renderer: TestRenderer.ReactTestRenderer): void {
 // settled; left out, it appears at the height the settled body leaves it.
 describe('PrReviewInboxList RECENT section', () => {
   beforeEach(() => {
-    inboxState.isPending = true;
+    inboxState.query.isPending = true;
+    inboxState.query.isFetching = true;
     inboxState.items = [];
     inboxState.firstPageErrorState = null;
     inboxState.firstPageErrorPlatform = null;
@@ -240,7 +138,8 @@ describe('PrReviewInboxList RECENT section', () => {
   });
 
   it('draws RECENT under a settled empty body with no reserved air', () => {
-    inboxState.isPending = false;
+    inboxState.query.isPending = false;
+    inboxState.query.isFetching = false;
     const renderer = mountInboxList();
     const [empty] = renderer.root.findAll(node => String(node.type) === 'EmptyState');
     expect(empty).toBeDefined();

@@ -63,6 +63,12 @@ describe('PROVIDER_REVIEW_CAPABILITIES', () => {
     expect(BITBUCKET_REVIEW_CAPABILITIES.reviewEvents).toEqual(PROVIDER_REVIEW_EVENTS);
     expect(GITLAB_REVIEW_CAPABILITIES.reviewEvents).toEqual(['approve', 'comment']);
   });
+
+  it('declares each provider accepted merge methods once', () => {
+    expect(GITHUB_REVIEW_CAPABILITIES.mergeMethods).toEqual(['merge', 'squash', 'rebase']);
+    expect(GITLAB_REVIEW_CAPABILITIES.mergeMethods).toEqual(['merge', 'squash']);
+    expect(BITBUCKET_REVIEW_CAPABILITIES.mergeMethods).toEqual(['merge']);
+  });
 });
 
 describe('providerPrTerm', () => {

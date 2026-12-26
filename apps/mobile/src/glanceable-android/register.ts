@@ -288,9 +288,7 @@ export async function handleHomeWidgetRefresh(rawPayload: unknown): Promise<void
           }
           const props =
             terminal || data === null
-              ? buildGenericWidgetProps(key =>
-                  translate(key === 'glanceable.signedOut' ? 'glanceable.privacy' : key)
-                )
+              ? buildGenericWidgetProps(translate, 'privacy')
               : buildPropsForSnapshot(data.snapshot);
           return renderActiveAgentsWidget(props, info, isWidgetRtl());
         },

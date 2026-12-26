@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
+import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   isWorkspaceOpenRunStatus,
@@ -58,32 +59,26 @@ export function recordPrLinkVerificationAttempt(
 
 export function isRetryablePrLinkError(error: unknown): boolean {
   if (error instanceof TRPCClientError) {
-    const code: unknown = error.data?.code;
+    const code = readTrpcErrorEnvelopeField(error, 'code');
     if (typeof code === 'string') return RETRYABLE_PR_LINK_ERROR_CODES.has(code);
     return code === undefined && error.cause instanceof TypeError;
   }
   if (error !== null && typeof error === 'object') {
     const code = (error as { code?: unknown }).code;
     if (typeof code === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(code)) return true;
-    const data = (error as { data?: unknown }).data;
-    if (data !== null && typeof data === 'object') {
-      const dataCode = (data as { code?: unknown }).code;
-      return typeof dataCode === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(dataCode);
-    }
+    const envelopeCode = readTrpcErrorEnvelopeField(error, 'code');
+    return typeof envelopeCode === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(envelopeCode);
   }
   return false;
 }
 
 export function isThrottledPrLinkError(error: unknown): boolean {
-  if (error instanceof TRPCClientError) return error.data?.code === 'TOO_MANY_REQUESTS';
+  if (error instanceof TRPCClientError) {
+    return readTrpcErrorEnvelopeField(error, 'code') === 'TOO_MANY_REQUESTS';
+  }
   if (error !== null && typeof error === 'object') {
     if ((error as { code?: unknown }).code === 'TOO_MANY_REQUESTS') return true;
-    const data = (error as { data?: unknown }).data;
-    return (
-      data !== null &&
-      typeof data === 'object' &&
-      (data as { code?: unknown }).code === 'TOO_MANY_REQUESTS'
-    );
+    return readTrpcErrorEnvelopeField(error, 'code') === 'TOO_MANY_REQUESTS';
   }
   return false;
 }

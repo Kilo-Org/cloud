@@ -56,6 +56,11 @@ const clientMetadata: RemoteMcpOAuthClientMetadata = {
 
 type OAuthPatch = Omit<Partial<RemoteMcpOAuthState>, 'url'>;
 
+type PendingSignIn = {
+  client?: RemoteMcpOAuthState['client'];
+  verifier?: string;
+};
+
 /** What each of the SDK's invalidation scopes takes away. Discovery is not stored. */
 const CLEARED = {
   all: { tokens: undefined, client: undefined, verifier: undefined },
@@ -94,8 +99,9 @@ export function remoteMcpOAuthProvider(
   /* A sign-in registers its own client (RFC 7591) rather than reusing the
      stored one: a server that lost its registrations answers an unknown
      client on the authorize page without redirecting, and the person could
-     then never sign in again. */
-  let registered: RemoteMcpOAuthState['client'] = undefined;
+     then never sign in again. Until tokens are saved, the registration and
+     PKCE verifier belong to this in-progress sign-in only. */
+  const pending: PendingSignIn = {};
   const save = async (patch: OAuthPatch) => {
     if (!(await whenActiveOAuthServer(server, epoch))) {
       return;
@@ -111,7 +117,7 @@ export function remoteMcpOAuthProvider(
         return undefined;
       }
       if (signIn !== undefined) {
-        return registered;
+        return pending.client;
       }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
       if (!isActiveOAuthServer(server, epoch)) {
@@ -120,8 +126,13 @@ export function remoteMcpOAuthProvider(
       return stored?.client;
     },
     saveClientInformation: async client => {
-      registered = client;
-      await save({ client });
+      if (signIn === undefined) {
+        await save({ client });
+        return;
+      }
+      if (await whenActiveOAuthServer(server, epoch)) {
+        pending.client = client;
+      }
     },
     tokens: async () => {
       if (!(await whenActiveOAuthServer(server, epoch))) {
@@ -134,16 +145,37 @@ export function remoteMcpOAuthProvider(
       return stored?.tokens;
     },
     saveTokens: async tokens => {
-      await save({ tokens });
+      if (signIn === undefined) {
+        await save({ tokens });
+        return;
+      }
+      if (!(await whenActiveOAuthServer(server, epoch))) {
+        return;
+      }
+      const patch: OAuthPatch = { tokens, verifier: undefined };
+      if (pending.client !== undefined) {
+        patch.client = pending.client;
+      }
+      await writeRemoteMcpOAuth({ id: server.id, url: server.url, epoch }, patch);
+      pending.verifier = undefined;
     },
     saveCodeVerifier: async verifier => {
-      if (signIn !== undefined) {
-        await save({ verifier });
+      if (signIn === undefined) {
+        return;
+      }
+      if (await whenActiveOAuthServer(server, epoch)) {
+        pending.verifier = verifier;
       }
     },
     codeVerifier: async () => {
       if (!(await whenActiveOAuthServer(server, epoch))) {
         throw new Error(NO_PKCE_VERIFIER);
+      }
+      if (signIn !== undefined) {
+        if (pending.verifier === undefined) {
+          throw new Error(NO_PKCE_VERIFIER);
+        }
+        return pending.verifier;
       }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
       if (!isActiveOAuthServer(server, epoch) || stored?.verifier === undefined) {
@@ -152,7 +184,29 @@ export function remoteMcpOAuthProvider(
       return stored.verifier;
     },
     invalidateCredentials: async scope => {
-      await save(CLEARED[scope]);
+      if (signIn === undefined) {
+        await save(CLEARED[scope]);
+        return;
+      }
+      if (!(await whenActiveOAuthServer(server, epoch))) {
+        return;
+      }
+      if (scope === 'client') {
+        pending.client = undefined;
+        return;
+      }
+      if (scope === 'verifier') {
+        pending.verifier = undefined;
+        return;
+      }
+      if (scope === 'discovery') {
+        return;
+      }
+      if (scope === 'all') {
+        pending.client = undefined;
+        pending.verifier = undefined;
+      }
+      await writeRemoteMcpOAuth({ id: server.id, url: server.url, epoch }, CLEARED[scope]);
     },
     redirectToAuthorization: async url => {
       if (signIn === undefined) {

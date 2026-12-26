@@ -45,7 +45,9 @@ describe('port forwards', () => {
       destHost: 'service.example.test',
       destPort: 8080,
     });
+    expect(local.forwardId).toBe('local-1');
     expect(local.port).toBe(40001);
+    expect(remote.forwardId).toBe('remote-1');
     expect(remote.port).toBe(40002);
   });
 

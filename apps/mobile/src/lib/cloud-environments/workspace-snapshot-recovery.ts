@@ -20,7 +20,12 @@ export function workspaceSnapshotRecoveryOffered(input: {
   recovery: WorkspaceSnapshotRecoveryState | null | undefined;
   /** The read answered this mount and is not still fetching. */
   recoveryIsFresh: boolean;
+  /** A read-only viewer cannot mutate the workspace or discard its snapshot. */
+  isReadOnly: boolean;
 }): WorkspaceSnapshotRecoveryState | null {
+  if (input.isReadOnly) {
+    return null;
+  }
   if (!input.startFailed) {
     return null;
   }

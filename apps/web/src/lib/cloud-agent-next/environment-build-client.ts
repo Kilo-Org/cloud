@@ -13,6 +13,7 @@ import {
   type EnvironmentNetworkSecretPins,
 } from '@cloud-agent-shared/environment-build-status';
 import type { User } from '@kilocode/db/schema';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
@@ -83,7 +84,7 @@ async function readPersonalEnvironmentBuild<T>(
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof TRPCClientError) {
-      switch (error.data?.code) {
+      switch (readCloudAgentErrorFields(error).code) {
         case 'NOT_FOUND':
           throw new TRPCError({ code: 'NOT_FOUND', message: error.message });
         case 'BAD_REQUEST':

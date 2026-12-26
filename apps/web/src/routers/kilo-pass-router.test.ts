@@ -46,7 +46,7 @@ import {
   ImpactReferralRewardStatus,
   ImpactReferralWinningTouchType,
 } from '@kilocode/db/schema-types';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import {
   computeMonthlyCadenceBonusPercent,
@@ -62,6 +62,12 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
 import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { rebuildUsageDailyDay } from '@/lib/usage-daily-rollup';
+import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
+import {
+  provisionUsageDailyPartitions,
+  provisionUsageHourlyPartitions,
+} from '@/lib/usage-partitions';
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
@@ -2949,6 +2955,111 @@ describe('kiloPassRouter', () => {
       } finally {
         querySpy.mockRestore();
       }
+    });
+
+    it('reads built usage rollups for inference spend when the base usage baseline is null', async () => {
+      await cleanupDbForTest();
+      freezeKiloPassClock('2026-06-15T12:30:00.000Z');
+      const stripeMock = getStripeMock();
+      const stripeSubscriptionId = `sub_test_usage_rollup_${crypto.randomUUID()}`;
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubscriptionId,
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
+              current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
+            },
+          ],
+        },
+      });
+
+      const user = await insertTestUser();
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId,
+        kiloUserId: user.id,
+        issueMonth: '2026-06-01',
+        stripeInvoiceId: `in_test_${crypto.randomUUID()}`,
+        createdAt: '2026-06-05T01:30:00.000Z',
+        usageBaselineMicrodollars: null,
+      });
+
+      expect(
+        (await provisionUsageHourlyPartitions(db, new Date('2026-06-10T00:00:00.000Z'))).errors
+      ).toEqual([]);
+      expect(
+        (await provisionUsageDailyPartitions(db, new Date('2026-06-10T00:00:00.000Z'))).errors
+      ).toEqual([]);
+
+      const covered = await db
+        .insert(microdollar_usage)
+        .values(
+          [
+            { created_at: '2026-06-05T02:10:00.000Z', cost: 1_000_000 },
+            { created_at: '2026-06-10T12:10:00.000Z', cost: 4_000_000 },
+            { created_at: '2026-06-15T10:10:00.000Z', cost: 2_000_000 },
+          ].map(row => ({
+            kilo_user_id: user.id,
+            organization_id: null,
+            cost: row.cost,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_tokens: 0,
+            created_at: row.created_at,
+          }))
+        )
+        .returning({ id: microdollar_usage.id });
+      await db.insert(microdollar_usage).values([
+        {
+          kilo_user_id: user.id,
+          organization_id: null,
+          cost: 500_000,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+          created_at: '2026-06-15T12:10:00.000Z',
+        },
+        {
+          kilo_user_id: user.id,
+          organization_id: null,
+          cost: 90_000_000,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+          created_at: '2026-06-15T12:45:00.000Z',
+        },
+      ]);
+
+      await rebuildUsageHourlyHour('2026-06-05T02:00:00.000Z', { db });
+      await recordUsageHours('2026-06-10T00:00:00.000Z', '2026-06-11T00:00:00.000Z');
+      await rebuildUsageHourlyHour('2026-06-10T12:00:00.000Z', { db });
+      await rebuildUsageDailyDay('2026-06-10', { db });
+      await rebuildUsageHourlyHour('2026-06-15T10:00:00.000Z', { db });
+
+      // A raw scan would see only the 500_000 live tail and report $0.50.
+      await db.delete(microdollar_usage).where(
+        inArray(
+          microdollar_usage.id,
+          covered.map(row => row.id)
+        )
+      );
+
+      const result = await (await createCallerForUser(user.id)).kiloPass.getState();
+      expect(result.subscription?.currentPeriodUsageUsd).toBe(7.5);
+      await cleanupDbForTest();
     });
   });
 

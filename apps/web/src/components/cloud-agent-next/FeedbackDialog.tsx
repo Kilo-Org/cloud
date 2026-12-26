@@ -4,6 +4,7 @@ import { useState, useCallback, useId, type ComponentProps } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import { Loader2, Check, History } from 'lucide-react';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -143,7 +144,7 @@ export function FeedbackDialog({
 
           {error && (
             <div className="rounded-md bg-red-500/10 p-3 text-sm text-red-400" role="alert">
-              {error.data?.code === 'TOO_MANY_REQUESTS'
+              {getQueryErrorCode(error) === 'TOO_MANY_REQUESTS'
                 ? error.message
                 : 'Failed to send feedback. Please try again.'}
             </div>

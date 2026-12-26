@@ -51,6 +51,16 @@ test('readEnvValueFromText takes the last active assignment and ignores comments
   assert.equal(readEnvValueFromText('WORKER_URL=\n', 'WORKER_URL'), undefined);
 });
 
+test('readEnvValueFromText decodes double-quoted escapes and strips unquoted comments', () => {
+  const content = ['MULTILINE="line1\\nline2\\rline3"', 'UNQUOTED=value # comment', 'EMPTY='].join(
+    '\n'
+  );
+
+  assert.equal(readEnvValueFromText(content, 'MULTILINE'), 'line1\nline2\rline3');
+  assert.equal(readEnvValueFromText(content, 'UNQUOTED'), 'value');
+  assert.equal(readEnvValueFromText(content, 'EMPTY'), undefined);
+});
+
 test('readCapturedTunnelUrl reads the file each tunnel script writes', () => {
   const source = TUNNEL_URL_SOURCES['cloud-agent-public-tunnels'];
   assert.ok(source);

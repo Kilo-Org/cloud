@@ -1,4 +1,4 @@
-import { REVIEW_SIDES, type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { CommentAnchorSchema, REVIEW_SIDES, type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
 
 type RawComposerParams = {
@@ -56,7 +56,14 @@ export function parseComposerParams(raw: RawComposerParams): ParsedComposerParam
     return null;
   }
 
-  if (startLine !== null && startLine > line) {
+  const anchor = CommentAnchorSchema.safeParse({
+    path,
+    side,
+    line,
+    ...(startLine !== null ? { startLine } : {}),
+  });
+
+  if (!anchor.success) {
     return null;
   }
 
@@ -64,10 +71,7 @@ export function parseComposerParams(raw: RawComposerParams): ParsedComposerParam
     owner,
     repo,
     number,
-    path,
-    side,
-    line,
-    ...(startLine !== null ? { startLine } : {}),
+    ...anchor.data,
     ...(pendingId !== null ? { pendingId } : {}),
   };
 }

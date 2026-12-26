@@ -1,5 +1,6 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getAIAttributionDebugData, deleteAIAttribution } from '@/lib/ai-attribution-service';
+import { escapeLikePattern } from '@/lib/sql-like';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest } from '@kilocode/db/schema';
@@ -41,7 +42,9 @@ export const adminAIAttributionRouter = createTRPCRouter({
     const whereConditions = [eq(code_indexing_manifest.organization_id, organization_id)];
 
     if (search) {
-      whereConditions.push(ilike(code_indexing_manifest.project_id, `%${search}%`));
+      whereConditions.push(
+        ilike(code_indexing_manifest.project_id, `%${escapeLikePattern(search)}%`)
+      );
     }
 
     const results = await db
@@ -67,7 +70,9 @@ export const adminAIAttributionRouter = createTRPCRouter({
     ];
 
     if (search) {
-      whereConditions.push(ilike(code_indexing_manifest.file_path, `%${search}%`));
+      whereConditions.push(
+        ilike(code_indexing_manifest.file_path, `%${escapeLikePattern(search)}%`)
+      );
     }
 
     const results = await db
@@ -93,7 +98,9 @@ export const adminAIAttributionRouter = createTRPCRouter({
     ];
 
     if (search) {
-      whereConditions.push(ilike(code_indexing_manifest.git_branch, `%${search}%`));
+      whereConditions.push(
+        ilike(code_indexing_manifest.git_branch, `%${escapeLikePattern(search)}%`)
+      );
     }
 
     const results = await db

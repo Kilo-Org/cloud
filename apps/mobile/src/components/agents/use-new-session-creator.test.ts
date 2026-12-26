@@ -134,7 +134,7 @@ vi.mock('expo-crypto', () => {
 const outboxMock = vi.hoisted(() => ({
   getStoredOperationKey: vi.fn((_fingerprint: string): string | null => null),
   writeSafeRetry: vi.fn(
-    async (_row: { operationKey: string; fingerprint: string }): Promise<void> => undefined
+    async (row: { operationKey: string; fingerprint: string }): Promise<string> => row.operationKey
   ),
   remove: vi.fn(async (_fingerprint: string): Promise<void> => undefined),
   whenLoaded: vi.fn(async (): Promise<boolean> => true),
@@ -297,7 +297,7 @@ beforeEach(() => {
   attachmentsWire = null;
   scheduledFrames.count = 0;
   outboxMock.getStoredOperationKey.mockReturnValue(null);
-  outboxMock.writeSafeRetry.mockResolvedValue(undefined);
+  outboxMock.writeSafeRetry.mockImplementation(async row => row.operationKey);
   outboxMock.remove.mockResolvedValue(undefined);
   outboxMock.whenLoaded.mockResolvedValue(true);
   vi.stubGlobal('requestAnimationFrame', requestAnimationFrameStub);
@@ -1375,7 +1375,7 @@ describe('useNewSessionCreator mutation outbox (P1-E-40c)', () => {
     prepareSessionMutate.mockResolvedValue(sessionResult());
     outboxMock.getStoredOperationKey.mockReturnValue(null);
     outboxMock.writeSafeRetry.mockReset();
-    outboxMock.writeSafeRetry.mockResolvedValue(undefined);
+    outboxMock.writeSafeRetry.mockImplementation(async row => row.operationKey);
     outboxMock.remove.mockReset();
     outboxMock.remove.mockResolvedValue(undefined);
   });

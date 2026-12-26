@@ -64,6 +64,18 @@ export function isSameUtcDay(a: Date, b: Date): boolean {
 }
 
 /**
+ * The end of the UTC day holding `now`. Usage query keys include the window's
+ * end date, so snapping to the day boundary lets remounts and sibling hooks on
+ * the same UTC day share one cached query instead of fragmenting on the
+ * millisecond they mounted.
+ */
+export function endOfUtcDay(now: Date): Date {
+  const end = new Date(now);
+  end.setUTCHours(23, 59, 59, 999);
+  return end;
+}
+
+/**
  * The served series widened to the window: the warehouse returns a bucket only
  * for a day that held usage, so placing bars by array index would compress the
  * quiet days and read a 30-day range as a short contiguous run. Every whole UTC

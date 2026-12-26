@@ -29,6 +29,7 @@ import { useMemo } from 'react';
 import {
   isProviderScopeReady,
   providerPrCapabilities,
+  providerPrMergeRepoSettings,
   type ProviderPrPlatform,
   providerPrRefKey,
   providerPrRepoPath,
@@ -224,7 +225,6 @@ export function normalizePrThreadsPages(
 
 export function normalizeProviderOverview(summary: ProviderPrSummary): PrOverviewModel {
   const { ref } = summary;
-  const capabilities = providerPrCapabilities(ref.platform);
   return {
     number: providerPrTriple(ref).number,
     title: summary.title,
@@ -262,10 +262,7 @@ export function normalizeProviderOverview(summary: ProviderPrSummary): PrOvervie
     mergedBy: null,
     commentCount: 0,
     repo: {
-      allowMergeCommit: capabilities.canMerge.supported,
-      allowSquashMerge: capabilities.canMerge.supported,
-      allowRebaseMerge: false,
-      allowAutoMerge: capabilities.autoMerge.supported,
+      ...providerPrMergeRepoSettings(ref.platform),
       deleteBranchOnMerge: false,
       allowUpdateBranch: false,
       viewerCanPush: false,

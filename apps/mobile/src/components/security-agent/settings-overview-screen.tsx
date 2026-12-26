@@ -1,10 +1,10 @@
-import { type AnalysisMode } from '@kilocode/app-shared/security-agent';
 import { useRouter } from 'expo-router';
 import { Bell, Clock, Cpu, FolderGit2, ShieldCheck, Zap } from '@/components/ui/icons';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { ANALYSIS_MODE_LABEL_KEYS } from '@/components/security-agent/analysis-mode-keys';
 import { AuditReportButton } from '@/components/security-agent/audit-report-button';
 import { PlatformErrorScreen } from '@/components/platform-error-screen';
 import { ScreenHeader } from '@/components/screen-header';
@@ -37,12 +37,6 @@ import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-s
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { classifyReadFailureVariant } from '@/lib/query/read-failure-variant';
 import { getSecurityAgentPath } from '@/lib/security-agent';
-
-const ANALYSIS_MODE_KEYS = {
-  auto: 'securityAgent.analysisMode.auto',
-  shallow: 'securityAgent.analysisMode.shallow',
-  deep: 'securityAgent.analysisMode.deep',
-} satisfies Record<AnalysisMode, string>;
 
 // The loading state lives in its own module (`settings-overview-skeleton`) so
 // the settled screen keeps under the file-length cap; the settled subtitles
@@ -173,8 +167,11 @@ export function SettingsOverviewScreen({
   });
   const { automation: automationEnabledCount, notifications: notificationsEnabledCount } =
     settingsEnabledCounts(data);
-  const analysisModeLabel = Object.hasOwn(ANALYSIS_MODE_KEYS, data.analysisMode)
-    ? t(ANALYSIS_MODE_KEYS[data.analysisMode])
+  // `data.analysisMode` comes from the server, so an older build can receive a
+  // mode it does not know yet. Keep the raw value instead of passing an
+  // undefined key to `t()`.
+  const analysisModeLabel = Object.hasOwn(ANALYSIS_MODE_LABEL_KEYS, data.analysisMode)
+    ? t(ANALYSIS_MODE_LABEL_KEYS[data.analysisMode])
     : data.analysisMode;
 
   // The haptic on toggle belongs to `PreferenceRow`, which owns the press for this

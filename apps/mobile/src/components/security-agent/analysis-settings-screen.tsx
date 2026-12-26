@@ -1,5 +1,4 @@
 import {
-  ANALYSIS_MODES,
   type AnalysisMode,
   getSettingsDirtyState,
   isPersonalSecurityScope,
@@ -9,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
+import { ANALYSIS_MODE_OPTIONS } from '@/components/security-agent/analysis-mode-keys';
 import { SettingsRecoveryStatus } from '@/components/security-agent/settings-recovery-status';
 import { SettingsSaveButton } from '@/components/security-agent/settings-save-button';
 import { useSettingsSaveFeedback } from '@/components/security-agent/settings-save-feedback';
@@ -47,12 +47,6 @@ import {
 } from '@/lib/hooks/use-security-agent';
 import { type FlattenedSecurityAgentConfig } from '@/lib/security-agent';
 import { cn } from '@/lib/utils';
-
-const ANALYSIS_MODE_LABEL_KEYS = {
-  auto: 'securityAgent.analysisMode.auto',
-  shallow: 'securityAgent.analysisMode.shallow',
-  deep: 'securityAgent.analysisMode.deep',
-} satisfies Record<AnalysisMode, string>;
 
 /**
  * The loaded screen's frames, so the placeholder reserves the same shape the
@@ -283,9 +277,9 @@ export function AnalysisSettingsScreen({ scope }: Readonly<{ scope: string }>) {
         <Section label={t('securityAgent.analysisSettings.depth')}>
           <SegmentedControl
             accessibilityLabel={t('securityAgent.analysisSettings.depth')}
-            options={ANALYSIS_MODES.map(value => ({
+            options={ANALYSIS_MODE_OPTIONS.map(({ value, labelKey }) => ({
               value,
-              label: t(ANALYSIS_MODE_LABEL_KEYS[value]),
+              label: t(labelKey),
             }))}
             value={analysisMode}
             disabled={readOnly}

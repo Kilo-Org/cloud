@@ -444,6 +444,31 @@ describe.each([
     expect(row?.props.subtitle).toBe('No repositories');
   });
 
+  // An older build can receive a newer analysis mode than its label table
+  // knows; the row must fall back to the raw server value rather than an
+  // undefined translation key.
+  it('renders an unknown analysis mode verbatim', async () => {
+    if (presentation !== 'standalone') {
+      return;
+    }
+    configData.isEnabled = true;
+    configData.analysisMode = 'future-mode';
+    const root = await mount('personal');
+    const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Models & analysis');
+    expect(row?.props.subtitle).toBe('future-mode analysis');
+  });
+
+  it('localizes a known analysis mode', async () => {
+    if (presentation !== 'standalone') {
+      return;
+    }
+    configData.isEnabled = true;
+    configData.analysisMode = 'deep';
+    const root = await mount('personal');
+    const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Models & analysis');
+    expect(row?.props.subtitle).toBe('Deep analysis');
+  });
+
   it('keeps the all-repositories subtitle for a grant that holds repositories', async () => {
     if (presentation !== 'standalone') {
       return;

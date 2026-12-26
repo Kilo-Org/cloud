@@ -51,6 +51,17 @@ describe('classifyAuthError', () => {
     }
   );
 
+  test.each(['access_denied', 'AccessDenied'])(
+    'does not tell a non-retryable %s refusal to try again',
+    code => {
+      const body = STANDARD_OAUTH_ERRORS[code]?.body;
+      expect(body?.kind).toBe('text');
+      if (body?.kind === 'text') {
+        expect(body.text.toLowerCase()).not.toContain('try again');
+      }
+    }
+  );
+
   test.each(Object.entries(STANDARD_OAUTH_ERRORS))(
     'gives standard OAuth error %s specific guidance',
     (code, descriptor) => {

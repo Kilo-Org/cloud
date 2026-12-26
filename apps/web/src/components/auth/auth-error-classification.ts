@@ -220,7 +220,7 @@ export const STANDARD_OAUTH_ERRORS: Readonly<Record<string, AuthErrorDescriptor>
     title: 'Access Denied',
     body: {
       kind: 'text',
-      text: 'Your sign-in provider denied the request. Please try again, or use a different sign-in method.',
+      text: 'Your sign-in provider denied the request. Use a different sign-in method.',
     },
   },
   access_denied: {
@@ -228,7 +228,7 @@ export const STANDARD_OAUTH_ERRORS: Readonly<Record<string, AuthErrorDescriptor>
     title: 'Access Denied',
     body: {
       kind: 'text',
-      text: 'Your sign-in provider denied the request. Please try again, or use a different sign-in method.',
+      text: 'Your sign-in provider denied the request. Use a different sign-in method.',
     },
   },
   OAuthCreateAccount: {

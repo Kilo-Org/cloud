@@ -103,6 +103,15 @@ async function makeFixture(): Promise<Fixture> {
 
   const remote = path.join(root, 'remote.git');
   run(root, ['init', '--bare', '-b', 'main', remote], env);
+  // The executor under test runs Git with GIT_CONFIG_GLOBAL=/dev/null, so its pushes do not see
+  // the fixture's global config. The remote's own config applies to every push it receives.
+  for (const [key, value] of [
+    ['receive.autogc', 'false'],
+    ['maintenance.auto', 'false'],
+    ['gc.auto', '0'],
+  ] as const) {
+    run(remote, ['config', key, value], env);
+  }
   const seed = path.join(root, 'seed');
   run(root, ['clone', remote, seed], env);
   await writeFile(path.join(seed, 'README.md'), 'base\n');

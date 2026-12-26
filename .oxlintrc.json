@@ -21,6 +21,10 @@
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
     },
     {
+      "name": "service-response-body",
+      "specifier": "./tools/oxlint/service-response-body/index.ts"
+    },
+    {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
     }
@@ -314,6 +318,24 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // Upstream responses in the git-token-service must be read through bounded
+      // stream helpers so an arbitrary provider body cannot buffer unbounded bytes.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-response-body/no-unbounded-body-read": "error"
       }
     },
     {

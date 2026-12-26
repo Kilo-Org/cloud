@@ -25,6 +25,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
 import { GITHUB_TOKEN_EXPIRY_BUFFER_MS as EXPIRY_MS } from './lib/github-token-expiry.js';
 import {
@@ -749,9 +750,10 @@ export class GitHubAppCredentialLifecycle {
       return { status: 'transient_failure' };
     }
 
+    if (!response.body) return { status: 'transient_failure' };
     let responseBody: unknown;
     try {
-      responseBody = await response.json();
+      responseBody = await readBoundedJsonBody(response.body, 64 * 1024);
     } catch {
       return { status: 'transient_failure' };
     }

@@ -366,6 +366,24 @@ describe('GitHub App credential lifecycle', () => {
     ).resolves.toEqual({ status: 'transient_failure' });
   });
 
+  it('treats a refresh response without a body as a transient failure', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 200 }));
+
+    await expect(
+      lifecycle().refresh('synthetic-client', 'synthetic-secret', 'synthetic-refresh')
+    ).resolves.toEqual({ status: 'transient_failure' });
+  });
+
+  it('rejects an oversized refresh response as a transient failure', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ access_token: 'a'.repeat(64 * 1024) }), { status: 200 })
+    );
+
+    await expect(
+      lifecycle().refresh('synthetic-client', 'synthetic-secret', 'synthetic-refresh')
+    ).resolves.toEqual({ status: 'transient_failure' });
+  });
+
   it('strips trailing slashes from a custom API base URL when revoking a grant', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     const custom = new TestLifecycle({

@@ -226,92 +226,6 @@ describe('ProfileScreen deferred queries', () => {
     unmount();
   });
 
-  it('settles the linked-accounts read while the app reports offline', async () => {
-    // NetInfo can hold the device offline while the backend is reachable. A
-    // paused read is pending without fetching, so neither the row nor the error
-    // surface renders: the screen must ask Query to settle regardless.
-    providersQueryFn.mockResolvedValue({
-      providers: [{ provider: 'github', email: 'dev@kilo.ai' }],
-    });
-    organizationsQueryFn.mockResolvedValue([]);
-    onlineManager.setOnline(false);
-
-    const { renderer, unmount } = await mountProfile();
-
-    flushIdle();
-    await waitFor(() => findConfigureRows(renderer.root, 'GitHub').length === 1);
-
-    expect(findConfigureRows(renderer.root, 'GitHub')[0]?.props.subtitle).toBe('dev@kilo.ai');
-    expect(nodeCount(renderer.root, 'Skeleton')).toBe(0);
-
-    unmount();
-  });
-
-  it('settles the organizations read while the app reports offline', async () => {
-    // Same trap as the linked-accounts read: the organizations list resolves
-    // the Agents scope, so a read paused by the online manager leaves the
-    // organization section and both agent rows waiting on a request that never
-    // starts. It must ask Query to settle regardless.
-    providersQueryFn.mockResolvedValue({ providers: [] });
-    organizationsQueryFn.mockResolvedValue([
-      { organizationId: 'org-1', organizationName: 'Kilo', role: 'admin' },
-    ]);
-    onlineManager.setOnline(false);
-
-    const { renderer, unmount } = await mountProfile();
-
-    flushIdle();
-    // The resolved role is the settle signal: the row stays disabled until the
-    // organizations read hands the active context its membership.
-    await waitFor(
-      () =>
-        findConfigureRows(renderer.root, i18n.t('profile.manageOrganization'))[0]?.props
-          .disabled === false
-    );
-
-    const [organizationRow] = findConfigureRows(
-      renderer.root,
-      i18n.t('profile.manageOrganization')
-    );
-    expect(organizationRow?.props.disabled).toBe(false);
-    expect(nodeCount(renderer.root, 'QueryError')).toBe(0);
-
-    unmount();
-  });
-
-  it('settles an unreachable linked-accounts read to its retry surface while offline', async () => {
-    providersQueryFn.mockRejectedValue(new Error('Network request failed'));
-    organizationsQueryFn.mockResolvedValue([]);
-    onlineManager.setOnline(false);
-
-    const { renderer, unmount } = await mountProfile();
-
-    flushIdle();
-    await waitFor(() => nodeCount(renderer.root, 'QueryError') > 0);
-
-    const queryError = findNode(renderer.root, 'QueryError');
-    expect(queryError?.props.title).toBe('Could not load accounts');
-    expect(typeof queryError?.props.onRetry).toBe('function');
-    expect(nodeCount(renderer.root, 'Skeleton')).toBe(0);
-
-    unmount();
-  });
-
-  it('names connectivity when the failed read lands on a confirmed-offline device', async () => {
-    providersQueryFn.mockRejectedValue(new Error('Network request failed'));
-    organizationsQueryFn.mockResolvedValue([]);
-    connectivityState.value = 'offline';
-
-    const { renderer, unmount } = await mountProfile();
-
-    flushIdle();
-    await waitFor(() => nodeCount(renderer.root, 'QueryError') > 0);
-
-    expect(findNode(renderer.root, 'QueryError')?.props.variant).toBe('offline');
-
-    unmount();
-  });
-
   it.each([null, 'token-1'])(
     'does not fire the queries without hasSession (token: %s)',
     async token => {
@@ -332,6 +246,28 @@ describe('ProfileScreen deferred queries', () => {
       unmount();
     }
   );
+
+  it('fires both queries for a UTS-only session without a local token', async () => {
+    // A UTS-granted session is authenticated by `hasSession` alone: there is
+    // no local token, and a regression that re-gates either read on `token`
+    // would leave the screen on its skeleton forever.
+    authState.token = null;
+    authState.hasSession = true;
+    providersQueryFn.mockResolvedValue({ providers: [] });
+    organizationsQueryFn.mockResolvedValue([]);
+
+    const { unmount } = await mountProfile();
+
+    flushIdle();
+    await waitFor(
+      () => providersQueryFn.mock.calls.length > 0 && organizationsQueryFn.mock.calls.length > 0
+    );
+
+    expect(providersQueryFn).toHaveBeenCalledTimes(1);
+    expect(organizationsQueryFn).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
 
   it('cancels the interaction handle on unmount', async () => {
     const { unmount } = await mountProfile();

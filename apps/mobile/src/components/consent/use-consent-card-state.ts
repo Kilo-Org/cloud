@@ -30,10 +30,18 @@ type ConsentCardState = {
   readonly optional: OptionalChoice;
   readonly error: string | null;
   readonly pendingAction: 'primary' | 'secondary' | null;
+  readonly actionAttempt: symbol | null;
 };
 
 function sameScope(a: ConsentScope, b: ConsentScope): boolean {
   return a.userId === b.userId && a.mode === b.mode;
+}
+
+function settleFailure(prev: ConsentCardState, attempt: symbol, error: string): ConsentCardState {
+  if (prev.actionAttempt !== attempt) {
+    return prev;
+  }
+  return { ...prev, error, pendingAction: null, actionAttempt: null };
 }
 
 /**
@@ -59,6 +67,7 @@ function createState(scope: ConsentScope, previous?: ConsentCardState): ConsentC
     optional: carried ?? { owner: 'default', value: scope.mode === 'onboarding' },
     error: null,
     pendingAction: null,
+    actionAttempt: null,
   };
 }
 
@@ -211,23 +220,31 @@ export function useConsentCardState(mode: ConsentMode) {
     }
 
     const acceptedOptional = current.optional.value;
-    updateForScope(prev => ({ ...prev, error: null, pendingAction: 'primary' }));
+    const attempt = Symbol('primary-action');
+    updateForScope(prev => ({
+      ...prev,
+      error: null,
+      pendingAction: 'primary',
+      actionAttempt: attempt,
+    }));
     try {
       await acceptConsent(userId, acceptedOptional);
       stackSafeRouter.replace('/(app)/(tabs)' as Href);
     } catch {
-      updateForScope(prev => ({
-        ...prev,
-        error: 'consent.couldNotSaveConsent',
-        pendingAction: null,
-      }));
+      updateForScope(prev => settleFailure(prev, attempt, 'consent.couldNotSaveConsent'));
     }
   };
 
   const runSecondaryAction = async () => {
-    updateForScope(prev => ({ ...prev, error: null, pendingAction: 'secondary' }));
+    const attempt = Symbol('secondary-action');
+    updateForScope(prev => ({
+      ...prev,
+      error: null,
+      pendingAction: 'secondary',
+      actionAttempt: attempt,
+    }));
     const fail = (message: string) => {
-      updateForScope(prev => ({ ...prev, error: message, pendingAction: null }));
+      updateForScope(prev => settleFailure(prev, attempt, message));
     };
 
     if (mode === 'review') {
@@ -282,6 +299,7 @@ export function useConsentCardState(mode: ConsentMode) {
     (next: boolean) => {
       if (mode === 'review' && userId) {
         const attempt = Symbol('optional-save');
+        const previousOptional = current.optional;
         updateForScope(prev => ({
           ...prev,
           optional: { owner: 'user', value: next, pendingSave: attempt },
@@ -303,9 +321,15 @@ export function useConsentCardState(mode: ConsentMode) {
               if (prev.optional.owner !== 'user' || prev.optional.pendingSave !== attempt) {
                 return prev;
               }
+              // Restore the replaced ownership so a later stored read can still
+              // correct a switch whose write never persisted.
+              const restored: OptionalChoice =
+                previousOptional.owner === 'user'
+                  ? { ...previousOptional, pendingSave: null }
+                  : previousOptional;
               return {
                 ...prev,
-                optional: { owner: 'user', value: !next, pendingSave: null },
+                optional: restored,
                 error: 'consent.couldNotSaveChoice',
               };
             });
@@ -324,7 +348,7 @@ export function useConsentCardState(mode: ConsentMode) {
         }));
       }
     },
-    [mode, updateForScope, userId]
+    [current.optional, mode, updateForScope, userId]
   );
 
   // The card renders the primary only when `actions.primaryLabel` exists, which

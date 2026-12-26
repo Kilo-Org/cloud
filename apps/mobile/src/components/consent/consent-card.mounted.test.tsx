@@ -1084,6 +1084,114 @@ describe('ConsentCard', () => {
     expect(texts(renderer.root)).not.toContain('Could not save your choice. Please try again.');
   });
 
+  it('ignores an accept failure that settles after an account round trip', async () => {
+    mockedReadConsent.mockResolvedValue({ mandatory: true, optional: false });
+    const accept = Promise.withResolvers<undefined>();
+    mockedAcceptConsent.mockReturnValueOnce(accept.promise);
+    const renderer = mountCard('onboarding');
+    await act(flush);
+    const btn = findButton(renderer.root, 'Accept and continue');
+    await act(async () => {
+      await Promise.resolve();
+      (btn.props.onPress as () => void)();
+    });
+    expect(findButton(renderer.root, 'Accept and continue').props.loading).toBe(true);
+
+    currentUserId.value = 'test-user-2';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'onboarding' }));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    currentUserId.value = 'test-user-1';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'onboarding' }));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    await act(async () => {
+      accept.reject(new Error('write failed'));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    expect(texts(renderer.root)).not.toContain('Could not save your consent. Please try again.');
+    expect(findButton(renderer.root, 'Accept and continue').props.loading).toBeFalsy();
+    expect(findButton(renderer.root, 'Accept and continue').props.disabled).toBeFalsy();
+    expect(mockedReplace).not.toHaveBeenCalled();
+  });
+
+  it('ignores a revoke failure that settles after an account round trip', async () => {
+    mockedReadConsent.mockResolvedValue({ mandatory: true, optional: false });
+    const revoke = Promise.withResolvers<undefined>();
+    mockedRevokeConsent.mockReturnValueOnce(revoke.promise);
+    const renderer = mountCard('review');
+    await act(flush);
+    await act(async () => {
+      await Promise.resolve();
+      (findButton(renderer.root, 'Revoke consent').props.onPress as () => void)();
+    });
+    const request = mockedConfirmRequest.mock.calls[0]?.[0] as
+      | { onConfirm: () => void }
+      | undefined;
+    await act(async () => {
+      await Promise.resolve();
+      request?.onConfirm();
+    });
+    expect(mockedRevokeConsent).toHaveBeenCalledWith('test-user-1');
+    expect(findButton(renderer.root, 'Revoke consent').props.loading).toBe(true);
+
+    currentUserId.value = 'test-user-2';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'review' }));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    currentUserId.value = 'test-user-1';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'review' }));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    await act(async () => {
+      revoke.reject(new Error('revoke failed'));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    expect(texts(renderer.root)).not.toContain('Could not revoke consent. Please try again.');
+    expect(findButton(renderer.root, 'Revoke consent').props.loading).toBeFalsy();
+  });
+
+  it('lets a retried stored read correct the switch after its save fails', async () => {
+    mockedReadConsent.mockRejectedValueOnce(new Error('keychain read failed'));
+    const renderer = mountCard('review');
+    await act(flush);
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+
+    mockedSetOptionalConsent.mockRejectedValueOnce(new Error('write failed'));
+    const sw = singleSwitch(renderer.root);
+    await act(async () => {
+      await Promise.resolve();
+      (sw.props.onValueChange as (v: boolean) => void)(true);
+    });
+    await act(flush);
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+    expect(texts(renderer.root)).toContain('Could not save your choice. Please try again.');
+
+    mockedReadConsent.mockResolvedValueOnce({ mandatory: true, optional: true });
+    await act(async () => {
+      await Promise.resolve();
+      (findButton(renderer.root, i18n.t('common.retry')).props.onPress as () => void)();
+    });
+    await act(flush);
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+  });
+
   it('renders Account row with literal ampersand, not HTML entity', () => {
     const renderer = mountCard('onboarding');
     const rows = renderer.root.findAll(

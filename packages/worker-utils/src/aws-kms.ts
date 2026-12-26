@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { withTimeoutSignal } from './fetch-timeout';
 import { sha256Hex } from './sha256';
 import {
   AwsRequestError,
@@ -157,17 +158,20 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
     body: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<unknown> {
-    const response = await request(region, {
-      method: 'POST',
-      headers: {
-        'content-type': KMS_CONTENT_TYPE,
-        accept: 'application/json',
-        'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
-      },
-      body: JSON.stringify(body),
-      signal: signal ?? AbortSignal.timeout(10_000),
-    });
-    const text = await readAwsResponse(response, MAX_RESPONSE_BYTES);
+    const send = async (requestSignal: AbortSignal) => {
+      const response = await request(region, {
+        method: 'POST',
+        headers: {
+          'content-type': KMS_CONTENT_TYPE,
+          accept: 'application/json',
+          'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
+        },
+        body: JSON.stringify(body),
+        signal: requestSignal,
+      });
+      return readAwsResponse(response, MAX_RESPONSE_BYTES);
+    };
+    const text = await (signal ? send(signal) : withTimeoutSignal(10_000, send));
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);

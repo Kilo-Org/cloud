@@ -4,17 +4,23 @@ import {
   findOrganizationMemberDisplayBalanceWithAccessRow,
   getProfileBalance,
   type OrganizationMemberDisplayBalanceRow,
+  type OrganizationMemberDisplayBalanceWithAccess,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
-import { getUserFromAuth, uuidSchema } from '@kilocode/web-shared/lib/user/server';
+import {
+  deferredOrganizationMembershipErrorResponse,
+  getUserFromAuth,
+  organizationMembershipRefusalResponse,
+  uuidSchema,
+  type DeferredOrganizationMembershipCredential,
+} from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { captureException } from '@sentry/nextjs';
 import { NextResponse, type NextRequest } from 'next/server';
 
 const ROUTE = '/api/profile/balance';
 const OPERATION = 'resolve_organization_sso_policy';
-const NOT_A_MEMBER_ERROR = 'Access denied (not a member of the organization)';
 const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
@@ -72,6 +78,7 @@ export async function GET(
     botId,
     cloudAgentAuthority,
     webSessionId,
+    browserSessionFamily,
     ssoSourceOrganizationId,
     browserSessionSsoOrganization,
   } = await getUserFromAuth({
@@ -85,6 +92,15 @@ export async function GET(
 
   if (authFailedResponse) return authFailedResponse;
 
+  const membershipCredential: DeferredOrganizationMembershipCredential =
+    userBearerFamily === 'uts'
+      ? 'uts_bearer'
+      : browserSessionFamily === 'uts'
+        ? 'uts_browser_session'
+        : webSessionId !== undefined
+          ? 'browser_session'
+          : 'legacy_bearer';
+
   if (
     routeOrganizationId !== undefined &&
     (organizationId === undefined || organizationId.toLowerCase() !== routeOrganizationId)
@@ -97,14 +113,21 @@ export async function GET(
     // A delegated runtime authority keeps its primary membership read; every other caller reads
     // membership and the display-balance row together from the replica.
     const membershipDb = cloudAgentAuthority === undefined ? readDb : db;
-    const access = await findOrganizationMemberDisplayBalanceWithAccessRow(
-      membershipDb,
-      organizationId,
-      user.id,
-      user.is_bot
-    );
+    let access: OrganizationMemberDisplayBalanceWithAccess;
+    try {
+      access = await findOrganizationMemberDisplayBalanceWithAccessRow(
+        membershipDb,
+        organizationId,
+        user.id,
+        user.is_bot
+      );
+    } catch (error) {
+      const refusal = deferredOrganizationMembershipErrorResponse(error, membershipCredential);
+      if (refusal) return refusal;
+      throw error;
+    }
     if (!access.hasAccess) {
-      return NextResponse.json({ success: false, error: NOT_A_MEMBER_ERROR }, { status: 403 });
+      return organizationMembershipRefusalResponse(user.id, membershipCredential);
     }
     displayBalanceRow = access.displayBalanceRow;
   }

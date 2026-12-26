@@ -417,6 +417,30 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
     ).toHaveLength(0);
   });
 
+  test('evicts a cached child policy when its parent organization changes', async () => {
+    const owner = await createAccount();
+    const parent = await createTestOrganization('Cached SSO parent', owner.id, 1_000_000);
+    const child = await createTestOrganization('Cached SSO child', owner.id, 1_000_000);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    invalidateOrganizationSsoPolicyCache(child.id);
+
+    const warm = await balanceRequest(owner, child.id);
+    expect(warm.status).toBe(200);
+
+    await db.insert(organization_sso_domains).values({
+      organization_id: parent.id,
+      domain: `${randomUUID()}.example.com`,
+    });
+    invalidateOrganizationSsoPolicyCache(parent.id);
+
+    const enforced = await balanceRequest(owner, child.id);
+    expect(enforced.status).toBe(403);
+    await expect(enforced.json()).resolves.toEqual({ error: 'sso_required' });
+  });
+
   test('returns zero balance for an inherited parent-organization member', async () => {
     const owner = await createAccount();
     const otherOwner = await createAccount();

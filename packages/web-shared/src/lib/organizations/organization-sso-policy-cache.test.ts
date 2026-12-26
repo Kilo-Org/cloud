@@ -3,6 +3,7 @@ jest.mock('./organization-sso-policy', () => ({
 }));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import { decideOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   ORGANIZATION_SSO_POLICY_CACHE_MAX_ENTRIES,
   ORGANIZATION_SSO_POLICY_CACHE_TTL_MS,
@@ -120,10 +121,66 @@ describe('organization SSO policy cache', () => {
 
     const pending = resolveCachedOrganizationSsoPolicy('org-invalidated');
     invalidateOrganizationSsoPolicyCache('ORG-INVALIDATED');
+    const afterInvalidation = resolveCachedOrganizationSsoPolicy('org-invalidated');
+    expect(mockedResolve).toHaveBeenCalledTimes(2);
     settle(required('org-invalidated'));
     await expect(pending).resolves.toEqual(required('org-invalidated'));
+    await expect(afterInvalidation).resolves.toEqual(required('org-invalidated'));
 
     await resolveCachedOrganizationSsoPolicy('org-invalidated');
+    expect(mockedResolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts cached children when their parent organization is invalidated', async () => {
+    const row = (id: string, parentOrganizationId: string | null) => ({
+      id,
+      deletedAt: null,
+      domains: [],
+      parentOrganizationId,
+      parentId: parentOrganizationId,
+      parentDeletedAt: null,
+      parentDomains: [],
+      parentParentOrganizationId: null,
+    });
+    const childPolicy = decideOrganizationSsoPolicy(
+      {
+        organizationsById: new Map([
+          ['org-parent', row('org-parent', null)],
+          ['org-child', row('org-child', 'org-parent')],
+        ]),
+        authoritiesByDomain: new Map(),
+      },
+      'org-child'
+    );
+    mockedResolve.mockImplementation(async organizationId =>
+      organizationId === 'org-child' ? childPolicy : notRequired(organizationId)
+    );
+
+    await resolveCachedOrganizationSsoPolicy('org-parent');
+    await resolveCachedOrganizationSsoPolicy('org-child');
+    expect(mockedResolve).toHaveBeenCalledTimes(2);
+
+    invalidateOrganizationSsoPolicyCache('ORG-PARENT');
+
+    await resolveCachedOrganizationSsoPolicy('org-parent');
+    expect(mockedResolve).toHaveBeenCalledTimes(3);
+    await resolveCachedOrganizationSsoPolicy('org-child');
+    expect(mockedResolve).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not retain a synchronously rejected load in flight', async () => {
+    mockedResolve.mockImplementationOnce(() => {
+      throw new Error('loader failed synchronously');
+    });
+    mockedResolve.mockResolvedValue(required('org-sync-throw'));
+
+    await expect(resolveCachedOrganizationSsoPolicy('org-sync-throw')).rejects.toThrow(
+      'loader failed synchronously'
+    );
+    await expect(resolveCachedOrganizationSsoPolicy('org-sync-throw')).resolves.toEqual(
+      required('org-sync-throw')
+    );
+
     expect(mockedResolve).toHaveBeenCalledTimes(2);
   });
 

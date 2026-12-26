@@ -423,6 +423,7 @@ describe('GET /api/profile/balance', () => {
 
   it('refuses a non-member before resolving the organization SSO policy', async () => {
     const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     mockedGetUserFromAuth.mockResolvedValue({
       user,
       authFailedResponse: null,
@@ -436,12 +437,122 @@ describe('GET /api/profile/balance', () => {
     const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
 
     expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       success: false,
       error: 'Access denied (not a member of the organization)',
     });
+    expect(warnSpy.mock.calls.map(call => String(call[0])).join('\n')).toContain('AUTH-FAIL 403 (');
+    expect(warnSpy.mock.calls.map(call => String(call[0])).join('\n')).toContain(
+      'Access denied (not a member of the organization)'
+    );
     expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
     expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('logs a UTS non-member refusal without naming the account', async () => {
+    const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      userBearerFamily: 'uts',
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockResolvedValue({
+      hasAccess: false,
+      displayBalanceRow: null,
+    });
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const logs = warnSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logs).toContain('AUTH-FAIL 403 (?): Access denied (not a member of the organization)');
+    expect(logs).not.toContain(user.id);
+  });
+
+  function databaseFailure(subject: string): Error {
+    return Object.assign(new Error(`database password secret for ${subject}`), {
+      query: 'select * from organization_memberships where kilo_user_id = $1',
+      params: [subject],
+      cause: Object.assign(new Error('terminating connection'), { code: '57P01' }),
+    });
+  }
+
+  it('returns a retryable 503 when the legacy membership read fails', async () => {
+    const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockRejectedValue(
+      databaseFailure(user.id)
+    );
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'Account check unavailable',
+    });
+    const logs = warnSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logs).toContain('uts account_check_unavailable [legacy_bearer]');
+    expect(logs).toContain('database 57P01');
+    expect(logs).not.toContain(user.id);
+    expect(logs).not.toContain('database password secret');
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('returns a typed retryable 503 when the UTS membership read fails', async () => {
+    const orgId = randomUUID();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      userBearerFamily: 'uts',
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockRejectedValue(
+      databaseFailure(user.id)
+    );
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'temporarily_unavailable',
+    });
+    const logs = warnSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logs).toContain('uts account_check_unavailable [bearer]');
+    expect(logs).toContain('database 57P01');
+    expect(logs).not.toContain(user.id);
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('propagates a membership read failure that is not a database query error', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedFindOrganizationMemberDisplayBalanceWithAccessRow.mockRejectedValue(
+      new TypeError('programming error')
+    );
+
+    await expect(GET(new NextRequest('https://example.test/api/profile/balance'))).rejects.toThrow(
+      'programming error'
+    );
   });
 
   it('reuses the cached organization SSO policy across repeated polls', async () => {

@@ -1954,7 +1954,7 @@ const UTS_RETRY_AFTER_SECONDS = 60;
  * unavailable): a retryable 503 that never downgrades to anonymous, never rejects the credential,
  * and carries no sign-out hint.
  */
-function credentialCheckUnavailable(error: string): GetAuthResponse {
+function credentialCheckUnavailable(error: string): BrowserAuthFailure {
   return authError(503, error, '?', {
     authorizationRefused: true,
     sessionCheckUnavailable: { retryAfterSeconds: UTS_RETRY_AFTER_SECONDS },
@@ -1974,6 +1974,70 @@ async function withLegacyAccountCheck(
   }
 }
 
+/** How a route's deferred organization read was authenticated; selects its refusal shape. */
+export type DeferredOrganizationMembershipCredential =
+  | 'legacy_bearer'
+  | 'browser_session'
+  | 'uts_bearer'
+  | 'uts_browser_session';
+
+function deferredCredentialLogIdentity(
+  credential: DeferredOrganizationMembershipCredential,
+  kiloUserId: string
+): string {
+  return credential === 'uts_bearer' || credential === 'uts_browser_session' ? '?' : kiloUserId;
+}
+
+/**
+ * The refusal for a failed database read a route deferred out of the auth gate with
+ * `organizationMembership: 'route'`. Returns null when `error` is not a failed database
+ * statement, so the route keeps propagating programming errors.
+ */
+export function deferredOrganizationMembershipErrorResponse(
+  error: unknown,
+  credential: DeferredOrganizationMembershipCredential
+): NextResponse<{ success: false; error: string }> | null {
+  const failure = findDatabaseQueryError(error);
+  if (failure === null) return null;
+  if (credential === 'uts_bearer') {
+    reportAccountCheckFailure('bearer', failure);
+    return bearerGateRefusal(
+      503,
+      'account_check_unavailable',
+      { error: 'temporarily_unavailable' },
+      { 'retry-after': String(UTS_RETRY_AFTER_SECONDS) }
+    ).authFailedResponse;
+  }
+  if (credential === 'browser_session' || credential === 'uts_browser_session') {
+    reportAccountCheckFailure('browser_session', failure);
+    const refusal = browserSessionCheckUnavailable(UTS_RETRY_AFTER_SECONDS);
+    refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+    return refusal.authFailedResponse;
+  }
+  reportAccountCheckFailure('legacy_bearer', failure);
+  const refusal = credentialCheckUnavailable('Account check unavailable');
+  refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+  return refusal.authFailedResponse;
+}
+
+/**
+ * The refusal for a non-member whose organization membership a route deferred out of the auth
+ * gate, logged and marked uncached like the gate's own membership refusal.
+ */
+export function organizationMembershipRefusalResponse(
+  kiloUserId: string,
+  credential: DeferredOrganizationMembershipCredential
+): NextResponse<{ success: false; error: string }> {
+  const refusal = authError(
+    403,
+    'Access denied (not a member of the organization)',
+    deferredCredentialLogIdentity(credential, kiloUserId),
+    { authorizationRefused: true }
+  );
+  refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+  return refusal.authFailedResponse;
+}
+
 /**
  * An answer of the `kilo-api` bearer gate. `utsRefusal` types it: routes and the tRPC context send
  * it unchanged, with its status, challenge and `Retry-After`, and never read it as a missing
@@ -1987,7 +2051,7 @@ function bearerGateRefusal(
   reason: string,
   body: { error: string; scope?: string },
   headers: Record<string, string>
-): GetAuthResponse {
+): BrowserAuthFailure {
   console.warn(`AUTH-FAIL ${status} (?): uts ${reason}`);
   return {
     user: null,

@@ -7,8 +7,9 @@
  * per instance for `ORGANIZATION_SSO_POLICY_CACHE_TTL_MS`.
  *
  * Invalidation delay: an SSO configuration, WorkOS binding, hierarchy or
- * organization-deletion mutation invalidates its entry immediately on the
- * instance that writes it, and on every other instance at most
+ * organization-deletion mutation invalidates its entry and every cached entry
+ * sourced from it (its live children) immediately on the instance that writes
+ * it, and on every other instance at most
  * `ORGANIZATION_SSO_POLICY_CACHE_TTL_MS` later, when the entry expires and the
  * next read loads the policy again.
  *
@@ -18,7 +19,10 @@
  * one organization share an in-flight load, and an invalidation during a load
  * advances the epoch so that load cannot store a pre-invalidation answer.
  */
-import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  getPolicySourceOrganizationId,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { resolveEffectiveOrganizationSsoPolicy } from './organization-sso-policy';
 
 export const ORGANIZATION_SSO_POLICY_CACHE_TTL_MS = 30_000;
@@ -31,6 +35,11 @@ type CacheableOrganizationSsoPolicy = Extract<
 
 type CacheEntry = {
   policy: CacheableOrganizationSsoPolicy;
+  /**
+   * The organization whose SSO configuration decides this policy. A child without SSO domains of
+   * its own records its parent, so a parent mutation also evicts its cached children.
+   */
+  sourceOrganizationId: string;
   expiresAt: number;
 };
 
@@ -59,11 +68,13 @@ function cacheablePolicy(
 function storeCacheEntry(
   organizationId: string,
   policy: CacheableOrganizationSsoPolicy,
+  sourceOrganizationId: string,
   now: () => number
 ): void {
   cache.delete(organizationId);
   cache.set(organizationId, {
     policy,
+    sourceOrganizationId: normalizeOrganizationId(sourceOrganizationId),
     expiresAt: now() + ORGANIZATION_SSO_POLICY_CACHE_TTL_MS,
   });
   while (cache.size > ORGANIZATION_SSO_POLICY_CACHE_MAX_ENTRIES) {
@@ -103,12 +114,21 @@ export function resolveCachedOrganizationSsoPolicy(
 
   const startedEpoch = epoch;
   const entry = {} as InFlightLookup;
+  // Register before invoking the loader so a synchronous throw deletes this entry in `finally`
+  // instead of leaving its rejected promise behind for every later read.
+  inFlight.set(normalized, entry);
   const promise = (async () => {
     try {
       const policy = await resolveEffectiveOrganizationSsoPolicy(normalized);
       const cacheable = cacheablePolicy(policy);
       if (cacheable && epoch === startedEpoch && inFlight.get(normalized) === entry) {
-        storeCacheEntry(normalized, cacheable, now);
+        storeCacheEntry(
+          normalized,
+          cacheable,
+          getPolicySourceOrganizationId(policy) ??
+            (policy.status === 'required' ? policy.sourceOrganizationId : normalized),
+          now
+        );
       }
       return policy;
     } finally {
@@ -116,7 +136,6 @@ export function resolveCachedOrganizationSsoPolicy(
     }
   })();
   entry.promise = promise;
-  inFlight.set(normalized, entry);
   return promise;
 }
 
@@ -125,8 +144,14 @@ export function invalidateOrganizationSsoPolicyCache(organizationId: string): vo
   const normalized = normalizeOrganizationId(organizationId);
   if (!normalized) return;
   epoch += 1;
-  cache.delete(normalized);
-  inFlight.delete(normalized);
+  for (const [key, entry] of cache) {
+    if (key === normalized || entry.sourceOrganizationId === normalized) {
+      cache.delete(key);
+    }
+  }
+  // A pending load may belong to a cached child whose source changed, and the epoch prevents it
+  // from storing its pre-invalidation answer; clear them so new reads load fresh policy.
+  inFlight.clear();
 }
 
 /** Invalidate every cached SSO policy and any in-flight cache write. */

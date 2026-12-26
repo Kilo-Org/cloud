@@ -8,6 +8,7 @@
  */
 
 import { i18n } from '@/i18n';
+import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 
 import { type AgentAttachmentExtension, type AgentAttachmentMime } from './constants';
 
@@ -79,21 +80,16 @@ export type AgentAttachmentSubmissionPayload = {
 
 /**
  * Status code → retryable / terminal classifier (pinned by the plan).
- * Terminal set: presign BAD_REQUEST / FORBIDDEN / UNPROCESSABLE_CONTENT /
- * UNAUTHORIZED / NOT_FOUND — these are policy rejections and must never
- * be retried. Anything else the upload task throws (network, timeout,
- * 408/429/5xx, generic PUT failure) is retryable.
+ * Terminal codes come from the shared {@link isTerminalTrpcCode} policy, read
+ * through both direct `data` and shaped `shape.data` envelopes; anything else
+ * the upload task throws (network, timeout, 408/429/5xx, generic PUT failure)
+ * is retryable.
  */
 export function classifyUploadFailure(error: unknown) {
-  // The mutation throws `TRPCClientError<AppRouterException>`.
-  const code = (error as { data?: { code?: string; message?: string } } | null)?.data?.code;
-  const dataMessage = (error as { data?: { code?: string; message?: string } } | null)?.data
-    ?.message;
-  if (code === 'BAD_REQUEST' || code === 'FORBIDDEN' || code === 'UNPROCESSABLE_CONTENT') {
-    return { retryable: false, reason: dataMessage ?? i18n.t('chat.attachment.cantUpload') };
-  }
-  if (code === 'UNAUTHORIZED' || code === 'NOT_FOUND') {
-    return { retryable: false, reason: dataMessage ?? i18n.t('chat.attachment.cantUpload') };
+  const code = readTrpcErrorField(error, 'code');
+  if (isTerminalTrpcCode(code)) {
+    const message = readTrpcErrorField(error, 'message');
+    return { retryable: false, reason: message ?? i18n.t('chat.attachment.cantUpload') };
   }
   if (error instanceof TypeError) {
     return { retryable: true, reason: i18n.t('chat.attachment.networkError') };

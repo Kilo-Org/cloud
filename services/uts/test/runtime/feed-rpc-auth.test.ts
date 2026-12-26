@@ -749,6 +749,49 @@ describe('UTS feed RPC caller admission', () => {
       await waitOnExecutionContext(ctx);
     });
 
+    it('keeps the head object deadline anchored to the call budget if the clock moves backwards after preparation', async () => {
+      const backstepMs = 200;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      const ctx = createExecutionContext();
+      const presented = await proof(head, CURRENT, NOW);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      authGate.gate = gate.promise;
+      authGate.onEnter = () => {
+        if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+      };
+      const answer = headAnswer(NOW - backstepMs);
+      let observedDeadlineAt: number | undefined;
+      const pending = feedCall(
+        configuredEnv,
+        config,
+        ctx,
+        { caller: CALLER },
+        0,
+        FeedReadsHeadSchema,
+        'uts.feed_reads.head',
+        'head',
+        async (_stub, _auth, deadlineAt) => {
+          observedDeadlineAt = deadlineAt;
+          return answer;
+        },
+        presented
+      );
+      try {
+        await entered.promise;
+        expect(authCalls).toEqual({ admit: 1, mint: 1 });
+        clock.mockReturnValue(NOW - backstepMs);
+        gate.resolve();
+        await expect(pending).resolves.toEqual(answer);
+        expect(observedDeadlineAt).toBe(NOW + FEED_HEAD_TOTAL_CALL_DEADLINE_MS);
+        await waitOnExecutionContext(ctx);
+      } finally {
+        gate.resolve();
+        authGate.gate = null;
+        authGate.onEnter = null;
+      }
+    });
+
     it('returns an admission refusal without waiting for the eligible speculative mint', async () => {
       const ctx = createExecutionContext();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

@@ -1,9 +1,17 @@
 'use client';
 
+import posthog from 'posthog-js';
 import { useEffect } from 'react';
 import { usePostHog } from 'posthog-js/react';
 
 const REDIRECT_URL = 'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code';
+
+// Keep this route's cold-load redirect capture synchronous while the shared provider loads the
+// SDK lazily for every other route.
+const eagerGlobal = globalThis as typeof globalThis & {
+  __KILO_EAGER_POSTHOG__?: typeof posthog;
+};
+eagerGlobal.__KILO_EAGER_POSTHOG__ = posthog;
 
 export default function VSCodeMarketplaceRedirectPage() {
   const posthog = usePostHog();

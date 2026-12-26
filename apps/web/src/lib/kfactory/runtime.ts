@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessKFactory } from '@/lib/admin/admin-permissions';
 import { kfactoryBlobStore } from './blob';
@@ -15,6 +16,7 @@ import * as kfactoryTasks from './tasks';
 import * as kfactoryTransitions from './transitions';
 import { readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
+import { eraseKFactoryOwner, type KFactoryOwnerErasureResult } from './erase-owner';
 import {
   artifactAcknowledgments,
   artifactAcceptances,
@@ -65,6 +67,16 @@ export function kfactoryEnabled() {
   );
 }
 
+const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
+  'unavailable',
+  'transport',
+  'load',
+]);
+
+export class KFactoryConfigurationError extends Error {
+  override name = 'KFactoryConfigurationError';
+}
+
 type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
   connectionString: string;
   activeOperations: number;
@@ -79,16 +91,41 @@ function closeRetiredPool(retired: KFactoryDatabasePool) {
     .catch(() => console.warn('Could not close retired KFactory database pool'));
 }
 
-export async function withKFactoryDatabase<T>(
+async function readKFactoryDatabaseUrl(): Promise<string> {
+  let connectionString: string;
+  try {
+    connectionString = await readServerSecret('FACTORY_DATABASE_URL');
+  } catch (error) {
+    const missingConfiguration =
+      error instanceof Error && /missing|not[_ ]granted|denied|not configured/i.test(error.message);
+    if (
+      !missingConfiguration &&
+      TRANSIENT_SECRET_READ_REASONS.has(stsSecretReadFailureReason(error))
+    ) {
+      throw error;
+    }
+    throw new KFactoryConfigurationError('KFactory database is not configured', { cause: error });
+  }
+  if (!connectionString.trim()) {
+    throw new KFactoryConfigurationError('KFactory database is not configured');
+  }
+  return connectionString;
+}
+
+async function withKFactoryDatabaseUrl<T>(
+  connectionString: string,
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
-  if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
-  const connectionString = await readServerSecret('FACTORY_DATABASE_URL');
   if (database?.connectionString !== connectionString) {
     const previous = database;
-    const { db, pool } = openKFactoryDatabase(connectionString);
-    if (process.env.VERCEL === '1') attachDatabasePool(pool);
-    database = { db, pool, connectionString, activeOperations: 0 };
+    let opened: ReturnType<typeof openKFactoryDatabase>;
+    try {
+      opened = openKFactoryDatabase(connectionString);
+    } catch (error) {
+      throw new KFactoryConfigurationError('KFactory database is not configured', { cause: error });
+    }
+    if (process.env.VERCEL === '1') attachDatabasePool(opened.pool);
+    database = { ...opened, connectionString, activeOperations: 0 };
     if (previous) closeRetiredPool(previous);
   }
 
@@ -100,6 +137,49 @@ export async function withKFactoryDatabase<T>(
     current.activeOperations--;
     closeRetiredPool(current);
   }
+}
+
+async function withKFactoryDatabaseConnection<T>(
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  return withKFactoryDatabaseUrl(await readKFactoryDatabaseUrl(), operation);
+}
+
+export async function withKFactoryDatabase<T>(
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
+  return withKFactoryDatabaseConnection(operation);
+}
+
+const BLOB_CONFIGURATION_ERROR_PATTERN =
+  /OIDC|store[_ ]?id|dedicated|configuration|not configured|required|missing/i;
+
+function isKFactoryBlobConfigurationError(error: unknown): boolean {
+  return error instanceof Error && BLOB_CONFIGURATION_ERROR_PATTERN.test(error.message);
+}
+
+/**
+ * Erases an owner's Factory records and private blobs even while product traffic is
+ * disabled. The product switch only controls user-facing access, not data lifecycle work.
+ */
+export async function eraseKFactoryOwnerData(
+  ownerId: string,
+  options: { signal?: AbortSignal } = {}
+): Promise<KFactoryOwnerErasureResult> {
+  const connectionString = await readKFactoryDatabaseUrl();
+  let store: Awaited<ReturnType<typeof kfactoryBlobStore>>;
+  try {
+    store = await kfactoryBlobStore();
+  } catch (error) {
+    if (isKFactoryBlobConfigurationError(error)) {
+      throw new KFactoryConfigurationError('KFactory Blob is not configured', { cause: error });
+    }
+    throw error;
+  }
+  return withKFactoryDatabaseUrl(connectionString, db =>
+    eraseKFactoryOwner(db, store, ownerId, options)
+  );
 }
 
 export async function getKFactoryAccess(

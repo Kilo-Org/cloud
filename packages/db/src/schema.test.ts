@@ -2868,6 +2868,8 @@ describe('database schema', () => {
         'posthog',
         'substack',
         'iterable',
+        'factory_data',
+        'api_request_logs',
         'anonymize',
         'pylon_reply',
         'pylon_finalize',
@@ -4020,6 +4022,23 @@ describe('user deletion queue invariants', () => {
       ).rejects.toMatchObject({
         cause: { constraint: 'user_deletion_steps_manual_evidence_check' },
       });
+    });
+  });
+
+  it('allows factory_data and api_request_logs deletion step keys', async () => {
+    await withDeletionTestUser(async ({ userId, email }) => {
+      const [request] = await schemaTestDb.db
+        .insert(schema.user_deletion_requests)
+        .values(requestValues({ userId, email, hmac: `hmac-${crypto.randomUUID()}` }))
+        .returning({ id: schema.user_deletion_requests.id });
+      if (!request) throw new Error('Failed to insert deletion request');
+
+      await expect(
+        schemaTestDb.db.insert(schema.user_deletion_steps).values([
+          { request_id: request.id, step_key: UserDeletionStepKey.FactoryData },
+          { request_id: request.id, step_key: UserDeletionStepKey.ApiRequestLogs },
+        ])
+      ).resolves.toBeDefined();
     });
   });
 });

@@ -12,7 +12,11 @@ import {
 import { Button } from '@/components/ui/button';
 import { ChevronDown, Share2 } from 'lucide-react';
 import { ShareSessionDialog } from './ShareSessionDialog';
-import { isTerminalAccessError, SessionFailureHistory } from './SessionFailureHistory';
+import {
+  isTerminalAccessError,
+  shouldRetryFailureQuery,
+  SessionFailureHistory,
+} from './SessionFailureHistory';
 import {
   formatSessionCost,
   formatSessionTotalCost,
@@ -92,7 +96,7 @@ export function SessionInfoDialog({
           const hasActiveRun = charges.runs.some(run => run.running || run.stoppedAt === null);
           return hasActiveRun ? 15_000 : false;
         },
-        retry: (failureCount, error) => failureCount < 2 && !isTerminalAccessError(error),
+        retry: shouldRetryFailureQuery,
       }
     )
   );

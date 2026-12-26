@@ -1,30 +1,19 @@
 import type { QueryClient, QueryFilters } from '@tanstack/react-query';
 import { readToolPartDetail } from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import {
+  isTerminalCloudAgentAccessError,
+  readCloudAgentErrorFields,
+} from '@kilocode/app-shared/cloud-agent-error';
 import type { ToolPart } from './types';
 
-function errorData(error: unknown): { code?: unknown; httpStatus?: unknown } | undefined {
-  if (error === null || typeof error !== 'object') return undefined;
-  const data: unknown = Reflect.get(error, 'data');
-  return data !== null && typeof data === 'object' ? data : undefined;
-}
-
 /** Denied or missing sessions and rows are terminal; retrying cannot reveal them. */
-export function isTerminalToolDetailError(error: unknown): boolean {
-  const data = errorData(error);
-  return (
-    data?.code === 'FORBIDDEN' ||
-    data?.code === 'UNAUTHORIZED' ||
-    data?.code === 'NOT_FOUND' ||
-    data?.httpStatus === 403 ||
-    data?.httpStatus === 404
-  );
-}
+export const isTerminalToolDetailError = isTerminalCloudAgentAccessError;
 
 /** One bounded retry for transient failures; known failures surface immediately. */
 export function shouldRetryToolDetail(failureCount: number, error: unknown): boolean {
   if (failureCount >= 1 || isTerminalToolDetailError(error)) return false;
-  const status = errorData(error)?.httpStatus;
-  return typeof status !== 'number' || status >= 500;
+  const status = readCloudAgentErrorFields(error).httpStatus;
+  return status === undefined || status >= 500;
 }
 
 const TOOL_DETAIL_ROOT = 'cloud-agent-tool-detail';

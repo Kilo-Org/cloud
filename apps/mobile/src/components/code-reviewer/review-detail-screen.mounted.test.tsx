@@ -20,7 +20,7 @@ const detail = vi.hoisted(() => ({
   isLoading: false,
   isError: false,
   isFetching: false,
-  error: null as { data?: { code?: string } } | null,
+  error: null as unknown,
   data: null as unknown,
   refetch: vi.fn(),
 }));
@@ -1297,6 +1297,33 @@ describe('ReviewDetailScreen error states', () => {
     expect(queryErrors.errors[0]?.variant).toBe('not-found');
     expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
   });
+
+  it('shows the same permanent not-found state for a server-shaped NOT_FOUND', () => {
+    detail.isError = true;
+    detail.error = { shape: { data: { code: 'NOT_FOUND' } } };
+    detail.data = null;
+
+    renderScreen();
+
+    expect(queryErrors.errors).toHaveLength(1);
+    expect(queryErrors.errors[0]?.variant).toBe('not-found');
+    expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+  });
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'])(
+    'hides Retry for terminal %s',
+    code => {
+      detail.isError = true;
+      detail.error = { data: { code } };
+      detail.data = null;
+
+      renderScreen();
+
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('server');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
 
   it('shows a transient error with Retry for an unknown code', () => {
     detail.isError = true;

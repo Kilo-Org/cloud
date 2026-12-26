@@ -52,7 +52,7 @@ import { isPersonal, useReviewConfig } from '@/lib/hooks/use-code-reviewer';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useCancelReview, useRetriggerReview, useReviewDetail } from '@/lib/hooks/use-code-reviews';
-import { trpcErrorVariant } from '@/lib/trpc-error';
+import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
 
@@ -200,18 +200,17 @@ export function ReviewDetailScreen({
     );
   }
 
-  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can never be fixed by retrying —
-  // show a plain message with no "Retry" affordance. UNAUTHORIZED is what
-  // org-scoped reviews throw via ensureOrganizationAccess, so it needs the same
-  // permanent classification as FORBIDDEN. Any other thrown error (or a resolved
-  // `success: false`, the router's generic-failure shape) is transient.
+  // A terminal tRPC error can never be fixed by retrying — show its variant
+  // with no "Retry" affordance. Permanent classification and variant mapping
+  // both come from the shared helpers so shaped envelopes decode identically.
+  // Any retryable thrown error (or a resolved `success: false`, the router's
+  // generic-failure shape) keeps its retry action.
   if (!data || !data.success) {
-    const errorCode = isError ? error.data?.code : undefined;
-    if (errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED') {
+    if (isError && !isRetryableTrpcError(error)) {
       return (
         <View className="flex-1 bg-background">
           {header}
-          <QueryError variant={errorCode === 'NOT_FOUND' ? 'not-found' : 'permission'} />
+          <QueryError variant={trpcErrorVariant(error)} />
           {dialog}
         </View>
       );

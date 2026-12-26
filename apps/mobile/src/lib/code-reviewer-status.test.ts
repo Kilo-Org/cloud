@@ -10,14 +10,9 @@ import {
 
 describe('classifyProviderErrorCode', () => {
   it('treats FORBIDDEN and UNAUTHORIZED as a permanent permission error (no retry)', () => {
-    expect(classifyProviderErrorCode('FORBIDDEN')).toEqual({
-      permanent: true,
-      variant: 'permission',
-    });
-    expect(classifyProviderErrorCode('UNAUTHORIZED')).toEqual({
-      permanent: true,
-      variant: 'permission',
-    });
+    for (const code of ['FORBIDDEN', 'UNAUTHORIZED']) {
+      expect(classifyProviderErrorCode(code)).toEqual({ permanent: true, variant: 'permission' });
+    }
   });
 
   it('treats NOT_FOUND as a permanent not-found error', () => {
@@ -34,91 +29,80 @@ describe('classifyProviderErrorCode', () => {
     });
     expect(classifyProviderErrorCode(undefined)).toEqual({ permanent: false, variant: 'server' });
   });
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'])(
+    'treats terminal %s as a permanent server error',
+    code => {
+      expect(classifyProviderErrorCode(code)).toEqual({ permanent: true, variant: 'server' });
+    }
+  );
 });
 
 describe('classifyProviderState', () => {
+  const state = (overrides: Partial<Parameters<typeof classifyProviderState>[0]> = {}) =>
+    classifyProviderState({
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      connected: undefined,
+      hasData: false,
+      refetch: vi.fn<() => void>(),
+      ...overrides,
+    });
+
   it('is loading while the query is loading', () => {
-    expect(
-      classifyProviderState({
-        isLoading: true,
-        isError: false,
-        isFetching: true,
-        connected: undefined,
-        hasData: false,
-        refetch: vi.fn<() => void>(),
-      })
-    ).toEqual({ status: 'loading' });
+    expect(state({ isLoading: true, isFetching: true })).toEqual({ status: 'loading' });
   });
 
   it('is an error on initial-load failure (no cached data)', () => {
     const refetch = vi.fn<() => void>();
-    const result = classifyProviderState({
-      isLoading: false,
-      isError: true,
-      isFetching: false,
-      connected: undefined,
-      hasData: false,
-      refetch,
-    });
-    expect(result.status).toBe('error');
+    const result = state({ isError: true, refetch });
+    expect(result).toMatchObject({ status: 'error', permanent: false, variant: 'server' });
     if (result.status === 'error') {
       result.refetch();
       expect(refetch).toHaveBeenCalledTimes(1);
     }
   });
 
+  it.each([
+    { label: 'direct', error: { data: { code: 'NOT_FOUND' } } },
+    { label: 'server-shaped', error: { shape: { data: { code: 'NOT_FOUND' } } } },
+  ])('classifies a $label NOT_FOUND envelope as permanent not-found', ({ error }) => {
+    expect(state({ isError: true, error })).toMatchObject({
+      status: 'error',
+      permanent: true,
+      variant: 'not-found',
+    });
+  });
+
+  it('classifies a terminal BAD_REQUEST envelope as a permanent server error', () => {
+    expect(state({ isError: true, error: { data: { code: 'BAD_REQUEST' } } })).toMatchObject({
+      status: 'error',
+      permanent: true,
+      variant: 'server',
+    });
+  });
+
   it('regression: a query error never renders Connect (never disconnected)', () => {
     // A failed connect-state query must surface as an error, not fall through
     // to `disconnected`, which is the state that renders the Connect card.
-    const result = classifyProviderState({
-      isLoading: false,
-      isError: true,
-      isFetching: false,
-      connected: false,
-      hasData: false,
-      refetch: vi.fn<() => void>(),
-    });
+    const result = state({ isError: true, connected: false });
     expect(result.status).toBe('error');
     expect(result.status).not.toBe('disconnected');
   });
 
   it('does not error when a refetch fails but stale data is still present', () => {
-    expect(
-      classifyProviderState({
-        isLoading: false,
-        isError: true,
-        isFetching: false,
-        connected: true,
-        hasData: true,
-        refetch: vi.fn<() => void>(),
-      })
-    ).toEqual({ status: 'connected' });
+    expect(state({ isError: true, connected: true, hasData: true })).toEqual({
+      status: 'connected',
+    });
   });
 
   it('is connected when the query resolves connected: true', () => {
-    expect(
-      classifyProviderState({
-        isLoading: false,
-        isError: false,
-        isFetching: false,
-        connected: true,
-        hasData: true,
-        refetch: vi.fn<() => void>(),
-      })
-    ).toEqual({ status: 'connected' });
+    expect(state({ connected: true, hasData: true })).toEqual({ status: 'connected' });
   });
 
   it('is disconnected when the query resolves connected: false', () => {
-    expect(
-      classifyProviderState({
-        isLoading: false,
-        isError: false,
-        isFetching: false,
-        connected: false,
-        hasData: true,
-        refetch: vi.fn<() => void>(),
-      })
-    ).toEqual({ status: 'disconnected' });
+    expect(state({ connected: false, hasData: true })).toEqual({ status: 'disconnected' });
   });
 
   it('is loading (not disconnected) when the query is paused with no data yet', () => {
@@ -126,16 +110,7 @@ describe('classifyProviderState', () => {
     // but not fetching, so isLoading is false while data is still undefined.
     // It must not fall through to disconnected (which renders the Connect
     // card) on a cold launch.
-    expect(
-      classifyProviderState({
-        isLoading: false,
-        isError: false,
-        isFetching: false,
-        connected: undefined,
-        hasData: false,
-        refetch: vi.fn<() => void>(),
-      })
-    ).toEqual({ status: 'loading' });
+    expect(state()).toEqual({ status: 'loading' });
   });
 });
 

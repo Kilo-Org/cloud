@@ -234,14 +234,41 @@ describe('platform routing mode precedence', () => {
       getAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
     ).resolves.toBe(expected);
     expect(getMode).toHaveBeenCalledWith('org:org-1');
-    if (org) {
-      expect(getMode).not.toHaveBeenCalledWith('user:user-1');
-    } else {
-      expect(getMode).toHaveBeenCalledWith('user:user-1');
-    }
+    expect(getMode).toHaveBeenCalledWith('user:user-1');
   });
 
-  it('skips personal lookups on an organization cache miss when the organization override wins', async () => {
+  it('starts organization and personal mode reads concurrently on a cold cache', async () => {
+    const orgRead = Promise.withResolvers<AutoRoutingMode | null>();
+    const userRead = Promise.withResolvers<AutoRoutingMode | null>();
+    const started: string[] = [];
+    const env = {
+      AUTO_ROUTING_MODE_CONFIG: {
+        idFromName: (name: string) => name,
+        get: (key: string) => ({
+          getMode: () => {
+            started.push(key);
+            return key.startsWith('org:') ? orgRead.promise : userRead.promise;
+          },
+          setMode: vi.fn(),
+        }),
+      },
+    } as unknown as AutoRoutingModeEnv;
+    const flush = async () => {
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    };
+
+    const pending = resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' });
+    await flush();
+    expect(started).toEqual(['org:org-1', 'user:user-1']);
+
+    // The personal read resolves first; organization still takes precedence.
+    userRead.resolve('cost_per_accuracy');
+    await flush();
+    orgRead.resolve('best_accuracy');
+    await expect(pending).resolves.toEqual({ mode: 'best_accuracy', source: 'org' });
+  });
+
+  it('reads both modes on an organization cache miss and keeps organization precedence', async () => {
     const { env, getMode } = modeEnv({
       'user:user-1': 'cost_per_accuracy',
       'org:org-1': 'best_accuracy',
@@ -249,7 +276,7 @@ describe('platform routing mode precedence', () => {
     await expect(
       resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
     ).resolves.toEqual({ mode: 'best_accuracy', source: 'org' });
-    expect(getMode.mock.calls.map(([key]) => key)).toEqual(['org:org-1']);
+    expect(getMode.mock.calls.map(([key]) => key)).toEqual(['org:org-1', 'user:user-1']);
   });
 
   it('uses personal mode without an organization and returns configured null without defaulting', async () => {
@@ -312,7 +339,7 @@ describe('platform routing mode precedence', () => {
 
     ageAutoRoutingModeCacheForTest(AUTO_ROUTING_MODE_CACHE_TTL_MS);
     await resolveAutoRoutingMode(env, { userId: 'user-2', organizationId: 'org-1' });
-    expect(getMode.mock.calls.map(([key]) => key)).toEqual(['org:org-1']);
+    expect(getMode.mock.calls.map(([key]) => key)).toEqual(['org:org-1', 'user:user-2']);
   });
 
   it('resolves personal mode from an unexpired cached null organization mode', async () => {

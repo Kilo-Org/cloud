@@ -335,4 +335,27 @@ describe('ensureBotUserForOrg', () => {
     expect(calls.update).toHaveLength(1);
     expect(calls.select.filter(call => call.table === kilocode_users)).toHaveLength(2);
   });
+
+  it.each(['', '   ', '\t'])(
+    'rejects a blank pepper %j that is still blank after the guarded backfill',
+    async blankPepper => {
+      const botId = generateBotUserId(ORG_ID);
+      const legacy = persistedBot({ id: botId, api_token_pepper: blankPepper });
+      const { db, calls } = fakeProvisioningDb({
+        select: call => (call.table === kilocode_users ? [legacy] : []),
+        insert: () => [{ id: 'membership-1' }],
+        update: () => [],
+      });
+
+      await expect(ensureBotUserForOrg(db, ORG_ID)).rejects.toThrow(
+        `Webhook bot user ${botId} has no API token pepper`
+      );
+      expect(calls.update).toHaveLength(1);
+      const sql = new PgDialect().sqlToQuery(calls.update[0]?.where as SQL).sql;
+      expect(sql).toContain('"kilocode_users"."api_token_pepper" is null');
+      expect(sql).toContain(
+        `btrim("kilocode_users"."api_token_pepper", E' \\t\\n\\r\\f\\013') = ''`
+      );
+    }
+  );
 });

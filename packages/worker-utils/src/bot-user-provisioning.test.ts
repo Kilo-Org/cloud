@@ -313,6 +313,39 @@ describe('bot user provisioning', () => {
     expect(sql).toContain('"kilocode_users"."api_token_pepper" is null');
   });
 
+  it.each(['', '   ', '\t'])(
+    'backfills a blank pepper %j guarded against concurrent writes',
+    async blankPepper => {
+      const legacy = botRow({ id: identity.id, api_token_pepper: blankPepper });
+      const winner = botRow({ id: identity.id, api_token_pepper: 'c'.repeat(64) });
+      let userSelects = 0;
+      const { db, calls } = createFakeDb({
+        select: call => {
+          if (call.table !== kilocode_users) return [];
+          userSelects++;
+          if (userSelects === 1) return [legacy];
+          return [winner];
+        },
+        insert: () => [{ id: 'membership-1' }],
+        update: () => [],
+      });
+
+      const result = await provisionBotUserForOrg(db, {
+        organizationId: 'org-1',
+        identity,
+        backfillNullPepper: true,
+      });
+
+      expect(result.user).toBe(winner);
+      expect(calls.update).toHaveLength(1);
+      const sql = new PgDialect().sqlToQuery(calls.update[0]?.where as SQL).sql;
+      expect(sql).toContain('"kilocode_users"."api_token_pepper" is null');
+      expect(sql).toContain(
+        `btrim("kilocode_users"."api_token_pepper", E' \\t\\n\\r\\f\\013') = ''`
+      );
+    }
+  );
+
   it('checks the direct member role after a conflict-safe membership insert', async () => {
     let role = 'owner';
     let membershipSelects = 0;

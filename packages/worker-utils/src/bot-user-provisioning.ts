@@ -1,7 +1,7 @@
 import { isBlockedAccount } from '@kilocode/app-shared/auth';
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 
 /**
  * Runtime-neutral bot user provisioning shared by the Next.js app and Cloudflare
@@ -50,8 +50,8 @@ export type ProvisionBotUserForOrgOptions = FindOrCreateBotUserOptions & {
   /** Defaults to `Cannot use blocked bot user <id>`. */
   blockedMessage?: (botUserId: string) => string;
   /**
-   * When true, a legacy bot row with a null pepper gets an atomic backfill
-   * guarded by `api_token_pepper IS NULL`.
+   * When true, a legacy bot row with a null or blank pepper gets an atomic
+   * backfill guarded by null/blank `api_token_pepper`.
    */
   backfillNullPepper?: boolean;
   membershipEnsured?: (details: {
@@ -91,6 +91,10 @@ export function normalizeEmail(email: string): string {
 
   const mailbox = local.replaceAll('.', '');
   return `${mailbox === '' ? local : mailbox}@gmail.com`;
+}
+
+function isMissingPepper(pepper: string | null | undefined): boolean {
+  return pepper == null || pepper.trim().length === 0;
 }
 
 function randomHex(byteLength: number): string {
@@ -316,12 +320,20 @@ export async function provisionBotUserForOrg(
   });
 
   let user = found;
-  if (options.backfillNullPepper && user.api_token_pepper == null) {
+  if (options.backfillNullPepper && isMissingPepper(user.api_token_pepper)) {
     const newPepper = randomHex(32);
     const [updated] = await db
       .update(kilocode_users)
       .set({ api_token_pepper: newPepper })
-      .where(and(eq(kilocode_users.id, user.id), isNull(kilocode_users.api_token_pepper)))
+      .where(
+        and(
+          eq(kilocode_users.id, user.id),
+          or(
+            isNull(kilocode_users.api_token_pepper),
+            sql`btrim(${kilocode_users.api_token_pepper}, E' \\t\\n\\r\\f\\013') = ''`
+          )
+        )
+      )
       .returning();
     if (updated) {
       user = updated;

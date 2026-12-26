@@ -178,7 +178,7 @@ export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<
     backfillNullPepper: true,
   });
 
-  if (user.api_token_pepper == null) {
+  if (user.api_token_pepper == null || user.api_token_pepper.trim().length === 0) {
     throw new Error(`Webhook bot user ${user.id} has no API token pepper`);
   }
 

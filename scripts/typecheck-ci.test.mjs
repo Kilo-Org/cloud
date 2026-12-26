@@ -3996,19 +3996,39 @@ const setupSmoke = loadWorkflow(
   readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
 );
 
-test('setup-smoke covers local sign-in but not unrelated web edits', () => {
+test('setup-smoke covers local sign-in but not unrelated web or database edits', () => {
   const matches = path =>
     setupSmoke.on.pull_request.paths.some(pattern => posix.matchesGlob(path, pattern));
-  for (const path of [
+  const signInInputs = [
+    'apps/web/playwright.setup-smoke.config.ts',
     'apps/web/tests/setup-smoke/profile.spec.ts',
     'apps/web/src/app/users/sign_in/page.tsx',
+    'apps/web/src/app/users/after-sign-in/route.tsx',
     'apps/web/src/app/users/continue/ContinueClient.tsx',
+    'apps/web/src/app/api/auth/uts/start/route.ts',
+    'apps/web/src/app/api/auth/uts/callback/route.ts',
+    'apps/web/src/app/api/auth/uts/session/route.ts',
+    'apps/web/src/app/api/internal/uts/sign-in/resolve/route.ts',
+    'apps/web/src/app/api/internal/uts/sso/resolve/route.ts',
+    'apps/web/src/lib/auth/uts-start-path.ts',
+    'packages/web-shared/src/lib/auth/constants.ts',
     'packages/web-shared/src/lib/uts-bff/browser-session-config.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-session.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-signin.ts',
+    'services/uts/src/dev.ts',
+    'services/uts/src/http.ts',
+    'services/uts/src/signin/flows.ts',
     'services/uts/src/signin/email/routes.ts',
-  ]) {
-    assert.ok(matches(path), path);
-  }
-  assert.equal(matches('apps/web/src/app/admin/page.tsx'), false);
+    'services/uts/wrangler.dev.jsonc',
+    'dev/local/auth/identity-db.sh',
+    'dev/local/services.ts',
+  ];
+  assert.deepEqual(
+    signInInputs.filter(path => !matches(path)),
+    []
+  );
+  assert.equal(matches('packages/db/src/schema.ts'), false);
+  assert.equal(matches('apps/web/src/components/admin/CopyJsonButton.tsx'), false);
 });
 
 test('setup-smoke isolates issue commenting from PR-executing code', () => {

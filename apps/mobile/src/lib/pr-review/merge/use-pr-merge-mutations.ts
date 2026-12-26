@@ -31,10 +31,14 @@
 // `enableAutoMerge` with `{supported: false, reason}` so the UI shows the
 // provider reason instead of failing.
 
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, type UseMutationResult, useQueryClient } from '@tanstack/react-query';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
-import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import {
+  type inferRouterInputs,
+  type inferRouterOutputs,
+  type MobileRouter,
+} from '@kilocode/trpc/mobile';
 
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { i18n } from '@/i18n';
@@ -49,6 +53,7 @@ import {
 } from '@/lib/pr-review/provider-pr-ref';
 import {
   providerFingerprintInput,
+  type ProviderWriteIdentity,
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
 import { type ReviewWriteRef, useReviewWriteScope } from '@/lib/pr-review/use-pr-review-mutations';
@@ -73,44 +78,58 @@ import {
 import { useHoistedOperationKey } from '@/lib/operation-key';
 
 type RouterInputs = inferRouterInputs<MobileRouter>;
+type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type MergePullRequestInput = RouterInputs['githubPrReview']['mergePullRequest'];
 type GithubAutoMergeInput = RouterInputs['githubPrReview']['enableAutoMerge'];
 type GithubDisableAutoMergeInput = RouterInputs['githubPrReview']['disableAutoMerge'];
+
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+
+/**
+ * The client-owned fields of a provider mutation input: the provider write
+ * identity and `operationKey` are built by the hook from the current scope and
+ * operation-key store, never supplied by the merge sheet.
+ */
+type StripProviderWriteFields<T> = T extends unknown
+  ? Omit<T, KeysOfUnion<ProviderWriteIdentity> | 'operationKey'>
+  : never;
 
 /**
  * The merge-sheet vars for a provider PR/MR. `method` is a UI concept:
  * GitLab folds it into `squash`, Bitbucket Cloud has only the merge
  * commit, and the fingerprint mirrors the server's `method` field.
  */
-type ProviderMergeVars = {
-  expectedHeadSha: string;
-  squash?: boolean;
-  deleteBranch?: boolean;
-  commitTitle?: string;
-  commitMessage?: string;
-};
+type ProviderMergeVars = StripProviderWriteFields<
+  RouterInputs['providerReview']['mergePullRequest']
+>;
 export type MergeVars = MergePullRequestInput | ProviderMergeVars;
 
 /** The auto-merge vars for a provider MR (GitLab; Bitbucket answers unsupported). */
-type ProviderAutoMergeVars = { expectedHeadSha: string };
-export type EnableAutoMergeVars = GithubAutoMergeInput | ProviderAutoMergeVars;
-type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderAutoMergeVars;
+type ProviderEnableAutoMergeVars = StripProviderWriteFields<
+  RouterInputs['providerReview']['enableAutoMerge']
+>;
+type ProviderDisableAutoMergeVars = StripProviderWriteFields<
+  RouterInputs['providerReview']['disableAutoMerge']
+>;
+export type EnableAutoMergeVars = GithubAutoMergeInput | ProviderEnableAutoMergeVars;
+type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderDisableAutoMergeVars;
+
+type ProviderAutoMergeRequest =
+  | { intent: 'enable_auto_merge'; vars: ProviderEnableAutoMergeVars }
+  | { intent: 'disable_auto_merge'; vars: ProviderDisableAutoMergeVars };
 
 /**
- * The resolved auto-merge answer across arms: GitHub reports
- * `{enabled, prNodeId}`, the provider seam reports `{supported, reason}`
- * plus the ledger flags. Every field is optional so both arms land in the
- * same `TData`; only `supported: false` (Bitbucket has no auto-merge API)
- * is read back, to keep the success announcement off an unsupported answer.
+ * The resolved auto-merge answer across arms, projected from the router's own
+ * output schemas: GitHub reports `{enabled, prNodeId}`, the provider seam
+ * reports `{supported, reason}` plus the ledger flags. Only `supported: false`
+ * (Bitbucket has no auto-merge API) is read back, to keep the success
+ * announcement off an unsupported answer.
  */
-type AutoMergeOutcome = {
-  enabled?: boolean;
-  prNodeId?: string;
-  supported?: boolean;
-  reason?: string;
-  done?: boolean;
-  replayed?: boolean;
-};
+type AutoMergeOutcome =
+  | RouterOutputs['githubPrReview']['enableAutoMerge']
+  | RouterOutputs['githubPrReview']['disableAutoMerge']
+  | RouterOutputs['providerReview']['enableAutoMerge']
+  | RouterOutputs['providerReview']['disableAutoMerge'];
 
 type Trpc = ReturnType<typeof useTRPC>;
 
@@ -177,12 +196,14 @@ function mergeIntentFingerprint(scope: ProviderPrScope, vars: MergeVars): string
     return prIntentFingerprint('merge', vars);
   }
   const identity = providerWriteIdentity(scope);
+  const squash = 'squash' in vars ? vars.squash : undefined;
+  const commitTitle = 'commitTitle' in vars ? vars.commitTitle : undefined;
   return prIntentFingerprint(
     'merge',
     identity.platform === 'gitlab'
       ? providerFingerprintInput(identity, {
-          method: vars.squash ? 'squash' : 'merge',
-          commitTitle: vars.commitTitle,
+          method: squash ? 'squash' : 'merge',
+          commitTitle,
           commitMessage: vars.commitMessage,
           deleteBranch: vars.deleteBranch,
           expectedHeadSha: vars.expectedHeadSha,
@@ -237,14 +258,16 @@ async function providerMergeResult(
   operationKey: string
 ): Promise<MergePullRequestResult> {
   const identity = providerWriteIdentity(scope);
+  const squash = 'squash' in vars ? vars.squash : undefined;
+  const commitTitle = 'commitTitle' in vars ? vars.commitTitle : undefined;
   const merged =
     identity.platform === 'gitlab'
       ? await trpcClient.providerReview.mergePullRequest.mutate({
           ...identity,
           expectedHeadSha: vars.expectedHeadSha,
-          ...(vars.squash !== undefined ? { squash: vars.squash } : {}),
+          ...(squash !== undefined ? { squash } : {}),
           ...(vars.deleteBranch !== undefined ? { deleteBranch: vars.deleteBranch } : {}),
-          ...(vars.commitTitle !== undefined ? { commitTitle: vars.commitTitle } : {}),
+          ...(commitTitle !== undefined ? { commitTitle } : {}),
           ...(vars.commitMessage !== undefined ? { commitMessage: vars.commitMessage } : {}),
           operationKey,
         })
@@ -380,17 +403,16 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
  */
 async function providerAutoMerge(
   scope: ProviderPrScope & { readonly ref: Exclude<ProviderPrScope['ref'], GitHubPrRef> },
-  vars: ProviderAutoMergeVars,
+  request: ProviderAutoMergeRequest,
   {
-    intent,
     getKey,
     rotateKey,
   }: {
-    intent: 'enable_auto_merge' | 'disable_auto_merge';
     getKey: (fingerprint: string) => string;
     rotateKey: () => void;
   }
 ) {
+  const { intent, vars } = request;
   const input = {
     ...providerWriteIdentity(scope),
     expectedHeadSha: vars.expectedHeadSha,
@@ -403,8 +425,11 @@ async function providerAutoMerge(
   };
   try {
     const result =
-      intent === 'enable_auto_merge'
-        ? await trpcClient.providerReview.enableAutoMerge.mutate(input)
+      request.intent === 'enable_auto_merge'
+        ? await trpcClient.providerReview.enableAutoMerge.mutate({
+            ...input,
+            expectedHeadSha: request.vars.expectedHeadSha,
+          })
         : await trpcClient.providerReview.disableAutoMerge.mutate(input);
     rotateKey();
     return result;
@@ -416,10 +441,15 @@ async function providerAutoMerge(
   }
 }
 
-function useAutoMergeMutation(
+type AutoMergeIntent = 'enable_auto_merge' | 'disable_auto_merge';
+type AutoMergeVarsFor<T extends AutoMergeIntent> = T extends 'enable_auto_merge'
+  ? EnableAutoMergeVars
+  : DisableAutoMergeVars;
+
+function useAutoMergeMutation<T extends AutoMergeIntent>(
   ref: ReviewWriteRef,
-  intent: 'enable_auto_merge' | 'disable_auto_merge'
-) {
+  intent: T
+): UseMutationResult<AutoMergeOutcome, Error, AutoMergeVarsFor<T>> {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
@@ -427,19 +457,25 @@ function useAutoMergeMutation(
   const { getKey, rotateKey } = useHoistedOperationKey();
   const isEnable = intent === 'enable_auto_merge';
 
-  return useMutation<AutoMergeOutcome, Error, EnableAutoMergeVars | DisableAutoMergeVars>({
+  return useMutation<AutoMergeOutcome, Error, AutoMergeVarsFor<T>>({
     ...MUTATE_WHILE_OFFLINE,
-    mutationFn: (vars: EnableAutoMergeVars | DisableAutoMergeVars) => {
+    mutationFn: (vars: AutoMergeVarsFor<T>) => {
       if (scope.ref.platform === 'github') {
         return isEnable
           ? trpcClient.githubPrReview.enableAutoMerge.mutate(vars as GithubAutoMergeInput)
           : trpcClient.githubPrReview.disableAutoMerge.mutate(vars as GithubDisableAutoMergeInput);
       }
-      return providerAutoMerge({ ...scope, ref: scope.ref }, vars as ProviderAutoMergeVars, {
-        intent,
-        getKey,
-        rotateKey,
-      });
+      return isEnable
+        ? providerAutoMerge(
+            { ...scope, ref: scope.ref },
+            { intent, vars: vars as ProviderEnableAutoMergeVars },
+            { getKey, rotateKey }
+          )
+        : providerAutoMerge(
+            { ...scope, ref: scope.ref },
+            { intent: 'disable_auto_merge', vars: vars as ProviderDisableAutoMergeVars },
+            { getKey, rotateKey }
+          );
     },
     onSuccess: (result: AutoMergeOutcome) => {
       // Bare success announcement beside the merge sheet's existing
@@ -447,7 +483,7 @@ function useAutoMergeMutation(
       // `supported: false` answer (Bitbucket) is not a success — the
       // sheet renders the provider reason instead.
       if (isEnable) {
-        if (result.supported === false) {
+        if ('supported' in result && !result.supported) {
           return;
         }
         announceForA11y(i18n.t('prReview.announce.autoMergeEnabled'));

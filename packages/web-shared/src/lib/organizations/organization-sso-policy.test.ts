@@ -8,7 +8,11 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  getPolicySourceOrganizationId,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import {
   assertOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
@@ -350,6 +354,22 @@ describe('organization SSO policy', () => {
       status: 'not_required',
       organizationId: organization.id,
     });
+  });
+
+  test('attributes a child without its own domains to its parent as the policy source', async () => {
+    const parent = await createOrganization({ name: 'Source Parent Organization' });
+    const child = await createOrganization({
+      name: 'Source Child Organization',
+      parent_organization_id: parent.id,
+    });
+
+    const childPolicy = await resolveEffectiveOrganizationSsoPolicy(child.id);
+    expect(childPolicy).toEqual({ status: 'not_required', organizationId: child.id });
+    expect(getPolicySourceOrganizationId(childPolicy)).toBe(parent.id);
+
+    const parentPolicy = await resolveEffectiveOrganizationSsoPolicy(parent.id);
+    expect(parentPolicy).toEqual({ status: 'not_required', organizationId: parent.id });
+    expect(getPolicySourceOrganizationId(parentPolicy)).toBe(parent.id);
   });
 
   test('releases domain authority when the claiming organization drops its domain', async () => {

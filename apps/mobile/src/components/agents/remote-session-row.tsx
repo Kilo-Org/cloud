@@ -4,12 +4,13 @@ import { memo, useEffect, useMemo, useRef } from 'react';
 
 import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { requestA11yFocus } from '@/lib/a11y/announce';
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useOrganization } from '@/lib/organization-context';
 import { openSessionPr } from '@/lib/session-pr-navigation';
-import { type AccessibilityActionEvent, Pressable, View } from 'react-native';
+import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { SessionRow } from '@/components/ui/session-row';
@@ -74,6 +75,7 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const rowRef = useRef<ViewInstance>(null);
   const trpc = useTRPC();
   const connection = useUserWebConnection();
   const { confirmExit, exitDialog } = useRemoteSessionExitConfirmation();
@@ -263,6 +265,9 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
       status: session.status,
       statusUpdatedAt: session.statusUpdatedAt,
       totalCostMicrodollars: session.totalCostMicrodollars ?? null,
+      restoreFocus: () => {
+        requestA11yFocus(rowRef);
+      },
       onCopySessionId: () => {
         // Load the clipboard/action module at press time: the mounted row test
         // runs in a node environment that cannot load `expo-clipboard`.
@@ -299,6 +304,7 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
 
   return (
     <Pressable
+      ref={rowRef}
       onPress={() => {
         onPress(session);
       }}

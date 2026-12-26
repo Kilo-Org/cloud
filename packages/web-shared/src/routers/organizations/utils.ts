@@ -166,6 +166,7 @@ export type OrganizationAccessContext = Pick<
   | 'userBearerFamily'
   | 'organizationId'
   | 'signedOrganizationId'
+  | 'utsSignedOrganizationId'
   | 'utsPersonalScopeOnly'
   | 'utsInteractiveSso'
   | 'browserSso'
@@ -960,6 +961,19 @@ export async function ensureOrganizationAccessAndFetchOrg(
 
 // Custom procedure that ensures user has access to the organization (any role)
 /**
+ * Resolves the signed organization a credential binds. Runtime contexts carry only
+ * `signedOrganizationId`; `utsSignedOrganizationId` remains accepted from direct
+ * callers that still pass the deprecated field, with the canonical field taking
+ * precedence.
+ */
+export function signedOrganizationIdFromContext(ctx: {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+}): string | undefined {
+  return ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+}
+
+/**
  * A signed credential names the organization its target-bound procedure may act in. The input
  * target must equal it before membership or trial middleware runs, so a credential bound by a
  * legacy API token or a UTS bearer never acts in another organization. A personal credential
@@ -981,7 +995,7 @@ export function assertSignedOrganizationTarget(
       message: 'Organization does not match the credential',
     });
   }
-  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signed = signedOrganizationIdFromContext(ctx);
   // The same organization may arrive in either UUID case; canonical spelling decides.
   if (signed !== undefined && signed.toLowerCase() !== organizationId.toLowerCase()) {
     throw new TRPCError({
@@ -1016,7 +1030,7 @@ export function assertSignedOrganizationScope(
     }
     return;
   }
-  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signed = signedOrganizationIdFromContext(ctx);
   if (signed === undefined) return;
   if (organizationId === undefined || organizationId === null) {
     throw new TRPCError({

@@ -17,8 +17,8 @@ function isSessionSourceKind(kind: BriefingSource['kind']): boolean {
 /**
  * The agent-chat route for a session the briefing names. The report's
  * organization rides on the route, so the opened session runs in the
- * briefing's scope from its first frame rather than waiting on the
- * selected-organization switch that precedes the push.
+ * briefing's scope from its first frame without changing the app's persisted
+ * organization selection.
  */
 export function briefingSessionHref(report: BriefingLinkReport, kiloSessionId: string): Href {
   return getAgentSessionPath(kiloSessionId, report.context.organizationId ?? undefined);

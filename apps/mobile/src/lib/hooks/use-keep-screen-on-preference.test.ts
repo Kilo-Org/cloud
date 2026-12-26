@@ -11,7 +11,7 @@ const { captureException } = vi.hoisted(() => ({ captureException: vi.fn() }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
 
 const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
 describe('parseKeepScreenOn', () => {
   it('defaults to on for a missing value (fresh install and unreadable read)', async () => {

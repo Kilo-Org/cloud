@@ -817,7 +817,10 @@ type CloudAgentNextTRPCClient = {
     mutate: (input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>;
   };
   authorizeWorkspaceSidebar: {
-    mutate: (input: { operation: SidebarOperation; proof?: string }) => Promise<unknown>;
+    mutate: (
+      input: { operation: SidebarOperation; proof?: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<unknown>;
   };
   workspaceSidebarStatus: {
     mutate: (input: Record<string, never>, options?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -1072,11 +1075,13 @@ export class CloudAgentNextClient {
   private async request<T>(
     endpoint: string,
     operation: () => Promise<T>,
-    extra?: Record<string, unknown>
+    extra?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<T> {
     try {
       return await operation();
     } catch (error) {
+      if (signal?.aborted === true) throw error;
       const expectedTerminalSleep =
         (endpoint === 'createTerminal' ||
           endpoint === 'resizeTerminal' ||
@@ -1561,12 +1566,21 @@ export class CloudAgentNextClient {
     });
   }
 
-  authorizeWorkspaceSidebar(input: {
-    operation: SidebarOperation;
-    proof?: string;
-  }): Promise<unknown> {
-    return this.request('authorizeWorkspaceSidebar', () =>
-      this.client.authorizeWorkspaceSidebar.mutate(input)
+  authorizeWorkspaceSidebar(
+    input: {
+      operation: SidebarOperation;
+      proof?: string;
+    },
+    options?: { signal?: AbortSignal }
+  ): Promise<unknown> {
+    return this.request(
+      'authorizeWorkspaceSidebar',
+      () =>
+        options?.signal === undefined
+          ? this.client.authorizeWorkspaceSidebar.mutate(input)
+          : this.client.authorizeWorkspaceSidebar.mutate(input, { signal: options.signal }),
+      undefined,
+      options?.signal
     );
   }
 

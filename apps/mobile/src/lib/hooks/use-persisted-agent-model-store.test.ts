@@ -8,7 +8,7 @@ const secureStore = vi.hoisted(() => ({
 vi.mock('expo-secure-store', () => secureStore);
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 // A disk read the test settles by hand, to put a write in front of it. Settling
 // before the test installs its resolver is a bug in the test, not a state.

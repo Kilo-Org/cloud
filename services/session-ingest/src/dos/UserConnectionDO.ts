@@ -8,6 +8,8 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { z } from 'zod';
 
@@ -29,6 +31,7 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { checkLegacyOrganizationSso } from '../services/legacy-organization-sso';
 import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
 import {
   readPersonalRelayLineage,
@@ -200,6 +203,8 @@ const deserializedAttachmentSchema = z.discriminatedUnion('role', [
       grant: attachmentLiveGrantSchema.optional(),
       grantCheckBy: z.number().optional(),
       grantRetryAt: z.number().optional(),
+      legacyInteractive: z.boolean().optional(),
+      legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
     })
     .passthrough(),
 ]);
@@ -258,6 +263,10 @@ type WSAttachment =
       grant?: LiveGrant;
       grantCheckBy?: number;
       grantRetryAt?: number;
+      // An unbound interactive legacy credential redeemed through a web ticket.
+      legacyInteractive?: boolean;
+      // Verified WorkOS SSO organization provenance of that legacy credential.
+      legacySsoOrganizationId?: string;
     };
 
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
@@ -1177,6 +1186,15 @@ export class UserConnectionDO extends DurableObject<Env> {
       ) {
         return new Response(null, { status: 401 });
       }
+      const legacyInteractive = url.searchParams.get('legacyInteractive') === 'true';
+      const rawLegacySsoOrganizationId = url.searchParams.get('legacySsoOrganizationId');
+      const parsedLegacySsoOrganizationId =
+        rawLegacySsoOrganizationId === null
+          ? { success: false as const }
+          : ssoOrganizationIdSchema.safeParse(rawLegacySsoOrganizationId);
+      const legacySsoOrganizationId = parsedLegacySsoOrganizationId.success
+        ? parsedLegacySsoOrganizationId.data
+        : undefined;
       this.replaceWebSocket(connectionId, subscriptionOnly);
       const attachment: WSAttachment = {
         role: 'web',
@@ -1186,6 +1204,12 @@ export class UserConnectionDO extends DurableObject<Env> {
         kiloUserId,
         ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant, grantCheckBy } : {}),
+        ...(legacyInteractive
+          ? {
+              legacyInteractive: true as const,
+              ...(legacySsoOrganizationId !== undefined && { legacySsoOrganizationId }),
+            }
+          : {}),
       };
       this.acceptSocket(server, ['web']);
       server.serializeAttachment(attachment);
@@ -2640,6 +2664,17 @@ export class UserConnectionDO extends DurableObject<Env> {
       kiloSessionId: sessionId,
     });
     if (!accessible) return;
+    if (
+      (await checkLegacyOrganizationSso({
+        connectionString: this.env.HYPERDRIVE?.connectionString,
+        kiloUserId,
+        organizationId: accessible.organizationId,
+        legacyInteractive: attachment.legacyInteractive,
+        legacySsoOrganizationId: attachment.legacySsoOrganizationId,
+      })) !== 'admitted'
+    ) {
+      return;
+    }
     if (attachment.grant) {
       const grant = attachment.grant;
       await this.recheckWebGrant(ws, grant);
@@ -2814,23 +2849,57 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
         return;
       }
+      if (
+        (await checkLegacyOrganizationSso({
+          connectionString: this.env.HYPERDRIVE?.connectionString,
+          kiloUserId,
+          organizationId: accessibleSession.organizationId,
+          legacyInteractive: attachment.legacyInteractive,
+          legacySsoOrganizationId: attachment.legacySsoOrganizationId,
+        })) !== 'admitted'
+      ) {
+        this.sendToWeb(ws, {
+          type: 'response',
+          id: msg.id,
+          error: SESSION_ACCESS_DENIED_ERROR,
+        });
+        return;
+      }
     }
 
     if (orgClaim.kind === 'organization') {
       const kiloUserId = attachment.kiloUserId;
       const organizationId = orgClaim.organizationId;
-      const allowed =
-        kiloUserId !== undefined &&
-        UUID_RE.test(organizationId) &&
-        (accessibleSession !== null
-          ? accessibleSession.organizationId === organizationId
-          : await hasEffectiveOrganizationAccess(
-              getWorkerDb(this.env.HYPERDRIVE.connectionString),
+      let allowed = false;
+      if (kiloUserId !== undefined && UUID_RE.test(organizationId)) {
+        if (accessibleSession !== null) {
+          allowed = accessibleSession.organizationId === organizationId;
+        } else if (attachment.legacyInteractive === true) {
+          try {
+            const access = await readInteractiveOrganizationAccess(
+              getWorkerDb(this.env.HYPERDRIVE.connectionString, {
+                statement_timeout: 2_000,
+              }),
               {
                 kiloUserId,
                 organizationId,
+                amr: attachment.legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
+                ...(attachment.legacySsoOrganizationId !== undefined && {
+                  ssoOrganizationId: attachment.legacySsoOrganizationId,
+                }),
               }
-            ));
+            );
+            allowed = access === 'admitted';
+          } catch {
+            allowed = false;
+          }
+        } else {
+          allowed = await hasEffectiveOrganizationAccess(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString),
+            { kiloUserId, organizationId }
+          );
+        }
+      }
       if (!allowed) {
         this.sendToWeb(ws, {
           type: 'response',
@@ -3888,7 +3957,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       parsed.type === 'cloud.sandbox.status'
         ? parsed.data.organizationId
         : null;
-    const accept =
+    const baseAccept =
       liveStateOrganizationId === null
         ? undefined
         : (attachment: WebAttachment) => attachment.replaced !== 'subscription';
@@ -3898,12 +3967,14 @@ export class UserConnectionDO extends DurableObject<Env> {
         ? parsed.data.session.organizationId
         : parsed.type === 'session.deleted'
           ? parsed.data.organizationId
-          : null);
+          : parsed.type === 'workspace.updated'
+            ? (parsed.data.organizationId ?? null)
+            : null);
     if (organizationId !== null) {
       const hasEligibleWebSocket = this.activeWebSockets().some(ws => {
-        if (accept === undefined) return true;
+        if (baseAccept === undefined) return true;
         const attachment = this.readAttachment(ws);
-        return attachment?.role === 'web' && accept(attachment);
+        return attachment?.role === 'web' && baseAccept(attachment);
       });
       if (!hasEligibleWebSocket) return { delivered: 0 };
       if (!UUID_RE.test(organizationId)) return { delivered: 0 };
@@ -3914,21 +3985,74 @@ export class UserConnectionDO extends DurableObject<Env> {
         { kiloUserId, organizationId }
       );
       if (!allowed) return { delivered: 0 };
+
+      const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId, baseAccept);
+      return this.broadcastWebMessages([msg, ...rootStatusEvents], accept);
     }
-    return this.broadcastWebMessages([msg, ...rootStatusEvents], accept);
+    return this.broadcastWebMessages([msg, ...rootStatusEvents], baseAccept);
   }
 
-  async notifyWorkspaceUpdates(worktreeIds: readonly string[]): Promise<{ delivered: number }> {
+  async notifyWorkspaceUpdates(
+    worktreeIds: readonly string[],
+    organizationId?: string | null
+  ): Promise<{ delivered: number }> {
     const ids = WorkspaceUpdateIdsSchema.parse(worktreeIds);
     if (ids.length === 0) return { delivered: 0 };
     this.ensureState();
-    return this.broadcastWebMessages(
-      ids.map(worktreeId => ({
-        type: 'system',
-        event: 'workspace.updated',
-        data: { worktreeId },
-      }))
-    );
+    const messages: WebInboundMessage[] = ids.map(worktreeId => ({
+      type: 'system',
+      event: 'workspace.updated',
+      data: { worktreeId },
+    }));
+    if (organizationId === null || organizationId === undefined) {
+      return this.broadcastWebMessages(messages);
+    }
+    if (!UUID_RE.test(organizationId)) return { delivered: 0 };
+    const kiloUserId = this.ctx.id.name;
+    if (!kiloUserId) return { delivered: 0 };
+    const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId);
+    return this.broadcastWebMessages(messages, accept);
+  }
+
+  /**
+   * Re-scan the live sockets after the membership await: a viewer that connected during the
+   * lookup must still be evaluated against its own legacy SSO proof, and an unadmitted proof
+   * is excluded by the broadcast predicate.
+   */
+  private async organizationBroadcastAccept(
+    kiloUserId: string,
+    organizationId: string,
+    baseAccept?: (attachment: WebAttachment) => boolean
+  ): Promise<(attachment: WebAttachment) => boolean> {
+    const legacySsoOrganizationIds = new Set<string | undefined>();
+    for (const ws of this.activeWebSockets()) {
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'web') continue;
+      if (baseAccept !== undefined && !baseAccept(attachment)) continue;
+      if (attachment.legacyInteractive === true) {
+        legacySsoOrganizationIds.add(attachment.legacySsoOrganizationId);
+      }
+    }
+    const admittedLegacySsoOrganizationIds = new Set<string | undefined>();
+    for (const legacySsoOrganizationId of legacySsoOrganizationIds) {
+      const outcome = await checkLegacyOrganizationSso({
+        connectionString: this.env.HYPERDRIVE?.connectionString,
+        kiloUserId,
+        organizationId,
+        legacyInteractive: true,
+        legacySsoOrganizationId,
+      });
+      if (outcome === 'admitted') {
+        admittedLegacySsoOrganizationIds.add(legacySsoOrganizationId);
+      }
+    }
+    return attachment => {
+      if (baseAccept !== undefined && !baseAccept(attachment)) return false;
+      if (attachment.legacyInteractive === true) {
+        return admittedLegacySsoOrganizationIds.has(attachment.legacySsoOrganizationId);
+      }
+      return true;
+    };
   }
 
   private broadcastWebMessages(

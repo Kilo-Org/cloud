@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-trpc-error-envelope", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-trpc-error-envelope/require-envelope-helper": "error"
+  }
+}

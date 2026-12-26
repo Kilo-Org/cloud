@@ -205,7 +205,9 @@ describe('ModelContextLimitsSection', () => {
     const call = mockMutate.mock.calls[0];
     if (!call) throw new Error('No save attempted');
 
-    React.act(() => call[1].onError(new Error('Unable to save the limit')));
+    React.act(() => {
+      call[1].onError(new Error('Unable to save the limit'));
+    });
     expect(input().value).toBe('30000');
     expect(mockToastError).toHaveBeenCalledWith('Unable to save the limit');
   });

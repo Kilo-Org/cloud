@@ -840,7 +840,10 @@ describe('durable worktree deletion journal', () => {
       expect(f.notifications.filter(row => row.event.type === 'workspace.updated')).toEqual(
         Array.from({ length: 2 }, () => ({
           kiloUserId: userId,
-          event: { type: 'workspace.updated', data: { worktreeId } },
+          event: {
+            type: 'workspace.updated',
+            data: { worktreeId, ...(scope !== null && { organizationId: scope }) },
+          },
         }))
       );
       expect(f.notifications).toEqual(expect.arrayContaining(expectedEvents));

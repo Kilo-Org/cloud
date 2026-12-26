@@ -103,8 +103,9 @@ function aggregateRelevance(snapshot: GlanceableAgentsSnapshot): number {
  * The counts and times come from the tray rows the publisher built the
  * snapshot from, without the followed rows, so the card never shows a
  * followed session's wait or wake time. The rows describe the snapshot only
- * when their counts match it; otherwise (a pushed or a stale snapshot) the
- * followed counts are subtracted and a time stays only while its count does.
+ * when their row-derived aggregate identity matches it; otherwise (a pushed or
+ * a stale snapshot) the followed counts are subtracted and a time stays only
+ * while its count does.
  */
 function withoutFollowedSessions(snapshot: GlanceableAgentsSnapshot): GlanceableAgentsSnapshot {
   const followed = getFollowedSessionCounts();
@@ -120,17 +121,8 @@ function withoutFollowedSessions(snapshot: GlanceableAgentsSnapshot): Glanceable
 
 /** The snapshot's own rows without the followed sessions, or null when unknown. */
 function remainingRows(snapshot: GlanceableAgentsSnapshot): FollowableSessionRow[] | null {
-  const rows = getSnapshotRows(snapshot.scopeKey);
+  const rows = getSnapshotRows(snapshot);
   if (rows === null) {
-    return null;
-  }
-  const counts = countGlanceableSessions(rows);
-  const describes =
-    counts.running === snapshot.running &&
-    counts.needsInput === snapshot.needsInput &&
-    counts.idle === snapshot.idle &&
-    counts.scheduled === snapshot.scheduled;
-  if (!describes) {
     return null;
   }
   const followedIds = getFollowedSessionIds();

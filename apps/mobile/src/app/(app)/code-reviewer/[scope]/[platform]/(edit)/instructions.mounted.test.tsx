@@ -364,6 +364,10 @@ describe('InstructionsRoute editor', () => {
     // scrolls its own text: without the cap one long draft makes the page a
     // single oversized text view and pushes the note and Save out of view.
     expect(classes).toContain('max-h-56');
+    // The field's padding and text size feed the overflow predicate, so the
+    // rendered field must keep the canonical tokens the predicate models.
+    expect(classes).toContain('p-3');
+    expect(classes).toContain('text-sm');
   });
 
   // A stored value taller than the capped field would otherwise open scrolled

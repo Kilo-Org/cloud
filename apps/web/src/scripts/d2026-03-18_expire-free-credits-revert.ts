@@ -21,6 +21,7 @@ import pLimit from 'p-limit';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { and, eq, isNull, isNotNull } from 'drizzle-orm';
+import { confirmProceed, getDatabaseHost, parseExecutionFlags } from './lib/expire-credits-cli';
 
 type CreditMutation = {
   type: 'credit_transaction';
@@ -52,8 +53,7 @@ type Mutation = CreditMutation | UserMutation;
 async function main() {
   const args = process.argv.slice(2);
   const mutationsFile = args.find(a => !a.startsWith('--'));
-  const execute = args.includes('--execute');
-  const yes = args.includes('--yes') || args.includes('-y');
+  const { execute, yes } = parseExecutionFlags(args);
 
   if (!mutationsFile) {
     console.error(
@@ -65,15 +65,7 @@ async function main() {
   console.log(`Mode: ${execute ? 'EXECUTE' : 'DRY RUN'}`);
   console.log(`Mutations file: ${mutationsFile}`);
 
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '(unknown)';
-  const dbHost = (() => {
-    try {
-      return new URL(dbUrl).hostname;
-    } catch {
-      return dbUrl;
-    }
-  })();
-  console.log(`Database: ${dbHost}\n`);
+  console.log(`Database: ${getDatabaseHost()}\n`);
 
   // Parse mutations
   const creditMutations: CreditMutation[] = [];
@@ -98,13 +90,7 @@ async function main() {
   }
 
   if (!yes) {
-    const confirmRl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise<string>(resolve => {
-      confirmRl.question('Proceed? (y/N) ', resolve);
-    });
-    confirmRl.close();
-    if (answer.trim().toLowerCase() !== 'y') {
-      console.log('Aborted.');
+    if (!(await confirmProceed('Proceed? (y/N) '))) {
       return;
     }
     console.log();

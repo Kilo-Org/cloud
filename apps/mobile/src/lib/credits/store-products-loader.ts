@@ -7,6 +7,7 @@ import {
   type TelemetryDescription,
 } from '@/lib/telemetry/error-sink';
 
+import { type CreditStorefront } from './storefront';
 import {
   type BackendStoreCreditProductsResponse,
   joinStoreCreditProducts,
@@ -31,9 +32,6 @@ export const STORE_FAILURE_PLAY_KEY = 'kiloPass.couldNotConnectToPlay';
 export const STORE_TIMEOUT_KEY = 'credits.storeTimedOut';
 export const STORE_TIMEOUT_PLAY_KEY = 'credits.storeTimedOutPlay';
 
-/** The storefront the loader asked, echoed in diagnostics and reports. */
-type Storefront = 'app_store' | 'play';
-
 /**
  * The catalog shape behind one failure: how many packs the backend offered,
  * how many listings the store answered with, and both sides' product ids. The
@@ -41,7 +39,7 @@ type Storefront = 'app_store' | 'play';
  * loader actually asked the store for.
  */
 export type StoreCreditProductsDiagnostics = {
-  storefront: Storefront;
+  storefront: CreditStorefront;
   backendPackCount: number;
   storeListingCount: number;
   matchedCount: number;
@@ -132,7 +130,7 @@ function storeFailureDetails(cause: unknown): StoreFailureDetails {
  * caller reuses the result for the breadcrumb and the report.
  */
 function storeEnvironmentResponseCode(
-  storefront: Storefront,
+  storefront: CreditStorefront,
   responseCode: number | undefined
 ): number | undefined {
   if (storefront !== 'play') {
@@ -150,14 +148,14 @@ function storeEnvironmentResponseCode(
  * catalog or the app to fix. The breadcrumb keeps the typed Billing code next
  * to whatever else the session reports.
  */
-function recordStoreEnvironmentBreadcrumb(storefront: Storefront, responseCode: number): void {
+function recordStoreEnvironmentBreadcrumb(storefront: CreditStorefront, code: number): void {
   addTelemetryBreadcrumb({
     category: 'credits.store-products',
     message: 'Store credit pack query failed for the store environment',
     level: 'warning',
     data: {
       'credits.storefront': storefront,
-      'credits.store-error-response-code': responseCode,
+      'credits.store-error-response-code': code,
     },
   });
 }
@@ -356,10 +354,8 @@ export type StoreUnavailableCopyKeys = {
  * read as a catalog claim, and the failure copy is shared with the screen's
  * own connection bound, which means "the store did not answer" too.
  */
-export function getStoreUnavailableCopyKeys(
-  storefront: 'app_store' | 'play'
-): StoreUnavailableCopyKeys {
-  return storefront === 'play'
+export function getStoreUnavailableCopyKeys(store: CreditStorefront): StoreUnavailableCopyKeys {
+  return store === 'play'
     ? {
         titleKey: 'kiloPass.productsUnavailablePlay',
         bodyKey: NO_MATCHING_CREDIT_PRODUCTS_PLAY_KEY,
@@ -380,7 +376,7 @@ export function getStoreUnavailableCopyKeys(
  * failure gets the failure copy; neither is a catalog claim — only an answer
  * that priced no pack is, and that path never reaches here.
  */
-function storeCallFailureKey(storefront: Storefront, storeError: unknown): string {
+function storeCallFailureKey(storefront: CreditStorefront, storeError: unknown): string {
   const copy = getStoreUnavailableCopyKeys(storefront);
   return isStoreDeadlineError(storeError) ? copy.timeoutBodyKey : copy.failureBodyKey;
 }
@@ -391,7 +387,7 @@ export async function loadStoreCreditProducts(params: {
     options?: StoreProductFetchOptions
   ) => Promise<readonly StoreCreditProductListing[]>;
   loadBackendProducts: () => Promise<BackendStoreCreditProductsResponse>;
-  storefront: Storefront;
+  storefront: CreditStorefront;
 }): Promise<StoreCreditProduct[]> {
   const backendResponse = await params.loadBackendProducts();
   const backendProducts = backendResponse.products;

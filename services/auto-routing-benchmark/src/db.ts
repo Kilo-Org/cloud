@@ -102,6 +102,7 @@ import {
 } from './alias-readiness-lease';
 import {
   parseProfileState,
+  permanentProfileFailureMatchSql,
   profileFailureAssignments,
   profileFailureResetAssignments,
   wireProfileFailure,
@@ -1856,7 +1857,16 @@ export function enrollPaidPairStatements(
         `INSERT INTO benchmark_profiles (router, model, variant, engine_identity,
           repetitions, status, run_id, failure_reason, requested_at, updated_at,
           completed_at, platform_requested, user_requested)
-        VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, ?, NULL, 0, 0)
+        SELECT ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, ?, NULL, 0, 0
+        WHERE NOT EXISTS (
+          SELECT 1 FROM benchmark_profiles AS permanent
+          WHERE ${permanentProfileFailureMatchSql('permanent', {
+            router: '?',
+            model: '?',
+            variant: '?',
+            engineIdentity: '?',
+          })}
+        )
         ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING`
       )
       .bind(
@@ -1866,7 +1876,11 @@ export function enrollPaidPairStatements(
         input.engineIdentity,
         input.repetitions,
         input.requestedAt,
-        input.requestedAt
+        input.requestedAt,
+        input.router,
+        entry.model,
+        variantToStorage(entry.variant),
+        input.engineIdentity
       )
   );
 }
@@ -3311,6 +3325,17 @@ export async function markProfilesRunningForRun(
             eq(benchmarkProfiles.status, 'pending'),
             and(eq(benchmarkProfiles.status, 'running'), eq(benchmarkProfiles.run_id, runId))
           ),
+          sql`NOT EXISTS (
+            SELECT 1 FROM benchmark_profiles AS permanent
+            WHERE ${sql.raw(
+              permanentProfileFailureMatchSql('permanent', {
+                router: 'benchmark_profiles.router',
+                model: 'benchmark_profiles.model',
+                variant: 'benchmark_profiles.variant',
+                engineIdentity: 'benchmark_profiles.engine_identity',
+              })
+            )}
+          )`,
           ...(allowParkedPlatform
             ? []
             : [sql`(${benchmarkProfiles.platform_requested} = 0 OR ${activePlatformRequested})`])
@@ -3401,6 +3426,16 @@ function readyProfileForRemeasure(allowParkedPlatform = false) {
       AND ${benchmarkProfiles.repetitions} = ${profileRemeasures.repetitions}
       AND ${sql.raw(readyProfileSql('benchmark_profiles'))}
       ${activePlatformGuard}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM ${benchmarkProfiles} AS permanent
+    WHERE ${sql.raw(
+      permanentProfileFailureMatchSql('permanent', {
+        router: 'profile_remeasures.router',
+        model: 'profile_remeasures.model',
+        variant: 'profile_remeasures.variant',
+        engineIdentity: 'profile_remeasures.engine_identity',
+      })
+    )}
   )`;
 }
 

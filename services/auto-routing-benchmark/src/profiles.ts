@@ -22,7 +22,13 @@ import { benchmarkProfiles, profileRequestEvents } from './db-schema';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
-import { parseProfileState, wireProfileFailure, wireProfileStatus } from './profile-failure';
+import {
+  isPermanentProfileFailure,
+  parseProfileState,
+  permanentProfileFailureSql,
+  wireProfileFailure,
+  wireProfileStatus,
+} from './profile-failure';
 import { readyProfileSql } from './profile-readiness';
 
 /** Rolling 24h owner admission limit per base router (charged new/retry only). */
@@ -84,6 +90,26 @@ export type AdmissionClass =
   | { kind: 'admit'; charged: boolean };
 
 /**
+ * The pair's permanent verdict row, if any. A permanent verdict belongs to
+ * `(router, model, variant, engine_identity)` at every repetition count of that engine, so
+ * it outranks any current-repetition ready, pending or retryable row.
+ */
+function permanentFailureRowForEntry(
+  rows: readonly ProfileRow[],
+  current: CurrentProfileContext,
+  entry: BenchmarkPair
+): ProfileRow | undefined {
+  return rows.find(
+    row =>
+      (row.router ?? 'efficient') === (current.router ?? 'efficient') &&
+      row.model === entry.model &&
+      row.variant === variantToStorage(entry.variant) &&
+      row.engine_identity === current.engineIdentity &&
+      isPermanentProfileFailure(row)
+  );
+}
+
+/**
  * Pure classification of one entry against existing registry rows for that
  * exact pair. `retry` is true when the owner listed this entry in retryEntries.
  * An explicit owner retry re-admits a retryable failed row and is charged. A
@@ -104,6 +130,19 @@ export function classifyProfileAdmission(
   retry: boolean,
   hasHistory: boolean = entryRows.length > 0
 ): AdmissionClass {
+  // Same rule as the quote and the permit: the pair, not the row, is unavailable until an
+  // explicit admin re-admission clears it at every repetition count.
+  const permanentSibling = permanentFailureRowForEntry(entryRows, current, entry);
+  if (permanentSibling) {
+    const failure = wireProfileFailure(parseProfileState(permanentSibling));
+    return {
+      kind: 'report',
+      status: 'failed',
+      failureReason: permanentSibling.failure_reason,
+      ...(failure ? { failure } : {}),
+    };
+  }
+
   const currentRow = entryRows.find(row => isCurrentBenchmarkProfile(row, current, entry));
   if (currentRow) {
     const state = parseProfileState(currentRow);
@@ -117,27 +156,6 @@ export function classifyProfileAdmission(
       status: 'failed',
       failureReason: currentRow.failure_reason,
       failure,
-    };
-  }
-
-  // No current row, but the pair may be permanently failed at another repetition count of
-  // this engine. Same rule as the quote and the permit: the pair, not the row, is
-  // unavailable until an explicit admin re-admission clears it.
-  const permanentSibling = entryRows.find(
-    row =>
-      (row.router ?? 'efficient') === (current.router ?? 'efficient') &&
-      row.model === entry.model &&
-      row.variant === variantToStorage(entry.variant) &&
-      row.engine_identity === current.engineIdentity &&
-      row.status === 'unavailable'
-  );
-  if (permanentSibling) {
-    const failure = wireProfileFailure(parseProfileState(permanentSibling));
-    return {
-      kind: 'report',
-      status: 'failed',
-      failureReason: permanentSibling.failure_reason,
-      ...(failure ? { failure } : {}),
     };
   }
 
@@ -264,6 +282,16 @@ type ProfileReadRow = Omit<ProfileRow, 'model' | 'router' | 'variant'> & {
   has_history?: number | boolean | null;
 };
 
+/** Shared pre-read join: the current repetition row plus permanent siblings at any count. */
+function profileReadJoinSql(router: AutoRouter, current: CurrentProfileContext) {
+  return sql`${benchmarkProfiles.router} = ${router}
+       AND ${benchmarkProfiles.model} = wanted.value ->> 0
+       AND ${benchmarkProfiles.variant} = wanted.value ->> 1
+       AND ${benchmarkProfiles.engine_identity} = ${current.engineIdentity}
+       AND (${benchmarkProfiles.repetitions} = ${current.repetitions}
+            OR ${sql.raw(permanentProfileFailureSql('benchmark_profiles'))})`;
+}
+
 /**
  * The admission pre-read returns only current-engine rows that can affect the
  * admission verdict for a requested pair: the current repetition row (whatever
@@ -292,22 +320,14 @@ function admissionReadStatement(
       ) END`.as('has_history'),
     })
     .from(sql`json_each(${wanted}) AS wanted`)
-    .leftJoin(
-      benchmarkProfiles,
-      sql`${benchmarkProfiles.router} = ${router}
-       AND ${benchmarkProfiles.model} = wanted.value ->> 0
-       AND ${benchmarkProfiles.variant} = wanted.value ->> 1
-       AND ${benchmarkProfiles.engine_identity} = ${current.engineIdentity}
-       AND (${benchmarkProfiles.repetitions} = ${current.repetitions}
-            OR ${benchmarkProfiles.status} = 'unavailable')`
-    );
+    .leftJoin(benchmarkProfiles, profileReadJoinSql(router, current));
 }
 
 /**
- * Status pre-read: one LEFT JOIN row per requested pair carrying only the exact
- * current row (when present), plus the existence of any retained history for
- * stale detection. The history probe is short-circuited when a current row
- * joined.
+ * Status pre-read: one LEFT JOIN row per requested pair carrying the current row
+ * (when present), permanent (`unavailable`) siblings at any repetition count, and
+ * the existence of any retained history for stale detection. The history probe is
+ * short-circuited when any row joined.
  */
 function statusReadStatement(
   orm: DrizzleD1Database,
@@ -329,14 +349,7 @@ function statusReadStatement(
       ) END`.as('has_history'),
     })
     .from(sql`json_each(${wanted}) AS wanted`)
-    .leftJoin(
-      benchmarkProfiles,
-      sql`${benchmarkProfiles.router} = ${router}
-       AND ${benchmarkProfiles.model} = wanted.value ->> 0
-       AND ${benchmarkProfiles.variant} = wanted.value ->> 1
-       AND ${benchmarkProfiles.engine_identity} = ${current.engineIdentity}
-       AND ${benchmarkProfiles.repetitions} = ${current.repetitions}`
-    );
+    .leftJoin(benchmarkProfiles, profileReadJoinSql(router, current));
 }
 
 /**
@@ -889,6 +902,7 @@ export type LookupProfileStatusesInput = {
 
 /**
  * Status lookup for up to MAX_POOL_ENTRIES exact pairs.
+ * - permanent pair verdict (at any repetition count) → failed with its details
  * - current row → its status
  * - stale only → free pending insert (no request event; on-conflict do nothing)
  *   + report the actual post-batch current status
@@ -914,6 +928,11 @@ export async function lookupProfileStatuses(
 
   for (const entry of input.pairs) {
     const rows = byEntry.get(benchmarkPairKey(entry)) ?? [];
+    const permanentRow = permanentFailureRowForEntry(rows, current, entry);
+    if (permanentRow) {
+      preStatuses.push(statusFromRow(entry, permanentRow));
+      continue;
+    }
     const currentRow = rows.find(row => isCurrentBenchmarkProfile(row, current, entry));
     if (currentRow) {
       preStatuses.push(statusFromRow(entry, currentRow));

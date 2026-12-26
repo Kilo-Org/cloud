@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -98,21 +98,19 @@ export function EnkryptLimitsContent() {
     trpc.admin.gatewayConfig.getEnkryptLimits.queryOptions()
   );
 
-  const [values, setValues] = useState<FormValues | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<FormValues | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
-  useEffect(() => {
-    if (data) {
-      setValues(toFormValues(data));
-      setHasChanges(false);
-      setFieldErrors({});
-    }
-  }, [data]);
+  const savedValues = data ? toFormValues(data) : null;
+  const values = draft ?? savedValues;
+  const hasChanges = draft !== null;
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.setEnkryptLimits.mutationOptions({
-      onSuccess: () => {
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(trpc.admin.gatewayConfig.getEnkryptLimits.queryKey(), savedConfig);
+        setDraft(null);
+        setFieldErrors({});
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getEnkryptLimits.queryKey(),
         });
@@ -124,11 +122,11 @@ export function EnkryptLimitsContent() {
     })
   );
 
-  if (isLoading || (data && !values)) {
+  if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  if (!values) {
+  if (!values || !savedValues || !data) {
     return (
       <div className="flex flex-col items-start gap-2 py-8 text-sm" role="alert">
         <p className="text-destructive">
@@ -142,10 +140,10 @@ export function EnkryptLimitsContent() {
   }
 
   function update(key: FieldKey, value: string) {
-    if (!values) return;
-    setValues({ ...values, [key]: value });
+    if (!values || !savedValues) return;
+    const next = { ...values, [key]: value };
+    setDraft(FIELDS.every(field => next[field.key] === savedValues[field.key]) ? null : next);
     setFieldErrors(errors => ({ ...errors, [key]: undefined }));
-    setHasChanges(true);
   }
 
   function handleSave() {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -263,6 +263,11 @@ function ProfileDeletionsCard() {
   );
 }
 
+type ProfileDraft = {
+  values: FormValues;
+  baseRevision: number;
+};
+
 export function AnthropicUserProfilesContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -271,23 +276,24 @@ export function AnthropicUserProfilesContent() {
     trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryOptions()
   );
 
-  const [values, setValues] = useState<FormValues | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data) {
-      setValues(toFormValues(data));
-      setHasChanges(false);
-      setConflictError(null);
-    }
-  }, [data]);
+  const savedValues = data ? toFormValues(data) : null;
+  const values = draft?.values ?? savedValues;
+  const hasChanges = draft !== null;
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.setAnthropicUserProfiles.mutationOptions({
-      onSuccess: () => {
-        setHasChanges(false);
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(
+          trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryKey(),
+          savedConfig
+        );
+        setDraft(null);
+        setValidationError(null);
+        setConflictError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryKey(),
         });
@@ -303,11 +309,11 @@ export function AnthropicUserProfilesContent() {
     })
   );
 
-  if (isLoading || (data && !values)) {
+  if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  if (!values) {
+  if (!values || !data) {
     return (
       <div className="flex flex-col items-start gap-2 py-8 text-sm" role="alert">
         <p className="text-destructive">
@@ -321,17 +327,22 @@ export function AnthropicUserProfilesContent() {
   }
 
   function update(change: Partial<FormValues>) {
-    if (!values) return;
-    setValues({ ...values, ...change });
+    if (!values || !savedValues || !data) return;
+    const next = { ...values, ...change };
+    const keys = Object.keys(next) as (keyof FormValues)[];
+    setDraft(
+      keys.every(key => next[key] === savedValues[key])
+        ? null
+        : { values: next, baseRevision: draft?.baseRevision ?? data.revision }
+    );
     setValidationError(null);
     setConflictError(null);
-    setHasChanges(true);
   }
 
   function handleSave() {
-    if (!values || !data) return;
+    if (!values || !data || !draft) return;
     const parsed = AnthropicUserProfilesSettingsInputSchema.safeParse(
-      toInput(values, data.revision)
+      toInput(values, draft.baseRevision)
     );
     if (!parsed.success) {
       setValidationError(formatZodError(parsed.error));
@@ -431,7 +442,16 @@ export function AnthropicUserProfilesContent() {
               role="alert"
             >
               <p>{conflictError}</p>
-              <Button variant="outline" size="sm" onClick={() => void refetch()}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setDraft(null);
+                  setValidationError(null);
+                  setConflictError(null);
+                  void refetch();
+                }}
+              >
                 Discard my edits and reload
               </Button>
             </div>

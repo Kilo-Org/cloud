@@ -46,7 +46,7 @@ const mockPreviewOptions = jest.fn(
 jest.mock('@tanstack/react-query', () => ({
   useQuery: ({ kind }: { kind: string }) =>
     kind === 'preview' ? mockPreviewQuery : mockConfigQuery,
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useQueryClient: () => ({ invalidateQueries: jest.fn(), setQueryData: jest.fn() }),
   useMutation: () => ({ isPending: false, mutate: mockMutate }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
@@ -190,6 +190,36 @@ describe('OrganizationFeaturesContent', () => {
     expect(deleted?.querySelector('[data-slot="badge"]')?.textContent).toBe('Deleted');
     expect(sections[0].textContent).not.toContain('Deleted');
     expect(container.textContent).toContain('Stored configuration');
+    expect(button('Save').disabled).toBe(true);
+  });
+
+  it('shows refetched data when idle and preserves an active draft across refetches', () => {
+    render();
+
+    mockConfigQuery.data = {
+      byok_private_providers: [unknownId],
+      org_permission_policy: [],
+    };
+    render();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
+        ?.value
+    ).toBe(unknownId);
+    expect(button('Save').disabled).toBe(true);
+
+    edit('byok_private_providers', activeId);
+    mockConfigQuery.data = {
+      byok_private_providers: [deletedId],
+      org_permission_policy: [],
+    };
+    render();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
+        ?.value
+    ).toBe(activeId);
+    expect(button('Save').disabled).toBe(false);
+
+    edit('byok_private_providers', deletedId);
     expect(button('Save').disabled).toBe(true);
   });
 

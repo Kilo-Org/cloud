@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -133,21 +133,22 @@ export function OrganizationFeaturesContent() {
     trpc.admin.gatewayConfig.getOrganizationFeatures.queryOptions()
   );
 
-  const [values, setValues] = useState<FeatureValues | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<FeatureValues | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data) {
-      setValues(toFeatureValues(data));
-      setHasChanges(false);
-    }
-  }, [data]);
+  const savedValues = data ? toFeatureValues(data) : null;
+  const values = draft ?? savedValues;
+  const hasChanges = draft !== null;
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.setOrganizationFeatures.mutationOptions({
-      onSuccess: () => {
-        setHasChanges(false);
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(
+          trpc.admin.gatewayConfig.getOrganizationFeatures.queryKey(),
+          savedConfig
+        );
+        setDraft(null);
+        setValidationError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getOrganizationFeatures.queryKey(),
         });
@@ -159,11 +160,11 @@ export function OrganizationFeaturesContent() {
     })
   );
 
-  if (isLoading || (data && !values)) {
+  if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  if (!values) {
+  if (!values || !savedValues) {
     return (
       <div className="flex flex-col items-start gap-2 py-8 text-sm" role="alert">
         <p className="text-destructive">
@@ -215,9 +216,13 @@ export function OrganizationFeaturesContent() {
                   placeholder="00000000-0000-0000-0000-000000000000"
                   value={values[feature]}
                   onChange={e => {
-                    setValues({ ...values, [feature]: e.target.value });
+                    const next = { ...values, [feature]: e.target.value };
+                    setDraft(
+                      ORGANIZATION_FEATURES.every(key => next[key] === savedValues[key])
+                        ? null
+                        : next
+                    );
                     setValidationError(null);
-                    setHasChanges(true);
                   }}
                   rows={4}
                   className="font-mono text-sm"

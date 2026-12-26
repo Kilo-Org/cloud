@@ -9,6 +9,7 @@ import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { decodeUserIdFromPath } from '@kilocode/worker-utils/user-id-encoding';
+import { buildTriggerDOKey, getTriggerDOStub } from '../util/trigger-do';
 
 const RATE_LIMIT_PERIOD_SECONDS = 60;
 
@@ -21,7 +22,7 @@ inbound.all('/user/:userId/:triggerId', async c => {
   const { triggerId } = c.req.param();
   const userId = decodeUserIdFromPath(c.req.param('userId'));
   const namespace = `user/${userId}`;
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   return handleWebhookCapture(c, doKey, namespace, triggerId);
 });
@@ -29,7 +30,7 @@ inbound.all('/user/:userId/:triggerId', async c => {
 inbound.all('/org/:orgId/:triggerId', async c => {
   const { orgId, triggerId } = c.req.param();
   const namespace = `org/${orgId}`;
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   return handleWebhookCapture(c, doKey, namespace, triggerId);
 });
@@ -85,7 +86,7 @@ async function handleWebhookCapture(
 
   // Address the Durable Object only after the public request has passed every local check,
   // including the body bound. TriggerDO.captureRequest validates trigger state and webhook auth.
-  const stub = c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
+  const stub = getTriggerDOStub(c.env, doKey);
 
   const headers: Record<string, string> = {};
   c.req.raw.headers.forEach((value, key) => {
@@ -163,10 +164,6 @@ async function isRateLimited(env: Env, address: string, doKey: string): Promise<
   if (!sender.success) return true;
   const trigger = await env.INBOUND_TRIGGER_RATE_LIMITER.limit({ key: `${address}|${doKey}` });
   return !trigger.success;
-}
-
-function buildDOKey(namespace: string, triggerId: string): string {
-  return `${namespace}/${triggerId}`;
 }
 
 function isUnsupportedContentType(contentType: string): boolean {

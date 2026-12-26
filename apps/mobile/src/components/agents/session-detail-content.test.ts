@@ -113,18 +113,19 @@ import {
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const managerSlot = vi.hoisted(() => ({ current: null as SessionManager | null }));
-// The open-settle state the screen would derive from its list's measurements.
+// The open-settle verdict the mocked host hook reports for the transcript list.
 // `true` is the settled open these cases describe; a test that needs the
-// still-measuring window sets it to `false`, and `null` models a list that
-// never settles by measurement (the state stays settled).
+// still-measuring window sets it to `false`. The hook owns the timing —
+// including the cap that reveals a list that never reports measurements — and
+// the list's mounted tests exercise that.
 const openSettledReport = vi.hoisted(() => {
-  let value: boolean | null = true;
+  let value = true;
   const listeners = new Set<() => void>();
   return {
     get value() {
       return value;
     },
-    set value(next: boolean | null) {
+    set value(next: boolean) {
       value = next;
       for (const listener of listeners) {
         listener();
@@ -138,6 +139,9 @@ const openSettledReport = vi.hoisted(() => {
     },
   };
 });
+// The `visible` flag the screen hands the open-settle hook, so a case can
+// assert the hook stays settled while the body is not the mounted list.
+const openSettleVisible = vi.hoisted(() => ({ current: true }));
 // The props the host hands the transcript list, so the bottom inset it reserves
 // for the composer's growth is readable even though the stub renders nothing.
 const listPropsSlot = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -491,12 +495,13 @@ vi.mock('@/components/agents/use-session-list-open-settle', async importOriginal
     // verdict follows the test-controlled report so the chrome assertions stay
     // deterministic without waiting on the quiet window.
     useSessionListOpenSettleState: ({ visible = true }: { visible?: boolean }) => {
+      openSettleVisible.current = visible;
       const report = useSyncExternalStore(
         listener => openSettledReport.subscribe(listener),
         () => openSettledReport.value
       );
       return {
-        openSettled: !visible || report === null ? true : report,
+        openSettled: !visible || report,
         reportContentSizeChange: () => undefined,
         reportListLayout: () => undefined,
       };
@@ -1093,6 +1098,7 @@ beforeEach(() => {
   currentUserId.value = 'test-user';
   sessionConfigSync.currentModel = '';
   openSettledReport.value = true;
+  openSettleVisible.current = true;
   connectionHealth.isConnected = true;
   connectionHealth.reconnectExhausted = false;
   connectionHealth.retryConnection.mockClear();
@@ -5786,6 +5792,39 @@ describe('SessionDetailContent transcript entrance', () => {
   });
 });
 
+describe('SessionDetailContent transcript open settle', () => {
+  it('keeps the host open-settle state unmeasuring until the list actually mounts', async () => {
+    // A running preparation attempt gives the transcript an item before the
+    // first page arrives, so the view resolves to `list` while the loading
+    // skeleton still owns the body. The hook must not see the list as visible
+    // there: its cap could otherwise fire before any list exists and reveal the
+    // rows immediately once the list does mount.
+    openSettledReport.value = false;
+    const view = await mountDetails(null);
+    const runningAttempt: PreparationAttempt = {
+      id: 'attempt-running-open',
+      triggerMessageId: 'msg-orphan-running',
+      status: 'running',
+      startedAt: 0,
+      revision: 1,
+      steps: [],
+    };
+    act(() => {
+      view.store.set<readonly PreparationAttempt[], [readonly PreparationAttempt[]], unknown>(
+        view.manager.atoms.preparationAttempts,
+        [runningAttempt]
+      );
+    });
+
+    expect(view.renderer.root.findAllByType(SessionSkeletonMessages)).toHaveLength(1);
+    expect(openSettleVisible.current).toBe(false);
+
+    await view.respond(ROOT_ID, [childMessage(ROOT_ID, 'shown row')]);
+    expect(view.renderer.root.findAllByType(SessionMessageList)).toHaveLength(1);
+    expect(openSettleVisible.current).toBe(true);
+  });
+});
+
 describe('SessionDetailContent last-opened record', () => {
   it('records the viewed session when the identity resolves after the first render', async () => {
     // A cold start: the session renders before `user.getMe` answers, so the
@@ -6369,18 +6408,6 @@ describe('session detail read-only composer', () => {
       i18n.t('agentChat.session.readOnly')
     );
     expect(metrics.findAll(node => Object.is(node.type, 'Skeleton'))).toHaveLength(0);
-  });
-
-  it('keeps the footer live when the mounted list never reports its open state', async () => {
-    openSettledReport.value = null;
-    const view = await mountDetails([childMessage(ROOT_ID, 'shown row')]);
-
-    // A list that stays silent must not leave the bottom slot in its reserve:
-    // the session's own footer replaces the placeholder.
-    expect(view.renderer.root.findAllByType(SessionReadOnlyFooterPlaceholder)).toHaveLength(0);
-    expect(renderedTextOutsideSheet(view.renderer.root)).toContain(
-      i18n.t('agentChat.session.readOnly')
-    );
   });
 
   it('replaces the composer on an empty read-only transcript too', async () => {

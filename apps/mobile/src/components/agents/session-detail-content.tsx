@@ -1491,23 +1491,13 @@ export function SessionDetailContent({
     }
   }, [transcriptView, isLoadingOlderMessages, manager]);
 
-  // The transcript's open gate holds its rows back until their position is
-  // final and paints the skeleton in the meantime. The same verdict decides the
-  // chrome around the transcript: a finished footer, composer, or header pill
-  // beside a loading body is the screen showing two states at once. Owning the
-  // state here lets the gate and that chrome switch in the same commit instead
-  // of one update behind. It resets per session and whenever the list becomes
-  // visible, and stays settled while no list is rendered.
+  // Resolving the open mode here keeps the host-owned settle state and the list
+  // reading the same decision; the state itself is created below, once the
+  // render gates that decide whether the list is mounted are known.
   const transcriptOpenMode = useMemo(
     () => resolveSessionMessageListOpenMode(resumeAnchor, transcript, hasOlderMessages),
     [resumeAnchor, transcript, hasOlderMessages]
   );
-  const transcriptOpenSettle = useSessionListOpenSettleState({
-    sessionId,
-    followTailAtMount: transcriptOpenMode.followTailAtMount,
-    visible: transcriptView === 'list',
-  });
-  const transcriptOpenSettled = transcriptOpenSettle.openSettled;
 
   // Render-phase state adjustment: hold queued ids across queue → dequeue
   // transitions while streaming so the badge row never unmounts and bubble
@@ -2278,6 +2268,27 @@ export function SessionDetailContent({
     terminalRetryPending && messages.length === 0 && !hasFailedPreparation
       ? (terminalError ?? terminalRetry.error)
       : terminalError;
+  // The transcript's open gate holds its rows back until their position is
+  // final and paints the skeleton in the meantime. The same verdict decides the
+  // chrome around the transcript: a finished footer, composer, or header pill
+  // beside a loading body is the screen showing two states at once. Owning the
+  // state here lets the gate and that chrome switch in the same commit instead
+  // of one update behind. It only counts the list as visible when renderContent
+  // actually reaches <SessionMessageList>; while a terminal error, the slow
+  // card, the loading skeleton, or older-page loading owns the body the state
+  // stays settled and clears its timers, so its cap cannot fire before a list
+  // exists. It resets per session and whenever the list becomes visible.
+  const showsTranscriptList =
+    transcriptView === 'list' &&
+    shownTerminalError === null &&
+    sessionLoadPhase !== 'slow' &&
+    !shouldBlockMessages;
+  const transcriptOpenSettle = useSessionListOpenSettleState({
+    sessionId,
+    followTailAtMount: transcriptOpenMode.followTailAtMount,
+    visible: showsTranscriptList,
+  });
+  const transcriptOpenSettled = transcriptOpenSettle.openSettled;
   const handleTerminalRetry = (failure: SessionTerminalError): void => {
     if (terminalRetryPending) {
       return;
@@ -2441,7 +2452,7 @@ export function SessionDetailContent({
   // pill's value slots and the bottom slot — keeps its loading shape until the
   // body is painted. A failure, an agent status, or a pending ask is the
   // session speaking, and each keeps the chrome it already has.
-  const transcriptRowsHidden = transcriptView === 'list' && !transcriptOpenSettled;
+  const transcriptRowsHidden = showsTranscriptList && !transcriptOpenSettled;
   const isSessionChromePending =
     (shouldShowLoading || transcriptView === 'older-loading' || transcriptRowsHidden) &&
     terminalError === null &&

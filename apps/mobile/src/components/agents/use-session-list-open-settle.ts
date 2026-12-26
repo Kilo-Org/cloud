@@ -39,7 +39,7 @@ export type SessionListOpenSettleState = Readonly<{
   reportListLayout: (height: number) => void;
 }>;
 
-export type SessionMessageListOpenMode = Readonly<{
+type SessionMessageListOpenMode = Readonly<{
   /** The trimmed `?at=` anchor the list resumes on, or null when anchored off. */
   resumeAnchor: string | null;
   /** Whether this open follows the newest row (the tail) rather than an anchor. */

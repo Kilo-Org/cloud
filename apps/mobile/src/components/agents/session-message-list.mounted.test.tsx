@@ -362,6 +362,19 @@ describe('SessionMessageList host-owned open settle', () => {
     expect(state.current?.openSettled).toBe(true);
     expect(skeletonCount(renderer)).toBe(0);
   });
+
+  it('settles the host state at the cap when the list never reports a measurement', () => {
+    vi.useFakeTimers();
+    const { renderer, state } = mountHosted(true);
+    expect(state.current?.openSettled).toBe(false);
+    expect(skeletonCount(renderer)).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(state.current?.openSettled).toBe(true);
+    expect(skeletonCount(renderer)).toBe(0);
+  });
 });
 
 describe('SessionMessageList older-page auto-scroll', () => {

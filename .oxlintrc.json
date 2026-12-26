@@ -604,7 +604,11 @@
       // fractional values with .int() before reaching SQL LIMIT/OFFSET bounds.
       // End-of-life kiloclaw router files are excluded because repository
       // tooling may not edit them.
-      "files": ["apps/web/src/routers/**/*.ts", "packages/*/src/**/*.ts", "services/*/src/**/*.ts"],
+      "files": [
+        "apps/web/src/routers/**/*.ts",
+        "packages/*/src/**/*.ts",
+        "services/**/src/**/*.ts"
+      ],
       "excludeFiles": [
         "apps/web/src/routers/admin-kiloclaw-instances-router.ts",
         "apps/web/src/routers/admin-kiloclaw-versions-router.ts",

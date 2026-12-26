@@ -66,7 +66,7 @@ test('reports bounded pagination schemas that omit .int()', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 16);
+  assert.equal(expected.length, 26);
   assert.equal(exitCode, 1);
 });
 

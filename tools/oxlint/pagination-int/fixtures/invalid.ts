@@ -1,6 +1,8 @@
 import * as z from 'zod';
 
 const limitSchema = z.number().min(1).max(50);
+const limitKey = 'limit';
+const useOther = false;
 
 export const direct = z.object({
   limit: z.number().min(1).max(50).default(20), // reported
@@ -27,8 +29,38 @@ export const coerced = z.object({
 
 export const computed = z.object({
   ['limit']: z.number().min(1), // reported
+  [limitKey]: z.number().min(1), // reported
 });
 
 export const referenced = z.object({
   limit: limitSchema.optional(), // reported
+});
+
+export const piped = z.object({
+  limit: z.coerce.number().pipe(z.number().min(1).max(50)), // reported
+  pageSize: z.number().min(1).pipe(z.number().max(50)).max(100), // reported
+});
+
+export const wrapped = z.object({
+  limit: z.optional(z.number().min(1).max(50)), // reported
+  pageSize: z.default(z.number().min(1).max(50), 20), // reported
+});
+
+export const conditional = z.object({
+  limit: useOther ? z.number().int().min(1) : z.number().min(1).max(50), // reported
+  offset: z.number().min(1) ?? z.number().min(0), // reported
+});
+
+export const sequence = z.object({
+  page: (z.number().int(), z.number().min(1)), // reported
+});
+
+let assigned: z.ZodNumber;
+assigned = z.number().min(1).max(50);
+export const assignedSchema = z.object({
+  limit: assigned, // reported
+});
+
+export const nested = z.object({
+  limit: z.number().min(1).max(50).describe('page limit'), // reported
 });

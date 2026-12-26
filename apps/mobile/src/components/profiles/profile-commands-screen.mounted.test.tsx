@@ -664,6 +664,42 @@ describe('ProfileCommandsScreen', () => {
     unmount();
   });
 
+  it('replaces a clean draft with a blank row when refreshed server truth arrives', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressButton(renderer.root);
+    expect(findFields(renderer.root)).toHaveLength(2);
+
+    h.query.data = testCommands(['remote edit']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root).map(field => field.props.defaultValue)).toEqual([
+      'remote edit',
+    ]);
+    unmount();
+  });
+
+  it('preserves a dirty edit while advancing its baseline to refreshed server truth', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'draft');
+
+    h.query.data = testCommands(['remote edit']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('draft');
+
+    // Returning to the new server truth is clean against the advanced baseline.
+    changeRowText(renderer.root, 0, 'remote edit');
+    commitRow(renderer.root, 0);
+    expect(h.mutations.setCommands.mutateAsync).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('keeps the rows while a refetch is in flight', async () => {
     h.query.data = testCommands(['pnpm install']);
     h.query.isPending = false;

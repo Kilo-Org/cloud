@@ -1,15 +1,18 @@
-import { type RefObject, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
+import {
+  EMPTY_COMMANDS_DRAFT,
+  readCommandsDraft,
+  updateCommandsDraft,
+} from '@/components/profiles/profile-commands-draft';
 import { nonBlankCommands, sameCommands } from '@/components/profiles/profile-commands-model';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profiles';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 export type ProfileCommandsSaveQueue = Readonly<{
-  /** The list the server confirmed, for refetch reconciliation. */
-  persistedRef: RefObject<string[]>;
   /** True from enqueue until the last queued write settles. */
   isSaving: boolean;
   /** Persist the whole list after any earlier write. */
@@ -20,37 +23,44 @@ export type ProfileCommandsSaveQueue = Readonly<{
  * Serialized whole-list saves for one profile's Setup commands. `setCommands`
  * replaces every command, so overlapping writes could land out of order and
  * resurrect a superseded list; `chainAccountSave` keeps them FIFO per
- * profile and drops the ones still waiting when the account leaves.
+ * profile and drops the ones still waiting when the account leaves. The
+ * canonical draft record owns the baseline these writes advance and roll back.
  */
 export function useProfileCommandsSave({
   profileId,
   organizationId,
-  initialCommands,
+  draftScope,
 }: Readonly<{
   profileId: string;
   organizationId?: string;
-  initialCommands: string[];
+  draftScope: string;
 }>): ProfileCommandsSaveQueue {
   const { t } = useTranslation();
   const { setCommands: saveCommands } = useAgentProfileMutations(organizationId);
-  const persistedRef = useRef(initialCommands);
   const pendingRef = useRef(0);
   const [isSaving, setIsSaving] = useState(false);
   const chainKey = `profile-commands:${organizationId ?? 'personal'}:${profileId}`;
 
-  const send = async (payload: string[]): Promise<boolean> => {
-    // An unchanged payload — a reverted edit, or a moved draft row with no
+  const send = async (nextCommands: string[]): Promise<boolean> => {
+    const current = readCommandsDraft(draftScope, EMPTY_COMMANDS_DRAFT);
+    // An unchanged list — a reverted edit, or a moved draft row with no
     // text — has nothing to send.
-    if (sameCommands(payload, persistedRef.current)) {
+    if (sameCommands(nextCommands, current.baseline)) {
       return true;
     }
-    const previous = persistedRef.current;
-    persistedRef.current = payload;
+    const previous = current.baseline;
+    updateCommandsDraft(draftScope, EMPTY_COMMANDS_DRAFT, draft => ({
+      ...draft,
+      baseline: nextCommands,
+    }));
     try {
-      await saveCommands.mutateAsync({ profileId, commands: payload });
+      await saveCommands.mutateAsync({ profileId, commands: nextCommands });
       return true;
     } catch (error) {
-      persistedRef.current = previous;
+      updateCommandsDraft(draftScope, EMPTY_COMMANDS_DRAFT, draft => ({
+        ...draft,
+        baseline: previous,
+      }));
       if (!hasUsableMessage(error)) {
         toast.error(t('profiles.commandsSaveFailed'));
       }
@@ -58,10 +68,10 @@ export function useProfileCommandsSave({
     }
   };
 
-  const write = async (payload: string[]): Promise<boolean> => {
+  const write = async (nextCommands: string[]): Promise<boolean> => {
     try {
       return await chainAccountSave(chainKey, async () => {
-        const sent = await send(payload);
+        const sent = await send(nextCommands);
         return sent;
       });
     } catch (error) {
@@ -87,5 +97,5 @@ export function useProfileCommandsSave({
     }
   };
 
-  return { persistedRef, isSaving, save };
+  return { isSaving, save };
 }

@@ -512,6 +512,102 @@ describe('ProfileCommandsScreen Back', () => {
     third.unmount();
   });
 
+  it('remounts a saved list cleanly before refetch without sending it again', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const first = await mountScreen();
+    changeRowText(first.renderer.root, 0, 'saved');
+    commitRow(first.renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    await waitFor(() => !h.guard.enabled);
+    first.unmount();
+
+    // The query still holds the pre-save list.
+    const second = await mountScreen();
+    expect(findFields(second.renderer.root)[0]?.props.nativeText).toBe('saved');
+    expect(h.guard.enabled).toBe(false);
+    pressBack(second.renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    second.unmount();
+  });
+
+  it('does not let an already-observed stale refetch roll back the saved baseline', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, queryClient, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'saved');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    await waitFor(() => !h.guard.enabled);
+
+    // A fresh array with the pre-save contents is the snapshot already observed.
+    h.query.data = testCommands(['old']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('saved');
+    expect(h.guard.enabled).toBe(false);
+    pressBack(renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('advances a dirty draft baseline to cached server truth on mount', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const first = await mountScreen();
+    changeRowText(first.renderer.root, 0, 'draft');
+    first.unmount();
+
+    h.query.data = testCommands(['remote']);
+    const second = await mountScreen();
+    expect(findFields(second.renderer.root)[0]?.props.nativeText).toBe('draft');
+    changeRowText(second.renderer.root, 0, 'remote');
+    expect(h.guard.enabled).toBe(false);
+    pressBack(second.renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).not.toHaveBeenCalled();
+    second.unmount();
+  });
+
+  it('restores the previous baseline when a save fails after unmount', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const first = await mountScreen();
+    changeRowText(first.renderer.root, 0, 'draft');
+    commitRow(first.renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    first.unmount();
+
+    const error = new Error('placeholder');
+    error.message = '';
+    await act(async () => {
+      pending.reject(error);
+      await pending.promise.catch(() => undefined);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    h.mutations.setCommands.mutateAsync.mockResolvedValueOnce({ success: true });
+    const second = await mountScreen();
+    expect(findFields(second.renderer.root)[0]?.props.nativeText).toBe('draft');
+    expect(h.guard.enabled).toBe(true);
+    pressBack(second.renderer.root);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 2);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenLastCalledWith({
+      profileId: 'profile-1',
+      commands: ['draft'],
+    });
+    second.unmount();
+  });
+
   it('keeps the screen and retries on the next system back when the save fails', async () => {
     h.query.data = testCommands(['a']);
     h.query.isPending = false;

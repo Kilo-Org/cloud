@@ -1,4 +1,4 @@
-import { isFavoriteOption } from './model-favorites';
+import { isFavoriteOption } from '@kilocode/app-shared/model-variants';
 import type { ModelOption } from './model-option';
 
 export type { ModelOption };

@@ -1,18 +1,12 @@
-/* eslint-disable max-lines -- Favorite-id helpers cover every representation. */
+/* eslint-disable max-lines -- Favorite grouping tests cover every representation. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import type * as FoldForSearch from '@/i18n/fold-for-search';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-import {
-  buildModelPickerRows,
-  canonicalFavoriteId,
-  favoriteKeysForOption,
-  favoriteToggleAction,
-  isFavoriteOption,
-  prepareModelPickerCatalog,
-} from './model-picker-rows';
+import { canonicalFavoriteId } from '@kilocode/app-shared/model-variants';
+import { buildModelPickerRows, prepareModelPickerCatalog } from './model-picker-rows';
 
 const workCount = vi.hoisted(() => ({ foldForSearch: 0 }));
 
@@ -616,134 +610,6 @@ describe('prepareModelPickerCatalog', () => {
       translate.mockRestore();
       upperCase.mockRestore();
     }
-  });
-});
-
-describe('canonicalFavoriteId', () => {
-  it('keys CLI catalog options by provider and model identity, not the opaque id', () => {
-    expect(canonicalFavoriteId(remoteWorkspaceClaude)).toBe(
-      'remote:anthropic-local:shared/model.id'
-    );
-    expect(canonicalFavoriteId(remoteInternalDeployment)).toBe(
-      'remote:custom-openai:shared/model.id'
-    );
-  });
-
-  it('keys Gateway options by their Gateway model id', () => {
-    const gatewayOption: SessionModelOption = {
-      id: 'anthropic/claude-sonnet-4',
-      name: 'Claude Sonnet 4',
-      displayId: 'anthropic/claude-sonnet-4',
-      variants: [],
-      isPreferred: false,
-      showGatewayMetadata: true,
-    };
-    expect(canonicalFavoriteId(gatewayOption)).toBe('anthropic/claude-sonnet-4');
-  });
-
-  it('keeps legacy Gateway options on the Gateway model id shared with Gateway favorites', () => {
-    const legacyOption: SessionModelOption = {
-      id: 'anthropic/claude-sonnet-4',
-      name: 'Claude Sonnet 4',
-      displayId: 'anthropic/claude-sonnet-4',
-      variants: [],
-      isPreferred: false,
-      modelRef: { providerID: 'kilo', modelID: 'anthropic/claude-sonnet-4' },
-      overrideSource: 'legacy-gateway',
-      showGatewayMetadata: true,
-    };
-    expect(canonicalFavoriteId(legacyOption)).toBe('anthropic/claude-sonnet-4');
-  });
-
-  it('keys a Gateway option by its Gateway model id', () => {
-    expect(canonicalFavoriteId(gatewayGpt5)).toBe('openai/gpt-5');
-  });
-
-  it('keys a kilo CLI option by its Gateway model id, not remote:kilo', () => {
-    expect(canonicalFavoriteId(remoteKiloClaude)).toBe('anthropic/claude-sonnet-4');
-  });
-});
-
-describe('isFavoriteOption', () => {
-  it('matches a kilo CLI option by its Gateway id', () => {
-    expect(isFavoriteOption(remoteKiloClaude, new Set(['anthropic/claude-sonnet-4']))).toBe(true);
-  });
-
-  it('matches a kilo CLI option by its remote:kilo alias', () => {
-    expect(
-      isFavoriteOption(remoteKiloClaude, new Set(['remote:kilo:anthropic/claude-sonnet-4']))
-    ).toBe(true);
-  });
-
-  it('matches a Gateway option by its Gateway id', () => {
-    expect(isFavoriteOption(gatewayClaude, new Set(['anthropic/claude-sonnet-4']))).toBe(true);
-  });
-
-  it('matches a Gateway option by its remote:kilo alias', () => {
-    expect(
-      isFavoriteOption(gatewayClaude, new Set(['remote:kilo:anthropic/claude-sonnet-4']))
-    ).toBe(true);
-  });
-
-  it('does not match a Gateway option by an unrelated remote key', () => {
-    expect(isFavoriteOption(gatewayGpt5, new Set(['remote:custom-openai:shared/model.id']))).toBe(
-      false
-    );
-  });
-});
-
-describe('favoriteKeysForOption', () => {
-  it('includes both the Gateway id and the remote:kilo alias for a kilo CLI option', () => {
-    expect(favoriteKeysForOption(remoteKiloClaude).toSorted()).toEqual([
-      'anthropic/claude-sonnet-4',
-      'remote:kilo:anthropic/claude-sonnet-4',
-    ]);
-  });
-
-  it('includes both the Gateway id and the remote:kilo alias for a Gateway option', () => {
-    expect(favoriteKeysForOption(gatewayClaude).toSorted()).toEqual([
-      'anthropic/claude-sonnet-4',
-      'remote:kilo:anthropic/claude-sonnet-4',
-    ]);
-  });
-});
-
-describe('favoriteToggleAction', () => {
-  it('removes only the stored remote:kilo alias', () => {
-    expect(favoriteToggleAction(gatewayClaude, ['remote:kilo:anthropic/claude-sonnet-4'])).toEqual({
-      type: 'remove',
-      models: ['remote:kilo:anthropic/claude-sonnet-4'],
-    });
-  });
-
-  it('removes both stored keys in any order', () => {
-    const action = favoriteToggleAction(gatewayClaude, [
-      'anthropic/claude-sonnet-4',
-      'remote:kilo:anthropic/claude-sonnet-4',
-    ]);
-    expect(action.type).toBe('remove');
-    if (action.type === 'remove') {
-      expect(action.models.toSorted()).toEqual([
-        'anthropic/claude-sonnet-4',
-        'remote:kilo:anthropic/claude-sonnet-4',
-      ]);
-    }
-  });
-
-  it('adds the canonical id for an unstarred kilo CLI option', () => {
-    expect(favoriteToggleAction(remoteKiloClaude, [])).toEqual({
-      type: 'add',
-      model: 'anthropic/claude-sonnet-4',
-    });
-  });
-
-  it('removes a stored non-kilo remote key', () => {
-    expect(
-      favoriteToggleAction(remoteInternalDeployment, ['remote:custom-openai:shared/model.id'])
-    ).toEqual({
-      type: 'remove',
-      models: ['remote:custom-openai:shared/model.id'],
-    });
   });
 });
 

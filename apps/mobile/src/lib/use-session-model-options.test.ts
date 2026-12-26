@@ -7,7 +7,8 @@ import {
   createRemoteModelOverride,
   revalidateLegacyGatewayOverride,
 } from './hooks/use-session-model-options';
-import { buildModelPickerRows, canonicalFavoriteId } from './model-picker-rows';
+import { canonicalFavoriteId } from '@kilocode/app-shared/model-variants';
+import { buildModelPickerRows } from './model-picker-rows';
 import { resolveSessionContextInfo } from './session-context-info';
 
 const gatewayModels = [

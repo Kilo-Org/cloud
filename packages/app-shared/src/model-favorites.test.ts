@@ -1,37 +1,38 @@
-import { describe, expect, it } from '@jest/globals';
-import type { ModelOption } from './model-combobox-options';
+import { describe, expect, it } from 'vitest';
 import {
   canonicalFavoriteId,
   favoriteKeysForOption,
   favoriteToggleAction,
   isFavoriteOption,
+  type FavoriteModelOption,
 } from './model-favorites';
 
-const gatewayClaude: ModelOption = {
+const gatewayClaude: FavoriteModelOption = {
   id: 'anthropic/claude-sonnet-4',
-  name: 'Claude Sonnet 4',
+  modelRef: undefined,
 };
 
-const legacyGatewayClaude: ModelOption = {
+const legacyGatewayClaude: FavoriteModelOption = {
   id: 'anthropic/claude-sonnet-4',
-  name: 'Claude Sonnet 4',
   modelRef: { providerID: 'kilo', modelID: 'anthropic/claude-sonnet-4' },
   overrideSource: 'legacy-gateway',
 };
 
-const kiloCliClaude: ModelOption = {
+const kiloCliClaude: FavoriteModelOption = {
   id: 'remote-model-0',
-  name: 'Claude Sonnet 4',
-  displayId: 'anthropic/claude-sonnet-4',
   modelRef: { providerID: 'kilo', modelID: 'anthropic/claude-sonnet-4' },
   overrideSource: 'cli-catalog',
 };
 
-const remoteWorkspaceClaude: ModelOption = {
+const remoteWorkspaceClaude: FavoriteModelOption = {
   id: 'remote-model-1',
-  name: 'Workspace Claude',
-  displayId: 'shared/model.id',
   modelRef: { providerID: 'anthropic-local', modelID: 'shared/model.id' },
+  overrideSource: 'cli-catalog',
+};
+
+const remoteInternalDeployment: FavoriteModelOption = {
+  id: 'remote-model-2',
+  modelRef: { providerID: 'custom-openai', modelID: 'shared/model.id' },
   overrideSource: 'cli-catalog',
 };
 
@@ -41,7 +42,7 @@ describe('canonicalFavoriteId', () => {
     expect(canonicalFavoriteId(legacyGatewayClaude)).toBe('anthropic/claude-sonnet-4');
   });
 
-  it('keys a kilo CLI option by its Gateway model id, not remote:kilo', () => {
+  it('keys a Kilo CLI option by its Gateway model id, not remote:kilo', () => {
     expect(canonicalFavoriteId(kiloCliClaude)).toBe('anthropic/claude-sonnet-4');
   });
 
@@ -49,11 +50,14 @@ describe('canonicalFavoriteId', () => {
     expect(canonicalFavoriteId(remoteWorkspaceClaude)).toBe(
       'remote:anthropic-local:shared/model.id'
     );
+    expect(canonicalFavoriteId(remoteInternalDeployment)).toBe(
+      'remote:custom-openai:shared/model.id'
+    );
   });
 });
 
 describe('isFavoriteOption', () => {
-  it('matches Gateway and kilo CLI options by the Gateway id or the remote:kilo alias', () => {
+  it('matches Gateway and Kilo CLI options by the Gateway id or the remote:kilo alias', () => {
     for (const option of [gatewayClaude, legacyGatewayClaude, kiloCliClaude]) {
       expect(isFavoriteOption(option, new Set(['anthropic/claude-sonnet-4']))).toBe(true);
       expect(isFavoriteOption(option, new Set(['remote:kilo:anthropic/claude-sonnet-4']))).toBe(
@@ -70,6 +74,9 @@ describe('isFavoriteOption', () => {
     expect(isFavoriteOption(remoteWorkspaceClaude, new Set(['remote:kilo:shared/model.id']))).toBe(
       false
     );
+    expect(
+      isFavoriteOption(remoteWorkspaceClaude, new Set(['remote:custom-openai:shared/model.id']))
+    ).toBe(false);
   });
 
   it('does not match an unrelated stored key', () => {
@@ -83,6 +90,10 @@ describe('favoriteKeysForOption', () => {
       'anthropic/claude-sonnet-4',
       'remote:kilo:anthropic/claude-sonnet-4',
     ]);
+    expect(favoriteKeysForOption(legacyGatewayClaude).sort()).toEqual([
+      'anthropic/claude-sonnet-4',
+      'remote:kilo:anthropic/claude-sonnet-4',
+    ]);
     expect(favoriteKeysForOption(kiloCliClaude).sort()).toEqual([
       'anthropic/claude-sonnet-4',
       'remote:kilo:anthropic/claude-sonnet-4',
@@ -92,6 +103,9 @@ describe('favoriteKeysForOption', () => {
   it('includes only the remote key for other-provider CLI options', () => {
     expect(favoriteKeysForOption(remoteWorkspaceClaude)).toEqual([
       'remote:anthropic-local:shared/model.id',
+    ]);
+    expect(favoriteKeysForOption(remoteInternalDeployment)).toEqual([
+      'remote:custom-openai:shared/model.id',
     ]);
   });
 });
@@ -125,6 +139,15 @@ describe('favoriteToggleAction', () => {
     expect(favoriteToggleAction(gatewayClaude, ['remote:kilo:anthropic/claude-sonnet-4'])).toEqual({
       type: 'remove',
       models: ['remote:kilo:anthropic/claude-sonnet-4'],
+    });
+  });
+
+  it('removes a stored non-Kilo remote key', () => {
+    expect(
+      favoriteToggleAction(remoteInternalDeployment, ['remote:custom-openai:shared/model.id'])
+    ).toEqual({
+      type: 'remove',
+      models: ['remote:custom-openai:shared/model.id'],
     });
   });
 });

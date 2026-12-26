@@ -201,4 +201,53 @@ describe.each(['ios', 'android'])('AnimatedSplashOverlay on %s', os => {
       renderer.unmount();
     });
   });
+
+  it('clears the hide-safety timeout once hideAsync settles', async () => {
+    const renderer = await mountOverlay();
+    const image = findByType(renderer.root, 'Image')[0];
+    if (!image) {
+      throw new Error('expected one Image host');
+    }
+    act(() => {
+      (image.props.onLoad as () => void)();
+      startup.markStartupComplete('app');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(findByType(renderer.root, 'Image')).toHaveLength(0);
+
+    // Let the logo-waive timer settle too, so only a leaked hide-safety timer
+    // could still be pending.
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('clears the pending hide-safety timeout on unmount', async () => {
+    vi.mocked(SplashScreen.hideAsync).mockImplementationOnce(() => new Promise(() => undefined));
+    const renderer = await mountOverlay();
+    const image = findByType(renderer.root, 'Image')[0];
+    if (!image) {
+      throw new Error('expected one Image host');
+    }
+    act(() => {
+      (image.props.onLoad as () => void)();
+      startup.markStartupComplete('app');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

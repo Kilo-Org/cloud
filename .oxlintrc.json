@@ -39,6 +39,10 @@
     {
       "name": "no-nested-component",
       "specifier": "./tools/oxlint/no-nested-component/index.ts"
+    },
+    {
+      "name": "web-trpc-error-envelope",
+      "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -330,6 +334,32 @@
       ],
       "rules": {
         "a11y-button-name/require-accessible-name": "error"
+      }
+    },
+    {
+      // Web query error predicates must inspect both flat `data` and serialized
+      // `shape.data` tRPC envelopes, or delegate to getQueryErrorCode().
+      // End-of-life product trees are excluded because repository tooling may
+      // not edit them.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "error"
       }
     },
     {

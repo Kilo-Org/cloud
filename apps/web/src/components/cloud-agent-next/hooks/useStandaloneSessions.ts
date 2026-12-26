@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
   isWorkspaceOpenRunStatus,
   isWorkspaceRunningStatus,
@@ -58,7 +59,7 @@ export function recordPrLinkVerificationAttempt(
 
 export function isRetryablePrLinkError(error: unknown): boolean {
   if (error instanceof TRPCClientError) {
-    const code: unknown = error.data?.code;
+    const code: unknown = getQueryErrorCode(error);
     if (typeof code === 'string') return RETRYABLE_PR_LINK_ERROR_CODES.has(code);
     return code === undefined && error.cause instanceof TypeError;
   }
@@ -75,7 +76,7 @@ export function isRetryablePrLinkError(error: unknown): boolean {
 }
 
 export function isThrottledPrLinkError(error: unknown): boolean {
-  if (error instanceof TRPCClientError) return error.data?.code === 'TOO_MANY_REQUESTS';
+  if (error instanceof TRPCClientError) return getQueryErrorCode(error) === 'TOO_MANY_REQUESTS';
   if (error !== null && typeof error === 'object') {
     if ((error as { code?: unknown }).code === 'TOO_MANY_REQUESTS') return true;
     const data = (error as { data?: unknown }).data;

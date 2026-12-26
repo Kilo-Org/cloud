@@ -135,6 +135,39 @@ describe('buildWorktreeKiloEnvironment platform names', () => {
   });
 });
 
+describe('buildWorktreeKiloEnvironment repository selection', () => {
+  it('strips repository selection git variables from profile and inherited env', () => {
+    const repositoryEnv = {
+      GIT_DIR: '/workspace/other/.git',
+      GIT_WORK_TREE: '/workspace/other',
+      GIT_INDEX_FILE: '/workspace/other/.git/index',
+      GIT_COMMON_DIR: '/workspace/other/.git',
+      GIT_OBJECT_DIRECTORY: '/workspace/other/.git/objects',
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: '/workspace/other/.git/objects',
+      GIT_EXEC_PATH: '/workspace/other/libexec/git-core',
+      GIT_PREFIX: 'nested/',
+      GIT_NAMESPACE: 'other',
+      GIT_TEMPLATE_DIR: '/workspace/other/templates',
+      GIT_CEILING_DIRECTORIES: '/workspace/other',
+      GIT_DISCOVERY_ACROSS_FILESYSTEM: '1',
+      GIT_SHALLOW_FILE: '/workspace/other/.git/shallow',
+    };
+    const env = buildWorktreeKiloEnvironment(
+      '/workspace/a',
+      '/home/worktree-a',
+      kilo(),
+      { ...repositoryEnv, SAFE_PROFILE_VAR: 'allowed' },
+      { ...repositoryEnv, INHERITED_SAFE: 'kept' }
+    );
+
+    expect(env.SAFE_PROFILE_VAR).toBe('allowed');
+    expect(env.INHERITED_SAFE).toBe('kept');
+    for (const key of Object.keys(repositoryEnv)) {
+      expect(env).not.toHaveProperty(key);
+    }
+  });
+});
+
 describe('buildWorktreeKiloEnvironment launch proxy', () => {
   it('keeps a proxy without credentials and drops one that carries them', () => {
     // Built at runtime so a secret scanner does not read it as a credential URL.

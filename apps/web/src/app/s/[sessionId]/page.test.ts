@@ -84,6 +84,9 @@ describe('SharedSessionPage', () => {
         },
       ],
       transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(
@@ -119,6 +122,9 @@ describe('SharedSessionPage', () => {
       },
       messages: [],
       transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(
@@ -143,6 +149,9 @@ describe('SharedSessionPage', () => {
       },
       messages: [],
       transcriptUnavailable: true,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(
@@ -166,6 +175,9 @@ describe('SharedSessionPage', () => {
       },
       messages: [],
       transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(
@@ -188,6 +200,9 @@ describe('SharedSessionPage', () => {
       },
       messages: [],
       transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(
@@ -209,6 +224,9 @@ describe('SharedSessionPage', () => {
       },
       messages: [],
       transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
     });
 
     const html = renderToStaticMarkup(

@@ -1,6 +1,8 @@
-import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
 import { z } from 'zod';
-import { hasCanonicalEncryptedValueFormat } from './github-session-capability.js';
+import {
+  decodeCapabilityEnvelope,
+  encodeCapabilityEnvelope,
+} from './lib/session-capability-envelope.js';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import {
   GitLabCapabilityCredentialSourceSchema,
@@ -215,49 +217,28 @@ export class GitLabSessionCapabilityCodec {
       throw new GitLabSessionCapabilityError('capability_configuration_error');
     }
     const issuedAt = Date.now();
-    const parsed = GitLabSessionCapabilityClaimsSchema.safeParse({
-      purpose: CAPABILITY_PURPOSE,
-      version: 2,
-      ...subject,
-      issuedAt,
-      expiresAt: issuedAt + MAX_GITLAB_SCM_SESSION_CAPABILITY_LIFETIME_MS,
+    return encodeCapabilityEnvelope({
+      prefix: BOUND_CAPABILITY_PREFIX,
+      claims: {
+        purpose: CAPABILITY_PURPOSE,
+        version: 2,
+        ...subject,
+        issuedAt,
+        expiresAt: issuedAt + MAX_GITLAB_SCM_SESSION_CAPABILITY_LIFETIME_MS,
+      },
+      claimsSchema: GitLabSessionCapabilityClaimsSchema,
+      createError: reason => new GitLabSessionCapabilityError(reason),
+      encryptionKey: this.encryptionKey,
     });
-    if (!parsed.success) throw new GitLabSessionCapabilityError('invalid_capability');
-    try {
-      return `${BOUND_CAPABILITY_PREFIX}${encryptWithSymmetricKey(JSON.stringify(parsed.data), this.encryptionKey)}`;
-    } catch {
-      throw new GitLabSessionCapabilityError('capability_configuration_error');
-    }
   }
 
   decode(capability: string): GitLabSessionCapabilityClaims {
-    if (!capability.startsWith(BOUND_CAPABILITY_PREFIX)) {
-      throw new GitLabSessionCapabilityError('invalid_capability');
-    }
-
-    const encrypted = capability.slice(BOUND_CAPABILITY_PREFIX.length);
-    if (!hasCanonicalEncryptedValueFormat(encrypted)) {
-      throw new GitLabSessionCapabilityError('invalid_capability');
-    }
-    let serialized: string;
-    try {
-      serialized = decryptWithSymmetricKey(encrypted, this.encryptionKey);
-    } catch {
-      throw new GitLabSessionCapabilityError('invalid_capability');
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(serialized);
-    } catch {
-      throw new GitLabSessionCapabilityError('invalid_capability');
-    }
-    const parsed = GitLabSessionCapabilityClaimsSchema.safeParse(value);
-    if (!parsed.success) {
-      throw new GitLabSessionCapabilityError('invalid_capability');
-    }
-    if (parsed.data.expiresAt <= Date.now()) {
-      throw new GitLabSessionCapabilityError('expired_capability');
-    }
-    return parsed.data;
+    return decodeCapabilityEnvelope({
+      capability,
+      prefix: BOUND_CAPABILITY_PREFIX,
+      claimsSchema: GitLabSessionCapabilityClaimsSchema,
+      createError: reason => new GitLabSessionCapabilityError(reason),
+      encryptionKey: this.encryptionKey,
+    });
   }
 }

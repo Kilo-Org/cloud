@@ -1,4 +1,12 @@
-import { KiloPassTier } from './purchase-presentation';
+import { KiloPassCadence, KiloPassTier } from './kilo-pass-literals';
+
+export {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KiloPassCadence,
+  type KiloPassCadenceValue,
+  type KiloPassPurchaseKind,
+} from './kilo-pass-literals';
 
 export type KiloPassTierConfig = {
   displayName: string;
@@ -39,11 +47,6 @@ export const KILO_PASS_TIER_CONFIG = {
 
 export const getKiloPassTierDisplayName = (tier: KiloPassTier): string =>
   KILO_PASS_TIER_CONFIG[tier].displayName;
-
-export enum KiloPassCadence {
-  Monthly = 'monthly',
-  Yearly = 'yearly',
-}
 
 export const KILO_PASS_ORDERED_TIERS: readonly KiloPassTier[] = Object.freeze(
   (Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[]).sort(

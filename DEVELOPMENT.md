@@ -431,7 +431,6 @@ pnpm --filter web exec env NODE_ENV=test jest --runInBand \
   ../../packages/web-shared/src/lib/creditAdjustments.test.ts \
   ../../packages/web-shared/src/lib/organizations/organization-usage.test.ts \
   src/tests/profile-balance.test.ts \
-  src/lib/recomputeNextCreditExpiration.test.ts \
   src/routers/organizations/organization-router.test.ts
 ```
 

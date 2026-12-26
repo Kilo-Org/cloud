@@ -3,6 +3,7 @@ import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
+import { type PasskeyManagementOperation } from '@kilocode/app-shared/auth';
 
 import { passkeysSupported, registerPasskey } from '@/lib/auth/passkey-client';
 import {
@@ -209,7 +210,7 @@ export function usePasskeyManagement(options: {
    * never mint is not fixable from here, so it is said instead.
    */
   const reopenVerification = (
-    operation: 'enroll' | 'rename' | 'remove',
+    operation: PasskeyManagementOperation,
     retry: (authorization: string) => void,
     refusal: 'required' | 'invalid' | 'device'
   ) => {

@@ -1,3 +1,13 @@
+export {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KILO_PASS_TIERS,
+  KiloPassCadence,
+  KiloPassTier,
+  type KiloPassCadenceValue,
+  type KiloPassPurchaseKind,
+  type KiloPassTierValue,
+} from './kilo-pass-literals';
 export * from './purchase-presentation';
 export * from './kilo-pass-org';
 export * from './kilo-pass-tiers';

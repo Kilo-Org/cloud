@@ -209,18 +209,17 @@ describe('createAwsKmsClient (simulated KMS responses)', () => {
     let requestSignal: AbortSignal | undefined;
     const fetch = async (request: Request): Promise<Response> => {
       requestSignal = request.signal;
-      await new Promise<never>((_, reject) => {
+      return await new Promise<Response>((_, reject) => {
         request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
           once: true,
         });
+        controller.abort();
       });
-      return Response.json({});
     };
     const client = createAwsKmsClient({ credentials: CREDENTIALS, fetch });
     const pending = client.signEd25519(KEY_ARN, new Uint8Array([1]), {
       signal: controller.signal,
     });
-    setTimeout(() => controller.abort(), 10);
     await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
     expect(requestSignal?.aborted).toBe(true);
   });

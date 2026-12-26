@@ -3,20 +3,16 @@ import {
   PreferredProviderOrderConfigSchema,
   type PreferredProviderOrderConfig,
 } from '@kilocode/db/schema-types';
-import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
+import { selectGatewayConfigRow } from '@kilocode/web-shared/lib/ai-gateway/select-gateway-config-row';
 
 /** Throws on an invalid stored config, so the cached getter keeps its last valid value. */
 export async function readPreferredProviderOrderConfig(): Promise<PreferredProviderOrderConfig> {
-  const [row] = await readDb
-    .select({ config: ai_gateway_config.preferred_provider_order })
-    .from(ai_gateway_config)
-    .where(eq(ai_gateway_config.id, 1))
-    .limit(1);
-  if (!row?.config) return EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG;
-  return PreferredProviderOrderConfigSchema.parse(row.config);
+  const config = await selectGatewayConfigRow(readDb, ai_gateway_config.preferred_provider_order);
+  if (!config) return EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG;
+  return PreferredProviderOrderConfigSchema.parse(config);
 }
 
 export const getPreferredProviderOrderConfig = createCachedFetch(

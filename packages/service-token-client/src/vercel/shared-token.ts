@@ -495,15 +495,19 @@ export class SharedExchangedToken {
     });
   }
 
-  private async readRefusedMarker(key: string): Promise<boolean> {
+  private async readCacheWithinDeadline(key: string): Promise<unknown> {
     const bound = Promise.withResolvers<null>();
     const timer = setTimeout(() => bound.resolve(null), this.settings.deadlineMs);
-    const lookup = this.cache.get(`${key}:refused`).catch(() => null);
+    const lookup = this.cache.get(key).catch(() => null);
     try {
-      return isRefused(await Promise.race([lookup, bound.promise]));
+      return await Promise.race([lookup, bound.promise]);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async readRefusedMarker(key: string): Promise<boolean> {
+    return isRefused(await this.readCacheWithinDeadline(`${key}:refused`));
   }
 
   /**
@@ -649,14 +653,7 @@ export class SharedExchangedToken {
     if (memoryOnly || this.dropped.has(plainKey)) return false;
     const key = await this.cacheKeyFor(issuer, deployment, audience);
     const version = this.keyVersion.get(plainKey) ?? 0;
-    const bound = Promise.withResolvers<unknown>();
-    const timer = setTimeout(() => bound.resolve(null), this.settings.deadlineMs);
-    let value: unknown;
-    try {
-      value = await Promise.race([this.cache.get(key).catch(() => null), bound.promise]);
-    } finally {
-      clearTimeout(timer);
-    }
+    const value = await this.readCacheWithinDeadline(key);
     if ((this.keyVersion.get(plainKey) ?? 0) !== version) return false;
     const entry = asEntry(value, deployment, audience, issuer);
     const expSeconds = Math.floor(this.clock.now() / 1000);

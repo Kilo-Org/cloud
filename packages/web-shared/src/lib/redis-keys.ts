@@ -21,8 +21,6 @@ export const LEGACY_BLACKLIST_DOMAINS_UPDATED_AT_REDIS_KEY = redisKey(
   'admin:blacklisted-domains:updated-at'
 );
 
-export const posthogQueryRedisKey = (name: string) => redisKey(`posthog-query:${name}`);
-
 export const codingPlanUsageRedisKey = (input: {
   userId: string;
   subscriptionId: string;

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import * as z from 'zod';
+import { AdmissionChallengeRequestSchema } from '@kilocode/app-shared/auth';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isDeclaredCrossOriginSubmission } from '@/lib/auth/same-origin';
@@ -43,7 +43,7 @@ export const POST = withRestTiming(
       }
       throw error;
     }
-    const validation = z.object({ platform: z.enum(['ios', 'android']) }).safeParse(body);
+    const validation = AdmissionChallengeRequestSchema.safeParse(body);
 
     if (!validation.success) {
       return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });

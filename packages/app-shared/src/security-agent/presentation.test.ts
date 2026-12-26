@@ -597,45 +597,35 @@ describe('getFindingSourceLabel', () => {
   });
 });
 
-// Ported from FindingDetailDialog.tsx:985 (getAnalysisPresentation) — a
-// single title/description/tone/icon object per analysis state instead of
-// the web hero/summary/action/steps narrative (Task 7 owns action buttons).
+// Ported from FindingDetailDialog.tsx:985 (getAnalysisPresentation) — the
+// visual fields per analysis state; each surface supplies its own copy.
 describe('getSecurityAnalysisDetailPresentation', () => {
   it('presents queued analysis', () => {
-    expect(getSecurityAnalysisDetailPresentation('pending', null, null)).toMatchObject({
-      title: 'Analysis queued',
+    expect(getSecurityAnalysisDetailPresentation('pending', null)).toMatchObject({
       tone: 'warning',
       icon: 'loader',
+      spinning: true,
     });
   });
 
   it('presents running analysis', () => {
-    expect(getSecurityAnalysisDetailPresentation('running', null, null)).toMatchObject({
-      title: 'Analyzing',
+    expect(getSecurityAnalysisDetailPresentation('running', null)).toMatchObject({
       tone: 'warning',
       icon: 'loader',
+      spinning: true,
     });
   });
 
-  it('presents a failed analysis with the recorded error', () => {
-    expect(
-      getSecurityAnalysisDetailPresentation('failed', null, 'sandbox timed out')
-    ).toMatchObject({
-      title: 'Analysis failed',
+  it('presents a failed analysis', () => {
+    expect(getSecurityAnalysisDetailPresentation('failed', null)).toMatchObject({
       tone: 'danger',
       icon: 'x-circle',
-      description: 'sandbox timed out',
     });
-  });
-
-  it('falls back to a default description when a failure has no recorded error', () => {
-    expect(getSecurityAnalysisDetailPresentation('failed', null, null).description).not.toBe('');
   });
 
   it('presents an extraction failure', () => {
     const analysis = makeAnalysis({ sandboxAnalysis: makeSandbox({ extractionStatus: 'failed' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Needs review',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'eye',
     });
@@ -645,18 +635,15 @@ describe('getSecurityAnalysisDetailPresentation', () => {
     const analysis = makeAnalysis({
       sandboxAnalysis: makeSandbox({ isExploitable: true, summary: 'Reachable from public API' }),
     });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Exploitable',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'danger',
       icon: 'shield-alert',
-      description: 'Reachable from public API',
     });
   });
 
   it('presents ruled-out exploitability', () => {
     const analysis = makeAnalysis({ sandboxAnalysis: makeSandbox({ isExploitable: false }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Unreachable',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'success',
       icon: 'shield-check',
     });
@@ -664,8 +651,7 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents unresolved exploitability', () => {
     const analysis = makeAnalysis({ sandboxAnalysis: makeSandbox({ isExploitable: 'unknown' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Needs review',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'eye',
     });
@@ -673,8 +659,7 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents a safe-to-dismiss triage', () => {
     const analysis = makeAnalysis({ triage: makeTriage({ suggestedAction: 'dismiss' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Safe to dismiss',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'success',
       icon: 'shield-check',
     });
@@ -682,8 +667,7 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents a manual-review triage', () => {
     const analysis = makeAnalysis({ triage: makeTriage({ suggestedAction: 'manual_review' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Needs manual review',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'eye',
     });
@@ -691,24 +675,21 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents a triage requiring codebase analysis', () => {
     const analysis = makeAnalysis({ triage: makeTriage({ suggestedAction: 'analyze_codebase' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Codebase analysis required',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'brain',
     });
   });
 
   it('presents a finished analysis with no outcome', () => {
-    expect(getSecurityAnalysisDetailPresentation('completed', null, null)).toMatchObject({
-      title: 'Analyzed',
+    expect(getSecurityAnalysisDetailPresentation('completed', null)).toMatchObject({
       tone: 'neutral',
       icon: 'shield',
     });
   });
 
   it('presents an unanalyzed finding', () => {
-    expect(getSecurityAnalysisDetailPresentation(null, null, null)).toMatchObject({
-      title: 'Not analyzed',
+    expect(getSecurityAnalysisDetailPresentation(null, null)).toMatchObject({
       tone: 'neutral',
       icon: 'brain',
     });

@@ -157,11 +157,7 @@ export function FindingAnalysisPanel({
   }
 
   const analysisState = getSecurityFindingAnalysisState(analysis.status, analysis.analysis);
-  const presentation = getSecurityAnalysisDetailPresentation(
-    analysis.status,
-    analysis.analysis,
-    analysis.error
-  );
+  const presentation = getSecurityAnalysisDetailPresentation(analysis.status, analysis.analysis);
   const triage = analysis.analysis?.triage;
   const sandbox = analysis.analysis?.sandboxAnalysis;
   const analyzedAt = sandbox ? parseTimestamp(sandbox.analysisAt) : null;

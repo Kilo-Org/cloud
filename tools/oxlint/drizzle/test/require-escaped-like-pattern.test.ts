@@ -60,6 +60,6 @@ test('reports unescaped like and ilike patterns and accepts escaped forms', asyn
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 9);
+  assert.equal(expected.length, 15);
   assert.equal(exitCode, 1);
 });

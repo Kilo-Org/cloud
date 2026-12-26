@@ -209,7 +209,7 @@ function regexInfo(node) {
 }
 
 function isEscapingCharClass(pattern, flags) {
-  if (!flags.includes('g')) return false;
+  if (!flags.includes('g') || flags.includes('y')) return false;
   if (!pattern.startsWith('[') || !pattern.endsWith(']')) return false;
   const content = pattern.slice(1, -1);
   if (!content || content.startsWith('^')) return false;
@@ -341,11 +341,46 @@ const requireEscapedLikePattern = {
       else names.set(name, [value]);
     }
 
+    function collectPatternNames(pattern, names) {
+      const node = unwrapExpression(pattern);
+      if (!node) return;
+      if (node.type === 'Identifier') {
+        names.push(node.name);
+        return;
+      }
+      if (node.type === 'AssignmentPattern') {
+        collectPatternNames(node.left, names);
+        return;
+      }
+      if (node.type === 'RestElement') {
+        collectPatternNames(node.argument, names);
+        return;
+      }
+      if (node.type === 'ObjectPattern') {
+        for (const property of node.properties) {
+          if (property.type === 'RestElement') collectPatternNames(property.argument, names);
+          else collectPatternNames(property.value, names);
+        }
+        return;
+      }
+      if (node.type === 'ArrayPattern') {
+        for (const element of node.elements) {
+          if (element) collectPatternNames(element, names);
+        }
+      }
+    }
+
     function bindVariableDeclarator(node) {
-      if (node.id.type !== 'Identifier' || !node.parent) return;
+      if (!node.parent) return;
       if (node.parent.declare === true) return;
       const isConst = node.parent.kind === 'const';
       const scope = node.parent.kind === 'var' ? varScopeNodeFor(node) : scopeNodeFor(node);
+      if (node.id.type !== 'Identifier') {
+        const names = [];
+        collectPatternNames(node.id, names);
+        for (const name of names) addBinding(scope, name, { type: 'unsafe' });
+        return;
+      }
       if (!isConst || !node.init) {
         addBinding(scope, node.id.name, { type: 'unsafe' });
         return;
@@ -355,9 +390,14 @@ const requireEscapedLikePattern = {
 
     function bindFunctionParams(fn) {
       for (const param of fn.params) {
-        if (param.type !== 'Identifier') continue;
-        const value = safeCallbackParams.has(param) ? { type: 'safe' } : { type: 'unsafe' };
-        addBinding(fn, param.name, value);
+        if (param.type === 'Identifier') {
+          const value = safeCallbackParams.has(param) ? { type: 'safe' } : { type: 'unsafe' };
+          addBinding(fn, param.name, value);
+          continue;
+        }
+        const names = [];
+        collectPatternNames(param, names);
+        for (const name of names) addBinding(fn, name, { type: 'unsafe' });
       }
     }
 
@@ -441,6 +481,12 @@ const requireEscapedLikePattern = {
     return {
       VariableDeclarator(node) {
         bindVariableDeclarator(node);
+      },
+      CatchClause(node) {
+        if (!node.param || !node.body) return;
+        const names = [];
+        collectPatternNames(node.param, names);
+        for (const name of names) addBinding(node.body, name, { type: 'unsafe' });
       },
       FunctionDeclaration(node) {
         functionNodes.push(node);

@@ -301,9 +301,13 @@
         "**/__tests__/**/*.ts",
         "**/__tests__/**/*.tsx",
         "**/test/**/*.ts",
+        "**/test/**/*.tsx",
         "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
       ],
       "rules": {
         "drizzle/require-escaped-like-pattern": "error"

@@ -13,6 +13,10 @@
     },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
+      "name": "unconsumed-fetch-response-body",
+      "specifier": "./tools/oxlint/unconsumed-fetch-response-body/index.ts"
+    },
+    {
       "name": "new-tab-noopener",
       "specifier": "./tools/oxlint/new-tab-noopener/index.ts"
     },
@@ -303,8 +307,10 @@
       }
     },
     {
-      // Outbound fetch calls in the git-token-service must carry an unconditional
-      // abort deadline signal so an unresponsive upstream cannot hang the Worker.
+      // Early exits after awaiting a fetch response must cancel, consume, or pass
+      // along the response body so streamed bodies are not leaked. Outbound fetch
+      // calls here must also carry an unconditional abort deadline signal so an
+      // unresponsive upstream cannot hang the Worker.
       "files": ["services/git-token-service/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
@@ -317,7 +323,8 @@
         "**/*-fixture.ts"
       ],
       "rules": {
-        "service-fetch-deadline/require-abort-deadline": "error"
+        "service-fetch-deadline/require-abort-deadline": "error",
+        "unconsumed-fetch-response-body/require-body-cancel-on-early-exit": "error"
       }
     },
     {

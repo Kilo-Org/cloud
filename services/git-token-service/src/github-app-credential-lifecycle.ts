@@ -874,11 +874,19 @@ export class GitHubAppCredentialLifecycle {
         signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
       }
     );
-    if (response.ok || response.status === 404) return 'revoked';
-    if (response.status === 401 || response.status === 403 || response.status === 422) {
-      return 'token_invalid';
+    try {
+      if (response.ok || response.status === 404) return 'revoked';
+      if (response.status === 401 || response.status === 403 || response.status === 422) {
+        return 'token_invalid';
+      }
+      throw new Error(`GitHub authorization revocation failed (${response.status})`);
+    } finally {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // A failed body cancellation must not change the revocation outcome.
+      }
     }
-    throw new Error(`GitHub authorization revocation failed (${response.status})`);
   }
 
   /**

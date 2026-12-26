@@ -335,12 +335,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           return { selected: false, reason: 'insufficient_user_access' };
         }
         if (response.status === 401) {
-          await this.revokeCurrentGeneration(db, authorization, 'github_token_rejected');
           try {
             await response.body?.cancel();
           } catch {
             // A failed body cancellation must not change the revocation outcome.
           }
+          await this.revokeCurrentGeneration(db, authorization, 'github_token_rejected');
           return { selected: false, reason: 'revoked' };
         }
         if (response.status !== 200) {

@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "unconsumed-fetch-response-body", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "unconsumed-fetch-response-body/require-body-cancel-on-early-exit": "error"
+  }
+}

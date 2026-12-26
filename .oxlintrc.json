@@ -10,6 +10,10 @@
     {
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
+    },
+    {
+      "name": "unconsumed-fetch-response-body",
+      "specifier": "./tools/oxlint/unconsumed-fetch-response-body/index.ts"
     }
   ],
   "options": {
@@ -245,6 +249,24 @@
       ],
       "rules": {
         "cloned-upstream-response/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Early exits after awaiting a fetch response must cancel, consume, or pass
+      // along the response body so streamed bodies are not leaked.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "unconsumed-fetch-response-body/require-body-cancel-on-early-exit": "error"
       }
     },
     {

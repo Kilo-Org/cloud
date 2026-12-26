@@ -3992,10 +3992,26 @@ test('every workflow service container image is pinned to a digest', () => {
   assert.deepEqual(unpinned, [], 'every CI service image must be pinned by @sha256 digest');
 });
 
+const setupSmoke = loadWorkflow(
+  readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
+);
+
+test('setup-smoke covers local sign-in but not unrelated web edits', () => {
+  const matches = path =>
+    setupSmoke.on.pull_request.paths.some(pattern => posix.matchesGlob(path, pattern));
+  for (const path of [
+    'apps/web/tests/setup-smoke/profile.spec.ts',
+    'apps/web/src/app/users/sign_in/page.tsx',
+    'apps/web/src/app/users/continue/ContinueClient.tsx',
+    'packages/web-shared/src/lib/uts-bff/browser-session-config.ts',
+    'services/uts/src/signin/email/routes.ts',
+  ]) {
+    assert.ok(matches(path), path);
+  }
+  assert.equal(matches('apps/web/src/app/admin/page.tsx'), false);
+});
+
 test('setup-smoke isolates issue commenting from PR-executing code', () => {
-  const setupSmoke = loadWorkflow(
-    readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
-  );
   assert.deepEqual(setupSmoke.permissions, { contents: 'read' });
   assert.equal(setupSmoke.jobs['setup-smoke'].permissions, undefined);
   const checkout = setupSmoke.jobs['setup-smoke'].steps.find(step =>

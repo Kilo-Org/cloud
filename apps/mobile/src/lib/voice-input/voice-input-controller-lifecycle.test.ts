@@ -16,12 +16,10 @@ async function isPending<T>(promise: Promise<T>): Promise<boolean> {
 
 function capture<T>(): { items: T[]; push: (value: T) => void } {
   const items: T[] = [];
-  return {
-    items,
-    push: value => {
-      items.push(value);
-    },
+  const push = (value: T): void => {
+    items.push(value);
   };
+  return { items, push };
 }
 
 type Controller = ReturnType<typeof createVoiceInputController>;
@@ -201,7 +199,7 @@ describe('createVoiceInputController - lifecycle', () => {
       await expect(stopPromise).resolves.toBe(true);
       expect(controller.getSnapshot().status).toBe('idle');
     });
-    it('suppresses events and reports only the client error when native.stop emits progress and throws', async () => {
+    it('suppresses events and reports only the client error when native.stop emits lifecycle events and throws', async () => {
       const { harness, controller } = build();
       const drafts = capture<string>();
       const feedback = capture<VoiceInputFeedback>();
@@ -211,14 +209,16 @@ describe('createVoiceInputController - lifecycle', () => {
       harness.mocks.stop = ((): void => {
         harness.emit('start', null);
         harness.emit('transcribing', null);
+        harness.emit('progress', null);
         throw new Error('boom');
       }) as typeof harness.mocks.stop;
-      harness.mocks.abort = ((): void => {
+      harness.mocks.abort.mockImplementation((): void => {
         harness.emitResult('stale', false);
         harness.emit('nomatch', null);
         harness.emit('error', { error: 'aborted', message: 'aborted' });
-      }) as typeof harness.mocks.abort;
+      });
       await expect(controller.stop('A')).resolves.toBe(false);
+      expect(harness.mocks.abort).toHaveBeenCalledTimes(1);
       expect(drafts.items).toEqual([]);
       expect(feedback.items).toEqual([clientErrorFeedback]);
       expect(controller.getSnapshot().status).toBe('idle');

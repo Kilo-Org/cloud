@@ -411,9 +411,13 @@ test('retries a response body that fails in transit once, but not malformed JSON
   });
 
   let recoveredCalls = 0;
+  const pauses = [];
   const recovered = await verifyMainTreeReuse(baseEnv, {
     localTreeSha: () => TREE,
     localCommitTreeSha: () => '',
+    wait: async ms => {
+      pauses.push({ ms, afterCalls: recoveredCalls });
+    },
     fetchImpl: async () => {
       recoveredCalls += 1;
       if (recoveredCalls === 1) return brokenBody();
@@ -422,6 +426,10 @@ test('retries a response body that fails in transit once, but not malformed JSON
   });
   assert.equal(recovered.reused, true);
   assert.equal(recoveredCalls, 2);
+  // One short pause between the failed read and the retry.
+  assert.equal(pauses.length, 1);
+  assert.equal(pauses[0].afterCalls, 1);
+  assert.ok(pauses[0].ms > 0 && pauses[0].ms <= 1000);
 
   let failedCalls = 0;
   const failed = await verifyMainTreeReuse(baseEnv, {

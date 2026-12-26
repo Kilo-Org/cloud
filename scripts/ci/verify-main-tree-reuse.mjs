@@ -12,6 +12,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const TOTAL_DEADLINE_MS = 45_000;
 const MAX_RETRY_AFTER_MS = 5_000;
 const LOCAL_GIT_TIMEOUT_MS = 5_000;
+const RETRY_BACKOFF_MS = 250;
 const SUPPORTED_EVENTS = new Set(['merge_group']);
 const FAILURE_PRIORITY = new Map([
   ['tree_unavailable', 1],
@@ -75,6 +76,16 @@ function responseHeader(response, name) {
 
 async function readJson(url, { token, fetchImpl, now, wait, deadline }) {
   let retried = false;
+  // One retry for a transient failure, after a short pause that never outlives
+  // the deadline. Returns the final failure, or null to try again.
+  const retryTransient = async () => {
+    const left = deadline - now();
+    if (left <= 0) return { ok: false, reason: 'deadline' };
+    if (retried) return { ok: false, reason: 'api_error' };
+    retried = true;
+    await wait(Math.min(RETRY_BACKOFF_MS, left));
+    return null;
+  };
   for (;;) {
     const remaining = deadline - now();
     if (remaining <= 0) return { ok: false, reason: 'deadline' };
@@ -90,9 +101,8 @@ async function readJson(url, { token, fetchImpl, now, wait, deadline }) {
         signal: AbortSignal.timeout(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, remaining))),
       });
     } catch {
-      if (deadline - now() <= 0) return { ok: false, reason: 'deadline' };
-      if (retried) return { ok: false, reason: 'api_error' };
-      retried = true;
+      const failure = await retryTransient();
+      if (failure) return failure;
       continue;
     }
 
@@ -109,8 +119,8 @@ async function readJson(url, { token, fetchImpl, now, wait, deadline }) {
     }
 
     if (response && response.status >= 500 && response.status <= 599) {
-      if (retried) return { ok: false, reason: 'api_error' };
-      retried = true;
+      const failure = await retryTransient();
+      if (failure) return failure;
       continue;
     }
 
@@ -123,9 +133,8 @@ async function readJson(url, { token, fetchImpl, now, wait, deadline }) {
       if (error instanceof SyntaxError) return { ok: false, reason: 'invalid_response' };
       // The body stream failed or timed out: the same transient class as a
       // failed request.
-      if (deadline - now() <= 0) return { ok: false, reason: 'deadline' };
-      if (retried) return { ok: false, reason: 'api_error' };
-      retried = true;
+      const failure = await retryTransient();
+      if (failure) return failure;
       continue;
     }
     return { ok: true, data };

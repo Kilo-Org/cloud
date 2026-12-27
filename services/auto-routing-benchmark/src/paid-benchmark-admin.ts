@@ -1,7 +1,6 @@
 import {
   PaidBenchmarkCaseStatusSchema,
   type AutoRouter,
-  type PaidBenchmarkAdminCase,
   type PaidBenchmarkAdminListResponse,
   type PaidBenchmarkAdminPayer,
   type PaidBenchmarkAdminProgressResponse,
@@ -12,18 +11,12 @@ import { formatError } from './error-log';
 import { drainPaidBillingOutbox, type PaidBillingEnv } from './paid-billing';
 import { deliverPaidCaseCancellations } from './run';
 import {
-  decodeProgressCursor,
-  encodeProgressCursor,
-  liveRequestCaseReasonSql,
-  liveRequestCaseRunJoinSql,
-  liveRequestCaseStatusSql,
-  paidCaseRunId,
   paidCoveragePairsCteSql,
+  paidProgressCaseProjection,
   pausePaidBenchmarkRequestStatements,
-  perCaseUsageCoverageSql,
   readPaidBenchmarkRequest,
+  readPaidProgressSnapshotBatch,
   requestCaseStatusCountsSql,
-  wireCaseReason,
   type PaidBenchmarkRequestRow,
 } from './paid-case-store';
 
@@ -451,29 +444,6 @@ export async function listPaidBenchmarkAdminRequests(
   };
 }
 
-type AdminProgressCaseRow = {
-  engine_identity: string;
-  model: string;
-  variant: string;
-  rep: number;
-  case_id: string;
-  status: PaidBenchmarkAdminCase['status'];
-  covered_by_kilo: number;
-  reason: string | null;
-};
-
-type AdminProgressUsageRow = {
-  engine_identity: string;
-  model: string;
-  variant: string;
-  rep: number;
-  case_id: string;
-  billed: number;
-  billed_microdollars: number;
-  covered: number;
-  covered_microdollars: number;
-};
-
 /**
  * One request plus a page of its case rows, with each case's billed model requests and
  * spend. One D1 batch reads the request row, status counts, case page, per-case usage and
@@ -485,134 +455,45 @@ export async function readPaidBenchmarkAdminProgress(
   db: D1Database,
   input: { requestId: string; cursor?: string; limit?: number }
 ): Promise<PaidBenchmarkAdminProgressResponse> {
-  const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
-  // A malformed cursor on a missing request must still answer `empty` (a 404), not a 500: the
-  // decode error only means something once the request is known to exist.
-  let cursor: ReturnType<typeof decodeProgressCursor> | null = null;
-  if (input.cursor) {
-    try {
-      cursor = decodeProgressCursor(input.cursor);
-    } catch (error) {
-      const exists = await readPaidBenchmarkRequest(db, input.requestId);
-      if (!exists) return { status: 'empty', request: null, cases: [], nextCursor: null };
-      throw error;
-    }
-  }
-  const cursorPredicate = cursor
-    ? `AND (
-        rc.engine_identity > ? OR
-        (rc.engine_identity = ? AND (
-          rc.model > ? OR
-          (rc.model = ? AND (
-            rc.variant > ? OR
-            (rc.variant = ? AND (rc.rep > ? OR (rc.rep = ? AND rc.case_id > ?)))
-          ))
-        ))
-      )`
-    : '';
-  const cursorBindings = cursor
-    ? [
-        cursor[0],
-        cursor[0],
-        cursor[1],
-        cursor[1],
-        cursor[2],
-        cursor[2],
-        cursor[3],
-        cursor[3],
-        cursor[4],
-      ]
-    : [];
-  const liveStatus = liveRequestCaseStatusSql('rc', 'req', 'run');
-  const liveReason = liveRequestCaseReasonSql('rc', 'req', 'run');
-  const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
-  const countsSql = requestCaseStatusCountsSql({ requestFilterSql: 'rc.request_id = ?1' });
-  const batchResults = await db.batch([
-    db
+  const result = await readPaidProgressSnapshotBatch<AdminRequestRow>(db, {
+    requestId: input.requestId,
+    cursor: input.cursor,
+    limit: input.limit,
+    requestStatement: db
       .prepare(`SELECT ${ADMIN_REQUEST_COLUMNS} FROM paid_benchmark_requests WHERE id = ?`)
       .bind(input.requestId),
-    db.prepare(countsSql).bind(input.requestId),
-    db
-      .prepare(
-        `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id,
-          ${liveStatus} AS status, rc.covered_by_kilo, ${liveReason} AS reason
-        FROM paid_benchmark_request_cases AS rc
-        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
-        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
-        WHERE rc.request_id = ? ${cursorPredicate}
-        ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
-      )
-      .bind(input.requestId, ...cursorBindings, limit + 1),
-    db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),
-    db
-      .prepare(
-        `${PAYER_SPLIT_SQL} AND m.pool_request_id = ?
-        GROUP BY m.owner_type, m.owner_id`
-      )
-      .bind(input.requestId),
-    db
-      .prepare(
-        `${PAYER_DETACH_SQL} AND rc.request_id = ?
-        GROUP BY rc.request_id, a.owner_type, a.owner_id`
-      )
-      .bind(input.requestId),
-  ]);
-  const row = batchResults[0]?.results[0] as AdminRequestRow | undefined;
-  if (!row) return { status: 'empty', request: null, cases: [], nextCursor: null };
-  const counts = emptyCounts();
-  const countRows = batchResults[1] as { results: { status: string; count: number }[] } | undefined;
-  for (const entry of countRows?.results ?? []) {
-    applyStatusCount(counts, entry.status, Number(entry.count));
+    extraStatements: [
+      db
+        .prepare(
+          `${PAYER_SPLIT_SQL} AND m.pool_request_id = ?
+          GROUP BY m.owner_type, m.owner_id`
+        )
+        .bind(input.requestId),
+      db
+        .prepare(
+          `${PAYER_DETACH_SQL} AND rc.request_id = ?
+          GROUP BY rc.request_id, a.owner_type, a.owner_id`
+        )
+        .bind(input.requestId),
+    ],
+  });
+  if (result.status === 'empty') {
+    return { status: 'empty', request: null, cases: [], nextCursor: null };
   }
-  const caseRows =
-    (batchResults[2] as { results: AdminProgressCaseRow[] } | undefined)?.results ?? [];
-  const usageRows =
-    (batchResults[3] as { results: AdminProgressUsageRow[] } | undefined)?.results ?? [];
+  const { request: row, summary, extraResults } = result;
   const payerRows =
-    (batchResults[4] as { results: Omit<PayerRow, 'request_id'>[] } | undefined)?.results ?? [];
-  const detachRows = (batchResults[5] as { results: DetachRow[] } | undefined)?.results ?? [];
-  // The aggregate is two indexed branches (own charges, shared Kilo coverage), so a case
-  // can appear twice: merge by case, summing the disjoint counters.
-  const usageByCase = new Map<string, AdminProgressUsageRow>();
-  for (const entry of usageRows) {
-    const id = paidCaseRunId({
-      engineIdentity: entry.engine_identity,
-      model: entry.model,
-      variant: entry.variant,
-      rep: entry.rep,
-      caseId: entry.case_id,
-    });
-    const existing = usageByCase.get(id);
-    if (!existing) {
-      usageByCase.set(id, { ...entry });
-      continue;
-    }
-    existing.billed += Number(entry.billed);
-    existing.billed_microdollars += Number(entry.billed_microdollars);
-    existing.covered += Number(entry.covered);
-    existing.covered_microdollars += Number(entry.covered_microdollars);
-  }
-  let billed = 0;
-  let spend = 0;
-  let covered = 0;
-  let coveredSpend = 0;
-  for (const entry of usageByCase.values()) {
-    billed += Number(entry.billed);
-    spend += Number(entry.billed_microdollars);
-    covered += Number(entry.covered);
-    coveredSpend += Number(entry.covered_microdollars);
-  }
-  const page = caseRows.slice(0, limit);
+    (extraResults[0] as { results: Omit<PayerRow, 'request_id'>[] } | undefined)?.results ?? [];
+  const detachRows = (extraResults[1] as { results: DetachRow[] } | undefined)?.results ?? [];
   return {
     status: row.status,
     request: requestFields(
       row,
-      counts,
+      summary.counts,
       {
-        billed,
-        spend,
-        kilo_covered_requests: covered,
-        kilo_covered_spend: coveredSpend,
+        billed: summary.totals.billed,
+        spend: summary.totals.billedMicrodollars,
+        kilo_covered_requests: summary.totals.covered,
+        kilo_covered_spend: summary.totals.coveredMicrodollars,
       },
       payerRows.map(entry => ({ ...entry, request_id: input.requestId })),
       new Map(
@@ -622,32 +503,22 @@ export async function readPaidBenchmarkAdminProgress(
         ])
       )
     ),
-    cases: page.map(entry => {
-      const id = paidCaseRunId({
-        engineIdentity: entry.engine_identity,
-        model: entry.model,
-        variant: entry.variant,
-        rep: entry.rep,
-        caseId: entry.case_id,
-      });
-      const totals = usageByCase.get(id);
+    cases: summary.page.map(entry => {
+      const projected = paidProgressCaseProjection(entry, summary.usageByCase);
       return {
-        id,
-        model: entry.model,
-        variant: entry.variant === '' ? null : entry.variant,
-        caseId: entry.case_id,
-        repetition: entry.rep,
-        status: entry.status,
-        coveredByKilo: entry.covered_by_kilo === 1 || Number(totals?.covered ?? 0) > 0,
-        billedModelRequests: Number(totals?.billed ?? 0),
-        chargedMicrodollars: Number(totals?.billed_microdollars ?? 0),
-        reason: wireCaseReason(entry.reason),
+        id: projected.id,
+        model: projected.model,
+        variant: projected.variant,
+        caseId: projected.caseId,
+        repetition: projected.repetition,
+        status: projected.status,
+        coveredByKilo: projected.coveredByKilo,
+        billedModelRequests: projected.billedModelRequests,
+        chargedMicrodollars: projected.chargedMicrodollars,
+        reason: projected.reason,
       };
     }),
-    nextCursor:
-      caseRows.length > limit && page.length > 0
-        ? encodeProgressCursor(page[page.length - 1])
-        : null,
+    nextCursor: summary.nextCursor,
   };
 }
 

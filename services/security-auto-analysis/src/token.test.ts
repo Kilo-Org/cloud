@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import type * as InternalServiceTokenAudiences from '@kilocode/worker-utils/internal-service-token-audiences';
+import { describe, expect, it, vi } from 'vitest';
 import {
   generateControlToken,
   generateInternalServiceToken,
@@ -65,6 +66,24 @@ describe('security analysis token issuance', () => {
     });
     expect(decodeJwt(session)).not.toHaveProperty('env');
     expect(decodeJwt(session)).not.toHaveProperty('apiTokenPepper');
+  });
+
+  it('derives the session-ingest lifetime from the canonical audience ceiling', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/worker-utils/internal-service-token-audiences', async importOriginal => ({
+      ...(await importOriginal<typeof InternalServiceTokenAudiences>()),
+      SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS: 1800,
+    }));
+    try {
+      const { generateInternalServiceToken: mint } = await import('./token.js');
+      const session = decodeJwt(await mint(user.id, secret));
+
+      expect(session).toMatchObject({ aud: 'session-ingest' });
+      expect(Number(session.exp) - Number(session.iat)).toBe(1800);
+    } finally {
+      vi.doUnmock('@kilocode/worker-utils/internal-service-token-audiences');
+      vi.resetModules();
+    }
   });
 
   it('includes only the requested organization in modern control assertions', async () => {

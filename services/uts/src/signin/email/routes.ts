@@ -1,3 +1,4 @@
+import { EMAIL_VERIFICATION_CODE_PATTERN } from '@kilocode/app-shared/auth';
 import {
   UTS_AUTHORIZE_PATH,
   UTS_EMAIL_CODE_PATH,
@@ -116,8 +117,6 @@ import { startSso } from '../sso/routes';
  * SHA-256. Every form post must come from the issuer's own pages (`Origin`), so another site
  * cannot sign a visitor into an account it chose.
  */
-
-const CODE_FORMAT = new RegExp(`^\\d{${EMAIL_CODE_DIGITS}}$`);
 
 const EMAIL_COOKIE_PREFIX = '__Host-uts_email_';
 
@@ -524,7 +523,7 @@ export async function handleEmailRequest(
         appSignInHref(environment)
       );
     }
-    if (!CODE_FORMAT.test(code)) {
+    if (!EMAIL_VERIFICATION_CODE_PATTERN.test(code)) {
       // A malformed code keeps the user on this screen to fix it, not back at a fresh sign-in:
       // the form's validated return path keeps its client origin and its way back.
       const returnTo = returnPathOf(form.get('return_to'));

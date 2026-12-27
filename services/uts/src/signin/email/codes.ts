@@ -1,3 +1,4 @@
+import { EMAIL_VERIFICATION_CODE_LENGTH } from '@kilocode/app-shared/auth';
 import { sendLimitAddress } from './address';
 
 /**
@@ -6,7 +7,7 @@ import { sendLimitAddress } from './address';
  * page's form and the mobile app's native endpoint, which send the same message.
  */
 
-export const EMAIL_CODE_DIGITS = 6;
+export const EMAIL_CODE_DIGITS = EMAIL_VERIFICATION_CODE_LENGTH;
 export function newCode(): string {
   const range = 10 ** EMAIL_CODE_DIGITS;
   const limit = Math.floor(2 ** 32 / range) * range; // rejection sampling over 32-bit values

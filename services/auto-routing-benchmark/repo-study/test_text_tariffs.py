@@ -359,6 +359,11 @@ class CompletionHttp(unittest.TestCase):
         self.assertEqual(entered, [])
         self.assertFalse(receipt["dispatch_entered"])
 
+    def test_contract_default_quote_max_age_uses_canonical_constant(self):
+        contract = tariffs.request_contract(self.candidate, CFG, quote_fetched_at=self.candidate["quote_fetched_at"])
+        self.assertEqual(contract["quote_max_age_seconds"], tariffs.QUOTE_MAX_AGE_SECONDS)
+        self.assertEqual(tariffs.QUOTE_MAX_AGE_SECONDS, 7200)
+
     def test_expired_quote_blocks_before_dispatch(self):
         stale = quoted_candidate(fetched_at=time.time() - 100000)
         contract = tariffs.request_contract(stale, CFG, quote_fetched_at=stale["quote_fetched_at"])

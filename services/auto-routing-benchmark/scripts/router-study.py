@@ -28,7 +28,7 @@ from text_tariffs import resolve_variant
 
 
 MANIFEST = "router-study-manifest.json"
-PRICING_MAX_AGE_SECONDS = 7200
+PRICING_MAX_AGE_SECONDS = text_tariffs.QUOTE_MAX_AGE_SECONDS
 LEASE_MARGIN_SECONDS = 600
 SAFE = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 REPO = Path(__file__).resolve().parents[3]

@@ -28,6 +28,7 @@ import {
   SecurityAnalysisCallbackPayloadSchema,
   type SecurityAnalysisCallbackPayload,
 } from './callbacks.js';
+import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { logger } from './logger.js';
 import { dispatchSecurityLifecycleEventForFinding } from './remediation.js';
 import { SessionIngestHttpError, UpstreamResponseValidationError } from './session-result.js';
@@ -1876,6 +1877,38 @@ describe('mapAnalysisCallbackFailure', () => {
       errorMessage: 'upstream 503',
       failureCode: 'UPSTREAM_5XX',
     });
+  });
+
+  it.each([
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['Upstream 5XX TIMEOUT', 'NETWORK_TIMEOUT'],
+    ['request timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['request failed with 502', 'UPSTREAM_5XX'],
+    ['request failed with 503', 'UPSTREAM_5XX'],
+    ['request failed with 504', 'UPSTREAM_5XX'],
+    ['request failed with 5xx', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+  ] as const)('classifies callback message %s as %s', (errorMessage, failureCode) => {
+    expect(mapAnalysisCallbackFailure({ status: 'failed', errorMessage }).failureCode).toBe(
+      failureCode
+    );
+  });
+
+  it.each([
+    [undefined, undefined],
+    ['', undefined],
+    ['operation timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['HTTP 502', 'UPSTREAM_5XX'],
+    ['HTTP 503', 'UPSTREAM_5XX'],
+    ['HTTP 504', 'UPSTREAM_5XX'],
+    ['Upstream 5XX error', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+    ['permission denied', undefined],
+  ] as const)('shared classifier maps %s to %s', (message, failureCode) => {
+    expect(classifyAnalysisFailureMessage(message)).toBe(failureCode);
   });
 });
 

@@ -6,6 +6,7 @@ import {
   creditOwnerKey,
   outstandingRefundDebts,
   outstandingRefundDebtsForOwners,
+  recordRefundDebtRepayment,
   refundDebtAllocationCategory,
 } from './credit-refund-repayments';
 
@@ -55,6 +56,185 @@ function fakeTransaction(results: unknown[][]) {
   };
   return { tx: tx as never, calls };
 }
+
+function fakeRepaymentTransaction(results: unknown[][]) {
+  const insertCalls: unknown[][] = [];
+  let resultIndex = 0;
+  const tx = {
+    select() {
+      const result = results[resultIndex++] ?? [];
+      const builder = {
+        from() {
+          return builder;
+        },
+        where() {
+          return builder;
+        },
+        orderBy() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
+          return Promise.resolve(result).then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+    insert() {
+      return {
+        values(rows: unknown[]) {
+          insertCalls.push(rows);
+          return Promise.resolve();
+        },
+      };
+    },
+  };
+  return { tx: tx as never, insertCalls };
+}
+
+describe('recordRefundDebtRepayment', () => {
+  const grant = row({
+    id: 'grant-1',
+    amount_microdollars: 1000,
+    is_free: false,
+    paid_credit_policy: null,
+    credit_source: 'purchase',
+    expiry_date: '2027-01-01T00:00:00.000Z',
+    created_at: '2026-02-01T00:00:00.000Z',
+  });
+
+  const refund = (id: string, amount: number, createdAt: string) =>
+    row({
+      id,
+      amount_microdollars: -amount,
+      refund_principal_microdollars: -amount,
+      created_at: createdAt,
+    });
+
+  it('batches oldest-first allocations in one insert and stops when exhausted', async () => {
+    const first = refund('refund-1', 40, '2026-01-01T00:00:00.000Z');
+    const second = refund('refund-2', 30, '2026-01-02T00:00:00.000Z');
+    const third = refund('refund-3', 50, '2026-01-03T00:00:00.000Z');
+    const { tx, insertCalls } = fakeRepaymentTransaction([[first, second, third], [], [], [grant]]);
+
+    await recordRefundDebtRepayment(tx, {
+      owner: { type: 'user', id: 'user-1' },
+      transactionId: 'grant-1',
+      priorAcquired: 0,
+      priorUsed: 70,
+      amountMicrodollars: 1000,
+    });
+
+    expect(insertCalls).toHaveLength(1);
+    expect(insertCalls[0]).toEqual([
+      {
+        kilo_user_id: 'user-1',
+        organization_id: null,
+        source_transaction_id: 'grant-1',
+        amount_microdollars: 0,
+        consumed_microdollars: 40,
+        is_free: true,
+        credit_category: refundDebtAllocationCategory('refund-1'),
+        description: 'Refund debt absorbed by credit grant',
+        paid_credit_policy: 'legacy',
+        credit_source: 'purchase',
+        expiry_date: '2027-01-01T00:00:00.000Z',
+        created_at: '2026-02-01T00:00:00.000Z',
+        original_baseline_microdollars_used: 70,
+      },
+      {
+        kilo_user_id: 'user-1',
+        organization_id: null,
+        source_transaction_id: 'grant-1',
+        amount_microdollars: 0,
+        consumed_microdollars: 30,
+        is_free: true,
+        credit_category: refundDebtAllocationCategory('refund-2'),
+        description: 'Refund debt absorbed by credit grant',
+        paid_credit_policy: 'legacy',
+        credit_source: 'purchase',
+        expiry_date: '2027-01-01T00:00:00.000Z',
+        created_at: '2026-02-01T00:00:00.000Z',
+        original_baseline_microdollars_used: 70,
+      },
+    ]);
+  });
+
+  it('skips zero-amount debts while still batching positive allocations', async () => {
+    const zero = refund('refund-zero', 20, '2026-01-01T00:00:00.000Z');
+    const positive = refund('refund-positive', 25, '2026-01-02T00:00:00.000Z');
+    const { tx, insertCalls } = fakeRepaymentTransaction([
+      [zero, positive],
+      [
+        row({
+          id: 'allocation-zero',
+          credit_category: refundDebtAllocationCategory('refund-zero'),
+          consumed_microdollars: 20,
+        }),
+      ],
+      [],
+      [grant],
+    ]);
+
+    await recordRefundDebtRepayment(tx, {
+      owner: { type: 'user', id: 'user-1' },
+      transactionId: 'grant-1',
+      priorAcquired: 0,
+      priorUsed: 30,
+      amountMicrodollars: 1000,
+    });
+
+    expect(insertCalls).toHaveLength(1);
+    expect(insertCalls[0]).toHaveLength(1);
+    expect(insertCalls[0]![0]).toMatchObject({
+      consumed_microdollars: 25,
+      credit_category: refundDebtAllocationCategory('refund-positive'),
+    });
+  });
+
+  it('does not insert when no allocation rows are computed', async () => {
+    const zero = refund('refund-zero', 20, '2026-01-01T00:00:00.000Z');
+    const { tx, insertCalls } = fakeRepaymentTransaction([
+      [zero],
+      [
+        row({
+          id: 'allocation-zero',
+          credit_category: refundDebtAllocationCategory('refund-zero'),
+          consumed_microdollars: 20,
+        }),
+      ],
+      [],
+    ]);
+
+    await recordRefundDebtRepayment(tx, {
+      owner: { type: 'user', id: 'user-1' },
+      transactionId: 'grant-1',
+      priorAcquired: 0,
+      priorUsed: 20,
+      amountMicrodollars: 1000,
+    });
+
+    expect(insertCalls).toHaveLength(0);
+  });
+
+  it('throws without inserting when the repayment grant does not exist', async () => {
+    const outstanding = refund('refund-1', 40, '2026-01-01T00:00:00.000Z');
+    const { tx, insertCalls } = fakeRepaymentTransaction([[outstanding], [], [], []]);
+
+    await expect(
+      recordRefundDebtRepayment(tx, {
+        owner: { type: 'user', id: 'user-1' },
+        transactionId: 'missing-grant',
+        priorAcquired: 0,
+        priorUsed: 40,
+        amountMicrodollars: 1000,
+      })
+    ).rejects.toThrow('Refund debt repayment grant not found');
+    expect(insertCalls).toHaveLength(0);
+  });
+});
 
 describe('outstanding refund debt computation', () => {
   it('normalizes organization keys to lowercase while preserving user ids', () => {

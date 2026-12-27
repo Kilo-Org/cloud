@@ -37,9 +37,10 @@ export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAU
 export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
 
 /**
- * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:
- * live session, active account, prepared-hold mask. One fragment each, so the read-only
- * snapshot and the device list cannot drift apart.
+ * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement and the
+ * staff session admission use: live session, active account, prepared-hold mask, and the passkey
+ * step-up freshness window. One fragment each, so the snapshot, device list, and staff check
+ * cannot drift apart.
  */
 export const browserSessionLiveSql = browserSessionLivenessSql({
   status: sql`bs.status`,
@@ -50,6 +51,8 @@ export const browserSessionLiveSql = browserSessionLivenessSql({
 });
 export const browserAccountActiveSql = sql`(a.status = 'active')`;
 export const browserAccountHeldSql = preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`);
+export const browserSessionFreshPasskeySql = sql`(((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
+  AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE))`;
 
 /**
  * Whether the session's current handle no longer admits a mint: the live-session and
@@ -152,8 +155,7 @@ const sessionStateColumnsSql = sql`
   ${browserAccountHeldSql} AS account_held,
   now()::text AS at,
   ((bs.last_seen_at < now() - ${browserSessionTouchInterval}) IS TRUE) AS needs_touch,
-  (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
-    AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
+  ${browserSessionFreshPasskeySql} AS fresh_passkey
 `;
 
 export type AssertionUse = { jkt: Uint8Array; jti: string; expiresAt: Date };

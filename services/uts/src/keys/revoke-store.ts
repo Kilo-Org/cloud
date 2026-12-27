@@ -1,7 +1,12 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { tokenKidLive } from '../account/credential-reads';
-import { staffStepUpInterval, subjectNotRevoked } from '../bff/session-queries';
+import {
+  browserAccountActiveSql,
+  browserSessionFreshPasskeySql,
+  browserSessionLiveSql,
+} from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { accounts, browserSessions } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
@@ -30,29 +35,24 @@ export async function readStaffSession(
   sessionSso: OrgAuthority | null,
   expectedPurpose: StaffStepUpPurpose | null
 ): Promise<StaffSession | null> {
+  const bs = alias(browserSessions, 'bs');
+  const a = alias(accounts, 'a');
   const [row] = await store.drizzle(db =>
     db
       .select({
-        accountId: browserSessions.accountId,
-        ssoConnectionId: browserSessions.ssoConnectionId,
-        ssoOrganizationId: browserSessions.ssoOrganizationId,
-        stepUpSatisfied:
-          sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
-          and ${browserSessions.handleAuthTime} > now() - ${staffStepUpInterval}
-          and ${browserSessions.handleStepUpPurpose} = ${expectedPurpose}) is true`.as(
-            'step_up_satisfied'
-          ),
+        accountId: bs.accountId,
+        ssoConnectionId: bs.ssoConnectionId,
+        ssoOrganizationId: bs.ssoOrganizationId,
+        stepUpSatisfied: sql<boolean>`(${browserSessionFreshPasskeySql}
+            and ${bs.handleStepUpPurpose} = ${expectedPurpose}) is true`.as('step_up_satisfied'),
       })
-      .from(browserSessions)
-      .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+      .from(bs)
+      .innerJoin(a, eq(a.id, bs.accountId))
       .where(
         and(
-          eq(browserSessions.id, sessionId),
-          eq(browserSessions.status, 'active'),
-          sql`${browserSessions.idleExpiresAt} > now()`,
-          sql`${browserSessions.expiresAt} > now()`,
-          eq(accounts.status, 'active'),
-          subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt),
+          eq(bs.id, sessionId),
+          browserSessionLiveSql,
+          browserAccountActiveSql,
           ...tokenKidLive(db, kid)
         )
       )

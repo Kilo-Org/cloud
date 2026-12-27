@@ -1,5 +1,12 @@
+import {
+  CfAsnSchema,
+  CfCitySchema,
+  CfCountrySchema,
+  ipv6Prefix48,
+  parseClientIp,
+  parseIPv6,
+} from '@kilocode/worker-utils/client-geo';
 import { z } from 'zod';
-import { ClientAddressSchema, ipv6Hextets, unmappedAddress } from '../network-address';
 import type { NetworkContext } from './store';
 
 /**
@@ -11,13 +18,9 @@ import type { NetworkContext } from './store';
  */
 
 const CfSchema = z.looseObject({
-  asn: z.number().int().positive().optional().catch(undefined),
-  country: z
-    .string()
-    .regex(/^[A-Z]{2}$/)
-    .optional()
-    .catch(undefined),
-  city: z.string().min(1).max(128).optional().catch(undefined),
+  asn: CfAsnSchema.optional().catch(undefined),
+  country: CfCountrySchema.optional().catch(undefined),
+  city: CfCitySchema.optional().catch(undefined),
 });
 
 /** At most the 512 characters a session row keeps. */
@@ -31,18 +34,11 @@ export function requestNetwork(request: Request): NetworkContext {
       userAgent === null || userAgent.length === 0
         ? null
         : userAgent.slice(0, MAX_USER_AGENT_LENGTH),
-    clientIp: clientAddress(
-      ClientAddressSchema.safeParse(request.headers.get('CF-Connecting-IP')).data
-    ),
+    clientIp: parseClientIp(request.headers.get('CF-Connecting-IP')),
     asn: cf?.asn ?? null,
     country: cf?.country ?? null,
     city: cf?.city ?? null,
   };
-}
-
-/** A valid address as stored: an IPv4-mapped IPv6 address becomes its IPv4 address. */
-function clientAddress(address: string | undefined): string | null {
-  return address === undefined ? null : unmappedAddress(address);
 }
 
 /**
@@ -54,8 +50,6 @@ function clientAddress(address: string | undefined): string | null {
 export function anonymousWriter(clientIp: string | null): string | null {
   if (clientIp === null) return null;
   if (!clientIp.includes(':')) return clientIp;
-  return `${ipv6Hextets(clientIp)
-    .slice(0, 3)
-    .map(group => group.toString(16))
-    .join(':')}::/48`;
+  const hextets = parseIPv6(clientIp);
+  return hextets === null ? null : ipv6Prefix48(hextets);
 }

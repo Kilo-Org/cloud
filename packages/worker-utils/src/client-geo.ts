@@ -15,7 +15,11 @@ import { z } from 'zod';
  */
 
 const CfSchema = z.looseObject({ asn: z.unknown(), country: z.unknown() });
-const AsnSchema = z.number().int().positive();
+
+/** Cloudflare geo field validation shared by log context, network requests, and notice details. */
+export const CfAsnSchema = z.number().int().positive();
+export const CfCountrySchema = z.string().regex(/^[A-Z]{2}$/);
+export const CfCitySchema = z.string().min(1).max(128);
 
 export type ClientGeoRequest = {
   readonly headers: { get(name: string): string | null };
@@ -44,7 +48,6 @@ export type ClientGeoOptions = {
 
 const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
 const IPV4 = new RegExp(`^(${OCTET})\\.(${OCTET})\\.(${OCTET})\\.(${OCTET})$`);
-const COUNTRY = /^[A-Z]{2}$/;
 const HASH_HEX_LENGTH = 16;
 const HASH_BYTES = HASH_HEX_LENGTH / 2;
 const HASH_DOMAIN = 'client-geo:v1';
@@ -58,8 +61,8 @@ export async function clientGeoContext(
   const network = networkIdentity(request.headers.get('cf-connecting-ip'));
   const country = cf?.country;
   return {
-    cfAsn: AsnSchema.safeParse(cf?.asn).data ?? null,
-    cfCountry: typeof country === 'string' && COUNTRY.test(country) ? country : null,
+    cfAsn: CfAsnSchema.safeParse(cf?.asn).data ?? null,
+    cfCountry: CfCountrySchema.safeParse(country).data ?? null,
     clientIpHash:
       network === null || options.hashKey === undefined || options.hashKey.length === 0
         ? null
@@ -69,16 +72,32 @@ export async function clientGeoContext(
 
 /** The network an address belongs to: `a.b.c.0/24` for IPv4, `h1:h2:h3::/48` for IPv6. */
 export function networkIdentity(value: string | null): string | null {
-  const address = value?.trim();
-  if (address === undefined || address.length === 0) return null;
+  const address = parseClientIp(value);
+  if (address === null) return null;
   const ipv4 = parseIPv4(address);
   if (ipv4 !== null) return `${ipv4[0]}.${ipv4[1]}.${ipv4[2]}.0/24`;
   const hextets = parseIPv6(address);
+  return hextets === null ? null : ipv6Prefix48(hextets);
+}
+
+/**
+ * A valid client address as stored: canonical IPv4, IPv6 in its original form, or an IPv4-mapped
+ * IPv6 address reduced to the IPv4 address it carries. Null for empty or invalid input.
+ */
+export function parseClientIp(value: string | null | undefined): string | null {
+  const address = value?.trim();
+  if (address === undefined || address.length === 0) return null;
+  if (parseIPv4(address) !== null) return address;
+  const hextets = parseIPv6(address);
   if (hextets === null) return null;
-  // An IPv4-mapped address is the IPv4 address it carries, and belongs to that address's /24.
   if (hextets.slice(0, 5).every(group => group === 0) && hextets[5] === 0xffff) {
-    return `${hextets[6] >> 8}.${hextets[6] & 0xff}.${hextets[7] >> 8}.0/24`;
+    return `${hextets[6] >> 8}.${hextets[6] & 0xff}.${hextets[7] >> 8}.${hextets[7] & 0xff}`;
   }
+  return address;
+}
+
+/** The IPv6 /48 written as its leading hextets: `h1:h2:h3::/48`. */
+export function ipv6Prefix48(hextets: number[]): string {
   return `${hextets[0].toString(16)}:${hextets[1].toString(16)}:${hextets[2].toString(16)}::/48`;
 }
 
@@ -90,7 +109,7 @@ function parseIPv4(value: string): number[] | null {
 }
 
 /** The eight groups of an IPv6 address, or null when the value is not one. */
-function parseIPv6(value: string): number[] | null {
+export function parseIPv6(value: string): number[] | null {
   if (!value.includes(':')) return null;
   const halves = value.split('::');
   if (halves.length > 2) return null;

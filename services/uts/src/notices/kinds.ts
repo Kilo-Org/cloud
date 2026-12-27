@@ -5,6 +5,7 @@ import {
   type UtsNoticeOutOfBandChannel,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
+import { CfCitySchema, CfCountrySchema } from '@kilocode/worker-utils/client-geo';
 import { z } from 'zod';
 import { emailHtml } from './email-layout';
 
@@ -62,13 +63,9 @@ const DEVICE_WORDS = {
  */
 const NoticeDetailsSchema = z.object({
   deviceKind: z.enum(['browser', 'desktop', 'mobile']).optional().catch(undefined),
-  country: z
-    .string()
-    .regex(/^[A-Z]{2}$/)
-    .optional()
-    .catch(undefined),
+  country: CfCountrySchema.optional().catch(undefined),
   /** The city from the network's location (Cloudflare), not from the client. */
-  city: z.string().min(1).max(128).optional().catch(undefined),
+  city: CfCitySchema.optional().catch(undefined),
   credential: z.enum(['pat', 'bot_key', 'oidc_policy']).optional().catch(undefined),
   /** A sign-in method or passkey change: what changed and how. */
   method: z.string().max(32).optional().catch(undefined),

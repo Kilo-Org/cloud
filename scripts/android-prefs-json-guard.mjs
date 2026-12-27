@@ -142,10 +142,28 @@ function receiverExpressionStart(code, dotIndex) {
   return pos;
 }
 
+function genericAngleClose(code, openIndex) {
+  let depth = 0;
+  const limit = Math.min(code.length, openIndex + 256);
+  for (let index = openIndex; index < limit; index++) {
+    const char = code[index];
+    if (char === '<') {
+      depth++;
+    } else if (char === '>' && code[index - 1] !== '-') {
+      depth--;
+      if (depth === 0) return index;
+    } else if (!/[A-Za-z0-9_$.,\s?*<>\[\]]/.test(char)) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
 function findExpressionBodyEnd(code, start, stopAtDeclarationBoundary = false) {
   let paren = 0;
   let bracket = 0;
   let brace = 0;
+  let angle = 0;
   let seenToken = false;
   for (let index = start; index < code.length; index++) {
     const char = code[index];
@@ -165,12 +183,17 @@ function findExpressionBodyEnd(code, start, stopAtDeclarationBoundary = false) {
     } else if (char === '}') {
       if (brace === 0 && paren === 0 && bracket === 0) return index;
       brace = Math.max(0, brace - 1);
+    } else if (stopAtDeclarationBoundary && char === '<') {
+      if (angle > 0 || genericAngleClose(code, index) >= 0) angle++;
+    } else if (stopAtDeclarationBoundary && char === '>' && code[index - 1] !== '-') {
+      angle = Math.max(0, angle - 1);
     } else if (
       stopAtDeclarationBoundary &&
       (char === ',' || char === ';') &&
       paren === 0 &&
       bracket === 0 &&
-      brace === 0
+      brace === 0 &&
+      angle === 0
     ) {
       return index;
     } else if (
@@ -508,6 +531,7 @@ function collectDeclarations(code, range, allRanges) {
       name: match[1],
       rhs: code.slice(rhsStart, rhsEnd),
       pos,
+      rhsStart,
     });
   }
   for (const match of bodyText.matchAll(/\bfor\s*\(/g)) {
@@ -531,8 +555,9 @@ function collectDeclarations(code, range, allRanges) {
       const names = splitTopLevel(destructured[1])
         .map(part => part.trim().split(':')[0].trim())
         .filter(name => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+      const rhsStart = open + 1 + header.length - destructured[2].length;
       for (const name of names) {
-        declarations.push({ name, rhs: destructured[2], pos, scopeEnd });
+        declarations.push({ name, rhs: destructured[2], pos, rhsStart, scopeEnd });
       }
       continue;
     }
@@ -542,6 +567,7 @@ function collectDeclarations(code, range, allRanges) {
       name: loopMatch[1],
       rhs: loopMatch[2],
       pos,
+      rhsStart: open + 1 + header.length - loopMatch[2].length,
       scopeEnd,
     });
   }
@@ -800,7 +826,7 @@ function buildFunctionContext(code, range, ranges, prefsHelpers, prefsProperties
         isTextTainted(
           declaration.rhs,
           context,
-          declaration.pos,
+          declaration.rhsStart,
           declaration.name === 'all' && implicitPrefs && !hasAllParam
         )
       ) {
@@ -965,7 +991,9 @@ function collectCandidates(code, range, context, allRanges, isFallback = false) 
     if (match[1] === 'JSONArray' && isCollectionConversion(argsText)) continue;
     const args = splitTopLevel(argsText);
     const arg = args[0] ?? '';
-    if (!isArgumentTainted(arg, open, context)) continue;
+    let argStart = open + 1;
+    while (argStart < close && /\s/.test(code[argStart])) argStart++;
+    if (!isArgumentTainted(arg, argStart, context)) continue;
     candidates.push({ index: nameStart });
   }
   for (const match of code.matchAll(/::\s*(JSONObject|JSONArray)\b(?!\s*\()/g)) {

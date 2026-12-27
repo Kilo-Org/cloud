@@ -515,6 +515,59 @@ test('ends braceless for-loop shadow scopes at a top-level semicolon', () => {
   ]);
 });
 
+test('checks shadowed all at absolute positions inside declaration initializers', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(): JSONObject {',
+    '  val parsed = run { val all = listOf(1); all.first().toString() }',
+    '  return JSONObject(parsed)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/initializer-shadow.kt', source]], []), []);
+});
+
+test('checks shadowed all positions in padded nested arguments', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse() {',
+    '  JSONObject(     run { val all = listOf(1); all.first().toString() })',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/padded-arg-shadow.kt', source]], []), []);
+});
+
+test('keeps generic type argument commas inside declaration and braceless loop slices', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(items: List<String>) {',
+    '  val raw = convert<String, Int>(getString("k", null))',
+    '  JSONObject(raw)',
+    '  for (all in items) build<String, Int>(JSONObject(all))',
+    '  JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/generic-comma.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/generic-comma.kt:4',
+    'Unwaived unguarded-prefs-json scripts/generic-comma.kt:6',
+  ]);
+});
+
+test('does not treat comparison operators as generic type arguments', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun requirePrefs(context: Context): SharedPreferences = context.getSharedPreferences("p", 0)',
+    'class Comparison(context: Context, private val flag: Boolean = 1 < 2, private val prefs: SharedPreferences = requirePrefs(context)) {',
+    '  fun parse() {',
+    '    JSONObject(flag.toString())',
+    '    JSONObject(prefs.getString("a", null)!!)',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/comparison.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/comparison.kt:6',
+  ]);
+});
+
 test('bounds default-argument shadow declarations to their enclosing lambda', () => {
   const source = [
     'import android.content.SharedPreferences',

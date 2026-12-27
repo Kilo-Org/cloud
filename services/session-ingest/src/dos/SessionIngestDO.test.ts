@@ -2661,6 +2661,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
           'SessionIngestDO session cost total diverges from its stored rows',
           { storedUsd: 0.5, recomputedUsd: 0.25 }
         );
+        expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.25');
       } finally {
         warn.mockRestore();
       }
@@ -2727,6 +2728,33 @@ describe('SessionIngestDO live activity + cost persist', () => {
       }
     });
 
+    it('seeds a missing running total from the stored rows on a bounded close', async () => {
+      const assistant = assistantItem('legacy-turn', 0.125);
+      const oversizedBody = JSON.stringify({
+        ...assistant.data,
+        text: 'x'.repeat(SESSION_METRICS_WINDOW_MAX_ROW_BYTES + 1),
+      });
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: [{ item_data: oversizedBody }],
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.125,
+        })
+      );
+      expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.125');
+      expect(harness.costSeedRowsRead).toBe(1);
+    });
+
     it('treats a body above the per-row ceiling as a partial read', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -2761,6 +2789,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
         );
         // A partial read has nothing to compare against the stored total.
         expect(warn).not.toHaveBeenCalled();
+        expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.4');
       } finally {
         warn.mockRestore();
       }

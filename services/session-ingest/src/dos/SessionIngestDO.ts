@@ -2991,11 +2991,15 @@ export class SessionIngestDO extends DurableObject<Env> {
     // The running total moves with each accepted batch. A read that counted every stored row
     // recomputes the cost from the rows: a divergence means some path wrote message rows
     // without adjusting the total, which the monotonic persist could never correct. A partial
-    // read cannot recompute the whole cost, so the stored total is the exact figure there.
-    const storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+    // read cannot recompute the whole cost, so the stored total is the exact figure there; a
+    // session without one is seeded from its stored rows, never from the partial window.
+    let storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
     if (!window.bounded) {
-      if (
-        storedRunningCostUsd !== null &&
+      if (storedRunningCostUsd === null) {
+        if (Number.isFinite(computed.totalCost)) {
+          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
+        }
+      } else if (
         Number.isFinite(computed.totalCost) &&
         Math.abs(storedRunningCostUsd - computed.totalCost) > COST_DIVERGENCE_TOLERANCE_USD
       ) {
@@ -3003,7 +3007,11 @@ export class SessionIngestDO extends DurableObject<Env> {
           storedUsd: storedRunningCostUsd,
           recomputedUsd: computed.totalCost,
         });
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
       }
+    } else if (storedRunningCostUsd === null) {
+      storedRunningCostUsd = readStoredRunningAssistantCostUsd(this.db);
+      writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, storedRunningCostUsd);
     }
     const metrics =
       window.bounded && storedRunningCostUsd !== null

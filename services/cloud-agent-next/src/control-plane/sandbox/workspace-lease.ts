@@ -20,7 +20,7 @@ import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './wor
 
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
-const COMPUTE_ADMISSION_TIMEOUT_MS = 3_000;
+export const COMPUTE_ADMISSION_TIMEOUT_MS = 3_000;
 const COMPUTE_ADMISSION_RETRY_MS = 5_000;
 const COMPUTE_ADMISSION_RETRY_WINDOW_MS = 20_000;
 const WORKSPACE_PROVIDER_LEASE_KEY = 'workspace_provider_lease';
@@ -206,11 +206,57 @@ type WorkspaceAdmissionOwners = Pick<LeaseOwners, 'lease'> & {
   provider: { adapter(): ProviderAdapter };
 };
 
-async function readCurrentBillingGeneration(owners: {
-  provider: { adapter(): ProviderAdapter };
-}): Promise<BillingGenerationRead> {
+class AdmissionCallTimeoutError extends Error {}
+
+function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
+  void promise.catch(() => {});
+  return promise;
+}
+
+async function withAdmissionDeadline<T>(
+  operation: Promise<T>,
+  deadlineAt: number,
+  message: string
+): Promise<T> {
+  const guarded = absorbLateRejection(operation);
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) throw new AdmissionCallTimeoutError(message);
+  let timedOut = false;
   try {
-    const projection = await owners.provider.adapter().getBillingProjection?.();
+    return await withTimeout(guarded, remaining, message, () => {
+      timedOut = true;
+    });
+  } catch (error) {
+    if (timedOut) throw new AdmissionCallTimeoutError(message);
+    throw error;
+  }
+}
+
+export function computeAdmissionTimeoutMs(db: LeaseDatabase): number {
+  return readWorkspaceSpec(db)?.spec.factoryGrantId === undefined
+    ? COMPUTE_ADMISSION_TIMEOUT_MS
+    : FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS;
+}
+
+function admissionDeadlineAt(db: LeaseDatabase, callerDeadlineAt?: number): number {
+  const deadline = Date.now() + computeAdmissionTimeoutMs(db);
+  return callerDeadlineAt === undefined ? deadline : Math.min(deadline, callerDeadlineAt);
+}
+
+async function readCurrentBillingGeneration(
+  owners: {
+    provider: { adapter(): ProviderAdapter };
+  },
+  deadlineAt: number
+): Promise<BillingGenerationRead> {
+  try {
+    const call = owners.provider.adapter().getBillingProjection?.();
+    if (call === undefined) return { kind: 'none' };
+    const projection = await withAdmissionDeadline(
+      call,
+      deadlineAt,
+      'Billing projection timed out'
+    );
     const generation = projection?.admittedGeneration;
     return generation === undefined || generation.length === 0
       ? { kind: 'none' }
@@ -224,19 +270,21 @@ async function evaluateWorkspaceComputeAdmission(
   platform: Platform,
   db: LeaseDatabase,
   owners: WorkspaceAdmissionReadOwners,
-  allocationId?: string | null
+  allocationId?: string | null,
+  callerDeadlineAt?: number
 ): Promise<{
   result: WorkspaceAdmissionResult;
   currentBillingGeneration?: BillingGenerationRead;
 }> {
   const workspace = readWorkspaceSpec(db);
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
+  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
   const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
   const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
   let currentBillingGeneration: BillingGenerationRead | undefined;
   const loadRecordedAdmission = async () => {
     if (recordedAdmission === undefined) return undefined;
-    currentBillingGeneration = await readCurrentBillingGeneration(owners);
+    currentBillingGeneration = await readCurrentBillingGeneration(owners, deadlineAt);
     if (currentBillingGeneration.kind === 'unavailable') {
       logControlDiagnostic(
         'sandbox_v1_billing_generation_unavailable',
@@ -262,14 +310,32 @@ async function evaluateWorkspaceComputeAdmission(
   if (recorded === 'unavailable') {
     return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
   }
-  const result = await owners.lease.admit({
-    env: platform.env(),
-    owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
-    providerBinding: workspace.spec.providerBinding,
-    allocation: workspace.spec.allocation,
-    ...(recorded === undefined ? {} : { recordedAdmission: recorded }),
-    ...(factoryWorkspace === undefined ? {} : { factoryWorkspace, loadRecordedAdmission }),
-  });
+  let result: WorkspaceAdmissionResult;
+  try {
+    result = await withAdmissionDeadline(
+      owners.lease.admit({
+        env: platform.env(),
+        owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
+        providerBinding: workspace.spec.providerBinding,
+        allocation: workspace.spec.allocation,
+        ...(recorded === undefined ? {} : { recordedAdmission: recorded }),
+        ...(factoryWorkspace === undefined ? {} : { factoryWorkspace, loadRecordedAdmission }),
+      }),
+      deadlineAt,
+      'Compute admission timed out'
+    );
+  } catch (error) {
+    if (!(error instanceof AdmissionCallTimeoutError)) throw error;
+    logControlDiagnostic(
+      'sandbox_v1_compute_refused',
+      { sandboxId: platform.sandboxId, reason: 'entitlement_check_unavailable' },
+      'warn'
+    );
+    return {
+      result: { ok: false, reason: 'entitlement_check_unavailable', retryable: true },
+      ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
+    };
+  }
   if (!result.ok) {
     logControlDiagnostic(
       'sandbox_v1_compute_refused',
@@ -293,9 +359,17 @@ export async function workspaceComputeAdmission(
   platform: Platform,
   db: LeaseDatabase,
   owners: WorkspaceAdmissionOwners,
-  allocationId?: string | null
+  allocationId?: string | null,
+  callerDeadlineAt?: number
 ): Promise<WorkspaceAdmissionResult> {
-  const evaluated = await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId);
+  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
+  const evaluated = await evaluateWorkspaceComputeAdmission(
+    platform,
+    db,
+    owners,
+    allocationId,
+    deadlineAt
+  );
   const { result } = evaluated;
   if (
     !result.ok ||
@@ -306,7 +380,7 @@ export async function workspaceComputeAdmission(
     return result;
   }
   const currentBillingGeneration =
-    evaluated.currentBillingGeneration ?? (await readCurrentBillingGeneration(owners));
+    evaluated.currentBillingGeneration ?? (await readCurrentBillingGeneration(owners, deadlineAt));
   if (currentBillingGeneration.kind === 'generation') {
     const current = await owners.allocation.read();
     if (current.allocationId === allocationId) {
@@ -338,19 +412,16 @@ export async function workspaceReconnectAdmission(
   owners: WorkspaceAdmissionOwners,
   allocationId: string
 ): Promise<WorkspaceAdmissionResult> {
-  const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
-  return withTimeout(
-    workspaceComputeAdmission(platform, db, owners, allocationId),
-    factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : COMPUTE_ADMISSION_TIMEOUT_MS,
-    'Compute admission timed out'
-  ).catch(() => {
+  try {
+    return await workspaceComputeAdmission(platform, db, owners, allocationId);
+  } catch {
     logControlDiagnostic(
       'sandbox_v1_compute_refused',
       { sandboxId: platform.sandboxId, allocationId, reason: 'entitlement_check_unavailable' },
       'warn'
     );
-    return { ok: false, reason: 'entitlement_check_unavailable', retryable: true } as const;
-  });
+    return { ok: false, reason: 'entitlement_check_unavailable', retryable: true };
+  }
 }
 
 /**
@@ -361,9 +432,12 @@ export async function previewWorkspaceComputeAdmission(
   platform: Platform,
   db: LeaseDatabase,
   owners: WorkspaceAdmissionReadOwners,
-  allocationId?: string | null
+  allocationId?: string | null,
+  callerDeadlineAt?: number
 ): Promise<WorkspaceAdmissionResult> {
-  return (await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId)).result;
+  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
+  return (await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId, deadlineAt))
+    .result;
 }
 
 /**
@@ -429,19 +503,17 @@ async function checkWorkspaceLease(
   // Keep time for the normal disk capture and stop after the last confirmed lease.
   const stopBy =
     lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
-  const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
-  const admission = await withTimeout(
-    workspaceComputeAdmission(platform, db, owners, allocationId),
-    factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : COMPUTE_ADMISSION_TIMEOUT_MS,
-    'Compute admission timed out'
-  ).catch(() => {
+  let admission: WorkspaceAdmissionResult;
+  try {
+    admission = await workspaceComputeAdmission(platform, db, owners, allocationId);
+  } catch {
     logControlDiagnostic(
       'sandbox_v1_compute_refused',
       { reason: 'entitlement_check_unavailable' },
       'warn'
     );
-    return { ok: false, retryable: true, reason: 'entitlement_check_unavailable' } as const;
-  });
+    admission = { ok: false, retryable: true, reason: 'entitlement_check_unavailable' };
+  }
   let expiresAt = lease.expiresAt;
   let unavailable = !admission.ok && admission.retryable === true;
   const denied = !admission.ok && admission.retryable !== true;

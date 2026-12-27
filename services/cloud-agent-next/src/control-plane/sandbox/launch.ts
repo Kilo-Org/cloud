@@ -103,7 +103,11 @@ import {
   type SnapshotStartOwners,
   type SnapshotStartSelection,
 } from './snapshot-start.js';
-import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
+import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
+  workspaceComputeAdmission,
+  type WorkspaceLeaseState,
+} from './workspace-lease.js';
 import { beginFactoryWorkspaceStop, type StopOwners } from './workspace-stop.js';
 import type { FreshBillingAdmission } from '../../v1/admission.js';
 import { V1Failure } from '../../v1/errors.js';
@@ -153,6 +157,11 @@ export function startRefusal(
   retryable: boolean
 ): WorkspaceStartRefusal {
   return new WorkspaceStartRefusal({ code, message, retryable });
+}
+
+function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
+  void promise.catch(() => {});
+  return promise;
 }
 
 /**
@@ -276,7 +285,7 @@ export async function ensureCompute(
         try {
           billingAdmission =
             (await withTimeout(
-              provider.admitStart(pin.billing ?? undefined),
+              absorbLateRejection(provider.admitStart(pin.billing ?? undefined)),
               5_000,
               'Container billing admission timed out'
             )) ?? undefined;
@@ -335,11 +344,12 @@ async function assertV1ComputeAdmission(
   db: LaunchDatabase,
   owners: LaunchOwners,
   allocationId: string | null,
-  onQueue = false
+  onQueue = false,
+  deadlineAt?: number
 ): Promise<FreshBillingAdmission | undefined> {
   if (owners.stop.factoryGrantDenied())
     throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
-  const admission = await workspaceComputeAdmission(platform, db, owners, allocationId);
+  const admission = await workspaceComputeAdmission(platform, db, owners, allocationId, deadlineAt);
   if (admission.ok) return admission.freshAdmission;
   if (admission.reason === 'workflow_not_authorized') {
     const fence = async () => {
@@ -439,7 +449,14 @@ export async function runCreate(
       const startupCommand = await startupCommandFor(createDeadline);
       const launchEnv = await wrapperLaunchEnv(platform, credential, allocationId, pin.provider);
       if (pin.billing) await assertContainerAccountAvailable(platform.env(), pin.billing);
-      createFreshAdmission = await assertV1ComputeAdmission(platform, db, owners, allocationId);
+      createFreshAdmission = await assertV1ComputeAdmission(
+        platform,
+        db,
+        owners,
+        allocationId,
+        false,
+        createDeadline
+      );
       const retainedWorkspace = adapter.retainedWorkspace;
       let restoringRetainedDisk = false;
       if (retainedWorkspace && owners.teardown.retained()) {
@@ -711,7 +728,15 @@ export async function runCreate(
         createFreshAdmission !== undefined
       ) {
         try {
-          const projection = await owners.provider.adapter().getBillingProjection?.();
+          const projectionCall = owners.provider.adapter().getBillingProjection?.();
+          const projection =
+            projectionCall === undefined
+              ? undefined
+              : await withTimeout(
+                  absorbLateRejection(projectionCall),
+                  Math.min(COMPUTE_ADMISSION_TIMEOUT_MS, remainingMs(createDeadline)),
+                  'Billing projection timed out'
+                );
           const generation = projection?.admittedGeneration;
           if (generation !== undefined && generation.length > 0) {
             const current = await owners.allocation.read();

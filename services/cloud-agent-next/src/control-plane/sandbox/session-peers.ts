@@ -55,6 +55,11 @@ import { worktreeSubscriberKey } from './worktree-changes.js';
 const OWNER_KEY = 'control_plane_owner';
 const PENDING_WORKSPACE_STOP_PREFIX = 'control_plane_pending_workspace_stop/';
 
+function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
+  void promise.catch(() => {});
+  return promise;
+}
+
 const pendingWorkspaceStopRecordSchema = z.object({
   payload: controlPlaneWorkspaceStoppedPayloadSchema,
   dueAt: z.number().int().nonnegative(),
@@ -652,7 +657,11 @@ export function createSessionPeers(
       const peer = reads.peerFor(ownerId, sessionId);
       if (peer === null) return false;
       try {
-        return await peer.recordWorkspaceReset({ attemptId, detail });
+        return await withTimeout(
+          absorbLateRejection(peer.recordWorkspaceReset({ attemptId, detail })),
+          workspaceStopRetryMs(),
+          'Workspace reset notice timed out'
+        );
       } catch {
         // Keep the marker for the next send; the notice detail stays out of logs.
         logger

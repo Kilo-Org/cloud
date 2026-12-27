@@ -1,4 +1,5 @@
 import {
+  DISCORD_RUN_STREAM_TICKET_PREFIX,
   resourceOriginOf,
   UTS_PREVIEW_OPEN_PATH,
   UtsEnvironmentSchema,
@@ -1261,7 +1262,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     }
   }
 
-  if (ticket.startsWith('ds1.')) {
+  if (ticket.startsWith(DISCORD_RUN_STREAM_TICKET_PREFIX)) {
     let target: DiscordStreamTarget | null;
     try {
       target = await redeemDiscordRunStream(c.env, requestContext(c), cloudAgentSessionId, ticket);

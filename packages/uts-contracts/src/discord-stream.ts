@@ -44,9 +44,16 @@ export const discordStreamRegistration = discordStreamTarget.extend({
   rootId: z.uuid(),
   deadline: z.number().int().positive().max(253402300799),
 });
+export const DISCORD_RUN_STREAM_TICKET_PREFIX = 'ds1.';
+
+const escapedDiscordRunStreamTicketPrefix = DISCORD_RUN_STREAM_TICKET_PREFIX.replace(
+  /[.*+?^${}()|[\]\\]/g,
+  '\\$&'
+);
+
 export const discordStreamReference = z.strictObject({ reference: z.uuid() });
 export const discordStreamTicket = z.strictObject({
-  ticket: z.string().regex(/^ds1\.[A-Za-z0-9_-]{43}$/),
+  ticket: z.string().regex(new RegExp(`^${escapedDiscordRunStreamTicketPrefix}[A-Za-z0-9_-]{43}$`)),
 });
 export const discordStreamRedemption = discordStreamTarget
   .pick({ runId: true })

@@ -8,11 +8,13 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import {
   commentCrudFailure,
   useDeletePrCommentMutation,
   useUpdatePrCommentMutation,
 } from './use-pr-comment-crud-mutations';
+import { useResolveThreadMutation } from './use-review-discussion-mutations';
 
 function threadsKey(input: { owner: string; repo: string; number: number }) {
   return [
@@ -31,6 +33,19 @@ vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: hoistedAnnounce.announc
 // The pure project cannot load react-native; the hook's retryable delete
 // failure reaches for `Alert.alert`, so capture the call here.
 vi.mock('react-native', () => ({ Alert: hoistedAlert }));
+vi.mock('@/lib/operation-key', () => ({
+  useHoistedOperationKey: () => ({ getKey: () => 'hoisted-op-key', rotateKey: vi.fn() }),
+}));
+vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
+  const actual = await importOriginal<typeof ProviderPrRefModule>();
+  return {
+    ...actual,
+    useProviderPrScope: (fallback: { owner: string; repo: string; number: number }) => ({
+      ref: { platform: 'github', ...fallback },
+      organizationId: null,
+    }),
+  };
+});
 
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
@@ -74,6 +89,7 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
       listReviewThreads: {
+        pathFilter: () => ({ queryKey: ['githubPrReview', 'listReviewThreads'] }),
         infiniteQueryKey: (input: unknown) => ['githubPrReview', 'listReviewThreads', input],
       },
     },
@@ -84,6 +100,8 @@ vi.mock('@/lib/trpc', () => ({
       updateComment: { mutate: (vars: unknown) => updateCommentMutateMock(vars) },
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       deleteComment: { mutate: (vars: unknown) => deleteCommentMutateMock(vars) },
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+      resolveThread: { mutate: vi.fn() },
     },
   },
 }));
@@ -197,6 +215,67 @@ describe('useUpdatePrCommentMutation', () => {
     );
   });
 
+  it('does not restore a stale snapshot when a newer edit owns the PR cache', async () => {
+    useUpdatePrCommentMutation();
+    const olderCache = makeCache();
+    const newerCache = makeCache();
+    const newerComment = newerCache.pages[0]?.threads[0]?.comments[1];
+    if (!newerComment) {
+      throw new Error('fixture is missing the edited comment');
+    }
+    newerComment.bodyMarkdown = 'newer body';
+    getQueriesDataMock
+      .mockReturnValueOnce([['k1', olderCache]])
+      .mockReturnValueOnce([['k1', newerCache]]);
+
+    const olderContext = await lastCapturedOptions?.onMutate?.(UPDATE_INPUT);
+    const newerInput = { ...UPDATE_INPUT, body: 'newer body' };
+    const newerContext = await lastCapturedOptions?.onMutate?.(newerInput);
+
+    lastCapturedOptions?.onError?.(new Error('boom'), UPDATE_INPUT, olderContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(hoistedToast.error).toHaveBeenCalledWith(
+      "Couldn't save your comment. Check your connection and try again."
+    );
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(UPDATE_INPUT),
+      refetchType: 'none',
+    });
+
+    lastCapturedOptions?.onError?.(new Error('boom'), newerInput, newerContext);
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', newerCache);
+  });
+
+  it('does not restore a stale snapshot when a newer resolve on the same PR owns the cache', async () => {
+    useUpdatePrCommentMutation();
+    const updateOptions = lastCapturedOptions;
+    if (!updateOptions) {
+      throw new Error('update options not captured');
+    }
+    useResolveThreadMutation({
+      platform: 'github',
+      owner: UPDATE_INPUT.owner,
+      repo: UPDATE_INPUT.repo,
+      number: UPDATE_INPUT.number,
+    });
+    const resolveOptions = lastCapturedOptions;
+    if (!resolveOptions) {
+      throw new Error('resolve options not captured');
+    }
+    getQueriesDataMock
+      .mockReturnValueOnce([['k1', makeCache()]])
+      .mockReturnValueOnce([['k1', makeCache()]]);
+
+    const olderContext = await updateOptions.onMutate?.(UPDATE_INPUT);
+    await resolveOptions.onMutate?.({ threadId: 'T1' });
+    setQueryDataMock.mockClear();
+
+    updateOptions.onError?.(new Error('boom'), UPDATE_INPUT, olderContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
   it('toasts the terminal edit copy for a bad-request failure', () => {
     useUpdatePrCommentMutation();
     const badRequest = new Error('Comment is too long');
@@ -291,6 +370,61 @@ describe('useDeletePrCommentMutation', () => {
     expect(retry).toBeDefined();
     retry?.onPress?.();
     expect(deleteMutation.mutate).toHaveBeenCalledWith(DELETE_INPUT);
+  });
+
+  it('does not restore a stale snapshot when a newer mutation owns the PR cache', async () => {
+    useDeletePrCommentMutation();
+    const olderCache = makeCache();
+    const newerCache = makeCache();
+    const newerThread = newerCache.pages[0]?.threads[0];
+    const firstComment = newerThread?.comments[0];
+    if (!newerThread || !firstComment) {
+      throw new Error('fixture is missing the thread');
+    }
+    newerThread.comments = [firstComment];
+    getQueriesDataMock
+      .mockReturnValueOnce([['k1', olderCache]])
+      .mockReturnValueOnce([['k1', newerCache]]);
+
+    const olderContext = await lastCapturedOptions?.onMutate?.(DELETE_INPUT);
+    const newerInput = { ...DELETE_INPUT, commentId: 1 };
+    const newerContext = await lastCapturedOptions?.onMutate?.(newerInput);
+
+    lastCapturedOptions?.onError?.(new Error('boom'), DELETE_INPUT, olderContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(hoistedAlert.alert).toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(DELETE_INPUT),
+      refetchType: 'none',
+    });
+
+    lastCapturedOptions?.onError?.(new Error('boom'), newerInput, newerContext);
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', newerCache);
+  });
+
+  it('does not restore a stale delete snapshot when a newer edit owns the PR cache', async () => {
+    useDeletePrCommentMutation();
+    const deleteOptions = lastCapturedOptions;
+    if (!deleteOptions) {
+      throw new Error('delete options not captured');
+    }
+    useUpdatePrCommentMutation();
+    const updateOptions = lastCapturedOptions;
+    if (!updateOptions) {
+      throw new Error('update options not captured');
+    }
+    getQueriesDataMock
+      .mockReturnValueOnce([['k1', makeCache()]])
+      .mockReturnValueOnce([['k1', makeCache()]]);
+
+    const olderContext = await deleteOptions.onMutate?.(DELETE_INPUT);
+    await updateOptions.onMutate?.({ ...UPDATE_INPUT, body: 'newer body' });
+    setQueryDataMock.mockClear();
+
+    deleteOptions.onError?.(new Error('boom'), DELETE_INPUT, olderContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
   });
 
   it('toasts the terminal delete copy for a forbidden failure', () => {

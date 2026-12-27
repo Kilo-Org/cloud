@@ -72,6 +72,10 @@
       "specifier": "../../tools/oxlint/mobile-mutation-error-toast/index.ts"
     },
     {
+      "name": "mobile-optimistic-rollback",
+      "specifier": "../../tools/oxlint/mobile-optimistic-rollback/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     }
@@ -420,6 +424,7 @@
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
     "mobile-trpc-error-envelope/require-envelope-helper": "error",
     "mobile-mutation-error-toast/require-refusal-copy": "error",
+    "mobile-optimistic-rollback/require-generation-guard": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
@@ -834,6 +839,15 @@
       "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The context card keeps its optimistic preferences mutation and
+      // generation-guarded rollback beside the estimate and enable flows it
+      // reconciles with.
+      "files": ["src/components/agent-briefing/briefing-context-settings.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

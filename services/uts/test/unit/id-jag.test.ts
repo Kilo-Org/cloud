@@ -6,7 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DpopCheck } from '../../src/oauth/dpop';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { paramsOf } from '../../src/oauth/params';
@@ -484,6 +484,24 @@ describe('ID-JAG JWT bearer grant', () => {
     expect(minted).toEqual([]);
     expect(exp).toBeGreaterThan(now + 3600 + OIDC_JWT_CLOCK_SKEW_SECONDS);
     expect(exp).toBeLessThan(now + 3600 + 60);
+  });
+
+  it('refuses a future-dated iat beyond clock skew and accepts the exact skew boundary', async () => {
+    const now = 1_700_000_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now * 1000);
+    try {
+      const boundaryIat = now + OIDC_JWT_CLOCK_SKEW_SECONDS;
+      const accepted = await exchange(await idJag({ iat: boundaryIat, exp: boundaryIat + 300 }));
+      expect(accepted.result).toMatchObject({ ok: true, accessToken: 'minted-token' });
+
+      const futureIat = now + OIDC_JWT_CLOCK_SKEW_SECONDS + 1;
+      const refused = await exchange(await idJag({ iat: futureIat, exp: futureIat + 300 }));
+      expect(refused.result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+      expect(refused.minted).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('audits a valid ID-JAG as issued and its replay as denied with grantType jwt_bearer', async () => {

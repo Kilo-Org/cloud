@@ -27,6 +27,8 @@ import {
 } from './scopes';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
+  ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS,
+  OIDC_JWT_CLOCK_SKEW_SECONDS,
   decodeUnverifiedJwtPayload,
   decodeUnverifiedJwtType,
   decodeUnverifiedOidcIssuer,
@@ -101,8 +103,6 @@ function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
  * if a trusted IdP emits far-future `exp` values.
  */
 const MAX_ID_JAG_LIFETIME_SECONDS = 3600;
-/** Replay retention margin past `exp`, matching `verify-jwt.ts` clock tolerance. */
-const ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS = 60;
 
 function refusal(
   error: WorkloadOidcMintError['error'],
@@ -216,8 +216,7 @@ export async function exchangeIdJagAssertion(
       if (
         parsed.data.exp <= parsed.data.iat ||
         parsed.data.exp - parsed.data.iat > MAX_ID_JAG_LIFETIME_SECONDS ||
-        parsed.data.exp >
-          nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS
+        parsed.data.exp > nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + OIDC_JWT_CLOCK_SKEW_SECONDS
       ) {
         return false;
       }
@@ -244,7 +243,7 @@ export async function exchangeIdJagAssertion(
       return {
         jkt,
         jti: Buffer.from(jtiDigest).toString('hex'),
-        expiresAt: new Date((Math.ceil(parsed.exp) + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS) * 1000),
+        expiresAt: new Date((Math.ceil(parsed.exp) + ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS) * 1000),
       };
     },
     targetScope: inferredScope,

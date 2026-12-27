@@ -25,6 +25,11 @@ export type VerifiedOidcJwt = {
 
 /** Clock tolerance shared by `jwtVerify` and client-assertion verification (seconds). */
 export const OIDC_JWT_CLOCK_SKEW_SECONDS = 30;
+/**
+ * Replay-ledger retention past `exp`: shared clock tolerance plus 5 s for the every-minute
+ * `dpop_proofs` prune, so a row never expires while the assertion is still verifiable.
+ */
+export const ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS = OIDC_JWT_CLOCK_SKEW_SECONDS + 5;
 /** The asymmetric JWS algorithms an external issuer may sign with; never `none` or an HMAC. */
 export const SUPPORTED_ALGS = [
   'ML-DSA-87',

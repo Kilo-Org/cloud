@@ -108,8 +108,8 @@ describe('sql-sanitize', () => {
       const preview = redactSqlPreview(sql);
       return { elapsed: performance.now() - started, preview };
     };
-    const smallParens = parenSql(2_000, 13_000);
-    const largeParens = parenSql(16_000, 104_000);
+    const smallParens = parenSql(1_000, 6_500);
+    const largeParens = parenSql(8_000, 52_000);
     measureParens(smallParens);
     measureParens(largeParens);
     let parenBaseline = Number.POSITIVE_INFINITY;

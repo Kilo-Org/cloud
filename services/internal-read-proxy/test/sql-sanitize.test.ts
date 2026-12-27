@@ -197,10 +197,13 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     );
     expect(normalizeSingleStatementSql("SELECT * FROM pgsodium.get_named_keys('')").ok).toBe(false);
   });
+  // A long non-ASCII run is one identifier token here (isIdentStart accepts code >= 0x80) and is
+  // redacted to `?` before joining, so the preview's whitespace collapse never sees multi-space
+  // runs. This guards linear lexing and formatting of that token plus a long comma-separated tail.
   // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
   // hang; linear samples complete well below it.
   it(
-    'redacts previews in linear time on long non-ASCII whitespace runs',
+    'redacts previews in linear time on a long non-ASCII token and a long token tail',
     { timeout: 10_000 },
     async () => {
       const measureOnce = (sql: string) => {
@@ -222,7 +225,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
         // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout
         await setImmediate();
       }
-      // Linear lexing grows 8x for an 8x input; a rescan per whitespace run grows ~64x.
+      // Linear lexing grows 8x for an 8x input; a quadratic rescan grows ~64x.
       const bound = baseline * 16;
       const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
       console.info(

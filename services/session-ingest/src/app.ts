@@ -40,6 +40,11 @@ import {
   type KiloJwtAuthVariables,
 } from './middleware/kilo-jwt-auth';
 import { accountErasureApi, api } from './routes/api';
+import {
+  CLI_WEBSOCKET_PATH,
+  RELAY_TICKET_MINT_PATHS,
+  SESSION_RENAME_NOTIFY_FULL_ROUTE,
+} from './routes/paths';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
 import { userDataExportApi } from './routes/user-data-export';
@@ -238,7 +243,7 @@ app.route('/', tenantRosterApi);
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
-app.on('GET', '/api/user/cli', selectUtsCliRoute());
+app.on('GET', CLI_WEBSOCKET_PATH, selectUtsCliRoute());
 app.on(
   'GET',
   ['/api/session/:sessionId/export', '/api/session/:sessionId/messages'],
@@ -254,11 +259,7 @@ app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
 app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
 // The account-wide relay ticket mints (full and subscription-only): a UTS `live.connect` grant,
 // personal by construction.
-app.on(
-  'POST',
-  ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
-  selectUtsUserRoute('connect')
-);
+app.on('POST', RELAY_TICKET_MINT_PATHS, selectUtsUserRoute('connect'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
 // The tenant-scoped roster is a UTS user read and has no service-credential or
 // account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
@@ -271,7 +272,7 @@ app.on(
 app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
-  '/api/session/:sessionId/rename-notify',
+  SESSION_RENAME_NOTIFY_FULL_ROUTE,
   selectUtsUserRoute('renameNotify'),
   requireWebRouteCredential('rename', 'POST')
 );

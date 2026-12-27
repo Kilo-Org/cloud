@@ -59,6 +59,12 @@ import {
 } from '../active-sessions-auth-observation';
 import { webRouteCredentialMetadata } from '../web-route-auth';
 import type { RuntimeIngestSession } from '../runtime-ingest';
+import {
+  CLI_WEBSOCKET_PATH,
+  RELAY_TICKET_MINT_PATHS,
+  SESSION_RENAME_NOTIFY_PATH,
+  WEB_WEBSOCKET_PATH,
+} from '../routes/paths';
 
 /** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
 export type TicketSession = SessionGrant;
@@ -241,13 +247,6 @@ function unverifiedScope(token: string | undefined): string | null {
 }
 
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
-const SESSION_RENAME_NOTIFY_PATH = /^\/api\/session\/[^/]+\/rename-notify$/;
-const CLI_WEBSOCKET_PATH = '/api/user/cli';
-const WEB_WEBSOCKET_PATH = '/api/user/web';
-const RELAY_TICKET_MINT_PATHS: readonly string[] = [
-  '/api/user/web-ticket',
-  '/api/user/web-subscription-ticket',
-];
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);

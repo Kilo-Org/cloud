@@ -174,13 +174,30 @@ function hasControlCharacter(value: string): boolean {
   return false;
 }
 
+function hasUnpairedSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index++;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
 /** Native session IDs start with `ses`; the rest is producer-defined. */
 export const sessionIDSchema = z
   .string()
   .min(3)
   .max(LIMITS.idChars)
   .startsWith('ses')
-  .refine(value => !hasControlCharacter(value), 'Session IDs cannot contain control characters');
+  .refine(value => !hasControlCharacter(value), 'Session IDs cannot contain control characters')
+  .refine(value => !hasUnpairedSurrogate(value), 'Session IDs cannot contain unpaired surrogates');
 export const uuidSchema = z.uuid();
 export const entityIDSchema = z
   .string()

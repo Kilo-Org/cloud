@@ -25,6 +25,7 @@ export {
   createdSessionListInputSchema,
   cursorSchema,
   deletedStateSchema,
+  entityIDSchema,
   entitySchema,
   errorBody,
   errorBodySchema,

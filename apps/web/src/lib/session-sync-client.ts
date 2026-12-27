@@ -34,6 +34,7 @@ import {
   fetchWithinBudget,
   readJsonWithinBudget,
   readTextWithinBudget,
+  untilAborted,
 } from '@/lib/bounded-service-fetch';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
@@ -42,6 +43,41 @@ const EXCHANGE_CREDENTIAL_TTL_SECONDS = 60;
 const ERROR_BODY_EXCERPT_CHARS = 4_096;
 
 export type SessionSyncUser = Pick<User, 'id' | 'api_token_pepper'>;
+
+type UpstreamBudget = {
+  readonly signal: AbortSignal;
+  remainingBudgetMs(): number;
+};
+
+/** Services one upstream deadline across credential setup, fetches, and body reads. */
+async function withUpstreamBudget<T>(work: (budget: UpstreamBudget) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const deadlineError = new ServiceFetchTimeoutError(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  const deadlineAt = performance.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const timer = setTimeout(() => controller.abort(deadlineError), CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  try {
+    return await work({
+      signal: controller.signal,
+      remainingBudgetMs: () => Math.max(0, deadlineAt - performance.now()),
+    });
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    if (error instanceof ServiceFetchTimeoutError) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session sync is unavailable',
+        cause: error,
+      });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function readSigningSecret(budget: UpstreamBudget): Promise<string> {
+  return untilAborted(readNextAuthSecret(), budget.signal);
+}
 
 function configuredWorkerUrl(): string {
   if (!SESSION_SYNC_WORKER_URL) {
@@ -120,14 +156,16 @@ function trpcCodeForSyncError(status: number, code: string | undefined): TRPCErr
 
 async function readWorkerError(
   response: Response,
-  remainingBudgetMs: number
+  remainingBudgetMs: number,
+  signal: AbortSignal
 ): Promise<{ code?: string; message?: string }> {
   try {
     const text = await readTextWithinBudget(
       response,
-      Math.max(1, remainingBudgetMs),
+      Math.max(0, remainingBudgetMs),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-      ERROR_BODY_EXCERPT_CHARS
+      ERROR_BODY_EXCERPT_CHARS,
+      signal
     );
     const parsed = errorBodySchema.safeParse(JSON.parse(text));
     return parsed.success
@@ -141,17 +179,15 @@ async function readWorkerError(
 async function requestWorkerJson<T>(
   url: string,
   init: RequestInit,
-  schema: z.ZodType<T>
+  schema: z.ZodType<T>,
+  budget: UpstreamBudget
 ): Promise<T> {
-  const startedAt = Date.now();
-  const remainingBudgetMs = () =>
-    Math.max(1, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt));
   let response: Response;
   try {
     response = await fetchWithinBudget(
       url,
-      { ...init, cache: 'no-store', redirect: 'error' },
-      { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS }
+      { ...init, cache: 'no-store', redirect: 'error', signal: budget.signal },
+      { budgetMs: budget.remainingBudgetMs() }
     );
   } catch (error) {
     throw new TRPCError({
@@ -162,7 +198,7 @@ async function requestWorkerJson<T>(
   }
 
   if (!response.ok) {
-    const failure = await readWorkerError(response, remainingBudgetMs());
+    const failure = await readWorkerError(response, budget.remainingBudgetMs(), budget.signal);
     throw new TRPCError({
       code: trpcCodeForSyncError(response.status, failure.code),
       message: failure.message ?? `Session sync request failed (${response.status})`,
@@ -173,8 +209,9 @@ async function requestWorkerJson<T>(
   try {
     const raw = await readJsonWithinBudget(
       response,
-      remainingBudgetMs(),
-      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+      budget.remainingBudgetMs(),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+      budget.signal
     );
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {
@@ -210,13 +247,24 @@ async function requestWorkerJson<T>(
 }
 
 function sessionPath(sessionId: string): string {
-  return `${configuredWorkerUrl()}/v1/sessions/${encodeURIComponent(sessionId)}`;
+  let encodedSessionId: string;
+  try {
+    encodedSessionId = encodeURIComponent(sessionId);
+  } catch (error) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Session ID cannot contain unpaired surrogates',
+      cause: error,
+    });
+  }
+  return `${configuredWorkerUrl()}/v1/sessions/${encodedSessionId}`;
 }
 
 async function transcriptAuthorization(
   user: SessionSyncUser,
   sessionId: string,
-  organizationId: string | null
+  organizationId: string | null,
+  budget: UpstreamBudget
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const environment = process.env.VERCEL_TARGET_ENV ?? process.env.NODE_ENV;
@@ -228,14 +276,15 @@ async function transcriptAuthorization(
       environment,
       now,
     }),
-    await readNextAuthSecret()
+    await readSigningSecret(budget)
   );
   return `${SESSION_TRANSCRIPT_TOKEN_SCHEME} ${token}`;
 }
 
 async function mutationAuthorization(
   user: SessionSyncUser,
-  organizationId: string | null
+  organizationId: string | null,
+  budget: UpstreamBudget
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const credential = jwt.sign(
@@ -249,7 +298,7 @@ async function mutationAuthorization(
       tokenPurpose: 'human-api',
       credentialExchange: true,
     }),
-    await readNextAuthSecret(),
+    await readSigningSecret(budget),
     { algorithm: 'HS256' }
   );
   const exchanged = await requestWorkerJson(
@@ -265,7 +314,8 @@ async function mutationAuthorization(
         ...(organizationId === null ? {} : { organizationID: organizationId }),
       }),
     },
-    exchangeResponseSchema
+    exchangeResponseSchema,
+    budget
   );
   const expectedTenant =
     organizationId === null
@@ -289,16 +339,19 @@ export async function sessionSyncGetState(
   sessionId: string,
   organizationId: string | null
 ): Promise<SessionState> {
-  return await requestWorkerJson(
-    sessionPath(sessionId),
-    {
-      method: 'GET',
-      headers: {
-        authorization: await transcriptAuthorization(user, sessionId, organizationId),
+  return await withUpstreamBudget(async budget => {
+    return await requestWorkerJson(
+      sessionPath(sessionId),
+      {
+        method: 'GET',
+        headers: {
+          authorization: await transcriptAuthorization(user, sessionId, organizationId, budget),
+        },
       },
-    },
-    sessionStateSchema
-  );
+      sessionStateSchema,
+      budget
+    );
+  });
 }
 
 export async function sessionSyncGetEntities(
@@ -312,16 +365,19 @@ export async function sessionSyncGetEntities(
   if (query.limit !== undefined) search.set('limit', String(query.limit));
   if (query.revision !== undefined) search.set('revision', String(query.revision));
   const suffix = search.size === 0 ? '' : `?${search.toString()}`;
-  return await requestWorkerJson(
-    `${sessionPath(sessionId)}/entities${suffix}`,
-    {
-      method: 'GET',
-      headers: {
-        authorization: await transcriptAuthorization(user, sessionId, organizationId),
+  return await withUpstreamBudget(async budget => {
+    return await requestWorkerJson(
+      `${sessionPath(sessionId)}/entities${suffix}`,
+      {
+        method: 'GET',
+        headers: {
+          authorization: await transcriptAuthorization(user, sessionId, organizationId, budget),
+        },
       },
-    },
-    pageSchema
-  );
+      pageSchema,
+      budget
+    );
+  });
 }
 
 export async function sessionSyncRegister(
@@ -398,18 +454,21 @@ async function mutateSessionJson<T>(
   init: { method: 'PUT' | 'DELETE' | 'POST'; path?: string; body?: string },
   schema: z.ZodType<T>
 ): Promise<T> {
-  const url =
-    init.path === undefined ? sessionPath(sessionId) : `${sessionPath(sessionId)}${init.path}`;
-  return await requestWorkerJson(
-    url,
-    {
-      method: init.method,
-      headers: {
-        authorization: await mutationAuthorization(user, organizationId),
-        ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
+  return await withUpstreamBudget(async budget => {
+    const url =
+      init.path === undefined ? sessionPath(sessionId) : `${sessionPath(sessionId)}${init.path}`;
+    return await requestWorkerJson(
+      url,
+      {
+        method: init.method,
+        headers: {
+          authorization: await mutationAuthorization(user, organizationId, budget),
+          ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(init.body === undefined ? {} : { body: init.body }),
       },
-      ...(init.body === undefined ? {} : { body: init.body }),
-    },
-    schema
-  );
+      schema,
+      budget
+    );
+  });
 }

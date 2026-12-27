@@ -479,6 +479,7 @@ describe('sessionSyncRouter', () => {
   test.each([
     ['a missing session prefix', { sessionId: 'abc' }],
     ['a session ID with a control character', { sessionId: 'ses_bad\nid' }],
+    ['a session ID with an unpaired surrogate', { sessionId: 'ses_bad\uD800id' }],
   ] as const)('rejects %s with a descriptive BAD_REQUEST', async (_label, input) => {
     const caller = sessionSyncRouter.createCaller({ user: USER });
 

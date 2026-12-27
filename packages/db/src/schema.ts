@@ -787,8 +787,10 @@ export const kilocode_users = pgTable(
       .on(table.blocked_reason)
       .where(sql`${table.blocked_reason} IS NOT NULL`)
       .concurrently(),
+    // Admin internal-bot listing filters by this literal prefix. `text_pattern_ops`
+    // makes the prefix range indexable under a non-C database collation.
     index('IDX_kilocode_users_internal_bot_id')
-      .on(table.id)
+      .on(table.id.op('text_pattern_ops'))
       .where(sql`${table.id} LIKE 'bot-internal-%'`)
       .concurrently(),
     index('IDX_kilocode_users_hosted_domain')

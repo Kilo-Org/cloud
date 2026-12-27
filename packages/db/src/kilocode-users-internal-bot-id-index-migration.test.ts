@@ -17,7 +17,7 @@ const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_kilocode_users_internal_bot_id';
 const INDEX_WHERE = `"kilocode_users"."id" LIKE 'bot-internal-%'`;
 
-type IndexColumn = { name: string; order: string; nulls: string };
+type IndexColumn = { name: string; order: string; nulls: string; opclass: string | null };
 type DeclaredIndex = {
   columns: IndexColumn[];
   unique: boolean;
@@ -38,13 +38,15 @@ function indexDefinitions(table: PgTable): Map<string, DeclaredIndex> {
       {
         columns: index.config.columns.map(column => {
           const columnName = (column as { name?: unknown }).name;
-          const indexConfig = (column as { indexConfig?: { order?: string; nulls?: string } })
-            .indexConfig;
+          const indexConfig = (
+            column as { indexConfig?: { order?: string; nulls?: string; opClass?: string } }
+          ).indexConfig;
           return {
             name:
               typeof columnName === 'string' ? columnName : dialect.sqlToQuery(column as SQL).sql,
             order: indexConfig?.order ?? 'asc',
             nulls: indexConfig?.nulls ?? 'last',
+            opclass: indexConfig?.opClass ?? null,
           };
         }),
         unique: index.config.unique,
@@ -82,7 +84,7 @@ describe('kilocode_users internal bot id partial index', () => {
   it('declares the concurrent partial index in the schema', () => {
     const indexes = indexDefinitions(schema.kilocode_users);
     expect(indexes.get(INDEX_NAME)).toEqual({
-      columns: [{ name: 'id', order: 'asc', nulls: 'last' }],
+      columns: [{ name: 'id', order: 'asc', nulls: 'last', opclass: 'text_pattern_ops' }],
       unique: false,
       concurrently: true,
       where: INDEX_WHERE,
@@ -128,7 +130,15 @@ describe('kilocode_users internal bot id partial index', () => {
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(currentSnapshot.tables['public.kilocode_users']?.indexes[INDEX_NAME]).toEqual({
       name: INDEX_NAME,
-      columns: [{ expression: 'id', isExpression: false, asc: true, nulls: 'last' }],
+      columns: [
+        {
+          expression: 'id',
+          isExpression: false,
+          asc: true,
+          nulls: 'last',
+          opclass: 'text_pattern_ops',
+        },
+      ],
       isUnique: false,
       where: INDEX_WHERE,
       concurrently: true,
@@ -170,7 +180,7 @@ describe('kilocode_users internal bot id partial index', () => {
       'SET statement_timeout = 0;',
       'SET lock_timeout = 0;',
       `DROP INDEX CONCURRENTLY IF EXISTS "${INDEX_NAME}";`,
-      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "kilocode_users" USING btree ("id") WHERE ${INDEX_WHERE};`,
+      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "kilocode_users" USING btree ("id" text_pattern_ops) WHERE ${INDEX_WHERE};`,
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',

@@ -2025,11 +2025,13 @@ async function attemptMirrorVersion(subject: string, version: number): Promise<s
        values ($1, $2, $3, false)`,
       [subject, version, Buffer.alloc(32)]
     );
+    let changed = false;
     try {
-      await importer.query('update uts.accounts set credential_import_version = $1 where id = $2', [
-        version,
-        subject,
-      ]);
+      const result = await importer.query(
+        'update uts.accounts set credential_import_version = $1 where id = $2',
+        [version, subject]
+      );
+      changed = result.rowCount === 1;
     } catch (error) {
       await importer.query('ROLLBACK');
       if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
@@ -2038,7 +2040,7 @@ async function attemptMirrorVersion(subject: string, version: number): Promise<s
       throw error;
     }
     await importer.query('COMMIT');
-    return 'updated';
+    return changed ? 'updated' : 'unchanged';
   } finally {
     await importer.query('ROLLBACK').catch(() => {});
     await importer.end();
@@ -2050,11 +2052,14 @@ it('keeps credential import versions unchanged for accounts that are not importe
     { id: `uts_${randomUUID()}`, imported: false, version: null },
     { id: `bot-internal-${randomUUID()}`, imported: false, version: null },
     { id: randomUUID(), imported: false, version: 50 },
+    { id: `uts_${randomUUID()}`, imported: true, version: 50 },
+    { id: `bot-ci-${randomUUID()}`, imported: true, version: 50 },
+    { id: `bot-internal-${randomUUID()}`, imported: true, version: null },
   ];
   for (const testCase of cases) {
     await insertMirrorAccount(testCase.id, testCase.imported, testCase.version);
     const nextVersion = (testCase.version ?? 0) + 100;
-    expect(await attemptMirrorVersion(testCase.id, nextVersion)).toBe('23514');
+    expect(await attemptMirrorVersion(testCase.id, nextVersion)).toBe('unchanged');
     expect(
       (
         await owner.query('select credential_import_version from uts.accounts where id = $1', [
@@ -2103,4 +2108,50 @@ it('reconciles a snapshot for a legacy imported account', async () => {
     (await owner.query('select credential_import_version from uts.accounts where id = $1', [id]))
       .rows
   ).toEqual([{ credential_import_version: 100n }]);
+});
+
+it('refuses snapshots naming an existing unmanaged account without tombstoning it', async () => {
+  const snapshot = account();
+  const id = snapshot.app_user_id;
+  await owner.query('insert into uts.accounts (id, primary_email) values ($1, $2)', [
+    id,
+    snapshot.primary_email,
+  ]);
+  expect(await write(snapshot)).toEqual({ outcome: 'refused', error: 'mirror_conflict' });
+  expect(
+    await write({
+      mode: 'web_mirror',
+      app_user_id: id,
+      status: 'deleted',
+      source_version: snapshot.source_version + 1,
+    })
+  ).toEqual({ outcome: 'refused', error: 'mirror_conflict' });
+  expect((await owner.query('select id from uts.accounts where id = $1', [id])).rows).toEqual([
+    { id },
+  ]);
+  expect(
+    (await owner.query('select 1 from uts.subject_tombstones where subject = $1', [id])).rowCount
+  ).toBe(0);
+});
+
+it('refuses snapshots naming a reserved account and rejects its deletion', async () => {
+  const base = account();
+  const id = `uts_${base.app_user_id}`;
+  const snapshot = { ...base, app_user_id: id };
+  await owner.query(
+    'insert into uts.accounts (id, primary_email, imported_at) values ($1, $2, now())',
+    [id, snapshot.primary_email]
+  );
+  expect(await write(snapshot)).toEqual({ outcome: 'refused', error: 'mirror_conflict' });
+  await expect(
+    write({
+      mode: 'web_mirror',
+      app_user_id: id,
+      status: 'deleted',
+      source_version: snapshot.source_version + 1,
+    })
+  ).rejects.toMatchObject({ sqlState: '22023' });
+  expect((await owner.query('select id from uts.accounts where id = $1', [id])).rows).toEqual([
+    { id },
+  ]);
 });

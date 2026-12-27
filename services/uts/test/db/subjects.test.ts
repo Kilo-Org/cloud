@@ -3813,12 +3813,11 @@ describe('pending credentials a revocation must also end', () => {
   });
 
   it('consumes sign-in codes when the reset runs under uts_import', async () => {
-    const accountId = await insertAccount(owner);
-    const {
-      rows: [{ primary_email: email }],
-    } = await owner.query<{ primary_email: string }>(
-      'SELECT primary_email FROM uts.accounts WHERE id = $1',
-      [accountId]
+    const accountId = randomUUID();
+    const email = `${accountId}@example.com`;
+    await owner.query(
+      'INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())',
+      [accountId, email]
     );
     const { rows } = await owner.query<{ id: string }>(
       `INSERT INTO uts.email_codes (purpose, email_hash, email, link_hash, code_hash, binder_hash,
@@ -3856,7 +3855,11 @@ describe('pending credentials a revocation must also end', () => {
 
 describe('browser-session feed entries under uts_import', () => {
   it('replays end-browser-sessions under uts_import without reading privileged columns', async () => {
-    const accountId = await insertAccount(owner);
+    const accountId = randomUUID();
+    await owner.query(
+      'INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())',
+      [accountId, `${accountId}@example.com`]
+    );
     const { rows: sessions } = await owner.query<{ id: string }>(
       `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
        VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')

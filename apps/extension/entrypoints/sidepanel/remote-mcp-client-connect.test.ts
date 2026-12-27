@@ -871,6 +871,7 @@ describe('remote MCP server connection', () => {
     endpoint(ipv6('2001', '2', '', '1')),
     endpoint(ipv6('2001', '10', '', '1')),
     endpoint(ipv6('2001', '20', '', '1')),
+    endpoint(ipv6('2001', '100', '', '1')),
     endpoint(ipv6('2001', 'db8', '', '1')),
     endpoint(ipv6('3fff', '', '1')),
     endpoint(ipv6('4000', '', '1')),
@@ -917,6 +918,7 @@ describe('remote MCP server connection', () => {
       ipv6('2001', '2', '', '1'),
       ipv6('2001', '10', '', '1'),
       ipv6('2001', '20', '', '1'),
+      ipv6('2001', '100', '', '1'),
       ipv6('2001', 'db8', '', '1'),
       ipv6('3fff', '', '1'),
       ipv6('4000', '', '1'),
@@ -939,6 +941,7 @@ describe('remote MCP server connection', () => {
     expect(isNonPublicHostname(`mcp.${HOME_ARPA_HOST}.example.com`)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V4)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V6)).toBe(false);
+    expect(isNonPublicHostname(ipv6('2606', '4700', '4700', '', PUBLIC_V4))).toBe(false);
   });
 
   it('says the sign-in did not complete when the browser flow is closed', async () => {

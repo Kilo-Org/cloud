@@ -129,10 +129,10 @@ const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
   ipv6Prefix(10, 0xfe80),
   ipv6Prefix(8, 0xff00),
   ipv6Prefix(32, 0x2001, 0xdb8),
-  ipv6Prefix(32, 0x2001),
-  ipv6Prefix(48, 0x2001, 0x2),
-  ipv6Prefix(28, 0x2001, 0x10),
-  ipv6Prefix(28, 0x2001, 0x20),
+  // IETF Protocol Assignments (2001::/23): Teredo, benchmarking, ORCHID and the
+  // rest of the block are not publicly routable destinations.
+  ipv6Prefix(23, 0x2001),
+  // 6to4 embeds an IPv4 address, such as 2002:7f00:1:: for 127.0.0.1.
   ipv6Prefix(16, 0x2002),
   ipv6Prefix(20, 0x3fff),
 ];

@@ -1,4 +1,4 @@
-import { isPublicIp } from '@kilocode/worker-utils';
+import { isPublicIp } from '@kilocode/worker-utils/egress-allowlist';
 
 /**
  * The one request path to a user-configured GitLab instance. The instance URL was checked when it

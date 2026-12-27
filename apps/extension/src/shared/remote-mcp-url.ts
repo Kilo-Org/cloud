@@ -96,8 +96,8 @@ const isNonPublicIpv6 = (hostname: string): boolean => {
     seventh = 0,
     eighth = 0,
   ] = groups;
-  // IPv4-mapped (::ffff:0:0/96) delegates to the IPv4 classifier, preserving
-  // the allowance for mapped public IPv4 addresses.
+  // IPv4-mapped (::ffff:0:0/96) delegates to the IPv4 classifier.
+  // This preserves the allowance for mapped public IPv4 addresses.
   if (
     first === 0 &&
     second === 0 &&
@@ -109,7 +109,8 @@ const isNonPublicIpv6 = (hostname: string): boolean => {
     const octets = [seventh >> 8, seventh & 255, eighth >> 8, eighth & 255];
     return !isPublicIp(octets.join('.'));
   }
-  return !isPublicIp(hostname.split('%')[0] ?? '');
+  const canonical = groups.map(group => group.toString(16)).join(':');
+  return !isPublicIp(canonical);
 };
 
 const NON_PUBLIC_HOST_SUFFIXES = new Set([
@@ -149,8 +150,7 @@ export const isNonPublicHostname = (rawHostname: string): boolean => {
   if (hasNonPublicHostSuffix(hostname)) {
     return true;
   }
-  const ipv4 = parseIpv4(hostname);
-  if (ipv4 !== undefined) {
+  if (parseIpv4(hostname) !== undefined) {
     return !isPublicIp(hostname);
   }
   if (hostname.includes(':')) {

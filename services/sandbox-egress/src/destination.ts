@@ -1,6 +1,5 @@
 import { isIPv4 } from 'node:net';
-import { isPublicIp } from '@kilocode/worker-utils';
-import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
+import { egressDomainSchema, isPublicIp } from '@kilocode/worker-utils/egress-allowlist';
 
 /** MVP uses IPv4 only. Reject every non-public, mapped or malformed address. */
 export function isPublicAddress(address: string): boolean {

@@ -107,6 +107,7 @@ describe('shared upstream IP and hostname policy helpers', () => {
     expect(isPublicIp('100.64.0.1')).toBe(false);
     expect(isPublicIp('::1')).toBe(false);
     expect(isPublicIp('fd00:ec2::254')).toBe(false);
+    expect(isPublicIp('2001:100::1')).toBe(false);
     expect(normalizeUpstreamHostname('LLM.Example.COM.')).toBe('llm.example.com');
   });
 });

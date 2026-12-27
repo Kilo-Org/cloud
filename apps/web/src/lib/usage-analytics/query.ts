@@ -7,7 +7,7 @@ import {
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
 } from '@kilocode/db/schema-types';
 import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
-import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { usageModelSql } from '@/lib/reported-model-sql';
 import {
   RENAMED_FEATURES,
@@ -256,7 +256,7 @@ export function planRollupSegments(
  * a later rebuild of one of its hours would make the day stale.
  */
 export async function loadDailyDays(
-  db: Pick<DrizzleDatabase, 'execute'>,
+  db: Pick<DrizzleConnection, 'execute'>,
   window: HourWindow
 ): Promise<Set<string>> {
   const firstDayMs = ceilUtcDayMs(Date.parse(window.start));
@@ -471,7 +471,7 @@ export function liveScopeOf(filters: UsageAnalyticsFilters, ctxUserId: string): 
 
 /** Maps text user and organization ids to their numeric ids in one query. Unknown ids are left out. */
 export async function resolveNumericIds(
-  db: DrizzleDatabase,
+  db: DrizzleConnection,
   { userIds, organizationIds }: { userIds: string[]; organizationIds: string[] }
 ): Promise<NumericIds> {
   const users = new Map<string, number>();
@@ -506,7 +506,7 @@ export async function resolveNumericIds(
  * scan every blocked account. They only have usage in the Kilo organization.
  */
 export async function resolveBotNumericIds(
-  db: Pick<DrizzleDatabase, 'execute'>,
+  db: Pick<DrizzleConnection, 'execute'>,
   organizationIds: readonly string[]
 ): Promise<number[]> {
   const ids = sql`${sql.param([...organizationIds])}::uuid[]`;

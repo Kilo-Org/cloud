@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { and, eq, exists, inArray, or, sql, type SQL } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
   organization_membership_removals,
@@ -442,7 +442,7 @@ export async function authorizeAndPlan(
  * an hourly view, which do not group by its buckets.
  */
 async function rollupSegments(
-  tx: typeof readDb,
+  tx: DrizzleConnection,
   groupsByHour: boolean,
   window: HourWindow
 ): Promise<RollupSegment[]> {
@@ -456,7 +456,7 @@ async function rollupSegments(
 
 /** The rows a plan reads. */
 async function planRows(
-  tx: typeof readDb,
+  tx: DrizzleConnection,
   filters: UsageAnalyticsFilters,
   groupsByHour: boolean,
   plan: UsagePlan,

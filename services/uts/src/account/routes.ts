@@ -225,8 +225,8 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
   const { name } = body.value;
   const scopes = requestedPatScopes(body.value);
   const primaryScope = scopes[0];
-  const orgId = body.value.org ?? null;
-  if (orgId !== caller.orgId) {
+  const orgId = body.value.org?.toLowerCase() ?? null;
+  if (orgId !== (caller.orgId?.toLowerCase() ?? null)) {
     return accountError('org_mismatch', 403, 'the token is bound to another organization');
   }
   for (const s of scopes) {

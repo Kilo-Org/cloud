@@ -73,7 +73,7 @@ async function harness(
           : { success: false, reason: 'not_connected' },
     },
     gitlabCredentialResolver: {
-      resolveCredential: async () => ({
+      getCredential: async () => ({
         status: 'available',
         token: UPSTREAM_TOKEN,
         source: { type: 'integration' },

@@ -9,20 +9,26 @@ import { pathToFileURL } from 'node:url';
 import { workspaceDirs } from '../affected-workspaces.mjs';
 import { configuredPnpmfilePaths } from './check-cache-key.mjs';
 
-export const SEED_KEY_FILES = [
-  '.nvmrc',
-  '.npmrc',
-  '.pnpmfile.cjs',
-  '.pnpmfile.mjs',
-  'package.json',
-  'pnpm-lock.yaml',
-  'pnpm-workspace.yaml',
-];
+const NODE_VERSION_FILE = '.nvmrc';
+const ROOT_MANIFEST = 'package.json';
+const LOCKFILE = 'pnpm-lock.yaml';
+const WORKSPACE_FILE = 'pnpm-workspace.yaml';
+const NPMRC = '.npmrc';
+const PNPMFILE_CJS = '.pnpmfile.cjs';
+const PNPMFILE_MJS = '.pnpmfile.mjs';
+const REQUIRED_FILES = [NODE_VERSION_FILE, ROOT_MANIFEST, LOCKFILE, WORKSPACE_FILE];
+const OPTIONAL = [NPMRC, PNPMFILE_CJS, PNPMFILE_MJS];
+export const SEED_KEY_FILES = [...REQUIRED_FILES, ...OPTIONAL];
 export const SEED_KEY_PATTERNS = ['**/package.json', 'patches/**'];
-const OPTIONAL = ['.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs'];
 const CREDENTIAL = /(?:^|[/:])_?(?:authtoken|auth|password|username|certfile|keyfile)$/i;
 const DELEGATED_NPMRC = new Set(['userconfig', 'globalconfig', 'configdependencies']);
-const FORBIDDEN_WORKSPACE = new Set(['configdependencies', 'include', 'globalpnpmfile']);
+const FORBIDDEN_WORKSPACE = new Set([
+  'configdependencies',
+  'globalconfig',
+  'globalpnpmfile',
+  'include',
+  'userconfig',
+]);
 const FORBIDDEN_PACKAGE = new Set([
   'configdependencies',
   'globalconfig',
@@ -108,15 +114,12 @@ function scanNpmrc(text) {
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
     const equals = trimmed.indexOf('=');
     let key = (equals >= 0 ? trimmed.slice(0, equals) : trimmed).trim();
-    if (
-      (key.startsWith('"') && key.endsWith('"')) ||
-      (key.startsWith("'") && key.endsWith("'"))
-    ) {
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
       key = key.slice(1, -1).trim();
     }
     if (key.endsWith('[]')) key = key.slice(0, -2).trim();
     if (!key) fail('unsupported .npmrc configuration');
-    const lower = key.toLowerCase();
+    const lower = key.toLowerCase().replace(/^--+/, '');
     if (CREDENTIAL.test(lower)) fail('unsupported credential .npmrc');
     if (DELEGATED_NPMRC.has(compactKey(lower))) {
       fail('unsupported delegated .npmrc configuration');
@@ -149,7 +152,7 @@ function decodeYamlDoubleQuoted(value) {
       index += width;
       continue;
     }
-    const escapes = { '0': '\0', '\\': '\\', '"': '"', '/': '/', n: '\n', r: '\r', t: '\t' };
+    const escapes = { 0: '\0', '\\': '\\', '"': '"', '/': '/', n: '\n', r: '\r', t: '\t' };
     if (next in escapes) {
       out += escapes[next];
       continue;
@@ -299,12 +302,12 @@ function collect(root) {
     files.set(relativePath, bytes);
     return bytes;
   };
-  const rootManifest = parseManifest(read('package.json'), 'manifest');
-  scanPackageManifest(rootManifest, 'package.json');
-  read('pnpm-lock.yaml');
-  const workspaceText = read('pnpm-workspace.yaml').toString('utf8');
-  read('.nvmrc');
-  const npmrc = read('.npmrc', false);
+  const rootManifest = parseManifest(read(ROOT_MANIFEST), 'manifest');
+  scanPackageManifest(rootManifest, ROOT_MANIFEST);
+  read(LOCKFILE);
+  const workspaceText = read(WORKSPACE_FILE).toString('utf8');
+  read(NODE_VERSION_FILE);
+  const npmrc = read(NPMRC, false);
   const npmrcText = npmrc === null ? null : npmrc.toString('utf8');
   const npmrcScan = npmrcText === null ? { sawPnpmfile: false } : scanNpmrc(npmrcText);
   if (npmrcText !== null && npmrcText.startsWith('\uFEFF') && npmrcScan.sawPnpmfile) {
@@ -327,7 +330,10 @@ function collect(root) {
     fail('unsupported pnpmfile configuration');
   }
   for (const path of [...OPTIONAL, ...hooks.paths]) read(path, false);
-  collectHookClosure([...OPTIONAL.filter(path => path.startsWith('.pnpmfile')), ...hooks.paths], read);
+  collectHookClosure(
+    [...OPTIONAL.filter(path => path === PNPMFILE_CJS || path === PNPMFILE_MJS), ...hooks.paths],
+    read
+  );
   const patches = trackedPatches(root);
   for (const path of patches) read(path, false);
   const paths = new Set(files.keys());

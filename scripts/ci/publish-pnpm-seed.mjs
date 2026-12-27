@@ -451,7 +451,10 @@ async function readExistingManifest(storage, key) {
 
 async function putBlobCreateOnly(storage, path, bytes) {
   try {
-    await storage.putObject(path, bytes, { contentType: 'application/zstd', ifGenerationMatch: '0' });
+    await storage.putObject(path, bytes, {
+      contentType: 'application/zstd',
+      ifGenerationMatch: '0',
+    });
   } catch (error) {
     if (!isConflict(error)) throw error;
     const existing = await storage.getObject(path);

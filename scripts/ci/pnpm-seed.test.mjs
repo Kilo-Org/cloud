@@ -103,10 +103,7 @@ test('an absent optional file and an empty optional file give different keys', t
 
 test('credential scan skips comments and rejects scoped, quoted, and array credential keys', t => {
   const commented = createFixture(t);
-  commented.write(
-    '.npmrc',
-    '# //registry.npmjs.org/:_authToken=documented\n; username=example\n'
-  );
+  commented.write('.npmrc', '# //registry.npmjs.org/:_authToken=documented\n; username=example\n');
   assert.match(keyOf(commented), /^[0-9a-f]{64}$/);
   for (const line of [
     '//registry.npmjs.org/:username=u\n',
@@ -128,31 +125,22 @@ test('credential scan skips comments and rejects scoped, quoted, and array crede
 test('delegated pnpm configuration and encoded workspace keys fail closed', t => {
   const cases = [
     ['.npmrc', 'userconfig=/tmp/npmrc\n'],
+    ['.npmrc', '--userconfig=/tmp/npmrc\n'],
     ['.npmrc', 'globalconfig=/tmp/npmrc\n'],
     ['.npmrc', 'PNPMFILE=scripts/hook.cjs\n'],
     ['.npmrc', 'globalPnpmfile=scripts/hook.cjs\n'],
     ['.npmrc', 'global-pnpmfile=scripts/hook.cjs\n'],
     ['.npmrc', 'configDependencies=x\n'],
-    [
-      'pnpm-workspace.yaml',
-      '\uFEFFpackages:\n  - packages/*\nconfigDependencies:\n  x: "1"\n',
-    ],
+    ['pnpm-workspace.yaml', '\uFEFFpackages:\n  - packages/*\nconfigDependencies:\n  x: "1"\n'],
     [
       'pnpm-workspace.yaml',
       'packages:\n  - packages/*\n"\\x63onfigDependencies":\n  x: "1"\n',
     ],
-    [
-      'pnpm-workspace.yaml',
-      "packages:\n  - packages/*\n'configDependencies':\n  x: \"1\"\n",
-    ],
-    [
-      'pnpm-workspace.yaml',
-      'packages:\n  - packages/*\nglobalPnpmfile:\n  - scripts/hook.cjs\n',
-    ],
-    [
-      'pnpm-workspace.yaml',
-      'packages:\n  - packages/*\nPNPMFILE:\n  - scripts/hook.cjs\n',
-    ],
+    ['pnpm-workspace.yaml', '{configDependencies: {x: "1"}}\n'],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nuserconfig: /tmp/x\n'],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\n\'configDependencies\':\n  x: "1"\n'],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nglobalPnpmfile:\n  - scripts/hook.cjs\n'],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nPNPMFILE:\n  - scripts/hook.cjs\n'],
     [
       'package.json',
       '{"name":"root","packageManager":"pnpm@11.1.2","pnpm":{"pnpmfile":"./hook.cjs"}}',
@@ -468,10 +456,14 @@ test('an existing key keeps its first manifest regardless of archive digest', as
     compressedBytes: secondArchive.length,
     unpackedBytes: secondArchive.length + 100,
   };
-  const result = await publishSeed(storage, {
-    archive: secondArchive,
-    manifest: secondManifest,
-  }, '20');
+  const result = await publishSeed(
+    storage,
+    {
+      archive: secondArchive,
+      manifest: secondManifest,
+    },
+    '20'
+  );
   assert.equal(result.published, true);
   assert.equal(result.reason, 'published');
   assert.equal(result.key, first.manifest.key);
@@ -551,9 +543,7 @@ test('two publication runs racing on the pointer keep the higher ordering', asyn
     },
     async putObject(path, body, options) {
       const parsed =
-        path === P.CURRENT_POINTER_PATH
-          ? JSON.parse(Buffer.from(body).toString('utf8'))
-          : null;
+        path === P.CURRENT_POINTER_PATH ? JSON.parse(Buffer.from(body).toString('utf8')) : null;
       if (parsed?.generation === '5') await highDone;
       const result = await base.putObject(path, body, options);
       if (parsed?.generation === '30') releaseHigh();
@@ -735,7 +725,8 @@ const UPLOAD_ARTIFACT = 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a87
 const DOWNLOAD_ARTIFACT = 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333';
 const GOOGLE_AUTH = 'google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093';
 const ARTIFACT_NAME = 'pnpm-seed-${{ github.run_id }}-${{ github.run_attempt }}';
-const DIGEST_COMMAND = 'set -euo pipefail\ncd "$RUNNER_TEMP/seed"\nsha256sum --check --strict SHA256SUMS';
+const DIGEST_COMMAND =
+  'set -euo pipefail\ncd "$RUNNER_TEMP/seed"\nsha256sum --check --strict SHA256SUMS';
 const PUBLISH_COMMAND =
   'set -euo pipefail\n' +
   'node scripts/ci/publish-pnpm-seed.mjs publish \\\n' +
@@ -860,11 +851,7 @@ test('seed publish triggers and job gates are exactly main only', () => {
       "${{ needs.prepare.result == 'success' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && vars.KWF_CI_SEED_PUBLISH == '1' }}",
   };
   for (const [name, expected] of Object.entries(conditions)) {
-    assert.equal(
-      String(WORKFLOW.jobs[name].if).replace(/\s+/g, ' ').trim(),
-      expected,
-      name
-    );
+    assert.equal(String(WORKFLOW.jobs[name].if).replace(/\s+/g, ' ').trim(), expected, name);
   }
   const manifest = load(
     readFileSync(new URL('../../config/env/github.yaml', import.meta.url), 'utf8')
@@ -874,4 +861,3 @@ test('seed publish triggers and job gates are exactly main only', () => {
   assert.ok(binding.targets.includes('github:repo'));
   assert.match(binding.description, /first manual proof|flip to '1'/);
 });
-

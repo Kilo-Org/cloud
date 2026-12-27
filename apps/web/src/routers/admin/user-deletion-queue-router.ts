@@ -44,6 +44,7 @@ import {
   cancelPendingDeletionRequest,
   enqueueUserDeletionTargets,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
   enqueueHistoricalUserDeletion,
@@ -181,26 +182,41 @@ async function processHistoricalUsers(params: {
   adminUserId: string;
   execute: boolean;
 }): Promise<HistoricalUserResult[]> {
-  // Each user still gets its own isolated transaction; bounded concurrency
-  // keeps submissions off the serial path while read-only previews continue
-  // to use previewHistoricalUserDeletions.
+  // Case variants share a normalized synthetic-email advisory lock, so group
+  // them to run sequentially in input order. Distinct groups still run
+  // concurrently; each user keeps its own isolated transaction.
+  const groups = new Map<string, Array<{ index: number; userId: string }>>();
+  params.userIds.forEach((userId, index) => {
+    const lockKey = normalizeDeletionEmail(`deleted+${userId}@deleted.invalid`);
+    const group = groups.get(lockKey);
+    if (group) {
+      group.push({ index, userId });
+    } else {
+      groups.set(lockKey, [{ index, userId }]);
+    }
+  });
+
+  const results = new Array<HistoricalUserResult>(params.userIds.length);
   const limit = pLimit(HISTORICAL_SUBMIT_CONCURRENCY);
-  return Promise.all(
-    params.userIds.map(userId =>
-      limit(async (): Promise<HistoricalUserResult> => {
-        try {
-          const result = await enqueueHistoricalUserDeletion({
-            userId,
-            adminUserId: params.adminUserId,
-            execute: params.execute,
-          });
-          return { userId, ...result };
-        } catch {
-          return { userId, status: 'failed' };
+  await Promise.all(
+    [...groups.values()].map(group =>
+      limit(async () => {
+        for (const { index, userId } of group) {
+          try {
+            const result = await enqueueHistoricalUserDeletion({
+              userId,
+              adminUserId: params.adminUserId,
+              execute: params.execute,
+            });
+            results[index] = { userId, ...result };
+          } catch {
+            results[index] = { userId, status: 'failed' };
+          }
         }
       })
     )
   );
+  return results;
 }
 
 function statusCounts(results: readonly { status: string }[]): Record<string, number> {

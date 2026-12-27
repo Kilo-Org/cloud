@@ -572,6 +572,69 @@ describe('enqueueUserDeletionTargets', () => {
     }
   });
 
+  it('serializes a ticket-only target ahead of an email target sharing its normalized ticket', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    let invocations = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>(resolve => {
+      markFirstStarted = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const realTransaction = db.transaction.bind(db);
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
+      invocations++;
+      const invocation = invocations;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        if (invocation === 1) {
+          markFirstStarted();
+          await firstGate;
+        }
+        return await realTransaction(run, config);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    try {
+      const pending = enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id },
+        targets: [
+          { pylonTicket: '#iss-ticket-race' },
+          { email: 'ticket-race-email@example.com', pylonTicket: 'iss-ticket-race' },
+        ],
+      });
+      await firstStarted;
+      await flushMicrotaskQueue();
+      expect(maxInFlight).toBe(1);
+      releaseFirst();
+      const results = await pending;
+      expect(invocations).toBe(2);
+      expect(maxInFlight).toBe(1);
+      expect(results[0]?.status).toBe('enqueued');
+      if (results[0]?.status !== 'enqueued') return;
+      expect(results[1]).toEqual({
+        status: 'already_active',
+        requestId: results[0].requestId,
+      });
+      const [request] = await db
+        .select()
+        .from(user_deletion_requests)
+        .where(eq(user_deletion_requests.id, results[0].requestId));
+      expect(request?.target_email).toBeNull();
+      expect(request?.pylon_ticket_ref).toBe('#iss-ticket-race');
+    } finally {
+      releaseFirst();
+      transactionSpy.mockRestore();
+    }
+  });
+
   it('runs distinct target groups concurrently within the concurrency bound', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const targets = Array.from({ length: 8 }, (_, index) => ({

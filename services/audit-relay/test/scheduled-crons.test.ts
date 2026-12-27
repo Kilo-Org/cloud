@@ -1,43 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import wrangler from '../wrangler.jsonc?raw';
 import { HOLE_SWEEP_CRON, INFISICAL_AUDIT_CRON, SCHEDULED_CRONS } from '../src/scheduled';
-
-/** Parses JSONC (comments and trailing commas) without altering string contents. */
-function parseJsonc(source: string): unknown {
-  let out = '';
-  let inString = false;
-  for (let i = 0; i < source.length; i += 1) {
-    const char = source[i]!;
-    if (inString) {
-      out += char;
-      if (char === '\\') {
-        out += source[i + 1] ?? '';
-        i += 1;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      out += char;
-      continue;
-    }
-    if (char === '/' && source[i + 1] === '/') {
-      while (i < source.length && source[i] !== '\n') i += 1;
-      out += '\n';
-      continue;
-    }
-    if (char === '/' && source[i + 1] === '*') {
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
-      i += 1;
-      continue;
-    }
-    out += char;
-  }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
-}
+import { parseJsonc } from './helpers';
 
 type Triggers = { triggers?: { crons?: string[] } };
 type Config = Triggers & { env?: { local?: Triggers } };
@@ -60,6 +24,14 @@ describe('scheduled cron parity', () => {
   });
 
   it('keeps local triggers empty so no schedule runs outside production', () => {
-    expect(config.env?.local?.triggers?.crons ?? []).toEqual([]);
+    expect(config.env?.local?.triggers?.crons).toEqual([]);
+  });
+});
+
+describe('parseJsonc', () => {
+  it('preserves trailing-comma-like text inside strings', () => {
+    const parsed = parseJsonc('{ "text": "a,] b, } c\\"", /* comment */ }') as { text: string };
+    expect(parsed.text).toBe('a,] b, } c"');
+    expect(parseJsonc('[1, 2,]')).toEqual([1, 2]);
   });
 });

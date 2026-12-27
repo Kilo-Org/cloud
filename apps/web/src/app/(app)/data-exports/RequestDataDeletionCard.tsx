@@ -32,7 +32,11 @@ const SUPPORT_URL = `${LANDING_URL}/support`;
  * new tab opened after a promise resolves is no longer attributable to the click
  * gesture, and popup blockers drop it.
  */
-export function RequestDataDeletionCard() {
+export function RequestDataDeletionCard({
+  exportUIEnabled = false,
+}: {
+  exportUIEnabled?: boolean;
+}) {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
 
   return (
@@ -60,8 +64,9 @@ export function RequestDataDeletionCard() {
                   renders a <p>, so the second sentence is a block span rather
                   than a nested <p>. */}
               <AlertDialogDescription>
-                Download your data export before requesting deletion. Once your data is deleted, any
-                export download will no longer be available or recoverable.
+                {exportUIEnabled
+                  ? 'Download your data export before requesting deletion. Once your data is deleted, any export download will no longer be available or recoverable.'
+                  : 'Once your data is deleted, it will no longer be available or recoverable.'}
                 <span className="mt-4 block">
                   On the support form, choose the Account Deletion category.
                 </span>

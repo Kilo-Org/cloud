@@ -46,9 +46,9 @@ export async function firstPartyProof(
     return invalidDpopProof(`the DPoP proof is invalid: ${check.reason}`);
   }
   if (check.status === 'use_dpop_nonce') {
-    console.warn(
+    console.info(
       JSON.stringify({
-        event: 'uts.dpop.refused',
+        event: 'uts.dpop.nonce_challenge',
         reason: check.reason,
         path: new URL(url).pathname,
       })

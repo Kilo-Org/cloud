@@ -1,0 +1,436 @@
+#!/usr/bin/env node
+// Prepare and publish an immutable pnpm seed using GNU tar and zstd for the
+// deterministic archive; a missing tool fails with a named error.
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
+
+const REPO = 'Kilo-Org/cloud',
+  PLATFORM = 'linux',
+  ARCH = 'x64',
+  LIBC = 'glibc';
+const STORE_VERSION = 'v11',
+  NODE_VERSION = '24.24.0',
+  PNPM_VERSION = '11.1.2';
+export const MAX_COMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_UNPACKED_BYTES = 16 * 1024 * 1024 * 1024;
+export const MAX_FILE_COUNT = 1_000_000;
+export const CURRENT_POINTER_PATH = 'v1/current.json';
+const MANIFEST_FIELDS = (
+  'version repository sourceSha key platform arch libc nodeVersion pnpmVersion ' +
+  'storeVersion archiveSha256 generation compressedBytes unpackedBytes fileCount'
+).split(' ');
+const HEX64 = /^[0-9a-f]{64}$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const DECIMAL = /^(?:0|[1-9][0-9]{0,31})$/;
+const TAR_ARGS =
+  '--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=posix ' +
+  '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime';
+const ZSTD_ARGS = ['-q', '--no-progress', '-19', '-T1', '-c'];
+
+const namedError = (name, code, message) => Object.assign(new Error(message), { name, code });
+const seedError = (code, message) => namedError('PnpmSeedError', code, message);
+const storeError = (code, reason) => {
+  throw namedError('PnpmSeedStoreError', code, reason);
+};
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const isText = (value, pattern) => typeof value === 'string' && pattern.test(value);
+const lstatOrNull = path => lstatSync(path, { throwIfNoEntry: false }) ?? null;
+const dirNames = dir => readdirSync(dir).sort();
+
+function checkName(name) {
+  let safe = Boolean(name) && name !== '.' && name !== '..' && !/[\\/]/.test(name);
+  for (const character of name ?? '') {
+    const code = character.codePointAt(0);
+    if (code < 0x20 || code === 0x7f) safe = false;
+  }
+  if (!safe) storeError('unsafe_name', 'unsafe entry name');
+}
+
+function walkFiles(root, relativeDir, entries) {
+  for (const name of dirNames(join(root, ...relativeDir.split('/')))) {
+    const relativePath = `${relativeDir}/${name}`;
+    checkName(name);
+    const stat = lstatOrNull(join(root, ...relativePath.split('/')));
+    if (!stat) storeError('store_changed', 'store changed while reading');
+    if (stat.isSymbolicLink()) storeError('symlink', 'store symbolic link');
+    if (stat.isDirectory()) walkFiles(root, relativePath, entries);
+    else if (!stat.isFile()) storeError('special_file', 'store special file');
+    else entries.push({ path: relativePath, size: stat.size });
+  }
+}
+
+async function checkSqlite(dbPath) {
+  const sqlite = await import('node:sqlite').catch(() => null);
+  const Database = sqlite?.Database ?? sqlite?.DatabaseSync;
+  if (typeof Database !== 'function') {
+    throw namedError('PnpmSeedSqliteUnavailableError', 'sqlite_unavailable', 'node:sqlite');
+  }
+  let db;
+  try {
+    db = new Database(dbPath, { readOnly: true });
+    const row = db.prepare('PRAGMA integrity_check').get();
+    if (!row || Object.values(row)[0] !== 'ok') throw new Error();
+  } catch {
+    storeError('sqlite_integrity', 'SQLite integrity check failed');
+  } finally {
+    db?.close();
+  }
+}
+
+/** Verify only v11/files/** and v11/index.db exist, with no links or pending logs. */
+export async function verifyPnpmStore(storeDir) {
+  if (typeof storeDir !== 'string' || !storeDir) storeError('invalid_store', 'store required');
+  const root = resolve(storeDir);
+  const v11 = join(root, 'v11');
+  const rootStat = lstatOrNull(root);
+  const v11Stat = rootStat ? lstatOrNull(v11) : null;
+  const invalid =
+    !rootStat ||
+    rootStat.isSymbolicLink() ||
+    !rootStat.isDirectory() ||
+    !v11Stat ||
+    v11Stat.isSymbolicLink() ||
+    !v11Stat.isDirectory();
+  if (invalid) storeError('missing_store', 'store missing or invalid');
+  if (dirNames(root).some(name => name !== 'v11')) {
+    storeError('unexpected_entry', 'entry outside v11/files and v11/index.db');
+  }
+  const names = dirNames(v11);
+  for (const name of names) checkName(name);
+  if (names.some(name => name.startsWith('index.db-'))) {
+    storeError('pending_sqlite_log', 'pending SQLite WAL or journal');
+  }
+  if (names.some(name => name !== 'files' && name !== 'index.db')) {
+    storeError('unexpected_entry', 'entry outside v11/files and v11/index.db');
+  }
+  if (!names.includes('files')) storeError('missing_files', 'store missing v11/files');
+  if (!names.includes('index.db')) storeError('missing_database', 'store missing v11/index.db');
+  const filesStat = lstatOrNull(join(v11, 'files'));
+  const indexStat = lstatOrNull(join(v11, 'index.db'));
+  if (!filesStat || !indexStat || filesStat.isSymbolicLink() || indexStat.isSymbolicLink()) {
+    storeError('symlink', 'store symbolic link');
+  }
+  if (!filesStat.isDirectory()) storeError('unexpected_entry', 'files not directory');
+  if (!indexStat.isFile()) storeError('special_file', 'store special file');
+  const entries = [];
+  walkFiles(root, 'v11/files', entries);
+  entries.push({ size: indexStat.size });
+  await checkSqlite(join(v11, 'index.db'));
+  return {
+    unpackedBytes: entries.reduce((total, entry) => total + entry.size, 0),
+    fileCount: entries.length,
+  };
+}
+
+const toolError = (tool, code) =>
+  code === 'ENOENT'
+    ? namedError(
+        tool === 'tar' ? 'PnpmSeedTarUnavailableError' : 'PnpmSeedZstdUnavailableError',
+        `${tool}_unavailable`,
+        `${tool} unavailable`
+      )
+    : seedError('archive_failed', `${tool} failed`);
+
+async function archiveStore(storeDir) {
+  const args = [...TAR_ARGS.split(' '), '-C', storeDir, '-cf', '-', 'v11/files', 'v11/index.db'];
+  const tar = spawn('tar', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const zstd = spawn('zstd', ZSTD_ARGS, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const chunks = [];
+  tar.stderr.resume();
+  zstd.stderr.resume();
+  zstd.stdin.on('error', () => {});
+  tar.stdout.on('error', () => {});
+  zstd.stdout.on('data', chunk => chunks.push(chunk));
+  tar.stdout.pipe(zstd.stdin);
+  const wait = (child, tool) =>
+    new Promise((resolveExit, rejectExit) => {
+      child.on('error', error => rejectExit(toolError(tool, error.code)));
+      child.on('close', code => {
+        if (code === 0) resolveExit();
+        else rejectExit(seedError('archive_failed', `${tool} exited ${code}`));
+      });
+    });
+  try {
+    await Promise.all([wait(tar, 'tar'), wait(zstd, 'zstd')]);
+  } catch (error) {
+    tar.kill();
+    zstd.kill();
+    throw error;
+  }
+  return Buffer.concat(chunks);
+}
+
+const badManifest = message => {
+  throw seedError('invalid_manifest', message);
+};
+
+/** Strictly validate the seed manifest and return fields in canonical order. */
+export function validatePnpmSeedManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    badManifest('manifest must be object');
+  }
+  const m = manifest;
+  const missing = MANIFEST_FIELDS.find(field => !Object.prototype.hasOwnProperty.call(m, field));
+  if (missing) badManifest(`missing field: ${missing}`);
+  const extra = Object.keys(m).find(field => !MANIFEST_FIELDS.includes(field));
+  if (extra) badManifest(`unexpected field: ${extra}`);
+  const check = (ok, field) => ok || badManifest(`invalid ${field}`);
+  check(m.version === 1, 'version');
+  check(m.repository === REPO, 'repository');
+  check(isText(m.sourceSha, SHA), 'sourceSha');
+  check(isText(m.key, HEX64), 'key');
+  check(m.platform === PLATFORM, 'platform');
+  check(m.arch === ARCH, 'arch');
+  check(m.libc === LIBC, 'libc');
+  check(m.nodeVersion === NODE_VERSION, 'nodeVersion');
+  check(m.pnpmVersion === PNPM_VERSION, 'pnpmVersion');
+  check(m.storeVersion === STORE_VERSION, 'storeVersion');
+  check(isText(m.archiveSha256, HEX64), 'archiveSha256');
+  check(isText(m.generation, DECIMAL), 'generation');
+  const bounded = (value, max) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= max;
+  check(bounded(m.compressedBytes, MAX_COMPRESSED_BYTES), 'compressedBytes');
+  check(bounded(m.unpackedBytes, MAX_UNPACKED_BYTES), 'unpackedBytes');
+  check(bounded(m.fileCount, MAX_FILE_COUNT), 'fileCount');
+  return m;
+}
+
+export function serializePnpmSeedManifest(manifest) {
+  return `${JSON.stringify(validatePnpmSeedManifest(manifest), MANIFEST_FIELDS)}\n`;
+}
+
+export function blobObjectPath(archiveSha256) {
+  if (!isText(archiveSha256, HEX64)) throw seedError('invalid_archive', 'invalid sha256');
+  return `v1/blobs/${archiveSha256}.tar.zst`;
+}
+
+export function manifestObjectPath(key) {
+  if (!isText(key, HEX64)) throw seedError('invalid_key', 'invalid key');
+  return `v1/keys/${key}.json`;
+}
+
+/** Preparation half: verify the store, build tar.zst and return the manifest. */
+export async function preparePnpmSeed(options) {
+  const { storeDir, repositoryRoot = process.cwd(), sourceSha, generation } = options;
+  const platform = options.platform ?? PLATFORM;
+  const arch = options.arch ?? ARCH;
+  const libc = options.libc ?? LIBC;
+  const nodeVersion = options.nodeVersion ?? process.versions.node;
+  const pnpmVersion = options.pnpmVersion;
+  if (!isText(sourceSha, SHA)) throw seedError('invalid_source_sha', 'invalid sourceSha');
+  if (!isText(generation, DECIMAL)) throw seedError('invalid_generation', 'invalid generation');
+  const root = resolve(repositoryRoot);
+  const key = computePnpmSeedKey({
+    root,
+    platform,
+    arch,
+    libc,
+    nodeVersion,
+    pnpmVersion,
+  });
+  if (key.status !== 'valid') throw seedError('seed_key_unsupported', key.reason);
+  const packageManager =
+    pnpmVersion ?? JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).packageManager;
+  const resolvedPnpm = String(packageManager).replace(/^pnpm@/, '');
+  const inventory = await verifyPnpmStore(storeDir);
+  if (inventory.unpackedBytes > MAX_UNPACKED_BYTES || inventory.fileCount > MAX_FILE_COUNT) {
+    throw seedError('store_too_large', 'store exceeds bounds');
+  }
+  const archive = await archiveStore(resolve(storeDir));
+  const manifest = validatePnpmSeedManifest({
+    ...{ version: 1, repository: REPO, sourceSha, key: key.key, platform },
+    ...{ arch, libc, nodeVersion, pnpmVersion: resolvedPnpm, storeVersion: STORE_VERSION },
+    ...{ archiveSha256: sha256(archive), generation, compressedBytes: archive.length },
+    ...{ unpackedBytes: inventory.unpackedBytes, fileCount: inventory.fileCount },
+  });
+  return { manifest, archive };
+}
+
+const isConflict = error => error?.code === 'precondition_failed';
+
+function validatePointer(body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(body).toString('utf8'));
+  } catch {
+    throw seedError('invalid_current_pointer', 'invalid pointer JSON');
+  }
+  const keys =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? Object.keys(parsed).sort().join(' ')
+      : '';
+  const valid =
+    keys === 'archiveSha256 generation key version' &&
+    parsed.version === 1 &&
+    isText(parsed.key, HEX64) &&
+    isText(parsed.archiveSha256, HEX64) &&
+    isText(parsed.generation, DECIMAL);
+  if (!valid) throw seedError('invalid_current_pointer', 'invalid pointer');
+  return parsed;
+}
+
+async function putCreateOnly(storage, path, body, contentType, sameIdentity) {
+  try {
+    await storage.putObject(path, body, { contentType, ifGenerationMatch: '0' });
+  } catch (error) {
+    if (!isConflict(error)) throw error;
+    const existing = await storage.getObject(path);
+    if (!existing || !sameIdentity(existing.body)) {
+      throw seedError('object_identity_mismatch', 'existing identity differs');
+    }
+  }
+}
+
+async function updateCurrent(storage, manifest) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const currentObject = await storage.getObject(CURRENT_POINTER_PATH);
+    const current = currentObject ? validatePointer(currentObject.body) : null;
+    if (current) {
+      const next = BigInt(manifest.generation);
+      const existing = BigInt(current.generation);
+      if (next < existing)
+        return { published: false, reason: 'stale_generation', pointer: current };
+      if (next === existing) {
+        const same =
+          current.key === manifest.key && current.archiveSha256 === manifest.archiveSha256;
+        if (same) return { published: false, reason: 'already_current', pointer: current };
+        throw seedError('generation_conflict', 'pointer generation conflict');
+      }
+    }
+    const { key, archiveSha256, generation } = manifest;
+    const pointer = { version: 1, key, archiveSha256, generation };
+    try {
+      await storage.putObject(CURRENT_POINTER_PATH, Buffer.from(`${JSON.stringify(pointer)}\n`), {
+        contentType: 'application/json',
+        ifGenerationMatch: currentObject ? currentObject.generation : '0',
+      });
+      return { published: true, reason: 'published', pointer };
+    } catch (error) {
+      if (!isConflict(error)) throw error;
+    }
+  }
+  throw seedError('pointer_update_conflict', 'pointer conflict');
+}
+
+/** Publication half: upload blob and manifest create-only, pointer last. */
+export async function publishPnpmSeed({ storage, manifest, archive }) {
+  if (typeof storage?.getObject !== 'function' || typeof storage?.putObject !== 'function') {
+    throw seedError('invalid_storage', 'storage required');
+  }
+  const validated = validatePnpmSeedManifest(manifest);
+  if (archive === undefined || archive === null)
+    throw seedError('invalid_archive', 'archive required');
+  const bytes = Buffer.isBuffer(archive) ? archive : Buffer.from(archive);
+  if (bytes.length !== validated.compressedBytes || sha256(bytes) !== validated.archiveSha256) {
+    throw seedError('archive_mismatch', 'archive mismatch');
+  }
+  const manifestText = serializePnpmSeedManifest(validated);
+  const blobPath = blobObjectPath(validated.archiveSha256);
+  const manifestPath = manifestObjectPath(validated.key);
+  const sameManifest = existing => {
+    try {
+      const parsed = validatePnpmSeedManifest(JSON.parse(Buffer.from(existing).toString('utf8')));
+      return serializePnpmSeedManifest(parsed) === manifestText;
+    } catch {
+      return false;
+    }
+  };
+  await putCreateOnly(storage, blobPath, bytes, 'application/zstd', existing =>
+    Buffer.from(existing).equals(bytes)
+  );
+  await putCreateOnly(
+    storage,
+    manifestPath,
+    Buffer.from(manifestText),
+    'application/json',
+    sameManifest
+  );
+  const result = await updateCurrent(storage, validated);
+  const { key, archiveSha256, generation } = validated;
+  return { key, archiveSha256, generation, ...result };
+}
+
+/** In-memory storage fake enforcing GCS ifGenerationMatch preconditions. */
+export function createInMemorySeedStorage() {
+  const objects = new Map();
+  const operations = [];
+  let counter = 0n;
+  return {
+    operations,
+    async getObject(path) {
+      const object = objects.get(String(path));
+      return object ? { body: Buffer.from(object.body), generation: object.generation } : null;
+    },
+    async putObject(path, body, options = {}) {
+      const key = String(path);
+      const existing = objects.get(key);
+      const precondition = options?.ifGenerationMatch;
+      if (precondition !== undefined && precondition !== null) {
+        const expected = String(precondition);
+        if (expected === '0' ? existing : !existing || existing.generation !== expected) {
+          throw namedError('SeedStorageConflictError', 'precondition_failed', `conflict: ${key}`);
+        }
+      }
+      counter += 1n;
+      const generation = String(counter);
+      objects.set(key, { body: Buffer.from(body ?? ''), generation });
+      const match =
+        precondition === undefined || precondition === null ? null : String(precondition);
+      operations.push({ path: key, ifGenerationMatch: match, generation });
+      return { generation };
+    },
+  };
+}
+
+/** GCS JSON API storage adapter; tests point apiBase at a local stand-in. */
+export function createGcsSeedStorage(options) {
+  const { bucket, accessToken } = options;
+  const apiBase = options.apiBase ?? 'https://storage.googleapis.com';
+  if (!bucket) throw seedError('invalid_options', 'bucket required');
+  if (!accessToken) throw seedError('invalid_options', 'accessToken required');
+  if (!/^https?:\/\/[^/]+/i.test(apiBase)) throw seedError('invalid_options', 'invalid apiBase');
+  const base = apiBase.replace(/\/+$/, '');
+  const bucketPath = encodeURIComponent(bucket);
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const gen = value => {
+    if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) {
+      throw seedError('storage_generation_missing', 'missing generation');
+    }
+    return value;
+  };
+  return {
+    async getObject(path) {
+      const url = `${base}/storage/v1/b/${bucketPath}/o/${encodeURIComponent(path)}?alt=media`;
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(60000) });
+      if (response.status === 404) return null;
+      if (!response.ok) throw seedError('storage_get_failed', `HTTP ${response.status}`);
+      const header = response.headers.get('x-goog-generation');
+      return { body: Buffer.from(await response.arrayBuffer()), generation: gen(header) };
+    },
+    async putObject(path, body, options = {}) {
+      const params = new URLSearchParams({ uploadType: 'media', name: path });
+      const match = options?.ifGenerationMatch;
+      if (match !== undefined && match !== null) params.set('ifGenerationMatch', String(match));
+      const url = `${base}/upload/storage/v1/b/${bucketPath}/o?${params}`;
+      const headersWithType = {
+        ...headers,
+        'Content-Type': options?.contentType ?? 'application/octet-stream',
+      };
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: headersWithType,
+        body,
+        signal: AbortSignal.timeout(120000),
+      });
+      if (response.status === 412 || response.status === 409) {
+        throw namedError('SeedStorageConflictError', 'precondition_failed', 'conflict');
+      }
+      if (!response.ok) throw seedError('storage_put_failed', `HTTP ${response.status}`);
+      const json = await response.json();
+      return { generation: gen(json?.generation) };
+    },
+  };
+}

@@ -366,7 +366,7 @@ function resolveConfiguredPnpmfilePath(raw) {
  * empty, tagged, or unparseable pnpmfile configuration fails closed (`cacheable: false`) so CI
  * never serves a stale cache entry.
  */
-function configuredPnpmfilePaths(cwd) {
+export function configuredPnpmfilePaths(cwd) {
   const found = new Set();
 
   const npmrcPath = join(cwd, '.npmrc');

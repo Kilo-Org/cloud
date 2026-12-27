@@ -55,6 +55,7 @@ export const wiringSuites = [
   'scripts/ci/ci-quarantine.test.mjs',
   'scripts/ci/oxfmt-cache.test.mjs',
   'scripts/ci/trpc-program-probe.test.mjs',
+  'scripts/ci/pnpm-seed.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

@@ -7,8 +7,6 @@ import {
   KILO_MOBILE_CLIENT_ID,
   KILO_MOBILE_REDIRECT_URI,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
-  isKiloExtensionRedirect,
-  isKiloExtensionReleaseRedirect,
   isOidcScope,
   oidcClaimsOf,
 } from '@kilocode/uts-contracts';
@@ -28,6 +26,7 @@ import {
   thirdPartyConsents,
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
+import { FIRST_PARTY_CLIENTS, isRegisteredRedirect } from '../oauth/clients';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { isExtensionOrgAgentScopeSet } from '../scopes/policy';
 import type { OrgBinding } from '../sso-authority/prefetch';
@@ -146,6 +145,7 @@ export async function issueCode(
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
   const extension = client.clientId === KILO_EXTENSION_CLIENT_ID && orgId !== null;
+  const extensionClient = FIRST_PARTY_CLIENTS.get(KILO_EXTENSION_CLIENT_ID);
   const cliOrg =
     orgId !== null && isCliOrgPermissionPolicy(client.clientId, orgId, scopes)
       ? selectedCliOrgAuthority(authority)
@@ -196,9 +196,11 @@ export async function issueCode(
       !isExtensionOrgAgentScopeSet(scopes) ||
       audiences.length !== 1 ||
       audiences[0] !== KILO_API_AUDIENCE ||
-      !(input.environment === 'production'
-        ? isKiloExtensionReleaseRedirect(redirectUri)
-        : input.environment === 'development' && isKiloExtensionRedirect(redirectUri)))
+      extensionClient === undefined ||
+      !isRegisteredRedirect(extensionClient, redirectUri, {
+        environment: input.environment,
+        extensionRedirectUris: input.extensionRedirectUris,
+      }))
   )
     return { outcome: 'invalid_scope' };
   if (

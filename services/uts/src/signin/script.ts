@@ -12,7 +12,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { createHash } from 'node:crypto';
 import { DEVICE_FLOW_FORMAT, DEVICE_FLOW_PARAM } from './device/continuation';
-import { USER_CODE_ALPHABET } from './device/user-code';
+import { USER_CODE_ALPHABET, USER_CODE_GROUP_SIZE, USER_CODE_LENGTH } from './device/user-code';
 import { TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
 import { RANDOM_CREDENTIAL } from '../token/credentials';
 
@@ -53,6 +53,13 @@ const SCRIPT = `'use strict';
   const FLOW_PARAM = ${JSON.stringify(DEVICE_FLOW_PARAM)};
   const FLOW_FORMAT = new RegExp(${JSON.stringify(DEVICE_FLOW_FORMAT.source)});
   const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};
+  const CODE_LENGTH = ${JSON.stringify(USER_CODE_LENGTH)};
+  const CODE_GROUP_SIZE = ${JSON.stringify(USER_CODE_GROUP_SIZE)};
+  const CODE_EXACT = new RegExp('^[' + CODE_ALPHABET + ']{' + CODE_LENGTH + '}$');
+  const formatCode = code =>
+    code.length === CODE_LENGTH
+      ? code.slice(0, CODE_GROUP_SIZE) + '-' + code.slice(CODE_GROUP_SIZE)
+      : code;
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
   const PAGE = document.body.dataset.page;
 
@@ -1070,8 +1077,8 @@ const SCRIPT = `'use strict';
   const keepDeviceCode = value => {
     const plain = typeof value === 'string' ? value.toUpperCase().replace(/[\\s-]/g, '') : '';
     try {
-      if (/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(plain)) {
-        const code = plain.slice(0, 4) + '-' + plain.slice(4);
+      if (CODE_EXACT.test(plain)) {
+        const code = formatCode(plain);
         storage.setItem(DEVICE_CODE_KEY, JSON.stringify({ code, expires: Date.now() + DEVICE_CODE_LIFE_MS }));
       } else {
         storage.removeItem(DEVICE_CODE_KEY);
@@ -1300,7 +1307,7 @@ const SCRIPT = `'use strict';
     const boxes = document.getElementById('user-code-slots');
     if (form === null || field === null || boxes === null) return null;
     const slots = [];
-    for (let index = 1; index <= 8; index += 1) {
+    for (let index = 1; index <= CODE_LENGTH; index += 1) {
       const slot = document.getElementById('user-code-' + index);
       if (slot === null) return null;
       slots.push(slot);
@@ -1311,7 +1318,9 @@ const SCRIPT = `'use strict';
     // entry the eight boxes can hold exactly is imported; anything else keeps the plain field,
     // so no character the user typed is lost and the focus stays where it was.
     if (existing.trim() !== '') {
-      const importable = /^[\\s-]*([BCDFGHJKLMNPQRSTVWXZ][\\s-]*){1,8}$/;
+      const importable = new RegExp(
+        '^[\\\\s-]*([' + CODE_ALPHABET + '][\\\\s-]*){1,' + CODE_LENGTH + '}$'
+      );
       if (!importable.test(existing.toUpperCase())) return null;
     }
     // The plain field stays in the form as its hidden value, so the server receives the code. It
@@ -1331,9 +1340,9 @@ const SCRIPT = `'use strict';
     const value = () => slots.map(slot => slot.value).join('');
     const sync = () => {
       const code = value();
-      field.value = code.length === 8 ? code.slice(0, 4) + '-' + code.slice(4) : code;
+      field.value = formatCode(code);
       if (submit !== null) {
-        submit.disabled = code.length !== 8 || form.getAttribute('aria-busy') === 'true';
+        submit.disabled = code.length !== CODE_LENGTH || form.getAttribute('aria-busy') === 'true';
       }
     };
     const clearInvalid = () => {
@@ -1485,7 +1494,7 @@ const SCRIPT = `'use strict';
           event.preventDefault();
           focusSlot(slots.length - 1);
         } else if (key === 'Enter') {
-          if (value().length !== 8) {
+          if (value().length !== CODE_LENGTH) {
             event.preventDefault();
             focusSlot(firstEmpty());
             return;
@@ -1505,7 +1514,7 @@ const SCRIPT = `'use strict';
         } else if (key === '-' || key === ' ') {
           // The dash is a separator, not a box: after the fourth box it steps over itself.
           event.preventDefault();
-          if (index === 3) focusSlot(4);
+          if (index === CODE_GROUP_SIZE - 1) focusSlot(CODE_GROUP_SIZE);
         }
       });
       slot.addEventListener('paste', event => {

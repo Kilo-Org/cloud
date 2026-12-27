@@ -22,6 +22,11 @@ import {
 import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
 import { TURNSTILE_RESPONSE_FIELD } from '../../src/signin/email/turnstile';
 import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
+import {
+  USER_CODE_ALPHABET,
+  USER_CODE_GROUP_SIZE,
+  USER_CODE_LENGTH,
+} from '../../src/signin/device/user-code';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
 /**
@@ -2439,6 +2444,18 @@ describe('email link landing page', () => {
     });
     await page.changeHash(`#t=${TOKEN}`);
     expect(page.forms()).toEqual([]);
+  });
+});
+
+describe('device code format constants', () => {
+  it('serves the user-code format from the canonical constants without duplicating the alphabet', async () => {
+    const source = await signInScript(
+      new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`)
+    ).text();
+    expect(source).toContain(`const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};`);
+    expect(source).toContain(`const CODE_LENGTH = ${JSON.stringify(USER_CODE_LENGTH)};`);
+    expect(source).toContain(`const CODE_GROUP_SIZE = ${JSON.stringify(USER_CODE_GROUP_SIZE)};`);
+    expect(source.match(new RegExp(USER_CODE_ALPHABET, 'g'))).toHaveLength(1);
   });
 });
 

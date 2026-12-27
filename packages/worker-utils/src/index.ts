@@ -251,6 +251,25 @@ export { chunkArray } from './chunk-array.js';
 export { webUrlHost } from './web-url-host.js';
 
 export {
+  CONNECTION_TICKET_KEY_PREFIX,
+  CONNECTION_TICKET_SHARD_MARKER_KEY,
+  CONNECTION_TICKET_SWEEP_BUCKET_MS,
+  CONNECTION_TICKET_STORAGE_DELETE_BATCH_SIZE,
+  connectionTicketShardName,
+  connectionTicketStorageKey,
+  connectionTicketSweepTarget,
+  createConnectionTicketCodec,
+  deleteConnectionTicketStorageKeysInBatches,
+  hashedStorageKey,
+  pickConnectionTicketShard,
+} from './connection-ticket.js';
+export type {
+  ConnectionTicketCodec,
+  ConnectionTicketCodecConfig,
+  ConnectionTicketStorage,
+  ParsedConnectionTicket,
+} from './connection-ticket.js';
+export {
   CALLBACK_TOKEN_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,

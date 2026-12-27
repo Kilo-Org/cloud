@@ -113,6 +113,48 @@ describe('event-service connection ticket MAC', () => {
   });
 });
 
+describe('event-service connection ticket parser', () => {
+  const objectId = 'a'.repeat(64);
+  const expiresAt = Date.now() + 30_000;
+  const secret = crypto.randomUUID();
+  const signedPrefix = () => signConnectionTicketV2(KEY_SECRET, objectId, expiresAt, secret);
+
+  const malformedTickets: Array<[string, () => Promise<string>]> = [
+    ['non-uuid secret', async () => `${await signedPrefix()}.secret`],
+    [
+      'uppercase uuid secret',
+      async () => `${await signedPrefix()}.AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA`,
+    ],
+    ['subscription-marked secret', async () => `${await signedPrefix()}.subscription.${secret}`],
+    ['empty secret', async () => `${await signedPrefix()}.`],
+    [
+      'short object id',
+      async () => `${'a'.repeat(63)}_${expiresAt.toString(16)}_${'a'.repeat(64)}.${secret}`,
+    ],
+    ['short mac', async () => `${objectId}_${expiresAt.toString(16)}_${'a'.repeat(63)}.${secret}`],
+    [
+      'non-canonical expiry',
+      async () => `${objectId}_0${expiresAt.toString(16)}_${'a'.repeat(64)}.${secret}`,
+    ],
+    ['over maximum length', async () => `${await signedPrefix()}.${secret}${'0'.repeat(256)}`],
+  ];
+
+  it.each(malformedTickets)('rejects malformed ticket %s', async (_name, build) => {
+    expect(parseConnectionTicket(await build())).toBeNull();
+  });
+
+  it('rejects invalid signing inputs and non-uuid secrets', async () => {
+    await expect(signConnectionTicket(KEY_SECRET, 'short', expiresAt)).rejects.toThrow(TypeError);
+    await expect(signConnectionTicket(KEY_SECRET, objectId, 0)).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(KEY_SECRET, objectId, expiresAt, 'not-a-uuid')
+    ).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(KEY_SECRET, objectId, expiresAt, `subscription.${secret}`)
+    ).rejects.toThrow(TypeError);
+  });
+});
+
 describe('event-service connection ticket shard selection', () => {
   it('picks a shard in 0..15 and names ticket-shard-0..15', () => {
     expect(CONNECTION_TICKET_SHARD_COUNT).toBe(16);

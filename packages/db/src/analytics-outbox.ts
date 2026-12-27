@@ -30,11 +30,9 @@ import { and, eq, inArray, ne, not, or, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
 import {
-  GENERATION_PINNED_SESSION_DELETE_INTENTS,
   OPERATION_NON_TERMINAL_STATUSES,
   OPERATION_STATUS_FAILED,
-  SESSION_DELETE_CANONICAL_KEYS,
-  canonicalResultKeySql,
+  generationPinnedSessionDeleteSql,
 } from './operation-ledger';
 import { analytics_event_outbox, operation_ledgers, type AnalyticsEventOutboxRow } from './schema';
 
@@ -388,10 +386,7 @@ export async function purgeExpired(
         ne(operation_ledgers.domain, 'sandbox_v1'),
         sql`${operation_ledgers.expires_at} < now()`,
         // Runtime deletion is reconciled by Cloud Agent after it records the fenced identity.
-        sql`NOT (${operation_ledgers.domain} = 'session'
-          AND ${inArray(operation_ledgers.intent, [...GENERATION_PINNED_SESSION_DELETE_INTENTS])}
-          AND ${operation_ledgers.organization_id} IS NULL
-          AND coalesce(${operation_ledgers.canonical_result} ? ${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.generation)}, false))`
+        sql`NOT (${generationPinnedSessionDeleteSql()})`
       )
     );
 

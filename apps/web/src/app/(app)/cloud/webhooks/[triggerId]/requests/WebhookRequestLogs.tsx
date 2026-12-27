@@ -9,7 +9,7 @@ import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-tran
 import { LegacyMessageBubble } from '@/components/cloud-agent-next/LegacyMessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import { useTRPC } from '@/lib/trpc/utils';
-import { getQueryErrorCode } from '@/lib/trpc/query-error';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
 import {
   mergeWebhookRequestLogs,
@@ -112,7 +112,7 @@ export function WebhookRequestLogs({
         ? 3000
         : false;
     },
-    retry: (failureCount, queryError) => !isAccessError(queryError) && failureCount < 3,
+    retry: (failureCount, queryError) => isRetryableQueryError(queryError) && failureCount < 3,
   });
 
   useEffect(() => {

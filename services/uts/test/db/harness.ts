@@ -223,7 +223,8 @@ async function withDayTransaction<Result>(
  * of that instant. A statement that starts with BEGIN, START TRANSACTION, COMMIT, END, ABORT,
  * PREPARE TRANSACTION, or ROLLBACK without TO from `work` throws; SAVEPOINT, RELEASE and
  * ROLLBACK [WORK|TRANSACTION] TO are allowed.
- * Only the leading keyword is checked: `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
+ * Only the leading keyword is checked, so these are not caught:
+ * `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
  */
 export function withPacificDayTransaction<Result>(
   client: pg.Client,
@@ -237,7 +238,8 @@ export function withPacificDayTransaction<Result>(
  * A statement that starts with BEGIN, START TRANSACTION, COMMIT, END, ABORT,
  * PREPARE TRANSACTION, or ROLLBACK without TO from `work` throws; SAVEPOINT, RELEASE and
  * ROLLBACK [WORK|TRANSACTION] TO are allowed.
- * Only the leading keyword is checked: `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
+ * Only the leading keyword is checked, so these are not caught:
+ * `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
  */
 export function withUtcDayTransaction<Result>(
   client: pg.Client,

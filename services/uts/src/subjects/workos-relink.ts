@@ -10,8 +10,8 @@ import {
   identityRef,
   lockSubjectMailbox,
   mailboxConflicts,
-  mailboxDomain,
   remainingAuthorityUnavailable,
+  workosSsoQualifies,
   type SsoRequirement,
   type WorkosAnswer,
 } from './credential-authority';
@@ -29,6 +29,7 @@ const operation = 'workos_relink_sync';
 const effectKind = UTS_AUTHORITY_KIND_WORKOS_RELINK;
 const m = signInMethods;
 const k = passkeyCredentials;
+const notRequired = { kind: 'not_required' } as const satisfies SsoRequirement;
 
 type RelinkAttributes = {
   removedMethods: number;
@@ -153,13 +154,12 @@ export async function syncWorkosRelink(
   const settled = stale || account.recovery;
   if (!stale && connection.kind === 'retry') throw remainingAuthorityUnavailable();
   const connectionServesEmail =
-    eligible && connection.kind === 'ok' && connection.verifiedDomains.has(mailboxDomain(email));
+    eligible && workosSsoQualifies(connection, connectionId, email, notRequired);
   if (!stale && connectionServesEmail && required === null) throw remainingAuthorityUnavailable();
   const workosKept =
     connectionServesEmail &&
-    connection.kind === 'ok' &&
     required !== null &&
-    (required.kind !== 'required' || connection.appOrganizationId === required.orgId);
+    workosSsoQualifies(connection, connectionId, email, required);
   const retainWorkos = workosKept && holder?.connectionId === connectionId;
   const quarantine = !settled && !workosKept;
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);

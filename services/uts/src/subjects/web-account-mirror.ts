@@ -41,6 +41,7 @@ import {
   mailboxConflicts,
   mailboxDomain,
   passkeyRef,
+  workosSsoQualifies,
   type RequiredSso,
   type SsoRequirement,
   type UnmirroredWorkos,
@@ -498,19 +499,20 @@ export async function reconcileWebAccount(
     // strength a removed credential proved: the same absent-account check as the import statement.
     if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
       return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
-    if (absentAccountSsoReplacementNeeded(fences, ssoRequired)) {
-      // Earlier SSO validation already guaranteed every WorkOS identity matches
-      // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
-      const qualified = identities.filter(identity => {
-        if (identity.provider !== 'workos' || sso === null || authority.connection?.kind !== 'ok') {
-          return false;
-        }
-        return authority.connection.verifiedDomains.includes(
-          mailboxDomain(identity.verified_email ?? email)
-        );
-      });
-      if (qualified.length === 0) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
-    }
+    if (
+      absentAccountSsoReplacementNeeded(fences, ssoRequired) &&
+      !identities.some(
+        identity =>
+          identity.provider === 'workos' &&
+          workosSsoQualifies(
+            authority.connection,
+            identity.workos_connection_id,
+            identity.verified_email ?? email,
+            requirement
+          )
+      )
+    )
+      return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
   }
 
   const methods = await tx

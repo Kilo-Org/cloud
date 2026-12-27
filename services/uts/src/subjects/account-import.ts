@@ -13,13 +13,14 @@ import {
   subjectTombstones,
 } from '../db/schema';
 import { lockSsoDomain, lockSubject } from './authority-locks';
-import type { RequiredSso } from './credential-authority';
+import type { RequiredSso, SsoRequirement } from './credential-authority';
 import {
   identityRef,
   importBytes,
   lockMailboxes,
   mailboxDomain,
   passkeyRef,
+  workosSsoQualifies,
 } from './credential-authority';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { recordImportReceipts } from './account-import-receipts';
@@ -286,6 +287,8 @@ async function coreImport(
   const tombstones = prelock.tombstones;
   const deleted = tombstones.some(row => row.reason === 'account_deleted');
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
+  const requirement: SsoRequirement =
+    authority.required.kind === 'required' ? authority.required : { kind: 'not_required' };
   if (!existing && !deleted && (bulk || enforceSsoPolicy)) {
     if (
       required !== undefined &&
@@ -379,18 +382,20 @@ async function coreImport(
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
   if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
     return recovery;
-  if (absentAccountSsoReplacementNeeded(fences, required !== undefined)) {
-    const qualified = identities.filter(identity => {
-      const domain = mailboxDomain(identity.verified_email ?? email);
-      return (
-        identity.workos_connection_id !== null &&
-        live?.kind === 'ok' &&
-        live.workosConnectionIds.includes(identity.workos_connection_id) &&
-        live.verifiedDomains.includes(domain)
-      );
-    });
-    if (qualified.length === 0) return recovery;
-  }
+  if (
+    absentAccountSsoReplacementNeeded(fences, requirement.kind === 'required') &&
+    !identities.some(
+      identity =>
+        identity.provider === 'workos' &&
+        workosSsoQualifies(
+          live,
+          identity.workos_connection_id,
+          identity.verified_email ?? email,
+          requirement
+        )
+    )
+  )
+    return recovery;
   if (state.holder || state.otherMethod) return emailTaken;
   if (known.length !== 0) return { outcome: 'refused', error: 'identity_taken' };
   if (keyIds.length !== 0 && state.passkeys.length !== 0)

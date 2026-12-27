@@ -239,6 +239,34 @@ export type RequiredSso =
 export type SsoRequirement = Exclude<RequiredSso, { kind: 'unavailable' }>;
 
 /**
+ * Whether a live WorkOS authority proves SSO strength for a method or identity. Accepts either
+ * the pre-transaction `WorkosAnswer` settlement shape or a live `OrgAuthority` answer, with no
+ * allocation beyond the mailbox domain lookup. A required policy with a null organization fails
+ * closed.
+ */
+export function workosSsoQualifies(
+  authority: WorkosAnswer | OrgAuthority | null | undefined,
+  connectionId: string | null | undefined,
+  email: string,
+  required: SsoRequirement
+): boolean {
+  if (authority === null || authority === undefined || authority.kind !== 'ok') return false;
+  if (connectionId === null || connectionId === undefined) return false;
+  const domain = mailboxDomain(email);
+  if (domain === '') return false;
+  if ('workosConnectionIds' in authority) {
+    if (!authority.workosConnectionIds.includes(connectionId)) return false;
+    if (!authority.verifiedDomains.includes(domain)) return false;
+  } else if (!authority.verifiedDomains.has(domain)) {
+    return false;
+  }
+  return (
+    required.kind !== 'required' ||
+    (required.orgId !== null && authority.appOrganizationId === required.orgId)
+  );
+}
+
+/**
  * The organization whose policy requires SSO for `email`'s domain, asked live before a
  * transaction. A failed read is `unavailable`: a caller refuses and retries rather than deciding
  * that a stricter policy does not apply. A required policy whose authority is misconfigured stays
@@ -310,14 +338,15 @@ export async function remainingMethods(
   let sawRetry = false;
   for (const candidate of workos) {
     if (candidate.connectionId === null) continue;
-    const domain = mailboxDomain(candidate.verifiedEmail ?? email);
     const authority = unmirrored.get(candidate.connectionId);
     if (authority === undefined || authority.kind === 'retry') sawRetry = true;
     else if (
-      authority.kind === 'ok' &&
-      domain !== '' &&
-      authority.verifiedDomains.has(domain) &&
-      (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
+      workosSsoQualifies(
+        authority,
+        candidate.connectionId,
+        candidate.verifiedEmail ?? email,
+        required
+      )
     )
       sso = true;
   }

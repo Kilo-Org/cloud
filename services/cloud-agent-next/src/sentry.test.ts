@@ -1058,6 +1058,55 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(sentryMocks.instrument).not.toHaveBeenCalled();
   });
 
+  it('contains a rejected Sentry flush when capturing a Durable Object failure', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const failure = new TypeError('internal-rpc-failure');
+    class RejectedFlushProbeDurableObject extends ProbeDurableObject {
+      fail(): never {
+        throw failure;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      RejectedFlushProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => RejectedFlushProbeDurableObject;
+    const flushes: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      flushes.push(promise);
+    });
+    const ctx = {
+      id: { name: 'workspace_rejected_flush' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+    const client = Sentry.getClient();
+    expect(client).toBeDefined();
+    const flush = vi.spyOn(client!, 'flush').mockRejectedValue(new Error('flush-failed'));
+    capture.mockClear();
+    waitUntil.mockClear();
+
+    let caught: unknown;
+    try {
+      instance.fail();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(failure);
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(flush).toHaveBeenCalledWith(2000);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(flushes).toHaveLength(1);
+    await expect(flushes[0]).resolves.toBe(false);
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+
   it('filters component-specific exclusions through Durable Object capture', async () => {
     installInstrumentMock();
     const capture = vi

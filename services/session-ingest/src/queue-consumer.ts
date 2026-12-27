@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 
 import type { Env } from './env';
 import { SessionItemSchema, type SessionDataItem } from './types/session-sync';
@@ -175,6 +176,7 @@ type IngestSessionRow = {
   session_id: string;
   parent_session_id: string | null;
   created_on_platform: string | null;
+  organization_id: string | null;
 };
 
 /**
@@ -198,6 +200,7 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
       session_id: cli_sessions_v2.session_id,
       parent_session_id: cli_sessions_v2.parent_session_id,
       created_on_platform: cli_sessions_v2.created_on_platform,
+      organization_id: cli_sessions_v2.organization_id,
     })
     .from(cli_sessions_v2)
     .where(
@@ -213,7 +216,19 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
     )
     .limit(1);
 
-  return sessionRows[0] ?? null;
+  const sessionRow = sessionRows[0] ?? null;
+  if (!sessionRow) return null;
+  if (
+    expectedOrganizationId === undefined &&
+    typeof sessionRow.organization_id === 'string' &&
+    !(await hasEffectiveOrganizationAccess(db, {
+      kiloUserId,
+      organizationId: sessionRow.organization_id,
+    }))
+  ) {
+    return null;
+  }
+  return sessionRow;
 }
 
 async function ingestStagedSessionItems(

@@ -1130,7 +1130,10 @@ describe('applyMetadataChanges', () => {
   });
 
   it('clears the organization excerpt before moving the session into personal scope', async () => {
-    const db = createApplyMetadataDb({ initialOrganizationId: 'org_owned' });
+    const db = createApplyMetadataDb({
+      initialOrganizationId: 'org_owned',
+      effectiveMembershipRows: 1,
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', null]]));
     expect(db.updateSets).toEqual([
@@ -1558,7 +1561,7 @@ describe('applyMetadataChanges', () => {
     );
   });
 
-  it('suppresses metadata events and glanceable refreshes for a removed organization member', async () => {
+  it('persists no metadata for a removed organization member', async () => {
     const db = createApplyMetadataDb({
       initialStatus: 'idle',
       initialOrganizationId: '11111111-1111-4111-8111-111111111111',
@@ -1576,7 +1579,8 @@ describe('applyMetadataChanges', () => {
     );
     await Promise.all(delivery.tasks);
 
-    expect(db.updateSets[0]).toMatchObject({ status: 'permission' });
+    expect(db.updateSets).toEqual([]);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
     expect(db.membershipQueryCount()).toBe(1);
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     expect(delivery.refreshParams).toEqual([]);
@@ -1761,13 +1765,16 @@ describe('applyMetadataChanges', () => {
     expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
   });
 
-  it('clears organization_id on explicit null without a membership query', async () => {
-    const db = createApplyMetadataDb({ initialOrganizationId: 'org_owned' });
+  it('clears organization_id on explicit null after verifying effective access', async () => {
+    const db = createApplyMetadataDb({
+      initialOrganizationId: 'org_owned',
+      effectiveMembershipRows: 1,
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', null]]));
 
-    expect(db.membershipQueryCount()).toBe(0);
+    expect(db.membershipQueryCount()).toBe(1);
     expect(db.updateSets).toEqual([expect.objectContaining({ organization_id: null })]);
     expect(getSessionAccessCacheDO).toHaveBeenCalledWith(env, { kiloUserId: 'usr_1' });
     expect(cacheRemove).toHaveBeenCalledWith('ses_1');

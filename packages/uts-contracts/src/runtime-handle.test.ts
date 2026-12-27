@@ -4,8 +4,17 @@ import {
   RuntimeHandleControlFenceSchema,
   RuntimeHandleFenceSchema,
   runtimeHandleClaimsMatchControlFence,
+  UTS_RUNTIME_HANDLE_ALG,
   UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_RUNTIME_HANDLE_TYP,
 } from './runtime-handle';
+
+describe('runtime-handle protected header identifiers', () => {
+  it('pins the wire-format typ and alg values', () => {
+    expect(UTS_RUNTIME_HANDLE_TYP).toBe('uts-runtime-handle');
+    expect(UTS_RUNTIME_HANDLE_ALG).toBe('UTS-opaque');
+  });
+});
 
 const validControlFence = {
   plane: 'control' as const,

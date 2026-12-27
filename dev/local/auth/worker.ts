@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
+import { resolveAiGatewayOrigin } from '../../../apps/web/ai-gateway-rewrites.mjs';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
@@ -192,7 +193,7 @@ export function renderLocalWorker(
     return `http://localhost:${candidate.dev.port + portOffset}`;
   };
   const web = `http://localhost:${3000 + portOffset}`;
-  const gateway = `http://localhost:${3010 + portOffset}`;
+  const gateway = resolveAiGatewayOrigin({ KILO_PORT_OFFSET: String(portOffset) });
   const vars = { ...config.vars, ...local.vars };
   for (const [key, value] of Object.entries(vars)) {
     if (key.endsWith('_AUTH') && value === 'legacy') delete vars[key];

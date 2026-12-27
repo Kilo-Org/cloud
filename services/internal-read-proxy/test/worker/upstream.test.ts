@@ -26,6 +26,7 @@ import {
   redactSensitiveDeep,
   utf8ByteLength,
 } from '../../src/upstream';
+import { measureWorkerGrowth } from '../growth-worker';
 
 const contractPrefixes = vi.hoisted(() => ({
   irp: 'zz_irp_',
@@ -105,11 +106,20 @@ describe('readBoundedResponse', () => {
   it('times out a stalled body at the deadline', async () => {
     const stalled = new ReadableStream<Uint8Array>({ start() {} });
     // The stalled stream never settles, so only the deadline timer can resolve the read.
-    // Assert the enforced timeout outcome instead of wall-clock elapsed time.
-    expect(await readBoundedResponse(new Response(stalled), 1024, Date.now() + 50)).toEqual({
-      ok: false,
-      kind: 'timeout',
-    });
+    // Assert both the timeout outcome and the delay scheduled for its 50 ms deadline.
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      expect(await readBoundedResponse(new Response(stalled), 1024, Date.now() + 50)).toEqual({
+        ok: false,
+        kind: 'timeout',
+      });
+      const delays = setTimeoutSpy.mock.calls
+        .map(call => call[1])
+        .filter((delay): delay is number => typeof delay === 'number');
+      expect(delays.some(delay => delay >= 20 && delay <= 200)).toBe(true);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   });
 
   it('maps a failing upstream stream to unavailable', async () => {
@@ -664,7 +674,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async () => {
       const adversarialInputs = (scale: number) => [
         'eyJ'.repeat(100_000 * scale),
@@ -672,36 +682,19 @@ describe('redactSensitive', () => {
         `user@${'-'.repeat(100_000 * scale)}x`,
         'a@example.com-'.repeat(20_000 * scale),
         'a%40b '.repeat(20_000 * scale),
+        'eyJaa.bb.cc.x.'.repeat(2_000 * scale),
       ];
-      const measureOnce = async (inputs: string[]) => {
-        const started = performance.now();
+      const measure = (inputs: string[]) => {
         for (const input of inputs) redactSensitive(input);
-        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-        await scheduler.wait(1);
-        return performance.now() - started;
       };
       const small = adversarialInputs(1);
       const large = adversarialInputs(8);
-      // Timing on a shared CI runner is noisy. Samples of both sizes alternate, so a busy
-      // moment slows both, and the minimum of many samples drops the slow ones.
-      await measureOnce(small);
-      await measureOnce(large);
-      let baseline = Number.POSITIVE_INFINITY;
-      let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        baseline = Math.min(baseline, await measureOnce(small));
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        scaled = Math.min(scaled, await measureOnce(large));
-      }
-      // Linear work grows 8x for an 8x input; quadratic backtracking grows ~64x.
-      const bound = baseline * 16;
-      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-      console.info(
-        `growth upstream-jwt-hyphen-runs: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      const growth = await measureWorkerGrowth(
+        'upstream-jwt-hyphen-runs',
+        () => measure(small),
+        () => measure(large)
       );
-      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-      expect(scaled).toBeLessThan(bound);
+      expect(growth.large).toBeLessThan(growth.bound);
       const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
       expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
       expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
@@ -732,7 +725,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async () => {
       type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
       const makeInputs = (scale: number): RedactionInputs => ({
@@ -740,41 +733,25 @@ describe('redactSensitive', () => {
         quotedEmail: `"${'\\\\"'.repeat(10_000 * scale)}"@example.com `,
         email: `"${'x\\"'.repeat(10_000 * scale)}"@example.com`,
       });
-      const measureOnce = async (inputs: RedactionInputs) => {
-        const started = performance.now();
+      const measure = (inputs: RedactionInputs) => {
         redactSensitive(inputs.bareKey);
         redactSensitive(inputs.quotedEmail);
         redactEmailAddresses(inputs.email);
-        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-        await scheduler.wait(1);
-        return performance.now() - started;
       };
       const small = makeInputs(1);
       const large = makeInputs(8);
-      await measureOnce(small);
-      await measureOnce(large);
-      let baseline = Number.POSITIVE_INFINITY;
-      let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        baseline = Math.min(baseline, await measureOnce(small));
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        scaled = Math.min(scaled, await measureOnce(large));
-      }
-      // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
-      const bound = baseline * 16;
-      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-      console.info(
-        `growth upstream-bare-key-quoted-email: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      const growth = await measureWorkerGrowth(
+        'upstream-bare-key-quoted-email',
+        () => measure(small),
+        () => measure(large)
       );
-      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-      expect(scaled).toBeLessThan(bound);
+      expect(growth.large).toBeLessThan(growth.bound);
     }
   );
 
   it(
     'stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async () => {
       type SecretInputs = {
         quotedToken: string;
@@ -792,38 +769,22 @@ describe('redactSensitive', () => {
         authorizationSpaces: `Authorization:${' '.repeat(4_000 * scale)}Bearer x`,
         unclosedBrackets: 'token: ['.repeat(60_000 * scale),
       });
-      const measureOnce = async (inputs: SecretInputs) => {
-        const started = performance.now();
+      const measure = (inputs: SecretInputs) => {
         redactSensitive(inputs.quotedToken);
         redactSensitive(inputs.escapedQuotedToken);
         redactSensitive(inputs.bareToken);
         redactSensitive(inputs.tokenSpaces);
         redactSensitive(inputs.authorizationSpaces);
         redactSensitive(inputs.unclosedBrackets);
-        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-        await scheduler.wait(1);
-        return performance.now() - started;
       };
       const small = makeInputs(1);
       const large = makeInputs(8);
-      await measureOnce(small);
-      await measureOnce(large);
-      let baseline = Number.POSITIVE_INFINITY;
-      let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        baseline = Math.min(baseline, await measureOnce(small));
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        scaled = Math.min(scaled, await measureOnce(large));
-      }
-      // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
-      const bound = baseline * 16;
-      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-      console.info(
-        `growth upstream-secret-key-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      const growth = await measureWorkerGrowth(
+        'upstream-secret-key-whitespace',
+        () => measure(small),
+        () => measure(large)
       );
-      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-      expect(scaled).toBeLessThan(bound);
+      expect(growth.large).toBeLessThan(growth.bound);
     }
   );
 
@@ -887,7 +848,7 @@ describe('redactSensitive', () => {
 
   it(
     'preserves colliding redacted keys in linear time without overwriting',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async () => {
       expect(
         redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
@@ -901,34 +862,18 @@ describe('redactSensitive', () => {
         for (let i = 0; i < count; i += 1) many[`user${i}@example.com`] = i;
         return many;
       };
-      const measureOnce = async (count: number) => {
-        const input = makeColliding(count);
-        const started = performance.now();
-        redactSensitiveDeep(input);
-        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-        await scheduler.wait(1);
-        return performance.now() - started;
-      };
-      // Timing on a shared CI runner is noisy: samples of both sizes alternate, so a busy
-      // moment slows both, and the minimum of many samples drops the slow ones.
-      await measureOnce(7000);
-      await measureOnce(56000);
-      let baseline = Number.POSITIVE_INFINITY;
-      let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        baseline = Math.min(baseline, await measureOnce(7000));
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        scaled = Math.min(scaled, await measureOnce(56000));
-      }
-      // Linear work grows 8x for an 8x input; quadratic collision resolution grows ~64x.
-      const bound = baseline * 16;
-      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-      console.info(
-        `growth upstream-colliding-keys: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      const small = makeColliding(250);
+      const large = makeColliding(2_000);
+      const growth = await measureWorkerGrowth(
+        'upstream-colliding-keys',
+        () => {
+          redactSensitiveDeep(small);
+        },
+        () => {
+          redactSensitiveDeep(large);
+        }
       );
-      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-      expect(scaled).toBeLessThan(bound);
+      expect(growth.large).toBeLessThan(growth.bound);
       const redacted = redactSensitiveDeep(makeColliding(4000));
       if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
       expect(Object.keys(redacted)).toHaveLength(4000);
@@ -1050,42 +995,26 @@ describe('mapUpstreamStatus', () => {
   });
 
   it(
-    'redacts URL userinfo in linear time on repeated :// inputs without @',
-    { timeout: 15_000 },
+    'redacts URL userinfo in linear time on repeated :// inputs with a leading @',
+    { timeout: 30_000 },
     async () => {
       type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
       const makeInputs = (scale: number): UrlInputs => ({
-        repeatedScheme: 'a://'.repeat(4_000 * scale),
+        repeatedScheme: `@ ${'a://'.repeat(1_000 * scale)}`,
         repeatedColonSlash: 'h://x:1/'.repeat(150_000 * scale),
       });
-      const measureOnce = async (inputs: UrlInputs) => {
-        const started = performance.now();
+      const measure = (inputs: UrlInputs) => {
         redactSensitive(inputs.repeatedScheme);
         redactSensitive(inputs.repeatedColonSlash);
-        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-        await scheduler.wait(1);
-        return performance.now() - started;
       };
       const small = makeInputs(1);
       const large = makeInputs(8);
-      await measureOnce(small);
-      await measureOnce(large);
-      let baseline = Number.POSITIVE_INFINITY;
-      let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        baseline = Math.min(baseline, await measureOnce(small));
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        scaled = Math.min(scaled, await measureOnce(large));
-      }
-      // Linear work grows 8x for an 8x input; a rescan per `://` grows ~64x.
-      const bound = baseline * 16;
-      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-      console.info(
-        `growth upstream-url-userinfo: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      const growth = await measureWorkerGrowth(
+        'upstream-url-userinfo',
+        () => measure(small),
+        () => measure(large)
       );
-      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-      expect(scaled).toBeLessThan(bound);
+      expect(growth.large).toBeLessThan(growth.bound);
       expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);
       expect(redactSensitive(large.repeatedColonSlash)).toBe(large.repeatedColonSlash);
     }

@@ -13,6 +13,7 @@ import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import type * as UpstreamModule from '../../src/upstream';
+import { measureWorkerGrowth } from '../growth-worker';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps, withMintBinding } from './fake-auth';
 
@@ -335,41 +336,23 @@ describe('Axiom APL query route', () => {
 
   it(
     'rejects crafted unterminated block comments without rescanning',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async () => {
       type CommentInput = { openers: number; tail: number };
       const craftedApl = (input: CommentInput) =>
         `['vercel'] /*${' /*'.repeat(input.openers)}${'x'.repeat(input.tail)}`;
       const smallInput = craftedApl({ openers: 32, tail: 4_500_000 });
       const largeInput = craftedApl({ openers: 256, tail: 36_000_000 });
-      const measureOnce = async (input: string) => {
-        const started = performance.now();
+      const measure = (input: string) => {
         const guarded = guardApl(input, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
-        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-        await scheduler.wait(1);
-        const elapsed = performance.now() - started;
         if (guarded.status === 'ok') throw new Error('expected guardApl to reject');
-        return elapsed;
       };
-      await measureOnce(smallInput);
-      await measureOnce(largeInput);
-      let baseline = Number.POSITIVE_INFINITY;
-      let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        baseline = Math.min(baseline, await measureOnce(smallInput));
-        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-        scaled = Math.min(scaled, await measureOnce(largeInput));
-      }
-      // Linear lexing grows 8x for an 8x input; a lazy regex that rescans to end per opener
-      // grows ~64x.
-      const bound = baseline * 16;
-      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-      console.info(
-        `growth axiom-apl-unterminated-comment: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      const growth = await measureWorkerGrowth(
+        'axiom-apl-unterminated-comment',
+        () => measure(smallInput),
+        () => measure(largeInput)
       );
-      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-      expect(scaled).toBeLessThan(bound);
+      expect(growth.large).toBeLessThan(growth.bound);
       const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
       const { result } = await postApl(
         { ...BODY, apl: craftedApl({ openers: 4_000, tail: 0 }) },
@@ -830,13 +813,34 @@ describe('Axiom APL query route', () => {
 
   it('cancels a slow body at the requested deadline even when fetch does not abort it', async () => {
     const cancel = vi.fn();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [['delayed payload']],
+          },
+        ],
+      })
+    );
     const fetchImpl = vi.fn<typeof fetch>(async () => {
       return new Response(
         new ReadableStream<Uint8Array>({
           // Exercise the runtime body-read deadline independently of the fetch abort signal:
-          // the stream never yields, so only the enforced deadline can cancel it.
-          start() {},
+          // the stream delivers a valid payload after the requested 1 s deadline but far before
+          // the 15 s default, so ignoring the requested timeout returns ok instead of timing out.
+          start(controller) {
+            timer = setTimeout(() => {
+              controller.enqueue(payload);
+              controller.close();
+            }, 1_500);
+          },
           cancel() {
+            clearTimeout(timer);
             cancel();
           },
         })

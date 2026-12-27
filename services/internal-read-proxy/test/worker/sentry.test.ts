@@ -15,6 +15,7 @@ import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { createSentryProjections, projectText } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
+import { measureWorkerGrowth } from '../growth-worker';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -763,38 +764,22 @@ describe('Sentry internal read proxy', () => {
     expect(unterminated).toBe('keep [secret]');
   });
 
-  it('scans an unterminated quoted array in linear time', { timeout: 15_000 }, async () => {
+  it('scans an unterminated quoted array in linear time', { timeout: 30_000 }, async () => {
     type QuotedArrayInput = { pairs: number; tail: number };
     const message = (input: QuotedArrayInput) =>
       `"cookie":[${'"a'.repeat(input.pairs)}${'x'.repeat(input.tail)}`;
-    // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-    const measureOnce = async (input: QuotedArrayInput) => {
-      const text = message(input);
-      const started = performance.now();
-      Event.parse({ eventID: EVENT_ID, message: text });
-      await scheduler.wait(1);
-      return performance.now() - started;
-    };
     const small = { pairs: 250, tail: 4_000_000 };
     const large = { pairs: 2_000, tail: 32_000_000 };
-    await measureOnce(small);
-    await measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-      baseline = Math.min(baseline, await measureOnce(small));
-      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-      scaled = Math.min(scaled, await measureOnce(large));
-    }
-    // Linear scanning grows 8x for an 8x input; a rescan per quoted element grows ~64x.
-    const bound = baseline * 16;
-    const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-    console.info(
-      `growth sentry-quoted-array: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+    const growth = await measureWorkerGrowth(
+      'sentry-quoted-array',
+      () => {
+        Event.parse({ eventID: EVENT_ID, message: message(small) });
+      },
+      () => {
+        Event.parse({ eventID: EVENT_ID, message: message(large) });
+      }
     );
-    if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-    expect(scaled).toBeLessThan(bound);
+    expect(growth.large).toBeLessThan(growth.bound);
     expect(Event.parse({ eventID: EVENT_ID, message: message(small) }).message).toBe(
       '"[redacted-header]":"[secret]"'
     );

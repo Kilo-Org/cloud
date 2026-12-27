@@ -1,7 +1,7 @@
-import { setImmediate } from 'node:timers/promises';
 import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../src/db/sql-sanitize';
+import { measureNodeGrowth } from './growth-node';
 
 describe('sql-sanitize catalog backing-function denylist', () => {
   it('rejects catalog backing functions and views by prefix or exact name', () => {
@@ -206,34 +206,21 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     'redacts previews in linear time on a long non-ASCII token and a long token tail',
     { timeout: 10_000 },
     async () => {
-      const measureOnce = (sql: string) => {
-        const started = performance.now();
-        const preview = redactSqlPreview(sql);
-        return { elapsed: performance.now() - started, preview };
-      };
       const makeSql = (scale: number) =>
         `SELECT ${'\u3000'.repeat(1_500 * scale)}${'x,'.repeat(7_000 * scale)} FROM items`;
       const small = makeSql(1);
       const large = makeSql(8);
-      measureOnce(small);
-      measureOnce(large);
-      let baseline = Number.POSITIVE_INFINITY;
-      let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        baseline = Math.min(baseline, measureOnce(small).elapsed);
-        scaled = Math.min(scaled, measureOnce(large).elapsed);
-        // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout
-        await setImmediate();
-      }
-      // Linear lexing grows 8x for an 8x input; a quadratic rescan grows ~64x.
-      const bound = baseline * 16;
-      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-      console.info(
-        `growth sql-preview-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      const growth = await measureNodeGrowth(
+        'sql-preview-whitespace',
+        () => {
+          redactSqlPreview(small);
+        },
+        () => {
+          redactSqlPreview(large);
+        }
       );
-      if (baseline < 2) throw new Error('baseline too small to compare: raise the input sizes');
-      expect(scaled).toBeLessThan(bound);
-      expect(measureOnce(large).preview.length).toBeGreaterThan(0);
+      expect(growth.large).toBeLessThan(growth.bound);
+      expect(redactSqlPreview(large).length).toBeGreaterThan(0);
     }
   );
 });

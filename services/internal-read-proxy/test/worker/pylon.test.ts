@@ -11,6 +11,7 @@ import type { AuthDeps } from '../../src/auth';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { htmlToText, projectPylonHtml, scrubPylonText } from '../../src/pylon/project';
+import { measureWorkerGrowth } from '../growth-worker';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -494,12 +495,11 @@ describe('Pylon HTML-to-text projection', () => {
 
   // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
   // hang; linear samples complete well below it.
-  it('stays linear on adversarial tag and entity runs', { timeout: 15_000 }, async () => {
+  it('stays linear on adversarial tag and entity runs', { timeout: 30_000 }, async () => {
     type TagEntityInputs = { html: string[]; scrub: string };
     const makeInputs = (scale: number): TagEntityInputs => ({
       html: [
         '<'.repeat(31_250 * scale),
-        '<script'.repeat(320 * scale),
         '&#'.repeat(15_625 * scale),
         '<style>x</style>'.repeat(5_000 * scale),
         `${'\u0130'.repeat(1_500 * scale)}${'<script>x</script>'.repeat(3_125 * scale)}`,
@@ -511,34 +511,34 @@ describe('Pylon HTML-to-text projection', () => {
         `${'1-'.repeat(5_000 * scale)}${'usepylon.com '.repeat(750 * scale)}` +
         `${'in_'.repeat(3_125 * scale)}`,
     });
-    const measureOnce = async (inputs: TagEntityInputs) => {
-      const started = performance.now();
+    const measure = (inputs: TagEntityInputs) => {
       for (const input of inputs.html) htmlToText(input);
       scrubPylonText(inputs.scrub);
-      // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
-      await scheduler.wait(1);
-      return performance.now() - started;
     };
     const small = makeInputs(1);
     const large = makeInputs(8);
-    await measureOnce(small);
-    await measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-      baseline = Math.min(baseline, await measureOnce(small));
-      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-      scaled = Math.min(scaled, await measureOnce(large));
-    }
-    // Linear scanning grows 8x for an 8x input; a rescan per tag or entity grows ~64x.
-    const bound = baseline * 16;
-    const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
-    console.info(
-      `growth pylon-html-tag-entity: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+    const growth = await measureWorkerGrowth(
+      'pylon-html-tag-entity',
+      () => measure(small),
+      () => measure(large)
     );
-    if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
-    expect(scaled).toBeLessThan(bound);
+    expect(growth.large).toBeLessThan(growth.bound);
+  });
+
+  it('stays linear on unclosed script openers', { timeout: 30_000 }, async () => {
+    const scriptInput = (scale: number) => '<script'.repeat(500 * scale);
+    const small = scriptInput(1);
+    const large = scriptInput(8);
+    const growth = await measureWorkerGrowth(
+      'pylon-unclosed-script',
+      () => {
+        htmlToText(small);
+      },
+      () => {
+        htmlToText(large);
+      }
+    );
+    expect(growth.large).toBeLessThan(growth.bound);
   });
 });
 

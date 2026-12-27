@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { setImmediate } from 'node:timers/promises';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
+import { measureNodeGrowth } from '../growth-node';
 import {
   attachWireByteLimit,
   executeReadOnlyExplain,
@@ -103,35 +103,19 @@ describe('sql-sanitize', () => {
     // Deeply nested opening parens before a joined relation must complete in O(N), not O(N^2).
     const parenSql = (depth: number, tail: number) =>
       `SELECT 1 FROM ${'('.repeat(depth)}nested_target${')'.repeat(depth)}${', x'.repeat(tail)}`;
-    const measureParens = (sql: string) => {
-      const started = performance.now();
-      const preview = redactSqlPreview(sql);
-      return { elapsed: performance.now() - started, preview };
-    };
     const smallParens = parenSql(1_000, 6_500);
     const largeParens = parenSql(8_000, 52_000);
-    measureParens(smallParens);
-    measureParens(largeParens);
-    let parenBaseline = Number.POSITIVE_INFINITY;
-    let parenScaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      parenBaseline = Math.min(parenBaseline, measureParens(smallParens).elapsed);
-      parenScaled = Math.min(parenScaled, measureParens(largeParens).elapsed);
-      // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout
-      await setImmediate();
-    }
-    // Linear tokenization/relation extraction grows 8x for an 8x input; a rescan per paren
-    // grows ~64x.
-    const parenBound = parenBaseline * 16;
-    const parenRatio = parenBaseline > 0 ? parenScaled / parenBaseline : Number.POSITIVE_INFINITY;
-    console.info(
-      `growth sql-preview-nested-parens: small=${parenBaseline.toFixed(3)} large=${parenScaled.toFixed(3)} ratio=${parenRatio.toFixed(3)} bound=${parenBound.toFixed(3)}`
+    const parenGrowth = await measureNodeGrowth(
+      'sql-preview-nested-parens',
+      () => {
+        redactSqlPreview(smallParens);
+      },
+      () => {
+        redactSqlPreview(largeParens);
+      }
     );
-    if (parenBaseline < 2) {
-      throw new Error('baseline too small to compare: raise the input sizes');
-    }
-    expect(parenScaled).toBeLessThan(parenBound);
-    const nestedPreview = measureParens(largeParens).preview;
+    expect(parenGrowth.large).toBeLessThan(parenGrowth.bound);
+    const nestedPreview = redactSqlPreview(largeParens);
     expect(nestedPreview).not.toContain('nested_target');
     expect(nestedPreview.length).toBeLessThanOrEqual(512);
     // Quoted alias named like a clause keyword ("where") must not terminate FROM-clause scanning.

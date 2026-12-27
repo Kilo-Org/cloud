@@ -1,4 +1,7 @@
-import { UtsOAuthProviderSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_PENDING_SIGNUP_LIFETIME_SECONDS,
+  UtsOAuthProviderSchema,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
@@ -85,7 +88,7 @@ export async function beginSignUp(
       ${input.hostedDomain}, ${input.name}, ${input.imageUrl}, ${input.returnTo},
       ${bytes(await sha256(secret))}, ${input.vercelJa4 ?? null},
       ${hasProviderSid ? input.providerIssuer : null}, ${hasProviderSid ? input.providerSid : null},
-      ${input.provenAuthTime?.toISOString() ?? null}, now() + interval '10 minutes')
+      ${input.provenAuthTime?.toISOString() ?? null}, now() + make_interval(secs => ${UTS_PENDING_SIGNUP_LIFETIME_SECONDS}))
     returning ${col(p.id)}
   `);
   const row = inserted.rows[0];

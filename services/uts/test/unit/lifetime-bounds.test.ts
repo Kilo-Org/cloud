@@ -1,4 +1,6 @@
 import {
+  KILO_WEB_CLIENT_ID,
+  UTS_AUTHORIZE_PATH,
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
@@ -9,8 +11,12 @@ import {
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_PENDING_SIGNUP_LIFETIME_SECONDS,
   UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
+  UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS,
+  UTS_SIGNUP_JA4_LIFETIME_SECONDS,
   UTS_TICKET_LIFETIME_SECONDS,
+  kiloWebSignupJa4Callback,
 } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
@@ -24,6 +30,8 @@ import {
   personalAccessTokens,
   refreshGrants,
   signInFlows,
+  signInPendingSignups,
+  signInSignupJa4,
   tickets,
   webauthnChallenges,
 } from '../../src/db/tables';
@@ -31,6 +39,10 @@ import { FIRST_PARTY_REFRESH_LIFETIMES } from '../../src/grants/refresh-lifetime
 import { flowCookie } from '../../src/signin/flows';
 import { createEmailChallenge } from '../../src/signin/native/email-challenge';
 import { startFlow } from '../../src/signin/providers/flow-store';
+import { markLoggedOut } from '../../src/signin/providers/backchannel-logout-markers';
+import { signUpCookie } from '../../src/signin/signup/cookie';
+import { bindSignupJa4, bindSignupJa4Cookie, registerSignupJa4 } from '../../src/signin/signup/ja4';
+import { beginSignUp } from '../../src/signin/signup/store';
 
 const dialect = new PgDialect();
 
@@ -146,5 +158,121 @@ describe('lifetime bounds derive from shared contracts', () => {
     expect(statements[0]!.params).toContain(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS);
     expect(statements[1]!.sql).toContain('make_interval(secs => $');
     expect(statements[1]!.params).toContain(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+  });
+
+  it('derives the pending sign-up and signup JA4 bounds from the shared contracts', () => {
+    expect(checkSql(signInPendingSignups, 'sign_in_pending_signups_lifetime')).toContain(
+      clockBound(UTS_PENDING_SIGNUP_LIFETIME_SECONDS)
+    );
+    expect(checkSql(signInSignupJa4, 'sign_in_signup_ja4_lifetime')).toContain(
+      clockBound(UTS_SIGNUP_JA4_LIFETIME_SECONDS)
+    );
+  });
+
+  it('derives pending sign-up cookie Max-Age and SQL expiry from the pending lifetime', async () => {
+    expect(signUpCookie('00000000-0000-4000-8000-000000000001', 'secret')).toContain(
+      `Max-Age=${UTS_PENDING_SIGNUP_LIFETIME_SECONDS};`
+    );
+
+    const statements: { sql: string; params: unknown[] }[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        statements.push(dialect.sqlToQuery(query as SQL));
+        return { rowCount: 1, rows: [{ id: '00000000-0000-4000-8000-000000000002' }] };
+      },
+    };
+    await beginSignUp(tx as unknown as Parameters<typeof beginSignUp>[0], {
+      environment: 'production',
+      provider: 'google',
+      subject: 'subject',
+      email: 'user@example.com',
+      emailProven: true,
+      method: 'oauth',
+      turnstilePassed: true,
+      returnTo: '/signed-in',
+      clientId: null,
+      hostedDomain: null,
+      name: null,
+      imageUrl: null,
+    });
+    expect(statements).toHaveLength(1);
+    expect(statements[0]!.sql).toContain('make_interval(secs => $');
+    expect(statements[0]!.params).toContain(UTS_PENDING_SIGNUP_LIFETIME_SECONDS);
+  });
+
+  it('derives signup JA4 SQL expiries, bind window, and cookie Max-Age from contracts', async () => {
+    const statements: { sql: string; params: unknown[] }[] = [];
+    await registerSignupJa4(
+      {
+        execute: async (query: unknown) => {
+          statements.push(dialect.sqlToQuery(query as SQL));
+          return { rowCount: 0, rows: [] };
+        },
+      } as unknown as Parameters<typeof registerSignupJa4>[0],
+      new Uint8Array([1]),
+      'digest'
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]!.sql).toContain('make_interval(secs => $');
+    expect(statements[0]!.params).toContain(UTS_SIGNUP_JA4_LIFETIME_SECONDS);
+
+    let bindCondition: SQL | undefined;
+    await bindSignupJa4(
+      {
+        update: () => ({
+          set: () => ({
+            where: async (condition: SQL) => {
+              bindCondition = condition;
+              return { rowCount: 1 };
+            },
+          }),
+        }),
+      } as unknown as Parameters<typeof bindSignupJa4>[0],
+      new Uint8Array([1]),
+      new Uint8Array([2])
+    );
+    const bindQuery = dialect.sqlToQuery(bindCondition!);
+    expect(bindQuery.sql).toContain('make_interval(secs => $');
+    expect(bindQuery.params).toContain(UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS);
+
+    const callback = kiloWebSignupJa4Callback('production');
+    if (callback === undefined) throw new Error('missing production callback');
+    const returnTo = `${UTS_AUTHORIZE_PATH}?${new URLSearchParams({
+      client_id: KILO_WEB_CLIENT_ID,
+      redirect_uri: callback,
+      code_challenge_method: 'S256',
+      state: 'A'.repeat(43),
+      code_challenge: 'B'.repeat(43),
+    }).toString()}`;
+    const cookie = await bindSignupJa4Cookie(
+      { bind: async () => true, read: async () => undefined },
+      {
+        endpoints: { issuer: 'https://uts.example' },
+        environment: 'production',
+      } as Parameters<typeof bindSignupJa4Cookie>[1],
+      returnTo
+    );
+    expect(cookie).toContain(`Max-Age=${UTS_SIGNUP_JA4_LIFETIME_SECONDS};`);
+  });
+
+  it('derives the back-channel logout marker lifetime from the flow contract', async () => {
+    const statements: { sql: string; params: unknown[] }[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        statements.push(dialect.sqlToQuery(query as SQL));
+        return { rowCount: 0, rows: [] };
+      },
+    };
+    await markLoggedOut(tx as unknown as Parameters<typeof markLoggedOut>[0], {
+      issuer: 'https://issuer.example',
+      clientId: 'client',
+      jti: 'logout-1',
+      exp: 0,
+      sub: 'subject',
+    });
+    const insert = statements.find(statement => statement.sql.includes('INSERT INTO'));
+    expect(insert).toBeDefined();
+    expect(insert!.sql).toContain('make_interval(secs => $');
+    expect(insert!.params).toContain(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS + 300);
   });
 });

@@ -10,9 +10,11 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '../../src/db/client';
+import type { IdentityStore } from '../../src/db/client';
 import type * as AutomationAuthorityModule from '../../src/exchange/automation-runtime-authority';
 import type * as BotAuthorityModule from '../../src/exchange/bot-runtime-authority';
 import type * as EndpointModule from '../../src/exchange/endpoint';
@@ -20,6 +22,7 @@ import type * as PortsModule from '../../src/sso-authority/ports';
 import type { UtsConfig } from '../../src/env';
 import type { SignerAccess } from '../../src/token/mint';
 import { newExchangeWindows } from '../../src/exchange/limits';
+import { failureResponse } from '../../src/oauth/errors';
 import {
   botRuntimeDelegations,
   botRuntimeRenewalResponse,
@@ -1023,5 +1026,197 @@ describe('bot runtime renewal', () => {
     });
     expect(issue).toHaveBeenCalledOnce();
     expect(sign).toHaveBeenCalledOnce();
+  });
+});
+
+type ReadQuery = {
+  fields: Record<string, unknown> | undefined;
+  sql: string;
+  params: unknown[];
+};
+
+function readStore(row?: Record<string, unknown>) {
+  const queries: ReadQuery[] = [];
+  const dialect = new PgDialect();
+  function selectBuilder(fields?: Record<string, unknown>) {
+    let condition: SQL | undefined;
+    const builder = {
+      from() {
+        return builder;
+      },
+      innerJoin() {
+        return builder;
+      },
+      leftJoin() {
+        return builder;
+      },
+      where(where: SQL) {
+        condition = where;
+        return builder;
+      },
+      getSQL() {
+        return sql`select 1 where ${condition ?? sql`true`}`;
+      },
+      then<Result>(
+        onFulfilled?: (value: Record<string, unknown>[]) => Result,
+        onRejected?: (reason: unknown) => unknown
+      ) {
+        const compiled = dialect.sqlToQuery(condition ?? sql`true`);
+        queries.push({ fields, sql: compiled.sql, params: compiled.params });
+        const rows = row === undefined ? [] : [row];
+        return Promise.resolve(rows).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  }
+  const db = { select: selectBuilder };
+  const store = {
+    drizzle: async <Result>(work: (db: unknown) => Promise<Result>) => work(db),
+  } as unknown as IdentityStore;
+  return { store, queries, dialect };
+}
+
+function botReadRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    automationSource: null,
+    grantId: randomUUID(),
+    subject: 'account-1',
+    organizationId: null,
+    purpose: 'slack-bot',
+    target: `installation:${randomUUID()}`,
+    accountHeld: false,
+    principalAccountHeld: false,
+    ...overrides,
+  };
+}
+
+function automationSourceRow(): Record<string, unknown> {
+  return {
+    grantId: randomUUID(),
+    subject: 'account-1',
+    organizationId: null,
+    scope: 'cloud-agent-next:webhook.personal.execute',
+    requestId: randomUUID(),
+    target: 'user/account-1/repo',
+  };
+}
+
+async function expectRetryableReadFailure(error: unknown) {
+  expect(error).toMatchObject({
+    name: 'IdentityStoreError',
+    failure: 'retryable',
+    sqlState: '40001',
+  });
+  const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = failureResponse(error, 'bot_runtime_read');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+describe('botRuntimeDelegations.read prepared-hold masking', () => {
+  const delegations = () =>
+    botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+
+  it('shares lease liveness and masks both grant owner and principal accounts in one query', async () => {
+    const { store, queries, dialect } = readStore(botReadRow());
+
+    await expect(
+      delegations().read({ environment, id: randomUUID() }, store)
+    ).resolves.toMatchObject({ subject: 'account-1' });
+
+    expect(queries).toHaveLength(1);
+    const query = queries[0]!;
+    expect(query.sql).toContain('"runtime_delegation_revoked_keys"');
+    expect(query.sql).toContain('clock_timestamp');
+    expect(query.sql).toContain('"accounts"."revoked_before"');
+    expect(query.sql).toContain('"principal_account"."revoked_before"');
+    expect(query.sql).toContain('revocations');
+    expect(query.sql.match(/authority_holds/g)).toHaveLength(2);
+    expect(query.sql.match(/least\(/g)).toHaveLength(2);
+
+    const fields = query.fields!;
+    expect(Object.keys(fields)).toEqual(
+      expect.arrayContaining(['accountHeld', 'principalAccountHeld'])
+    );
+    const ownerMask = dialect.sqlToQuery(fields.accountHeld as SQL);
+    expect(ownerMask.sql).toContain(`"accounts"."status" = 'blocked'`);
+    expect(ownerMask.sql).toContain('authority_holds');
+    expect(ownerMask.sql).toContain(`saved_status = 'active'`);
+    const principalMask = dialect.sqlToQuery(fields.principalAccountHeld as SQL);
+    expect(principalMask.sql).toContain(`"principal_account"."status" = 'blocked'`);
+    expect(principalMask.sql).toContain('authority_holds');
+    expect(principalMask.sql).toContain(`saved_status = 'active'`);
+  });
+
+  it('refuses retryably when a prepared hold masks the grant owner account', async () => {
+    const { store } = readStore(botReadRow({ accountHeld: true }));
+
+    const error = await delegations()
+      .read({ environment, id: randomUUID() }, store)
+      .catch(caught => caught);
+
+    await expectRetryableReadFailure(error);
+  });
+
+  it('refuses retryably when a prepared hold masks the principal account', async () => {
+    const { store } = readStore(botReadRow({ principalAccountHeld: true }));
+
+    const error = await delegations()
+      .read({ environment, id: randomUUID() }, store)
+      .catch(caught => caught);
+
+    await expectRetryableReadFailure(error);
+  });
+
+  it('refuses retryably for a masked automation lease before parsing its source', async () => {
+    const { store } = readStore(
+      botReadRow({
+        automationSource: automationSourceRow(),
+        principalAccountHeld: true,
+      })
+    );
+
+    const error = await delegations()
+      .read({ environment, id: randomUUID() }, store)
+      .catch(caught => caught);
+
+    await expectRetryableReadFailure(error);
+  });
+
+  it('parses an unheld bot link and an automation source', async () => {
+    const botRow = botReadRow();
+    const bot = await delegations().read(
+      { environment, id: randomUUID() },
+      readStore(botRow).store
+    );
+    expect(bot).toEqual({
+      grantId: botRow.grantId,
+      subject: botRow.subject,
+      organizationId: botRow.organizationId,
+      purpose: botRow.purpose,
+      target: botRow.target,
+    });
+
+    const source = automationSourceRow();
+    const automation = await delegations().read(
+      { environment, id: randomUUID() },
+      readStore(botReadRow({ automationSource: source })).store
+    );
+    expect(automation).toEqual(source);
+  });
+
+  it('returns null when no lease matches', async () => {
+    const { store } = readStore();
+
+    await expect(delegations().read({ environment, id: randomUUID() }, store)).resolves.toBeNull();
   });
 });

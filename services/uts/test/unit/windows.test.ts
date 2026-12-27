@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Window, windowRetryAfter } from '../../src/windows';
+import { peekWindowRetryAfter, type Window, windowRetryAfter } from '../../src/windows';
 
 const WINDOW_MS = 60_000;
 const MAX_WINDOWS = 10_000;
@@ -35,8 +35,10 @@ describe('windowRetryAfter pruning order', () => {
     }
 
     reset();
-    expect(windowRetryAfter(map, 10, 'new-key', start + 1)).toBe(60);
+    expect(windowRetryAfter(map, 10, 'new-key', start + 1)).toBeNull();
     expect(yields()).toBe(1);
+    expect(map.has('key-0')).toBe(false);
+    expect(map.has('new-key')).toBe(true);
   });
 
   it('prunes only the expired prefix and admits the new key', () => {
@@ -61,7 +63,7 @@ describe('windowRetryAfter pruning order', () => {
     expect(map.get('new-key')).toEqual({ startedAt: now, count: 1 });
   });
 
-  it('uses the earliest live expiry after a full scan of unordered entries', () => {
+  it('evicts the oldest live unspent window after a full scan of unordered entries', () => {
     const now = 3_000_000;
     const entries: [string, Window][] = [];
     for (let i = 0; i < MAX_WINDOWS; i++) {
@@ -70,8 +72,11 @@ describe('windowRetryAfter pruning order', () => {
     }
     const { map, yields } = trackedMap(entries);
 
-    expect(windowRetryAfter(map, 10, 'new-key', now)).toBe(30);
+    expect(windowRetryAfter(map, 10, 'new-key', now)).toBeNull();
     expect(yields()).toBe(MAX_WINDOWS);
+    expect(map.size).toBe(MAX_WINDOWS);
+    expect(map.has('k-5000')).toBe(false);
+    expect(map.has('new-key')).toBe(true);
   });
 
   it('finds expired entries anywhere when order is unknown', () => {
@@ -96,12 +101,16 @@ describe('windowRetryAfter pruning order', () => {
     }
     const { map, yields, reset } = trackedMap(entries);
 
-    expect(windowRetryAfter(map, 10, 'first', now)).toBe(50);
+    expect(windowRetryAfter(map, 10, 'first', now)).toBeNull();
     expect(yields()).toBe(MAX_WINDOWS);
+    expect(map.has('k-0')).toBe(false);
+    expect(map.has('first')).toBe(true);
 
     reset();
-    expect(windowRetryAfter(map, 10, 'second', now)).toBe(50);
+    expect(windowRetryAfter(map, 10, 'second', now)).toBeNull();
     expect(yields()).toBe(1);
+    expect(map.has('k-1')).toBe(false);
+    expect(map.has('second')).toBe(true);
   });
 
   it('falls back to a full scan when non-monotonic inserts break order', () => {
@@ -117,5 +126,54 @@ describe('windowRetryAfter pruning order', () => {
     expect(windowRetryAfter(map, 10, 'new-key', now)).toBeNull();
     expect(map.has('expired-late')).toBe(false);
     expect(yields()).toBe(MAX_WINDOWS);
+  });
+
+  it('keeps spent windows while evicting older unspent ones at capacity', () => {
+    const { map, yields, reset } = trackedMap();
+    const start = 7_000_000;
+    expect(windowRetryAfter(map, 2, 'spent', start)).toBeNull();
+    expect(windowRetryAfter(map, 2, 'spent', start)).toBeNull();
+    for (let i = 1; i < MAX_WINDOWS; i++) {
+      expect(windowRetryAfter(map, 2, `key-${i}`, start)).toBeNull();
+    }
+
+    reset();
+    expect(windowRetryAfter(map, 2, 'new-key', start + 1)).toBeNull();
+    // The first eviction scans once to collect unspent windows, then cycles them in O(1).
+    expect(yields()).toBe(MAX_WINDOWS + 1);
+    expect(map.has('spent')).toBe(true);
+    expect(map.has('key-1')).toBe(false);
+    expect(map.has('new-key')).toBe(true);
+
+    reset();
+    expect(windowRetryAfter(map, 2, 'new-key-2', start + 2)).toBeNull();
+    expect(yields()).toBe(1);
+    expect(map.has('spent')).toBe(true);
+    expect(map.has('key-2')).toBe(false);
+    expect(map.has('new-key-2')).toBe(true);
+    expect(peekWindowRetryAfter(map, 2, 'spent', start + 2)).toBe(60);
+  });
+
+  it('admits a new key when every live window is spent', () => {
+    const { map, yields, reset } = trackedMap();
+    const start = 8_000_000;
+    for (let i = 0; i < MAX_WINDOWS; i++) {
+      expect(windowRetryAfter(map, 1, `key-${i}`, start)).toBeNull();
+    }
+
+    reset();
+    expect(windowRetryAfter(map, 1, 'new-key', start + 1)).toBeNull();
+    expect(yields()).toBe(MAX_WINDOWS + 1);
+    expect(map.size).toBe(MAX_WINDOWS);
+    expect(map.has('key-0')).toBe(false);
+    expect(map.get('new-key')).toEqual({ startedAt: start + 1, count: 1 });
+
+    reset();
+    expect(windowRetryAfter(map, 1, 'new-key-2', start + 2)).toBeNull();
+    expect(yields()).toBe(1);
+    expect(map.size).toBe(MAX_WINDOWS);
+    expect(map.has('key-1')).toBe(false);
+    expect(map.get('new-key')).toEqual({ startedAt: start + 1, count: 1 });
+    expect(map.get('new-key-2')).toEqual({ startedAt: start + 2, count: 1 });
   });
 });

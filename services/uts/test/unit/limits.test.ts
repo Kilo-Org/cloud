@@ -279,8 +279,8 @@ describe('anonymous sign-in write limit', () => {
       const address = ['127', 0, index >> 8, index & 255].join('.');
       expect(anonymousWriteRefusal(address, 'device_authorization', start)).toBeNull();
     }
-    // A fresh writer waits in the saturated shared bucket...
-    expect(anonymousWriteRefusal('127.1.0.1', 'device_authorization', start)?.status).toBe(429);
+    // A fresh writer is admitted by evicting the oldest unspent window in the saturated bucket.
+    expect(anonymousWriteRefusal('127.1.0.1', 'device_authorization', start)).toBeNull();
     // ...while unrelated buckets still admit writes.
     expect(anonymousWriteRetryAfter('127.1.0.1', 'secret_crud_lookup', start)).toBeNull();
     expect(anonymousWriteRetryAfter('127.1.0.1', 'sso_sign_in_start', start)).toBeNull();
@@ -446,7 +446,7 @@ describe('ticket issue limit', () => {
     expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 60_000)).toBeNull();
   });
 
-  it('keeps live windows at the 10,000 cap instead of evicting the oldest', () => {
+  it('admits new networks at the 10,000 cap while keeping spent windows', () => {
     const start = Date.now() + 10 * 60_000;
     for (let write = 0; write < 10; write++) {
       expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + write)).toBeNull();
@@ -456,8 +456,8 @@ describe('ticket issue limit', () => {
       const address = `10.${index >> 8}.${index & 255}.1`;
       if (anonymousWriteRefusal(address, 'device_authorization', start + 1) !== null) refused += 1;
     }
-    // Once the cap fills, new networks wait rather than displacing a live window.
-    expect(refused).toBeGreaterThan(0);
+    // Once the cap fills, unspent windows are evicted and new networks are still admitted.
+    expect(refused).toBe(0);
     // The first network's spent window survived the churn: it is still rate limited.
     expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + 2)?.status).toBe(
       429

@@ -18,6 +18,7 @@ export * from './git-branch';
 export * from './part-text';
 export * from './tool-detail-marker';
 export * from './tool-part-detail';
+export * from './tool-execution-status';
 export * from './apply-patch-paths';
 export * from './session-live-summary';
 export * from './session-live-protocol';

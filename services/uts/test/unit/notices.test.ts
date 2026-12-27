@@ -269,6 +269,12 @@ describe('notice kinds', () => {
     expect(line({ method: 'unknown', change: 'added' })).toBe(
       'A sign-in method was added on your Kilo account.'
     );
+    expect(line({ change: 'added', provider: 'github' })).toBe(
+      'GitHub sign-in was added on your Kilo account.'
+    );
+    expect(line({ change: 'passkey_added', passkeyId: 'pk-1' })).toBe(
+      'A passkey was added on your Kilo account.'
+    );
   });
 
   it('says a change came from Kilo support without naming anyone', () => {

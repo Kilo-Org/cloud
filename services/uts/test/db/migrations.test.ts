@@ -126,6 +126,43 @@ describe('identity-store migrations', () => {
     }
   }, 60_000);
 
+  it('acquires the trigger tables exclusively with NOWAIT before patching account erasure guards', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_allow_account_erasure_cascade_deletes.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const blocker = await empty.connectAsOwner();
+      await blocker.query('BEGIN; LOCK TABLE uts.sign_in_flows IN ACCESS SHARE MODE');
+      const pending = migrations.slice(0, index + 1);
+      const blocked = applyMigrations(admin, pending).then(
+        result => ({ result }),
+        error => ({ error })
+      );
+      try {
+        expect(await blocked).toMatchObject({ error: { code: '55P03' } });
+        expect(
+          (
+            await admin.query('SELECT name FROM uts_migrations.applied WHERE name = $1', [
+              migrations[index].name,
+            ])
+          ).rows
+        ).toEqual([]);
+      } finally {
+        await blocker.query('ROLLBACK');
+        await blocked;
+      }
+      expect(await applyMigrations(admin, pending)).toMatchObject({
+        applied: [migrations[index].name],
+      });
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
   it('adds the hold recovery flag without blocking live holds and validates its check later', async () => {
     const addIndex = migrations.findIndex(migration =>
       migration.name.endsWith('_authority_hold_recovery_required.sql')

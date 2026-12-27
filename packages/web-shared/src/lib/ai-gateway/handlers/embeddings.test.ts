@@ -999,7 +999,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
-  it.each(['null', '7', '"text"'])('refuses the non-object JSON body %s', async body => {
+  it.each(['null', '7', '"text"', '[]'])('refuses the non-object JSON body %s', async body => {
     const { handleEmbeddingsRequest } = await import('./embeddings');
     const response = await handleEmbeddingsRequest(
       new NextRequest('http://localhost:3000/api/gateway/embeddings', {

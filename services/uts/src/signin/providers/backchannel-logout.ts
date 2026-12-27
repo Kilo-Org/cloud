@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { IdentityStoreError } from '../../db/client';
 import {
   clearCanonicalJwksCache,
+  JWKS_FORCE_REFRESH_COOLDOWN_MS,
   loadBackchannelJwks,
   type JwkKey,
   type JwksFetchOutcome,
@@ -41,7 +42,6 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_TOKEN_BYTES = 64 * 1024;
 const MAX_JWKS_BYTES = 1024 * 1024;
 const JWKS_TIMEOUT_MS = 5_000;
-const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000;
 const USER_AGENT = 'kilo-uts';
 
 /** OpenAI Account Security Notification clock skew and maximum token lifetime. */
@@ -361,7 +361,7 @@ export async function verifyLogoutToken(
     if (!loaded.refreshed) {
       // Forced refresh was suppressed by cooldown; answer 503 so OpenAI retries after cooldown
       // instead of permanently dropping a rotated-key notification with 400.
-      const cooldownSeconds = JWKS_REFRESH_COOLDOWN_MS / 1000;
+      const cooldownSeconds = JWKS_FORCE_REFRESH_COOLDOWN_MS / 1000;
       const left = loaded.retryAfterSeconds ?? cooldownSeconds;
       return {
         ok: false,

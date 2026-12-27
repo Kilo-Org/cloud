@@ -3,6 +3,13 @@ import { z } from 'zod';
 import { KILO_WEB_CLIENT_ID } from './client-ids';
 import { firstPartyClient } from './clients';
 import type { UtsEnvironment } from './environment';
+import { UTS_SIGN_IN_FLOW_LIFETIME_SECONDS } from './signin';
+
+/** A signup JA4 signal lives as long as the sign-in flow that registered it. */
+export const UTS_SIGNUP_JA4_LIFETIME_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SECONDS;
+
+/** How long an unbound signup JA4 signal may still bind to a browser. */
+export const UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS = 60;
 
 /**
  * Web's server-to-server registration of the browser's Vercel JA4 TLS fingerprint for one

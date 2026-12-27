@@ -127,6 +127,9 @@ export const UTS_TICKET_LIFETIME_SECONDS = 60;
 /** A browser sign-in flow lives ten minutes: its stored row, its cookie and its check bound. */
 export const UTS_SIGN_IN_FLOW_LIFETIME_SECONDS = 600;
 
+/** A pending sign-up card lives as long as the sign-in flow that started it. */
+export const UTS_PENDING_SIGNUP_LIFETIME_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SECONDS;
+
 /** Prefer ES384, with ES256 for authenticators that only support P-256. */
 export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
 

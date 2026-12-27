@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { UTS_SIGN_IN_FLOW_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { and, eq, gt, gte, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { backchannelLogoutTokens } from '../../db/schema';
@@ -12,8 +13,10 @@ import type { VerifiedLogoutToken } from './backchannel-logout';
  * `beginSignUp` read it. Both sides hold the same advisory lock, so the callback's row is either
  * committed before the logout looks for it, or the callback sees the marker.
  *
- * A marker outlives every flow that started before its logout (a flow lives 10 minutes).
+ * A marker outlives every flow that started before its logout (a flow lives 10 minutes), plus a
+ * five-minute safety margin.
  */
+const BACKCHANNEL_LOGOUT_MARKER_LIFETIME_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SECONDS + 300;
 const m = backchannelLogoutTokens;
 
 type MarkerKind = 'sid' | 'sub';
@@ -48,7 +51,7 @@ export async function markLoggedOut(tx: UtsDb, token: VerifiedLogoutToken): Prom
   // Only the columns the app role may insert: `created_at` keeps its default.
   await tx.execute(sql`
     INSERT INTO ${m} (issuer, client_id, jti, expires_at, feed_entries)
-    VALUES (${token.issuer}, ${token.clientId}, ${marker}, now() + interval '15 minutes', '[]'::jsonb)
+    VALUES (${token.issuer}, ${token.clientId}, ${marker}, now() + make_interval(secs => ${BACKCHANNEL_LOGOUT_MARKER_LIFETIME_SECONDS}), '[]'::jsonb)
     ON CONFLICT DO NOTHING
   `);
 }

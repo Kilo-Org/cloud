@@ -67,7 +67,7 @@ test('reports every byte-bounded Zod string schema missing UTF-8 byte-length val
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 11);
+  assert.equal(expected.length, 15);
   assert.equal(exitCode, 1);
 });
 

@@ -174,23 +174,122 @@ function isAstNode(value: unknown): value is ESTree.Node {
   );
 }
 
-function expressionHasUtf8ByteLengthCheck(root: ESTree.Node): boolean {
-  const stack: ESTree.Node[] = [root];
+function callbackValueNames(callback: ESTree.Node): Set<string> {
+  const names = new Set<string>();
+  if (
+    callback.type !== 'ArrowFunctionExpression' &&
+    callback.type !== 'FunctionExpression' &&
+    callback.type !== 'FunctionDeclaration'
+  ) {
+    return names;
+  }
+  for (const parameter of callback.params) {
+    if (parameter.type === 'Identifier') names.add(parameter.name);
+  }
+  return names;
+}
+
+function expressionReferencesCallbackValue(
+  expression: ESTree.Node,
+  callbackValueNames: ReadonlySet<string>
+): boolean {
+  if (callbackValueNames.size === 0) return false;
+  const stack: ESTree.Node[] = [expression];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === undefined) continue;
+    if (node.type === 'Identifier') {
+      if (callbackValueNames.has(node.name)) return true;
+      continue;
+    }
+    if (node.type === 'MemberExpression') {
+      stack.push(node.object);
+      if (node.computed) stack.push(node.property);
+      continue;
+    }
+    if (node.type === 'Property') {
+      stack.push(node.value);
+      if (node.computed) stack.push(node.key);
+      continue;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          if (isAstNode(child)) stack.push(child);
+        }
+      } else if (isAstNode(value)) {
+        stack.push(value);
+      }
+    }
+  }
+  return false;
+}
+
+function expressionHasUtf8ByteLengthCheck(
+  sourceCode: SourceCode,
+  callback: ESTree.Node,
+  seen: Set<Variable> = new Set()
+): boolean {
+  if (callback.type === 'Identifier') {
+    const variable = resolveVariable(sourceCode, callback as unknown as ESTree.IdentifierReference);
+    if (variable !== null) {
+      if (seen.has(variable)) return false;
+      seen.add(variable);
+      if (
+        variableInitializers(variable).some(initializer =>
+          expressionHasUtf8ByteLengthCheck(sourceCode, initializer, new Set(seen))
+        )
+      ) {
+        return true;
+      }
+      for (const definition of variable.defs) {
+        if (
+          definition.type === 'FunctionName' &&
+          definition.node.type === 'FunctionDeclaration' &&
+          expressionHasUtf8ByteLengthCheck(sourceCode, definition.node, new Set(seen))
+        ) {
+          return true;
+        }
+      }
+    }
+    return UTF8_BYTE_LENGTH_HELPER_NAME.test(callback.name);
+  }
+  return bodyHasUtf8ByteLengthCheck(callback);
+}
+
+function bodyHasUtf8ByteLengthCheck(callback: ESTree.Node): boolean {
+  const callbackValues = callbackValueNames(callback);
+  const stack: ESTree.Node[] = [callback];
   while (stack.length > 0) {
     const node = stack.pop();
     if (node === undefined) continue;
 
     if (node.type === 'Identifier') {
-      if (node.name === 'TextEncoder' || UTF8_BYTE_LENGTH_HELPER_NAME.test(node.name)) {
-        return true;
-      }
+      continue;
     } else if (node.type === 'MemberExpression') {
       if (memberPropertyName(node) === 'byteLength') return true;
+    } else if (node.type === 'NewExpression') {
+      const callee = unwrap(node.callee);
+      if (callee.type === 'Identifier' && callee.name === 'TextEncoder') return true;
     } else if (node.type === 'CallExpression') {
       const callee = unwrap(node.callee);
-      if (callee.type === 'MemberExpression') {
-        const name = memberPropertyName(callee);
-        if (name !== null && UTF8_BYTE_LENGTH_HELPER_NAME.test(name)) return true;
+      const helperName =
+        callee.type === 'MemberExpression'
+          ? memberPropertyName(callee)
+          : callee.type === 'Identifier'
+            ? callee.name
+            : null;
+      if (
+        helperName !== null &&
+        UTF8_BYTE_LENGTH_HELPER_NAME.test(helperName) &&
+        node.arguments.some(
+          argument =>
+            argument.type !== 'SpreadElement' &&
+            expressionReferencesCallbackValue(argument, callbackValues)
+        )
+      ) {
+        return true;
       }
     }
 
@@ -214,12 +313,56 @@ function callMethodName(call: ESTree.CallExpression): string | null {
   return memberPropertyName(callee);
 }
 
-function isRefinementWithUtf8ByteLengthCheck(call: ESTree.CallExpression): boolean {
+function isRefinementWithUtf8ByteLengthCheck(
+  sourceCode: SourceCode,
+  call: ESTree.CallExpression
+): boolean {
   const method = callMethodName(call);
   if (method === null || !REFINEMENT_METHODS.has(method)) return false;
-  return call.arguments.some(
-    argument => argument.type !== 'SpreadElement' && expressionHasUtf8ByteLengthCheck(argument)
+  const callback = call.arguments[0];
+  if (callback === undefined || callback.type === 'SpreadElement') return false;
+  return expressionHasUtf8ByteLengthCheck(sourceCode, unwrap(callback as ESTree.Expression));
+}
+
+function isTransparentWrapper(node: ESTree.Node): node is ESTree.Node & {
+  readonly expression: ESTree.Node;
+} {
+  return (
+    node.type === 'ParenthesizedExpression' ||
+    node.type === 'ChainExpression' ||
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSTypeAssertion' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSSatisfiesExpression'
   );
+}
+
+/**
+ * Whether a schema chain expression carries a UTF-8 byte-length refinement,
+ * following aliased local definitions through their initializers.
+ */
+function chainHasUtf8ByteLengthRefinement(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: Set<Variable> = new Set()
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') {
+    const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+    if (variable === null || !hasAnalyzableLocalDefinition(variable)) return false;
+    if (seen.has(variable)) return false;
+    seen.add(variable);
+    return variableInitializers(variable).some(initializer =>
+      chainHasUtf8ByteLengthRefinement(sourceCode, initializer, new Set(seen))
+    );
+  }
+  if (target.type !== 'CallExpression') return false;
+  if (isRefinementWithUtf8ByteLengthCheck(sourceCode, target)) return true;
+  const callee = unwrap(target.callee);
+  if (callee.type !== 'MemberExpression') return false;
+  const method = memberPropertyName(callee);
+  if (method === 'string') return false;
+  return chainHasUtf8ByteLengthRefinement(sourceCode, callee.object as ESTree.Expression, seen);
 }
 
 /**
@@ -227,30 +370,25 @@ function isRefinementWithUtf8ByteLengthCheck(call: ESTree.CallExpression): boole
  * UTF-8 byte length with a `.refine()` or `.superRefine()` callback.
  */
 function schemaChainHasUtf8ByteLengthRefinement(
+  sourceCode: SourceCode,
   maxCall: ESTree.CallExpression,
   receiver: ESTree.Expression
 ): boolean {
-  // Check refinements earlier in the same chain.
-  let inner: ESTree.Expression = receiver;
-  for (;;) {
-    const target = unwrap(inner);
-    if (target.type !== 'CallExpression') break;
-    if (isRefinementWithUtf8ByteLengthCheck(target)) return true;
-    const callee = unwrap(target.callee);
-    if (callee.type !== 'MemberExpression') break;
-    const method = memberPropertyName(callee);
-    if (method === 'string') break;
-    inner = callee.object as ESTree.Expression;
-  }
+  // Check refinements earlier in the same chain, including aliased bases.
+  if (chainHasUtf8ByteLengthRefinement(sourceCode, receiver)) return true;
 
-  // Check refinements chained after this `.max()` call.
+  // Check refinements chained after this `.max()` call, through TS/paren wrappers.
   let current: ESTree.Node = maxCall;
   for (;;) {
-    const parent = current.parent;
+    let parent = current.parent;
+    while (parent != null && isTransparentWrapper(parent) && parent.expression === current) {
+      current = parent;
+      parent = current.parent;
+    }
     if (parent == null || parent.type !== 'MemberExpression' || parent.object !== current) break;
     const call = parent.parent;
     if (call == null || call.type !== 'CallExpression' || call.callee !== parent) break;
-    if (isRefinementWithUtf8ByteLengthCheck(call)) return true;
+    if (isRefinementWithUtf8ByteLengthCheck(sourceCode, call)) return true;
     current = call;
   }
   return false;
@@ -284,7 +422,7 @@ export const requireUtf8ByteLengthRule = defineRule({
         if (!isByteBudgetExpression(bound)) return;
         const receiver = callee.object as ESTree.Expression;
         if (!isZodStringChain(context.sourceCode, receiver)) return;
-        if (schemaChainHasUtf8ByteLengthRefinement(node, receiver)) return;
+        if (schemaChainHasUtf8ByteLengthRefinement(context.sourceCode, node, receiver)) return;
         context.report({ node: callee.property, messageId: 'requireUtf8ByteLength' });
       },
     };

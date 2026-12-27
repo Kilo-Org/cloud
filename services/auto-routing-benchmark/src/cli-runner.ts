@@ -1100,7 +1100,10 @@ export async function fetchProbeThroughRunner(
   if (!isProbeGatewayEndpoint(endpoint)) {
     throw invalidProbeParam('endpoint is not a gateway endpoint');
   }
-  if (typeof params.body !== 'string' || params.body.length > PROBE_BODY_MAX_BYTES) {
+  if (
+    typeof params.body !== 'string' ||
+    new TextEncoder().encode(params.body).byteLength > PROBE_BODY_MAX_BYTES
+  ) {
     throw invalidProbeParam('body is too large');
   }
   const inferenceProblem = caseInferenceProxyProblem(inference);

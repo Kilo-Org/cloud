@@ -9,6 +9,7 @@ import {
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
+  PROBE_BODY_MAX_BYTES,
   cancelDeciderCase,
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
@@ -1322,6 +1323,20 @@ describe('fetchProbeThroughRunner', () => {
       expect(failure.reason).toBe(reason);
     }
   );
+
+  it('refuses a multibyte body over the UTF-8 byte limit before reaching the runner', async () => {
+    const fetch = vi.fn();
+    const { env } = createEnv(fetch);
+    // '€' is one UTF-16 code unit but three UTF-8 bytes, so `.length` stays under
+    // the byte budget while the UTF-8 size exceeds it.
+    const body = '€'.repeat(Math.floor(PROBE_BODY_MAX_BYTES / 3) + 1);
+    expect(body.length).toBeLessThanOrEqual(PROBE_BODY_MAX_BYTES);
+
+    await expect(fetchProbeThroughRunner(env, { ...probeParams, body })).rejects.toThrow(
+      'probe request rejected: body is too large'
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['an endpoint outside the case route', { endpoint: 'https://evil.test/x' as 'responses' }],

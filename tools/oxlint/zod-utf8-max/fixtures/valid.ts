@@ -55,6 +55,28 @@ export const AlternateHelperSchema = z.object({
     .refine(value => isWithinUtf8ByteLength(value, MAX_VALUE_BYTES)),
 });
 
+const refinedBase = z
+  .string()
+  .refine(value => new TextEncoder().encode(value).byteLength <= MAX_VALUE_BYTES);
+
+export const AliasedRefinedBaseSchema = z.object({
+  value: refinedBase.max(MAX_VALUE_BYTES),
+});
+
+export const WrappedRefinementSchema = z.object({
+  value: (z.string().max(MAX_VALUE_BYTES) as z.ZodString).refine(
+    value => new TextEncoder().encode(value).byteLength <= MAX_VALUE_BYTES
+  ),
+});
+
+export const WrappedNonNullRefinementSchema = z.object({
+  // oxlint-disable-next-line typescript/no-non-null-assertion -- valid fixture exercises TS non-null wrappers
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES)!
+    .refine(value => new TextEncoder().encode(value).byteLength <= MAX_VALUE_BYTES),
+});
+
 export const NonByteMaxSchema = z.object({
   value: z.string().max(128),
   label: z.string().max(MAX_ITEMS),

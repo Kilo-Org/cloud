@@ -320,6 +320,17 @@ describe('internal-read-proxy CLI shared contract', () => {
         sql: 'x'.repeat(bounds.db.maxSqlBytes + 1),
       }).success
     ).toBe(false);
+    // '€' is one UTF-16 code unit but three UTF-8 bytes, so `.max()` alone lets
+    // this string through while the UTF-8 refinement rejects it with a clear message.
+    const multibyteSql = InternalReadProxyDbQueryRequestSchema.safeParse({
+      sql: '€'.repeat(Math.floor(bounds.db.maxSqlBytes / 3) + 1),
+    });
+    expect(multibyteSql.error?.issues).toContainEqual(
+      expect.objectContaining({
+        path: ['sql'],
+        message: `sql must be at most ${bounds.db.maxSqlBytes} UTF-8 bytes`,
+      })
+    );
     expect(
       InternalReadProxyDbQueryRequestSchema.safeParse({
         sql: 'SELECT 1',

@@ -373,7 +373,8 @@ export const InternalReadProxyDbQueryRequestSchema = z.strictObject({
     .min(1)
     .max(INTERNAL_READ_PROXY_SQL_MAX_BYTES)
     .refine(
-      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES
+      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES,
+      `sql must be at most ${INTERNAL_READ_PROXY_SQL_MAX_BYTES} UTF-8 bytes`
     ),
   params: z.array(SqlParamValueSchema).max(64).optional(),
   timeoutMs: z
@@ -393,7 +394,8 @@ export const InternalReadProxyDbExplainRequestSchema = z.strictObject({
     .min(1)
     .max(INTERNAL_READ_PROXY_SQL_MAX_BYTES)
     .refine(
-      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES
+      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES,
+      `sql must be at most ${INTERNAL_READ_PROXY_SQL_MAX_BYTES} UTF-8 bytes`
     ),
   params: z.array(SqlParamValueSchema).max(64).optional(),
   timeoutMs: z

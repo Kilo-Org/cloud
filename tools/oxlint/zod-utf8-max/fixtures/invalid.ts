@@ -3,6 +3,8 @@ import { z as zod } from 'zod';
 
 const MAX_VALUE_BYTES = 1_024;
 const MAX_NAME_BYTES = 256;
+const MAX_UTF8_BYTES = 1_024;
+const UTF8_BYTE_LENGTH_ERROR = 'too long';
 const CONFIG = { maxPayloadBytes: 4_096 };
 
 export const BasicSchema = z.object({
@@ -64,4 +66,35 @@ export const MultilineSchema = z.object({
     .min(1)
     .max(MAX_NAME_BYTES) // reported
     .regex(/^[a-z]+$/),
+});
+
+export const Utf8NamedConstantLengthSchema = z.object({
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES) // reported
+    .refine(value => value.length <= MAX_UTF8_BYTES),
+});
+
+export const Utf8NamedLocalLengthSchema = z.object({
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES) // reported
+    .refine(value => {
+      const byteLength = value.length;
+      return byteLength <= MAX_VALUE_BYTES;
+    }),
+});
+
+export const Utf8NamedOptionsSchema = z.object({
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES) // reported
+    .refine(value => value.length <= MAX_VALUE_BYTES, { message: UTF8_BYTE_LENGTH_ERROR }),
+});
+
+export const Utf8MemberCallWithoutValueSchema = z.object({
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES) // reported
+    .refine(value => value.length <= CONFIG.utf8ByteLength()),
 });

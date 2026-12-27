@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import type { db } from '@kilocode/web-shared/lib/drizzle';
+import type { db, DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 type DbInstance = typeof db;
@@ -42,12 +43,7 @@ const QUERY_CANCELED = '57014';
 
 /** Whether `error`, or an error it wraps, is PostgreSQL cancelling a statement, as `statement_timeout` does. */
 function isStatementTimeout(error: unknown): boolean {
-  let current = error;
-  for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
-    if ('code' in current && current.code === QUERY_CANCELED) return true;
-    current = 'cause' in current ? current.cause : undefined;
-  }
-  return false;
+  return getPostgresErrorCode(error) === QUERY_CANCELED;
 }
 
 function clampTimeoutMs(timeoutMs: number, remainingMs: number): number {
@@ -57,7 +53,7 @@ function clampTimeoutMs(timeoutMs: number, remainingMs: number): number {
 
 export async function timedUsageQuery<T>(
   params: UsageQueryParams,
-  queryFn: (tx: DbInstance, options: { timeoutMs: number }) => Promise<T>
+  queryFn: (tx: DrizzleConnection, options: { timeoutMs: number }) => Promise<T>
 ): Promise<T> {
   const rawTimeout = params.timeoutMs ?? defaultTimeoutForScope(params.scope);
   let timeoutMs = Math.max(0, Math.trunc(rawTimeout));
@@ -99,7 +95,7 @@ export async function timedUsageQuery<T>(
       // SET doesn't accept parameterized values in PostgreSQL; timeoutMs is
       // validated as a finite integer above, so raw interpolation is safe here.
       await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
-      return queryFn(tx as unknown as DbInstance, { timeoutMs });
+      return queryFn(tx, { timeoutMs });
     }, config);
 
     rowCount = Array.isArray(result) ? result.length : 1;

@@ -1,4 +1,7 @@
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ATTRIBUTION_ORGANIZATION_ROLES,
+  ORGANIZATION_BILLING_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { LATENCY_INGEST_AUDIENCE, LATENCY_INGEST_TELEMETRY_WRITE_SCOPE } from './latency-ingest';
 import {
   AI_ATTRIBUTION_AUDIENCE,
@@ -1380,14 +1383,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // mints both for a signed-in organization member, as above.
   [AI_ATTRIBUTION_IDENTITY_READ_SCOPE]: firstPartyScope(AI_ATTRIBUTION_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
-    orgRoles: ['owner', 'member'],
+    orgRoles: ATTRIBUTION_ORGANIZATION_ROLES,
     sandboxDestination: true,
     browserSessionMint: true,
     browserSessionCoalescable: true,
   }),
   [AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE]: firstPartyScope(AI_ATTRIBUTION_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
-    orgRoles: ['owner', 'member'],
+    orgRoles: ATTRIBUTION_ORGANIZATION_ROLES,
     browserSessionMint: true,
   }),
   [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE]: firstPartyScope('session-sync', [CLI, MOBILE], {

@@ -13,8 +13,14 @@ import {
   resolveEffectiveOrganizationRole,
 } from '@kilocode/worker-utils/organization-membership';
 import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
+import {
+  isAttributionOrganizationRole,
+  type AttributionOrganizationRole,
+} from '@kilocode/worker-utils/ai-attribution-contracts';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { and, eq, isNull } from 'drizzle-orm';
+
+export type { AttributionOrganizationRole };
 
 // Account rules for a signed organization claim: the claim names an identity and an
 // organization, and both must still hold before the claim authorizes a write.
@@ -52,19 +58,10 @@ export type AttributionIdentityClaims =
       ssoOrganizationId: string | undefined;
     };
 
-/** The organization roles an attribution token may act in, as the legacy claim schema names them. */
-export type AttributionOrganizationRole = Extract<OrganizationRole, 'owner' | 'member'>;
-
 export type AttributionIdentityVerdict =
   /** The identity may act; `organizationRole` is the live membership role. */
   | { admitted: true; organizationRole: OrganizationRole }
   | { admitted: false; refusal: AttributionIdentityRefusal };
-
-function isAttributionOrganizationRole(
-  role: OrganizationRole
-): role is AttributionOrganizationRole {
-  return role === 'owner' || role === 'member';
-}
 
 type AttributionIdentityRow = {
   blockedAt: string | null;

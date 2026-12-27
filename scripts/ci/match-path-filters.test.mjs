@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -430,6 +431,48 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   }
 });
 
+function webJestTestMatchEntries() {
+  const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  const marker = text.indexOf('testMatch: [');
+  assert.ok(marker >= 0, 'apps/web/jest.config.ts must declare testMatch');
+  const open = text.indexOf('[', marker);
+  const close = text.indexOf(']', open);
+  assert.ok(close > open, 'apps/web/jest.config.ts testMatch must close');
+  const body = text.slice(open + 1, close);
+  const entries = [];
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//')) continue;
+    if (/^\.\.\.\(isDevLocalTestRun \? devLocalJestCompatibleTests : \[\]\),$/.test(line)) {
+      continue;
+    }
+    const match = /^'([^']+)',?$/.exec(line);
+    assert.ok(match, `apps/web/jest.config.ts testMatch has an unexpected line: ${line}`);
+    entries.push(match[1]);
+  }
+  assert.ok(entries.length > 0, 'the web Jest testMatch list must not be empty');
+  return entries;
+}
+
+function outsideWebTestMatchEntries() {
+  return webJestTestMatchEntries()
+    .filter(entry => !entry.startsWith('!') && /^(?:<rootDir>|\.\.)\//.test(entry))
+    .map(entry => posix.normalize(entry.replace('<rootDir>', 'apps/web')))
+    .filter(resolved => resolved !== 'apps/web' && !resolved.startsWith('apps/web/'));
+}
+
+function expandBraceGroups(pattern) {
+  const match = /\{([^}]+)\}/.exec(pattern);
+  if (!match) return [pattern];
+  return match[1]
+    .split(',')
+    .flatMap(part =>
+      expandBraceGroups(
+        pattern.slice(0, match.index) + part + pattern.slice(match.index + match[0].length)
+      )
+    );
+}
+
 function webJestDependencyEntries() {
   const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
   const marker = text.indexOf("'**': [");
@@ -460,6 +503,21 @@ test('every web Jest dependency input matches the web test gate filter', () => {
       filter.some(pattern => matchesFilterPattern(sample, pattern)),
       `web Jest dependency ${entry} must match kilocode_backend`
     );
+  }
+});
+
+test('every outside-apps/web Jest testMatch entry matches the web test gate filter', () => {
+  const filter = loadFilters().kilocode_backend;
+  const entries = outsideWebTestMatchEntries();
+  assert.ok(entries.length > 0, 'the Jest testMatch list has an outside-apps/web entry to check');
+  for (const entry of entries) {
+    const sample = entry.replace(/\*\*/g, 'a/b').replace(/\*/g, 'a');
+    for (const path of expandBraceGroups(sample)) {
+      assert.ok(
+        filter.some(pattern => matchesFilterPattern(path, pattern)),
+        `outside web Jest testMatch ${entry} must match kilocode_backend`
+      );
+    }
   }
 });
 

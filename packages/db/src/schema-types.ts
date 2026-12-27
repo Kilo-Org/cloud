@@ -69,6 +69,7 @@ import {
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_TIERS,
+  LATEST_ALIAS_PREFIX,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
@@ -4948,7 +4949,7 @@ export const VercelModelIdOverridesConfigSchema = z.object({
 export type VercelModelIdOverridesConfig = z.infer<typeof VercelModelIdOverridesConfigSchema>;
 
 export const LatestAliasTargetSchema = z.object({
-  alias: z.string().startsWith('~'),
+  alias: z.string().startsWith(LATEST_ALIAS_PREFIX),
   target: z.string().min(1),
   /** A newer target the alias switches to once `effective_at` passes. */
   pending: z
@@ -5116,7 +5117,7 @@ function customPricingModelListSchema(max: number, aliasClass: string) {
         if (seen.has(model)) {
           ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        if (model.startsWith('~')) {
+        if (model.startsWith(LATEST_ALIAS_PREFIX)) {
           ctx.addIssue({
             code: 'custom',
             message: `"${model}" is a latest alias. Use a concrete model ID in ${aliasClass}_models.`,

@@ -1532,4 +1532,289 @@ describe('relation privileges', () => {
       await sqlStateOf(() => app.query('DELETE FROM uts.accounts WHERE id = $1', [native.id]))
     ).toBe('23514');
   });
+
+  it('restricts import receipts and sign-in methods to imported non-reserved accounts', async () => {
+    const owner = await db.connectAsOwner();
+    const importer = await db.connect('uts_import');
+    const email = () => `${randomUUID()}@example.test`;
+
+    const policies = await owner.query<{
+      policyname: string;
+      permissive: string;
+      roles: string[];
+    }>(
+      `SELECT policyname, permissive, roles::text[] AS roles FROM pg_policies
+       WHERE schemaname = 'uts' AND tablename = 'sign_in_methods'
+         AND policyname IN (
+           'sign_in_methods_use', 'sign_in_methods_authority_remove',
+           'sign_in_methods_import_insert', 'sign_in_methods_import_update',
+           'sign_in_methods_import_delete'
+         )
+       ORDER BY policyname`
+    );
+    expect(policies.rows).toEqual([
+      {
+        policyname: 'sign_in_methods_authority_remove',
+        permissive: 'PERMISSIVE',
+        roles: ['uts_app'],
+      },
+      {
+        policyname: 'sign_in_methods_import_delete',
+        permissive: 'PERMISSIVE',
+        roles: ['uts_import'],
+      },
+      {
+        policyname: 'sign_in_methods_import_insert',
+        permissive: 'RESTRICTIVE',
+        roles: ['uts_import'],
+      },
+      {
+        policyname: 'sign_in_methods_import_update',
+        permissive: 'PERMISSIVE',
+        roles: ['uts_import'],
+      },
+      { policyname: 'sign_in_methods_use', permissive: 'PERMISSIVE', roles: ['uts_app'] },
+    ]);
+    const receiptsRls = await owner.query<{ relrowsecurity: boolean }>(
+      `SELECT c.relrowsecurity FROM pg_class AS c
+       JOIN pg_namespace AS n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'uts' AND c.relname = 'account_import_receipts'`
+    );
+    expect(receiptsRls.rows).toEqual([{ relrowsecurity: true }]);
+
+    type Method = {
+      id: string;
+      provider: 'google' | 'email';
+      subject: string;
+      legacy: Buffer | null;
+    };
+    const addAccount = async (id: string, importedAt: Date | null) => {
+      const address = email();
+      await owner.query(
+        'INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, $3)',
+        [id, address, importedAt]
+      );
+      const addMethod = async (
+        provider: 'google' | 'email',
+        subject: string,
+        legacy: Buffer | null
+      ) => {
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO uts.sign_in_methods
+             (account_id, provider, provider_subject, verified_email, added_at, legacy_credential_ref)
+           VALUES ($1, $2, $3, $4, now(), $5)
+           RETURNING id`,
+          [id, provider, subject, provider === 'email' ? subject : address, legacy]
+        );
+        return { id: rows[0]!.id, provider, subject, legacy };
+      };
+      return {
+        id,
+        address,
+        google: await addMethod('google', `google-${id}`, null),
+        emailMethod: await addMethod('email', address, randomHash()),
+      };
+    };
+
+    const imported = await addAccount(randomUUID(), new Date());
+    const otherImported = await addAccount(randomUUID(), new Date());
+    const protectedAccounts = [
+      await addAccount(randomUUID(), null),
+      await addAccount(`uts_${randomUUID()}`, new Date()),
+      await addAccount(`bot-ci-${randomUUID()}`, new Date()),
+      await addAccount(`bot-internal-${randomUUID()}`, new Date()),
+    ];
+
+    const protectedMethods: Method[] = protectedAccounts.flatMap(account => [
+      account.google,
+      account.emailMethod,
+    ]);
+    for (const account of protectedAccounts) {
+      for (const method of [account.google, account.emailMethod]) {
+        expect(
+          await sqlStateOf(() =>
+            importer.query(
+              `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+               VALUES ($1, $2, $3, pg_current_xact_id())`,
+              [account.id, method.provider, method.subject]
+            )
+          )
+        ).toBe('42501');
+        await owner.query(
+          `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+           VALUES ($1, $2, $3, '1'::xid8)`,
+          [account.id, method.provider, method.subject]
+        );
+        const refreshed = await importer.query(
+          `UPDATE uts.account_import_receipts SET xid = pg_current_xact_id()
+           WHERE account_id = $1 AND provider = $2 AND provider_subject = $3`,
+          [account.id, method.provider, method.subject]
+        );
+        expect(refreshed.rowCount).toBe(0);
+        expect(
+          (
+            await owner.query(
+              `SELECT xid::text AS xid FROM uts.account_import_receipts
+               WHERE account_id = $1 AND provider = $2 AND provider_subject = $3`,
+              [account.id, method.provider, method.subject]
+            )
+          ).rows
+        ).toEqual([{ xid: '1' }]);
+      }
+
+      expect(
+        await sqlStateOf(() =>
+          importer.query(
+            `INSERT INTO uts.sign_in_methods
+               (account_id, provider, provider_subject, verified_email, added_at)
+             VALUES ($1, 'google', $2, $3, now())`,
+            [account.id, `insert-${account.id}`, account.address]
+          )
+        )
+      ).toBe('42501');
+
+      for (const method of [account.google, account.emailMethod]) {
+        for (const [column, value] of [
+          ['verified_email', 'changed@example.test'],
+          ['workos_connection_id', 'changed-connection'],
+          ['legacy_credential_ref', randomHash()],
+        ] as const) {
+          const updated = await importer.query(
+            `UPDATE uts.sign_in_methods SET ${column} = $1 WHERE id = $2`,
+            [value, method.id]
+          );
+          expect(updated.rowCount).toBe(0);
+        }
+        const deleted = await importer.query('DELETE FROM uts.sign_in_methods WHERE id = $1', [
+          method.id,
+        ]);
+        expect(deleted.rowCount).toBe(0);
+        expect(
+          (await owner.query('SELECT id FROM uts.sign_in_methods WHERE id = $1', [method.id]))
+            .rowCount
+        ).toBe(1);
+      }
+    }
+    expect(protectedMethods).toHaveLength(8);
+
+    expect(
+      await sqlStateOf(() =>
+        importer.query(
+          `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+           VALUES ($1, $2, $3, pg_current_xact_id())`,
+          [otherImported.id, imported.google.provider, imported.google.subject]
+        )
+      )
+    ).toBe('42501');
+
+    expect(
+      await sqlStateOf(() =>
+        importer.query(
+          `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+           VALUES ($1, $2, $3, '1'::xid8)`,
+          [imported.id, imported.google.provider, imported.google.subject]
+        )
+      )
+    ).toBe('42501');
+
+    await owner.query(
+      `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+       VALUES ($1, $2, $3, '1'::xid8)`,
+      [imported.id, imported.google.provider, imported.google.subject]
+    );
+    expect(
+      await sqlStateOf(() =>
+        importer.query(
+          `UPDATE uts.account_import_receipts SET xid = '1'::xid8
+           WHERE account_id = $1 AND provider = $2 AND provider_subject = $3`,
+          [imported.id, imported.google.provider, imported.google.subject]
+        )
+      )
+    ).toBe('42501');
+    const refreshed = await importer.query(
+      `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+       VALUES ($1, $2, $3, pg_current_xact_id())
+       ON CONFLICT (account_id, provider, provider_subject) DO UPDATE SET xid = excluded.xid`,
+      [imported.id, imported.google.provider, imported.google.subject]
+    );
+    expect(refreshed.rowCount).toBe(1);
+    const refreshedAgain = await importer.query(
+      `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+       VALUES ($1, $2, $3, pg_current_xact_id())
+       ON CONFLICT (account_id, provider, provider_subject) DO UPDATE SET xid = excluded.xid`,
+      [imported.id, imported.google.provider, imported.google.subject]
+    );
+    expect(refreshedAgain.rowCount).toBe(1);
+
+    const updatedRef = randomHash();
+    const importerTx = await db.connect('uts_import');
+    await importerTx.query('BEGIN');
+    const updatedMethod = await importerTx.query(
+      `UPDATE uts.sign_in_methods
+       SET verified_email = $1, legacy_credential_ref = $2
+       WHERE id = $3`,
+      ['updated@example.test', updatedRef, imported.google.id]
+    );
+    expect(updatedMethod.rowCount).toBe(1);
+    await importerTx.query(
+      `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+       VALUES ($1, $2, $3, pg_current_xact_id())
+       ON CONFLICT (account_id, provider, provider_subject) DO UPDATE SET xid = excluded.xid`,
+      [imported.id, imported.google.provider, imported.google.subject]
+    );
+    await importerTx.query('COMMIT');
+    expect(
+      (
+        await owner.query(
+          `SELECT verified_email, legacy_credential_ref FROM uts.sign_in_methods WHERE id = $1`,
+          [imported.google.id]
+        )
+      ).rows
+    ).toEqual([{ verified_email: 'updated@example.test', legacy_credential_ref: updatedRef }]);
+
+    const bareUpdate = await db.connect('uts_import');
+    await bareUpdate.query('BEGIN');
+    const bare = await bareUpdate.query(
+      'UPDATE uts.sign_in_methods SET legacy_credential_ref = $1 WHERE id = $2',
+      [randomHash(), imported.emailMethod.id]
+    );
+    expect(bare.rowCount).toBe(1);
+    expect(await sqlStateOf(() => bareUpdate.query('COMMIT'))).toBe('23514');
+    expect(
+      (
+        await owner.query('SELECT legacy_credential_ref FROM uts.sign_in_methods WHERE id = $1', [
+          imported.emailMethod.id,
+        ])
+      ).rows
+    ).toEqual([{ legacy_credential_ref: imported.emailMethod.legacy }]);
+
+    const insertTx = await db.connect('uts_import');
+    await insertTx.query('BEGIN');
+    await insertTx.query(
+      `INSERT INTO uts.web_account_mirrors (subject, source_version, snapshot_hash, deleted)
+       VALUES ($1, 1, $2, false)`,
+      [imported.id, randomHash()]
+    );
+    const insertedMethod = await insertTx.query(
+      `INSERT INTO uts.sign_in_methods
+         (account_id, provider, provider_subject, verified_email, added_at, legacy_credential_ref)
+       VALUES ($1, 'google', $2, $3, now(), $4)`,
+      [imported.id, `mirror-${imported.id}`, imported.address, randomHash()]
+    );
+    expect(insertedMethod.rowCount).toBe(1);
+    await insertTx.query(
+      `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+       VALUES ($1, 'google', $2, pg_current_xact_id())`,
+      [imported.id, `mirror-${imported.id}`]
+    );
+    await insertTx.query('COMMIT');
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1 AND provider_subject = $2`,
+          [imported.id, `mirror-${imported.id}`]
+        )
+      ).rowCount
+    ).toBe(1);
+  });
 });

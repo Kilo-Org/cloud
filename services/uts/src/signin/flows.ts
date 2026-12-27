@@ -45,6 +45,7 @@ import {
   ssoReturnPath,
 } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
+import { ssoDomain } from './identity-settlement';
 import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
 import { requestNetwork } from './network';
 import {
@@ -1486,6 +1487,21 @@ export async function finishFlow(
     if (callbackAuthority === null || callbackAuthority.kind === 'unavailable') {
       return unavailablePage(true, await pageBack(storedReturnTo), await deviceRecovery());
     }
+    if (
+      callbackAuthority.kind !== 'ok' ||
+      flow.appOrganizationId !== callbackAuthority.appOrganizationId ||
+      flow.organization !== callbackAuthority.workosOrganizationId ||
+      !callbackAuthority.workosConnectionIds.includes(connection)
+    ) {
+      if (sessionBeforeSso !== null) {
+        return redirectWithCookies(cliOrgSsoReturnTo(storedReturnTo, sessionBeforeSso, 'refused'), [
+          cleared,
+        ]);
+      }
+      return withCleared(
+        refusalPage('sso_refused', await pageBack(storedReturnTo), await deviceRecovery())
+      );
+    }
   }
   // Each flow may ask the provider for an identity at most twice. The count commits on its own,
   // so no transaction stays open across the provider call.
@@ -1553,16 +1569,20 @@ export async function finishFlow(
         let result;
         if (provider === 'workos') {
           const workos = methods.settings.sso;
-          const domain = proved.email?.split('@')[1];
+          const domain = ssoDomain(proved.email);
           if (
             workos.status !== 'on' ||
-            !domain ||
+            callbackAuthority === null ||
+            callbackAuthority.kind !== 'ok' ||
+            domain === '' ||
             !proved.email ||
             !proved.workosConnectionId ||
             !proved.workosOrganizationId ||
             !flow.appOrganizationId ||
+            flow.connection === null ||
             flow.connection !== proved.workosConnectionId ||
-            flow.organization !== proved.workosOrganizationId
+            flow.organization !== proved.workosOrganizationId ||
+            !callbackAuthority.verifiedDomains.includes(domain)
           ) {
             return withCleared(
               refusalPage('sso_refused', await pageBack(storedReturnTo), await deviceRecovery())

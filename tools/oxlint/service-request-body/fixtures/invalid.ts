@@ -136,6 +136,18 @@ export async function utilityRequestAnnotation(request: Request): Promise<unknow
   return alias.text(); // reported
 }
 
+export async function awaitedPromiseRequestAnnotation(
+  request: Awaited<Promise<Request>>
+): Promise<unknown> {
+  return request.text(); // reported
+}
+
+export async function awaitedPromiseLikeRequestAnnotation(
+  request: Awaited<PromiseLike<Request>>
+): Promise<unknown> {
+  return request.json(); // reported
+}
+
 export async function returnTypeRequestAnnotation(request: Request): Promise<unknown> {
   const alias: ReturnType<() => Request> = request;
   return alias.arrayBuffer(); // reported
@@ -144,6 +156,10 @@ export async function returnTypeRequestAnnotation(request: Request): Promise<unk
 export async function destructuredContextAnnotation(c: Context): Promise<unknown> {
   const { req }: Context = c;
   return req.json(); // reported
+}
+
+export async function destructuredContextParameter({ req: target }: Context): Promise<unknown> {
+  return target.json(); // reported
 }
 
 export async function destructuredRequestTypeAnnotation(input: {

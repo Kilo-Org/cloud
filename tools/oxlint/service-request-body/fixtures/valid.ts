@@ -135,6 +135,20 @@ async function destructuredNonRequestAnnotations(
   return { parsed, text };
 }
 
+async function destructuredNonRequestRenamedParameter({
+  req: fake,
+}: {
+  req: { json(): Promise<unknown> };
+}): Promise<unknown> {
+  return fake.json();
+}
+
+async function awaitedNonRequestAnnotation(
+  value: Awaited<Promise<{ json(): Promise<unknown> }>>
+): Promise<unknown> {
+  return value.json();
+}
+
 async function unknownAnnotationNonRequest(source: { json(): Promise<unknown> }): Promise<unknown> {
   const alias: unknown = source;
   return (alias as { json(): Promise<unknown> }).json();
@@ -145,10 +159,12 @@ async function broadAnnotationNonRequest(value: any): Promise<unknown> {
 }
 
 export {
+  awaitedNonRequestAnnotation,
   boundedRequestReaders,
   broadAnnotationNonRequest,
   defaultMockParameter,
   destructuredNonRequestAnnotations,
+  destructuredNonRequestRenamedParameter,
   locallyConstructedNonRequest,
   localRequestMocks,
   metadataAndStreamReaders,

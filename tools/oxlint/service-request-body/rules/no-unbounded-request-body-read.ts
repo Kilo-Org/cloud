@@ -249,6 +249,25 @@ function typeReferenceArguments(type: ESTree.TSType): ESTree.TSType[] {
   return collectFrom(raw);
 }
 
+function syntheticTypeReference(name: string): ESTree.TSType {
+  return {
+    type: 'TSTypeReference',
+    typeName: { type: 'Identifier', name },
+  } as unknown as ESTree.TSType;
+}
+
+function unwrapAwaitedType(type: ESTree.TSType): ESTree.TSType {
+  let current = unwrapType(type);
+  for (;;) {
+    if (current.type !== 'TSTypeReference') return current;
+    const name = typeReferenceName(current);
+    if (name !== 'Promise' && name !== 'PromiseLike') return current;
+    const argument = typeReferenceArguments(current)[0];
+    if (argument === undefined) return current;
+    current = unwrapType(argument);
+  }
+}
+
 function findTypeParameterConstraint(
   node: ESTree.Node,
   name: string
@@ -357,7 +376,12 @@ function classifyType(
       }
       if (TRANSPARENT_TYPE_WRAPPERS.has(name)) {
         const argument = args[0];
-        return argument === undefined ? 'broad' : classifyType(argument, names, seen);
+        if (argument === undefined) return 'broad';
+        return classifyType(
+          name === 'Awaited' ? unwrapAwaitedType(argument) : argument,
+          names,
+          seen
+        );
       }
       return 'disallows';
     }
@@ -423,9 +447,14 @@ function objectPropertyType(type: ESTree.TSType, key: string): ESTree.TSType | u
     }
     case 'TSTypeReference': {
       const name = typeReferenceName(target);
-      if (name === null || !TRANSPARENT_TYPE_WRAPPERS.has(name)) return undefined;
+      if (name === null) return undefined;
+      if (CONTEXT_TYPE_NAMES.has(name) && key === 'req') {
+        return syntheticTypeReference('HonoRequest');
+      }
+      if (!TRANSPARENT_TYPE_WRAPPERS.has(name)) return undefined;
       const argument = typeReferenceArguments(target)[0];
-      return argument === undefined ? undefined : objectPropertyType(argument, key);
+      if (argument === undefined) return undefined;
+      return objectPropertyType(name === 'Awaited' ? unwrapAwaitedType(argument) : argument, key);
     }
     default:
       return undefined;

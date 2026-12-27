@@ -2435,7 +2435,7 @@ export const userRouter = createTRPCRouter({
         if (hasPaymentMethod) {
           return { enabled: true } as const;
         } else {
-          const amountCents = input.amountCents ?? 5000;
+          const amountCents = input.amountCents ?? DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS;
           await assertChargeAllowed({
             userId: ctx.user.id,
             flow: 'auto_topup',
@@ -2471,9 +2471,9 @@ export const userRouter = createTRPCRouter({
     }),
 
   changeAutoTopUpPaymentMethod: personalProcedure
-    .input(z.object({ amountCents: z.number().optional() }).optional())
+    .input(z.object({ amountCents: AutoTopUpAmountCentsSchema.optional() }).optional())
     .mutation(async ({ ctx, input }) => {
-      const amountCents = input?.amountCents ?? 5000;
+      const amountCents = input?.amountCents ?? DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS;
       await assertChargeAllowed({
         userId: ctx.user.id,
         flow: 'auto_topup',

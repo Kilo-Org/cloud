@@ -779,20 +779,7 @@ const CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS = CODE_REVIEW_GIT_READ
 
 const SECURITY_AGENT_ALLOWED_COMMANDS = [
   'ls',
-  'cat',
   'pwd',
-  'grep',
-  'rg',
-  'wc',
-  'uniq',
-  'cut',
-  'tr',
-  'nl',
-  'jq',
-  'stat',
-  'file',
-  'head',
-  'tail',
   'cd',
   'echo',
   'git status',
@@ -800,99 +787,62 @@ const SECURITY_AGENT_ALLOWED_COMMANDS = [
   'git diff',
   'git show',
   'git ls-files',
-  'git grep',
 ];
 
-// Boolean short options of `git grep` that can precede `-O` in a short-option
-// bundle. The argument-taking short options (`-e`, `-f`, `-m`, and the context
-// forms) consume the rest of the token, so they cannot carry `-O` after them.
-const SECURITY_AGENT_GIT_GREP_BOOLEAN_SHORT_OPTIONS = [
-  'a',
-  'c',
-  'E',
-  'F',
-  'G',
-  'h',
-  'H',
-  'i',
-  'I',
-  'l',
-  'L',
-  'n',
-  'o',
-  'p',
-  'P',
-  'q',
-  'r',
-  's',
-  'u',
-  'v',
-  'w',
-  'W',
-  'x',
-  'z',
-] as const;
-
-// `-O` is the short form of `--open-files-in-pager`, which runs the named pager
-// on matching files. Deny the short form at every `git grep` argument position,
-// plus the bundles and split spellings the matcher can see after normalization.
-// Each pattern keeps the literal boolean flags in front of `-O` so ordinary
-// bundles such as `-in`, `-rn`, `-il`, and `-wc` stay allowed; a wildcard there
-// would match any two-letter bundle and also cross the argument separator.
-const SECURITY_AGENT_GIT_GREP_PAGER_DENIED_PATTERNS = [
-  ...[' ', '\t'].flatMap(sep => [
-    `git grep*${sep}-O*`,
-    ...SECURITY_AGENT_GIT_GREP_BOOLEAN_SHORT_OPTIONS.flatMap(flag => [
-      `git grep*${sep}-${flag}O*`,
-      `git grep*${sep}-${flag}/*`,
-      ...SECURITY_AGENT_GIT_GREP_BOOLEAN_SHORT_OPTIONS.flatMap(second => [
-        `git grep*${sep}-${flag}${second}O*`,
-        `git grep*${sep}-${flag}${second}/*`,
-      ]),
-    ]),
-  ]),
+// Commands that open arbitrary file contents are left out of the allowlist,
+// because the matcher cannot distinguish a literal glob character from
+// arbitrary text, so a shell glob can expand an allowed argument to a hidden
+// or `.env` file before the command runs. The remaining commands inspect
+// repository metadata, list paths, or read files only through git objects.
+// The matcher sees the command text before the shell expands globs or removes
+// backslashes, and it normalizes every backslash to a slash, so path protection
+// is stated over the normalized text. Deny every argument that starts with a
+// dot or contains a hidden path component: this covers literal names, relative
+// dot paths (`src/.env`), and escaped leading dots (`.\env.txt` normalizes to
+// `./env.txt`), all of which can resolve to a hidden file. Also deny absolute,
+// home-relative, and `=`-attached option paths, which keeps reads inside the
+// repository and away from paths such as `/proc/self/environ`.
+const SECURITY_AGENT_PATH_DENIED_PATTERNS = [
+  '* .*',
+  '*\t.*',
+  '* ./*',
+  '*\t./*',
+  '*/.*',
+  '*:.*',
+  '* /*',
+  '*\t/*',
+  '* ~*',
+  '*\t~*',
+  '*=/*',
+  '*=.*',
+  '*=~*',
 ];
 
 // The read tool refuses `.env` paths. Allowed shell commands name the same
-// files directly, and the matcher normalizes a backslash to a slash, so refuse
-// the plain path at each argument boundary plus every split spelling of the
-// name. A name such as `.envrc` keeps the read-tool outcome, and an escaped
-// leading dot (`.\env`) normalizes to `./env`, which must keep ordinary
-// relative paths like `./environment.ts`, `./env.md`, and `./env/index.ts`
-// allowed, so split spellings match a whole path component rather than a
-// prefix of a longer argument.
+// files directly, and the matcher normalizes a backslash to a slash, so deny
+// the plain name and every split spelling anywhere in the command text,
+// including suffixes a glob can expand to a secret file name.
 const SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS = (() => {
   const name = '.env';
-  const patterns = new Set<string>([`*${name}`, `*${name} *`, `*${name}\t*`, `*${name}.*`]);
+  const spellings = new Set<string>([name]);
   for (let mask = 1; mask < 1 << (name.length - 1); mask += 1) {
     let spelling = '';
     for (let index = 0; index < name.length; index += 1) {
       spelling += name.charAt(index);
       if (index < name.length - 1 && (mask & (1 << index)) !== 0) spelling += '/';
     }
-    patterns.add(`*${spelling}`);
-    patterns.add(`*${spelling} *`);
-    patterns.add(`*${spelling}\t*`);
-    if (spelling !== './env') patterns.add(`*${spelling}.*`);
+    spellings.add(spelling);
   }
-  return [...patterns];
+  return [...spellings].map(spelling => `*${spelling}*`);
 })();
 
 const SECURITY_AGENT_DENIED_COMMAND_PATTERNS = [
-  ...RG_PRE_DENIED_PATTERNS,
-  'uniq * *',
-  'uniq *\t*',
-  'uniq*\t* *',
-  'uniq*\t*\t*',
   'git*--output*',
   'git*--ext-diff*',
   'git*--text*',
-  'git*--open-files-in-pager*',
-  // `git grep --op` is the shortest unambiguous prefix of
-  // `--open-files-in-pager` for git grep.
-  'git grep *--op*',
-  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--open-files-in-pager', '--output', '--text']),
-  ...SECURITY_AGENT_GIT_GREP_PAGER_DENIED_PATTERNS,
+  'git*--no-index*',
+  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--no-index', '--output', '--text']),
+  ...SECURITY_AGENT_PATH_DENIED_PATTERNS,
   ...SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS,
 ];
 
@@ -901,6 +851,7 @@ const SECURITY_AGENT_SHELL_SYNTAX_DENIES = [
   '*`*',
   '*;*',
   '*|*',
+  '*&*',
   '*&&*',
   '*||*',
   '*>*',

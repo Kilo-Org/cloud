@@ -460,11 +460,11 @@ describe('migrated origin permissions', () => {
       websearch: 'deny',
       codesearch: 'deny',
       read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
-      bash: { '*': 'deny', cat: 'allow', 'git status': 'allow' },
+      bash: { '*': 'deny', ls: 'allow', 'git status': 'allow' },
     });
     expect(spec.permission?.bash).toMatchObject({
       '*': 'deny',
-      cat: 'allow',
+      ls: 'allow',
       'git status': 'allow',
       'rm -rf': 'deny',
       '*$*': 'deny',

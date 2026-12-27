@@ -1,0 +1,55 @@
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { Building2, ChevronDown, User } from 'lucide-react';
+import { useSidebar } from '@/components/ui/sidebar';
+import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
+import { useTRPC } from '@/lib/trpc/utils';
+
+export function MobileWorkspaceIndicator() {
+  const trpc = useTRPC();
+  const currentOrganizationId = useUrlOrganizationId();
+  const { toggleSidebar } = useSidebar();
+  const { data: organizations } = useQuery(
+    trpc.organizations.list.queryOptions(undefined, {
+      trpc: {
+        context: {
+          skipBatch: true,
+        },
+      },
+    })
+  );
+
+  if (!organizations || organizations.length === 0) return null;
+
+  const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);
+  const currentOrg =
+    inheritedChildren.find(org => org.organizationId === currentOrganizationId) ??
+    organizations.find(org => org.organizationId === currentOrganizationId);
+  const label = currentOrg ? currentOrg.organizationName : 'Personal';
+
+  return (
+    <div className="ml-auto flex shrink-0 items-center pr-2 md:hidden">
+      <button
+        type="button"
+        onClick={toggleSidebar}
+        aria-label={`Switch workspace, current workspace: ${label}`}
+        className="type-label text-foreground border-border bg-surface-raised hover:border-border-strong hover:bg-accent focus-visible:ring-ring/50 flex min-h-11 max-w-48 items-center gap-2 rounded-md border px-2.5 py-1.5 transition-colors focus-visible:ring-[3px] focus-visible:outline-none motion-reduce:transition-none"
+      >
+        <span
+          className="border-border bg-background text-muted-foreground flex size-6 shrink-0 items-center justify-center rounded-md border"
+          data-workspace-icon={currentOrg ? 'organization' : 'personal'}
+          aria-hidden="true"
+        >
+          {currentOrg ? (
+            <Building2 className="size-3.5" aria-hidden="true" />
+          ) : (
+            <User className="size-3.5" aria-hidden="true" />
+          )}
+        </span>
+        <span className="min-w-0 truncate">{label}</span>
+        <ChevronDown className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}

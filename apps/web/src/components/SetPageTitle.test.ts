@@ -9,6 +9,21 @@ Object.assign(globalThis, { React });
 
 jest.mock('@/components/ui/sidebar', () => ({
   SidebarTrigger: () => createElement('button', { 'aria-label': 'Toggle sidebar' }),
+  useSidebar: () => ({ toggleSidebar: () => {} }),
+}));
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({
+    organizations: { list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) } },
+  }),
+}));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => ({ data: [] }),
+}));
+jest.mock('@/hooks/useUrlOrganizationId', () => ({
+  useUrlOrganizationId: () => null,
+}));
+jest.mock('@/hooks/useUser', () => ({
+  useUser: () => ({ data: {} }),
 }));
 
 let AppTopbar: typeof AppTopbarComponent;

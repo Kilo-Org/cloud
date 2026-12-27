@@ -1,7 +1,12 @@
 import { z } from 'zod';
-import { KILO_MOBILE_CLIENT_ID, isClientIdMetadataDocumentUrl } from './clients';
+import {
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  isClientIdMetadataDocumentUrl,
+} from './clients';
 import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
@@ -41,6 +46,56 @@ export const OrgPendingInteractionsGrantSchema = z.discriminatedUnion('scope', [
 ]);
 
 export type OrgPendingInteractionsGrant = z.infer<typeof OrgPendingInteractionsGrantSchema>;
+
+export type MobileOrgPendingAuthorizationRefusal = {
+  error: 'invalid_scope' | 'invalid_request';
+  description: string;
+};
+
+/**
+ * The mobile org-pending authorization policy: only `kilo-mobile`, first-party, one
+ * `KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE` scope for the `kilo-api` audience and the
+ * registered callback, with non-blank `state`. Returns null for any other request, and when
+ * `state` is omitted by callers that do not receive it.
+ */
+export function mobileOrgPendingAuthorizationRefusal(request: {
+  orgId?: string | null;
+  clientId: string;
+  firstParty: boolean;
+  scopes: readonly string[];
+  audiences: readonly string[];
+  redirectUri?: string;
+  state?: string | null;
+}): MobileOrgPendingAuthorizationRefusal | null {
+  const { orgId, clientId, firstParty, scopes, audiences, redirectUri, state } = request;
+  if (
+    orgId === null ||
+    orgId === undefined ||
+    !scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+  ) {
+    return null;
+  }
+  if (
+    clientId !== KILO_MOBILE_CLIENT_ID ||
+    !firstParty ||
+    scopes.length !== 1 ||
+    audiences.length !== 1 ||
+    audiences[0] !== KILO_API_AUDIENCE ||
+    (redirectUri !== undefined && redirectUri !== KILO_MOBILE_REDIRECT_URI)
+  ) {
+    return {
+      error: 'invalid_scope',
+      description: 'this scope requires one selected organization and no other scope',
+    };
+  }
+  if (state !== undefined && !state?.trim()) {
+    return {
+      error: 'invalid_request',
+      description: 'state is required for selected organization authorization',
+    };
+  }
+  return null;
+}
 
 type CallerClaims = Pick<
   UtsAccessTokenClaims,

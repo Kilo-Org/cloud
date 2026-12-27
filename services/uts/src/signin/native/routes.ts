@@ -15,6 +15,7 @@ import {
   UtsNativeEmailStartRequestSchema,
   UtsNativeTokenRequestSchema,
   audienceOfScope,
+  mobileOrgPendingAuthorizationRefusal,
   type UtsNativeSignInError,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -362,6 +363,8 @@ export function scopeRefusal(
     scope: readonly string[];
     org?: string | undefined;
     resource?: readonly string[] | undefined;
+    redirect_uri?: string | undefined;
+    state?: string | undefined;
   },
   deps: NativeSignInDeps
 ): { scopes: string[]; audiences: string[] } | Response {
@@ -412,6 +415,16 @@ export function scopeRefusal(
     if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
       return refusal('invalid_target', 'the request names too many audiences');
   }
+  const mobileRefusal = mobileOrgPendingAuthorizationRefusal({
+    orgId,
+    clientId: body.client_id,
+    firstParty: true,
+    scopes,
+    audiences,
+    redirectUri: body.redirect_uri,
+    state: body.state ?? null,
+  });
+  if (mobileRefusal !== null) return refusal(mobileRefusal.error, mobileRefusal.description);
   return { scopes, audiences };
 }
 

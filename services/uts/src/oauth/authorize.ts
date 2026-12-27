@@ -2,7 +2,6 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   OIDC_PROMPT_VALUES,
   UtsOAuthProviderSchema,
   type OAuthErrorCode,
@@ -21,6 +20,7 @@ import {
   audienceOfScope,
   isOidcScope,
   isPreregisteredThirdPartyClientId,
+  mobileOrgPendingAuthorizationRefusal,
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -1079,23 +1079,16 @@ async function authorize(
       'request organization pending interactions separately for one organization'
     );
   }
-  if (
-    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
-    orgHint !== null &&
-    scopes.length !== 1
-  ) {
-    return refuse(
-      'invalid_scope',
-      'this scope requires one selected organization and no other scope'
-    );
-  }
-  if (
-    orgHint !== null &&
-    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
-    !state?.trim()
-  ) {
-    return refuse('invalid_request', 'state is required for selected organization authorization');
-  }
+  const mobileRefusal = mobileOrgPendingAuthorizationRefusal({
+    orgId: orgHint,
+    clientId: client.clientId,
+    firstParty: client.kind !== 'third_party',
+    scopes,
+    audiences,
+    redirectUri,
+    state,
+  });
+  if (mobileRefusal !== null) return refuse(mobileRefusal.error, mobileRefusal.description);
 
   let recoveryRequest: string | undefined;
   let freshAfterMs: number | undefined;

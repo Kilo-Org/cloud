@@ -4,12 +4,11 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_AUDIENCE as MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
-  KILO_MOBILE_CLIENT_ID,
-  KILO_MOBILE_REDIRECT_URI,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
   isOidcScope,
+  mobileOrgPendingAuthorizationRefusal,
   oidcClaimsOf,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
@@ -202,13 +201,14 @@ export async function issueCode(
   )
     return { outcome: 'invalid_scope' };
   if (
-    mobile &&
-    (client.clientId !== KILO_MOBILE_CLIENT_ID ||
-      !firstParty ||
-      scopes.length !== 1 ||
-      audiences.length !== 1 ||
-      audiences[0] !== KILO_API_AUDIENCE ||
-      redirectUri !== KILO_MOBILE_REDIRECT_URI)
+    mobileOrgPendingAuthorizationRefusal({
+      orgId,
+      clientId: client.clientId,
+      firstParty,
+      scopes,
+      audiences,
+      redirectUri,
+    }) !== null
   ) {
     return { outcome: 'invalid_scope' };
   }

@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { KILO_MOBILE_CLIENT_ID } from './clients';
+import { KILO_MOBILE_CLIENT_ID, KILO_MOBILE_REDIRECT_URI } from './clients';
 import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   McpOrgPendingInteractionsGrantSchema,
   MobileOrgPendingInteractionsGrantSchema,
+  mobileOrgPendingAuthorizationRefusal,
   orgPendingInteractionsGrant,
 } from './org-pending-interactions';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
@@ -18,6 +20,21 @@ const ORG_ID = '123e4567-e89b-12d3-a456-426614174001';
 const SID = '123e4567-e89b-12d3-a456-426614174000';
 const UPPER_SID = '123E4567-E89B-12D3-A456-426614174000';
 const UPPER_ORG_ID = '123E4567-E89B-12D3-A456-426614174001';
+
+type MobileAuthorization = NonNullable<Parameters<typeof mobileOrgPendingAuthorizationRefusal>[0]>;
+
+const mobileAuthorization = (
+  overrides: Partial<MobileAuthorization> = {}
+): MobileAuthorization => ({
+  orgId: ORG_ID,
+  clientId: KILO_MOBILE_CLIENT_ID,
+  firstParty: true,
+  scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE],
+  audiences: [KILO_API_AUDIENCE],
+  redirectUri: KILO_MOBILE_REDIRECT_URI,
+  state: 'native-state',
+  ...overrides,
+});
 
 type CallerClaims = Parameters<typeof orgPendingInteractionsGrant>[0];
 
@@ -39,6 +56,40 @@ const mcpClaims = (overrides: Partial<CallerClaims> = {}): CallerClaims => ({
   act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
   req: UTS_TOKEN_EXCHANGE_ACTOR,
   ...overrides,
+});
+
+describe('mobile org-pending authorization refusal', () => {
+  it('admits the canonical mobile org-pending request and skips other requests', () => {
+    expect(mobileOrgPendingAuthorizationRefusal(mobileAuthorization())).toBeNull();
+    expect(mobileOrgPendingAuthorizationRefusal(mobileAuthorization({ orgId: null }))).toBeNull();
+    expect(
+      mobileOrgPendingAuthorizationRefusal(mobileAuthorization({ scopes: ['kilo-api:todos.read'] }))
+    ).toBeNull();
+    const { state: _state, ...withoutState } = mobileAuthorization();
+    expect(mobileOrgPendingAuthorizationRefusal(withoutState)).toBeNull();
+  });
+
+  it.each([
+    ['another client', { clientId: 'kilo-cli' }],
+    ['a third-party client', { firstParty: false }],
+    [
+      'bundled scopes',
+      { scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'kilo-api:profile.read'] },
+    ],
+    ['another audience', { audiences: ['kilo-api-other'] }],
+    ['multiple audiences', { audiences: [KILO_API_AUDIENCE, 'kilo-api-other'] }],
+    ['another redirect URI', { redirectUri: 'https://client.example/callback' }],
+  ])('refuses %s as invalid_scope', (_label, overrides) => {
+    expect(mobileOrgPendingAuthorizationRefusal(mobileAuthorization(overrides))).toMatchObject({
+      error: 'invalid_scope',
+    });
+  });
+
+  it.each([null, '', '   '])('refuses supplied state %j as invalid_request', state => {
+    expect(mobileOrgPendingAuthorizationRefusal(mobileAuthorization({ state }))).toMatchObject({
+      error: 'invalid_request',
+    });
+  });
 });
 
 describe('pending-interactions grant schemas', () => {

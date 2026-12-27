@@ -3299,4 +3299,250 @@ describe('deploy token lifecycle indexes', () => {
     });
     expect(accountLimit.plan.join('\n')).toContain('MULTI-INDEX OR');
   });
+
+  it('marks active unowed tokens expired at the exact expiry boundary', async () => {
+    const now = 1_700_000_000_000;
+    const rows = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const db = drizzle(state.storage, { schema });
+      state.storage.sql.exec('DELETE FROM deploy_token');
+      const base = {
+        workload: 'ci-deploy-bouncer',
+        caller: '{}',
+        runId: '1',
+        permissionSet: 'bouncer-deploy',
+        createdAt: now - 1000,
+        intendedScripts: '[]',
+        intendedRoutes: '[]',
+        zones: '[]',
+      };
+      db.insert(schema.deployToken)
+        .values([
+          { ...base, slot: 1, state: 'active', expiresAt: now - 1 },
+          { ...base, slot: 2, state: 'active', expiresAt: now },
+          { ...base, slot: 3, state: 'active', expiresAt: now + 1 },
+          {
+            ...base,
+            slot: 4,
+            state: 'active',
+            expiresAt: now,
+            deleteCause: 'caller',
+          },
+          { ...base, slot: 5, state: 'pending', expiresAt: now },
+        ])
+        .run();
+      expireDeployTokensQuery(db, now).run();
+      return db
+        .select({ slot: schema.deployToken.slot, deleteCause: schema.deployToken.deleteCause })
+        .from(schema.deployToken)
+        .orderBy(schema.deployToken.slot)
+        .all();
+    });
+    expect(rows).toEqual([
+      { slot: 1, deleteCause: 'expired' },
+      { slot: 2, deleteCause: 'expired' },
+      { slot: 3, deleteCause: null },
+      { slot: 4, deleteCause: 'caller' },
+      { slot: 5, deleteCause: null },
+    ]);
+  });
+
+  it('counts owed deletions with unset and set retry times in the account limit', async () => {
+    const now = 1_700_000_000_000;
+    const counts = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const db = drizzle(state.storage, { schema });
+      state.storage.sql.exec('DELETE FROM deploy_token');
+      const base = {
+        workload: 'ci-deploy-bouncer',
+        caller: '{}',
+        runId: '1',
+        permissionSet: 'bouncer-deploy',
+        createdAt: now,
+        expiresAt: now - 1000,
+        intendedScripts: '[]',
+        intendedRoutes: '[]',
+        zones: '[]',
+      };
+      db.insert(schema.deployToken)
+        .values([
+          {
+            ...base,
+            slot: 1,
+            tokenId: 't1',
+            state: 'active',
+            deleteCause: 'expired',
+            deleteRetryAt: null,
+          },
+          {
+            ...base,
+            slot: 2,
+            tokenId: 't2',
+            state: 'failed',
+            deleteCause: 'expired',
+            deleteRetryAt: null,
+          },
+          {
+            ...base,
+            slot: 3,
+            tokenId: 't3',
+            state: 'deleted',
+            deleteCause: null,
+            deleteRetryAt: null,
+          },
+        ])
+        .run();
+      const unsetRetry = accountLimitQuery(db, now + 1000).get();
+      db.insert(schema.deployToken)
+        .values([
+          {
+            ...base,
+            slot: 4,
+            tokenId: 't4',
+            state: 'active',
+            deleteCause: 'caller',
+            deleteRetryAt: now + 3600_000,
+          },
+          {
+            ...base,
+            slot: 5,
+            tokenId: 't5',
+            state: 'failed',
+            deleteCause: 'expired',
+            deleteRetryAt: 0,
+          },
+          {
+            ...base,
+            slot: 6,
+            tokenId: 't6',
+            state: 'deleted',
+            deleteCause: null,
+            deleteRetryAt: 0,
+          },
+        ])
+        .run();
+      const withRetry = accountLimitQuery(db, now + 1000).get();
+      return { unsetRetry, withRetry };
+    });
+    expect(counts).toEqual({
+      unsetRetry: { outstanding: 2 },
+      withRetry: { outstanding: 4 },
+    });
+  });
+
+  it('orders owed deletions by unset retry time, then retry time and slot, within the limit', async () => {
+    const dueBy = 2000;
+    const slots = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const db = drizzle(state.storage, { schema });
+      state.storage.sql.exec('DELETE FROM deploy_token');
+      const base = {
+        workload: 'ci-deploy-bouncer',
+        caller: '{}',
+        runId: '1',
+        permissionSet: 'bouncer-deploy',
+        createdAt: 0,
+        expiresAt: 0,
+        intendedScripts: '[]',
+        intendedRoutes: '[]',
+        zones: '[]',
+      };
+      const rows = [
+        {
+          ...base,
+          slot: 1,
+          tokenId: 't1',
+          state: 'active' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: 1500,
+        },
+        {
+          ...base,
+          slot: 2,
+          tokenId: 't2',
+          state: 'failed' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: 500,
+        },
+        {
+          ...base,
+          slot: 3,
+          tokenId: 't3',
+          state: 'active' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: null,
+        },
+        {
+          ...base,
+          slot: 4,
+          tokenId: 't4',
+          state: 'failed' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: 500,
+        },
+        {
+          ...base,
+          slot: 5,
+          tokenId: 't5',
+          state: 'active' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: dueBy,
+        },
+        {
+          ...base,
+          slot: 6,
+          tokenId: 't6',
+          state: 'failed' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: null,
+        },
+        {
+          ...base,
+          slot: 7,
+          tokenId: 't7',
+          state: 'active' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: dueBy + 1,
+        },
+        {
+          ...base,
+          slot: 8,
+          tokenId: null,
+          state: 'failed' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: null,
+        },
+        {
+          ...base,
+          slot: 9,
+          tokenId: 't9',
+          state: 'deleted' as const,
+          deleteCause: 'expired' as const,
+          deleteRetryAt: null,
+        },
+        {
+          ...base,
+          slot: 10,
+          tokenId: 't10',
+          state: 'active' as const,
+          deleteCause: null,
+          deleteRetryAt: null,
+        },
+      ];
+      for (let i = 0; i < rows.length; i += 5) {
+        db.insert(schema.deployToken)
+          .values(rows.slice(i, i + 5))
+          .run();
+      }
+      return {
+        all: owedDeletionsQuery(db, dueBy, 10)
+          .all()
+          .map(row => row.slot),
+        limited: owedDeletionsQuery(db, dueBy, 3)
+          .all()
+          .map(row => row.slot),
+      };
+    });
+    expect(slots).toEqual({
+      all: [3, 6, 2, 4, 1, 5],
+      limited: [3, 6, 2],
+    });
+  });
 });

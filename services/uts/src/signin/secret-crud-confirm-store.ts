@@ -1,6 +1,6 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { secretCrudConfirmations } from '../db/schema';
+import { secretCrudConfirmations, webauthnChallenges } from '../db/schema';
 import { bytes, col } from './identity-settlement';
 import {
   createStepUpChallengeForSession,
@@ -57,11 +57,36 @@ export async function createSecretCrudConfirmation(
     insert into ${c} (${col(c.accountId)}, ${col(c.browserSessionId)}, ${col(c.action)},
       ${col(c.requestId)}, ${col(c.nonce)}, ${col(c.target)}, ${col(c.challengeHash)},
       ${col(c.expiresAt)})
-    values (${live.accountId}, ${live.id}, ${input.action}, ${input.requestId},
-      ${input.nonce}, ${input.target}, ${bytes(input.challengeHash)},
-      now() + interval '5 minutes')
+    select ${live.accountId}, ${live.id}, ${input.action}, ${input.requestId},
+      ${input.nonce}, ${input.target}, ${bytes(input.challengeHash)}, w.expires_at
+    from ${webauthnChallenges} as w
+    where w.challenge_hash = ${bytes(input.challengeHash)}
   `);
   return { outcome: 'created', passkeys: challenge.passkeys };
+}
+
+/** The pending confirmation a lookup names, backed by its live canonical step-up challenge. */
+function pendingConfirmationWhere(
+  live: { id: string; accountId: string },
+  challengeHash: Uint8Array
+): SQL | undefined {
+  const hash = bytes(challengeHash);
+  return and(
+    eq(secretCrudConfirmations.challengeHash, hash),
+    eq(secretCrudConfirmations.browserSessionId, live.id),
+    eq(secretCrudConfirmations.accountId, live.accountId),
+    eq(secretCrudConfirmations.status, 'pending'),
+    gt(secretCrudConfirmations.expiresAt, sql`now()`),
+    sql`exists (
+      select 1 from ${webauthnChallenges} as w
+      where w.challenge_hash = ${hash}
+        and w.ceremony = 'step_up'
+        and w.status = 'issued'
+        and w.account_id = ${live.accountId}
+        and w.browser_session_id = ${live.id}
+        and w.expires_at > now()
+    )`
+  );
 }
 
 export type CompleteConfirmationResult =
@@ -81,13 +106,7 @@ export async function completeSecretCrudConfirmation(
 ): Promise<CompleteConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
   if (!live || !live.hasHandle) return { outcome: 'no_session' };
-  const pending = and(
-    eq(secretCrudConfirmations.challengeHash, bytes(input.challengeHash)),
-    eq(secretCrudConfirmations.browserSessionId, live.id),
-    eq(secretCrudConfirmations.accountId, live.accountId),
-    eq(secretCrudConfirmations.status, 'pending'),
-    gt(secretCrudConfirmations.expiresAt, sql`now()`)
-  );
+  const pending = pendingConfirmationWhere(live, input.challengeHash);
   // Lock the pending confirmation first, so an expired or spent one never spends the challenge.
   const [held] = await tx
     .select({ id: secretCrudConfirmations.id })
@@ -128,13 +147,6 @@ export async function readSecretCrudConfirmation(
       nonce: secretCrudConfirmations.nonce,
     })
     .from(secretCrudConfirmations)
-    .where(
-      and(
-        eq(secretCrudConfirmations.challengeHash, bytes(input.challengeHash)),
-        eq(secretCrudConfirmations.browserSessionId, live.id),
-        eq(secretCrudConfirmations.status, 'pending'),
-        gt(secretCrudConfirmations.expiresAt, sql`now()`)
-      )
-    );
+    .where(pendingConfirmationWhere(live, input.challengeHash));
   return row ? { outcome: 'ok', confirmation: row } : { outcome: 'unknown_challenge' };
 }

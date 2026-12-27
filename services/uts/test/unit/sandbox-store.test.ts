@@ -65,6 +65,45 @@ function authorityPorts(authorityVersion?: number): AuthorityPorts {
   };
 }
 
+function authorityPortsFor(
+  options: {
+    member?: boolean;
+    role?: 'owner' | 'admin' | 'member';
+    ssoEnforcement?: 'off' | 'optional' | 'required';
+    unavailable?: boolean;
+    authorityVersion?: number;
+  } = {}
+): AuthorityPorts {
+  const {
+    member = true,
+    role = 'member',
+    ssoEnforcement = 'off',
+    unavailable = false,
+    authorityVersion,
+  } = options;
+  return {
+    orgs: vi.fn(async () =>
+      unavailable
+        ? { outcome: 'retry' as const }
+        : {
+            outcome: 'ok' as const,
+            organizations: member ? [{ id: ORG, name: 'Target', role, ssoEnforcement }] : [],
+            ...(authorityVersion === undefined ? {} : { authority_version: authorityVersion }),
+          }
+    ),
+    sso: vi.fn(async () => ({
+      outcome: 'ok' as const,
+      appOrganizationId: ORG,
+      orgName: 'Target',
+      workosOrganizationId: 'org_01HXYZ',
+      workosConnectionIds: ['conn_abc123'],
+      workosConnectionId: 'conn_abc123',
+      verifiedDomains: ['example.test'],
+      enforcement: ssoEnforcement,
+    })),
+  };
+}
+
 function scriptedTx(
   respond: (text: string, params: unknown[], index: number) => unknown[] = () => []
 ) {
@@ -109,6 +148,7 @@ function mintStore(options: {
   } | null;
   respond?: (text: string, params: unknown[], index: number) => unknown[];
   authorityVersion?: number;
+  ports?: AuthorityPorts;
 }) {
   const scripted = scriptedTx(options.respond);
   const bindingDb = {
@@ -130,7 +170,7 @@ function mintStore(options: {
   } as unknown as UtsDb;
   const drizzle = vi.fn((work: (db: UtsDb) => Promise<unknown>) => work(bindingDb));
   const transaction = vi.fn((work: (tx: UtsDb) => Promise<unknown>) => work(scripted.tx));
-  const ports = authorityPorts(options.authorityVersion);
+  const ports = options.ports ?? authorityPorts(options.authorityVersion);
   const store = identityStoreSandboxGrants(
     { drizzle, transaction } as unknown as IdentityStore,
     ports,
@@ -299,6 +339,84 @@ describe('sandbox grant store issue', () => {
     await expect(store.issue(input())).resolves.toEqual({ outcome: 'account_inactive' });
     expect(statements[1]?.text).toContain('uts.authority_holds');
     expect(statements[1]?.text).not.toContain('uts.subject_operations');
+  });
+
+  it('rejects an unrecognized SQL outcome instead of returning it', async () => {
+    const { tx } = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'unexpected_outcome', grant_id: null, expires_at: null }] : []
+    );
+
+    await expect(storeWith(tx, authorityPorts(42)).store.issue(input())).rejects.toThrow(
+      'Sandbox issue returned an unexpected outcome'
+    );
+  });
+
+  it('enforces the same organization authority policy for issue and mint', async () => {
+    const cases = [
+      {
+        ports: () => authorityPortsFor(),
+        orgId: ORG,
+        scope: 'kilo-api:profile.read',
+        expected: 'allowed',
+      },
+      {
+        ports: () => authorityPortsFor({ member: false }),
+        orgId: ORG,
+        scope: 'kilo-api:profile.read',
+        expected: 'membership_denied',
+      },
+      {
+        ports: () => authorityPortsFor({ ssoEnforcement: 'required' }),
+        orgId: ORG,
+        scope: 'kilo-api:profile.read',
+        expected: 'sso_required',
+      },
+      {
+        ports: () => authorityPortsFor({ role: 'admin' }),
+        orgId: ORG,
+        scope: 'ai-attribution:identity.read',
+        expected: 'scope_denied',
+      },
+      {
+        ports: () => authorityPortsFor(),
+        orgId: null,
+        scope: 'ai-attribution:identity.read',
+        expected: 'scope_denied',
+      },
+    ];
+    for (const { ports, orgId, scope, expected } of cases) {
+      const issue = scriptedTx((_text, _params, index) =>
+        index === 1 ? [{ outcome: 'issued', grant_id: 'grant-1', expires_at: 1_800_003_600 }] : []
+      );
+      await storeWith(issue.tx, ports()).store.issue(input({ orgId, scopes: [scope] }));
+      expect(issue.statements[1]?.params).toContain(expected);
+
+      const mint = mintStore({
+        binding: { accountId: ACCOUNT, orgId, allowedScopes: [scope] },
+        ports: ports(),
+        authorityVersion: 42,
+        respond: (_text, _params, index) => (index === 1 ? [mintRow({ org_id: orgId })] : []),
+      });
+      await mint.store.mint({ grantId: GRANT_ID, scope });
+      expect(mint.statements[1]?.params).toContain(expected);
+    }
+
+    const issueUnavailable = scriptedTx();
+    await expect(
+      storeWith(issueUnavailable.tx, authorityPortsFor({ unavailable: true })).store.issue(input())
+    ).rejects.toMatchObject(fenced);
+    expect(issueUnavailable.statements).toEqual([]);
+
+    const mintUnavailable = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      ports: authorityPortsFor({ unavailable: true }),
+      authorityVersion: 42,
+      respond: (_text, _params, index) => (index === 1 ? [mintRow({ outcome: 'fenced' })] : []),
+    });
+    await expect(
+      mintUnavailable.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).rejects.toMatchObject(fenced);
+    expect(mintUnavailable.statements[1]?.params).toContain('fenced');
   });
 
   it('maps issued and existing batches to their grant id and expiry', async () => {
@@ -499,6 +617,18 @@ describe('sandbox grant store mint', () => {
     expect(statements).toHaveLength(1);
   });
 
+  it('rejects an unrecognized SQL outcome instead of returning it', async () => {
+    const unknown = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      respond: (_text, _params, index) =>
+        index === 1 ? [mintRow({ outcome: 'unexpected_outcome' })] : [],
+    });
+
+    await expect(
+      unknown.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).rejects.toThrow('Sandbox mint returned an unexpected outcome');
+  });
+
   it('preserves refusal precedence in the SQL decision and maps retryable fencing', async () => {
     const inactive = mintStore({
       binding: { accountId: ACCOUNT, orgId: ORG },
@@ -522,7 +652,8 @@ describe('sandbox grant store mint', () => {
       "= 'scope_denied' THEN 'scope_not_granted'",
       "WHEN reset_pending THEN 'reset_pending'",
       "WHEN expires_at <= issued_at THEN 'grant_ended'",
-      "ELSE 'issued'",
+      "= 'allowed' THEN 'issued'",
+      "ELSE 'fenced'",
     ];
     for (const marker of ordered) expect(decisionSql).toContain(marker);
     for (let index = 1; index < ordered.length; index += 1) {

@@ -395,6 +395,9 @@ export function redirectSystemPath({
     if (kiloPassFixture) {
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
     }
+    const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (patFixture) return '/(auth)/personal-access-tokens-fixture';
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

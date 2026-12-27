@@ -544,6 +544,10 @@
       "chat": "συνομιλία",
       "notifications": "ειδοποιήσεις",
       "integrations": "ενσωματώσεις"
+    },
+    "personalAccessTokens": {
+      "title": "Προσωπικά διακριτικά πρόσβασης",
+      "rowSubtitle": "Ανοίγει τη σελίδα προσωπικών διακριτικών πρόσβασης στο kilo.ai"
     }
   },
   "preferences": {

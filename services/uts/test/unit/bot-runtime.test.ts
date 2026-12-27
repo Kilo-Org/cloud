@@ -11,7 +11,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import type { SQL } from 'drizzle-orm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '../../src/db/client';
 import type * as AutomationAuthorityModule from '../../src/exchange/automation-runtime-authority';
 import type * as BotAuthorityModule from '../../src/exchange/bot-runtime-authority';
@@ -68,6 +68,7 @@ const state = vi.hoisted(() => ({
   leaseInserted: true,
   inserted: false,
   revokedAfterInsert: false,
+  liveBotLease: null as Record<string, unknown> | null,
 }));
 
 vi.mock('../../src/db/client', async importOriginal => {
@@ -195,6 +196,7 @@ vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => ({
     state.botSourceArgs = args;
     return state.botSource;
   },
+  liveBotRuntimeLease: async () => state.liveBotLease,
 }));
 
 vi.mock('../../src/exchange/automation-runtime-authority', async importOriginal => ({
@@ -245,6 +247,101 @@ beforeEach(() => {
   state.leaseInserted = true;
   state.inserted = false;
   state.revokedAfterInsert = false;
+  state.liveBotLease = null;
+});
+
+describe('botRuntimeDelegations lifetime cap', () => {
+  const contractCap = 111;
+
+  async function mockedDelegations() {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<Record<string, unknown>>();
+      return { ...actual, UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS: contractCap };
+    });
+    const { botRuntimeDelegations: mocked } = await import('../../src/exchange/bot-runtime');
+    const store = mocked(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+    return { store };
+  }
+
+  afterEach(() => {
+    vi.doUnmock('@kilocode/uts-contracts');
+    vi.resetModules();
+  });
+
+  it('caps register lifetime at the shared contract limit', async () => {
+    const { store } = await mockedDelegations();
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const issuedAt = new Date(1_800_000_000 * 1000);
+    const deadline = new Date(1_800_000_300 * 1000);
+    state.binding = { accountId: subject, orgId: null };
+    state.botSource = {
+      subject,
+      organizationId: null,
+      purpose: BOT_LAUNCH_PURPOSES['cloud-agent-next:slack.session.launch'],
+      target,
+    };
+    state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
+
+    const result = await store.register({
+      environment,
+      id,
+      link: BotRuntimeLinkSchema.parse({
+        grantId,
+        subject,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+      scope: 'cloud-agent-next:slack.session.launch',
+      issuedAt,
+      kid: 'launch-kid',
+      deadline,
+      pepper,
+      tokenIssuedAt: issuedAt,
+    });
+
+    expect(result).toMatchObject({
+      status: 'registered',
+      issued: { lifetime_seconds: contractCap },
+    });
+  });
+
+  it('caps issue lifetime at the shared contract limit', async () => {
+    const { store } = await mockedDelegations();
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const link = BotRuntimeLinkSchema.parse({
+      grantId,
+      subject,
+      organizationId: null,
+      purpose: 'slack-bot',
+      target: `installation:${randomUUID()}`,
+    });
+    const issuedAt = new Date(1_800_000_000 * 1000);
+    state.binding = { accountId: subject, orgId: null };
+    state.existingRows = [{ id }];
+    state.liveBotLease = {
+      grantId,
+      subject,
+      organizationId: null,
+      purpose: 'slack-bot',
+      deadline: new Date(1_800_000_300 * 1000),
+      pepperGeneration: pepper.generation,
+    };
+
+    const result = await store.issue({ environment, id, pepper, issuedAt, link });
+
+    expect(result).toMatchObject({ outcome: 'issued', lifetime_seconds: contractCap });
+  });
 });
 
 describe('botRuntimeDelegations.register', () => {

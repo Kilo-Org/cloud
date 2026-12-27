@@ -407,7 +407,7 @@ write is performed by the implementation PR itself.
    WHERE conrelid = 'factory.idempotency_records'::regclass AND contype = 'p';
    -- Expected primary key remains (owner_id, scope, key); actor isolation is in the stored scope key.
    ```
-2. **Deploy the shared Cloud migration** (generated tag `0595_drop_kfactory_admin_check`) through
+2. **Deploy the shared Cloud migration** (generated tag `0596_drop_kfactory_admin_check`) through
    **Deploy to Production** and wait for the database gate. Verify the constraint is gone and
    existing grants were preserved:
    ```sql

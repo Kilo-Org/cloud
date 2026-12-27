@@ -546,6 +546,10 @@
       "chat": "konverzace",
       "notifications": "oznámení",
       "integrations": "integrace"
+    },
+    "personalAccessTokens": {
+      "title": "Osobní přístupové tokeny",
+      "rowSubtitle": "Otevře stránku osobních přístupových tokenů na kilo.ai"
     }
   },
   "preferences": {

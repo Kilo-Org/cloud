@@ -544,6 +544,10 @@
       "chat": "resaka",
       "notifications": "fampandrenesana",
       "integrations": "fampifandraisana"
+    },
+    "personalAccessTokens": {
+      "title": "Marika fidirana manokana",
+      "rowSubtitle": "Manokatra ny pejy marika fidirana manokana ao amin'ny kilo.ai"
     }
   },
   "preferences": {

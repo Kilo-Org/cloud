@@ -48,6 +48,7 @@ import { clientReturnOrigin } from './form-action';
 import { ssoDomain } from './identity-settlement';
 import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
 import { requestNetwork } from './network';
+import { SIGN_IN_RETURN_PATH_MAX_LENGTH } from './return-path';
 import {
   PROVIDER_TILES,
   appOriginOf,
@@ -244,8 +245,6 @@ const RETURN_PATHS = new Set([
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
 ]);
-const MAX_RETURN_LENGTH = 4096;
-
 /** An account id a request may name: matches the canonical UTS subject contract (1..255 chars). */
 export function isValidAccountParam(value: string): boolean {
   return SubjectSchema.safeParse(value).success;
@@ -259,7 +258,7 @@ export function isValidAccountParam(value: string): boolean {
  * code (src/signin/device/continuation.ts) rides in a return path accepted from a request.
  */
 export function returnPathOf(value: string | null): string {
-  if (value === null || value.length > MAX_RETURN_LENGTH || !value.startsWith('/')) {
+  if (value === null || value.length > SIGN_IN_RETURN_PATH_MAX_LENGTH || !value.startsWith('/')) {
     return UTS_SIGNED_IN_PATH;
   }
   let url: URL;

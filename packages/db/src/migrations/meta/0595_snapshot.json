@@ -1,5 +1,5 @@
 {
-  "id": "5749d01e-d4ef-4518-8315-e0990d28a1e3",
+  "id": "00000000-0000-4000-8000-000000000595",
   "prevId": "00000000-0000-4000-8000-000000000594",
   "version": "7",
   "dialect": "postgresql",
@@ -16034,21 +16034,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_organization_id": {
-          "name": "IDX_credit_transactions_organization_id",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_credit_transactions_org_visible_created_id": {
           "name": "IDX_credit_transactions_org_visible_created_id",
           "columns": [
@@ -16074,6 +16059,21 @@
           "isUnique": false,
           "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL AND (\"credit_transactions\".\"credit_category\" IS NULL OR \"credit_transactions\".\"credit_category\" NOT LIKE 'kpo:consumption:%')",
           "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_organization_id": {
+          "name": "IDX_credit_transactions_organization_id",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
           "method": "btree",
           "with": {}
         },
@@ -28844,6 +28844,10 @@
         "kilocode_users_can_export_api_request_logs_requires_admin_check": {
           "name": "kilocode_users_can_export_api_request_logs_requires_admin_check",
           "value": "NOT \"kilocode_users\".\"can_export_api_request_logs\" OR \"kilocode_users\".\"is_admin\""
+        },
+        "kilocode_users_can_access_factory_requires_admin_check": {
+          "name": "kilocode_users_can_access_factory_requires_admin_check",
+          "value": "NOT \"kilocode_users\".\"can_access_factory\" OR \"kilocode_users\".\"is_admin\""
         }
       },
       "isRLSEnabled": false
@@ -36413,21 +36417,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_platform_access_token_credentials_platform_integration_id": {
-          "name": "IDX_platform_access_token_credentials_platform_integration_id",
-          "columns": [
-            {
-              "expression": "platform_integration_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_platform_access_token_credentials_authorized_by_user_id": {
           "name": "IDX_platform_access_token_credentials_authorized_by_user_id",
           "columns": [
@@ -36440,6 +36429,21 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_platform_access_token_credentials_platform_integration_id": {
+          "name": "IDX_platform_access_token_credentials_platform_integration_id",
+          "columns": [
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }
@@ -41109,50 +41113,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_security_findings_org_auto_dismiss_candidates": {
-          "name": "idx_security_findings_org_auto_dismiss_candidates",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"analysis_status\" = 'completed' AND (\"security_findings\".\"analysis\"->'triage'->>'suggestedAction') = 'dismiss' AND \"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_security_findings_user_auto_dismiss_candidates": {
-          "name": "idx_security_findings_user_auto_dismiss_candidates",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"analysis_status\" = 'completed' AND (\"security_findings\".\"analysis\"->'triage'->>'suggestedAction') = 'dismiss' AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "idx_security_findings_session_id": {
           "name": "idx_security_findings_session_id",
           "columns": [
@@ -41239,6 +41199,50 @@
           "isUnique": false,
           "where": "\"security_findings\".\"analysis_status\" IN ('pending', 'running')",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_org_auto_dismiss_candidates": {
+          "name": "idx_security_findings_org_auto_dismiss_candidates",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"analysis_status\" = 'completed' AND (\"security_findings\".\"analysis\"->'triage'->>'suggestedAction') = 'dismiss' AND \"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_user_auto_dismiss_candidates": {
+          "name": "idx_security_findings_user_auto_dismiss_candidates",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"analysis_status\" = 'completed' AND (\"security_findings\".\"analysis\"->'triage'->>'suggestedAction') = 'dismiss' AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }
@@ -48289,8 +48293,8 @@
           "columns": [
             {
               "expression": "lower(\"token\")",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -51109,10 +51113,10 @@
             }
           ],
           "isUnique": false,
-          "where": "\"user_github_forge_grants\".\"next_retire_attempt_at\" < 'infinity'::timestamptz",
           "concurrently": true,
           "method": "btree",
-          "with": {}
+          "with": {},
+          "where": "\"user_github_forge_grants\".\"next_retire_attempt_at\" < 'infinity'::timestamptz"
         },
         "idx_user_github_forge_grants_authorization": {
           "name": "idx_user_github_forge_grants_authorization",
@@ -52693,6 +52697,28 @@
           "isUnique": false,
           "where": "\"web_uts_authority\".\"uts_web_authority_outbox\".\"dead_reason\" IS NULL",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "uts_web_authority_outbox_urgent_due_idx": {
+          "name": "uts_web_authority_outbox_urgent_due_idx",
+          "columns": [
+            {
+              "expression": "due_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "operation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_authority\".\"uts_web_authority_outbox\".\"dead_reason\" IS NULL AND \"web_uts_authority\".\"uts_web_authority_outbox\".\"kind\" = 'revoke' AND coalesce(\"web_uts_authority\".\"uts_web_authority_outbox\".\"body\"->>'reason' IN ('account_deleted', 'access_block'), false)",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },

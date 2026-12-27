@@ -15,6 +15,10 @@ import { handleIdJagGrant } from '../../src/oidc-exchange/http-handler';
 import { exchangeIdJagAssertion } from '../../src/oidc-exchange/id-jag';
 import { clearOidcJwksCache, type JwkKey } from '../../src/oidc-exchange/ssrf-jwks';
 import { clearOidcPolicyTouchCache } from '../../src/oidc-exchange/store';
+import {
+  ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS,
+  OIDC_JWT_CLOCK_SKEW_SECONDS,
+} from '../../src/oidc-exchange/verify-jwt';
 
 const UTS_ISSUER = 'https://uts.kiloapps.io';
 const IDP_ISSUER = 'https://idp.acme.example.com';
@@ -157,6 +161,7 @@ function fakeStore(
   } = {}
 ) {
   const reads = { selects: 0 };
+  const recorded: Array<{ jkt: string; jti: string; expiresAt: string }> = [];
   const auditEvents: Array<{ type: string; data: { attributes: Record<string, unknown> } }> = [];
   const db = {
     select: () => ({
@@ -215,11 +220,15 @@ function fakeStore(
         if (!dpopConsumed) {
           assertionConsumed = false;
         } else {
-          const key = `${base64Url(params[idx] as Uint8Array)}:${String(params[idx + 1])}`;
+          const jkt = base64Url(params[idx] as Uint8Array);
+          const jti = String(params[idx + 1]);
+          const expiresAt = params[idx + 2] as string;
+          const key = `${jkt}:${jti}`;
           if (proofs.has(key)) {
             assertionConsumed = false;
           } else {
             proofs.add(key);
+            recorded.push({ jkt, jti, expiresAt });
           }
         }
       }
@@ -234,7 +243,7 @@ function fakeStore(
     drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
     transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
   } as never;
-  return { store, reads, auditEvents };
+  return { store, reads, recorded, auditEvents };
 }
 
 function jwksFetcher() {
@@ -438,6 +447,43 @@ describe('ID-JAG JWT bearer grant', () => {
     const replay = await exchange(await idJag(), { proofs });
     expect(replay.result).toMatchObject({ ok: false, status: 400, error: 'invalid_dpop_proof' });
     expect(replay.minted).toEqual([]);
+  });
+
+  it('retains the replay marker past exp by the shared assertion replay margin', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const exp = now + 300;
+    const { store, recorded } = fakeStore([policy()]);
+    const { fetcher } = jwksFetcher();
+    const result = await exchangeIdJagAssertion({
+      store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        assertion: await idJag({ iat: now, exp }),
+        clientId: BOT,
+        resources: [GATEWAY_RESOURCE],
+        dpop: VALID_DPOP,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-token' }),
+      fetchImpl: fetcher,
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(recorded).toHaveLength(1);
+    expect(Date.parse(recorded[0]!.expiresAt)).toBe(
+      (Math.ceil(exp) + ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS) * 1000
+    );
+  });
+
+  it('refuses an ID-JAG outside the shared clock skew bound even within the old 60 s window', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const iat = now + 50;
+    const exp = iat + 3600;
+    const { result, minted } = await exchange(await idJag({ iat, exp }));
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(minted).toEqual([]);
+    expect(exp).toBeGreaterThan(now + 3600 + OIDC_JWT_CLOCK_SKEW_SECONDS);
+    expect(exp).toBeLessThan(now + 3600 + 60);
   });
 
   it('audits a valid ID-JAG as issued and its replay as denied with grantType jwt_bearer', async () => {

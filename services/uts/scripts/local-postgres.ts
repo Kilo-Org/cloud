@@ -19,12 +19,17 @@ export function localAdminPort(): number {
   return portSchema.parse(process.env.UTS_PG_PORT);
 }
 
-/** The default local admin connection URL, honoring `UTS_PG_PORT`. */
-export function localAdminUrl(): string {
-  return `postgres://${LOCAL_ADMIN_USER}:${LOCAL_ADMIN_PASSWORD}@${LOCAL_ADMIN_HOST}:${localAdminPort()}/${LOCAL_ADMIN_DATABASE}`;
+/** The admin password, honoring `UTS_ADMIN_PASSWORD` for an isolated CI database server. */
+export function localAdminPassword(): string {
+  return process.env.UTS_ADMIN_PASSWORD ?? LOCAL_ADMIN_PASSWORD;
 }
 
-/** The default local admin `pg` connection fields, honoring `UTS_PG_PORT`. */
+/** The default local admin connection URL, honoring `UTS_PG_PORT` and `UTS_ADMIN_PASSWORD`. */
+export function localAdminUrl(): string {
+  return `postgres://${LOCAL_ADMIN_USER}:${localAdminPassword()}@${LOCAL_ADMIN_HOST}:${localAdminPort()}/${LOCAL_ADMIN_DATABASE}`;
+}
+
+/** The default local admin `pg` connection fields, honoring `UTS_PG_PORT` and `UTS_ADMIN_PASSWORD`. */
 export function localAdminConfig(): Pick<
   pg.ClientConfig,
   'host' | 'port' | 'database' | 'user' | 'password'
@@ -34,6 +39,6 @@ export function localAdminConfig(): Pick<
     port: localAdminPort(),
     database: LOCAL_ADMIN_DATABASE,
     user: LOCAL_ADMIN_USER,
-    password: LOCAL_ADMIN_PASSWORD,
+    password: localAdminPassword(),
   };
 }

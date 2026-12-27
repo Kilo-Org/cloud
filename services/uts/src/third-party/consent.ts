@@ -269,7 +269,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                 organizations: needsOrganizations,
                 freshGateStepUp: stale && state !== 'gate',
                 passkey: stale,
-                exactConsentedOrganizations: showPicker && stale,
+                exactConsentedOrganizations:
+                  showPicker && stale && pending.authorizationDetails === undefined,
                 ...(findReusableConsent && { reusableConsent: { orgId: pending.orgHint } }),
               })
             );

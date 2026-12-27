@@ -9,9 +9,14 @@
 
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
-const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
+export const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
 const JWKS_CACHE_MAX_ENTRIES = 256;
-const MAX_RETRY_AFTER_SECONDS = 300;
+export const MAX_RETRY_AFTER_SECONDS = 300;
+
+/** One delay clamped to the 1..300 seconds a sign-in page may ask for. */
+export function clampRetryAfterSeconds(seconds: number): number {
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, Math.ceil(seconds)));
+}
 
 export type JwkKey = {
   kty: string;
@@ -127,10 +132,7 @@ function activeFailure(entry: CacheEntry, now: number): ActiveFailure | null {
     return { kind: 'refused', reason: entry.lastRefusalReason ?? 'jwks_invalid' };
   }
   if (now < entry.backoffUntil) {
-    const retryAfterSeconds = Math.min(
-      MAX_RETRY_AFTER_SECONDS,
-      Math.max(1, Math.ceil((entry.backoffUntil - now) / 1000))
-    );
+    const retryAfterSeconds = clampRetryAfterSeconds((entry.backoffUntil - now) / 1000);
     return {
       kind: 'retryable',
       reason: entry.lastFailureReason ?? 'jwks_unreachable',
@@ -146,6 +148,11 @@ function forceRefreshAllowed(
   cooldownMs = JWKS_FORCE_REFRESH_COOLDOWN_MS
 ): boolean {
   return entry.lastForceRefreshAt === null || now - entry.lastForceRefreshAt >= cooldownMs;
+}
+
+function cooldownRetryAfterSeconds(entry: CacheEntry, now: number): number {
+  const remainingMs = (entry.lastForceRefreshAt ?? now) + JWKS_FORCE_REFRESH_COOLDOWN_MS - now;
+  return clampRetryAfterSeconds(remainingMs / 1000);
 }
 
 /** Read-only check of the shared forced-refresh cooldown for a JWKS URL. */
@@ -433,15 +440,11 @@ export async function loadProviderJwks<V = readonly JwkKey[]>(
     if (entry.keys !== null && !forceRefreshAllowed(entry, now)) {
       // Another consumer recently exercised the shared forced-refresh cooldown: signal a retryable
       // cooldown rather than returning the unchanged cached keys as an ordinary success.
-      const remainingMs = (entry.lastForceRefreshAt ?? now) + JWKS_FORCE_REFRESH_COOLDOWN_MS - now;
       return {
         ok: false,
         kind: 'retryable',
         reason: 'jwks_refresh_cooldown',
-        retryAfterSeconds: Math.min(
-          MAX_RETRY_AFTER_SECONDS,
-          Math.max(1, Math.ceil(remainingMs / 1000))
-        ),
+        retryAfterSeconds: cooldownRetryAfterSeconds(entry, now),
       };
     }
     // Engage the shared forced-refresh cooldown observed by every consumer of this URL.
@@ -478,15 +481,11 @@ export async function loadProviderJwks<V = readonly JwkKey[]>(
       };
     }
     if (finishedAt < entry.backoffUntil) {
-      const remaining = Math.min(
-        MAX_RETRY_AFTER_SECONDS,
-        Math.max(1, Math.ceil((entry.backoffUntil - finishedAt) / 1000))
-      );
       return {
         ok: false,
         kind: 'retryable',
         reason: entry.lastFailureReason ?? outcome.reason,
-        retryAfterSeconds: remaining,
+        retryAfterSeconds: clampRetryAfterSeconds((entry.backoffUntil - finishedAt) / 1000),
       };
     }
     if (finishedAt < entry.refusedUntil) {
@@ -554,13 +553,12 @@ export async function loadBackchannelJwks(
     return { ok: false, reason: 'jwks_negative_cache', cachedFailure: true };
   }
   if (forceRefresh) {
-    const lastForced = entry.lastForceRefreshAt;
-    if (lastForced !== null && now - lastForced < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+    if (!forceRefreshAllowed(entry, now)) {
       return {
         ok: true,
         keys: cached ?? [],
         refreshed: false,
-        retryAfterSeconds: Math.ceil((lastForced + JWKS_FORCE_REFRESH_COOLDOWN_MS - now) / 1000),
+        retryAfterSeconds: cooldownRetryAfterSeconds(entry, now),
       };
     }
     entry.lastForceRefreshAt = now;
@@ -592,7 +590,7 @@ export type IssuerJwksLoadResult =
 
 export type IssuerCacheEvent = 'hit' | 'negative_hit' | 'miss' | 'force_refresh';
 
-const ISSUER_CACHED_FAILURE = 'OIDC issuer temporarily unavailable (cached failure)';
+export const ISSUER_CACHED_FAILURE = 'OIDC issuer temporarily unavailable (cached failure)';
 
 /** Workload OIDC / SSF JWKS loader over the canonical state. */
 export async function loadIssuerJwks(

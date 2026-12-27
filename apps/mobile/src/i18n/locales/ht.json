@@ -544,6 +544,10 @@
       "chat": "diskisyon",
       "notifications": "notifikasyon",
       "integrations": "entegrasyon"
+    },
+    "personalAccessTokens": {
+      "title": "Token aksè pèsonèl",
+      "rowSubtitle": "Louvri paj token aksè pèsonèl yo sou kilo.ai"
     }
   },
   "preferences": {

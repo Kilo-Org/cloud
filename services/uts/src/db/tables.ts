@@ -1,8 +1,12 @@
 import {
   firstPartyClient,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  SESSION_INGEST_RUNTIME_PARENT_KINDS,
+  SessionIngestRootSessionIdSchema,
   UTS_ATTESTATION_TYPES,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
@@ -17,12 +21,15 @@ import {
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_DELEGATION_SCOPES,
   UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_SIGN_IN_PROVIDERS,
   UTS_TICKET_LIFETIME_SECONDS,
   UTS_TICKET_PURPOSES,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   bigint,
   boolean,
@@ -38,6 +45,8 @@ import {
   smallint,
   text,
   timestamp,
+  type PgColumn,
+  type PgTable,
   unique,
   uniqueIndex,
   uuid,
@@ -74,9 +83,19 @@ import {
   THIRD_PARTY_REFRESH_IDLE_LIFETIME_BOUND,
 } from '../third-party/grant-lifetimes';
 import { FIRST_PARTY_REFRESH_LIFETIME_BOUNDS } from '../grants/refresh-lifetimes';
+import { SIGN_IN_RETURN_PATH_MAX_LENGTH } from '../signin/return-path';
 
 function daysIntervalBound(days: number) {
   return sql`'${sql.raw(String(days))} days'::interval`;
+}
+
+function textLiteral(value: string) {
+  return sql`'${sql.raw(value.replaceAll("'", "''"))}'::text`;
+}
+
+const rootSessionIdPattern = z.toJSONSchema(SessionIngestRootSessionIdSchema).pattern;
+if (typeof rootSessionIdPattern !== 'string') {
+  throw new Error('SessionIngestRootSessionIdSchema did not produce a string pattern');
 }
 
 function clockIntervalBound(seconds: number) {
@@ -543,7 +562,7 @@ export const gatePasses = uts.table(
     unique('gate_passes_email_proof_key').on(table.emailProofId),
     check(
       'gate_passes_lifetime',
-      sql`((expires_at > passed_at) AND (expires_at <= (passed_at + '00:10:00'::interval)))`
+      sql`((expires_at > passed_at) AND (expires_at <= (passed_at + ${clockIntervalBound(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS)})))`
     ),
     check(
       'gate_passes_satisfied_by_check',
@@ -623,7 +642,7 @@ export const stepUps = uts.table(
     check('step_ups_one_session', sql`(num_nonnulls(browser_session_id, device_session_id) = 1)`),
     check(
       'step_ups_lifetime',
-      sql`((expires_at > completed_at) AND (expires_at <= (completed_at + '00:10:00'::interval)))`
+      sql`((expires_at > completed_at) AND (expires_at <= (completed_at + ${clockIntervalBound(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS)})))`
     ),
     check(
       'step_ups_purpose_shape',
@@ -812,7 +831,7 @@ export const thirdPartyConsents = uts.table(
     check(
       'third_party_consent_selected_sso_shape',
       sql`CASE
-    WHEN ('kilo-mcp:cloud-agent.pending-interactions.read'::text = ANY ((scopes)::text[])) THEN ((org_id IS NOT NULL) AND (selected_sso_activation IS NOT NULL) AND ((scopes)::text[] = ARRAY['kilo-mcp:cloud-agent.pending-interactions.read'::text]))
+    WHEN (${textLiteral(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)} = ANY ((scopes)::text[])) THEN ((org_id IS NOT NULL) AND (selected_sso_activation IS NOT NULL) AND ((scopes)::text[] = ARRAY[${textLiteral(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)}]))
     ELSE (selected_sso_activation IS NULL)
 END`
     ),
@@ -1185,7 +1204,7 @@ END`
     ),
     check(
       'email_codes_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
     ),
     check(
       'email_codes_purpose_shape',
@@ -2092,7 +2111,7 @@ export const signInFlows = uts.table(
     ),
     check(
       'sign_in_flows_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
     ),
     check(
       'sign_in_flows_lifetime',
@@ -2182,7 +2201,7 @@ export const signInPendingSignups = uts.table(
     ),
     check(
       'sign_in_pending_signups_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
     ),
     check(
       'sign_in_pending_signups_subject_check',
@@ -2210,6 +2229,9 @@ export const signInPendingSignups = uts.table(
     ),
   ]
 );
+
+/** The canonical browser-session retention clock shared by the cleanup index and maintenance query. */
+export const BROWSER_SESSION_RETENTION_CLOCK = sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at, 'infinity'::timestamp with time zone)), COALESCE(cleanup_kept_at, '-infinity'::timestamp with time zone))`;
 
 export const browserSessions = uts.table(
   'browser_sessions',
@@ -2271,10 +2293,7 @@ export const browserSessions = uts.table(
     index('browser_sessions_provider_sid_idx')
       .using('btree', table.providerIssuer, table.providerClientId, table.providerSid)
       .where(sql`((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))`),
-    index('browser_sessions_cleanup_idx').using(
-      'btree',
-      sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at, 'infinity'::timestamp with time zone)), COALESCE(cleanup_kept_at, '-infinity'::timestamp with time zone))`
-    ),
+    index('browser_sessions_cleanup_idx').using('btree', BROWSER_SESSION_RETENTION_CLOCK),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -2914,7 +2933,10 @@ export const sessionIngestRuntimeParents = uts.table(
     }).onDelete('cascade'),
     check(
       'session_ingest_runtime_parents_kind_check',
-      sql`(kind = ANY (ARRAY['worktree_runtime'::text, 'bot_lease'::text, 'runtime_delegation'::text]))`
+      sql`(kind = ANY (ARRAY[${sql.join(
+        SESSION_INGEST_RUNTIME_PARENT_KINDS.map(kind => textLiteral(kind)),
+        sql`, `
+      )}]))`
     ),
     check(
       'session_ingest_runtime_parents_environment_check',
@@ -2922,7 +2944,7 @@ export const sessionIngestRuntimeParents = uts.table(
     ),
     check(
       'session_ingest_runtime_parents_root_session_id_check',
-      sql`(root_session_id ~ '^ses_[A-Za-z0-9]{26}$'::text)`
+      sql`(root_session_id ~ ${textLiteral(rootSessionIdPattern)})`
     ),
     check('session_ingest_runtime_parents_lifetime', sql`(expires_at > created_at)`),
   ]
@@ -3115,10 +3137,16 @@ export const runtimeDelegations = uts.table(
       foreignColumns: [refreshGrants.id],
       name: 'runtime_delegations_grant_id_fkey',
     }).onDelete('cascade'),
-    check('runtime_delegations_scope_check', sql`(scope = 'kilo-gateway:inference'::text)`),
+    check(
+      'runtime_delegations_scope_check',
+      sql`(scope = ${textLiteral(UTS_RUNTIME_DELEGATION_SCOPES.targetScope)})`
+    ),
     check('runtime_delegations_pepper_generation_check', sql`(pepper_generation > 0)`),
     check('runtime_delegations_pepper_tag_check', sql`(octet_length(pepper_tag) = 32)`),
-    check('runtime_delegations_actor_check', sql`(actor = 'cloud-agent-next'::text)`),
+    check(
+      'runtime_delegations_actor_check',
+      sql`(actor = ${textLiteral(UTS_RUNTIME_DELEGATION_ACTOR)})`
+    ),
   ]
 );
 
@@ -3699,3 +3727,16 @@ export const oidcTrustPolicies = uts.table(
     ),
   ]
 );
+
+/** Every table holding a `gate_pass_id` foreign key to `uts.gate_passes` for retention provenance. */
+export const GATE_PASS_PROVENANCE_TABLES: readonly (readonly [PgTable, PgColumn])[] = [
+  [passkeyCredentials, passkeyCredentials.gatePassId],
+  [personalAccessTokens, personalAccessTokens.gatePassId],
+  [orgBotKeys, orgBotKeys.gatePassId],
+  [oidcTrustPolicies, oidcTrustPolicies.gatePassId],
+  [ciTrustPolicies, ciTrustPolicies.gatePassId],
+  [thirdPartyConsents, thirdPartyConsents.gatePassId],
+  [deviceCodes, deviceCodes.gatePassId],
+  [signInMethods, signInMethods.gatePassId],
+  [signInFlows, signInFlows.gatePassId],
+];

@@ -543,6 +543,10 @@
       "chat": "แชท",
       "notifications": "การแจ้งเตือน",
       "integrations": "การเชื่อมต่อ"
+    },
+    "personalAccessTokens": {
+      "title": "โทเค็นการเข้าถึงส่วนบุคคล",
+      "rowSubtitle": "เปิดหน้าโทเค็นการเข้าถึงส่วนบุคคลบน kilo.ai"
     }
   },
   "preferences": {

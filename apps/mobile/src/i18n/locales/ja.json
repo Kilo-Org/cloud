@@ -543,6 +543,10 @@
       "chat": "チャット",
       "notifications": "通知",
       "integrations": "連携"
+    },
+    "personalAccessTokens": {
+      "title": "パーソナルアクセストークン",
+      "rowSubtitle": "kilo.aiのパーソナルアクセストークンページを開きます"
     }
   },
   "preferences": {

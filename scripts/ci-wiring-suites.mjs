@@ -12,6 +12,7 @@ export const wiringSuites = [
   'scripts/changed-workspaces.test.mjs',
   'scripts/changes-filter-retry.test.mjs',
   'scripts/typecheck-ci.test.mjs',
+  'scripts/wiring-imports.test.mjs',
   'scripts/deploy-bundle.test.mjs',
   'scripts/deploy-prebuilt-worker.test.mjs',
   'scripts/deployment-workflows.test.mjs',

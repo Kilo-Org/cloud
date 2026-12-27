@@ -19,7 +19,10 @@ import {
   importBytes,
   lockMailboxes,
   mailboxDomain,
+  mailboxEmailMethodPredicate,
+  mailboxHolderPredicate,
   passkeyRef,
+  pendingMailboxMovePredicate,
 } from './credential-authority';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { recordImportReceipts } from './account-import-receipts';
@@ -131,7 +134,7 @@ function postLockStateQuery(
         'version', ${p.sourceVersion}::text
       ))
       FROM ${p}
-      WHERE ${p.subject} = ${subject} OR ${p.primaryEmail} = ${email}
+      WHERE ${pendingMailboxMovePredicate(subject, email)}
     ), '[]'::jsonb) AS "pending"`,
     sql`COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
@@ -165,10 +168,10 @@ function postLockStateQuery(
         WHERE ${f.subject} = ${subject}
       ), '[]'::jsonb) AS "fences"`,
       sql`EXISTS (
-        SELECT 1 FROM ${a} WHERE ${a.primaryEmail} = ${email}
+        SELECT 1 FROM ${a} WHERE ${mailboxHolderPredicate(email)}
       ) AS "holder"`,
       sql`EXISTS (
-        SELECT 1 FROM ${m} WHERE ${m.provider} = 'email' AND ${m.providerSubject} = ${email}
+        SELECT 1 FROM ${m} WHERE ${mailboxEmailMethodPredicate(email)}
       ) AS "otherMethod"`
     );
   }

@@ -170,6 +170,81 @@ describe('uts.ensure_internal_bot_account', () => {
     ).toEqual([]);
   });
 
+  it.each([
+    ['email_sync', null],
+    ['membership_sync', null],
+    ['sso_organization_sync', null],
+    ['credential_removal_sync', null],
+    ['unblock', null],
+    ['end_browser_sessions', null],
+    ['end_device_sessions', null],
+    ['revoke_api_credentials', 'revoke_api_credentials'],
+  ] as const)(
+    'ignores the non-revoking %s tombstone when provisioning',
+    async (operation, reason) => {
+      await owner.query(
+        `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+         VALUES ($1, $2, $3, 1, gen_random_uuid())`,
+        [BENCHMARK.userId, operation, reason]
+      );
+      expect((await ensure(BENCHMARK.bot)).status).toBe(200);
+    }
+  );
+
+  it('allows provisioning after an access_block tombstone is superseded by a newer unblock', async () => {
+    await owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES
+         ($1, 'revoke', 'access_block', 1, gen_random_uuid()),
+         ($1, 'unblock', 'access_block', 2, gen_random_uuid())`,
+      [BENCHMARK.userId]
+    );
+    expect((await ensure(BENCHMARK.bot)).status).toBe(200);
+  });
+
+  it('denies provisioning for an access_block tombstone without a newer unblock', async () => {
+    await owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES ($1, 'revoke', 'access_block', 1, gen_random_uuid())`,
+      [BENCHMARK.userId]
+    );
+    expect((await ensure(BENCHMARK.bot)).status).toBe(409);
+  });
+
+  it('denies provisioning when an unblock has the same source_version as an access_block', async () => {
+    await owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES
+         ($1, 'revoke', 'access_block', 1, gen_random_uuid()),
+         ($1, 'unblock', 'access_block', 1, gen_random_uuid())`,
+      [BENCHMARK.userId]
+    );
+    expect((await ensure(BENCHMARK.bot)).status).toBe(409);
+  });
+
+  it.each([
+    ['revoke', 'account_deleted'],
+    ['revoke', 'account_reset'],
+    ['credential_reset_sync', null],
+    ['workos_relink_sync', null],
+  ] as const)(
+    'keeps %s / %s permanently revoked even after a newer unblock',
+    async (operation, reason) => {
+      await owner.query(
+        `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+         VALUES
+           ($1, $2, $3, 1, gen_random_uuid()),
+           ($1, 'unblock', 'access_block', 2, gen_random_uuid())`,
+        [BENCHMARK.userId, operation, reason]
+      );
+      const response = await ensure(BENCHMARK.bot);
+      expect(response.status).toBe(409);
+      expect(
+        (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [BENCHMARK.userId])).rows
+      ).toEqual([]);
+    }
+  );
+
   it('does not re-ensure a bot under a durable revoked_before cutoff (FIX-24)', async () => {
     expect((await ensure(BENCHMARK.bot)).status).toBe(200);
     await owner.query('UPDATE uts.accounts SET revoked_before = now() WHERE id = $1', [

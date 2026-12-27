@@ -547,6 +547,10 @@
       "chat": "taħdit",
       "notifications": "notifiki",
       "integrations": "integrazzjonijiet"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens ta' aċċess personali",
+      "rowSubtitle": "Tiftaħ il-paġna tat-tokens ta' aċċess personali fuq kilo.ai"
     }
   },
   "preferences": {

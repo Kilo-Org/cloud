@@ -43,6 +43,8 @@ import {
   cloudAgentScopedProcedureNames,
   isCloudAgentFolderProcedure,
   isRepositoryListProcedureAllowed,
+  githubRepoPathSchema,
+  gitlabProjectPathSchema,
   isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
   workspaceAnchorSessionId,
@@ -1676,5 +1678,38 @@ describe('canonical scoped procedure names', () => {
       expect(cloudAgentAuthorityProcedures(organizationScope)).toContain(name);
     }
     expect(isCloudAgentFolderProcedure('cloudAgentNext.getSession')).toBe(false);
+  });
+});
+
+describe('repository path schemas', () => {
+  it('accepts exactly two segments for GitHub and Bitbucket paths', () => {
+    expect(githubRepoPathSchema.safeParse('acme/repo').success).toBe(true);
+    expect(githubRepoPathSchema.safeParse('group/subgroup/repo').success).toBe(false);
+    expect(githubRepoPathSchema.safeParse('repo').success).toBe(false);
+  });
+
+  it('accepts nested GitLab project paths', () => {
+    expect(gitlabProjectPathSchema.safeParse('group/project').success).toBe(true);
+    expect(gitlabProjectPathSchema.safeParse('group/subgroup/project').success).toBe(true);
+    expect(gitlabProjectPathSchema.safeParse('project').success).toBe(false);
+  });
+
+  it.each(['owner/..', 'owner/.', '../repo', './repo', 'group/../repo', 'group/./repo'])(
+    'rejects dot segments in %s for both platforms',
+    path => {
+      expect(githubRepoPathSchema.safeParse(path).success).toBe(false);
+      expect(gitlabProjectPathSchema.safeParse(path).success).toBe(false);
+    }
+  );
+
+  it('reports the forbidden dot-segment rule instead of a format mismatch', () => {
+    const result = gitlabProjectPathSchema.safeParse('group/../project');
+    expect(result.success).toBe(false);
+    if (result.success) {
+      return;
+    }
+    expect(result.error.issues.map(issue => issue.message)).toContain(
+      'Repository path segments must not be . or ..'
+    );
   });
 });

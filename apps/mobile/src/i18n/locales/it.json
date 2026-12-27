@@ -545,6 +545,10 @@
       "chat": "conversazioni",
       "notifications": "notifiche",
       "integrations": "integrazioni"
+    },
+    "personalAccessTokens": {
+      "title": "Token di accesso personale",
+      "rowSubtitle": "Apre la pagina dei token di accesso personale su kilo.ai"
     }
   },
   "notifications": {

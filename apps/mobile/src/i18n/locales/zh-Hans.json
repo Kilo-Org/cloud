@@ -543,6 +543,10 @@
       "chat": "聊天",
       "notifications": "通知",
       "integrations": "集成"
+    },
+    "personalAccessTokens": {
+      "title": "个人访问令牌",
+      "rowSubtitle": "打开 kilo.ai 上的个人访问令牌页面"
     }
   },
   "preferences": {

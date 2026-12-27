@@ -11,13 +11,10 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
 // The signed-in account read: a test flips one field to reach the state it
 // exercises, and the default is the resolved account every other case sees.
-const currentUser = vi.hoisted(() => ({
-  isLoading: false,
-  isFetchError: false,
-  refetch: vi.fn(),
-}));
+const currentUser = vi.hoisted(() => ({ isLoading: false, isFetchError: false, refetch: vi.fn() }));
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -26,14 +23,10 @@ vi.mock('expo-crypto', () => {
   let n = 0;
   return { randomUUID: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}` };
 });
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push }),
-}));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
 // The picker rows push through the guarded hook; the plain rows keep `useRouter`,
 // so both resolve to the same spy and the assertions observe one call each.
-vi.mock('@/lib/hooks/use-single-push-route', () => ({
-  useSinglePushRoute: () => push,
-}));
+vi.mock('@/lib/hooks/use-single-push-route', () => ({ useSinglePushRoute: () => push }));
 vi.mock('@/components/ui/icons', () => ({
   Ban: 'Ban',
   Cpu: 'Cpu',
@@ -44,6 +37,7 @@ vi.mock('@/components/ui/icons', () => ({
   Lock: 'Lock',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
+  Terminal: 'Terminal',
   UserRound: 'UserRound',
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
@@ -71,9 +65,8 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
   getResolvedLanguage: () => 'en',
   useLanguagePreference: () => ({ preference: 'device', hasLoaded: true }),
 }));
-vi.mock('@/lib/picker-bridge', () => ({
-  setLanguagePickerBridge,
-}));
+vi.mock('@/lib/picker-bridge', () => ({ setLanguagePickerBridge }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
 vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   useTrustedHosts: () => ({ trustedHosts: [], hasLoaded: true }),
 }));
@@ -81,9 +74,7 @@ vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } })
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
-vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({ confirm, dialog: null }),
-}));
+vi.mock('@/components/ui/dialog', () => ({ useConfirmDialog: () => ({ confirm, dialog: null }) }));
 vi.mock('@tanstack/react-query', async importOriginal => {
   // QueryClientProvider stays real so renderWithProviders keeps working; only the
   // mutation is replaced, so the row's action can be observed without a server.
@@ -206,6 +197,17 @@ describe('AccountSettingsScreen', () => {
     }
   });
 
+  it('opens the personal access tokens handoff from the Personal access tokens row', async () => {
+    const renderer = await mountAccount();
+    act(() => {
+      (findConfigureRow(renderer, 'Personal access tokens').props.onPress as () => void)();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'personal-access-tokens' },
+      { label: 'Personal access tokens', retryOnError: true }
+    );
+  });
+
   it('opens the reports this reader filed from the Reports row', async () => {
     const renderer = await mountAccount();
 
@@ -284,6 +286,7 @@ describe('AccountSettingsScreen', () => {
       'Language',
       'Trusted hosts',
       'Passkeys',
+      'Personal access tokens',
       'Provider keys',
       'Your data',
       'Blocked and muted people',

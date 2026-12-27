@@ -857,6 +857,90 @@ it('migration 0593 scopes the forge grant retirement index to queued rows with a
   });
 });
 
+it('migration 0595 adds a retry-safe concurrent urgent due index for the authority outbox', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0595_uts_web_authority_outbox_urgent_due_index.sql'),
+    'utf8'
+  );
+  const descriptor = `"web_uts_authority"."uts_web_authority_outbox"`;
+  const predicate = `${descriptor}."dead_reason" IS NULL AND ${descriptor}."kind" = 'revoke' AND coalesce(${descriptor}."body"->>'reason' IN ('account_deleted', 'access_block'), false)`;
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "web_uts_authority"."uts_web_authority_outbox_urgent_due_idx";',
+    `CREATE INDEX CONCURRENTLY "uts_web_authority_outbox_urgent_due_idx" ON "web_uts_authority"."uts_web_authority_outbox" USING btree ("due_at","operation_id") WHERE ${predicate};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexes = new Map(
+    getTableConfig(schema.uts_web_authority_outbox).indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+      },
+    ])
+  );
+  // The base due index stays in place during the expand rollout.
+  expect(indexes.get('uts_web_authority_outbox_due_idx')).toEqual({
+    columns: ['due_at', 'operation_id'],
+    unique: false,
+    concurrently: undefined,
+  });
+  expect(indexes.get('uts_web_authority_outbox_urgent_due_idx')).toEqual({
+    columns: ['due_at', 'operation_id'],
+    unique: false,
+    concurrently: true,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0595_uts_web_authority_outbox_urgent_due_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(595);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0594_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0595_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['web_uts_authority.uts_web_authority_outbox']?.indexes
+      .uts_web_authority_outbox_due_idx
+  ).toMatchObject({
+    concurrently: false,
+    where: `"web_uts_authority"."uts_web_authority_outbox"."dead_reason" IS NULL`,
+  });
+  expect(
+    currentSnapshot.tables['web_uts_authority.uts_web_authority_outbox']?.indexes
+      .uts_web_authority_outbox_urgent_due_idx
+  ).toMatchObject({
+    concurrently: true,
+    where: predicate,
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

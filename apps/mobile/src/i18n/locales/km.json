@@ -543,6 +543,10 @@
       "chat": "ជជែក",
       "notifications": "ការជូនដំណឹង",
       "integrations": "ការរួមបញ្ចូល"
+    },
+    "personalAccessTokens": {
+      "title": "ថូខឹនចូលប្រើផ្ទាល់ខ្លួន",
+      "rowSubtitle": "បើកទំព័រថូខឹនចូលប្រើផ្ទាល់ខ្លួននៅលើ kilo.ai"
     }
   },
   "preferences": {

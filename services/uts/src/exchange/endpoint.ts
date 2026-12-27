@@ -2,8 +2,6 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
-  KILO_MCP_CATALOG_INVOKE_SCOPE,
-  KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   WORKLOAD_OIDC_CLIENT_ID,
   RuntimeDelegationDeadlineSchema,
@@ -46,7 +44,7 @@ import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
-import type { IsServiceAccountActive } from '../oidc-exchange/endpoint';
+import { WORKLOAD_OIDC_MCP_SCOPES, type IsServiceAccountActive } from '../oidc-exchange/endpoint';
 import type { WorkloadOidcStoreAccess } from '../oidc-exchange/http-handler';
 import { exchangeWorkloadOidcDelegated } from '../oidc-exchange/store';
 import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './limits';
@@ -390,8 +388,7 @@ export async function handleTokenExchange(
     claims.org !== undefined &&
     deadline === undefined &&
     deps.workloadOidcExchange !== undefined &&
-    (claims.scope === KILO_MCP_CATALOG_READ_SCOPE ||
-      claims.scope === KILO_MCP_CATALOG_INVOKE_SCOPE) &&
+    (WORKLOAD_OIDC_MCP_SCOPES as readonly string[]).includes(claims.scope) &&
     (scope === KILO_API_MCP_READ_SCOPE || scope === KILO_API_MCP_CALL_SCOPE);
 
   if (

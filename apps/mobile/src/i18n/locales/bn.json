@@ -544,6 +544,10 @@
       "chat": "চ্যাট",
       "notifications": "বিজ্ঞপ্তি",
       "integrations": "ইন্টিগ্রেশন"
+    },
+    "personalAccessTokens": {
+      "title": "ব্যক্তিগত অ্যাক্সেস টোকেন",
+      "rowSubtitle": "kilo.ai-তে ব্যক্তিগত অ্যাক্সেস টোকেনের পৃষ্ঠা খোলে"
     }
   },
   "preferences": {

@@ -546,6 +546,10 @@
       "chat": "klepet",
       "notifications": "obvestila",
       "integrations": "integracije"
+    },
+    "personalAccessTokens": {
+      "title": "Osebni žetoni za dostop",
+      "rowSubtitle": "Odpre stran osebnih žetonov za dostop na kilo.ai"
     }
   },
   "preferences": {

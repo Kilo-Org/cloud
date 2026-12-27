@@ -1,5 +1,4 @@
 import {
-  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsAuthorizationDetails,
   type UtsDecisionBinding,
   type UtsEnvironment,
@@ -636,17 +635,9 @@ export function identityStoreGrants(
       const [authority, personal, sessionSso] = await Promise.all([
         parent === null
           ? Promise.resolve<OrgAuthorityAnswer | null>(null)
-          : resolveOrgAuthorityOrNull(
-              ports,
-              parent.accountId,
-              parent.orgId ?? orgId,
-              // The widget exchange's one scope is the mobile selected-organization scope, so its
-              // proof is required even under an optional policy.
-              {
-                requireSsoAuthority:
-                  canonicalInput.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
-              }
-            ),
+          : resolveOrgAuthorityOrNull(ports, parent.accountId, parent.orgId ?? orgId, {
+              requireSsoAuthority: parent.requireSsoAuthority === true,
+            }),
         personalSsoOf(parent),
         sessionSsoOf(parent),
       ]);

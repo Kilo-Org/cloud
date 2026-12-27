@@ -543,6 +543,10 @@
       "chat": "聊天",
       "notifications": "通知",
       "integrations": "整合"
+    },
+    "personalAccessTokens": {
+      "title": "個人存取權杖",
+      "rowSubtitle": "開啟 kilo.ai 上的個人存取權杖頁面"
     }
   },
   "preferences": {

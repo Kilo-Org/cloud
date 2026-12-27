@@ -544,6 +544,10 @@
       "chat": "tattaunawa",
       "notifications": "sanarwa",
       "integrations": "haɗe-haɗe"
+    },
+    "personalAccessTokens": {
+      "title": "Alamun shiga na sirri",
+      "rowSubtitle": "Yana buɗe shafin alamun shiga na sirri a kan kilo.ai"
     }
   },
   "preferences": {

@@ -545,6 +545,10 @@
       "chat": "tērzēšana",
       "notifications": "paziņojumi",
       "integrations": "integrācijas"
+    },
+    "personalAccessTokens": {
+      "title": "Personīgās piekļuves pilnvaras",
+      "rowSubtitle": "Atver personīgo piekļuves pilnvaru lapu vietnē kilo.ai"
     }
   },
   "preferences": {

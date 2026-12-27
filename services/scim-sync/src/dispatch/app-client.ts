@@ -120,9 +120,22 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
 
   // No credential is an operator problem (STS down or refusing, a wrong
   // switch value, a missing secret), never a property of the event: hold the
-  // cursor and retry, without spending a request. A rejected secret read
-  // propagates to the poll, as it did when the poll read the secret itself.
-  const credential = await ctx.credential();
+  // cursor and retry, without spending a request. A rejected secret read is
+  // classified here rather than thrown, because `callApp` runs inside
+  // `applyEvent`'s catch-all, which would downgrade it to a bounded conflict.
+  let credential: WebInternalCredential;
+  try {
+    credential = await ctx.credential();
+  } catch (error) {
+    return {
+      class: 'unavailable',
+      status: null,
+      code: CREDENTIAL_UNAVAILABLE_CODE,
+      reason: `${init.method} ${init.path} has no app credential: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
   if (credential.kind === 'unavailable') {
     return {
       class: 'unavailable',

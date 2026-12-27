@@ -28,6 +28,7 @@ import {
 } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
+import { RemoteMcpOAuthRedirectError } from '../../src/shared/remote-mcp-oauth';
 import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
 import type { RemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import {
@@ -73,8 +74,11 @@ const describeConnectFailure = (error: unknown) => {
     return { message: NEEDS_CREDENTIALS_MESSAGE, needsAuth };
   }
 
-  // The interactive sign-in opened but never handed back a code: retrying Connect is the next step.
-  if (error instanceof Error && error.message === AUTH_INCOMPLETE_MESSAGE) {
+  // The interactive sign-in opened but was closed, denied, or returned an invalid callback: retrying Connect is the next step.
+  if (
+    error instanceof RemoteMcpOAuthRedirectError ||
+    (error instanceof Error && error.message === AUTH_INCOMPLETE_MESSAGE)
+  ) {
     return { message: AUTH_INCOMPLETE_MESSAGE, needsAuth: true };
   }
 
@@ -862,6 +866,34 @@ const createTrustedFetch = (server: RemoteMcpServer, fetchFn: FetchLike): FetchL
 };
 
 /*
+ * Short-lived connect-and-list probes never consume server-initiated SSE
+ * notifications. Returning 405 for the SDK's optional background GET SSE
+ * stream prevents an un-awaited GET 401 from racing with tools/list on the
+ * same OAuth provider's PKCE verifier and interactive sign-in flow.
+ */
+const withoutBackgroundSse = (serverUrl: string, fetchFn: FetchLike): FetchLike => {
+  const targetHref = new URL(serverUrl).href;
+  return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : 'GET')
+    ).toUpperCase();
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined)
+    );
+    if (
+      method === 'GET' &&
+      headers.get('accept') === 'text/event-stream' &&
+      !headers.has('last-event-id') &&
+      requestUrl(input).href === targetHref
+    ) {
+      // eslint-disable-next-line promise/prefer-await-to-then -- synthetic 405 short-circuits the optional SSE stream.
+      return Promise.resolve(new Response(null, { status: 405 }));
+    }
+    return fetchFn(input, init);
+  };
+};
+
+/*
  * A fresh transport per connect attempt: the SDK's connect() starts it, and a
  * started transport cannot be reused for the post-auth reconnect.
  */
@@ -883,7 +915,8 @@ const makeTransport = (
  */
 const listAllTools = async (
   client: Client,
-  signal: AbortSignal
+  signal: AbortSignal,
+  timeout: number
 ): Promise<RemoteMcpCachedTool[]> => {
   const tools: RemoteMcpCachedTool[] = [];
   const seenCursors = new Set<string>();
@@ -893,7 +926,7 @@ const listAllTools = async (
   for (let page = 0; page < MAX_LIST_TOOLS_PAGES; page += 1) {
     const params = cursor === undefined ? undefined : { cursor };
     // eslint-disable-next-line no-await-in-loop -- pages must be fetched in cursor order.
-    const result = await client.listTools(params, { signal });
+    const result = await client.listTools(params, { signal, timeout });
 
     // One page can be arbitrarily large, so the cap bounds the copy and not only the page count.
     for (const tool of result.tools.slice(0, MAX_CACHED_TOOLS_PER_SERVER - tools.length)) {
@@ -935,27 +968,29 @@ export const connectRemoteMcpServer = async ({
 }): Promise<RemoteMcpServer> => {
   invalidateRemoteMcpSession(server.id);
   const authProvider = makeAuthProvider(server, storageArea, allowInteractiveSignIn);
-  const client = makeClient();
+  let client = makeClient();
 
   /*
    * Connect and list tools, transparently completing an interactive OAuth flow
-   * once if the SDK reports the connection is unauthorized. Only an interactive
-   * connect gets the longer timeout because it blocks on the user; a background
-   * refresh still refreshes tokens but must not pin a worker waiting on a hung
-   * request. The retry uses a fresh transport because the first one is already
-   * started.
+   * once if the SDK reports either initialization or tools/list is unauthorized.
+   * Only an interactive connect gets the longer timeout because it blocks on
+   * the user; a background refresh still refreshes tokens but must not pin a
+   * worker waiting on a hung request. The retry closes the first client and
+   * uses a fresh client and transport because the first transport is already
+   * started (and the first client may already be connected when initialize
+   * succeeded without auth before tools/list challenged with 401).
    */
   const connectAndList = async () => {
-    const transport = makeTransport(server, fetchFn, authProvider);
+    const connectFetch = withoutBackgroundSse(server.url, fetchFn);
+    const initialTimeoutMs =
+      allowInteractiveSignIn && authProvider !== undefined ? AUTH_TIMEOUT_MS : CONNECT_TIMEOUT_MS;
+    const transport = makeTransport(server, connectFetch, authProvider);
     try {
       await client.connect(asTransport(transport), {
-        signal: combineSignal(
-          signal,
-          allowInteractiveSignIn && authProvider !== undefined
-            ? AUTH_TIMEOUT_MS
-            : CONNECT_TIMEOUT_MS
-        ),
+        signal: combineSignal(signal, initialTimeoutMs),
+        timeout: initialTimeoutMs,
       });
+      return await listAllTools(client, combineSignal(signal, initialTimeoutMs), initialTimeoutMs);
     } catch (error) {
       if (!(error instanceof UnauthorizedError) || authProvider === undefined) {
         throw error;
@@ -965,11 +1000,14 @@ export const connectRemoteMcpServer = async ({
         throw allowInteractiveSignIn ? new Error(AUTH_INCOMPLETE_MESSAGE, { cause: error }) : error;
       }
       await transport.finishAuth(code);
-      await client.connect(asTransport(makeTransport(server, fetchFn, authProvider)), {
-        signal: combineSignal(signal, CONNECT_TIMEOUT_MS),
-      });
+      await closeClientSafely(client);
+      client = makeClient();
+      await client.connect(
+        asTransport(makeTransport(server, connectFetch, withoutInteractiveSignIn(authProvider))),
+        { signal: combineSignal(signal, CONNECT_TIMEOUT_MS), timeout: CONNECT_TIMEOUT_MS }
+      );
+      return listAllTools(client, combineSignal(signal, CONNECT_TIMEOUT_MS), CONNECT_TIMEOUT_MS);
     }
-    return listAllTools(client, combineSignal(signal, CONNECT_TIMEOUT_MS));
   };
 
   try {

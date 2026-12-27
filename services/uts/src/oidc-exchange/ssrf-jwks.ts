@@ -15,6 +15,7 @@ import {
   canForceRefreshJwks,
   clearCanonicalJwksCache,
   currentJwksCommitSeq,
+  ISSUER_CACHED_FAILURE,
   loadIssuerJwks,
   peekJwks,
   peekJwksCommitSeq,
@@ -33,7 +34,6 @@ const DISCOVERY_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 const DISCOVERY_CACHE_MAX_ENTRIES = 256;
 /** Workload OIDC/SSF keeps the original five-minute key-set lifetime on the shared cache. */
 const ISSUER_JWKS_TTL_MS = 5 * 60 * 1000;
-const ISSUER_CACHED_FAILURE = 'OIDC issuer temporarily unavailable (cached failure)';
 /** How long a cache miss waits for another request's refresh before fetching itself. */
 const DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS = 2_000;
 /** How often a waiting miss checks whether the in-flight refresh settled. */

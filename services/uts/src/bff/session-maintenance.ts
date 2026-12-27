@@ -1,40 +1,22 @@
-import {
-  and,
-  count,
-  eq,
-  exists,
-  inArray,
-  isNull,
-  lt,
-  or,
-  sql,
-  type SQL,
-  type SQLWrapper,
-} from 'drizzle-orm';
+import { and, count, eq, exists, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import {
+  BROWSER_SESSION_RETENTION_CLOCK,
+  GATE_PASS_PROVENANCE_TABLES,
   accountUserCodeFailures,
   browserSessions,
-  ciTrustPolicies,
   deviceCodes,
   gatePasses,
   networkUserCodeFailures,
-  oidcTrustPolicies,
-  orgBotKeys,
-  passkeyCredentials,
-  personalAccessTokens,
-  signInFlows,
-  signInMethods,
   secretCrudConfirmations,
   stepUps,
-  thirdPartyConsents,
   thirdPartyGrantFamilies,
   tickets,
   webauthnChallenges,
 } from '../db/schema';
 import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
-import { RATE_HOUR_AGO } from '../signin/rate-limits';
+import { RATE_DAY_AGO, RATE_HOUR_AGO } from '../signin/rate-limits';
 
 const batch = ROW_MAINTENANCE_BATCH;
 const hourAgo = RATE_HOUR_AGO;
@@ -45,10 +27,7 @@ const hourAgo = RATE_HOUR_AGO;
 // a session kept for gate-pass provenance is stamped with now(), which the
 // browser_sessions_guard_retention_clock trigger accepts, and is skipped until
 // the next day.
-const sessionDue = sql`greatest(
-  least(${browserSessions.idleExpiresAt}, ${browserSessions.expiresAt}, coalesce(${browserSessions.revokedAt}, 'infinity')),
-  coalesce(${browserSessions.cleanupKeptAt}, '-infinity')
-) < now() - interval '1 day'`;
+const sessionDue = sql`${BROWSER_SESSION_RETENTION_CLOCK} < ${RATE_DAY_AGO}`;
 
 async function deleteStale(tx: UtsDb, table: PgTable, key: PgColumn, time: PgColumn, cutoff: SQL) {
   const due = lt(time, cutoff);
@@ -90,20 +69,6 @@ async function deleteStaleDeviceCodes(tx: UtsDb) {
 }
 
 function hasGatedProvenance(tx: UtsDb) {
-  // Keep this list aligned with every gate-pass foreign key and with
-  // guard_browser_session_retention so cleanup never attempts to delete a
-  // session that the FK or retention trigger refuses, aborting the batch.
-  const references = [
-    [passkeyCredentials, passkeyCredentials.gatePassId],
-    [personalAccessTokens, personalAccessTokens.gatePassId],
-    [orgBotKeys, orgBotKeys.gatePassId],
-    [oidcTrustPolicies, oidcTrustPolicies.gatePassId],
-    [ciTrustPolicies, ciTrustPolicies.gatePassId],
-    [thirdPartyConsents, thirdPartyConsents.gatePassId],
-    [deviceCodes, deviceCodes.gatePassId],
-    [signInMethods, signInMethods.gatePassId],
-    [signInFlows, signInFlows.gatePassId],
-  ] satisfies [PgTable, SQLWrapper][];
   return exists(
     tx
       .select({ id: gatePasses.id })
@@ -112,7 +77,7 @@ function hasGatedProvenance(tx: UtsDb) {
         and(
           eq(gatePasses.browserSessionId, browserSessions.id),
           or(
-            ...references.map(([table, gatePassId]) =>
+            ...GATE_PASS_PROVENANCE_TABLES.map(([table, gatePassId]) =>
               exists(
                 tx
                   .select({ gatePassId: sql`1` })

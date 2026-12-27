@@ -61,6 +61,19 @@ function sqlText(value: unknown): string {
   return Object.values(value).map(sqlText).join(' ');
 }
 
+function sqlParams(value: unknown): unknown[] {
+  if (value === null || typeof value !== 'object') return [];
+  if (Array.isArray(value)) return value.flatMap(sqlParams);
+  if ('getSQL' in value || 'queryChunks' in value) {
+    try {
+      return [...dialect.sqlToQuery(sql`${value as SQLWrapper}`).params];
+    } catch {
+      return [];
+    }
+  }
+  return Object.values(value).flatMap(sqlParams);
+}
+
 function fakeTx(respond: (call: Call) => unknown) {
   const calls: Call[] = [];
   const record = (call: Call) => {
@@ -97,7 +110,7 @@ function fakeTx(respond: (call: Call) => unknown) {
           text,
           projection: sqlText(fields),
           lock,
-          params: [],
+          params: sqlParams(fields),
         });
         return Promise.resolve(respond(call) ?? []).then(onFulfilled, onRejected);
       },
@@ -252,6 +265,40 @@ describe('selected-organization issuer browser-session read', () => {
     ).rejects.toMatchObject({ name: 'IdentityStoreError', failure: 'retryable' });
     expect(calls).toHaveLength(2);
     expect(calls[1]?.text).toContain('authority_holds');
+  });
+});
+
+describe('plain issuer browser-session read', () => {
+  it('derives refresh staleness from the shared touch interval', async () => {
+    const { tx, calls } = fakeTx(call => {
+      if (call.kind === 'select') {
+        return [
+          {
+            sessionId: SESSION,
+            accountId: ACCOUNT,
+            primaryEmail: 'user@example.test',
+            authTime: '2026-01-01T00:00:01.000Z',
+            provenAuthTime: null,
+            amr: ['oauth'],
+            ssoConnectionId: null,
+            ssoOrganizationId: null,
+            refresh: false,
+            hasHandle: true,
+          },
+        ];
+      }
+      return { rows: [], rowCount: 0 };
+    });
+
+    const session = await readIssuerBrowserSession(tx, TOKEN_HASH, undefined, null, {
+      renew: false,
+    });
+
+    expect(session).toMatchObject({ sessionId: SESSION, accountId: ACCOUNT });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.projection).toContain('make_interval(secs => $1)');
+    expect(calls[0]?.projection).not.toContain("interval '5 minutes'");
+    expect(calls[0]?.params).toContain(300);
   });
 });
 

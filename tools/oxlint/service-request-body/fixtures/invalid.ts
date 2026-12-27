@@ -148,6 +148,18 @@ export async function awaitedPromiseLikeRequestAnnotation(
   return request.json(); // reported
 }
 
+export async function awaitedUnionRequestAnnotation(
+  request: Awaited<Promise<Request> | undefined>
+): Promise<unknown> {
+  return request.text(); // reported
+}
+
+export async function awaitedWrappedUnionRequestAnnotation(
+  request: Awaited<NonNullable<Promise<Request> | null>>
+): Promise<unknown> {
+  return request.json(); // reported
+}
+
 export async function returnTypeRequestAnnotation(request: Request): Promise<unknown> {
   const alias: ReturnType<() => Request> = request;
   return alias.arrayBuffer(); // reported
@@ -160,6 +172,16 @@ export async function destructuredContextAnnotation(c: Context): Promise<unknown
 
 export async function destructuredContextParameter({ req: target }: Context): Promise<unknown> {
   return target.json(); // reported
+}
+
+export async function nestedDestructuredRawParameter({
+  req: { raw: target },
+}: Context): Promise<unknown> {
+  return target.text(); // reported
+}
+
+export async function destructuredHonoRequestRaw({ raw: target }: HonoRequest): Promise<unknown> {
+  return target.text(); // reported
 }
 
 export async function destructuredRequestTypeAnnotation(input: {

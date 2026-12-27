@@ -256,15 +256,33 @@ function syntheticTypeReference(name: string): ESTree.TSType {
   } as unknown as ESTree.TSType;
 }
 
-function unwrapAwaitedType(type: ESTree.TSType): ESTree.TSType {
-  let current = unwrapType(type);
-  for (;;) {
-    if (current.type !== 'TSTypeReference') return current;
-    const name = typeReferenceName(current);
-    if (name !== 'Promise' && name !== 'PromiseLike') return current;
-    const argument = typeReferenceArguments(current)[0];
-    if (argument === undefined) return current;
-    current = unwrapType(argument);
+function awaitedResultTypes(
+  type: ESTree.TSType,
+  seen: Set<ESTree.Node> = new Set()
+): ESTree.TSType[] {
+  const current = unwrapType(type);
+  if (seen.has(current)) return [current];
+  seen.add(current);
+  switch (current.type) {
+    case 'TSUnionType': {
+      const members = (current as { types?: unknown }).types;
+      if (!Array.isArray(members)) return [current];
+      return members.flatMap(member =>
+        isNode(member) ? awaitedResultTypes(member as ESTree.TSType, new Set(seen)) : []
+      );
+    }
+    case 'TSTypeReference': {
+      const name = typeReferenceName(current);
+      if (name === null) return [current];
+      if (name !== 'Promise' && name !== 'PromiseLike' && !TRANSPARENT_TYPE_WRAPPERS.has(name)) {
+        return [current];
+      }
+      const argument = typeReferenceArguments(current)[0];
+      if (argument === undefined) return [current];
+      return awaitedResultTypes(argument, new Set(seen));
+    }
+    default:
+      return [current];
   }
 }
 
@@ -377,11 +395,16 @@ function classifyType(
       if (TRANSPARENT_TYPE_WRAPPERS.has(name)) {
         const argument = args[0];
         if (argument === undefined) return 'broad';
-        return classifyType(
-          name === 'Awaited' ? unwrapAwaitedType(argument) : argument,
-          names,
-          seen
-        );
+        if (name === 'Awaited') {
+          let sawBroad = false;
+          for (const result of awaitedResultTypes(argument)) {
+            const classification = classifyType(result, names, new Set(seen));
+            if (classification === 'allows') return 'allows';
+            if (classification === 'broad') sawBroad = true;
+          }
+          return sawBroad ? 'broad' : 'disallows';
+        }
+        return classifyType(argument, names, seen);
       }
       return 'disallows';
     }
@@ -451,10 +474,20 @@ function objectPropertyType(type: ESTree.TSType, key: string): ESTree.TSType | u
       if (CONTEXT_TYPE_NAMES.has(name) && key === 'req') {
         return syntheticTypeReference('HonoRequest');
       }
+      if (name === 'HonoRequest' && key === 'raw') {
+        return syntheticTypeReference('Request');
+      }
       if (!TRANSPARENT_TYPE_WRAPPERS.has(name)) return undefined;
       const argument = typeReferenceArguments(target)[0];
       if (argument === undefined) return undefined;
-      return objectPropertyType(name === 'Awaited' ? unwrapAwaitedType(argument) : argument, key);
+      if (name === 'Awaited') {
+        for (const result of awaitedResultTypes(argument)) {
+          const property = objectPropertyType(result, key);
+          if (property !== undefined) return property;
+        }
+        return undefined;
+      }
+      return objectPropertyType(argument, key);
     }
     default:
       return undefined;

@@ -149,6 +149,26 @@ async function awaitedNonRequestAnnotation(
   return value.json();
 }
 
+async function awaitedUnionNonRequestAnnotation(
+  value: Awaited<Promise<{ json(): Promise<unknown> }> | undefined>
+): Promise<unknown> {
+  return value.json();
+}
+
+async function awaitedWrappedUnionNonRequestAnnotation(
+  value: Awaited<NonNullable<Promise<{ json(): Promise<unknown> }> | null>>
+): Promise<unknown> {
+  return value.json();
+}
+
+async function nestedDestructuredNonRequestRaw({
+  req: { raw: fake },
+}: {
+  req: { raw: { text(): Promise<string> } };
+}): Promise<unknown> {
+  return fake.text();
+}
+
 async function unknownAnnotationNonRequest(source: { json(): Promise<unknown> }): Promise<unknown> {
   const alias: unknown = source;
   return (alias as { json(): Promise<unknown> }).json();

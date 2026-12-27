@@ -718,21 +718,24 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
 });
 
 test('cloud_agent_own follows the service prefix while cloud_agent_next keeps workflow changes', () => {
-  const own = evaluateFilters({
-    changedFiles: ['services/cloud-agent-next/src/index.ts'],
-    baseValid: true,
-    eventName: 'pull_request',
-  });
-  assert.equal(own.cloud_agent_own, 'true');
-  assert.equal(own.cloud_agent_next, 'true');
-
-  const workflow = evaluateFilters({
-    changedFiles: ['.github/workflows/ci.yml'],
-    baseValid: true,
-    eventName: 'pull_request',
-  });
-  assert.equal(workflow.cloud_agent_own, 'false');
-  assert.equal(workflow.cloud_agent_next, 'true');
+  for (const file of [
+    'services/cloud-agent-next/src/index.ts',
+    '.github/workflows/ci.yml',
+    'scripts/ci/cloud-agent-plan.mjs',
+    'scripts/ci/ci-path-filters.json',
+    'scripts/ci/match-path-filters.mjs',
+    '.github/actions/pnpm-store/action.yml',
+  ]) {
+    const own = evaluateFilters({
+      changedFiles: [file],
+      baseValid: true,
+      eventName: 'pull_request',
+    });
+    assert.equal(own.cloud_agent_own, 'true', file);
+    if (file === 'services/cloud-agent-next/src/index.ts' || file === '.github/workflows/ci.yml') {
+      assert.equal(own.cloud_agent_next, 'true', file);
+    }
+  }
 
   const dependency = evaluateFilters({
     changedFiles: ['packages/db/src/schema.ts'],

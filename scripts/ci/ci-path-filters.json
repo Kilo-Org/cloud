@@ -55,7 +55,14 @@
     "patches/**",
     ".github/workflows/ci.yml"
   ],
-  "cloud_agent_own": ["services/cloud-agent-next/**"],
+  "cloud_agent_own": [
+    ".github/actions/pnpm-store/**",
+    ".github/workflows/ci.yml",
+    "scripts/ci/ci-path-filters.json",
+    "scripts/ci/cloud-agent-plan.mjs",
+    "scripts/ci/match-path-filters.mjs",
+    "services/cloud-agent-next/**"
+  ],
   "cloud_agent_next": ["services/cloud-agent-next/**", ".github/workflows/ci.yml"],
   "ai_gateway": [
     "apps/ai-gateway/**",

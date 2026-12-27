@@ -147,7 +147,6 @@ test('invalid base selects every part', () => {
 
 test('dependency-only pull request selects no Agent tests', () => {
   for (const changedFiles of [
-    ['.github/workflows/ci.yml'],
     ['services/git-token-service/src/index.ts'],
     ['packages/db/src/schema.ts'],
   ]) {
@@ -165,6 +164,22 @@ test('dependency-only pull request selects no Agent tests', () => {
     assert.deepEqual(plan.parts, [], changedFiles[0]);
     assert.deepEqual(plan.targetedFiles, [], changedFiles[0]);
     assert.equal(plan.targetedFromTestOnly, false, changedFiles[0]);
+  }
+
+  for (const file of [
+    '.github/workflows/ci.yml',
+    'scripts/ci/cloud-agent-plan.mjs',
+    'scripts/ci/ci-path-filters.json',
+    'scripts/ci/match-path-filters.mjs',
+    '.github/actions/pnpm-store/action.yml',
+  ]) {
+    const plan = selectionFor({
+      changedFiles: [file],
+      eventName: 'pull_request',
+      affected: {},
+    });
+    assert.deepEqual(plan.parts, [...CLOUD_AGENT_FULL_PARTS], file);
+    assert.deepEqual(plan.targetedFiles, [], file);
   }
 });
 

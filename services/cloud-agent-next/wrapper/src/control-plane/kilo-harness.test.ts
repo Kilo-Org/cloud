@@ -317,6 +317,38 @@ describe('Kilo harness', () => {
     expect(f.ensured).toEqual([]);
   });
 
+  it('forwards the configured workload identity to session restore', async () => {
+    const workload = {
+      uid: 10001,
+      gid: 10002,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const seen: unknown[] = [];
+    const f = fixture({
+      workload,
+      restore: async (_id, _dir, _exec, options) => {
+        seen.push(options?.workload);
+        return {
+          ok: true,
+          downloaded: true,
+          imported: true,
+          diffs: { applied: 0, skipped: 0, total: 0 },
+        };
+      },
+    });
+    expect(
+      await f.harness.open({
+        sessionId,
+        directory,
+        env: {},
+        restoreFiles: false,
+        onRestore() {},
+      })
+    ).toBe(true);
+    expect(seen).toEqual([workload]);
+  });
+
   it('creates a session only for missing native history', async () => {
     const f = fixture({
       restore: async () => ({

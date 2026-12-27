@@ -12,7 +12,13 @@ import {
   openPinnedFileAtResult,
   pinnedDescriptorPath,
 } from './control-plane/sandbox-files.js';
-import { WORKLOAD_HARDENED_GIT_CONFIG_ARGS } from './control-plane/workload-identity.js';
+import {
+  createWorkloadSpawn,
+  grantWorkloadReadAccess,
+  separatesFromWrapper,
+  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  type WorkloadIdentity,
+} from './control-plane/workload-identity.js';
 import {
   MAX_RECORDED_SKIPPED_DIFFS,
   type RestoreDiffSkip,
@@ -119,10 +125,26 @@ type RestoreGitContext = {
   baseEnv: NodeJS.ProcessEnv;
   workspaceEnvs: Map<string, Promise<NodeJS.ProcessEnv>>;
   shadowDirs: string[];
+  workload: WorkloadIdentity | undefined;
 };
 
-function createRestoreGitContext(env: NodeJS.ProcessEnv | undefined): RestoreGitContext {
-  return { baseEnv: isolatedGitEnv(env), workspaceEnvs: new Map(), shadowDirs: [] };
+function createRestoreGitContext(
+  env: NodeJS.ProcessEnv | undefined,
+  workload: WorkloadIdentity | undefined
+): RestoreGitContext {
+  return { baseEnv: isolatedGitEnv(env), workspaceEnvs: new Map(), shadowDirs: [], workload };
+}
+
+function isolatedGitGlobalArgs(context: RestoreGitContext): string[] {
+  return context.workload === undefined
+    ? [...ISOLATED_GIT_GLOBAL_ARGS]
+    : [...ISOLATED_GIT_GLOBAL_ARGS, '-c', 'safe.directory=*'];
+}
+
+function gitSpawnIdentity(context: RestoreGitContext): { uid?: number; gid?: number } {
+  return context.workload === undefined
+    ? {}
+    : { uid: context.workload.uid, gid: context.workload.gid };
 }
 
 function serializeGitConfigValue(value: string): string {
@@ -382,7 +404,29 @@ async function createShadowGitDir(
   } finally {
     closePinnedDescriptor(sourceFd);
   }
+  if (context.workload !== undefined) {
+    await grantShadowTreeAccess(context.workload, shadowDir);
+  }
   return shadowDir;
+}
+
+/**
+ * Grants the workload group read/traverse access to the wrapper-owned shadow
+ * git metadata without giving it write access. Symlinks point at the workspace
+ * under the workload's own ownership and are left untouched.
+ */
+async function grantShadowTreeAccess(workload: WorkloadIdentity, directory: string): Promise<void> {
+  await grantWorkloadReadAccess(workload, directory);
+  for (const entry of fs.readdirSync(directory)) {
+    const child = path.join(directory, entry);
+    const stat = fs.lstatSync(child);
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isDirectory()) {
+      await grantShadowTreeAccess(workload, child);
+    } else if (stat.isFile()) {
+      await grantWorkloadReadAccess(workload, child, directory);
+    }
+  }
 }
 
 /**
@@ -398,7 +442,13 @@ async function prepareIsolatedGitWorkspace(
 ): Promise<NodeJS.ProcessEnv> {
   signal?.throwIfAborted();
   const probe = Bun.spawn(
-    ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'rev-parse', '--absolute-git-dir', '--git-common-dir'],
+    [
+      'git',
+      ...isolatedGitGlobalArgs(context),
+      'rev-parse',
+      '--absolute-git-dir',
+      '--git-common-dir',
+    ],
     {
       cwd: workspacePath,
       stdin: 'ignore',
@@ -406,6 +456,7 @@ async function prepareIsolatedGitWorkspace(
       stderr: 'ignore',
       signal,
       env: context.baseEnv,
+      ...gitSpawnIdentity(context),
     }
   );
   const stdout = await new Response(probe.stdout).text();
@@ -503,6 +554,8 @@ export type RestoreSessionOptions = {
   restoreFiles?: boolean;
   /** The git roots of a multi-repository route; without it every diff applies at the workspace path. */
   roots?: RestoreRoots;
+  /** Unprivileged workload identity to drop to for import and workspace git commands. */
+  workload?: WorkloadIdentity;
   env?: NodeJS.ProcessEnv;
   importTimeoutMs?: number;
   importTerminationGraceMs?: number;
@@ -1379,7 +1432,7 @@ async function runGitApplyStreaming(
   signal?.throwIfAborted();
   const env = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
   const proc = Bun.spawn(
-    ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'apply', ...extraArgs, '--whitespace=nowarn'],
+    ['git', ...isolatedGitGlobalArgs(gitContext), 'apply', ...extraArgs, '--whitespace=nowarn'],
     {
       cwd: workspacePath,
       stdin: 'pipe',
@@ -1387,6 +1440,7 @@ async function runGitApplyStreaming(
       stderr: 'pipe',
       signal,
       env,
+      ...gitSpawnIdentity(gitContext),
     }
   );
   const stderrPromise = new Response(proc.stderr).text().catch(() => '');
@@ -1586,7 +1640,7 @@ async function verifyPatchesTouchOnlyPaths(
   const allowedPaths = new Set(entries.map(entry => entry.relativeFile));
   const env = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
   const proc = Bun.spawn(
-    ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'apply', '--numstat', '-z', '--allow-empty'],
+    ['git', ...isolatedGitGlobalArgs(gitContext), 'apply', '--numstat', '-z', '--allow-empty'],
     {
       cwd: workspacePath,
       stdin: 'pipe',
@@ -1594,6 +1648,7 @@ async function verifyPatchesTouchOnlyPaths(
       stderr: 'pipe',
       signal,
       env,
+      ...gitSpawnIdentity(gitContext),
     }
   );
   const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
@@ -2078,12 +2133,13 @@ async function applyPatch(
   // A failed three-way apply can leave unmerged index entries. Reset the
   // index before trying fallbacks, while preserving restored working-tree files.
   const resetEnv = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
-  const reset = Bun.spawn(['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'reset', '--quiet'], {
+  const reset = Bun.spawn(['git', ...isolatedGitGlobalArgs(gitContext), 'reset', '--quiet'], {
     cwd: workspacePath,
     stdout: 'ignore',
     stderr: 'pipe',
     signal,
     env: resetEnv,
+    ...gitSpawnIdentity(gitContext),
   });
   const resetStderrPromise = new Response(reset.stderr).text();
   const resetExitCode = await reset.exited;
@@ -2250,7 +2306,11 @@ export async function restoreSession(
   const downloaded = !filePath;
   const importTimeoutMs = options.importTimeoutMs ?? KILO_IMPORT_TIMEOUT_MS;
   const env = options.env ?? process.env;
-  const gitContext = createRestoreGitContext(env);
+  const workload =
+    options.workload !== undefined && separatesFromWrapper(options.workload)
+      ? options.workload
+      : undefined;
+  const gitContext = createRestoreGitContext(env, workload);
   let phase: 'downloadMs' | 'importMs' | 'diffsMs' = 'downloadMs';
   let phaseStartedAt = performance.now();
   const recordPhase = () => {
@@ -2471,13 +2531,26 @@ export async function restoreSession(
     log(
       `running kilo import kiloSessionId=${kiloSessionId} input=${downloaded ? 'downloaded' : 'provided'} cwd=${workspacePath} home=${env.HOME ?? '(unset)'} tmpPath=${tmpPath}`
     );
+    if (workload !== undefined && tempDir !== undefined) {
+      await grantWorkloadReadAccess(workload, tmpPath, tempDir);
+    }
+    const importEnv: NodeJS.ProcessEnv =
+      workload === undefined
+        ? env
+        : {
+            ...env,
+            HOME: env.HOME && env.HOME.length > 0 ? env.HOME : workload.home,
+            USER: workload.user,
+            LOGNAME: workload.user,
+          };
     const completedImport = new AbortController();
     let completionTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingOutput = '';
     const importResult = await runProcess(selectedRuntimeCli(process.env), ['import', tmpPath], {
       cwd: workspacePath,
-      env,
+      env: importEnv,
       inheritEnv: false,
+      ...(workload === undefined ? {} : { spawn: createWorkloadSpawn(workload) }),
       timeoutMs: importTimeoutMs,
       signal: options.signal
         ? AbortSignal.any([options.signal, completedImport.signal])

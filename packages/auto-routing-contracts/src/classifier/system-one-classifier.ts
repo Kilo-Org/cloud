@@ -17,11 +17,26 @@ export const OPENROUTER_SYSTEM_ONE_URL = 'https://openrouter.ai/api/v1/systemone
 
 export const VERCEL_SYSTEM_ONE_URL = 'https://ai-gateway.vercel.sh/typesafe/v1/systemone';
 
+export const OPENROUTER_HTTP_REFERER = 'https://kilocode.ai';
+export const OPENROUTER_APP_TITLE = 'Kilo Code';
+export const OPENROUTER_ATTRIBUTION_HEADERS = {
+  'HTTP-Referer': OPENROUTER_HTTP_REFERER,
+  'X-Title': OPENROUTER_APP_TITLE,
+} as const;
+
 export type SystemOneClient = {
   apiKey: string;
   // OpenRouter app attribution (HTTP-Referer, X-Title).
   attributionHeaders: Record<string, string>;
 };
+
+export function createSystemOneClient(apiKey: string): SystemOneClient {
+  if (!apiKey) throw new Error('OPENROUTER_API_KEY is not configured');
+  return {
+    apiKey,
+    attributionHeaders: { ...OPENROUTER_ATTRIBUTION_HEADERS },
+  };
+}
 
 export type ClassifierRunResult = {
   cost: number | null;

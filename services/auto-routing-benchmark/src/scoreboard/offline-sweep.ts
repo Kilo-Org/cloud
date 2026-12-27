@@ -8,13 +8,13 @@ import {
   benchmarkPairKey,
   taxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
+import { createSystemOneClient } from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderCase } from '../datasets/decider-cases';
 import { promptText } from '../decider-prompt';
 import { materializeLongContext } from '../datasets/long-context';
 import { parseKiloRunEvents } from '../kilo-events';
 import { createDeciderJudge } from '../decider-judge';
 import { gradeDeciderOutput } from '../grading';
-import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
 import { BenchmarkModelCatalogSchema, fetchBenchmarkModelCatalog } from '../platform-models';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { createScreenCheckpoint } from './screen-runtime';
@@ -106,10 +106,7 @@ export async function runOfflineSweep(
   const maxUsd = z.coerce.number().nonnegative().parse(values['max-usd']);
   const apiKey = env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY is required');
-  const attributionHeaders = {
-    'HTTP-Referer': OPENROUTER_HTTP_REFERER,
-    'X-Title': OPENROUTER_APP_TITLE,
-  };
+  const openRouterClient = createSystemOneClient(apiKey);
   const pairs = z
     .array(BenchmarkPairSchema)
     .min(1)
@@ -191,7 +188,7 @@ export async function runOfflineSweep(
     sweep.truncated = true;
     return false;
   };
-  const baseJudge = createDeciderJudge({ apiKey, attributionHeaders });
+  const baseJudge = createDeciderJudge(openRouterClient);
   const judge: typeof baseJudge = async input => {
     if (!budgetAvailable()) throw new Error('Sweep budget exhausted before grading');
     const result = await baseJudge(input);
@@ -242,7 +239,7 @@ export async function runOfflineSweep(
           systemPrompt: prompts.systemPrompt,
           userPrompt: prompts.userPrompt,
           apiKey,
-          attributionHeaders,
+          attributionHeaders: openRouterClient.attributionHeaders,
           budgetAvailable,
         });
         modelCostUsd = result.costUsd;

@@ -25,11 +25,14 @@ import {
   type ProductionTokenProfile,
   type RankedCandidate,
 } from '@kilocode/auto-routing-contracts';
+import {
+  createSystemOneClient,
+  OPENROUTER_ATTRIBUTION_HEADERS,
+} from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderCase } from '../src/datasets/decider-cases';
 import { materializeLongContext } from '../src/datasets/long-context';
 import { createDeciderJudge, DEFAULT_DECIDER_JUDGE_MODEL as JUDGE_ID } from '../src/decider-judge';
 import { gradeDeciderOutput } from '../src/grading';
-import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../src/openrouter';
 import {
   BenchmarkModelCatalogSchema,
   catalogCandidatePrices,
@@ -496,11 +499,8 @@ async function main() {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (maxUsd > 0 && candidates.length > 0 && !apiKey)
     throw new Error('OPENROUTER_API_KEY is required');
-  const attributionHeaders = {
-    'HTTP-Referer': OPENROUTER_HTTP_REFERER,
-    'X-Title': OPENROUTER_APP_TITLE,
-  };
-  const baseJudge = apiKey ? createDeciderJudge({ apiKey, attributionHeaders }) : null;
+  const attributionHeaders = { ...OPENROUTER_ATTRIBUTION_HEADERS };
+  const baseJudge = apiKey ? createDeciderJudge(createSystemOneClient(apiKey)) : null;
   const measurements: ScreenMeasurement[] = candidates.flatMap(model =>
     screenVariants(model).map(variant => ({
       model: model.id,

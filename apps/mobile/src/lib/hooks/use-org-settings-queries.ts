@@ -146,6 +146,35 @@ export function useSaveOrgModelAccess(organizationId: string | null, canManageBi
   );
 }
 
+/**
+ * Saves the organization's browser automation policy and allowed origins. The
+ * write is an `organizationAdmin` procedure, so a refusal lands on a reader the
+ * screen already gated by role.
+ */
+export function useSaveOrgBrowserControl(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateBrowserControl.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async (_result, input) => {
+        const targetOrganizationId = organizationId ?? input.organizationId;
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({
+              organizationId: targetOrganizationId,
+            }),
+          }),
+          reconcileFirstPage(queryClient, orgAuditLogQueryKey(targetOrganizationId)),
+        ]);
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
 export function useSaveOrgGatewaySettings(organizationId: string | null, canManageBilling = false) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();

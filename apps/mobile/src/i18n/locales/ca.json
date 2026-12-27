@@ -5772,5 +5772,27 @@
       "disconnectAll": "Desconnecta-les totes",
       "sessions": "Sessions SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Control del navegador",
+    "description": "El que aplica el client Kilo de cada membre quan un agent controla un navegador. Els orígens enumerats aquí tenen permís per llegir, actuar i navegar sense preguntar al membre.",
+    "permissionDenied": "Només els propietaris i administradors de l'organització poden canviar el control del navegador. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "No s'ha pogut carregar el control del navegador",
+    "browserAccess": "Política d'automatització del navegador",
+    "optionAllowLabel": "Permet els navegadors configurats pels membres",
+    "optionAllowDescription": "Els membres trien entre el navegador inclòs i el seu propi navegador mitjançant l'extensió de navegador de Kilo.",
+    "optionPlaywrightLabel": "Només el navegador inclòs",
+    "optionPlaywrightDescription": "Els membres poden controlar el navegador inclòs, però els seus propis navegadors mitjançant l'extensió de navegador de Kilo són rebutjats.",
+    "optionOffDescription": "Les eines del navegador s'eliminen del client Kilo de cada membre.",
+    "originsLabel": "Orígens permesos",
+    "originsHelp": "Un origen per línia, sense ruta ni consulta. Desa per aplicar la llista a cada membre.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "No és un origen http o https: {{origins}}",
+    "tooManyOrigins": "Es poden permetre com a màxim {{max}} orígens.",
+    "unreadableTitle": "La configuració emmagatzemada d'accés al navegador no és vàlida",
+    "unreadableBody": "Tots els clients Kilo apliquen l'accés al navegador d'aquesta organització com a Desactivat fins que es desi un valor vàlid. Tria una configuració a continuació i desa-la per reparar-la.",
+    "saveError": "No s'ha pogut desar el control del navegador.",
+    "save": "Desa el control del navegador",
+    "saving": "S'està desant el control del navegador…"
   }
 }

@@ -5594,5 +5594,27 @@
       "disconnectAll": "Putuskan semua",
       "sessions": "Sesi SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrol browser",
+    "description": "Apa yang diterapkan klien Kilo setiap anggota saat agen mengoperasikan browser. Origin yang tercantum di sini diberikan izin untuk membaca, bertindak, dan menavigasi tanpa meminta izin kepada anggota.",
+    "permissionDenied": "Hanya pemilik dan admin organisasi yang dapat mengubah kontrol browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontrol browser tidak dapat dimuat",
+    "browserAccess": "Kebijakan otomatisasi browser",
+    "optionAllowLabel": "Izinkan browser yang dikonfigurasi anggota",
+    "optionAllowDescription": "Anggota memilih antara browser bawaan dan browser mereka sendiri melalui ekstensi browser Kilo.",
+    "optionPlaywrightLabel": "Hanya browser bawaan",
+    "optionPlaywrightDescription": "Anggota dapat mengoperasikan browser bawaan, tetapi browser mereka sendiri melalui ekstensi browser Kilo akan ditolak.",
+    "optionOffDescription": "Alat browser dihapus dari klien Kilo setiap anggota.",
+    "originsLabel": "Origin yang diizinkan",
+    "originsHelp": "Satu origin per baris, tanpa path atau query. Simpan untuk menerapkan daftar ini ke setiap anggota.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Bukan origin http atau https: {{origins}}",
+    "tooManyOrigins": "Maksimal {{max}} origin dapat diizinkan.",
+    "unreadableTitle": "Pengaturan akses browser yang tersimpan tidak valid",
+    "unreadableBody": "Setiap klien Kilo menerapkan akses browser organisasi ini sebagai Nonaktif hingga nilai yang valid disimpan. Pilih pengaturan di bawah ini dan simpan untuk memperbaikinya.",
+    "saveError": "Tidak dapat menyimpan kontrol browser.",
+    "save": "Simpan kontrol browser",
+    "saving": "Menyimpan kontrol browser…"
   }
 }

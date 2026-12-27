@@ -5678,5 +5678,27 @@
       "disconnectAll": "Tüm bağlantıları kes",
       "sessions": "SSH oturumları"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Tarayıcı kontrolü",
+    "description": "Bir ajan tarayıcıyı kontrol ettiğinde her üyenin Kilo istemcisinin uyguladığı ayar. Burada listelenen kökenlere üyeye sorulmadan okuma, işlem yapma ve gezinme izni verilir.",
+    "permissionDenied": "Tarayıcı kontrolünü yalnızca organizasyon sahipleri ve yöneticileri değiştirebilir. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Tarayıcı kontrolü yüklenemedi",
+    "browserAccess": "Tarayıcı otomasyonu politikası",
+    "optionAllowLabel": "Üyelerin yapılandırdığı tarayıcılara izin ver",
+    "optionAllowDescription": "Üyeler Kilo tarayıcı uzantısı üzerinden birlikte sunulan tarayıcı ile kendi tarayıcıları arasında seçim yapar.",
+    "optionPlaywrightLabel": "Yalnızca birlikte sunulan tarayıcı",
+    "optionPlaywrightDescription": "Üyeler birlikte sunulan tarayıcıyı kontrol edebilir ancak Kilo tarayıcı uzantısı üzerinden kendi tarayıcıları reddedilir.",
+    "optionOffDescription": "Tarayıcı araçları her üyenin Kilo istemcisinden kaldırılır.",
+    "originsLabel": "İzin verilen kökenler",
+    "originsHelp": "Her satıra bir köken; yol veya sorgu eklemeyin. Listeyi her üyeye uygulamak için kaydedin.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "http veya https kökeni değil: {{origins}}",
+    "tooManyOrigins": "En fazla {{max}} kökene izin verilebilir.",
+    "unreadableTitle": "Kaydedilen tarayıcı erişim ayarı geçersiz",
+    "unreadableBody": "Geçerli bir değer kaydedilene kadar her Kilo istemcisi bu organizasyonun tarayıcı erişimini Kapalı olarak uygular. Düzeltmek için aşağıdan bir ayar seçin ve kaydedin.",
+    "saveError": "Tarayıcı kontrolü kaydedilemedi.",
+    "save": "Tarayıcı kontrolünü kaydet",
+    "saving": "Tarayıcı kontrolü kaydediliyor…"
   }
 }

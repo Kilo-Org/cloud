@@ -5678,5 +5678,27 @@
       "disconnectAll": "Afbryd alle",
       "sessions": "SSH-sessioner"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Browserstyring",
+    "description": "Hvad alle medlemmers Kilo-klient anvender, når en agent styrer en browser. Oprindelser, der er angivet her, får tilladelse til at læse, handle og navigere uden at spørge medlemmet.",
+    "permissionDenied": "Kun organisationsejere og administratorer kan ændre browserstyring. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Browserstyring kunne ikke indlæses",
+    "browserAccess": "Politik for browserautomatisering",
+    "optionAllowLabel": "Tillad medlemskonfigurerede browsere",
+    "optionAllowDescription": "Medlemmer vælger mellem den medfølgende browser og deres egen browser via Kilo-browserudvidelsen.",
+    "optionPlaywrightLabel": "Kun den medfølgende browser",
+    "optionPlaywrightDescription": "Medlemmer kan styre den medfølgende browser, men deres egne browsere via Kilo-browserudvidelsen afvises.",
+    "optionOffDescription": "Browserværktøjer fjernes fra alle medlemmers Kilo-klient.",
+    "originsLabel": "Tilladte oprindelser",
+    "originsHelp": "Én oprindelse per linje, uden sti eller forespørgsel. Gem for at anvende listen på alle medlemmer.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ikke en http- eller https-oprindelse: {{origins}}",
+    "tooManyOrigins": "Der kan tillades højst {{max}} oprindelser.",
+    "unreadableTitle": "Den gemte indstilling for browseradgang er ugyldig",
+    "unreadableBody": "Hver Kilo-klient håndhæver denne organisations browseradgang som Fra, indtil en gyldig værdi er gemt. Vælg en indstilling nedenfor, og gem for at reparere den.",
+    "saveError": "Browserstyring kunne ikke gemmes.",
+    "save": "Gem browserstyring",
+    "saving": "Gemmer browserstyring…"
   }
 }

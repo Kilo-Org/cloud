@@ -5678,5 +5678,27 @@
       "disconnectAll": "Katse duka",
       "sessions": "Zamannin SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Sarrafar burauza",
+    "description": "Abin da kowane aikace-aikacen Kilo na mamba yake amfani da shi lokacin da wakili ya sarrafa burauza. Ana ba da izini ga tushen da aka jera a nan don karantawa, yin aiki, da kewayawa ba tare da neman izinin mamba ba.",
+    "permissionDenied": "Masu mallakar ƙungiya da masu gudanarwa kaɗai ne za su iya canza sarrafar burauza. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ba a iya loda sarrafar burauza ba",
+    "browserAccess": "Manufar sarrafa burauza ta atomatik",
+    "optionAllowLabel": "Bari burauzar da mamba ya saita",
+    "optionAllowDescription": "Membobi suna zaɓa tsakanin burauzar da aka haɗa da burauzar su ta hanyar extension na burauza na Kilo.",
+    "optionPlaywrightLabel": "Burauzar da aka haɗa kawai",
+    "optionPlaywrightDescription": "Membobi za su iya sarrafa burauzar da aka haɗa, amma ana ƙi burauzar su ta hanyar extension na burauza na Kilo.",
+    "optionOffDescription": "An cire kayan aikin burauza daga kowane aikace-aikacen Kilo na mamba.",
+    "originsLabel": "Tushen da aka yarda da su",
+    "originsHelp": "Tushe ɗaya a kowace layi, ba tare da hanya ko tambaya ba. Ajiye don a yi amfani da jerin a kan kowane mamba.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Tushe na http ko https ba ne: {{origins}}",
+    "tooManyOrigins": "Ana iya yarda da tushe har {{max}} kawai.",
+    "unreadableTitle": "Saitin samun damar burauza da aka ajiye ba daidai ba ne",
+    "unreadableBody": "Kowane aikace-aikacen Kilo yana aiwatar da samun damar burauza na wannan ƙungiya a matsayin Kashe har sai an ajiye ingantaccen ƙima. Zaɓi saiti a ƙasa sannan ka ajiye don gyara shi.",
+    "saveError": "Ba a iya ajiye sarrafar burauza ba.",
+    "save": "Ajiye sarrafar burauza",
+    "saving": "Ana ajiye sarrafar burauza…"
   }
 }

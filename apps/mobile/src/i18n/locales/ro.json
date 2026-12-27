@@ -5772,5 +5772,27 @@
       "disconnectAll": "Deconectează tot",
       "sessions": "Sesiuni SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Control browser",
+    "description": "Ce aplică clientul Kilo al fiecărui membru atunci când un agent controlează un browser. Originile listate aici sunt autorizate pentru citire, acțiune și navigare fără a-l întreba pe membru.",
+    "permissionDenied": "Doar proprietarii și administratorii organizației pot modifica controlul browserului. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Controlul browserului nu s-a putut încărca",
+    "browserAccess": "Politica de automatizare a browserului",
+    "optionAllowLabel": "Permite browserele configurate de membri",
+    "optionAllowDescription": "Membrii aleg între browserul inclus și propriul browser prin extensia de browser Kilo.",
+    "optionPlaywrightLabel": "Doar browserul inclus",
+    "optionPlaywrightDescription": "Membrii pot controla browserul inclus, dar propriile browsere prin extensia de browser Kilo sunt refuzate.",
+    "optionOffDescription": "Instrumentele de browser sunt eliminate din clientul Kilo al fiecărui membru.",
+    "originsLabel": "Origini permise",
+    "originsHelp": "O origine pe linie, fără cale sau parametri de interogare. Salvați pentru a aplica lista fiecărui membru.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nu este o origine http sau https: {{origins}}",
+    "tooManyOrigins": "Se pot permite cel mult {{max}} origini.",
+    "unreadableTitle": "Setarea de acces la browser stocată este nevalidă",
+    "unreadableBody": "Toți clienții Kilo aplică accesul la browser al acestei organizații ca Dezactivat până când este salvată o valoare validă. Alegeți o setare mai jos și salvați pentru a o repara.",
+    "saveError": "Controlul browserului nu s-a putut salva.",
+    "save": "Salvați controlul browserului",
+    "saving": "Se salvează controlul browserului…"
   }
 }

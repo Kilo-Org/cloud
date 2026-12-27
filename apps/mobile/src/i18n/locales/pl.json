@@ -5866,5 +5866,27 @@
       "disconnectAll": "Rozłącz wszystko",
       "sessions": "Sesje SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrola przeglądarki",
+    "description": "To, co każdy klient Kilo członka stosuje, gdy agent steruje przeglądarką. Źródła wymienione tutaj są dozwolone do odczytu, działania i nawigacji bez pytania członka.",
+    "permissionDenied": "Tylko właściciele i administratorzy organizacji mogą zmieniać kontrolę przeglądarki. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nie udało się załadować kontroli przeglądarki",
+    "browserAccess": "Polityka automatyzacji przeglądarki",
+    "optionAllowLabel": "Zezwalaj na przeglądarki skonfigurowane przez członków",
+    "optionAllowDescription": "Członkowie wybierają między dołączoną przeglądarką a własną przeglądarką za pośrednictwem rozszerzenia przeglądarki Kilo.",
+    "optionPlaywrightLabel": "Tylko dołączona przeglądarka",
+    "optionPlaywrightDescription": "Członkowie mogą sterować dołączoną przeglądarką, ale ich własne przeglądarki za pośrednictwem rozszerzenia przeglądarki Kilo są odrzucane.",
+    "optionOffDescription": "Narzędzia przeglądarki są usuwane z klienta Kilo każdego członka.",
+    "originsLabel": "Dozwolone źródła",
+    "originsHelp": "Jedno źródło w wierszu, bez ścieżki i parametrów zapytania. Zapisz, aby zastosować listę do każdego członka.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nie jest to źródło http ani https: {{origins}}",
+    "tooManyOrigins": "Można dozwolić na maksymalnie {{max}} źródeł.",
+    "unreadableTitle": "Zapisane ustawienie dostępu do przeglądarki jest nieprawidłowe",
+    "unreadableBody": "Każdy klient Kilo stosuje dla tej organizacji dostęp do przeglądarki jako wyłączony, dopóki nie zostanie zapisana prawidłowa wartość. Wybierz poniżej ustawienie i zapisz, aby je naprawić.",
+    "saveError": "Nie udało się zapisać kontroli przeglądarki.",
+    "save": "Zapisz kontrolę przeglądarki",
+    "saving": "Zapisywanie kontroli przeglądarki…"
   }
 }

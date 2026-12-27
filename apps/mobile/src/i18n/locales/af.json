@@ -5678,5 +5678,27 @@
       "disconnectAll": "Ontkoppel alles",
       "sessions": "SSH-sessies"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Blaaierbeheer",
+    "description": "Wat elke lid se Kilo-kliënt toepas wanneer 'n agent 'n blaaier bestuur. Oorspronge wat hier gelys word, word toegestaan vir lees, optree en navigeer sonder om die lid te vra.",
+    "permissionDenied": "Slegs die eienaars en administrateurs van die organisasie kan blaaierbeheer verander. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Blaaierbeheer kon nie laai nie",
+    "browserAccess": "Beleid vir blaaierautomatisering",
+    "optionAllowLabel": "Laat deur lede gekonfigureerde blaaiers toe",
+    "optionAllowDescription": "Lede kies tussen die ingeboude blaaier en hul eie blaaier via die Kilo-blaaieruitbreiding.",
+    "optionPlaywrightLabel": "Slegs ingeboude blaaier",
+    "optionPlaywrightDescription": "Lede kan die ingeboude blaaier bestuur, maar hul eie blaaiers via die Kilo-blaaieruitbreiding word geweier.",
+    "optionOffDescription": "Blaaiergereedskap word uit elke lid se Kilo-kliënt verwyder.",
+    "originsLabel": "Toegestane oorspronge",
+    "originsHelp": "Een oorsprong per reël, sonder pad of navraag. Stoor om die lys op elke lid toe te pas.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nie 'n http- of https-oorsprong nie: {{origins}}",
+    "tooManyOrigins": "Hoogstens {{max}} oorspronge kan toegestaan word.",
+    "unreadableTitle": "Gestoorde instelling vir blaaierstoegang is ongeldig",
+    "unreadableBody": "Elke Kilo-kliënt handhaaf hierdie organisasie se blaaierstoegang as Af totdat 'n geldige waarde gestoor word. Kies 'n instelling hieronder en stoor om dit te herstel.",
+    "saveError": "Blaaierbeheer kon nie gestoor word nie.",
+    "save": "Stoor blaaierbeheer",
+    "saving": "Stoor blaaierbeheer…"
   }
 }

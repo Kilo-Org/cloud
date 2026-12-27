@@ -5678,5 +5678,27 @@
       "disconnectAll": "Koble fra alle",
       "sessions": "SSH-økter"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Nettleserkontroll",
+    "description": "Hva Kilo-klienten til alle medlemmer bruker når en agent styrer en nettleser. Opprinnelser som er oppført her, gis tillatelse til å lese, handle og navigere uten å spørre medlemmet.",
+    "permissionDenied": "Kun eiere og administratorer i organisasjonen kan endre nettleserkontrollen. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nettleserkontrollen kunne ikke lastes inn",
+    "browserAccess": "Retningslinje for nettleserautomatisering",
+    "optionAllowLabel": "Tillat nettlesere som er konfigurert av medlemmer",
+    "optionAllowDescription": "Medlemmer velger mellom den innebygde nettleseren og sin egen nettleser via Kilo-nettleserutvidelsen.",
+    "optionPlaywrightLabel": "Kun innebygd nettleser",
+    "optionPlaywrightDescription": "Medlemmer kan styre den innebygde nettleseren, men deres egne nettlesere via Kilo-nettleserutvidelsen avvises.",
+    "optionOffDescription": "Nettleserverktøy fjernes fra Kilo-klienten til alle medlemmer.",
+    "originsLabel": "Tillatte opprinnelser",
+    "originsHelp": "Én opprinnelse per linje, uten bane eller spørrestreng. Lagre for å bruke listen for alle medlemmer.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ikke en http- eller https-opprinnelse: {{origins}}",
+    "tooManyOrigins": "Høyst {{max}} opprinnelser kan tillates.",
+    "unreadableTitle": "Den lagrede innstillingen for nettlesertilgang er ugyldig",
+    "unreadableBody": "Hver Kilo-klient håndhever at nettlesertilgangen for denne organisasjonen er Av frem til en gyldig verdi lagres. Velg en innstilling nedenfor og lagre for å reparere den.",
+    "saveError": "Kunne ikke lagre nettleserkontrollen.",
+    "save": "Lagre nettleserkontrollen",
+    "saving": "Lagrer nettleserkontrollen…"
   }
 }

@@ -5960,5 +5960,27 @@
       "disconnectAll": "Dícheangail uile",
       "sessions": "Seisiúin SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Rialú an brabhsálaí",
+    "description": "Cad a chuireann cliant Kilo gach comhalta i bhfeidhm nuair a úsáideann gníomhaire brabhsálaí. Ceadaítear na bunúis atá liostaithe anseo chun léamh, gníomhú agus nascleanúint a dhéanamh gan ceist a chur ar an gcomhalta.",
+    "permissionDenied": "Ní féidir ach le húinéirí agus riarthóirí na heagraíochta rialú an brabhsálaí a athrú. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Níorbh fhéidir rialú an brabhsálaí a luchtú",
+    "browserAccess": "Beartas maidir le huathoibriú an brabhsálaí",
+    "optionAllowLabel": "Ceadaigh brabhsálaithe atá cumraithe ag comhaltaí",
+    "optionAllowDescription": "Roghnaíonn comhaltaí idir an brabhsálaí cuachta agus a mbrabhsálaí féin trí shíneadh Kilo don brabhsálaí.",
+    "optionPlaywrightLabel": "An brabhsálaí cuachta amháin",
+    "optionPlaywrightDescription": "Is féidir le comhaltaí an brabhsálaí cuachta a úsáid, ach ní cheadaítear a mbrabhsálaithe féin trí shíneadh Kilo don brabhsálaí.",
+    "optionOffDescription": "Baintear uirlisí an brabhsálaí ó chliant Kilo gach comhalta.",
+    "originsLabel": "Bunúis cheadaithe",
+    "originsHelp": "Bunús amháin in aghaidh an líne, gan cosán ná fiosrúchán. Sábháil chun an liosta a chur i bhfeidhm ar gach comhalta.",
+    "originsPlaceholder": "https://example.com, https://app.example.com:8443",
+    "invalidOrigins": "Ní bunús http ná https é: {{origins}}",
+    "tooManyOrigins": "Is {{max}} an t-uasmhéid bunúis is féidir a cheadú.",
+    "unreadableTitle": "Tá an socrú stóráilte um rochtain ar an mbrabhsálaí neamhbhailí",
+    "unreadableBody": "Cuireann gach cliant Kilo rochtain ar an mbrabhsálaí don eagraíocht seo i bhfeidhm mar Múchta go dtí go sábhálfar luach bailí. Roghnaigh socrú thíos agus sábháil chun é a dheisiú.",
+    "saveError": "Níorbh fhéidir rialú an brabhsálaí a shábháil.",
+    "save": "Sábháil rialú an brabhsálaí",
+    "saving": "Rialú an brabhsálaí á shábháil…"
   }
 }

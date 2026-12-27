@@ -5678,5 +5678,27 @@
       "disconnectAll": "Nqamula konke",
       "sessions": "Amaseshini e-SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Ukulawula isiphequluli",
+    "description": "Iklayenti le-Kilo lelungu ngalinye lisebenzisa lokho lapho i-ejenti ishayela isiphequluli. Izimvelaphi ezibalwe lapha zinikezwa imvume yokufunda, yokwenza izenzo, nokuzulazula ngaphandle kokubuza ilungu.",
+    "permissionDenied": "Abanikazi nabaphathi benhlangano kuphela abangashintsha ukulawula isiphequluli. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Yehluleka ukulayisha ukulawula isiphequluli",
+    "browserAccess": "Inqubomgomo yokuzihambela kwesiphequluli",
+    "optionAllowLabel": "Vumela iziphequluli ezilungiswe ngamalungu",
+    "optionAllowDescription": "Amalungu akhetha phakathi kwesiphequluli esifakiwe nesiphequluli sabo ngokusebenzisa isandlalelo sesiphequluli se-Kilo.",
+    "optionPlaywrightLabel": "Isiphequluli esifakiwe kuphela",
+    "optionPlaywrightDescription": "Amalungu angashayela isiphequluli esifakiwe, kodwa iziphequluli zabo ngesandlalelo sesiphequluli se-Kilo azivumelekile.",
+    "optionOffDescription": "Amathuluzi esiphequluli asuswa eklayentini le-Kilo lelungu ngalinye.",
+    "originsLabel": "Izimvelaphi ezivunyelwe",
+    "originsHelp": "Imvelaphi eyodwa ngomugqa ngamunye, ngaphandle kwendlela noma umbuzo. Londoloza ukuze usebenzise uhlu kubo bonke amalungu.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Akuyona imvelaphi ye-http noma ye-https: {{origins}}",
+    "tooManyOrigins": "Inani lezimvelaphi ezivunyelwe lingafika ku {{max}} kuphela.",
+    "unreadableTitle": "Isilungiselelo sokufinyelela kwesiphequluli esigciniwe asivumelekile",
+    "unreadableBody": "Iklayenti ngalinye le-Kilo liphoqelela ukuthi ukufinyelela kwesiphequluli kwale nhlangano kucishiwe kuze kulondolozwe inani elivumelekile. Khetha isilungiselelo ngezansi bese usilondoloza ukuze usilungise.",
+    "saveError": "Yehluleka ukulondoloza ukulawula isiphequluli.",
+    "save": "Londoloza ukulawula isiphequluli",
+    "saving": "Kulondolozwa ukulawula isiphequluli…"
   }
 }

@@ -5598,5 +5598,27 @@
       "disconnectAll": "Ge gbogbo ìsopọ̀",
       "sessions": "Àwọn ìpàdé SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Ìṣàkóso ẹ̀rọ aṣàwárí",
+    "description": "Ohun tí ẹ̀rọ Kilo ti gbogbo ọmọẹgbẹ́ ń lò nígbà tí aṣojú bá ń lo ẹ̀rọ aṣàwárí. A fún àwọn orísun tí a kọ síbí ní ìyọ̀nda fún kíkà, ṣíṣe, àti rírìn kiri láì béèrè lọ́wọ́ ọmọẹgbẹ́ kan.",
+    "permissionDenied": "Àwọn tí ó ní ajọ àti àwọn aláṣẹ nìkan ni ó lè ṣe àtúnṣe sí ìṣàkóso ẹ̀rọ aṣàwárí. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ìṣàkóso ẹ̀rọ aṣàwárí kò lè ṣí",
+    "browserAccess": "Ètò ìṣiṣẹ́ ẹ̀rọ aṣàwárí láìfọwọ́kan",
+    "optionAllowLabel": "Gba láàyè fún àwọn ẹ̀rọ aṣàwárí tí ọmọẹgbẹ́ ṣètò",
+    "optionAllowDescription": "Àwọn ọmọẹgbẹ́ ń yan láàrín ẹ̀rọ aṣàwárí tí a kó sínú rẹ̀ àti ẹ̀rọ aṣàwárí tiwọn nípa extension ẹ̀rọ aṣàwárí Kilo.",
+    "optionPlaywrightLabel": "Ẹ̀rọ aṣàwárí tí a kó sínú rẹ̀ nìkan",
+    "optionPlaywrightDescription": "Àwọn ọmọẹgbẹ́ lè lo ẹ̀rọ aṣàwárí tí a kó sínú rẹ̀, ṣùgbọ́n a ó kọ̀ láti gba ẹ̀rọ aṣàwárí tiwọn nípa extension ẹ̀rọ aṣàwárí Kilo.",
+    "optionOffDescription": "A mú àwọn irinṣẹ́ ẹ̀rọ aṣàwárí kúrò ní ẹ̀rọ Kilo ti gbogbo ọmọẹgbẹ́.",
+    "originsLabel": "Àwọn orísun tí a gba láàyè",
+    "originsHelp": "Orísun kan ní ìlá kan, láìsí ọ̀nà tàbí ìbéèrè. Fi pamọ́ láti lo àkójọ náà sí gbogbo ọmọẹgbẹ́.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Kìí ṣe orísun http tàbí https: {{origins}}",
+    "tooManyOrigins": "Àwọn orísun tí a lè gba láàyè kò lè ju {{max}} lọ.",
+    "unreadableTitle": "Ètò ìgbàwọlé ẹ̀rọ aṣàwárí tí a fi pamọ́ kò tọ́",
+    "unreadableBody": "Gbogbo ẹ̀rọ Kilo ń mú kí ìgbàwọlé ẹ̀rọ aṣàwárí ti ajọ yìí wà gẹ́gẹ́ bí Off títí tí a bá fi iye tí ó tọ́ pamọ́. Yan ètò kan ní ìsàlẹ̀ kí o sì fi pamọ́ láti tún un ṣe.",
+    "saveError": "Kò lè fi ìṣàkóso ẹ̀rọ aṣàwárí pamọ́.",
+    "save": "Fi ìṣàkóso ẹ̀rọ aṣàwárí pamọ́",
+    "saving": "Ìfipamọ́ ìṣàkóso ẹ̀rọ aṣàwárí…"
   }
 }

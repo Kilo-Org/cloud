@@ -6054,5 +6054,27 @@
       "disconnectAll": "قطع اتصال الكل",
       "sessions": "جلسات SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "التحكم في المتصفح",
+    "description": "ما يطبّقه عميل Kilo الخاص بكل عضو عندما يتحكم وكيل في متصفح. يُسمح للأصول المدرجة هنا بالقراءة والتنفيذ والتنقل دون سؤال العضو.",
+    "permissionDenied": "يمكن لمالكي المنظمة والمشرفين فقط تغيير التحكم في المتصفح. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "تعذر تحميل التحكم في المتصفح",
+    "browserAccess": "سياسة أتمتة المتصفح",
+    "optionAllowLabel": "السماح بالمتصفحات التي يعدّها الأعضاء",
+    "optionAllowDescription": "يختار الأعضاء بين المتصفح المدمج ومتصفحهم الخاص عبر إضافة متصفح Kilo.",
+    "optionPlaywrightLabel": "المتصفح المدمج فقط",
+    "optionPlaywrightDescription": "يمكن للأعضاء التحكم في المتصفح المدمج، لكن يتم رفض متصفحاتهم الخاصة عبر إضافة متصفح Kilo.",
+    "optionOffDescription": "تتم إزالة أدوات المتصفح من عميل Kilo الخاص بكل عضو.",
+    "originsLabel": "الأصول المسموح بها",
+    "originsHelp": "أصل واحد لكل سطر، دون مسار أو استعلام. احفظ لتطبيق القائمة على كل عضو.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "ليس أصل http أو https: {{origins}}",
+    "tooManyOrigins": "يمكن السماح بحد أقصى {{max}} من الأصول.",
+    "unreadableTitle": "إعداد الوصول إلى المتصفح المخزن غير صالح",
+    "unreadableBody": "يفرض كل عميل Kilo وصول هذه المنظمة إلى المتصفح على أنه إيقاف حتى يتم حفظ قيمة صالحة. اختر إعدادًا أدناه واحفظه لإصلاحه.",
+    "saveError": "تعذر حفظ التحكم في المتصفح.",
+    "save": "حفظ التحكم في المتصفح",
+    "saving": "جارٍ حفظ التحكم في المتصفح…"
   }
 }

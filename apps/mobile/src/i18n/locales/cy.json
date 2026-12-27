@@ -6054,5 +6054,27 @@
       "disconnectAll": "Datgysylltu'r cyfan",
       "sessions": "Sesiynau SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Rheolaeth y porwr",
+    "description": "Yr hyn y mae cleient Kilo pob aelod yn ei gymhwyso pan fydd asiant yn defnyddio porwr. Mae tarddiadau a restrir yma yn cael eu caniatáu ar gyfer darllen, gweithredu a llywio heb ofyn i'r aelod.",
+    "permissionDenied": "Dim ond perchnogion a gweinyddwyr y sefydliad a all newid rheolaeth y porwr. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Methwyd â llwytho rheolaeth y porwr",
+    "browserAccess": "Polisi awtomeiddio'r porwr",
+    "optionAllowLabel": "Caniatáu porwyr a ffurfweddir gan aelodau",
+    "optionAllowDescription": "Mae aelodau'n dewis rhwng y porwr sydd wedi'i gynnwys a'u porwr eu hunain drwy estyniad porwr Kilo.",
+    "optionPlaywrightLabel": "Y porwr sydd wedi'i gynnwys yn unig",
+    "optionPlaywrightDescription": "Gall aelodau ddefnyddio'r porwr sydd wedi'i gynnwys, ond gwrthodir eu porwyr eu hunain drwy estyniad porwr Kilo.",
+    "optionOffDescription": "Mae offer y porwr yn cael eu tynnu o gleient Kilo pob aelod.",
+    "originsLabel": "Tarddiadau a ganiateir",
+    "originsHelp": "Un tarddiad fesul llinell, heb lwybr nac ymholiad. Cadwch i gymhwyso'r rhestr at bob aelod.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nid tarddiad http na https: {{origins}}",
+    "tooManyOrigins": "Ni chaniateir mwy na {{max}} o darddiadau.",
+    "unreadableTitle": "Mae'r gosodiad a gadwyd ar gyfer mynediad y porwr yn annilys",
+    "unreadableBody": "Mae pob cleient Kilo yn gorfodi mynediad y porwr ar gyfer y sefydliad hwn i fod wedi'i ddiffodd nes bod gwerth dilys wedi'i gadw. Dewiswch osodiad isod a chadwch i'w atgyweirio.",
+    "saveError": "Methwyd â chadw rheolaeth y porwr.",
+    "save": "Cadw rheolaeth y porwr",
+    "saving": "Wrthi'n cadw rheolaeth y porwr…"
   }
 }

@@ -5678,5 +5678,27 @@
       "disconnectAll": "Tapaho ny fifandraisana rehetra",
       "sessions": "Session SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Fanaraha-maso ny browser",
+    "description": "Izay ampiharina amin'ny Kilo client an'ny mpikambana rehetra rehefa mampiasa browser ny agent. Ny origin voatanisa eto dia omena alalana hamaky, hanao hetsika, ary hitety nefa tsy manontany ny mpikambana.",
+    "permissionDenied": "Ny tompon'ny fikambanana sy ireo mpitantana ihany no afaka manova ny fanaraha-maso ny browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Tsy afaka nalaina ny fanaraha-maso ny browser",
+    "browserAccess": "Politika momba ny automation amin'ny browser",
+    "optionAllowLabel": "Avelao ny browser nofidian'ny mpikambana",
+    "optionAllowDescription": "Misafidy eo amin'ny browser tafiditra ao anatiny sy ny browser an'izy ireo manokana amin'ny alalan'ny extension browser Kilo ny mpikambana.",
+    "optionPlaywrightLabel": "Browser tafiditra ao anatiny ihany",
+    "optionPlaywrightDescription": "Afaka mampiasa ny browser tafiditra ao anatiny ny mpikambana, fa lavina ny browser an'izy ireo manokana amin'ny alalan'ny extension browser Kilo.",
+    "optionOffDescription": "Esorina amin'ny Kilo client an'ny mpikambana rehetra ny fitaovana browser.",
+    "originsLabel": "Origin azo atao",
+    "originsHelp": "Origin iray isaky ny andalana, tsy misy path na query. Tehirizo mba hampiharana ny lisitra amin'ny mpikambana rehetra.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Tsy origin http na https izany: {{origins}}",
+    "tooManyOrigins": "Tsy mihoatra ny {{max}} ny origin azo atao.",
+    "unreadableTitle": "Tsy manankery ny fikirana voatahiry momba ny fidirana amin'ny browser",
+    "unreadableBody": "Ampiharin'ny Kilo client rehetra ho Off ny fidirana amin'ny browser an'ity fikambanana ity mandra-pitehirizana sanda manankery. Safidio ny fikirana etsy ambany ary tehirizo mba hanitsiana izany.",
+    "saveError": "Tsy nahomby ny fitahirizana ny fanaraha-maso ny browser.",
+    "save": "Tehirizo ny fanaraha-maso ny browser",
+    "saving": "Mitahiry ny fanaraha-maso ny browser…"
   }
 }

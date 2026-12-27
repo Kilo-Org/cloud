@@ -5678,5 +5678,27 @@
       "disconnectAll": "Tenganisha vyote",
       "sessions": "Vikao vya SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Udhibiti wa kivinjari",
+    "description": "Kile ambacho mteja wa Kilo wa kila mwanachama hutumia wakati wakala anapoendesha kivinjari. Asili zilizoorodheshwa hapa zinaruhusiwa kusoma, kutenda, na kusogeza bila kumuuliza mwanachama.",
+    "permissionDenied": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha udhibiti wa kivinjari. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Udhibiti wa kivinjari haukuweza kupakiwa",
+    "browserAccess": "Sera ya uendeshaji wa kivinjari kiotomatiki",
+    "optionAllowLabel": "Ruhusu vivinjari vinavyosanidiwa na wanachama",
+    "optionAllowDescription": "Wanachama huchagua kati ya kivinjari kilichojumuishwa na kivinjari chao wenyewe kupitia kiendelezi cha kivinjari cha Kilo.",
+    "optionPlaywrightLabel": "Kivinjari kilichojumuishwa pekee",
+    "optionPlaywrightDescription": "Wanachama wanaweza kuendesha kivinjari kilichojumuishwa, lakini vivinjari vyao wenyewe kupitia kiendelezi cha kivinjari cha Kilo vinakataliwa.",
+    "optionOffDescription": "Zana za kivinjari huondolewa kutoka kwa mteja wa Kilo wa kila mwanachama.",
+    "originsLabel": "Asili zinazoruhusiwa",
+    "originsHelp": "Asili moja kwa kila mstari, bila njia au hoja. Hifadhi ili kutumia orodha kwa kila mwanachama.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Sio asili ya http au https: {{origins}}",
+    "tooManyOrigins": "Asili zinazoruhusiwa haziwezi kuzidi {{max}}.",
+    "unreadableTitle": "Mpangilio wa ufikiaji wa kivinjari uliohifadhiwa si sahihi",
+    "unreadableBody": "Kila mteja wa Kilo hutekeleza ufikiaji wa kivinjari wa shirika hili kama Imezimwa hadi thamani sahihi ihifadhiwe. Chagua mpangilio hapa chini na uhifadhi ili kuurekebisha.",
+    "saveError": "Imeshindwa kuhifadhi udhibiti wa kivinjari.",
+    "save": "Hifadhi udhibiti wa kivinjari",
+    "saving": "Inahifadhi udhibiti wa kivinjari…"
   }
 }

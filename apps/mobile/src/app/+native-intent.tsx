@@ -379,6 +379,9 @@ export function redirectSystemPath({
     const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+    const browserFixture = /dev\/org-browser-control-fixture\/([^/?#]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (browserFixture) return `/(auth)/org-browser-control-fixture?state=${browserFixture[1]}`;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

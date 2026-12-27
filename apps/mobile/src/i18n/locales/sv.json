@@ -5678,5 +5678,27 @@
       "disconnectAll": "Koppla från alla",
       "sessions": "SSH-sessioner"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Webbläsarkontroll",
+    "description": "Vad varje medlems Kilo-klient tillämpar när en agent styr en webbläsare. Ursprung som listas här tillåts för läsning, agerande och navigering utan att fråga medlemmen.",
+    "permissionDenied": "Endast organisationsägare och administratörer kan ändra webbläsarkontrollen. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Webbläsarkontrollen kunde inte läsas in",
+    "browserAccess": "Policy för webbläsarautomatisering",
+    "optionAllowLabel": "Tillåt webbläsare som medlemmar konfigurerar",
+    "optionAllowDescription": "Medlemmar väljer mellan den medföljande webbläsaren och sin egen webbläsare via Kilos webbläsartillägg.",
+    "optionPlaywrightLabel": "Endast medföljande webbläsare",
+    "optionPlaywrightDescription": "Medlemmar kan styra den medföljande webbläsaren, men deras egna webbläsare via Kilos webbläsartillägg nekas.",
+    "optionOffDescription": "Webbläsarverktyg tas bort från varje medlems Kilo-klient.",
+    "originsLabel": "Tillåtna ursprung",
+    "originsHelp": "Ett ursprung per rad, utan sökväg eller frågesträng. Spara för att tillämpa listan på varje medlem.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Inte ett http- eller https-ursprung: {{origins}}",
+    "tooManyOrigins": "Högst {{max}} ursprung kan tillåtas.",
+    "unreadableTitle": "Lagrad inställning för webbläsaråtkomst är ogiltig",
+    "unreadableBody": "Varje Kilo-klient verkställer den här organisationens webbläsaråtkomst som Av tills ett giltigt värde har sparats. Välj en inställning nedan och spara för att reparera den.",
+    "saveError": "Kunde inte spara webbläsarkontrollen.",
+    "save": "Spara webbläsarkontrollen",
+    "saving": "Sparar webbläsarkontrollen…"
   }
 }

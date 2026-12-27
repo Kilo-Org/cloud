@@ -5678,5 +5678,27 @@
       "disconnectAll": "Desconectar todas",
       "sessions": "Sesións SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Control do navegador",
+    "description": "O que aplica o cliente Kilo de cada membro cando un axente controla un navegador. As orixes indicadas aquí están autorizadas para lectura, actuación e navegación sen lle preguntar ao membro.",
+    "permissionDenied": "Só os propietarios e administradores da organización poden cambiar o control do navegador. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Non se puido cargar o control do navegador",
+    "browserAccess": "Política de automatización do navegador",
+    "optionAllowLabel": "Permitir navegadores configurados polos membros",
+    "optionAllowDescription": "Os membros elixen entre o navegador incluído e o seu propio navegador mediante a extensión para navegadores de Kilo.",
+    "optionPlaywrightLabel": "Só o navegador incluído",
+    "optionPlaywrightDescription": "Os membros poden controlar o navegador incluído, pero os seus propios navegadores mediante a extensión para navegadores de Kilo son rexeitados.",
+    "optionOffDescription": "As ferramentas do navegador elimínanse do cliente Kilo de cada membro.",
+    "originsLabel": "Orixes permitidas",
+    "originsHelp": "Unha orixe por liña, sen ruta nin consulta. Garda para aplicar a lista a cada membro.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Non é unha orixe http ou https: {{origins}}",
+    "tooManyOrigins": "Como máximo, pódense permitir {{max}} orixes.",
+    "unreadableTitle": "O axuste gardado de acceso ao navegador non é válido",
+    "unreadableBody": "Cada cliente Kilo aplica o acceso ao navegador desta organización como desactivado ata que se garde un valor válido. Elixe un axuste a continuación e garda para reparalo.",
+    "saveError": "Non se puido gardar o control do navegador.",
+    "save": "Gardar o control do navegador",
+    "saving": "Gardando o control do navegador…"
   }
 }

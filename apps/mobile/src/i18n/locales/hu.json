@@ -5678,5 +5678,27 @@
       "disconnectAll": "Összes lecsatlakoztatása",
       "sessions": "SSH-munkamenetek"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Böngészővezérlés",
+    "description": "Amit minden tag Kilo-kliense alkalmaz, amikor egy ügynök böngészőt vezérel. Az itt felsorolt források olvasásra, műveletvégzésre és navigálásra kapnak engedélyt anélkül, hogy a tagot megkérdeznénk.",
+    "permissionDenied": "Csak a szervezet tulajdonosai és rendszergazdái módosíthatják a böngészővezérlést. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nem sikerült betölteni a böngészővezérlést",
+    "browserAccess": "Böngészőautomatizálási szabályzat",
+    "optionAllowLabel": "A tagok által konfigurált böngészők engedélyezése",
+    "optionAllowDescription": "A tagok a Kilo böngészőbővítményen keresztül választhatnak a mellékelt böngésző és a saját böngészőjük között.",
+    "optionPlaywrightLabel": "Csak a mellékelt böngésző",
+    "optionPlaywrightDescription": "A tagok vezérelhetik a mellékelt böngészőt, de a Kilo böngészőbővítményen keresztüli saját böngészőiket a rendszer visszautasítja.",
+    "optionOffDescription": "A böngészőeszközök eltávolításra kerülnek minden tag Kilo-klienséből.",
+    "originsLabel": "Engedélyezett források",
+    "originsHelp": "Soronként egy forrás, útvonal és lekérdezés nélkül. Mentse el, hogy a listát minden tagra alkalmazza.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nem http vagy https forrás: {{origins}}",
+    "tooManyOrigins": "Legfeljebb {{max}} forrás engedélyezhető.",
+    "unreadableTitle": "A tárolt böngésző-hozzáférési beállítás érvénytelen",
+    "unreadableBody": "Minden Kilo-kliens addig kikapcsoltként érvényesíti a szervezet böngésző-hozzáférését, amíg érvényes értéket nem mentenek. Válasszon egy beállítást alább, és mentse el annak javításához.",
+    "saveError": "Nem sikerült menteni a böngészővezérlést.",
+    "save": "Böngészővezérlés mentése",
+    "saving": "Böngészővezérlés mentése…"
   }
 }

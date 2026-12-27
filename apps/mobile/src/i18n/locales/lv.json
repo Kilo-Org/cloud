@@ -5772,5 +5772,27 @@
       "disconnectAll": "Atvienot visas",
       "sessions": "SSH sesijas"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Pārlūkprogrammas kontrole",
+    "description": "Ko piemēro katra dalībnieka Kilo klients, kad aģents vada pārlūkprogrammu. Šeit norādītajām izcelsmēm ir atļauts lasīt, darboties un pārvietoties, nejautājot dalībniekam.",
+    "permissionDenied": "Tikai organizācijas īpašnieki un administratori var mainīt pārlūkprogrammas kontroli. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Neizdevās ielādēt pārlūkprogrammas kontroli",
+    "browserAccess": "Pārlūkprogrammas automatizācijas politika",
+    "optionAllowLabel": "Atļaut dalībnieku konfigurētās pārlūkprogrammas",
+    "optionAllowDescription": "Dalībnieki izvēlas starp komplektā iekļauto pārlūkprogrammu un savu pārlūkprogrammu, izmantojot Kilo pārlūkprogrammas paplašinājumu.",
+    "optionPlaywrightLabel": "Tikai komplektā iekļautā pārlūkprogramma",
+    "optionPlaywrightDescription": "Dalībnieki var vadīt komplektā iekļauto pārlūkprogrammu, bet viņu pašu pārlūkprogrammas, izmantojot Kilo pārlūkprogrammas paplašinājumu, tiek noraidītas.",
+    "optionOffDescription": "Pārlūkprogrammas rīki tiek noņemti no katra dalībnieka Kilo klienta.",
+    "originsLabel": "Atļautās izcelsmes",
+    "originsHelp": "Viena izcelsme katrā rindā, bez ceļa vai vaicājuma. Saglabājiet, lai sarakstu piemērotu katram dalībniekam.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nav http vai https izcelsme: {{origins}}",
+    "tooManyOrigins": "Var atļaut ne vairāk kā {{max}} izcelsmes.",
+    "unreadableTitle": "Saglabātais pārlūkprogrammas piekļuves iestatījums nav derīgs",
+    "unreadableBody": "Katrs Kilo klients piemēro šīs organizācijas pārlūkprogrammas piekļuvi kā izslēgtu, līdz tiek saglabāta derīga vērtība. Izvēlieties tālāk norādīto iestatījumu un saglabājiet to, lai to labotu.",
+    "saveError": "Neizdevās saglabāt pārlūkprogrammas kontroli.",
+    "save": "Saglabāt pārlūkprogrammas kontroli",
+    "saving": "Saglabā pārlūkprogrammas kontroli…"
   }
 }

@@ -5678,5 +5678,27 @@
       "disconnectAll": "Barchasini uzish",
       "sessions": "SSH sessiyalari"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Brauzer boshqaruvi",
+    "description": "Agent brauzerni boshqarganda har bir a'zoning Kilo mijoziga qo'llaniladigan qoida. Bu yerda ko'rsatilgan originlarga a'zodan so'ramasdan o'qish, harakat qilish va navigatsiya qilish uchun ruxsat berilgan.",
+    "permissionDenied": "Brauzer boshqaruvini faqat tashkilot egalari va administratorlari o'zgartira oladi. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Brauzer boshqaruvini yuklab bo'lmadi",
+    "browserAccess": "Brauzer avtomatlashtirish siyosati",
+    "optionAllowLabel": "A'zolar tomonidan sozlangan brauzerlarga ruxsat berish",
+    "optionAllowDescription": "A'zolar Kilo brauzer kengaytmasi orqali o'rnatilgan brauzer va o'z brauzeri o'rtasida tanlaydi.",
+    "optionPlaywrightLabel": "Faqat o'rnatilgan brauzer",
+    "optionPlaywrightDescription": "A'zolar o'rnatilgan brauzerni boshqarishi mumkin, ammo Kilo brauzer kengaytmasi orqali o'z brauzerlaridan foydalanish rad etiladi.",
+    "optionOffDescription": "Brauzer vositalari har bir a'zoning Kilo mijozidan olib tashlanadi.",
+    "originsLabel": "Ruxsat etilgan originlar",
+    "originsHelp": "Har bir satrda bitta origin, yo'l yoki so'rovsiz. Ro'yxatni har bir a'zoga qo'llash uchun saqlang.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "http yoki https origini emas: {{origins}}",
+    "tooManyOrigins": "Ko'pi bilan {{max}} ta origin ruxsat etilishi mumkin.",
+    "unreadableTitle": "Saqlangan brauzerga kirish sozlamasi yaroqsiz",
+    "unreadableBody": "Yaroqli qiymat saqlanguncha, har bir Kilo mijozi ushbu tashkilot brauzer kirishini o'chirilgan holatda qo'llaydi. Uni tuzatish uchun quyidagi sozlamani tanlang va saqlang.",
+    "saveError": "Brauzer boshqaruvini saqlab bo'lmadi.",
+    "save": "Brauzer boshqaruvini saqlash",
+    "saving": "Brauzer boshqaruvi saqlanmoqda…"
   }
 }

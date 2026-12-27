@@ -5589,5 +5589,27 @@
       "disconnectAll": "모두 연결 끊기",
       "sessions": "SSH 세션"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "브라우저 제어",
+    "description": "에이전트가 브라우저를 조작할 때 모든 구성원의 Kilo 클라이언트에 적용되는 설정입니다. 여기에 나열된 오리진은 구성원에게 묻지 않고 읽고, 작업하고, 탐색할 수 있도록 허용됩니다.",
+    "permissionDenied": "조직 소유자 및 관리자만 브라우저 제어를 변경할 수 있습니다. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "브라우저 제어를 불러오지 못했습니다",
+    "browserAccess": "브라우저 자동화 정책",
+    "optionAllowLabel": "구성원이 설정한 브라우저 허용",
+    "optionAllowDescription": "구성원은 Kilo 브라우저 확장을 통해 번들 브라우저와 자신의 브라우저 중에서 선택합니다.",
+    "optionPlaywrightLabel": "번들 브라우저만",
+    "optionPlaywrightDescription": "구성원은 번들 브라우저를 조작할 수 있지만, Kilo 브라우저 확장을 통한 자신의 브라우저는 거부됩니다.",
+    "optionOffDescription": "모든 구성원의 Kilo 클라이언트에서 브라우저 도구가 제거됩니다.",
+    "originsLabel": "허용된 오리진",
+    "originsHelp": "경로나 쿼리 없이 한 줄에 오리진 하나씩 입력하세요. 저장하면 목록이 모든 구성원에게 적용됩니다.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "http 또는 https 오리진이 아닙니다: {{origins}}",
+    "tooManyOrigins": "허용 가능한 오리진은 최대 {{max}}개입니다.",
+    "unreadableTitle": "저장된 브라우저 액세스 설정이 유효하지 않습니다",
+    "unreadableBody": "유효한 값이 저장될 때까지 모든 Kilo 클라이언트는 이 조직의 브라우저 액세스를 꺼짐 상태로 적용합니다. 아래에서 설정을 선택하고 저장하여 복구하세요.",
+    "saveError": "브라우저 제어를 저장하지 못했습니다.",
+    "save": "브라우저 제어 저장",
+    "saving": "브라우저 제어를 저장하는 중…"
   }
 }

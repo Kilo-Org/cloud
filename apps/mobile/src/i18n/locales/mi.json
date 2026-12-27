@@ -5678,5 +5678,27 @@
       "disconnectAll": "Wetekina katoa",
       "sessions": "Ngā wātū SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Mana pūtirotiro",
+    "description": "He aha te mea e whakamahia ana e te kiritaki Kilo o ia mema ina whakahaere te māngai i te pūtirotiro. Ko ngā takenga kua rārangihia ki konei ka whakaaetia mō te pānui, te mahi, me te haereere me te kore e pātai ki te mema.",
+    "permissionDenied": "Ko ngā rangatira o te whakahaere me ngā kaiwhakahaere anake ka taea te whakarereke i te mana pūtirotiro. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kāore i taea te uta i te mana pūtirotiro",
+    "browserAccess": "Kaupapa aunoatanga pūtirotiro",
+    "optionAllowLabel": "Whakaetia ngā pūtirotiro i whakaahuatia e ngā mema",
+    "optionAllowDescription": "Ka kōwhiri ngā mema i waenganui i te pūtirotiro kua whakaurua me tā rātou ake pūtirotiro mā te toronga pūtirotiro Kilo.",
+    "optionPlaywrightLabel": "Ko te pūtirotiro kua whakaurua anake",
+    "optionPlaywrightDescription": "Ka taea e ngā mema te whakahaere i te pūtirotiro kua whakaurua, engari ka kāhoretia ā rātou ake pūtirotiro mā te toronga pūtirotiro Kilo.",
+    "optionOffDescription": "Ka tangohia ngā taputapu pūtirotiro i te kiritaki Kilo o ia mema.",
+    "originsLabel": "Ngā takenga whakaaetia",
+    "originsHelp": "Kotahi takenga mō ia rārangi, me te kore he ara me te pātai. Tiaki hei tono i te rārangi ki ia mema.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ehara i te takenga http, https rānei: {{origins}}",
+    "tooManyOrigins": "Ka taea te whakaae ki te tino maha {{max}} takenga.",
+    "unreadableTitle": "He hē te tautuhinga uru pūtirotiro kua tiaki",
+    "unreadableBody": "Ka whakamana ia kiritaki Kilo i te uru pūtirotiro o tēnei whakahaere hei Weto, taea noa te tiaki i tētahi uara tika. Tīpakohia tētahi tautuhinga i raro iho ka tiaki hei whakatika i te raruraru.",
+    "saveError": "Kāore i taea te tiaki i te mana pūtirotiro.",
+    "save": "Tiaki i te mana pūtirotiro",
+    "saving": "Te tiaki i te mana pūtirotiro…"
   }
 }

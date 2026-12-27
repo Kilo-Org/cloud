@@ -5866,5 +5866,27 @@
       "disconnectAll": "Prekini vse",
       "sessions": "Seje SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Nadzor brskalnika",
+    "description": "Kaj se uporabi v odjemalcu Kilo vsakega člana, ko agent upravlja brskalnik. Tukaj navedeni izvori imajo dovoljenje za branje, izvajanje dejanj in navigacijo brez vprašanja člana.",
+    "permissionDenied": "Samo lastniki in skrbniki organizacije lahko spremenijo nadzor brskalnika. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nadzora brskalnika ni bilo mogoče naložiti",
+    "browserAccess": "Politika avtomatizacije brskalnika",
+    "optionAllowLabel": "Dovoli brskalnike, ki jih konfigurirajo člani",
+    "optionAllowDescription": "Člani izbirajo med vključenim brskalnikom in svojim brskalnikom prek razširitve brskalnika Kilo.",
+    "optionPlaywrightLabel": "Samo vključeni brskalnik",
+    "optionPlaywrightDescription": "Člani lahko upravljajo vključeni brskalnik, vendar so njihovi lastni brskalniki prek razširitve brskalnika Kilo zavrnjeni.",
+    "optionOffDescription": "Orodja brskalnika so odstranjena iz odjemalca Kilo vsakega člana.",
+    "originsLabel": "Dovoljeni izvori",
+    "originsHelp": "En izvor na vrstico, brez poti ali poizvedbe. Shrani, da seznam uporabiš za vsakega člana.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ni izvor http ali https: {{origins}}",
+    "tooManyOrigins": "Dovoljenih je lahko največ {{max}} izvorov.",
+    "unreadableTitle": "Shranjena nastavitev dostopa do brskalnika ni veljavna",
+    "unreadableBody": "Vsak odjemalec Kilo uveljavlja dostop te organizacije do brskalnika kot izklopljen, dokler ni shranjena veljavna vrednost. Izberi nastavitev spodaj in shrani, da jo popraviš.",
+    "saveError": "Nadzora brskalnika ni bilo mogoče shraniti.",
+    "save": "Shrani nadzor brskalnika",
+    "saving": "Shranjevanje nadzora brskalnika…"
   }
 }

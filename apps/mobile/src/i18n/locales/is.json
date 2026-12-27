@@ -5678,5 +5678,27 @@
       "disconnectAll": "Aftengja allar",
       "sessions": "SSH-lotur"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Vafrastýring",
+    "description": "Hvað Kilo-forrit hvers meðlims notar þegar umboðsmaður stýrir vafra. Upprunar sem taldir eru upp hér leyfa lestur, framkvæmdir og leiðsögn án þess að spyrja meðliminn.",
+    "permissionDenied": "Aðeins eigendur og stjórnendur stofnunar geta breytt vafrastýringu. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ekki tókst að hlaða vafrastýringu",
+    "browserAccess": "Stefna um sjálfvirkni vafra",
+    "optionAllowLabel": "Leyfa vafra stillta af meðlimum",
+    "optionAllowDescription": "Meðlimir velja á milli meðfylgjandi vafra og eigin vafra í gegnum Kilo vafraviðbótina.",
+    "optionPlaywrightLabel": "Aðeins meðfylgjandi vafri",
+    "optionPlaywrightDescription": "Meðlimir geta stýrt meðfylgjandi vafra, en eigin vafrar þeirra í gegnum Kilo vafraviðbótina eru hafnaðir.",
+    "optionOffDescription": "Vafratól eru fjarlægð úr Kilo-forriti hvers meðlims.",
+    "originsLabel": "Leyfðir upprunar",
+    "originsHelp": "Einn uppruni á hverri línu, án slóðar eða fyrirspurnar. Vistaðu til að beita listanum á hvern meðlim.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ekki http eða https uppruni: {{origins}}",
+    "tooManyOrigins": "Í mesta lagi {{max}} upprunar mega vera leyfðir.",
+    "unreadableTitle": "Geymd stilling vafraaðgangs er ógild",
+    "unreadableBody": "Öll Kilo-forrit setja vafraaðgang þessarar stofnunar á Slökkt þar til gilt gildi er vistað. Veldu stillingu hér að neðan og vistaðu til að laga hana.",
+    "saveError": "Ekki tókst að vista vafrastýringu.",
+    "save": "Vista vafrastýringu",
+    "saving": "Vista vafrastýringu…"
   }
 }

@@ -5678,5 +5678,27 @@
       "disconnectAll": "Katkesta kõik ühendused",
       "sessions": "SSH seansid"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Brauseri juhtimine",
+    "description": "Mida iga liikme Kilo klient rakendab, kui agent juhib brauserit. Siin loetletud päritoludele on antud luba lugemiseks, tegutsemiseks ja navigeerimiseks ilma liikmelt küsimata.",
+    "permissionDenied": "Brauseri juhtimist saavad muuta ainult organisatsiooni omanikud ja administraatorid. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Brauseri juhtimist ei õnnestunud laadida",
+    "browserAccess": "Brauseri automatiseerimise poliitika",
+    "optionAllowLabel": "Luba liikmete konfigureeritud brauserid",
+    "optionAllowDescription": "Liikmed saavad valida kaasasoleva brauseri ja oma brauseri vahel Kilo brauserilaienduse kaudu.",
+    "optionPlaywrightLabel": "Ainult kaasasolev brauser",
+    "optionPlaywrightDescription": "Liikmed saavad juhtida kaasasolevat brauserit, kuid nende enda brauserid Kilo brauserilaienduse kaudu keelatakse.",
+    "optionOffDescription": "Brauseritööriistad eemaldatakse kõigi liikmete Kilo klientidest.",
+    "originsLabel": "Lubatud päritolud",
+    "originsHelp": "Üks päritolu rea kohta, ilma tee või päringuta. Salvesta, et rakendada loend kõigile liikmetele.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Pole http- ega https-päritolu: {{origins}}",
+    "tooManyOrigins": "Lubada saab kõige rohkem {{max}} päritolu.",
+    "unreadableTitle": "Salvestatud brauseri juurdepääsu säte on kehtetu",
+    "unreadableBody": "Iga Kilo klient käsitleb selle organisatsiooni brauseri juurdepääsu väljas olevana, kuni salvestatakse kehtiv väärtus. Vali allpool säte ja salvesta selle parandamiseks.",
+    "saveError": "Brauseri juhtimist ei saanud salvestada.",
+    "save": "Salvesta brauseri juhtimine",
+    "saving": "Brauseri juhtimise salvestamine…"
   }
 }

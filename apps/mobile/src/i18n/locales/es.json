@@ -5772,5 +5772,27 @@
       "disconnectAll": "Desconectar todas",
       "sessions": "Sesiones SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Control del navegador",
+    "description": "Lo que aplica el cliente de Kilo de cada miembro cuando un agente controla un navegador. Los orígenes enumerados aquí se conceden para leer, actuar y navegar sin pedir permiso al miembro.",
+    "permissionDenied": "Solo los propietarios y administradores de la organización pueden cambiar el control del navegador. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "No se pudo cargar el control del navegador",
+    "browserAccess": "Política de automatización del navegador",
+    "optionAllowLabel": "Permitir navegadores configurados por los miembros",
+    "optionAllowDescription": "Los miembros eligen entre el navegador incluido y su propio navegador a través de la extensión del navegador de Kilo.",
+    "optionPlaywrightLabel": "Solo el navegador incluido",
+    "optionPlaywrightDescription": "Los miembros pueden controlar el navegador incluido, pero sus propios navegadores a través de la extensión del navegador de Kilo son rechazados.",
+    "optionOffDescription": "Las herramientas del navegador se eliminan del cliente de Kilo de cada miembro.",
+    "originsLabel": "Orígenes permitidos",
+    "originsHelp": "Un origen por línea, sin ruta ni consulta. Guarda para aplicar la lista a cada miembro.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "No es un origen http o https: {{origins}}",
+    "tooManyOrigins": "Como máximo se pueden permitir {{max}} orígenes.",
+    "unreadableTitle": "El ajuste guardado de acceso al navegador no es válido",
+    "unreadableBody": "Cada cliente de Kilo aplica el acceso al navegador de esta organización como desactivado hasta que se guarde un valor válido. Elige un ajuste a continuación y guarda para corregirlo.",
+    "saveError": "No se pudo guardar el control del navegador.",
+    "save": "Guardar el control del navegador",
+    "saving": "Guardando el control del navegador…"
   }
 }

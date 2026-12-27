@@ -5591,5 +5591,27 @@
       "disconnectAll": "すべて切断",
       "sessions": "SSHセッション"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "ブラウザコントロール",
+    "description": "エージェントがブラウザを操作する際にすべてのメンバーのKiloクライアントに適用される設定です。ここに記載されたオリジンは、メンバーに確認することなく読み取り、操作、移動を行うことを許可されます。",
+    "permissionDenied": "ブラウザコントロールを変更できるのは組織のオーナーと管理者のみです。 $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "ブラウザコントロールを読み込めませんでした",
+    "browserAccess": "ブラウザ自動化ポリシー",
+    "optionAllowLabel": "メンバーが設定したブラウザを許可",
+    "optionAllowDescription": "メンバーはKiloブラウザ拡張機能を通じて、バンドルされたブラウザと自分のブラウザのいずれかを選択できます。",
+    "optionPlaywrightLabel": "バンドルされたブラウザのみ",
+    "optionPlaywrightDescription": "メンバーはバンドルされたブラウザを操作できますが、Kiloブラウザ拡張機能を通じた自分のブラウザは拒否されます。",
+    "optionOffDescription": "ブラウザツールはすべてのメンバーのKiloクライアントから削除されます。",
+    "originsLabel": "許可されたオリジン",
+    "originsHelp": "1行に1つのオリジンを指定し、パスやクエリは含めないでください。保存するとリストがすべてのメンバーに適用されます。",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "httpまたはhttpsのオリジンではありません: {{origins}}",
+    "tooManyOrigins": "許可できるオリジンは最大{{max}}件までです。",
+    "unreadableTitle": "保存されたブラウザアクセス設定が無効です",
+    "unreadableBody": "有効な値が保存されるまで、すべてのKiloクライアントではこの組織のブラウザアクセスがオフとして適用されます。下記の設定を選択して保存すると、修復されます。",
+    "saveError": "ブラウザコントロールを保存できませんでした。",
+    "save": "ブラウザコントロールを保存",
+    "saving": "ブラウザコントロールを保存中…"
   }
 }

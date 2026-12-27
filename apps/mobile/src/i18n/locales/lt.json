@@ -5866,5 +5866,27 @@
       "disconnectAll": "Atsijungti nuo visų",
       "sessions": "SSH sesijos"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Naršyklės valdymas",
+    "description": "Ką kiekvieno nario Kilo klientas taiko, kai agentas valdo naršyklę. Čia išvardytiems šaltiniams suteikiama teisė skaityti, atlikti veiksmus ir naršyti neatsiklausus nario.",
+    "permissionDenied": "Naršyklės valdymą gali keisti tik organizacijos savininkai ir administratoriai. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nepavyko įkelti naršyklės valdymo",
+    "browserAccess": "Naršyklės automatizavimo politika",
+    "optionAllowLabel": "Leisti narių sukonfigūruotas naršykles",
+    "optionAllowDescription": "Nariai gali rinktis tarp integruotos naršyklės ir savo naršyklės per Kilo naršyklės plėtinį.",
+    "optionPlaywrightLabel": "Tik integruota naršyklė",
+    "optionPlaywrightDescription": "Nariai gali valdyti integruotą naršyklę, bet jų pačių naršyklės per Kilo naršyklės plėtinį yra atmetamos.",
+    "optionOffDescription": "Naršyklės įrankiai pašalinami iš kiekvieno nario Kilo kliento.",
+    "originsLabel": "Leidžiami šaltiniai",
+    "originsHelp": "Po vieną šaltinį eilutėje, be kelio ir užklausos. Išsaugokite, kad sąrašas būtų pritaikytas kiekvienam nariui.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Tai nėra http arba https šaltinis: {{origins}}",
+    "tooManyOrigins": "Daugiausia galima leisti {{max}} šaltinių.",
+    "unreadableTitle": "Išsaugotas naršyklės prieigos nustatymas yra netinkamas",
+    "unreadableBody": "Kiekvienas Kilo klientas šios organizacijos naršyklės prieigą laiko išjungta, kol nebus išsaugota tinkama reikšmė. Pasirinkite toliau esantį nustatymą ir išsaugokite, kad jį pataisytumėte.",
+    "saveError": "Nepavyko išsaugoti naršyklės valdymo.",
+    "save": "Išsaugoti naršyklės valdymą",
+    "saving": "Išsaugomas naršyklės valdymas…"
   }
 }

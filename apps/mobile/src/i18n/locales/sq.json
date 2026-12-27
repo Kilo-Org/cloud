@@ -5678,5 +5678,27 @@
       "disconnectAll": "Shkëput të gjitha",
       "sessions": "Seancat SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrolli i shfletuesit",
+    "description": "Çfarë zbaton klienti Kilo i çdo anëtari kur një agjent drejton një shfletues. Origjinat e listuara këtu miratohen për lexim, veprim dhe navigim pa pyetur anëtarin.",
+    "permissionDenied": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë kontrollin e shfletuesit. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontrolli i shfletuesit nuk mund të ngarkohej",
+    "browserAccess": "Politika e automatizimit të shfletuesit",
+    "optionAllowLabel": "Lejoni shfletuesit e konfiguruar nga anëtarët",
+    "optionAllowDescription": "Anëtarët zgjedhin ndërmjet shfletuesit të përfshirë dhe shfletuesit të tyre përmes shtesës së shfletuesit Kilo.",
+    "optionPlaywrightLabel": "Vetëm shfletuesi i përfshirë",
+    "optionPlaywrightDescription": "Anëtarët mund të drejtojnë shfletuesin e përfshirë, por shfletuesit e tyre përmes shtesës së shfletuesit Kilo refuzohen.",
+    "optionOffDescription": "Mjetet e shfletuesit hiqen nga klienti Kilo i çdo anëtari.",
+    "originsLabel": "Origjinat e lejuara",
+    "originsHelp": "Një origjinë për çdo rresht, pa shteg ose pyetje. Ruani për të aplikuar listën te çdo anëtar.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nuk është një origjinë http ose https: {{origins}}",
+    "tooManyOrigins": "Maksimumi {{max}} origjina mund të lejohen.",
+    "unreadableTitle": "Cilësimi i ruajtur i aksesit në shfletues është i pavlefshëm",
+    "unreadableBody": "Çdo klient Kilo e zbaton aksesin në shfletues të kësaj organizate si të çaktivizuar derisa të ruhet një vlerë e vlefshme. Zgjidhni një cilësim më poshtë dhe ruani për ta riparuar.",
+    "saveError": "Kontrolli i shfletuesit nuk mund të ruhej.",
+    "save": "Ruani kontrollin e shfletuesit",
+    "saving": "Po ruhet kontrolli i shfletuesit…"
   }
 }

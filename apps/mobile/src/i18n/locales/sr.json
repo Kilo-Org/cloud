@@ -5772,5 +5772,27 @@
       "disconnectAll": "Prekini sve veze",
       "sessions": "SSH sesije"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrola pregledača",
+    "description": "Ono što primenjuje Kilo klijent svakog člana kada agent upravlja pregledačem. Porekla navedena ovde odobrena su za čitanje, delovanje i navigaciju bez pitanja člana.",
+    "permissionDenied": "Samo vlasnici i administratori organizacije mogu da menjaju kontrolu pregledača. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontrola pregledača nije mogla da se učita",
+    "browserAccess": "Politika automatizacije pregledača",
+    "optionAllowLabel": "Dozvoli pregledače koje je konfigurisao član",
+    "optionAllowDescription": "Članovi biraju između ugrađenog pregledača i sopstvenog pregledača putem Kilo ekstenzije za pregledač.",
+    "optionPlaywrightLabel": "Samo ugrađeni pregledač",
+    "optionPlaywrightDescription": "Članovi mogu upravljati ugrađenim pregledačem, ali se njihovi sopstveni pregledači putem Kilo ekstenzije za pregledač odbijaju.",
+    "optionOffDescription": "Alatke pregledača uklanjaju se iz Kilo klijenta svakog člana.",
+    "originsLabel": "Dozvoljena porekla",
+    "originsHelp": "Jedno poreklo po redu, bez putanje ili upita. Sačuvaj da bi se lista primenila na svakog člana.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nije http ni https poreklo: {{origins}}",
+    "tooManyOrigins": "Može se dozvoliti najviše {{max}} porekla.",
+    "unreadableTitle": "Sačuvana postavka pristupa pregledaču je nevažeća",
+    "unreadableBody": "Svaki Kilo klijent primenjuje pristup pregledaču ove organizacije kao isključen dok se ne sačuva važeća vrednost. Izaberi postavku u nastavku i sačuvaj je da bi se ispravila.",
+    "saveError": "Kontrola pregledača nije mogla da se sačuva.",
+    "save": "Sačuvaj kontrolu pregledača",
+    "saving": "Sačuvavanje kontrole pregledača…"
   }
 }

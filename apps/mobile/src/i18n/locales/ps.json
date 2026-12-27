@@ -5678,5 +5678,27 @@
       "disconnectAll": "ټول پرې کړئ",
       "sessions": "SSH سیشنونه"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "د براوزر کنټرول",
+    "description": "هغه څه چې د هر غړي د Kilo کلایېنټ پلي کوي کله چې یو ایجنټ براوزر چلوي. دلته یادې شوې سرچینې له غړي څخه د پوښتنې پرته د لوستلو، عمل کولو او حرکت کولو لپاره مجازې دي.",
+    "permissionDenied": "یوازې د سازمان مالکان او مدیران کولی شي د براوزر کنټرول بدل کړي. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "د براوزر کنټرول بار نه شو",
+    "browserAccess": "د براوزر اتومات پالیسي",
+    "optionAllowLabel": "د غړي لخوا ترتیب شوو براوزرونو ته اجازه ورکول",
+    "optionAllowDescription": "غړي د بنډل شوي براوزر او خپل براوزر ترمنځ د Kilo براوزر ایکسټېنشن له لارې انتخاب کوي.",
+    "optionPlaywrightLabel": "یوازې بنډل شوی براوزر",
+    "optionPlaywrightDescription": "غړي کولی شي بنډل شوی براوزر وکاروي، خو د Kilo براوزر ایکسټېنشن له لارې یې خپل براوزرونه ردېږي.",
+    "optionOffDescription": "د براوزر وسایل د هر غړي له Kilo کلایېنټ څخه لرې کېږي.",
+    "originsLabel": "مجازې سرچینې",
+    "originsHelp": "په هره کرښه کې یوه سرچینه، پرته له لارې او پوښتنې څخه. لېست په هر غړي تطبیقولو لپاره یې خوندي کړئ.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "دا د http یا https سرچینه نه ده: {{origins}}",
+    "tooManyOrigins": "په اعظمي توګه {{max}} سرچینې مجازې کېدای شي.",
+    "unreadableTitle": "خوندي شوی د براوزر لاسرسي ترتیب ناسم دی",
+    "unreadableBody": "هر Kilo کلایېنټ د دې سازمان د براوزر لاسرسی تر هغه پورې بند پلي کوي چې یو معتبر ارزښت خوندي شي. لاندې یو ترتیب غوره کړئ او د سمېدو لپاره یې خوندي کړئ.",
+    "saveError": "د براوزر کنټرول خوندي نه شو.",
+    "save": "د براوزر کنټرول خوندي کړئ",
+    "saving": "د براوزر کنټرول خوندي کېږي…"
   }
 }

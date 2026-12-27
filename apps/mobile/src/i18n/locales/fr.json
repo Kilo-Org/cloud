@@ -5772,5 +5772,27 @@
       "disconnectAll": "Tout déconnecter",
       "sessions": "Sessions SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Contrôle du navigateur",
+    "description": "Ce que le client Kilo de chaque membre applique lorsqu'un agent pilote un navigateur. Les origines listées ici sont autorisées pour lire, agir et naviguer sans demander au membre.",
+    "permissionDenied": "Seuls les propriétaires et administrateurs de l'organisation peuvent modifier le contrôle du navigateur. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Impossible de charger le contrôle du navigateur",
+    "browserAccess": "Politique d'automatisation du navigateur",
+    "optionAllowLabel": "Autoriser les navigateurs configurés par les membres",
+    "optionAllowDescription": "Les membres choisissent entre le navigateur intégré et leur propre navigateur via l'extension de navigateur Kilo.",
+    "optionPlaywrightLabel": "Navigateur intégré uniquement",
+    "optionPlaywrightDescription": "Les membres peuvent piloter le navigateur intégré, mais leurs propres navigateurs via l'extension de navigateur Kilo sont refusés.",
+    "optionOffDescription": "Les outils de navigateur sont supprimés du client Kilo de chaque membre.",
+    "originsLabel": "Origines autorisées",
+    "originsHelp": "Une origine par ligne, sans chemin ni requête. Enregistrez pour appliquer la liste à chaque membre.",
+    "originsPlaceholder": "https://example.com\\nhttps://app.example.com:8443",
+    "invalidOrigins": "Origine ni http ni https : {{origins}}",
+    "tooManyOrigins": "Au maximum {{max}} origines peuvent être autorisées.",
+    "unreadableTitle": "Le paramètre d'accès au navigateur enregistré n'est pas valide",
+    "unreadableBody": "Chaque client Kilo applique l'accès au navigateur de cette organisation comme désactivé jusqu'à ce qu'une valeur valide soit enregistrée. Choisissez un paramètre ci-dessous et enregistrez pour le réparer.",
+    "saveError": "Impossible d'enregistrer le contrôle du navigateur.",
+    "save": "Enregistrer le contrôle du navigateur",
+    "saving": "Enregistrement du contrôle du navigateur…"
   }
 }

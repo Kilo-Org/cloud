@@ -5217,6 +5217,28 @@
     "transcriptUnavailableTitle": "Couldn't load this transcript",
     "transcriptUnavailableDescription": "The link still works. Try again in a moment."
   },
+  "organizationBrowserControl": {
+    "title": "Browser control",
+    "description": "What every member's Kilo client applies when an agent drives a browser. Origins listed here are granted for reading, acting, and navigating without asking the member.",
+    "permissionDenied": "Only organization owners and admins can change browser control. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Browser control couldn't load",
+    "browserAccess": "Browser automation policy",
+    "optionAllowLabel": "Allow member-configured browsers",
+    "optionAllowDescription": "Members choose between the bundled browser and their own browser through the Kilo browser extension.",
+    "optionPlaywrightLabel": "Bundled browser only",
+    "optionPlaywrightDescription": "Members can drive the bundled browser, but their own browsers through the Kilo browser extension are refused.",
+    "optionOffDescription": "Browser tools are removed from every member's Kilo client.",
+    "originsLabel": "Allowed origins",
+    "originsHelp": "One origin per line, with no path or query. Save to apply the list to every member.",
+    "originsPlaceholder": "https://example.com\nhttps://app.example.com:8443",
+    "invalidOrigins": "Not an http or https origin: {{origins}}",
+    "tooManyOrigins": "At most {{max}} origins can be allowed.",
+    "unreadableTitle": "Stored browser access setting is invalid",
+    "unreadableBody": "Every Kilo client enforces this organization's browser access as Off until a valid value is saved. Choose a setting below and save to repair it.",
+    "saveError": "Couldn't save browser control.",
+    "save": "Save browser control",
+    "saving": "Saving browser control…"
+  },
   "organizationGuardrails": {
     "title": "AI Guardrails",
     "permissionDenied": "Only organization owners and admins can manage AI Guardrails. $t(organization.boundary.accessDeniedDescription)",

@@ -5866,5 +5866,27 @@
       "disconnectAll": "Desconectar todos",
       "sessions": "Sessões SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Controle do navegador",
+    "description": "O que o cliente Kilo de cada membro aplica quando um agente controla um navegador. As origens listadas aqui são concedidas para leitura, ação e navegação sem perguntar ao membro.",
+    "permissionDenied": "Apenas proprietários e administradores da organização podem alterar o controle do navegador. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Não foi possível carregar o controle do navegador",
+    "browserAccess": "Política de automação do navegador",
+    "optionAllowLabel": "Permitir navegadores configurados pelos membros",
+    "optionAllowDescription": "Os membros escolhem entre o navegador incluído e o próprio navegador por meio da extensão de navegador Kilo.",
+    "optionPlaywrightLabel": "Somente navegador incluído",
+    "optionPlaywrightDescription": "Os membros podem controlar o navegador incluído, mas seus próprios navegadores por meio da extensão de navegador Kilo são recusados.",
+    "optionOffDescription": "As ferramentas de navegador são removidas do cliente Kilo de cada membro.",
+    "originsLabel": "Origens permitidas",
+    "originsHelp": "Uma origem por linha, sem caminho ou parâmetros de consulta. Salve para aplicar a lista a cada membro.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Origem que não é http nem https: {{origins}}",
+    "tooManyOrigins": "No máximo {{max}} origens podem ser permitidas.",
+    "unreadableTitle": "A configuração de acesso ao navegador salva é inválida",
+    "unreadableBody": "Cada cliente Kilo aplica o acesso ao navegador desta organização como Desativado até que um valor válido seja salvo. Escolha uma configuração abaixo e salve para corrigi-la.",
+    "saveError": "Não foi possível salvar o controle do navegador.",
+    "save": "Salvar controle do navegador",
+    "saving": "Salvando controle do navegador…"
   }
 }

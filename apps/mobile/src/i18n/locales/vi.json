@@ -5678,5 +5678,27 @@
       "disconnectAll": "Ngắt kết nối tất cả",
       "sessions": "Phiên SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kiểm soát trình duyệt",
+    "description": "Những gì máy khách Kilo của mỗi thành viên áp dụng khi một tác nhân điều khiển trình duyệt. Các origin được liệt kê ở đây được cấp quyền đọc, thực hiện hành động và điều hướng mà không cần hỏi thành viên.",
+    "permissionDenied": "Chỉ chủ sở hữu tổ chức và quản trị viên mới có thể thay đổi kiểm soát trình duyệt. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Không thể tải kiểm soát trình duyệt",
+    "browserAccess": "Chính sách tự động hóa trình duyệt",
+    "optionAllowLabel": "Cho phép trình duyệt do thành viên cấu hình",
+    "optionAllowDescription": "Thành viên có thể chọn giữa trình duyệt đi kèm và trình duyệt riêng của họ thông qua tiện ích mở rộng trình duyệt Kilo.",
+    "optionPlaywrightLabel": "Chỉ dùng trình duyệt đi kèm",
+    "optionPlaywrightDescription": "Thành viên có thể điều khiển trình duyệt đi kèm, nhưng trình duyệt riêng của họ thông qua tiện ích mở rộng trình duyệt Kilo sẽ bị từ chối.",
+    "optionOffDescription": "Các công cụ trình duyệt bị loại bỏ khỏi máy khách Kilo của mọi thành viên.",
+    "originsLabel": "Các origin được phép",
+    "originsHelp": "Mỗi dòng một origin, không kèm đường dẫn hoặc truy vấn. Lưu để áp dụng danh sách cho mọi thành viên.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Không phải origin http hoặc https: {{origins}}",
+    "tooManyOrigins": "Chỉ được phép tối đa {{max}} origin.",
+    "unreadableTitle": "Cài đặt quyền truy cập trình duyệt đã lưu không hợp lệ",
+    "unreadableBody": "Mọi máy khách Kilo đều thực thi quyền truy cập trình duyệt của tổ chức này là Tắt cho đến khi một giá trị hợp lệ được lưu. Chọn một cài đặt bên dưới và lưu để sửa.",
+    "saveError": "Không thể lưu kiểm soát trình duyệt.",
+    "save": "Lưu kiểm soát trình duyệt",
+    "saving": "Đang lưu kiểm soát trình duyệt…"
   }
 }

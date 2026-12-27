@@ -5678,5 +5678,27 @@
       "disconnectAll": "Deskonektatu guztiak",
       "sessions": "SSH saioak"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Nabigatzailearen kontrola",
+    "description": "Agente batek nabigatzaile bat gidatzen duenean kide bakoitzaren Kilo bezeroak aplikatzen duena. Hemen zerrendatutako jatorriek irakurtzeko, jarduteko eta nabigatzeko baimena dute, kideari galdetu gabe.",
+    "permissionDenied": "Erakundearen jabeek eta administratzaileek baino ezin dute nabigatzailearen kontrola aldatu. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nabigatzailearen kontrola ezin izan da kargatu",
+    "browserAccess": "Nabigatzailearen automatizazio-politika",
+    "optionAllowLabel": "Baimendu kideek konfiguratutako nabigatzaileak",
+    "optionAllowDescription": "Kideek Kilo nabigatzaile-luzapenaren bidez barneko nabigatzailearen eta beren nabigatzailearen artean aukeratu dezakete.",
+    "optionPlaywrightLabel": "Barneko nabigatzailea soilik",
+    "optionPlaywrightDescription": "Kideek barneko nabigatzailea gidatu dezakete, baina Kilo nabigatzaile-luzapenaren bidez beren nabigatzaileak ukatu egiten dira.",
+    "optionOffDescription": "Kide bakoitzaren Kilo bezeroatik nabigatzaile-tresnak kentzen dira.",
+    "originsLabel": "Baimendutako jatorriak",
+    "originsHelp": "Jatorri bat lerro bakoitzeko, biderik edo kontsultarik gabe. Gorde zerrenda kide guztietan aplikatzeko.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ez da http edo https jatorri bat: {{origins}}",
+    "tooManyOrigins": "Gehienez {{max}} jatorri baimendu daitezke.",
+    "unreadableTitle": "Gordetako nabigatzailearen sarbide-ezarpena baliogabea da",
+    "unreadableBody": "Baliozko bat gorde arte Kilo bezero guztiek erakunde honen nabigatzaile-sarbidea itzalita aplikatzen dute. Aukeratu beheko ezarpen bat eta gorde konpontzeko.",
+    "saveError": "Ezin izan da nabigatzailearen kontrola gorde.",
+    "save": "Gorde nabigatzailearen kontrola",
+    "saving": "Nabigatzailearen kontrola gordetzen…"
   }
 }

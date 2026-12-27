@@ -5960,5 +5960,27 @@
       "disconnectAll": "Skonnettja kollha",
       "sessions": "Sessjonijiet SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kontroll tal-browser",
+    "description": "Dak li japplika l-klijent Kilo ta' kull membru meta aġent imexxi browser. L-oriġini elenkata hawn huma permessa għall-qari, għall-azzjoni, u għan-navigazzjoni mingħajr ma jintalab il-membru.",
+    "permissionDenied": "Is-sidien u l-amministraturi tal-organizzazzjoni biss jistgħu jibdlu l-kontroll tal-browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Il-kontroll tal-browser ma setgħax jitgħabba",
+    "browserAccess": "Politika tal-awtomazzjoni tal-browser",
+    "optionAllowLabel": "Ippermetti l-browsers ikkonfigurati mill-membri",
+    "optionAllowDescription": "Il-membri jagħżlu bejn il-browser inkluż u l-browser tagħhom stess permezz tal-estensjoni tal-browser ta' Kilo.",
+    "optionPlaywrightLabel": "Il-browser inkluż biss",
+    "optionPlaywrightDescription": "Il-membri jistgħu jmexxu l-browser inkluż, iżda l-browsers tagħhom stess permezz tal-estensjoni tal-browser ta' Kilo jiġu rrifjutati.",
+    "optionOffDescription": "L-għodod tal-browser jitneħħew mill-klijent Kilo ta' kull membru.",
+    "originsLabel": "Oriġini permessa",
+    "originsHelp": "Oriġini waħda għal kull linja, mingħajr path jew query. Issejvja biex tapplika l-lista għal kull membru.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Mhijiex oriġini http jew https: {{origins}}",
+    "tooManyOrigins": "Jista' jiġi permess massimu {{max}} oriġini.",
+    "unreadableTitle": "L-issettjar tal-aċċess tal-browser maħżun mhux validu",
+    "unreadableBody": "Kull klijent Kilo japplika l-aċċess tal-browser ta' din l-organizzazzjoni bħala Off sakemm jiġi ssejvjat valur validu. Agħżel issettjar hawn taħt u ssejvja biex tirranġah.",
+    "saveError": "Il-kontroll tal-browser ma setgħax jiġi ssejvjat.",
+    "save": "Issejvja l-kontroll tal-browser",
+    "saving": "Qed jiġi ssejvjat il-kontroll tal-browser…"
   }
 }

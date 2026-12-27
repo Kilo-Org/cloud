@@ -5678,5 +5678,27 @@
       "disconnectAll": "Hamısının bağlantısını kəs",
       "sessions": "SSH sessiyaları"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Brauzer nəzarəti",
+    "description": "Hər bir üzvün Kilo müştərisinin agent brauzeri idarə edərkən tətbiq etdiyi qayda. Burada sadalanan mənşələrə üzvdən soruşulmadan oxumağa, hərəkət etməyə və naviqasiya etməyə icazə verilir.",
+    "permissionDenied": "Brauzer nəzarətini yalnız təşkilat sahibləri və administratorlar dəyişə bilər. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Brauzer nəzarəti yüklənə bilmədi",
+    "browserAccess": "Brauzer avtomatlaşdırma siyasəti",
+    "optionAllowLabel": "Üzvlərin konfiqurasiya etdiyi brauzerlərə icazə ver",
+    "optionAllowDescription": "Üzvlər Kilo brauzer uzantısı vasitəsilə paketlə gələn brauzerlə öz brauzeri arasında seçim edə bilər.",
+    "optionPlaywrightLabel": "Yalnız paketlə gələn brauzer",
+    "optionPlaywrightDescription": "Üzvlər paketlə gələn brauzeri idarə edə bilər, lakin Kilo brauzer uzantısı vasitəsilə öz brauzerlərinə giriş rədd edilir.",
+    "optionOffDescription": "Brauzer alətləri hər bir üzvün Kilo müştərisindən silinir.",
+    "originsLabel": "İcazə verilən mənşələr",
+    "originsHelp": "Hər sətirdə bir mənşə, yol və ya sorğu olmadan. Siyahını hər bir üzvə tətbiq etmək üçün yadda saxla.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "http və ya https mənşəsi deyil: {{origins}}",
+    "tooManyOrigins": "Ən çoxu {{max}} mənşəyə icazə verilə bilər.",
+    "unreadableTitle": "Yadda saxlanmış brauzerə giriş parametri etibarsızdır",
+    "unreadableBody": "Etibarlı dəyər yadda saxlanana qədər hər bir Kilo müştərisi bu təşkilatın brauzerə girişini Off kimi tətbiq edir. Onu düzəltmək üçün aşağıdan parametr seç və yadda saxla.",
+    "saveError": "Brauzer nəzarəti yadda saxlana bilmədi.",
+    "save": "Brauzer nəzarətini yadda saxla",
+    "saving": "Brauzer nəzarəti yadda saxlanılır…"
   }
 }

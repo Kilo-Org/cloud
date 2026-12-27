@@ -5591,5 +5591,27 @@
       "disconnectAll": "全部中斷連線",
       "sessions": "SSH 工作階段"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "瀏覽器控制",
+    "description": "代理程式操作瀏覽器時，每位成員的 Kilo 用戶端所套用的設定。此處列出的來源在讀取、操作和瀏覽時無需詢問成員即獲授權。",
+    "permissionDenied": "只有組織擁有者和管理員可以變更瀏覽器控制。$t(organization.boundary.accessDeniedDescription)",
+    "loadError": "瀏覽器控制無法載入",
+    "browserAccess": "瀏覽器自動化政策",
+    "optionAllowLabel": "允許成員自行設定的瀏覽器",
+    "optionAllowDescription": "成員可透過 Kilo 瀏覽器擴充功能，在內建瀏覽器與自用瀏覽器之間選擇。",
+    "optionPlaywrightLabel": "僅限內建瀏覽器",
+    "optionPlaywrightDescription": "成員可以操作內建瀏覽器，但透過 Kilo 瀏覽器擴充功能使用自用瀏覽器將遭到拒絕。",
+    "optionOffDescription": "瀏覽器工具將從每位成員的 Kilo 用戶端移除。",
+    "originsLabel": "允許的來源",
+    "originsHelp": "每行一個來源，不含路徑或查詢參數。儲存後即會將清單套用至每位成員。",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "不是 http 或 https 來源：{{origins}}",
+    "tooManyOrigins": "最多只能允許 {{max}} 個來源。",
+    "unreadableTitle": "已儲存的瀏覽器存取設定無效",
+    "unreadableBody": "在儲存有效值之前，每個 Kilo 用戶端都會將此組織的瀏覽器存取強制設為關閉。請選擇下方設定並儲存以修復。",
+    "saveError": "無法儲存瀏覽器控制。",
+    "save": "儲存瀏覽器控制",
+    "saving": "正在儲存瀏覽器控制…"
   }
 }

@@ -5772,5 +5772,27 @@
       "disconnectAll": "התנתקות מהכול",
       "sessions": "סשנים של SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "בקרת הדפדפן",
+    "description": "מה שחל על לקוח ה-Kilo של כל חבר כאשר סוכן מפעיל דפדפן. המקורות הרשומים כאן מאושרים לקריאה, לפעולה ולניווט מבלי לבקש מהחבר.",
+    "permissionDenied": "רק בעלי הארגון והמנהלים יכולים לשנות את בקרת הדפדפן. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "לא ניתן היה לטעון את בקרת הדפדפן",
+    "browserAccess": "מדיניות אוטומציית הדפדפן",
+    "optionAllowLabel": "אפשר דפדפנים שהחברים מגדירים בעצמם",
+    "optionAllowDescription": "החברים בוחרים בין הדפדפן המובנה לדפדפן שלהם באמצעות הרחבת הדפדפן של Kilo.",
+    "optionPlaywrightLabel": "רק הדפדפן המובנה",
+    "optionPlaywrightDescription": "החברים יכולים להפעיל את הדפדפן המובנה, אך הדפדפנים שלהם באמצעות הרחבת הדפדפן של Kilo יידחו.",
+    "optionOffDescription": "כלי הדפדפן מוסרים מלקוח ה-Kilo של כל חבר.",
+    "originsLabel": "מקורות מורשים",
+    "originsHelp": "מקור אחד בכל שורה, ללא נתיב או שאילתה. שמרו כדי להחיל את הרשימה על כל חבר.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "לא מקור http או https: {{origins}}",
+    "tooManyOrigins": "ניתן לאפשר לכל היותר {{max}} מקורות.",
+    "unreadableTitle": "ההגדרה השמורה לגישת הדפדפן אינה תקינה",
+    "unreadableBody": "כל לקוח Kilo אוכף את גישת הדפדפן של ארגון זה ככבויה עד שיישמר ערך תקין. בחרו הגדרה למטה ושמרו כדי לתקן אותה.",
+    "saveError": "לא ניתן היה לשמור את בקרת הדפדפן.",
+    "save": "שמירת בקרת הדפדפן",
+    "saving": "שמירת בקרת הדפדפן…"
   }
 }

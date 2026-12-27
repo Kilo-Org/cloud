@@ -236,6 +236,7 @@ vi.mock('@/components/ui/icons', () => ({
   Cpu: 'Cpu',
   CreditCard: 'CreditCard',
   FileText: 'FileText',
+  Globe: 'Globe',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
   Lock: 'Lock',

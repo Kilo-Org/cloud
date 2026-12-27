@@ -5678,5 +5678,27 @@
       "disconnectAll": "Hunda walqunnamtii addaan kuti",
       "sessions": "Turtiiwwan SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "To'annoo browserii",
+    "description": "Wanti maashiniin Kilo miseensa hundaatti hojii irra oolchu yeroo agentii browserii ooftutti. Originoonni asitti tarreeffaman miseensicha gaafachuu malee dubbisuuf, hojjechuuf fi naannoo'uuf hayyamamaniiru.",
+    "permissionDenied": "Abbootii fi bulchoonni dhaabbataa qofa to'annoo browserii jijjiiruu danda'u. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "To'annoon browserii fe'amu hin dandeenye",
+    "browserAccess": "Imaammata automationii browserii",
+    "optionAllowLabel": "Browseroota miseensaatiin qindeeffaman hayyami",
+    "optionAllowDescription": "Miseensonni browserii walitti makamee fi browserii ofii isaanii giddutti extensionii browserii Kilootiin filatu.",
+    "optionPlaywrightLabel": "Browserii walitti makame qofa",
+    "optionPlaywrightDescription": "Miseensonni browserii walitti makamee oofuu danda'u, garuu browseroonni isaanii extensionii browserii Kilootiin ni didamu.",
+    "optionOffDescription": "Meeshaaleen browserii maashinii Kilo miseensa hundaarraa ni kaafamu.",
+    "originsLabel": "Originoota hayyamaman",
+    "originsHelp": "Originii tokko tarree tokko irratti, daandii ykn gaaffii malee. Tarreecha miseensa hundaaf hojii irra oolchuuf kuusi.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Originni http ykn https miti: {{origins}}",
+    "tooManyOrigins": "Originoota {{max}} caalaa hayyamuun hin danda'amu.",
+    "unreadableTitle": "Sirreeffamni seensa browserii kuufame dogoggora qaba",
+    "unreadableBody": "Maashiniin Kilo hundi seensa browserii dhaabbata kanaa hanga gatii sirriin kuufamutti Off taasisee hojii irra oolcha. Sirreessuuf sirreeffama gadii filachuun kuusi.",
+    "saveError": "To'annoo browserii kuusuu hin dandeenye.",
+    "save": "To'annoo browserii kuusi",
+    "saving": "To'annoo browserii kuufamaa jira…"
   }
 }

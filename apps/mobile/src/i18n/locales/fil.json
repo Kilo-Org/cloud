@@ -5678,5 +5678,27 @@
       "disconnectAll": "Idiskonekta lahat",
       "sessions": "Mga sesyon ng SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrol sa browser",
+    "description": "Ang ino-apply ng Kilo client ng bawat miyembro kapag nagpatakbo ang isang agent ng browser. Ang mga origin na nakalista dito ay pinapayagan para sa pagbabasa, pagkilos, at pag-navigate nang hindi nagtatanong sa miyembro.",
+    "permissionDenied": "Ang mga may-ari at admin lamang ng organisasyon ang makakapagbago ng kontrol sa browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Hindi ma-load ang kontrol sa browser",
+    "browserAccess": "Patakaran sa automation ng browser",
+    "optionAllowLabel": "Payagan ang mga browser na naka-configure ng miyembro",
+    "optionAllowDescription": "Pumipili ang mga miyembro sa pagitan ng bundled browser at ng kanilang sariling browser sa pamamagitan ng Kilo browser extension.",
+    "optionPlaywrightLabel": "Bundled browser lamang",
+    "optionPlaywrightDescription": "Maaaring patakbuhin ng mga miyembro ang bundled browser, ngunit tinatanggihan ang kanilang sariling mga browser sa pamamagitan ng Kilo browser extension.",
+    "optionOffDescription": "Inaalis ang mga tool ng browser mula sa Kilo client ng bawat miyembro.",
+    "originsLabel": "Mga pinapayagang origin",
+    "originsHelp": "Isang origin bawat linya, nang walang path o query. I-save upang ilapat ang listahan sa bawat miyembro.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Hindi http o https origin: {{origins}}",
+    "tooManyOrigins": "Hanggang {{max}} origin lamang ang maaaring payagan.",
+    "unreadableTitle": "Hindi valid ang naka-save na setting ng access sa browser",
+    "unreadableBody": "Pinapatupad ng bawat Kilo client ang access sa browser ng organisasyong ito bilang Off hanggang sa ma-save ang valid na value. Pumili ng setting sa ibaba at i-save upang ayusin ito.",
+    "saveError": "Hindi ma-save ang kontrol sa browser.",
+    "save": "I-save ang kontrol sa browser",
+    "saving": "Sini-save ang kontrol sa browser…"
   }
 }

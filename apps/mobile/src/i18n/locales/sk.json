@@ -5866,5 +5866,27 @@
       "disconnectAll": "Odpojiť všetky",
       "sessions": "SSH relácie"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Ovládanie prehliadača",
+    "description": "Čo uplatňuje klient Kilo každého člena, keď agent ovláda prehliadač. Zdroje uvedené tu majú povolenie na čítanie, vykonávanie akcií a navigáciu bez nutnosti pýtať sa člena.",
+    "permissionDenied": "Iba vlastníci organizácie a administrátori môžu zmeniť ovládanie prehliadača. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ovládanie prehliadača sa nepodarilo načítať",
+    "browserAccess": "Zásady automatizácie prehliadača",
+    "optionAllowLabel": "Povoliť prehliadače nakonfigurované členmi",
+    "optionAllowDescription": "Členovia si môžu vybrať medzi vstavaným prehliadačom a vlastným prehliadačom prostredníctvom rozšírenia Kilo pre prehliadač.",
+    "optionPlaywrightLabel": "Iba vstavaný prehliadač",
+    "optionPlaywrightDescription": "Členovia môžu ovládať vstavaný prehliadač, ale ich vlastné prehliadače prostredníctvom rozšírenia Kilo pre prehliadač sú odmietnuté.",
+    "optionOffDescription": "Nástroje prehliadača sú odstránené z klienta Kilo každého člena.",
+    "originsLabel": "Povolené zdroje",
+    "originsHelp": "Jeden zdroj na riadok, bez cesty alebo dotazu. Po uložení sa zoznam použije pre každého člena.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Nie je to zdroj typu http alebo https: {{origins}}",
+    "tooManyOrigins": "Povolených môže byť najviac {{max}} zdrojov.",
+    "unreadableTitle": "Uložené nastavenie prístupu k prehliadaču je neplatné",
+    "unreadableBody": "Každý klient Kilo vynucuje pre túto organizáciu prístup k prehliadaču ako vypnutý, kým sa neuloží platná hodnota. Vyberte nastavenie nižšie a uložte ho na opravu.",
+    "saveError": "Ovládanie prehliadača sa nepodarilo uložiť.",
+    "save": "Uložiť ovládanie prehliadača",
+    "saving": "Ukladanie ovládania prehliadača…"
   }
 }

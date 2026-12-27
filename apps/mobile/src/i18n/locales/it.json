@@ -5772,5 +5772,27 @@
       "disconnectAll": "Disconnetti tutte",
       "sessions": "Sessioni SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Controllo del browser",
+    "description": "Ciò che il client Kilo di ogni membro applica quando un agente controlla un browser. Le origini elencate qui sono autorizzate per la lettura, le azioni e la navigazione senza chiedere conferma al membro.",
+    "permissionDenied": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare il controllo del browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Impossibile caricare il controllo del browser",
+    "browserAccess": "Criterio di automazione del browser",
+    "optionAllowLabel": "Consenti i browser configurati dai membri",
+    "optionAllowDescription": "I membri scelgono tra il browser incluso e il proprio browser tramite l'estensione del browser Kilo.",
+    "optionPlaywrightLabel": "Solo browser incluso",
+    "optionPlaywrightDescription": "I membri possono controllare il browser incluso, ma i propri browser tramite l'estensione del browser Kilo vengono rifiutati.",
+    "optionOffDescription": "Gli strumenti del browser vengono rimossi dal client Kilo di ogni membro.",
+    "originsLabel": "Origini consentite",
+    "originsHelp": "Un'origine per riga, senza percorso o query. Salva per applicare l'elenco a ogni membro.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Origine non http o https: {{origins}}",
+    "tooManyOrigins": "È possibile consentire al massimo {{max}} origini.",
+    "unreadableTitle": "L'impostazione di accesso al browser salvata non è valida",
+    "unreadableBody": "Ogni client Kilo applica l'accesso al browser di questa organizzazione come Disattivato finché non viene salvato un valore valido. Scegli un'impostazione qui sotto e salva per correggerla.",
+    "saveError": "Impossibile salvare il controllo del browser.",
+    "save": "Salva il controllo del browser",
+    "saving": "Salvataggio del controllo del browser…"
   }
 }

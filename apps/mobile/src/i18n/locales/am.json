@@ -5678,5 +5678,27 @@
       "disconnectAll": "ሁሉንም አቋርጥ",
       "sessions": "የSSH ክፍለ ጊዜዎች"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "የአሳሽ ቁጥጥር",
+    "description": "ወኪሉ አሳሽን በሚያሽከረክርበት ጊዜ የእያንዳንዱ አባል የ Kilo ደንበኛ የሚተገብረው። እዚህ የተዘረዘሩት መነሻዎች አባሉን ሳይጠይቅ ለማንበብ፣ ለመሥራት እና ለማሰስ የተፈቀደላቸው ናቸው።",
+    "permissionDenied": "የአሳሽ ቁጥጥርን መቀየር የሚችሉት የድርጅት ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "የአሳሽ ቁጥጥርን መጫን አልተቻለም",
+    "browserAccess": "የአሳሽ አውቶሜሽን ፖሊሲ",
+    "optionAllowLabel": "በአባሎች የተዋቀሩ አሳሾችን ይፍቀዱ",
+    "optionAllowDescription": "አባሎች በ Kilo የአሳሽ ቅጥያ በኩል በተካተተው አሳሽ እና በራሳቸው አሳሽ መካከል ይመርጣሉ።",
+    "optionPlaywrightLabel": "የተካተተ አሳሽ ብቻ",
+    "optionPlaywrightDescription": "አባሎች የተካተተውን አሳሽ ማሽከርከር ይችላሉ፣ ነገር ግን በ Kilo የአሳሽ ቅጥያ በኩል የራሳቸው አሳሾች ይከለክላሉ።",
+    "optionOffDescription": "የአሳሽ መሳሪያዎች ከእያንዳንዱ አባል የ Kilo ደንበኛ ይወገዳሉ።",
+    "originsLabel": "የተፈቀዱ መነሻዎች",
+    "originsHelp": "አንድ መነሻ በአንድ መስመር፣ ያለ መንገድ ወይም መጠይቅ። ዝርዝሩን ለእያንዳንዱ አባል ለመተግበር ያስቀምጡ።",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "የ http ወይም https መነሻ አይደለም: {{origins}}",
+    "tooManyOrigins": "ቢበዛ {{max}} መነሻዎች ብቻ ሊፈቀዱ ይችላሉ።",
+    "unreadableTitle": "የተቀመጠው የአሳሽ መዳረሻ ቅንብር ልክ ያልሆነ ነው",
+    "unreadableBody": "ተገቢ እሴት እስኪቀመጥ ድረስ እያንዳንዱ የ Kilo ደንበኛ የዚህ ድርጅት የአሳሽ መዳረሻን እንደ ጠፍቷል ይተገብራል። እሱን ለመጠገን ከታች የሚገኘውን ቅንብር ይምረጡ እና ያስቀምጡ።",
+    "saveError": "የአሳሽ ቁጥጥርን ማስቀመጥ አልተቻለም።",
+    "save": "የአሳሽ ቁጥጥርን ያስቀምጡ",
+    "saving": "የአሳሽ ቁጥጥርን በማስቀመጥ ላይ…"
   }
 }

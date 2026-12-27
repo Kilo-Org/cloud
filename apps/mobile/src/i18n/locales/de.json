@@ -5678,5 +5678,27 @@
       "disconnectAll": "Alle trennen",
       "sessions": "SSH-Sitzungen"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Browsersteuerung",
+    "description": "Was jeder Kilo-Client eines Mitglieds anwendet, wenn ein Agent einen Browser steuert. Die hier aufgeführten Ursprünge werden für Lesen, Handeln und Navigieren ohne Rückfrage beim Mitglied gewährt.",
+    "permissionDenied": "Nur Besitzer und Administratoren der Organisation können die Browsersteuerung ändern. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Browsersteuerung konnte nicht geladen werden",
+    "browserAccess": "Richtlinie zur Browserautomatisierung",
+    "optionAllowLabel": "Von Mitgliedern konfigurierte Browser zulassen",
+    "optionAllowDescription": "Mitglieder wählen über die Kilo-Browsererweiterung zwischen dem mitgelieferten Browser und ihrem eigenen Browser.",
+    "optionPlaywrightLabel": "Nur mitgelieferter Browser",
+    "optionPlaywrightDescription": "Mitglieder können den mitgelieferten Browser steuern, ihre eigenen Browser über die Kilo-Browsererweiterung werden jedoch abgelehnt.",
+    "optionOffDescription": "Browser-Tools werden aus jedem Kilo-Client eines Mitglieds entfernt.",
+    "originsLabel": "Zulässige Ursprünge",
+    "originsHelp": "Ein Ursprung pro Zeile, ohne Pfad oder Query. Speichern, um die Liste auf jedes Mitglied anzuwenden.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Kein http- oder https-Ursprung: {{origins}}",
+    "tooManyOrigins": "Höchstens {{max}} Ursprünge können erlaubt werden.",
+    "unreadableTitle": "Gespeicherte Einstellung für Browserzugriff ist ungültig",
+    "unreadableBody": "Jeder Kilo-Client erzwingt den Browserzugriff dieser Organisation als Aus, bis ein gültiger Wert gespeichert wird. Wählen Sie unten eine Einstellung aus und speichern Sie, um sie zu korrigieren.",
+    "saveError": "Browsersteuerung konnte nicht gespeichert werden.",
+    "save": "Browsersteuerung speichern",
+    "saving": "Browsersteuerung wird gespeichert…"
   }
 }

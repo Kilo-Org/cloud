@@ -5596,5 +5596,27 @@
       "disconnectAll": "Kwụpụ njikọ niile",
       "sessions": "Nnọkọ SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Njikwa ihe nchọgharị",
+    "description": "Ihe klaịent Kilo nke onye otu ọ bụla na-etinye n'ọrụ mgbe onye nnọchi anya na-eji ihe nchọgharị eme ihe. A na-enye mmalite ndị e depụtara ebe a ikike ịgụ, ime ihe, na ịgagharị na-enweghị ịjụ onye otu ahụ.",
+    "permissionDenied": "Naanị ndị nwe otu ahụ na ndị nchịkwa ka nwere ike ịgbanwe njikwa ihe nchọgharị. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Enweghị ike ibughari njikwa ihe nchọgharị",
+    "browserAccess": "Iwu akpaka maka ihe nchọgharị",
+    "optionAllowLabel": "Kwe ihe nchọgharị ndị onye otu haziri",
+    "optionAllowDescription": "Ndị otu na-ahọrọ n'etiti ihe nchọgharị e tinyere na nke ha site na mgbakwunye ihe nchọgharị Kilo.",
+    "optionPlaywrightLabel": "Naanị ihe nchọgharị e tinyere",
+    "optionPlaywrightDescription": "Ndị otu nwere ike iji ihe nchọgharị e tinyere mee ihe, mana a na-ajụ ihe nchọgharị nke ha site na mgbakwunye ihe nchọgharị Kilo.",
+    "optionOffDescription": "A wepụrụ ngwaọrụ ihe nchọgharị na klaịent Kilo nke onye otu ọ bụla.",
+    "originsLabel": "Mmalite ndị a kwere",
+    "originsHelp": "Otu mmalite n'ahịrị ọ bụla, na-enweghị ụzọ ma ọ bụ ajụjụ. Chekwa iji tinye ndepụta ahụ n'ọrụ maka onye otu ọ bụla.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ọ bụghị mmalite http ma ọ bụ https: {{origins}}",
+    "tooManyOrigins": "Naanị mmalite {{max}} ka enwere ike ikwe.",
+    "unreadableTitle": "Ntọala ohere ihe nchọgharị e chekwara ezighi ezi",
+    "unreadableBody": "Klaịent Kilo ọ bụla na-eme ka ohere ihe nchọgharị nke otu a bụrụ Gbanyụọ ruo mgbe e chekwara uru dị mma. Họrọ ntọala dị n'okpuru wee chekwa ka ị dozie ya.",
+    "saveError": "Enweghị ike ịchekwa njikwa ihe nchọgharị.",
+    "save": "Chekwa njikwa ihe nchọgharị",
+    "saving": "Na-echekwa njikwa ihe nchọgharị…"
   }
 }

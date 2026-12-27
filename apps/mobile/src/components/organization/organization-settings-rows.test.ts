@@ -13,6 +13,7 @@ import { i18n } from '@/i18n';
 // native icon package, and the icons are not what this suite asserts.
 vi.mock('@/components/ui/icons', () => ({
   Cpu: 'Cpu',
+  Globe: 'Globe',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
   Lock: 'Lock',
@@ -97,6 +98,7 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'guardrails',
+      'browserControl',
       'byok',
     ]);
     expect(inAppAreas({ role: 'admin' })).toEqual([
@@ -106,6 +108,7 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'guardrails',
+      'browserControl',
       'byok',
     ]);
     // A billing manager reaches Model Access, but audit logs stay owner-only
@@ -149,6 +152,7 @@ describe('visibleInAppSettingsRows', () => {
       'usageDetails',
       'requestLogs',
       'providersAndModels',
+      'browserControl',
       'byok',
     ]);
   });
@@ -180,6 +184,9 @@ describe('visibleInAppSettingsRows', () => {
     expect(byArea.get('guardrails')?.href).toBe(
       '/(app)/(tabs)/(3_profile)/organization/guardrails'
     );
+    expect(byArea.get('browserControl')?.href).toBe(
+      '/(app)/(tabs)/(3_profile)/organization/browser-control'
+    );
     expect(byArea.get('byok')?.href).toEqual({
       pathname: '/(app)/(tabs)/(3_profile)/provider-keys',
       params: { org: 'org_1' },
@@ -199,6 +206,25 @@ describe('visibleInAppSettingsRows', () => {
     ).find(entry => entry.area === 'providersAndModels');
     expect(teams?.title).toBe(i18n.t('organizationModelAccess.autoRouting'));
     expect(teams?.href).toBe('/(app)/(tabs)/(3_profile)/organization/providers-and-models');
+  });
+
+  it('opens browser control to owners and admins on every plan', () => {
+    for (const plan of ['enterprise', 'teams'] as const) {
+      for (const role of ['owner', 'admin'] as const) {
+        expect(inAppAreas({ plan, role })).toContain('browserControl');
+      }
+      for (const role of ['billing_manager', 'member', undefined] as const) {
+        expect(inAppAreas({ plan, role })).not.toContain('browserControl');
+      }
+    }
+  });
+
+  it('names the browser control row with the destination screen title', () => {
+    const row = visibleInAppSettingsRows(
+      { role: 'owner', plan: 'enterprise', guardrailsEnabled: true },
+      'org_1'
+    ).find(entry => entry.area === 'browserControl');
+    expect(row?.title).toBe(i18n.t('organizationBrowserControl.title'));
   });
 
   it('names the guardrails row with the destination screen title', () => {

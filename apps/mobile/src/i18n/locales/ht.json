@@ -5678,5 +5678,27 @@
       "disconnectAll": "Dekonekte tout",
       "sessions": "Sesyon SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kontwòl navigatè a",
+    "description": "Sa chak manm nan kliyan Kilo a aplike lè yon ajan ap kondwi yon navigatè. Orijin yo ki nan lis isit la otorize lekti, aksyon, epi navigasyon san yo pa mande manm lan.",
+    "permissionDenied": "Se sèlman pwopriyetè òganizasyon an ak administratè yo ki ka chanje kontwòl navigatè a. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontwòl navigatè a pa t ka chaje",
+    "browserAccess": "Politik automatizasyon navigatè a",
+    "optionAllowLabel": "Pèmèt navigatè manm yo konfigire yo",
+    "optionAllowDescription": "Manm yo chwazi ant navigatè ki enkli a ak pwòp navigatè pa yo atravè ekstansyon navigatè Kilo a.",
+    "optionPlaywrightLabel": "Navigatè ki enkli a sèlman",
+    "optionPlaywrightDescription": "Manm yo ka kondi navigatè ki enkli a, men yo refize pwòp navigatè pa yo atravè ekstansyon navigatè Kilo a.",
+    "optionOffDescription": "Yo retire zouti navigatè yo nan kliyan Kilo chak manm.",
+    "originsLabel": "Orijin ki otorize yo",
+    "originsHelp": "Yon sèl orijin pa liy, san chemen ni paramèt rechèch. Anrejistre pou w aplike lis la a chak manm.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Se pa yon orijin http oswa https: {{origins}}",
+    "tooManyOrigins": "Yo ka otorize omaksimum {{max}} orijin.",
+    "unreadableTitle": "Paramèt aksè navigatè ki anrejistre a pa valab",
+    "unreadableBody": "Chak kliyan Kilo ap aplike aksè navigatè òganizasyon sa a kòm Off jiskaske yo anrejistre yon valè valab. Chwazi yon paramèt anba a epi anrejistre pou w repare li.",
+    "saveError": "Kontwòl navigatè a pa t ka anrejistre.",
+    "save": "Anrejistre kontwòl navigatè a",
+    "saving": "Y ap anrejistre kontwòl navigatè a…"
   }
 }

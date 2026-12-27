@@ -5592,5 +5592,27 @@
       "disconnectAll": "Putuskan semua",
       "sessions": "Sesi SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Kawalan penyemak imbas",
+    "description": "Apa yang digunakan oleh klien Kilo setiap ahli apabila ejen mengawal penyemak imbas. Asal yang disenaraikan di sini dibenarkan untuk membaca, bertindak dan menavigasi tanpa meminta kebenaran ahli.",
+    "permissionDenied": "Hanya pemilik organisasi dan pentadbir boleh menukar kawalan penyemak imbas. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kawalan penyemak imbas tidak dapat dimuatkan",
+    "browserAccess": "Dasar automasi penyemak imbas",
+    "optionAllowLabel": "Benarkan penyemak imbas yang dikonfigurasikan oleh ahli",
+    "optionAllowDescription": "Ahli memilih antara penyemak imbas yang disertakan dan penyemak imbas mereka sendiri melalui sambungan penyemak imbas Kilo.",
+    "optionPlaywrightLabel": "Hanya penyemak imbas yang disertakan",
+    "optionPlaywrightDescription": "Ahli boleh mengawal penyemak imbas yang disertakan, tetapi penyemak imbas mereka sendiri melalui sambungan penyemak imbas Kilo ditolak.",
+    "optionOffDescription": "Alat penyemak imbas dialih keluar daripada klien Kilo setiap ahli.",
+    "originsLabel": "Asal yang dibenarkan",
+    "originsHelp": "Satu asal setiap baris, tanpa laluan atau rentetan pertanyaan. Simpan untuk menggunakan senarai pada setiap ahli.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Bukan asal http atau https: {{origins}}",
+    "tooManyOrigins": "Paling banyak {{max}} asal boleh dibenarkan.",
+    "unreadableTitle": "Tetapan akses penyemak imbas yang disimpan tidak sah",
+    "unreadableBody": "Setiap klien Kilo menguatkuasakan akses penyemak imbas organisasi ini sebagai dimatikan sehingga nilai yang sah disimpan. Pilih tetapan di bawah dan simpan untuk membaikinya.",
+    "saveError": "Tidak dapat menyimpan kawalan penyemak imbas.",
+    "save": "Simpan kawalan penyemak imbas",
+    "saving": "Menyimpan kawalan penyemak imbas…"
   }
 }

@@ -5590,5 +5590,27 @@
       "disconnectAll": "全部断开",
       "sessions": "SSH 会话"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "浏览器控制",
+    "description": "智能体操作浏览器时，每个成员的 Kilo 客户端所采用的设置。此处列出的源无需征得成员同意，即可用于读取、操作和导航。",
+    "permissionDenied": "只有组织所有者和管理员可以更改浏览器控制。$t(organization.boundary.accessDeniedDescription)",
+    "loadError": "浏览器控制加载失败",
+    "browserAccess": "浏览器自动化策略",
+    "optionAllowLabel": "允许成员配置的浏览器",
+    "optionAllowDescription": "成员可以通过 Kilo 浏览器扩展程序在内置浏览器和他们自己的浏览器之间进行选择。",
+    "optionPlaywrightLabel": "仅允许内置浏览器",
+    "optionPlaywrightDescription": "成员可以操作内置浏览器，但通过 Kilo 浏览器扩展程序使用他们自己的浏览器将被拒绝。",
+    "optionOffDescription": "浏览器工具将从每个成员的 Kilo 客户端中移除。",
+    "originsLabel": "允许的源",
+    "originsHelp": "每行一个源，不包含路径或查询参数。保存即可将列表应用于每个成员。",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "不是 http 或 https 源：{{origins}}",
+    "tooManyOrigins": "最多允许 {{max}} 个源。",
+    "unreadableTitle": "已存储的浏览器访问设置无效",
+    "unreadableBody": "在保存有效值之前，每个 Kilo 客户端都会将该组织的浏览器访问强制设为关闭。请在下方选择一项设置并保存以修复。",
+    "saveError": "无法保存浏览器控制。",
+    "save": "保存浏览器控制",
+    "saving": "正在保存浏览器控制…"
   }
 }

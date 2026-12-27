@@ -5678,5 +5678,27 @@
       "disconnectAll": "Katkaise kaikki yhteydet",
       "sessions": "SSH-istunnot"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Selaimen hallinta",
+    "description": "Mitä jokaisen jäsenen Kilo-asiakassovellus noudattaa, kun agentti ohjaa selainta. Tässä luetelluille alkuperille on myönnetty lupa lukemiseen, toimimiseen ja navigointiin ilman jäseneltä kysymistä.",
+    "permissionDenied": "Vain organisaation omistajat ja järjestelmänvalvojat voivat muuttaa selaimen hallintaa. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Selaimen hallintaa ei voitu ladata",
+    "browserAccess": "Selaimen automaation käytäntö",
+    "optionAllowLabel": "Salli jäsenten määrittämät selaimet",
+    "optionAllowDescription": "Jäsenet voivat valita mukana toimitettavan selaimen ja oman selaimensa välillä Kilon selainlaajennuksen kautta.",
+    "optionPlaywrightLabel": "Vain mukana toimitettu selain",
+    "optionPlaywrightDescription": "Jäsenet voivat ohjata mukana toimitettua selainta, mutta heidän omien selaimiensa käyttö Kilon selainlaajennuksen kautta evätään.",
+    "optionOffDescription": "Selaintyökalut poistetaan jokaisen jäsenen Kilo-asiakassovelluksesta.",
+    "originsLabel": "Sallitut alkuperät",
+    "originsHelp": "Yksi alkuperä riviä kohden, ilman polkua tai kyselyä. Tallenna, jotta luettelo otetaan käyttöön jokaisella jäsenellä.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ei http- tai https-alkuperä: {{origins}}",
+    "tooManyOrigins": "Enintään {{max}} alkuperää voidaan sallia.",
+    "unreadableTitle": "Tallennettu selaimen käyttöasetus on virheellinen",
+    "unreadableBody": "Jokainen Kilo-asiakassovellus pitää tämän organisaation selaimen käytön pois päältä, kunnes kelvollinen arvo tallennetaan. Valitse asetus alta ja tallenna korjataksesi sen.",
+    "saveError": "Selaimen hallintaa ei voitu tallentaa.",
+    "save": "Tallenna selaimen hallinta",
+    "saving": "Tallennetaan selaimen hallintaa…"
   }
 }

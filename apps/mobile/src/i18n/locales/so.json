@@ -5678,5 +5678,27 @@
       "disconnectAll": "Gooy dhammaan",
       "sessions": "Kalfadhiyada SSH"
     }
+  },
+  "organizationBrowserControl": {
+    "title": "Xakamaynta biraawsarka",
+    "description": "Waxa macmiil kasta oo Kilo ah oo xubin ah dhaqgeliyaa marka wakiilku wado biraawsar. Asalka halkan ku qoran waxaa loo oggolaadaa akhrinta, fulinta, iyo socodka iyada oo aan xubinta la waydiin.",
+    "permissionDenied": "Milkiilayaasha ururka iyo maamulayaasha oo keliya ayaa beddeli kara xakamaynta biraawsarka. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Xakamaynta biraawsarka lama rarin karin",
+    "browserAccess": "Siyaasadda otomaatiga biraawsarka",
+    "optionAllowLabel": "Oggolow biraawsarrada ay xubnuhu dejiyeen",
+    "optionAllowDescription": "Xubnuhu waxay dooran karaan inta u dhaxaysa biraawsarka la soo daray iyo biraawsarkooda iyada oo loo marayo kordhinta biraawsarka ee Kilo.",
+    "optionPlaywrightLabel": "Biraawsarka la soo daray oo keliya",
+    "optionPlaywrightDescription": "Xubnuhu waxay wadi karaan biraawsarka la soo daray, laakiin biraawsarradooda ee loo marayo kordhinta biraawsarka ee Kilo waa la diidaa.",
+    "optionOffDescription": "Qalabka biraawsarka waxaa laga saaraa macmiil kasta oo Kilo ah oo xubin ah.",
+    "originsLabel": "Asalada la oggolaaday",
+    "originsHelp": "Hal asal saf kasta, iyada oo aan waddo ama query la socon. Kaydi si aad liiska ugu dabaqdo xubin kasta.",
+    "originsPlaceholder": "https://example.com https://app.example.com:8443",
+    "invalidOrigins": "Ma aha asal http ama https ah: {{origins}}",
+    "tooManyOrigins": "Inta ugu badan {{max}} asal ayaa la oggolaan karaa.",
+    "unreadableTitle": "Dejinta gelitaanka biraawsarka ee kaydsan maaha mid sax ah",
+    "unreadableBody": "Macmiil kasta oo Kilo ah wuxuu gelitaanka biraawsarka ee ururkan u dhaqgeliyaa Off ilaa qiime sax ah la kaydiyayo. Dooro dejin hoos ku qoran oo kaydi si aad u hagaajiso.",
+    "saveError": "Xakamaynta biraawsarka lama kaydin karin.",
+    "save": "Kaydi xakamaynta biraawsarka",
+    "saving": "Xakamaynta biraawsarka waa la kaydinayaa…"
   }
 }

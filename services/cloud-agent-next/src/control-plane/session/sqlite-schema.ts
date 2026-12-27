@@ -66,6 +66,19 @@ export const events = sqliteTable(
       .where(
         sql`${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`
       ),
+    index('idx_events_v1_messages')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.properties.info.sessionID')`,
+        sql`case when json_type(${table.payload}, '$.properties.info.time.created') in ('integer', 'real') then json_extract(${table.payload}, '$.properties.info.time.created') else 0 end`,
+        sql`case when json_type(${table.payload}, '$.properties.info.id') = 'text' and length(cast(json_extract(${table.payload}, '$.properties.info.id') as blob)) between 1 and 256 then json_extract(${table.payload}, '$.properties.info.id') else '' end`,
+        table.id,
+        table.mutation_cursor,
+        sql`length(cast(json_extract(${table.payload}, '$.properties.info') as blob))`
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'message.updated'`
+      ),
   ]
 );
 

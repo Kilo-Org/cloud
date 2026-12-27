@@ -4,6 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
   sessionLiveSummarySchema,
+  statusTransitionIdSchema,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -159,8 +160,7 @@ export function computeSessionMetadataUpdates(
     updates.status_transition_id =
       occurredAt &&
       Number.isFinite(Date.parse(occurredAt)) &&
-      transitionId &&
-      /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(transitionId)
+      statusTransitionIdSchema.safeParse(transitionId).success
         ? transitionId
         : null;
   }

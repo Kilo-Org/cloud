@@ -29,7 +29,7 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
 
 export const sessionTitleSchema = z.string().trim().min(1).max(SESSION_TITLE_MAX_LENGTH);
 
-const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+export const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 
 /**
  * The Session DO's projection of a Cloud Agent session into its `cli_sessions_v2` row. Kilo v2

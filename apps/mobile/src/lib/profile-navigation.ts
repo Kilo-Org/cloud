@@ -1,5 +1,7 @@
 import { type Href } from 'expo-router';
 
+import { encodeRouteSegment } from '@/lib/route-params';
+
 /**
  * The Profile tab's root route: the first screen of the tab's Stack, and the
  * destination a header's Back lands on when a screen in that tab opens with no
@@ -20,6 +22,15 @@ export const CREDIT_HISTORY_HREF = '/(app)/(tabs)/(3_profile)/credit-history' as
  * to the web billing surface.
  */
 export const CODING_PLANS_HREF = '/(app)/(tabs)/(3_profile)/coding-plans' as Href;
+
+/**
+ * A Coding Plan subscription's read-only detail screen in the Profile tab's
+ * Stack. The subscription id rides as a query parameter so a single screen
+ * reads the plan, its provider-reported quota, and its credit billing history.
+ */
+export function codingPlanDetailHref(subscriptionId: string): Href {
+  return `/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=${encodeRouteSegment(subscriptionId)}` as Href;
+}
 
 /**
  * The Connected services screen in the Profile tab's Stack, where a person

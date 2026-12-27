@@ -7,11 +7,30 @@ import {
 } from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { formatNumber } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
 
 /** One owned Coding Plan subscription as returned by `codingPlans.listSubscriptions`. */
 export type CodingPlanSubscription =
   inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
+
+/** One owned Coding Plan subscription as returned by `codingPlans.getSubscriptionDetail`. */
+export type CodingPlanDetail =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getSubscriptionDetail'];
+
+type CodingPlanUsage = inferRouterOutputs<MobileRouter>['codingPlans']['getUsage'];
+
+/** One provider-reported quota window as returned by `codingPlans.getUsage`. */
+export type CodingPlanQuotaWindow = CodingPlanUsage['subscription']['windows'][number];
+
+type CodingPlanBillingHistory =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getBillingHistory'];
+
+/** One credit billing-history entry from `codingPlans.getBillingHistory`. */
+export type CodingPlanBillingEntry = Extract<
+  CodingPlanBillingHistory['entries'][number],
+  { kind: 'credits' }
+>;
 
 export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
 
@@ -56,6 +75,39 @@ export function codingPlanAttentionNoteKey(
     return 'codingPlans.attentionPendingCancellation';
   }
   return null;
+}
+
+const LOW_REMAINING_PERCENT_THRESHOLD = 10;
+
+/** Whether a provider-reported quota window is at or below the low-quota threshold. */
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= LOW_REMAINING_PERCENT_THRESHOLD;
+}
+
+/** The remaining share of a quota window, clamped to 0–100. */
+export function getCodingPlanQuotaRemaining(remainingPercent: number): number {
+  return Math.min(100, Math.max(0, remainingPercent));
+}
+
+/** The number of ten-segment bar segments filled for a remaining percentage. */
+export function getCodingPlanQuotaFilledSegments(remainingPercent: number): number {
+  const remaining = getCodingPlanQuotaRemaining(remainingPercent);
+  if (remaining <= 0) {
+    return 0;
+  }
+  return Math.max(1, Math.round(remaining / 10));
+}
+
+/** The localized quota window length, e.g. `5 hours` or `أسبوع`. */
+export function formatCodingPlanQuotaPeriod(
+  period: CodingPlanQuotaWindow['period'],
+  locale: string
+): string {
+  return formatNumber(period.value, locale, {
+    style: 'unit',
+    unit: period.unit,
+    unitDisplay: 'long',
+  });
 }
 
 const LIVE_STATUS_RANK = {
@@ -153,4 +205,120 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+/** The detail screen's one content state: loading, empty, first-load error, or the plan. */
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'error' }
+  | {
+      readonly kind: 'ready';
+      readonly subscription: CodingPlanDetail;
+      readonly stale: boolean;
+    };
+
+/**
+ * Derive the detail screen's state from its read. A missing subscription id is
+ * the empty state, a failed refresh over a settled plan keeps the plan, and
+ * only a failure with no settled plan replaces the screen with the error state.
+ */
+export function deriveCodingPlanDetailState({
+  isPending,
+  isError,
+  subscriptionId,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  subscriptionId: string | undefined;
+  data: CodingPlanDetail | undefined;
+}>): CodingPlanDetailState {
+  if (subscriptionId === undefined || subscriptionId.length === 0) {
+    return { kind: 'empty' };
+  }
+  if (data !== undefined) {
+    return { kind: 'ready', subscription: data, stale: isError };
+  }
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  return { kind: 'error' };
+}
+
+/** The quota section's one content state: loading, error, empty, or windows. */
+export type CodingPlanUsageState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty'; readonly stale: boolean }
+  | {
+      readonly kind: 'windows';
+      readonly windows: readonly CodingPlanQuotaWindow[];
+      readonly fetchedAt: string;
+      readonly stale: boolean;
+    };
+
+/** Derive the quota section's state from `codingPlans.getUsage`. */
+export function deriveCodingPlanUsageState({
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanUsage | undefined;
+}>): CodingPlanUsageState {
+  if (data !== undefined) {
+    const windows = data.subscription.windows;
+    if (windows.length === 0) {
+      return { kind: 'empty', stale: isError };
+    }
+    return { kind: 'windows', windows, fetchedAt: data.fetchedAt, stale: isError };
+  }
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  return { kind: 'error' };
+}
+
+/** The billing-history section's one content state: loading, error, empty, or entries. */
+export type CodingPlanBillingHistoryState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty'; readonly stale: boolean }
+  | {
+      readonly kind: 'entries';
+      readonly entries: readonly CodingPlanBillingEntry[];
+      readonly hasMore: boolean;
+      readonly stale: boolean;
+    };
+
+/** Derive the billing-history section's state from its loaded pages. */
+export function deriveCodingPlanBillingHistoryState({
+  isPending,
+  isError,
+  pages,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  pages: readonly CodingPlanBillingHistory[] | undefined;
+}>): CodingPlanBillingHistoryState {
+  if (pages !== undefined) {
+    const entries = pages
+      .flatMap(page => page.entries)
+      .filter((entry): entry is CodingPlanBillingEntry => entry.kind === 'credits');
+    if (entries.length === 0) {
+      return { kind: 'empty', stale: isError };
+    }
+    return {
+      kind: 'entries',
+      entries,
+      hasMore: pages.at(-1)?.hasMore === true,
+      stale: isError,
+    };
+  }
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  return { kind: 'error' };
 }

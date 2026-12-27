@@ -208,6 +208,34 @@ describe('first-party proof nonce answers', () => {
     );
   });
 
+  it('logs nonce challenges as info without a refusal warning or the proof value', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stale = await issueDpopNonce(EXPAND, NOW - 4 * DPOP_NONCE_BUCKET_SECONDS);
+    const staleRequest = await proofRequest(stale);
+    const strictRequest = await proofRequest();
+    const staleToken = staleRequest.headers.get('DPoP') ?? '';
+    const strictToken = strictRequest.headers.get('DPoP') ?? '';
+    await expectUseNonce(await firstPartyProof(staleRequest, TOKEN_URL, read(ON_EXPAND)));
+    await expectUseNonce(await firstPartyProof(strictRequest, TOKEN_URL, read(ON_STRICT)));
+
+    const lines = info.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown);
+    expect(lines).toContainEqual({
+      event: 'uts.dpop.nonce_challenge',
+      reason: 'invalid nonce',
+      path: '/token',
+    });
+    expect(lines).toContainEqual({
+      event: 'uts.dpop.nonce_challenge',
+      reason: 'missing nonce',
+      path: '/token',
+    });
+    expect(warn).not.toHaveBeenCalled();
+    const logged = info.mock.calls.flat().join('\n');
+    expect(logged).not.toContain(staleToken);
+    expect(logged).not.toContain(strictToken);
+  });
+
   it('answers 400 use_dpop_nonce for a proof without a nonce in strict mode only', async () => {
     await expectUseNonce(await firstPartyProof(await proofRequest(), TOKEN_URL, read(ON_STRICT)));
     const admitted = await firstPartyProof(await proofRequest(), TOKEN_URL, read(ON_EXPAND));

@@ -67,152 +67,135 @@ async function pruneExpiredBriefingSnapshots(iso: string): Promise<void> {
 export async function sweepAgentBriefings(now = new Date()) {
   const iso = now.toISOString();
   const expiredDeadline = new Date(now.getTime() - RUNNING_EXPIRY_GRACE_MS).toISOString();
-  const due = await db
-    .select({ userId: agent_briefing_preferences.kilo_user_id })
-    .from(agent_briefing_preferences)
-    .where(lte(agent_briefing_preferences.next_run_at, iso))
-    .orderBy(asc(agent_briefing_preferences.next_run_at))
-    .limit(100);
-  let captured = 0;
-  if (due.length > 0) {
-    captured = await db.transaction(async tx => {
-      const dueIds = due.map(candidate => candidate.userId);
-      const preferences = await tx
-        .select()
-        .from(agent_briefing_preferences)
-        .where(
-          and(
-            inArray(agent_briefing_preferences.kilo_user_id, dueIds),
-            lte(agent_briefing_preferences.next_run_at, iso)
-          )
+  let scheduledUsers = 0;
+  const captured = await db.transaction(async tx => {
+    const preferences = await tx
+      .select()
+      .from(agent_briefing_preferences)
+      .where(lte(agent_briefing_preferences.next_run_at, iso))
+      .orderBy(
+        asc(agent_briefing_preferences.next_run_at),
+        asc(agent_briefing_preferences.kilo_user_id)
+      )
+      .limit(100)
+      .for('update', { skipLocked: true });
+    scheduledUsers = preferences.length;
+    if (!preferences.length) return 0;
+    const userIds = preferences.map(preference => preference.kilo_user_id);
+    const enabled = await tx
+      .select()
+      .from(agent_briefing_context_preferences)
+      .where(
+        and(
+          inArray(agent_briefing_context_preferences.kilo_user_id, userIds),
+          eq(agent_briefing_context_preferences.enabled, true)
         )
-        .orderBy(
-          asc(agent_briefing_preferences.next_run_at),
-          asc(agent_briefing_preferences.kilo_user_id)
-        )
-        .for('update', { skipLocked: true });
-      if (!preferences.length) return 0;
-      const userIds = preferences.map(preference => preference.kilo_user_id);
-      const enabled = await tx
-        .select()
-        .from(agent_briefing_context_preferences)
-        .where(
-          and(
-            inArray(agent_briefing_context_preferences.kilo_user_id, userIds),
-            eq(agent_briefing_context_preferences.enabled, true)
-          )
-        )
-        .for('share');
-      const contextsByUser = await briefingContextsByUsers(
-        userIds,
-        tx as unknown as Parameters<typeof briefingContextsByUsers>[1]
-      );
-      const scheduled = new Map(
-        preferences.map(preference => {
-          const window = latestScheduledBriefingWindow(preference, now);
-          const captureThrough = new Date(
-            Math.min(now.getTime(), Date.parse(window.morningEndAt))
-          ).toISOString();
-          return [
-            preference.kilo_user_id,
-            {
-              preference,
-              window,
-              captureThrough,
-              expired: Date.parse(window.morningEndAt) <= now.getTime(),
-            },
-          ] as const;
-        })
-      );
-      const candidates = enabled.flatMap(setting => {
-        const schedule = scheduled.get(setting.kilo_user_id);
-        if (!schedule) return [];
-        const contexts = contextsByUser.get(setting.kilo_user_id) ?? [];
-        if (
-          !contexts.some(
-            context =>
-              context.id === setting.context_key &&
-              context.organizationId === setting.organization_id
-          )
-        )
-          return [];
-        return [{ setting, ...schedule }];
-      });
-      const evidence = await collectBriefingSnapshots(
-        candidates.map(candidate => ({
-          userId: candidate.preference.kilo_user_id,
-          organizationId: candidate.setting.organization_id,
-          nightStartAt: candidate.window.nightStartAt,
-          cutoffAt: candidate.captureThrough,
-        })),
-        tx as unknown as Parameters<typeof collectBriefingSnapshots>[1]
-      );
-      const values = candidates.map(candidate => {
-        const { preference, window, expired, setting } = candidate;
-        const facts =
-          evidence.get(briefingSnapshotKey(preference.kilo_user_id, setting.organization_id)) ??
-          buildBriefingSnapshot([]);
-        const active = briefingHasActivity(facts.scorecard);
-        const pending = active && !expired;
-        return {
-          kilo_user_id: preference.kilo_user_id,
-          context_key: setting.context_key,
-          organization_id: setting.organization_id,
-          timezone: preference.timezone,
-          language: preference.language,
-          local_date: window.localDate,
-          night_start_at: window.nightStartAt,
-          cutoff_at: window.cutoffAt,
-          morning_end_at: window.morningEndAt,
-          captured_at: iso,
-          published_at: iso,
-          facts,
-          expires_at: new Date(now.getTime() + 30 * 86400_000).toISOString(),
-          job_due_at: pending ? iso : null,
-          summary: {
-            ...emptySummary,
-            status: pending ? 'pending' : 'unavailable',
-            model: setting.model,
-            ...(expired && active ? { error: 'not_admitted', finishedAt: iso } : {}),
-            authorization: {
-              model: setting.model,
-              maxSpendMicrodollars: setting.max_spend_microdollars,
-              maxDurationSeconds: setting.max_duration_seconds,
-            },
+      )
+      .for('share');
+    const contextsByUser = await briefingContextsByUsers(
+      userIds,
+      tx as unknown as Parameters<typeof briefingContextsByUsers>[1]
+    );
+    const scheduled = new Map(
+      preferences.map(preference => {
+        const window = latestScheduledBriefingWindow(preference, now);
+        const captureThrough = new Date(
+          Math.min(now.getTime(), Date.parse(window.morningEndAt))
+        ).toISOString();
+        return [
+          preference.kilo_user_id,
+          {
+            preference,
+            window,
+            captureThrough,
+            expired: Date.parse(window.morningEndAt) <= now.getTime(),
           },
-        } satisfies typeof agent_briefing_snapshots.$inferInsert;
-      });
-      let count = 0;
-      if (values.length > 0) {
-        const inserted = await tx
-          .insert(agent_briefing_snapshots)
-          .values(values)
-          .onConflictDoNothing()
-          .returning({ id: agent_briefing_snapshots.id });
-        count = inserted.length;
-      }
-      const nextRuns = preferences.map(preference => ({
-        userId: preference.kilo_user_id,
-        nextRunAt: nextBriefingTime(
-          preference.morning_start,
-          preference.timezone,
-          now
-        ).toISOString(),
-      }));
-      await tx
-        .update(agent_briefing_preferences)
-        .set({
-          next_run_at: sql`CASE ${agent_briefing_preferences.kilo_user_id} ${sql.join(
-            nextRuns.map(
-              nextRun => sql`WHEN ${nextRun.userId} THEN ${nextRun.nextRunAt}::timestamptz`
-            ),
-            sql` `
-          )} ELSE ${agent_briefing_preferences.next_run_at} END`,
-        })
-        .where(inArray(agent_briefing_preferences.kilo_user_id, userIds));
-      return count;
+        ] as const;
+      })
+    );
+    const candidates = enabled.flatMap(setting => {
+      const schedule = scheduled.get(setting.kilo_user_id);
+      if (!schedule) return [];
+      const contexts = contextsByUser.get(setting.kilo_user_id) ?? [];
+      if (
+        !contexts.some(
+          context =>
+            context.id === setting.context_key && context.organizationId === setting.organization_id
+        )
+      )
+        return [];
+      return [{ setting, ...schedule }];
     });
-  }
+    const evidence = await collectBriefingSnapshots(
+      candidates.map(candidate => ({
+        userId: candidate.preference.kilo_user_id,
+        organizationId: candidate.setting.organization_id,
+        nightStartAt: candidate.window.nightStartAt,
+        cutoffAt: candidate.captureThrough,
+      })),
+      tx as unknown as Parameters<typeof collectBriefingSnapshots>[1]
+    );
+    const values = candidates.map(candidate => {
+      const { preference, window, expired, setting } = candidate;
+      const facts =
+        evidence.get(briefingSnapshotKey(preference.kilo_user_id, setting.organization_id)) ??
+        buildBriefingSnapshot([]);
+      const active = briefingHasActivity(facts.scorecard);
+      const pending = active && !expired;
+      return {
+        kilo_user_id: preference.kilo_user_id,
+        context_key: setting.context_key,
+        organization_id: setting.organization_id,
+        timezone: preference.timezone,
+        language: preference.language,
+        local_date: window.localDate,
+        night_start_at: window.nightStartAt,
+        cutoff_at: window.cutoffAt,
+        morning_end_at: window.morningEndAt,
+        captured_at: iso,
+        published_at: iso,
+        facts,
+        expires_at: new Date(now.getTime() + 30 * 86400_000).toISOString(),
+        job_due_at: pending ? iso : null,
+        summary: {
+          ...emptySummary,
+          status: pending ? 'pending' : 'unavailable',
+          model: setting.model,
+          ...(expired && active ? { error: 'not_admitted', finishedAt: iso } : {}),
+          authorization: {
+            model: setting.model,
+            maxSpendMicrodollars: setting.max_spend_microdollars,
+            maxDurationSeconds: setting.max_duration_seconds,
+          },
+        },
+      } satisfies typeof agent_briefing_snapshots.$inferInsert;
+    });
+    let count = 0;
+    if (values.length > 0) {
+      const inserted = await tx
+        .insert(agent_briefing_snapshots)
+        .values(values)
+        .onConflictDoNothing()
+        .returning({ id: agent_briefing_snapshots.id });
+      count = inserted.length;
+    }
+    const nextRuns = preferences.map(preference => ({
+      userId: preference.kilo_user_id,
+      nextRunAt: nextBriefingTime(preference.morning_start, preference.timezone, now).toISOString(),
+    }));
+    await tx
+      .update(agent_briefing_preferences)
+      .set({
+        next_run_at: sql`CASE ${agent_briefing_preferences.kilo_user_id} ${sql.join(
+          nextRuns.map(
+            nextRun => sql`WHEN ${nextRun.userId} THEN ${nextRun.nextRunAt}::timestamptz`
+          ),
+          sql` `
+        )} ELSE ${agent_briefing_preferences.next_run_at} END`,
+      })
+      .where(inArray(agent_briefing_preferences.kilo_user_id, userIds));
+    return count;
+  });
   await db
     .update(agent_briefing_snapshots)
     .set({
@@ -368,7 +351,7 @@ export async function sweepAgentBriefings(now = new Date()) {
     }
   }
   await pruneExpiredBriefingSnapshots(iso);
-  return { scheduledUsers: due.length, capturedReports: captured };
+  return { scheduledUsers, capturedReports: captured };
 }
 
 export async function generatePendingAgentBriefings() {

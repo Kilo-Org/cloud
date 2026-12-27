@@ -6091,6 +6091,108 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
       replayed: true,
     });
   });
+
+  it('bounds a stalled initial admission, retains ownership, and reconciles a late commit under the same key without a duplicate admission', async () => {
+    vi.useFakeTimers();
+    try {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'admitted',
+        row: makeLedgerRow(),
+      });
+      getPgDbMock.mockReturnValue(makeDb([[{ email: 'test@example.com' }]]));
+      const dispatched = Promise.withResolvers<void>();
+      const hung = Promise.withResolvers<SessionMessageAdmissionResult>();
+      const createSessionWithInitialAdmission = vi.fn(() => {
+        dispatched.resolve();
+        return hung.promise;
+      });
+      const getMessageResult = vi.fn().mockResolvedValue({
+        type: 'message-not-found',
+      } satisfies MessageResultRPCResponse);
+      const doStub = makeDoStub({ createSessionWithInitialAdmission, getMessageResult });
+      const ctx = makeContext(doStub);
+
+      let firstSettled = false;
+      const first = runCreate(ctx).then(
+        value => {
+          firstSettled = true;
+          return { status: 'fulfilled' as const, value };
+        },
+        error => {
+          firstSettled = true;
+          return { status: 'rejected' as const, error };
+        }
+      );
+
+      await dispatched.promise;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(firstSettled).toBe(false);
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(first).resolves.toMatchObject({
+        status: 'rejected',
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Initial session admission could not be confirmed',
+          cause: expect.objectContaining({ retryable: false }),
+        },
+      });
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), { rowId: ROW_ID });
+      expect(settleOperationMock).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      // The already-dispatched admission commits after the caller timed out.
+      hung.resolve({
+        success: true,
+        outcome: 'queued',
+        messageId: INITIAL_MESSAGE_ID,
+        compatibilityDelivery: 'queued',
+      });
+      getMessageResult.mockResolvedValue({
+        type: 'found',
+        result: {
+          messageId: INITIAL_MESSAGE_ID,
+          status: 'queued',
+          createdAt: 1,
+          cloudAgentSessionId: SANDBOX_SESSION_ID,
+        },
+      } satisfies MessageResultRPCResponse);
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'duplicate_reconcile_pending',
+        row: makeLedgerRow({
+          status: 'reconcile_pending',
+          canonical_result: {
+            cloudAgentSessionId: SANDBOX_SESSION_ID,
+            kiloSessionId: KILO_SESSION_ID,
+            initialMessageId: INITIAL_MESSAGE_ID,
+          },
+        }),
+      });
+      getPgDbMock.mockReturnValue(
+        makeDb([[{ sessionId: KILO_SESSION_ID }], [{ email: 'test@example.com' }]])
+      );
+
+      await expect(runCreate(ctx)).resolves.toEqual({
+        cloudAgentSessionId: SANDBOX_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        replayed: true,
+      });
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(getMessageResult).toHaveBeenCalledWith(INITIAL_MESSAGE_ID);
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(settleOperationMock).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ rowId: ROW_ID, status: 'completed', outcomeCode: 'ok' })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('createSessionWithLedger worktree and ownership reconciliation', () => {

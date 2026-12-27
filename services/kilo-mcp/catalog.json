@@ -2033,6 +2033,44 @@
     ],
     "searchBlob": "agentProfiles.get Fetch a single agent profile's full details by ID, scoped to the current user or an organization. agentprofiles get profileid organizationid profileId organizationId"
   },
+  "agentProfiles.instruction": {
+    "path": "agentProfiles.instruction",
+    "kind": "query",
+    "summary": "Returns one instruction (rules) file with its full content by instruction ID, including its name and enabled flag, scoped to the current user or an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "instructionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "profileId",
+        "instructionId"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "instruction",
+      "profileid",
+      "organizationid",
+      "instructionid"
+    ],
+    "searchBlob": "agentProfiles.instruction Returns one instruction (rules) file with its full content by instruction ID, including its name and enabled flag, scoped to the current user or an organization. agentprofiles instruction profileid organizationid instructionid profileId organizationId instructionId"
+  },
   "agentProfiles.instructions": {
     "path": "agentProfiles.instructions",
     "kind": "query",
@@ -2063,6 +2101,37 @@
       "organizationid"
     ],
     "searchBlob": "agentProfiles.instructions Returns the profile's instruction (rules) files: name, content, and enabled flag, ordered by name, optionally scoped to an organization. agentprofiles instructions profileid organizationid profileId organizationId"
+  },
+  "agentProfiles.instructionsMetadata": {
+    "path": "agentProfiles.instructionsMetadata",
+    "kind": "query",
+    "summary": "Lists an agent profile's instruction (rules) files by name with only metadata (ID, name, enabled flag, and timestamps), never file contents, optionally scoped to an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "profileId"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "instructionsmetadata",
+      "profileid",
+      "organizationid"
+    ],
+    "searchBlob": "agentProfiles.instructionsMetadata Lists an agent profile's instruction (rules) files by name with only metadata (ID, name, enabled flag, and timestamps), never file contents, optionally scoped to an organization. agentprofiles instructionsmetadata profileid organizationid profileId organizationId"
   },
   "agentProfiles.kiloCommands": {
     "path": "agentProfiles.kiloCommands",

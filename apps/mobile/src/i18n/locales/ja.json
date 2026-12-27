@@ -543,6 +543,10 @@
       "chat": "チャット",
       "notifications": "通知",
       "integrations": "連携"
+    },
+    "personalAccessTokens": {
+      "title": "パーソナルアクセストークン",
+      "rowSubtitle": "kilo.aiのパーソナルアクセストークンページを開きます"
     }
   },
   "preferences": {
@@ -5158,7 +5162,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "エンタープライズ機能",
-    "enterpriseOnly": "プロバイダーとモデルは Enterprise プランで利用できます。",
     "readOnly": "これらの設定を変更できるのは組織のオーナーと管理者のみです。",
     "loadError": "プロバイダーとモデルを読み込めませんでした",
     "tabModels": "モデル",
@@ -5192,7 +5195,15 @@
       "eu": "欧州連合",
       "au": "オーストラリア",
       "jp": "日本"
-    }
+    },
+    "autoRouting": "自動ルーティング",
+    "autoRoutingDescription": "Efficient と Frontier で Kilo がモデルを選ぶ方法を選択し、この組織のカスタムルーターを管理します。",
+    "autoRoutingReadOnly": "自動ルーティング設定を変更できるのは、組織のオーナー、管理者、請求管理者のみです。ここで表示できます。",
+    "autoRoutingModeTitle": "プラットフォームのルーティングモード",
+    "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
+    "customRoutersTitle": "カスタムルーター",
+    "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
+    "openAutoRouting": "自動ルーティングを開く"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

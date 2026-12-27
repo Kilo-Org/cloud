@@ -54,7 +54,7 @@ function isTripleQuote(source, index) {
   return source[index] === '"' && source[index + 1] === '"' && source[index + 2] === '"';
 }
 
-function stripKotlinCommentsAndLiterals(source) {
+export function stripKotlinCommentsAndLiterals(source) {
   const chars = source.split('');
   const mask = (start, end, filler = ' ') => maskRange(chars, source, start, end, filler);
 
@@ -150,7 +150,7 @@ function stripKotlinCommentsAndLiterals(source) {
   return chars.join('');
 }
 
-function matchingOpen(code, closeIndex) {
+export function matchingOpen(code, closeIndex) {
   const stack = [code[closeIndex]];
   for (let index = closeIndex - 1; index >= 0; index--) {
     const char = code[index];

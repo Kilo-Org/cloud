@@ -545,6 +545,10 @@
       "chat": "razgovor",
       "notifications": "obavijesti",
       "integrations": "integracije"
+    },
+    "personalAccessTokens": {
+      "title": "Osobni pristupni tokeni",
+      "rowSubtitle": "Otvara stranicu osobnih pristupnih tokena na kilo.ai"
     }
   },
   "preferences": {
@@ -5339,7 +5343,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Značajka za poduzeća",
-    "enterpriseOnly": "Pružatelji i modeli dostupni su na planu Enterprise.",
     "readOnly": "Samo vlasnici i administratori organizacije mogu mijenjati ove postavke.",
     "loadError": "Nije moguće učitati pružatelje i modele.",
     "tabModels": "Modeli",
@@ -5373,7 +5376,15 @@
       "eu": "Europska unija",
       "au": "Australija",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Automatsko usmjeravanje",
+    "autoRoutingDescription": "Odaberite kako Kilo odabire modele za Efficient i Frontier te upravljajte prilagođenim usmjerivačima za ovu organizaciju.",
+    "autoRoutingReadOnly": "Samo vlasnici, administratori i voditelji naplate organizacije mogu mijenjati postavke automatskog usmjeravanja. Ovdje ih možete pregledati.",
+    "autoRoutingModeTitle": "Način usmjeravanja platforme",
+    "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
+    "customRoutersTitle": "Prilagođeni usmjerivači",
+    "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
+    "openAutoRouting": "Otvori automatsko usmjeravanje"
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

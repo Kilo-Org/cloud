@@ -32,6 +32,7 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
+  amrSatisfiesSso,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
@@ -175,13 +176,21 @@ async function mintWebTicket(
     deviceSessionId?: string;
     subscriptionOnly?: boolean;
     relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+    relayGrantSsoAuthenticated?: boolean;
+    relayGrantSsoOrganizationId?: string;
     /** Epoch-ms when the caller's shared upstream budget started. */
     budgetStartedAt?: number;
     /** Shared upstream budget for the mint and its body read. */
     budgetMs?: number;
   } = {}
 ) {
-  const { browser, subscriptionOnly = false, relayGrant } = lane;
+  const {
+    browser,
+    subscriptionOnly = false,
+    relayGrant,
+    relayGrantSsoAuthenticated,
+    relayGrantSsoOrganizationId,
+  } = lane;
   const workerUrl = sessionIngestWorkerUrl();
   const budgetMs = lane.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const budgetStartedAt = lane.budgetStartedAt ?? Date.now();
@@ -208,6 +217,13 @@ async function mintWebTicket(
             ? Math.min(60 * 60, Math.max(1, relayGrant.expiresAt - Math.floor(Date.now() / 1000)))
             : 60 * 60,
           ...(relayGrant && { relayGrant }),
+          ...(relayGrant &&
+            relayGrantSsoAuthenticated === true && { relayGrantSsoAuthenticated: true }),
+          ...(relayGrant &&
+            relayGrantSsoAuthenticated === true &&
+            relayGrantSsoOrganizationId !== undefined && {
+              relayGrantSsoOrganizationId,
+            }),
           ...(!relayGrant && lane.deviceSessionId ? { deviceSessionId: lane.deviceSessionId } : {}),
         })
       : scoped.token;
@@ -653,17 +669,35 @@ async function mintRelayTicket(
   if (ctx.userBearerFamily === 'uts' && relayGrant === undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });
   }
+  const relayGrantSsoAuthenticated =
+    ctx.utsInteractiveSso !== undefined && amrSatisfiesSso(ctx.utsInteractiveSso.amr);
+  const relayGrantSsoOrganizationId =
+    relayGrantSsoAuthenticated && ctx.utsInteractiveSso?.ssoOrganizationId !== undefined
+      ? ctx.utsInteractiveSso.ssoOrganizationId
+      : undefined;
   // A read-only UTS caller gets a ticket whose socket may subscribe but never command.
   const budget = { budgetStartedAt, budgetMs };
   if (ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead) {
-    return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant, ...budget });
+    return mintWebTicket(ctx.user.id, {
+      subscriptionOnly: true,
+      relayGrant,
+      relayGrantSsoAuthenticated,
+      relayGrantSsoOrganizationId,
+      ...budget,
+    });
   }
   const selected = ctx.interactiveUtsBrowser;
   return mintWebTicket(
     ctx.user.id,
     selected
       ? { browser: ctx, ...budget }
-      : { relayGrant, deviceSessionId: ctx.deviceSessionId, ...budget }
+      : {
+          relayGrant,
+          relayGrantSsoAuthenticated,
+          relayGrantSsoOrganizationId,
+          deviceSessionId: ctx.deviceSessionId,
+          ...budget,
+        }
   );
 }
 

@@ -544,6 +544,10 @@
       "chat": "biseda",
       "notifications": "njoftimet",
       "integrations": "integrimet"
+    },
+    "personalAccessTokens": {
+      "title": "Tokenat e aksesit personal",
+      "rowSubtitle": "Hap faqen e tokenave të aksesit personal në kilo.ai"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Veçori e ndërmarrjes",
-    "enterpriseOnly": "Ofruesit dhe modelet janë të disponueshëm në planin Enterprise.",
     "readOnly": "Vetëm pronarët dhe administratorët e organizatës mund t'i ndryshojnë këto cilësime.",
     "loadError": "Ofruesit dhe modelet nuk u ngarkuan dot",
     "tabModels": "Modelet",
@@ -5279,7 +5282,15 @@
       "eu": "Bashkimi Europian",
       "au": "Australi",
       "jp": "Japoni"
-    }
+    },
+    "autoRouting": "Rrugëzim automatik",
+    "autoRoutingDescription": "Zgjidhni si Kilo zgjedh modelet për Efficient dhe Frontier, dhe menaxhoni rrugëzuesit e personalizuar për këtë organizatë.",
+    "autoRoutingReadOnly": "Vetëm pronarët, administratorët dhe menaxherët e faturimit të organizatës mund t'i ndryshojnë cilësimet e rrugëzimit automatik. Mund t'i shikoni këtu.",
+    "autoRoutingModeTitle": "Mënyra e rrugëzimit të platformës",
+    "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
+    "customRoutersTitle": "Rrugëzues të personalizuar",
+    "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
+    "openAutoRouting": "Hap Rrugëzimin automatik"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

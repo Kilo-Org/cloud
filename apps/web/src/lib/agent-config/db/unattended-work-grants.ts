@@ -289,7 +289,14 @@ export function workGrantEnrollment(
       : process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
   if (selector !== 'uts') return undefined;
 
-  return async (target, tx) => {
+  let cachedSetupAndCredential:
+    | Promise<{
+        setup: NonNullable<ReturnType<typeof existingBrowserSessionSetup>>;
+        credential: NonNullable<ReturnType<typeof decodeBrowserSessionCookie>>;
+      }>
+    | undefined;
+
+  const resolveSetupAndCredential = async (tx?: DrizzleTransaction) => {
     const cookie = ctx.headersList?.get('cookie');
     if (!cookie || ctx.interactiveUtsBrowser !== true || !ctx.webSessionPepper)
       throw unauthorized();
@@ -311,6 +318,13 @@ export function workGrantEnrollment(
     if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
       throw unauthorized();
     }
+    return { setup, credential };
+  };
+
+  return async (target, tx) => {
+    const { setup, credential } = tx
+      ? await resolveSetupAndCredential(tx)
+      : await (cachedSetupAndCredential ??= resolveSetupAndCredential());
     const result = await setup.client.createWorkflowGrant(credential.handle, {
       purpose,
       scopes: utsWorkGrantScopesForPurpose(purpose),

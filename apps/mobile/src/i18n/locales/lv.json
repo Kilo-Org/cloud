@@ -545,6 +545,10 @@
       "chat": "tērzēšana",
       "notifications": "paziņojumi",
       "integrations": "integrācijas"
+    },
+    "personalAccessTokens": {
+      "title": "Personīgās piekļuves pilnvaras",
+      "rowSubtitle": "Atver personīgo piekļuves pilnvaru lapu vietnē kilo.ai"
     }
   },
   "preferences": {
@@ -5339,7 +5343,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Uzņēmuma funkcija",
-    "enterpriseOnly": "Nodrošinātāji un modeļi ir pieejami Enterprise plānā.",
     "readOnly": "Šos iestatījumus var mainīt tikai organizācijas īpašnieki un administratori.",
     "loadError": "Neizdevās ielādēt nodrošinātājus un modeļus",
     "tabModels": "Modeļi",
@@ -5373,7 +5376,15 @@
       "eu": "Eiropas Savienība",
       "au": "Austrālija",
       "jp": "Japāna"
-    }
+    },
+    "autoRouting": "Automātiskā maršrutēšana",
+    "autoRoutingDescription": "Izvēlieties, kā Kilo atlasa modeļus režīmiem Efficient un Frontier, un pārvaldiet šīs organizācijas pielāgotos maršrutētājus.",
+    "autoRoutingReadOnly": "Tikai organizācijas īpašnieki, administratori un norēķinu pārvaldnieki var mainīt automātiskās maršrutēšanas iestatījumus. Jūs varat tos skatīt šeit.",
+    "autoRoutingModeTitle": "Platformas maršrutēšanas režīms",
+    "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
+    "customRoutersTitle": "Pielāgotie maršrutētāji",
+    "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

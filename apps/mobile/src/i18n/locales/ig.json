@@ -543,6 +543,10 @@
       "chat": "nkata",
       "notifications": "ọkwa",
       "integrations": "njikọ"
+    },
+    "personalAccessTokens": {
+      "title": "Token nnweta nkeonwe",
+      "rowSubtitle": "Na-emeghe ibe token nnweta nkeonwe na kilo.ai"
     }
   },
   "preferences": {
@@ -5163,7 +5167,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Atụmatụ ụlọ ọrụ",
-    "enterpriseOnly": "Ndị na-enye ọrụ na ihe nlere dị na atụmatụ Enterprise.",
     "readOnly": "Naanị ndị nwe nzukọ na ndị nchịkwa nwere ike ịgbanwe ntọala ndị a.",
     "loadError": "Enweghị ike ibudata ndị na-enye ọrụ na ihe nlere",
     "tabModels": "Ihe nlere",
@@ -5197,7 +5200,15 @@
       "eu": "Njikọ Yurop",
       "au": "Ostralịa",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Ntụgharị ụzọ akpaaka",
+    "autoRoutingDescription": "Họrọ ka Kilo si ahọpụta ihe nlere maka Efficient na Frontier, ma jikwaa rọta ahaziri ahazi maka nzukọ a.",
+    "autoRoutingReadOnly": "Naanị ndị nwe nzukọ, ndị nchịkwa, na ndị njikwa ụgwọ nwere ike ịgbanwe ntọala ntụgharị ụzọ akpaaka. Ị nwere ike ịhụ ha ebe a.",
+    "autoRoutingModeTitle": "Ụdị ntụgharị ụzọ ikpo okwu",
+    "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
+    "customRoutersTitle": "Rọta ahaziri ahazi",
+    "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

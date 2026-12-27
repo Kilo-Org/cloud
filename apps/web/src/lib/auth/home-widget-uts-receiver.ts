@@ -191,21 +191,19 @@ export async function authenticateUtsHomeWidget(
     // The grant carries the organization the member picked at sign-in. Read it through the same
     // effective-membership rule UTS uses to offer that organization, so a role inherited from a
     // live parent accepts exactly where the picker offered it, and a lost role still denies.
-    // The user, membership, and SSO policy reads are independent, so overlap them.
-    const [user, memberships, sso] = await Promise.all([
-      db.query.kilocode_users.findFirst({
-        columns: { blocked_at: true, blocked_reason: true, google_user_email: true },
-        where: eq(kilocode_users.id, userId),
-      }),
+    // The user and domain authority, membership, and SSO policy reads are independent, so
+    // overlap them.
+    const [loaded, memberships, sso] = await Promise.all([
+      loadWidgetUtsUser(userId),
       loadEffectiveMembershipRows(userId, organizationId),
       resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase()),
     ]);
-    if (!user || isBlockedAccount(user)) {
+    if (!loaded || isBlockedAccount(loaded.user)) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
     if (!admitsSsoPolicy(sso, proof)) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    await enforceAccountDomainEligibility(user);
+    await enforceAccountDomainEligibility(loaded.user, loaded.ssoAuthority);
   } else {
     // A personal widget still answers to the account domain's sign-in policy:
     // a domain that became SSO-required refuses a non-SSO personal token, and

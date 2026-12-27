@@ -37,7 +37,6 @@ describe('functions', () => {
     );
     expect(result.rows).toEqual([
       { routine: 'anonymous_writer', grantee: 'uts_app' },
-      { routine: 'bind_org_bot_keys_service_account', grantee: 'uts_app' },
       { routine: 'clear_credential_recovery', grantee: 'uts_kid_revoker' },
       { routine: 'email_start_play_budget_day_valid', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
@@ -69,7 +68,7 @@ describe('functions', () => {
       `SELECT p.oid::regprocedure::text AS routine
        FROM pg_proc p
        WHERE p.pronamespace = 'uts'::regnamespace
-       ORDER BY 1`
+       ORDER BY p.oid::regprocedure::text COLLATE "C"`
     );
     expect(result.rows.map(row => row.routine)).toEqual([
       'uts.account_of_email(text)',
@@ -79,7 +78,6 @@ describe('functions', () => {
       'uts.audit_partition_maintenance_at(timestamp with time zone,integer)',
       'uts.audit_partition_unrelayed_query(text)',
       'uts.authority_effect_digest(text,jsonb)',
-      'uts.bind_org_bot_keys_service_account(uuid,text)',
       'uts.check_credential_lifecycle_evidence()',
       'uts.check_sandbox_end_transition()',
       'uts.check_sandbox_issue_not_retired()',
@@ -96,6 +94,7 @@ describe('functions', () => {
       'uts.check_worktree_retirement_binding()',
       'uts.clear_credential_recovery(text,text,uuid,bigint,text,text)',
       'uts.clear_deleted_pending_mailbox_move()',
+      'uts.clear_kept_bot_key_on_reflag()',
       'uts.deny_bot_runtime_reopening()',
       'uts.deny_live_bot_runtime_delete()',
       'uts.deny_live_workspace_grant_delete()',
@@ -187,8 +186,8 @@ describe('functions', () => {
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
       'uts.is_current_workos_relink(text,text)',
       'uts.is_resource_set(text[])',
-      'uts.is_scope_set(text[])',
       'uts.is_scope(text)',
+      'uts.is_scope_set(text[])',
       'uts.list_unbound_org_bot_key_orgs(uuid,integer)',
       'uts.lock_sandbox_session(text)',
       'uts.lock_subject(text)',

@@ -474,6 +474,10 @@
       "emptyTitle": "No sign-in methods",
       "emptyDescription": "Link a provider to sign in with it."
     },
+    "personalAccessTokens": {
+      "title": "Personal access tokens",
+      "rowSubtitle": "Opens the personal access tokens page on kilo.ai"
+    },
     "providerKeys": {
       "title": "Provider keys",
       "rowSubtitle": "Use your own provider billing",
@@ -5264,12 +5268,19 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise feature",
-    "enterpriseOnly": "Providers and models are available on the Enterprise plan.",
     "readOnly": "Only organization owners and admins can change these settings.",
     "loadError": "Providers and models couldn't load",
     "tabModels": "Models",
     "tabProviders": "Providers",
     "tabGateways": "Gateways",
+    "autoRouting": "Auto routing",
+    "autoRoutingDescription": "Choose how Kilo picks models for Efficient and Frontier, and manage custom routers for this organization.",
+    "autoRoutingReadOnly": "Only organization owners, admins, and billing managers can change auto routing settings. You can view them here.",
+    "autoRoutingModeTitle": "Platform routing mode",
+    "autoRoutingModeDescription": "Choose Best accuracy per dollar, Best accuracy, or Cheapest, or inherit each member's mode.",
+    "customRoutersTitle": "Custom routers",
+    "customRoutersDescription": "Route requests across a pool of models you choose, with entry status and benchmark progress.",
+    "openAutoRouting": "Open Auto routing",
     "modelsDescription": "Turn a model off to block it for every member. Models from allowed providers are on by default.",
     "modelsDeniedOnly": "Denied only",
     "modelsEmpty": "No models match this search.",

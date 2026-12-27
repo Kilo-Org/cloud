@@ -544,6 +544,10 @@
       "chat": "ਚੈਟ",
       "notifications": "ਸੂਚਨਾਵਾਂ",
       "integrations": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ"
+    },
+    "personalAccessTokens": {
+      "title": "ਪਰਸਨਲ ਐਕਸੈਸ ਟੋਕਨ",
+      "rowSubtitle": "kilo.ai 'ਤੇ ਪਰਸਨਲ ਐਕਸੈਸ ਟੋਕਨ ਪੰਨਾ ਖੋਲ੍ਹਦਾ ਹੈ"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "ਐਂਟਰਪ੍ਰਾਈਜ਼ ਵਿਸ਼ੇਸ਼ਤਾ",
-    "enterpriseOnly": "ਪ੍ਰਦਾਤੇ ਅਤੇ ਮਾਡਲ ਐਂਟਰਪ੍ਰਾਈਜ਼ ਪਲਾਨ 'ਤੇ ਉਪਲਬਧ ਹਨ।",
     "readOnly": "ਸਿਰਫ਼ ਸੰਗਠਨ ਦੇ ਮਾਲਕ ਅਤੇ ਐਡਮਿਨ ਹੀ ਇਹ ਸੈਟਿੰਗਾਂ ਬਦਲ ਸਕਦੇ ਹਨ।",
     "loadError": "ਪ੍ਰਦਾਤੇ ਅਤੇ ਮਾਡਲ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ",
     "tabModels": "ਮਾਡਲ",
@@ -5279,7 +5282,15 @@
       "eu": "ਯੂਰਪੀ ਸੰਘ",
       "au": "ਆਸਟ੍ਰੇਲੀਆ",
       "jp": "ਜਾਪਾਨ"
-    }
+    },
+    "autoRouting": "ਆਟੋ ਰੂਟਿੰਗ",
+    "autoRoutingDescription": "ਚੁਣੋ ਕਿ Kilo ਕਿਵੇਂ Efficient ਅਤੇ Frontier ਲਈ ਮਾਡਲ ਚੁਣਦਾ ਹੈ, ਅਤੇ ਇਸ ਸੰਗਠਨ ਲਈ ਕਸਟਮ ਰਾਊਟਰ ਪ੍ਰਬੰਧਿਤ ਕਰੋ।",
+    "autoRoutingReadOnly": "ਸਿਰਫ਼ ਸੰਗਠਨ ਦੇ ਮਾਲਕ, ਐਡਮਿਨ ਅਤੇ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਆਟੋ ਰੂਟਿੰਗ ਸੈਟਿੰਗਾਂ ਬਦਲ ਸਕਦੇ ਹਨ। ਤੁਸੀਂ ਇਹ ਇੱਥੇ ਦੇਖ ਸਕਦੇ ਹੋ।",
+    "autoRoutingModeTitle": "ਪਲੇਟਫਾਰਮ ਰੂਟਿੰਗ ਮੋਡ",
+    "autoRoutingModeDescription": "ਪ੍ਰਤੀ ਡਾਲਰ ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਜਾਂ ਸਭ ਤੋਂ ਸਸਤਾ ਚੁਣੋ, ਜਾਂ ਹਰ ਮੈਂਬਰ ਦਾ ਮੋਡ ਅਪਣਾਓ।",
+    "customRoutersTitle": "ਕਸਟਮ ਰਾਊਟਰ",
+    "customRoutersDescription": "ਤੁਹਾਡੇ ਚੁਣੇ ਮਾਡਲਾਂ ਦੇ ਪੂਲ ਵਿੱਚ ਬੇਨਤੀਆਂ ਰੂਟ ਕਰੋ, ਜਿਸ ਵਿੱਚ ਐਂਟਰੀ ਸਥਿਤੀ ਅਤੇ ਬੈਂਚਮਾਰਕ ਪ੍ਰਗਤੀ ਸ਼ਾਮਲ ਹੈ।",
+    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ"
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",

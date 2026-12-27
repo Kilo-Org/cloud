@@ -545,6 +545,10 @@
       "chat": "xat",
       "notifications": "notificacions",
       "integrations": "integracions"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens d'accés personal",
+      "rowSubtitle": "Obre la pàgina de tokens d'accés personal a kilo.ai"
     }
   },
   "preferences": {
@@ -5339,7 +5343,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funció per a empreses",
-    "enterpriseOnly": "Els proveïdors i els models estan disponibles al pla Enterprise.",
     "readOnly": "Només els propietaris i els administradors de l'organització poden canviar aquesta configuració.",
     "loadError": "No s'han pogut carregar els proveïdors i els models",
     "tabModels": "Models",
@@ -5373,7 +5376,15 @@
       "eu": "Unió Europea",
       "au": "Austràlia",
       "jp": "Japó"
-    }
+    },
+    "autoRouting": "Encaminament automàtic",
+    "autoRoutingDescription": "Tria com Kilo selecciona els models per a Efficient i Frontier, i gestiona els encaminadors personalitzats d'aquesta organització.",
+    "autoRoutingReadOnly": "Només els propietaris, els administradors i els gestors de facturació de l'organització poden canviar la configuració de l'encaminament automàtic. Aquí la pots veure.",
+    "autoRoutingModeTitle": "Mode d'encaminament de la plataforma",
+    "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
+    "customRoutersTitle": "Encaminadors personalitzats",
+    "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
+    "openAutoRouting": "Obre l'encaminament automàtic"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

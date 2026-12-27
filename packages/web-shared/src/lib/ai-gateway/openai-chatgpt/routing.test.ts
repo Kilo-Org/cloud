@@ -264,8 +264,12 @@ describe('getOpenAiChatGptByokModelIds', () => {
       ])
     ).resolves.toEqual(new Set(['openai/gpt-5-nano']));
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(USER_OWNER);
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano');
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano', {
+      partnerKeyVerified: true,
+    });
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('returns an empty set without reading eligibility when no candidate can use ChatGPT', async () => {
@@ -565,7 +569,9 @@ describe('latest-model aliases', () => {
     await expect(checkOpenAiChatGptByok(aliasInput(ALIAS))).resolves.toMatchObject({
       kind: 'provider',
     });
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna', {
+      partnerKeyVerified: true,
+    });
   });
 
   it.each(['~openai/gpt-oss-latest', '~anthropic/claude-sonnet-latest', '~openai/unknown-latest'])(
@@ -1177,7 +1183,9 @@ describe('checkOpenAiChatGptByok', () => {
       kind: 'unservable',
       reason: 'unsupported-api-kind',
     });
-    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna');
+    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna', {
+      partnerKeyVerified: true,
+    });
     jest.mocked(lookupOpenAiModelSupport).mockResolvedValue(false);
     await expect(checkOpenAiChatGptByok(input)).resolves.toBeNull();
     expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
@@ -1260,7 +1268,9 @@ describe('checkOpenAiChatGptByok', () => {
     jest.mocked(isOpenAiModelServed).mockResolvedValue(false);
 
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('keeps a `-pro` reasoning-mode slug off the delegated route', async () => {
@@ -1276,7 +1286,9 @@ describe('checkOpenAiChatGptByok', () => {
         })
       )
     ).resolves.toBeNull();
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('is not eligible when no connection is stored', async () => {

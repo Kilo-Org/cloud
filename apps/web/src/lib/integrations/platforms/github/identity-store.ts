@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { user_github_app_tokens } from '@kilocode/db/schema';
+import { user_github_app_tokens, user_github_forge_grants } from '@kilocode/db/schema';
 import {
   assertGitHubIdentityPrecondition,
   GitHubIdentityConflictError,
@@ -73,6 +73,17 @@ export async function storeGitHubIdentity(
       if (conflict) return conflict;
       if (existing && (await hasActiveGitHubDisconnectReservation(tx, existing.id))) {
         throw new GitHubIdentityConflictError();
+      }
+      if (existing) {
+        await tx
+          .update(user_github_forge_grants)
+          .set({ next_retire_attempt_at: sql`now()` })
+          .where(
+            and(
+              eq(user_github_forge_grants.authorization_id, existing.id),
+              eq(user_github_forge_grants.next_retire_attempt_at, sql`'infinity'::timestamptz`)
+            )
+          );
       }
       const replacement = {
         ...values,

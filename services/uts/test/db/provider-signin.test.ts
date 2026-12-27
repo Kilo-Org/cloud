@@ -1425,6 +1425,59 @@ describe('WorkOS SSO', () => {
     ).toEqual([{ status: 'revoked' }]);
   });
 
+  it('refuses a bound device renewal when the initiating session predates a subject revocation', async () => {
+    for (const cutoff of ['account', 'revocation'] as const) {
+      const accountId = await accountWithEmail(`revoked-${cutoff}-${randomUUID()}@${domain}`);
+      const subject = randomUUID();
+      await seedMethod(accountId, 'workos', subject, undefined, connection);
+      const initiating = await browserSession(accountId);
+      if (cutoff === 'account') {
+        await owner.query(
+          'UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1',
+          [accountId]
+        );
+      } else {
+        await owner.query(
+          `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+           VALUES ('subject', $1, clock_timestamp(), now() + interval '20 minutes')`,
+          [accountId]
+        );
+      }
+      const flow = (
+        await startFlow('workos', {
+          ssoDomain: domain,
+          returnTo: deviceRenewalReturnTo('/device', {
+            accountId,
+            sessionId: initiating.id,
+          }),
+        })
+      ).flow;
+      const sessionToken = token();
+      const result = await store.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(flow.state),
+        binderHash: sha256(flow.binder),
+        identity: {
+          subject,
+          email: `verified-${randomUUID()}@${domain}`,
+          emailProven: false,
+          workosConnectionId: connection,
+          workosOrganizationId: workosOrg,
+        },
+        currentSessionTokenHash: sha256(initiating.token),
+        sessionTokenHash: sha256(sessionToken),
+        network,
+      });
+      expect(result).toEqual({ outcome: 'invalid_state' });
+      expect(await sessionRow(sessionToken)).toBeUndefined();
+      const source = await owner.query('SELECT status FROM uts.browser_sessions WHERE id = $1', [
+        initiating.id,
+      ]);
+      expect(source.rows).toEqual([{ status: 'active' }]);
+    }
+  });
+
   it('answers a failed live authority read retryably and leaves the flow issued', async () => {
     const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
       orgs: authorityFixture.orgs,

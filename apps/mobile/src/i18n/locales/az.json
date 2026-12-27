@@ -544,6 +544,10 @@
       "chat": "Söhbət",
       "notifications": "Bildirişlər",
       "integrations": "İnteqrasiyalar"
+    },
+    "personalAccessTokens": {
+      "title": "Şəxsi giriş tokenləri",
+      "rowSubtitle": "kilo.ai saytında şəxsi giriş tokenləri səhifəsini açır"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise funksiyası",
-    "enterpriseOnly": "Provayderlər və modellər Enterprise planında əlçatandır.",
     "readOnly": "Bu ayarları yalnız təşkilat sahibləri və inzibatçılar dəyişə bilər.",
     "loadError": "Provayderlər və modellər yüklənmədi",
     "tabModels": "Modellər",
@@ -5279,7 +5282,15 @@
       "eu": "Avropa İttifaqı",
       "au": "Avstraliya",
       "jp": "Yaponiya"
-    }
+    },
+    "autoRouting": "Avtomatik yönləndirmə",
+    "autoRoutingDescription": "Kilo-nun Efficient və Frontier üçün modelləri necə seçdiyini müəyyənləşdirin və bu təşkilat üçün fərdi marşrutlaşdırıcıları idarə edin.",
+    "autoRoutingReadOnly": "Avtomatik yönləndirmə ayarlarını yalnız təşkilat sahibləri, inzibatçılar və hesablaşma menecerləri dəyişə bilər. Onları burada görə bilərsiniz.",
+    "autoRoutingModeTitle": "Platforma yönləndirmə rejimi",
+    "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
+    "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
+    "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
+    "openAutoRouting": "Avtomatik yönləndirməni aç"
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

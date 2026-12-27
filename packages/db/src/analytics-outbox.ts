@@ -17,9 +17,11 @@
  * mark from a sender whose claim was reclaimed and re-claimed is a no-op.
  *
  * `purgeExpired` enforces DEC-01 retention (delivered rows after 7 days,
- * failed rows after 30 days) and deletes expired `sandbox_v1` receipts without a live claim.
- * The ledger backstop settles other non-terminal ledger rows past
- * `expires_at` as `failed` with `outcome_code:
+ * failed rows after 30 days), deletes expired terminal ledger rows across all
+ * domains in bounded oldest-expired batches per terminal status (except
+ * generation-pinned session teardown rows), and deletes expired `sandbox_v1`
+ * receipts without a live claim. The ledger backstop settles other non-terminal
+ * ledger rows past `expires_at` as `failed` with `outcome_code:
  * 'expired_unsettled'` (operational residue, never a user outcome event).
  *
  * Delivery is at-least-once; duplicates are possible only in the crash window
@@ -30,25 +32,39 @@ import { and, eq, inArray, ne, not, or, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
 import {
-  GENERATION_PINNED_SESSION_DELETE_INTENTS,
+  DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_MAX_ATTEMPTS,
+  DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_PURGE_LIMIT,
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
+  outboxClaimFence,
+  outboxDeliveredSet,
+  outboxFailedSet,
+  outboxRetryOutcome,
+  outboxRetrySet,
+  purgeTerminalOutboxPair,
+  staleSendingClaimSql,
+  type OutboxRetryOutcome,
+} from './outbox-retention';
+import {
   OPERATION_NON_TERMINAL_STATUSES,
   OPERATION_STATUS_FAILED,
-  SESSION_DELETE_CANONICAL_KEYS,
-  canonicalResultKeySql,
+  OPERATION_TERMINAL_STATUSES,
+  generationPinnedSessionDeleteSql,
 } from './operation-ledger';
 import { analytics_event_outbox, operation_ledgers, type AnalyticsEventOutboxRow } from './schema';
 
 // ----- constants -----------------------------------------------------------
 
 /** A row fails terminally after this many send attempts. */
-export const OUTBOX_MAX_ATTEMPTS = 8;
+export const OUTBOX_MAX_ATTEMPTS = DEFAULT_OUTBOX_MAX_ATTEMPTS;
 
 /** A `sending` claim older than this is stale and gets reclaimed. */
-export const OUTBOX_STALE_SENDING_WINDOW_MS = 5 * 60 * 1000;
+export const OUTBOX_STALE_SENDING_WINDOW_MS = DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
 
 /** Retry backoff constants (same shape as the affiliate event drainer). */
-export const OUTBOX_INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
-export const OUTBOX_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
+export const OUTBOX_INITIAL_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS;
+export const OUTBOX_MAX_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS;
 
 /** DEC-01 retention windows. */
 export const OUTBOX_DELIVERED_RETENTION_DAYS = 7;
@@ -58,13 +74,11 @@ export const OUTBOX_FAILED_RETENTION_DAYS = 30;
 export const EXPIRED_UNSETTLED_OUTCOME_CODE = 'expired_unsettled';
 
 /** Maximum number of terminal rows deleted per status in one retention pass. */
-export const OUTBOX_PURGE_LIMIT = 5000;
+export const OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
 
 // ----- result types -----------------------------------------------------------
 
-export type OutboxRetryResult =
-  | { outcome: 'retried'; row: AnalyticsEventOutboxRow }
-  | { outcome: 'failed'; row: AnalyticsEventOutboxRow };
+export type OutboxRetryResult = OutboxRetryOutcome<AnalyticsEventOutboxRow>;
 
 export type PurgeExpiredResult = {
   outboxDeliveredPurged: number;
@@ -118,18 +132,12 @@ export async function markOutboxDelivered(
 ): Promise<AnalyticsEventOutboxRow | null> {
   const [updated] = await database
     .update(analytics_event_outbox)
-    .set({
-      status: 'delivered',
-      delivered_at: sql`now()`,
-      next_attempt_at: null,
-      claimed_at: null,
-    })
+    .set(outboxDeliveredSet())
     .where(
-      and(
-        eq(analytics_event_outbox.id, input.eventId),
-        eq(analytics_event_outbox.status, 'sending'),
-        eq(analytics_event_outbox.claimed_at, input.claimedAt)
-      )
+      outboxClaimFence(analytics_event_outbox, {
+        id: input.eventId,
+        claimedAt: input.claimedAt,
+      })
     )
     .returning();
   return updated ?? null;
@@ -153,12 +161,7 @@ export async function markOutboxDeliveredBatch(
   const claimedAts = inputs.map(input => input.claimedAt);
   return database
     .update(analytics_event_outbox)
-    .set({
-      status: 'delivered',
-      delivered_at: sql`now()`,
-      next_attempt_at: null,
-      claimed_at: null,
-    })
+    .set(outboxDeliveredSet())
     .where(sql`${analytics_event_outbox.status} = 'sending'
       AND (${analytics_event_outbox.id}, ${analytics_event_outbox.claimed_at}) IN (
         SELECT claim.id, claim.claimed_at
@@ -190,15 +193,15 @@ export async function markOutboxRetryBatch(
   const errors = inputs.map(input => input.error ?? null);
   const rows = await database
     .update(analytics_event_outbox)
-    .set({
-      attempts: sql`${analytics_event_outbox.attempts} + 1`,
-      status: sql`case when ${analytics_event_outbox.attempts} + 1 >= ${OUTBOX_MAX_ATTEMPTS} then 'failed' else 'pending' end`,
-      next_attempt_at: sql`case
-        when ${analytics_event_outbox.attempts} + 1 >= ${OUTBOX_MAX_ATTEMPTS} then null
-        else now() + (least(${OUTBOX_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${analytics_event_outbox.attempts}::float8), ${OUTBOX_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
-      end`,
-      claimed_at: null,
-      last_error: sql`(
+    .set(
+      outboxRetrySet(
+        analytics_event_outbox,
+        {
+          maxAttempts: OUTBOX_MAX_ATTEMPTS,
+          initialBackoffMs: OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+          maxBackoffMs: OUTBOX_MAX_RETRY_BACKOFF_MS,
+        },
+        sql`(
         SELECT claim.error
         FROM unnest(
           ${sql.param(ids)}::uuid[],
@@ -207,8 +210,9 @@ export async function markOutboxRetryBatch(
         ) AS claim(id, claimed_at, error)
         WHERE claim.id = ${analytics_event_outbox.id}
           AND claim.claimed_at = ${analytics_event_outbox.claimed_at}
-      )`,
-    })
+      )`
+      )
+    )
     .where(sql`${analytics_event_outbox.status} = 'sending'
       AND (${analytics_event_outbox.id}, ${analytics_event_outbox.claimed_at}) IN (
         SELECT claim.id, claim.claimed_at
@@ -219,9 +223,7 @@ export async function markOutboxRetryBatch(
       )`)
     .returning();
 
-  return rows.map((row): OutboxRetryResult =>
-    row.attempts >= OUTBOX_MAX_ATTEMPTS ? { outcome: 'failed', row } : { outcome: 'retried', row }
-  );
+  return rows.map(row => outboxRetryOutcome(row));
 }
 
 /**
@@ -245,22 +247,22 @@ export async function markOutboxRetry(
 ): Promise<OutboxRetryResult | null> {
   const [row] = await database
     .update(analytics_event_outbox)
-    .set({
-      attempts: sql`${analytics_event_outbox.attempts} + 1`,
-      status: sql`case when ${analytics_event_outbox.attempts} + 1 >= ${OUTBOX_MAX_ATTEMPTS} then 'failed' else 'pending' end`,
-      next_attempt_at: sql`case
-        when ${analytics_event_outbox.attempts} + 1 >= ${OUTBOX_MAX_ATTEMPTS} then null
-        else now() + (least(${OUTBOX_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${analytics_event_outbox.attempts}::float8), ${OUTBOX_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
-      end`,
-      claimed_at: null,
-      last_error: input.error ?? null,
-    })
-    .where(
-      and(
-        eq(analytics_event_outbox.id, input.eventId),
-        eq(analytics_event_outbox.status, 'sending'),
-        eq(analytics_event_outbox.claimed_at, input.claimedAt)
+    .set(
+      outboxRetrySet(
+        analytics_event_outbox,
+        {
+          maxAttempts: OUTBOX_MAX_ATTEMPTS,
+          initialBackoffMs: OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+          maxBackoffMs: OUTBOX_MAX_RETRY_BACKOFF_MS,
+        },
+        input.error ?? null
       )
+    )
+    .where(
+      outboxClaimFence(analytics_event_outbox, {
+        id: input.eventId,
+        claimedAt: input.claimedAt,
+      })
     )
     .returning();
 
@@ -269,9 +271,7 @@ export async function markOutboxRetry(
     return null;
   }
 
-  return row.attempts >= OUTBOX_MAX_ATTEMPTS
-    ? { outcome: 'failed', row }
-    : { outcome: 'retried', row };
+  return outboxRetryOutcome(row);
 }
 
 /**
@@ -287,19 +287,12 @@ export async function markOutboxFailed(
 ): Promise<AnalyticsEventOutboxRow | null> {
   const [updated] = await database
     .update(analytics_event_outbox)
-    .set({
-      status: 'failed',
-      attempts: sql`${analytics_event_outbox.attempts} + 1`,
-      next_attempt_at: null,
-      claimed_at: null,
-      last_error: input.error ?? null,
-    })
+    .set(outboxFailedSet(analytics_event_outbox, input.error ?? null))
     .where(
-      and(
-        eq(analytics_event_outbox.id, input.eventId),
-        eq(analytics_event_outbox.status, 'sending'),
-        eq(analytics_event_outbox.claimed_at, input.claimedAt)
-      )
+      outboxClaimFence(analytics_event_outbox, {
+        id: input.eventId,
+        claimedAt: input.claimedAt,
+      })
     )
     .returning();
   return updated ?? null;
@@ -315,14 +308,13 @@ export async function markOutboxFailed(
 export async function reclaimStaleSendingEvents(
   database: LedgerDatabase
 ): Promise<AnalyticsEventOutboxRow[]> {
-  const staleBefore = new Date(Date.now() - OUTBOX_STALE_SENDING_WINDOW_MS).toISOString();
   return database
     .update(analytics_event_outbox)
     .set({ status: 'pending', claimed_at: null })
     .where(
       and(
         eq(analytics_event_outbox.status, 'sending'),
-        sql`${analytics_event_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+        staleSendingClaimSql(analytics_event_outbox.claimed_at, OUTBOX_STALE_SENDING_WINDOW_MS)
       )
     )
     .returning();
@@ -335,6 +327,9 @@ export async function reclaimStaleSendingEvents(
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
  * - deletes expired `sandbox_v1` receipts without a live claim;
+ * - deletes up to `limit` expired terminal ledger rows per terminal status
+ *   across all domains, oldest-expired first, excluding generation-pinned
+ *   session teardown rows;
  * - settles expired non-terminal ledger rows without a dedicated reconciler
  *   as `failed` with `outcome_code: 'expired_unsettled'` and no outbox event.
  */
@@ -343,25 +338,13 @@ export async function purgeExpired(
   limit: number = OUTBOX_PURGE_LIMIT
 ): Promise<PurgeExpiredResult> {
   const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), OUTBOX_PURGE_LIMIT);
-  const delivered = await database.delete(analytics_event_outbox)
-    .where(sql`${analytics_event_outbox.id} IN (
-      SELECT ${analytics_event_outbox.id}
-      FROM ${analytics_event_outbox}
-      WHERE ${analytics_event_outbox.status} = 'delivered'
-        AND ${analytics_event_outbox.delivered_at} < now() - make_interval(days => ${OUTBOX_DELIVERED_RETENTION_DAYS})
-      ORDER BY ${analytics_event_outbox.delivered_at} ASC
-      LIMIT ${boundedLimit}
-    )`);
-
-  const failed = await database.delete(analytics_event_outbox)
-    .where(sql`${analytics_event_outbox.id} IN (
-      SELECT ${analytics_event_outbox.id}
-      FROM ${analytics_event_outbox}
-      WHERE ${analytics_event_outbox.status} = 'failed'
-        AND ${analytics_event_outbox.created_at} < now() - make_interval(days => ${OUTBOX_FAILED_RETENTION_DAYS})
-      ORDER BY ${analytics_event_outbox.created_at} ASC
-      LIMIT ${boundedLimit}
-    )`);
+  const { deliveredPurged: outboxDeliveredPurged, failedPurged: outboxFailedPurged } =
+    await purgeTerminalOutboxPair(database, {
+      table: analytics_event_outbox,
+      deliveredRetentionDays: OUTBOX_DELIVERED_RETENTION_DAYS,
+      failedRetentionDays: OUTBOX_FAILED_RETENTION_DAYS,
+      limit: boundedLimit,
+    });
 
   await database.delete(operation_ledgers).where(
     and(
@@ -374,6 +357,23 @@ export async function purgeExpired(
       )
     )
   );
+
+  // Expired terminal rows in every domain are bounded and oldest-expired first.
+  // Literal per-status predicates let the (status, expires_at) index supply the
+  // order so each scan stops at the limit. Generation-pinned session teardown
+  // rows are exempt from expiry so the recorded outcome stays replayable.
+  for (const status of OPERATION_TERMINAL_STATUSES) {
+    const statusLiteral = sql.raw(`'${status.replaceAll("'", "''")}'`);
+    await database.delete(operation_ledgers).where(sql`${operation_ledgers.id} IN (
+      SELECT ${operation_ledgers.id}
+      FROM ${operation_ledgers}
+      WHERE ${operation_ledgers.status} = ${statusLiteral}
+        AND ${operation_ledgers.expires_at} < now()
+        AND NOT (${generationPinnedSessionDeleteSql()})
+      ORDER BY ${operation_ledgers.expires_at} ASC
+      LIMIT ${boundedLimit}
+    )`);
+  }
 
   const backstop = await database
     .update(operation_ledgers)
@@ -388,16 +388,13 @@ export async function purgeExpired(
         ne(operation_ledgers.domain, 'sandbox_v1'),
         sql`${operation_ledgers.expires_at} < now()`,
         // Runtime deletion is reconciled by Cloud Agent after it records the fenced identity.
-        sql`NOT (${operation_ledgers.domain} = 'session'
-          AND ${inArray(operation_ledgers.intent, [...GENERATION_PINNED_SESSION_DELETE_INTENTS])}
-          AND ${operation_ledgers.organization_id} IS NULL
-          AND coalesce(${operation_ledgers.canonical_result} ? ${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.generation)}, false))`
+        sql`NOT (${generationPinnedSessionDeleteSql()})`
       )
     );
 
   return {
-    outboxDeliveredPurged: delivered.rowCount ?? 0,
-    outboxFailedPurged: failed.rowCount ?? 0,
+    outboxDeliveredPurged,
+    outboxFailedPurged,
     expiredUnsettledLedgerSettled: backstop.rowCount ?? 0,
   };
 }

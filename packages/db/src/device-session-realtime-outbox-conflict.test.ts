@@ -10,6 +10,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { LedgerDatabase } from './operation-ledger';
 import {
+  DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS,
   markDeviceSessionRealtimeCloseRetryOrFailed,
   reclaimStaleDeviceSessionRealtimeCloses,
 } from './device-session-realtime-outbox';
@@ -170,9 +171,13 @@ describe('device-session realtime close unique conflicts', () => {
     expect(updateQuery.sql).toContain('"device_session_realtime_closes"."id" DESC');
     expect(updateQuery.sql).toContain(`"device_session_realtime_closes"."status" = 'sending'`);
     expect(updateQuery.sql).toContain(
-      '"device_session_realtime_closes"."claimed_at" <= $1::timestamptz'
+      `"device_session_realtime_closes"."claimed_at" <= now() - ($1 * interval '1 millisecond')`
     );
     expect(updateQuery.sql).toContain("pending.status = 'pending'");
+    expect(updateQuery.params).toEqual([
+      DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS,
+      DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS,
+    ]);
 
     const deleteQuery = fake.sqlOf(fake.calls[2]);
     expect(deleteQuery.sql).toContain('"device_session_realtime_closes"."status" = \'sending\'');
@@ -194,12 +199,14 @@ describe('device-session realtime close unique conflicts', () => {
       /"device_session_realtime_closes"\."status" = 'sending'/g
     );
     const claimedAtFences = updateQuery.sql.match(
-      /"device_session_realtime_closes"\."claimed_at" <= \$\d+::timestamptz/g
+      /"device_session_realtime_closes"\."claimed_at" <= now\(\) - \(\$\d+ \* interval '1 millisecond'\)/g
     );
     expect(statusFences).toHaveLength(2);
     expect(claimedAtFences).toHaveLength(2);
-    expect(updateQuery.params).toEqual([expect.any(String), expect.any(String)]);
-    expect(updateQuery.params[0]).toBe(updateQuery.params[1]);
+    expect(updateQuery.params).toEqual([
+      DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS,
+      DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS,
+    ]);
   });
 
   it('prunes stale sending rows when a pending row already exists', async () => {

@@ -628,6 +628,235 @@ it('migration 0591 adds retry-safe app_reported_messages ownership, retention in
   }
 });
 
+it('migration 0592 adds retry-safe concurrent id tie-breaker indexes on user_notification_history', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0592_user_notification_history_id_tiebreaker_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_notification_history_user_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_notification_history_user_created_id" ON "user_notification_history" USING btree ("user_id","created_at","id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_notification_history_user_category_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_notification_history_user_category_created_id" ON "user_notification_history" USING btree ("user_id","category","created_at","id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_notification_history_created_at_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_notification_history_created_at_id" ON "user_notification_history" USING btree ("created_at","id");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexesFor = (table: PgTable) => {
+    const entries = getTableConfig(table).indexes.map(
+      index =>
+        [
+          index.config.name,
+          {
+            columns: index.config.columns.map(column => {
+              const name = (column as { name?: unknown }).name;
+              return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+            }),
+            unique: index.config.unique,
+            concurrently: index.config.concurrently,
+            where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+          },
+        ] as const
+    );
+    return new Map(entries);
+  };
+  const indexes = indexesFor(schema.user_notification_history);
+  expect(indexes.get('IDX_user_notification_history_user_created_id')).toEqual({
+    columns: ['user_id', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_user_category_created_id')).toEqual({
+    columns: ['user_id', 'category', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_created_at_id')).toEqual({
+    columns: ['created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  // The prefix-only indexes stay in place during the expand rollout.
+  expect(indexes.get('IDX_user_notification_history_user_created')).toEqual({
+    columns: ['user_id', 'created_at'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_user_category_created')).toEqual({
+    columns: ['user_id', 'category', 'created_at'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+  expect(indexes.get('IDX_user_notification_history_created_at')).toEqual({
+    columns: ['created_at'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0592_user_notification_history_id_tiebreaker_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(592);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0591_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0592_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const snapshotIndexes = currentSnapshot.tables['public.user_notification_history']?.indexes;
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_created_id']).toEqual({
+    name: 'IDX_user_notification_history_user_created_id',
+    columns: [
+      { expression: 'user_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_category_created_id']).toEqual({
+    name: 'IDX_user_notification_history_user_category_created_id',
+    columns: [
+      { expression: 'user_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'category', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  expect(snapshotIndexes?.['IDX_user_notification_history_created_at_id']).toEqual({
+    name: 'IDX_user_notification_history_created_at_id',
+    columns: [
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_created']).toBeDefined();
+  expect(snapshotIndexes?.['IDX_user_notification_history_user_category_created']).toBeDefined();
+  expect(snapshotIndexes?.['IDX_user_notification_history_created_at']).toBeDefined();
+});
+
+it('migration 0593 scopes the forge grant retirement index to queued rows with a retry-safe concurrent index', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0593_user_github_forge_grants_retirement_partial_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_user_github_forge_grants_retirement_queued";',
+    `CREATE INDEX CONCURRENTLY "idx_user_github_forge_grants_retirement_queued" ON "user_github_forge_grants" USING btree ("environment","next_retire_attempt_at","grant_id") WHERE "user_github_forge_grants"."next_retire_attempt_at" < 'infinity'::timestamptz;`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexes = new Map(
+    getTableConfig(schema.user_github_forge_grants).indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+        where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+      },
+    ])
+  );
+  // The base index stays in place during the expand rollout, so existing deployments do not
+  // lose an index before the new partial index is available.
+  expect(indexes.get('idx_user_github_forge_grants_retirement')).toEqual({
+    columns: ['environment', 'next_retire_attempt_at', 'grant_id'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+  expect(indexes.get('idx_user_github_forge_grants_retirement_queued')).toEqual({
+    columns: ['environment', 'next_retire_attempt_at', 'grant_id'],
+    unique: false,
+    concurrently: true,
+    where: `"user_github_forge_grants"."next_retire_attempt_at" < 'infinity'::timestamptz`,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0593_user_github_forge_grants_retirement_partial_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(593);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0592_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0593_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.user_github_forge_grants']?.indexes[
+      'idx_user_github_forge_grants_retirement'
+    ]
+  ).toMatchObject({ concurrently: false });
+  expect(
+    currentSnapshot.tables['public.user_github_forge_grants']?.indexes[
+      'idx_user_github_forge_grants_retirement_queued'
+    ]
+  ).toMatchObject({
+    concurrently: true,
+    where: `"user_github_forge_grants"."next_retire_attempt_at" < 'infinity'::timestamptz`,
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

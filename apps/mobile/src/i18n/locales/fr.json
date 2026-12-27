@@ -545,6 +545,10 @@
       "chat": "discussion",
       "notifications": "alertes & notifications",
       "integrations": "intégrations"
+    },
+    "personalAccessTokens": {
+      "title": "Jetons d'accès personnels",
+      "rowSubtitle": "Ouvre la page des jetons d'accès personnels sur kilo.ai"
     }
   },
   "notifications": {
@@ -5339,7 +5343,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Fonctionnalité Enterprise",
-    "enterpriseOnly": "Les fournisseurs et modèles sont disponibles avec l'offre Enterprise.",
     "readOnly": "Seuls les propriétaires et administrateurs de l'organisation peuvent modifier ces paramètres.",
     "loadError": "Impossible de charger les fournisseurs et modèles",
     "tabModels": "Modèles",
@@ -5373,7 +5376,15 @@
       "eu": "Union européenne",
       "au": "Australie",
       "jp": "Japon"
-    }
+    },
+    "autoRouting": "Routage automatique",
+    "autoRoutingDescription": "Choisissez comment Kilo sélectionne les modèles pour Efficient et Frontier, et gérez les routeurs personnalisés de cette organisation.",
+    "autoRoutingReadOnly": "Seuls les propriétaires, administrateurs et gestionnaires de facturation de l'organisation peuvent modifier les paramètres de routage automatique. Vous pouvez les consulter ici.",
+    "autoRoutingModeTitle": "Mode de routage de la plateforme",
+    "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
+    "customRoutersTitle": "Routeurs personnalisés",
+    "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
+    "openAutoRouting": "Ouvrir le routage automatique"
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

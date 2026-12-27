@@ -195,6 +195,12 @@ const REUSED_COMPONENTS: {
     reason:
       'The `kilo.ai/discord` links are plain text when `shell` is set, and the shell passes it.',
   },
+  {
+    file: join(WEB_SRC, 'components/auth/AccountCredentialsCard.tsx'),
+    allowedNonShellPaths: [],
+    reason:
+      'The shell passes `canSignIn={false}`, so the card renders no sign-in, reauth, or SSO action that could leave the shell.',
+  },
 ];
 
 const KILO_PATHS = [
@@ -240,6 +246,12 @@ describe('app shell reused components', () => {
     );
     expect(connectedAccounts).toContain('callbackPath=');
     expect(connectedAccounts).toContain('shell');
+
+    const personalAccessTokens = readFileSync(
+      join(SHELL_PAGES_ROOT, 'personal-access-tokens', 'page.tsx'),
+      'utf8'
+    );
+    expect(personalAccessTokens).toContain('canSignIn={false}');
   });
 
   test.each([

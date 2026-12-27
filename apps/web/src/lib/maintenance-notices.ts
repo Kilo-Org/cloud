@@ -4,6 +4,7 @@ import { and, eq, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { maintenance_windows, type MaintenanceWindow } from '@kilocode/db/schema';
 import type { MaintenanceWindowNotificationKind } from '@kilocode/db/schema-types';
+import { SOFT_DELETED_EMAIL_SUFFIX } from '@kilocode/db/user-soft-delete-reasons';
 import {
   sendMaintenanceCancelledEmail,
   sendMaintenanceNoticeEmail,
@@ -16,6 +17,7 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 
 const DEFAULT_MAX_SENDS_PER_RUN = 500;
 const STALE_CLAIM_INTERVAL = sql`interval '15 minutes'`;
+const SOFT_DELETED_EMAIL_NOT_LIKE = `%${SOFT_DELETED_EMAIL_SUFFIX}`;
 
 type MaintenanceRecipient = {
   recipient: string;
@@ -175,7 +177,7 @@ async function noticeRecipients(
       AND u.is_bot = false
       AND u.blocked_reason IS NULL
       AND u.google_user_email IS NOT NULL
-      AND u.google_user_email NOT LIKE '%@deleted.invalid'
+      AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
       AND organizations.deleted_at IS NULL
       AND ${audience.predicate}
       AND NOT EXISTS (
@@ -211,7 +213,7 @@ async function noticeRecipientsRemain(window: MaintenanceWindow): Promise<boolea
         AND u.is_bot = false
         AND u.blocked_reason IS NULL
         AND u.google_user_email IS NOT NULL
-        AND u.google_user_email NOT LIKE '%@deleted.invalid'
+        AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
         AND organizations.deleted_at IS NULL
         AND ${audience.predicate}
         AND NOT EXISTS (
@@ -243,7 +245,7 @@ async function cancellationRecipients(
       AND n.failed_reason IS NULL
       AND u.is_bot = false
       AND u.blocked_reason IS NULL
-      AND u.google_user_email NOT LIKE '%@deleted.invalid'
+      AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
       AND NOT EXISTS (
         SELECT 1 FROM maintenance_window_notifications c
         WHERE c.window_id = n.window_id
@@ -282,7 +284,7 @@ async function cancellationRecipientsRemain(
         )
         AND u.is_bot = false
         AND u.blocked_reason IS NULL
-        AND u.google_user_email NOT LIKE '%@deleted.invalid'
+        AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
         AND NOT EXISTS (
           SELECT 1 FROM maintenance_window_notifications c
           WHERE c.window_id = n.window_id

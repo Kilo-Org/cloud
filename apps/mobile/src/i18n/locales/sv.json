@@ -544,6 +544,10 @@
       "chat": "chatt",
       "notifications": "aviseringar",
       "integrations": "integrationer"
+    },
+    "personalAccessTokens": {
+      "title": "Personliga åtkomsttoken",
+      "rowSubtitle": "Öppnar sidan för personliga åtkomsttoken på kilo.ai"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Företagsfunktion",
-    "enterpriseOnly": "Leverantörer och modeller är tillgängliga på Enterprise-planen.",
     "readOnly": "Endast organisationsägare och administratörer kan ändra dessa inställningar.",
     "loadError": "Leverantörer och modeller kunde inte läsas in",
     "tabModels": "Modeller",
@@ -5279,7 +5282,15 @@
       "eu": "Europeiska unionen",
       "au": "Australien",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Autorouting",
+    "autoRoutingDescription": "Välj hur Kilo väljer modeller för Efficient och Frontier och hantera anpassade routrar för den här organisationen.",
+    "autoRoutingReadOnly": "Endast organisationsägare, administratörer och faktureringsansvariga kan ändra inställningarna för autorouting. Du kan visa dem här.",
+    "autoRoutingModeTitle": "Plattformens routningsläge",
+    "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
+    "customRoutersTitle": "Anpassade routrar",
+    "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
+    "openAutoRouting": "Öppna Autorouting"
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

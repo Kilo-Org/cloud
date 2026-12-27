@@ -11,6 +11,8 @@ import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-pro
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import {
   cloudAgentPromptSchema,
+  githubRepoPathSchema,
+  gitlabProjectPathSchema,
   ParentCallbackTargetSchema,
   requestedEnvironmentSchema,
 } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -313,25 +315,15 @@ export const sendMessageNextSendPayloadSchema = z.discriminatedUnion('type', [
 const PrepareSessionSharedFields = {
   callbackTarget: ParentCallbackTargetSchema.optional(),
   // Repository source (mutually exclusive - must provide exactly one)
-  githubRepo: z
-    .string()
-    .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format')
-    .optional(),
+  githubRepo: githubRepoPathSchema.optional(),
   githubIntegrationId: z.uuid().optional(),
-  gitlabProject: z
-    .string()
-    .regex(
-      /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/,
-      'Invalid project path format. Expected: group/project or group/subgroup/project'
-    )
+  gitlabProject: gitlabProjectPathSchema
     .optional()
     .describe('GitLab project path (e.g., group/project or group/subgroup/project)'),
   expectedGitLabInstanceUrl: z.url().max(2048).optional(),
   bitbucketRepo: z
     .object({
-      fullName: z
-        .string()
-        .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid Bitbucket repository'),
+      fullName: githubRepoPathSchema,
       workspaceUuid: z.uuid(),
       repositoryUuid: z.uuid(),
     })
@@ -936,9 +928,7 @@ const hostedWorkspaceOrganizationField = {
   organizationId: canonicalOrganizationUuidSchema,
 };
 
-const hostedWorkspaceGitHubRepositorySchema = z
-  .string()
-  .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format');
+const hostedWorkspaceGitHubRepositorySchema = githubRepoPathSchema;
 
 const hostedWorkspacePullRequestCountSchema = z.number().int().nonnegative();
 

@@ -543,6 +543,10 @@
       "chat": "채팅",
       "notifications": "알림",
       "integrations": "연동"
+    },
+    "personalAccessTokens": {
+      "title": "개인 액세스 토큰",
+      "rowSubtitle": "kilo.ai에서 개인 액세스 토큰 페이지를 엽니다"
     }
   },
   "preferences": {
@@ -5156,7 +5160,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "엔터프라이즈 기능",
-    "enterpriseOnly": "공급자와 모델은 엔터프라이즈 요금제에서 사용할 수 있습니다.",
     "readOnly": "조직 소유자와 관리자만 이 설정을 변경할 수 있습니다.",
     "loadError": "공급자와 모델을 불러오지 못했습니다",
     "tabModels": "모델",
@@ -5190,7 +5193,15 @@
       "eu": "유럽 연합",
       "au": "호주",
       "jp": "일본"
-    }
+    },
+    "autoRouting": "자동 라우팅",
+    "autoRoutingDescription": "Kilo가 Efficient 및 Frontier에 사용할 모델을 선택하는 방식을 선택하고 이 조직의 사용자 지정 라우터를 관리하세요.",
+    "autoRoutingReadOnly": "조직 소유자, 관리자 및 청구 관리자만 자동 라우팅 설정을 변경할 수 있습니다. 여기에서 확인할 수 있습니다.",
+    "autoRoutingModeTitle": "플랫폼 라우팅 모드",
+    "autoRoutingModeDescription": "달러당 최고 정확도, 최고 정확도 또는 최저 비용을 선택하거나 각 구성원의 모드를 상속하세요.",
+    "customRoutersTitle": "사용자 지정 라우터",
+    "customRoutersDescription": "선택한 모델 풀을 통해 요청을 라우팅하고 항목 상태와 벤치마크 진행 상황을 확인할 수 있습니다",
+    "openAutoRouting": "자동 라우팅 열기"
   },
   "settingsSearch": {
     "placeholder": "환경설정 검색",

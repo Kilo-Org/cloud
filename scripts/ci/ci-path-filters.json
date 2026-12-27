@@ -55,7 +55,19 @@
     "patches/**",
     ".github/workflows/ci.yml"
   ],
-  "cloud_agent_next": ["services/cloud-agent-next/**", ".github/workflows/ci.yml"],
+  "cloud_agent_own": [
+    ".github/actions/pnpm-store/**",
+    ".github/workflows/ci.yml",
+    "scripts/ci/ci-path-filters.json",
+    "scripts/ci/cloud-agent-plan.mjs",
+    "scripts/ci/match-path-filters.mjs",
+    "services/cloud-agent-next/**"
+  ],
+  "cloud_agent_next": [
+    "scripts/ci/cloud-agent-plan.mjs",
+    "services/cloud-agent-next/**",
+    ".github/workflows/ci.yml"
+  ],
   "ai_gateway": [
     "apps/ai-gateway/**",
     "apps/web/.env",
@@ -67,6 +79,7 @@
   "ai_gateway_secure_proxy": [
     "apps/ai-gateway-secure-proxy/**",
     "packages/ai-gateway-secure-proxy-contracts/**",
+    "packages/app-shared/**",
     "packages/sts-contracts/**",
     "packages/verify/**",
     ".github/workflows/ci.yml",
@@ -91,6 +104,10 @@
   ],
   "uts": [
     "services/uts/**",
+    "scripts/ci/private-postgres.mjs",
+    "scripts/ci/private-postgres.d.mts",
+    "scripts/ci/process-liveness.mjs",
+    "scripts/ci/process-liveness.d.mts",
     "packages/sts-contracts/**",
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml"
@@ -114,6 +131,7 @@
     ".github/actions/**",
     "scripts/**",
     "config/ci-quarantine.json",
+    "apps/web/jest.config.ts",
     "services/cloud-agent-next/scripts/**",
     "services/usage-ingest/scripts/provision-queues.mjs",
     "**/wrangler*.json",

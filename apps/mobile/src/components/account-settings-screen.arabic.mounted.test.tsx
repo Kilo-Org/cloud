@@ -41,6 +41,7 @@ vi.mock('@/components/ui/icons', () => ({
   Lock: 'Lock',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
+  Terminal: 'Terminal',
   UserRound: 'UserRound',
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -66,6 +67,7 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
 vi.mock('@/lib/picker-bridge', () => ({
   setLanguagePickerBridge,
 }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff: vi.fn() }));
 vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   useTrustedHosts: () => ({ trustedHosts: [], hasLoaded: true }),
 }));

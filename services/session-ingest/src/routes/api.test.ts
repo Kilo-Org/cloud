@@ -155,6 +155,18 @@ function makeApiApp(options?: {
   runtimeSession?: { rootSessionId: string; organizationId: string | null };
   legacyOrganizationId?: string;
   legacyInteractive?: boolean;
+  legacySsoOrganizationId?: string;
+  utsSession?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+  ticketSession?: {
+    sub: string;
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    confirmedAt: number;
+    kid?: string;
+  };
+  grantSsoAuthenticated?: boolean;
+  grantSsoOrganizationId?: string;
   utsUploadOrganizationId?: string | null;
   reportUnhandledFailures?: boolean;
 }) {
@@ -169,6 +181,18 @@ function makeApiApp(options?: {
       runtimeSession?: { rootSessionId: string; organizationId: string | null };
       legacyOrganizationId?: string;
       legacyInteractive?: boolean;
+      legacySsoOrganizationId?: string;
+      utsSession?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+      ticketSession?: {
+        sub: string;
+        sid: string;
+        issuedAt: number;
+        expiresAt: number;
+        confirmedAt: number;
+        kid?: string;
+      };
+      grantSsoAuthenticated?: boolean;
+      grantSsoOrganizationId?: string;
       utsUploadOrganizationId?: string | null;
     };
   }>();
@@ -184,6 +208,17 @@ function makeApiApp(options?: {
     }
     if (options?.legacyInteractive !== undefined) {
       c.set('legacyInteractive', options.legacyInteractive);
+    }
+    if (options?.legacySsoOrganizationId !== undefined) {
+      c.set('legacySsoOrganizationId', options.legacySsoOrganizationId);
+    }
+    if (options?.utsSession !== undefined) c.set('utsSession', options.utsSession);
+    if (options?.ticketSession !== undefined) c.set('ticketSession', options.ticketSession);
+    if (options?.grantSsoAuthenticated !== undefined) {
+      c.set('grantSsoAuthenticated', options.grantSsoAuthenticated);
+    }
+    if (options?.grantSsoOrganizationId !== undefined) {
+      c.set('grantSsoOrganizationId', options.grantSsoOrganizationId);
     }
     if (options?.utsUploadOrganizationId !== undefined) {
       c.set('utsUploadOrganizationId', options.utsUploadOrganizationId);
@@ -7146,6 +7181,73 @@ describe('api routes', () => {
       connectionId: 'viewer-1',
       kiloUserId: 'usr_test',
     });
+  });
+
+  it('GET /user/web forwards UTS grant SSO proof from consumed ticket state only', async () => {
+    const stubFetch = vi.fn(async (_req: Request) => new Response(null, { status: 101 }));
+    vi.mocked(getUserConnectionDO).mockReturnValue({ fetch: stubFetch } as unknown as ReturnType<
+      typeof getUserConnectionDO
+    >);
+    const now = Math.floor(Date.now() / 1000);
+    const app = makeApiApp({
+      ticketSession: {
+        sub: 'usr_test',
+        sid: '00000000-0000-4000-8000-000000000001',
+        issuedAt: now - 1,
+        expiresAt: now + 60,
+        confirmedAt: Date.now(),
+      },
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    });
+    await app.fetch(
+      new Request(
+        'http://local/user/web?connectionId=viewer-1&sessionSsoAuthenticated=false&sessionSsoOrganizationId=client-value',
+        { headers: { Upgrade: 'websocket' } }
+      ),
+      makeTestEnv()
+    );
+    const forwardedUrl = new URL(stubFetch.mock.calls[0][0].url);
+    expect(forwardedUrl.searchParams.get('sessionSsoAuthenticated')).toBe('true');
+    expect(forwardedUrl.searchParams.get('sessionSsoOrganizationId')).toBe('org_workos_match');
+  });
+
+  it('POST /user/web-ticket stores UTS grant SSO proof only when authenticated', async () => {
+    const mint = vi.fn<
+      (ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>
+    >(async () => undefined);
+    const env = makeTestEnv();
+    env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'c'.repeat(64) });
+    env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+    const now = Math.floor(Date.now() / 1000);
+    const utsSession = {
+      sid: '00000000-0000-4000-8000-000000000001',
+      issuedAt: now - 1,
+      expiresAt: now + 60,
+    };
+
+    await makeApiApp({
+      utsSession,
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    }).fetch(new Request('http://local/user/web-ticket', { method: 'POST' }), env);
+    expect(mint).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        session: { sub: 'usr_test', ...utsSession },
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_match',
+      }),
+      expect.anything()
+    );
+
+    await makeApiApp({
+      utsSession,
+      grantSsoAuthenticated: false,
+      grantSsoOrganizationId: 'org_workos_match',
+    }).fetch(new Request('http://local/user/web-ticket', { method: 'POST' }), env);
+    const secondTicket = mint.mock.calls[1][0] as unknown as Record<string, unknown>;
+    expect(secondTicket).not.toHaveProperty('grantSsoAuthenticated');
+    expect(secondTicket).not.toHaveProperty('grantSsoOrganizationId');
   });
 
   it.each([

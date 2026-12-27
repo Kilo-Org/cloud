@@ -109,6 +109,7 @@ import {
 import {
   ANONYMIZED_DELETED_USER_ID,
   createSoftDeletedBlockedReason,
+  createSoftDeletedEmail,
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import {
@@ -218,6 +219,7 @@ import {
   github_branch_pull_requests,
   github_signing_key_cleanups,
   user_github_app_tokens,
+  user_github_forge_grants,
   github_install_states,
   github_connection_attempts,
   github_app_installations,
@@ -2481,7 +2483,7 @@ export async function anonymizeCloudUserData(
     );
 
   const originalEmail = user.google_user_email;
-  const deletedEmail = `deleted+${userId}@deleted.invalid`;
+  const deletedEmail = createSoftDeletedEmail(userId);
   const originalAppStoreAccountToken = user.app_store_account_token;
 
   // ── Precondition checks (inside tx to avoid TOCTOU races) ──────────
@@ -3088,6 +3090,21 @@ export async function anonymizeCloudUserData(
         .onConflictDoNothing();
     }
   }
+  await tx
+    .update(user_github_forge_grants)
+    .set({ next_retire_attempt_at: sql`now()` })
+    .where(
+      and(
+        inArray(
+          user_github_forge_grants.authorization_id,
+          tx
+            .select({ id: user_github_app_tokens.id })
+            .from(user_github_app_tokens)
+            .where(eq(user_github_app_tokens.kilo_user_id, userId))
+        ),
+        eq(user_github_forge_grants.next_retire_attempt_at, sql`'infinity'::timestamptz`)
+      )
+    );
   await tx.delete(user_github_app_tokens).where(eq(user_github_app_tokens.kilo_user_id, userId));
   await tx.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, userId));
   // Only the connections this person owns: the organization's shared-services
@@ -3582,7 +3599,7 @@ export async function anonymizeCloudUserData(
 
   await tx
     .update(model_eval_ingestions)
-    .set({ promoted_by_email: `deleted+${userId}@deleted.invalid` })
+    .set({ promoted_by_email: deletedEmail })
     .where(sql`lower(${model_eval_ingestions.promoted_by_email}) = lower(${originalEmail})`);
 
   // Credit campaigns: strip the creator-admin reference. The campaigns

@@ -284,7 +284,7 @@ export async function flagBotKeys(
   const keys = orgBotKeys;
   const flagged = await tx
     .update(keys)
-    .set({ status: 'flagged', flaggedAt: now, keptBy: null, keptAt: null })
+    .set({ status: 'flagged', flaggedAt: now })
     .where(
       and(
         eq(keys.createdBy, subject),
@@ -573,7 +573,7 @@ async function canRevokeWorkflowAndRuntime(tx: UtsDb): Promise<boolean> {
   return rows[0]?.allowed === true;
 }
 
-async function endRuntimeLeases(tx: UtsDb, subject: string, feedOut?: string[]) {
+export async function endRuntimeLeases(tx: UtsDb, subject: string, feedOut?: string[]) {
   const parents = sessionIngestRuntimeParents;
   const endedParents = await tx
     .update(parents)

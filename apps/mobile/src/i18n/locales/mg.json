@@ -544,6 +544,10 @@
       "chat": "resaka",
       "notifications": "fampandrenesana",
       "integrations": "fampifandraisana"
+    },
+    "personalAccessTokens": {
+      "title": "Marika fidirana manokana",
+      "rowSubtitle": "Manokatra ny pejy marika fidirana manokana ao amin'ny kilo.ai"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Endri-javatra ho an'ny orinasa lehibe",
-    "enterpriseOnly": "Misy amin'ny drafitra Enterprise ny mpamatsy sy ny modely.",
     "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ireo safidy ireo.",
     "loadError": "Tsy afaka nampiditra ny mpamatsy sy ny modely",
     "tabModels": "Modely",
@@ -5279,7 +5282,15 @@
       "eu": "Vondrona Eoropeana",
       "au": "Aostralia",
       "jp": "Japana"
-    }
+    },
+    "autoRouting": "Fandefasana mandeha ho azy",
+    "autoRoutingDescription": "Safidio ny fomba safidin'ny Kilo ny modely ho an'ny Efficient sy Frontier, ary tantano ny lalana namboarina ho an'ity fikambanana ity.",
+    "autoRoutingReadOnly": "Ny tompon'ny fikambanana, ny mpitantana, ary ny mpitantana faktiora ihany no afaka manova ny safidin'ny fandefasana mandeha ho azy. Afaka mijery azy ireo eto ianao.",
+    "autoRoutingModeTitle": "Fomba fandefasana ao amin'ny sehatra",
+    "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
+    "customRoutersTitle": "Lalana namboarina",
+    "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

@@ -152,7 +152,29 @@ export const requestedEnvironmentSchema = z
   })
   .strict();
 
-const repositoryName = z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
+function repositoryPathSchema(pattern: RegExp, message: string) {
+  return z
+    .string()
+    .regex(pattern, message)
+    .refine(
+      value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+      'Repository path segments must not be . or ..'
+    );
+}
+
+/**
+ * Canonical repository path schemas. GitHub and Bitbucket use exactly
+ * `owner/repo`; GitLab accepts nested `group[/subgroup]/project` paths. Both
+ * reject `.` and `..` path segments.
+ */
+export const githubRepoPathSchema = repositoryPathSchema(
+  /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/,
+  'Invalid repository format'
+);
+export const gitlabProjectPathSchema = repositoryPathSchema(
+  /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/,
+  'Invalid project path format. Expected: group/project or group/subgroup/project'
+);
 const repositoryPlatform = z.enum(['github', 'gitlab', 'bitbucket']);
 const childTarget = z.object({ cloudAgentSessionId: cloudAgentSessionIdSchema }).strict();
 const childSessionTarget = z.object({ sessionId: cloudAgentSessionIdSchema }).strict();
@@ -179,13 +201,14 @@ export const cloudAgentPromptSchema = z
 
 const scopedPrepareSessionSchema = z
   .object({
-    githubRepo: repositoryName.optional(),
-    gitlabProject: z
-      .string()
-      .regex(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/)
-      .optional(),
+    githubRepo: githubRepoPathSchema.optional(),
+    gitlabProject: gitlabProjectPathSchema.optional(),
     bitbucketRepo: z
-      .object({ fullName: repositoryName, workspaceUuid: z.uuid(), repositoryUuid: z.uuid() })
+      .object({
+        fullName: githubRepoPathSchema,
+        workspaceUuid: z.uuid(),
+        repositoryUuid: z.uuid(),
+      })
       .strict()
       .optional(),
     publicRepoUrl: z.url({ protocol: /^https$/ }).optional(),

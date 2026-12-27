@@ -545,6 +545,10 @@
       "chat": "צ׳אט",
       "notifications": "התראות",
       "integrations": "אינטגרציות"
+    },
+    "personalAccessTokens": {
+      "title": "אסימוני גישה אישיים",
+      "rowSubtitle": "פותח את עמוד אסימוני הגישה האישיים ב-kilo.ai"
     }
   },
   "preferences": {
@@ -5339,7 +5343,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "תכונת ארגונים",
-    "enterpriseOnly": "ספקים ומודלים זמינים בתוכנית Enterprise.",
     "readOnly": "רק בעלי הארגון והמנהלים יכולים לשנות הגדרות אלה.",
     "loadError": "לא ניתן היה לטעון ספקים ומודלים",
     "tabModels": "מודלים",
@@ -5373,7 +5376,15 @@
       "eu": "האיחוד האירופי",
       "au": "אוסטרליה",
       "jp": "יפן"
-    }
+    },
+    "autoRouting": "ניתוב אוטומטי",
+    "autoRoutingDescription": "בחר כיצד Kilo בוחר מודלים עבור Efficient ו-Frontier, ונהל נתבים מותאמים אישית עבור הארגון הזה.",
+    "autoRoutingReadOnly": "רק בעלי הארגון, מנהלים ומנהלי חיוב יכולים לשנות הגדרות ניתוב אוטומטי. ניתן לצפות בהן כאן.",
+    "autoRoutingModeTitle": "מצב ניתוב בפלטפורמה",
+    "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
+    "customRoutersTitle": "נתבים מותאמים אישית",
+    "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
+    "openAutoRouting": "פתח ניתוב אוטומטי"
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

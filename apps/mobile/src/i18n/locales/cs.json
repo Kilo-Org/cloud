@@ -546,6 +546,10 @@
       "chat": "konverzace",
       "notifications": "oznámení",
       "integrations": "integrace"
+    },
+    "personalAccessTokens": {
+      "title": "Osobní přístupové tokeny",
+      "rowSubtitle": "Otevře stránku osobních přístupových tokenů na kilo.ai"
     }
   },
   "preferences": {
@@ -5433,7 +5437,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funkce pro Enterprise",
-    "enterpriseOnly": "Poskytovatelé a modely jsou k dispozici v plánu Enterprise.",
     "readOnly": "Tato nastavení mohou měnit jen vlastníci a správci organizace.",
     "loadError": "Poskytovatele a modely se nepodařilo načíst",
     "tabModels": "Modely",
@@ -5467,7 +5470,15 @@
       "eu": "Evropská unie",
       "au": "Austrálie",
       "jp": "Japonsko"
-    }
+    },
+    "autoRouting": "Automatické směrování",
+    "autoRoutingDescription": "Zvolte, jak Kilo vybírá modely pro Efficient a Frontier, a spravujte vlastní směrovače pro tuto organizaci.",
+    "autoRoutingReadOnly": "Nastavení automatického směrování mohou měnit jen vlastníci, správci a správci fakturace organizace. Zde si je můžete zobrazit.",
+    "autoRoutingModeTitle": "Režim směrování platformy",
+    "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
+    "customRoutersTitle": "Vlastní směrovače",
+    "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
+    "openAutoRouting": "Otevřít automatické směrování"
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

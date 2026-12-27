@@ -548,6 +548,10 @@
       "chat": "sgwrs",
       "notifications": "hysbysiadau",
       "integrations": "integreiddiadau"
+    },
+    "personalAccessTokens": {
+      "title": "Tocynnau mynediad personol",
+      "rowSubtitle": "Yn agor y dudalen tocynnau mynediad personol ar kilo.ai"
     }
   },
   "preferences": {
@@ -5621,7 +5625,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Nodwedd menter",
-    "enterpriseOnly": "Mae darparwyr a modelau ar gael ar y cynllun Enterprise.",
     "readOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad sy'n gallu newid y gosodiadau hyn.",
     "loadError": "Methu llwytho darparwyr a modelau",
     "tabModels": "Modelau",
@@ -5655,7 +5658,15 @@
       "eu": "Undeb Ewropeaidd",
       "au": "Awstralia",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Llwybro awtomatig",
+    "autoRoutingDescription": "Dewiswch sut mae Kilo yn dewis modelau ar gyfer Efficient a Frontier, a rheoli llwywyr personol ar gyfer y sefydliad hwn.",
+    "autoRoutingReadOnly": "Dim ond perchnogion, gweinyddwyr, a rheolwyr bilio'r sefydliad sy'n gallu newid gosodiadau llwybro awtomatig. Gallwch eu gweld yma.",
+    "autoRoutingModeTitle": "Modd llwybro'r platfform",
+    "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
+    "customRoutersTitle": "Llwywyr personol",
+    "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
+    "openAutoRouting": "Agor Llwybro awtomatig"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

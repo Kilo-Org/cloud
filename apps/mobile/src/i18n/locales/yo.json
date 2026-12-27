@@ -543,6 +543,10 @@
       "chat": "ìfọ̀rọ̀wérọ̀",
       "notifications": "àwọn ìfitónilétí",
       "integrations": "àwọn ìsopọ̀"
+    },
+    "personalAccessTokens": {
+      "title": "Àwọn tọ́kẹ̀nì ìwọlé ti ẹni",
+      "rowSubtitle": "Ṣí ojú-ìwé àwọn tọ́kẹ̀nì ìwọlé ti ẹni lórí kilo.ai"
     }
   },
   "preferences": {
@@ -5165,7 +5169,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Ẹ̀yà ilé-iṣẹ́",
-    "enterpriseOnly": "Àwọn olùpèsè àti àwọn àwòṣe wà pẹ̀lú ètò Enterprise.",
     "readOnly": "Àwọn ẹni tó ni àjọ àti àwọn alákòóso nìkan lè yí àwọn ètò wọ̀nyí padà.",
     "loadError": "Àwọn olùpèsè àti àwọn àwòṣe kò lè gbé wọlé",
     "tabModels": "Àwọn àwòṣe",
@@ -5199,7 +5202,15 @@
       "eu": "Ìṣọ̀kan Yúróòpù",
       "au": "Ọ́sítírélíà",
       "jp": "Jápán"
-    }
+    },
+    "autoRouting": "Ìtọ́sọ́nà aládàáṣe",
+    "autoRoutingDescription": "Yan bí Kilo ṣe ń yan àwọn àwòṣe fún Efficient àti Frontier, kí o sì ṣàkóso àwọn olùtọ́sọ́nà aṣa fún àjọ yìí.",
+    "autoRoutingReadOnly": "Àwọn ẹni tó ni àjọ, àwọn alákòóso, àti àwọn olùṣàkóso ìsanwó nìkan lè yí àwọn ètò ìtọ́sọ́nà aládàáṣe padà. O lè rí wọn níbí.",
+    "autoRoutingModeTitle": "Ipò ìtọ́sọ́nà pẹpẹ",
+    "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
+    "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
+    "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

@@ -203,6 +203,8 @@ const deserializedAttachmentSchema = z.discriminatedUnion('role', [
       grant: attachmentLiveGrantSchema.optional(),
       grantCheckBy: z.number().optional(),
       grantRetryAt: z.number().optional(),
+      grantSsoAuthenticated: z.boolean().optional(),
+      grantSsoOrganizationId: ssoOrganizationIdSchema.optional(),
       legacyInteractive: z.boolean().optional(),
       legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
     })
@@ -263,6 +265,10 @@ type WSAttachment =
       grant?: LiveGrant;
       grantCheckBy?: number;
       grantRetryAt?: number;
+      // Verified interactive SSO proof of the UTS grant, when its amr recorded an SSO sign-in.
+      grantSsoAuthenticated?: boolean;
+      // Verified WorkOS SSO organization provenance of that UTS grant.
+      grantSsoOrganizationId?: string;
       // An unbound interactive legacy credential redeemed through a web ticket.
       legacyInteractive?: boolean;
       // Verified WorkOS SSO organization provenance of that legacy credential.
@@ -271,6 +277,86 @@ type WSAttachment =
 
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
 type WebAttachment = Extract<WSAttachment, { role: 'web' }>;
+
+type WebAttachmentSsoProof = {
+  interactiveGrant: boolean;
+  ssoAuthenticated: boolean;
+  legacySsoOrganizationId?: string;
+  grantSsoOrganizationId?: string;
+};
+
+/** The live interactive SSO proof a web socket carries, or null for a bare internal socket. */
+function webAttachmentSsoProof(attachment: WebAttachment): WebAttachmentSsoProof | null {
+  if (attachment.grant !== undefined) {
+    const ssoAuthenticated = attachment.grantSsoAuthenticated === true;
+    return {
+      interactiveGrant: true,
+      ssoAuthenticated,
+      ...(ssoAuthenticated && attachment.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: attachment.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  if (attachment.legacyInteractive !== true) return null;
+  return {
+    interactiveGrant: false,
+    ssoAuthenticated: attachment.legacySsoOrganizationId !== undefined,
+    ...(attachment.legacySsoOrganizationId !== undefined
+      ? { legacySsoOrganizationId: attachment.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+/** The distinct key used to deduplicate organization policy reads across web sockets. */
+function webAttachmentSsoProofKey(proof: WebAttachmentSsoProof): string {
+  return proof.interactiveGrant
+    ? `grant:${proof.ssoAuthenticated ? 'sso' : 'none'}:${proof.grantSsoOrganizationId ?? ''}`
+    : `legacy:${proof.legacySsoOrganizationId ?? ''}`;
+}
+
+/** The checkLegacyOrganizationSso context for a web socket's live SSO proof. */
+function webAttachmentSsoContext(attachment: WebAttachment) {
+  const proof = webAttachmentSsoProof(attachment);
+  if (proof === null) return {};
+  if (proof.interactiveGrant) {
+    return {
+      interactiveGrant: true,
+      ssoAuthenticated: proof.ssoAuthenticated,
+      ...(proof.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: proof.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  return {
+    legacyInteractive: true,
+    ...(proof.legacySsoOrganizationId !== undefined
+      ? { legacySsoOrganizationId: proof.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+/** The readInteractiveOrganizationAccess proof for a web socket's live SSO proof. */
+function webAttachmentInteractiveSsoProof(attachment: WebAttachment): {
+  amr: readonly string[] | undefined;
+  ssoOrganizationId?: string;
+} {
+  const proof = webAttachmentSsoProof(attachment);
+  if (proof === null) return { amr: undefined };
+  if (proof.interactiveGrant) {
+    return {
+      amr: proof.ssoAuthenticated ? ['sso'] : undefined,
+      ...(proof.grantSsoOrganizationId !== undefined
+        ? { ssoOrganizationId: proof.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  return {
+    amr: proof.legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
+    ...(proof.legacySsoOrganizationId !== undefined
+      ? { ssoOrganizationId: proof.legacySsoOrganizationId }
+      : {}),
+  };
+}
 
 type DeserializedAttachment =
   | { status: 'empty' }
@@ -1195,6 +1281,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       const legacySsoOrganizationId = parsedLegacySsoOrganizationId.success
         ? parsedLegacySsoOrganizationId.data
         : undefined;
+      const grantSsoAuthenticated =
+        grant !== undefined && url.searchParams.get('sessionSsoAuthenticated') === 'true';
+      const rawGrantSsoOrganizationId = url.searchParams.get('sessionSsoOrganizationId');
+      const parsedGrantSsoOrganizationId =
+        grantSsoAuthenticated && rawGrantSsoOrganizationId !== null
+          ? ssoOrganizationIdSchema.safeParse(rawGrantSsoOrganizationId)
+          : { success: false as const };
+      const grantSsoOrganizationId = parsedGrantSsoOrganizationId.success
+        ? parsedGrantSsoOrganizationId.data
+        : undefined;
       this.replaceWebSocket(connectionId, subscriptionOnly);
       const attachment: WSAttachment = {
         role: 'web',
@@ -1204,6 +1300,12 @@ export class UserConnectionDO extends DurableObject<Env> {
         kiloUserId,
         ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant, grantCheckBy } : {}),
+        ...(grantSsoAuthenticated
+          ? {
+              grantSsoAuthenticated: true as const,
+              ...(grantSsoOrganizationId !== undefined && { grantSsoOrganizationId }),
+            }
+          : {}),
         ...(legacyInteractive
           ? {
               legacyInteractive: true as const,
@@ -2669,8 +2771,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         connectionString: this.env.HYPERDRIVE?.connectionString,
         kiloUserId,
         organizationId: accessible.organizationId,
-        legacyInteractive: attachment.legacyInteractive,
-        legacySsoOrganizationId: attachment.legacySsoOrganizationId,
+        ...webAttachmentSsoContext(attachment),
       })) !== 'admitted'
     ) {
       return;
@@ -2854,8 +2955,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           connectionString: this.env.HYPERDRIVE?.connectionString,
           kiloUserId,
           organizationId: accessibleSession.organizationId,
-          legacyInteractive: attachment.legacyInteractive,
-          legacySsoOrganizationId: attachment.legacySsoOrganizationId,
+          ...webAttachmentSsoContext(attachment),
         })) !== 'admitted'
       ) {
         this.sendToWeb(ws, {
@@ -2874,7 +2974,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (kiloUserId !== undefined && UUID_RE.test(organizationId)) {
         if (accessibleSession !== null) {
           allowed = accessibleSession.organizationId === organizationId;
-        } else if (attachment.legacyInteractive === true) {
+        } else if (attachment.legacyInteractive === true || attachment.grant !== undefined) {
           try {
             const access = await readInteractiveOrganizationAccess(
               getWorkerDb(this.env.HYPERDRIVE.connectionString, {
@@ -2883,10 +2983,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               {
                 kiloUserId,
                 organizationId,
-                amr: attachment.legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
-                ...(attachment.legacySsoOrganizationId !== undefined && {
-                  ssoOrganizationId: attachment.legacySsoOrganizationId,
-                }),
+                ...webAttachmentInteractiveSsoProof(attachment),
               }
             );
             allowed = access === 'admitted';
@@ -4024,34 +4121,40 @@ export class UserConnectionDO extends DurableObject<Env> {
     organizationId: string,
     baseAccept?: (attachment: WebAttachment) => boolean
   ): Promise<(attachment: WebAttachment) => boolean> {
-    const legacySsoOrganizationIds = new Set<string | undefined>();
+    const proofs = new Map<string, WebAttachmentSsoProof>();
     for (const ws of this.activeWebSockets()) {
       const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'web') continue;
       if (baseAccept !== undefined && !baseAccept(attachment)) continue;
-      if (attachment.legacyInteractive === true) {
-        legacySsoOrganizationIds.add(attachment.legacySsoOrganizationId);
-      }
+      const proof = webAttachmentSsoProof(attachment);
+      if (proof !== null) proofs.set(webAttachmentSsoProofKey(proof), proof);
     }
-    const admittedLegacySsoOrganizationIds = new Set<string | undefined>();
-    for (const legacySsoOrganizationId of legacySsoOrganizationIds) {
+    const admittedProofs = new Set<string>();
+    for (const [key, proof] of proofs) {
       const outcome = await checkLegacyOrganizationSso({
         connectionString: this.env.HYPERDRIVE?.connectionString,
         kiloUserId,
         organizationId,
-        legacyInteractive: true,
-        legacySsoOrganizationId,
+        ...(proof.interactiveGrant
+          ? {
+              interactiveGrant: true,
+              ssoAuthenticated: proof.ssoAuthenticated,
+              ...(proof.grantSsoOrganizationId !== undefined && {
+                grantSsoOrganizationId: proof.grantSsoOrganizationId,
+              }),
+            }
+          : {
+              legacyInteractive: true,
+              legacySsoOrganizationId: proof.legacySsoOrganizationId,
+            }),
       });
-      if (outcome === 'admitted') {
-        admittedLegacySsoOrganizationIds.add(legacySsoOrganizationId);
-      }
+      if (outcome === 'admitted') admittedProofs.add(key);
     }
     return attachment => {
       if (baseAccept !== undefined && !baseAccept(attachment)) return false;
-      if (attachment.legacyInteractive === true) {
-        return admittedLegacySsoOrganizationIds.has(attachment.legacySsoOrganizationId);
-      }
-      return true;
+      const proof = webAttachmentSsoProof(attachment);
+      if (proof === null) return true;
+      return admittedProofs.has(webAttachmentSsoProofKey(proof));
     };
   }
 

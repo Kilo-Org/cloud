@@ -543,6 +543,10 @@
       "chat": "sembang",
       "notifications": "pemberitahuan",
       "integrations": "integrasi"
+    },
+    "personalAccessTokens": {
+      "title": "Token akses peribadi",
+      "rowSubtitle": "Membuka halaman token akses peribadi di kilo.ai"
     }
   },
   "preferences": {
@@ -5159,7 +5163,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Ciri perusahaan",
-    "enterpriseOnly": "Pembekal dan model tersedia pada pelan Enterprise.",
     "readOnly": "Hanya pemilik dan pentadbir organisasi boleh mengubah tetapan ini.",
     "loadError": "Pembekal dan model tidak dapat dimuatkan",
     "tabModels": "Model",
@@ -5193,7 +5196,15 @@
       "eu": "Kesatuan Eropah",
       "au": "Australia",
       "jp": "Jepun"
-    }
+    },
+    "autoRouting": "Penghalaan automatik",
+    "autoRoutingDescription": "Pilih cara Kilo memilih model untuk Efficient dan Frontier, dan urus penghala tersuai untuk organisasi ini.",
+    "autoRoutingReadOnly": "Hanya pemilik, pentadbir dan pengurus bil organisasi boleh mengubah tetapan penghalaan automatik. Anda boleh melihatnya di sini.",
+    "autoRoutingModeTitle": "Mod penghalaan platform",
+    "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
+    "customRoutersTitle": "Penghala tersuai",
+    "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
+    "openAutoRouting": "Buka penghalaan automatik"
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

@@ -11,7 +11,6 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
-import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
@@ -122,8 +121,7 @@ const app = new Hono<{ Bindings: NotificationsReceiverEnv; Variables: AuthContex
 // ── Structured logging context ──────────────────────────────────────────
 // Establishes AsyncLocalStorage context so all downstream logs (including
 // tags set by the auth middleware) propagate through the request.
-// Cast needed: workers-tagged-logger@1.0.0 was built against an older Hono.
-app.use('*', useWorkersLogger('notifications') as unknown as MiddlewareHandler);
+app.use('*', useWorkersLogger('notifications'));
 
 app.get('/', c => c.json({ ok: true }));
 

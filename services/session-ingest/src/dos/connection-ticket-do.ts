@@ -33,21 +33,29 @@ function interruptStorageKey(secret: string): Promise<string> {
   return hashedStorageKey(INTERRUPT_KEY_PREFIX, secret);
 }
 
-const ticketStateSchema = z.object({
-  // The account this ticket relays for. The relay is account-wide by contract, so the tenant is
-  // explicit and never inferred from a heartbeat.
-  tenant: z.literal('account').default('account'),
-  userId: z.string().min(1),
-  deviceSessionId: z.uuid().optional(),
-  expiresAt: z.number().int(),
-  secret: z.string().min(1),
-  // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
-  // token path, which names only the account.
-  session: sessionGrantSchema.optional(),
-  // Present when the mint verified an unbound interactive legacy Kilo user credential.
-  legacyInteractive: z.boolean().optional(),
-  legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
-});
+const ticketStateSchema = z
+  .object({
+    // The account this ticket relays for. The relay is account-wide by contract, so the tenant is
+    // explicit and never inferred from a heartbeat.
+    tenant: z.literal('account').default('account'),
+    userId: z.string().min(1),
+    deviceSessionId: z.uuid().optional(),
+    expiresAt: z.number().int(),
+    secret: z.string().min(1),
+    // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
+    // token path, which names only the account.
+    session: sessionGrantSchema.optional(),
+    // Present when the mint verified an unbound interactive legacy Kilo user credential.
+    legacyInteractive: z.boolean().optional(),
+    legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
+    // Present when the mint verified a UTS `live.connect`/`live-command` grant with SSO proof.
+    grantSsoAuthenticated: z.boolean().optional(),
+    grantSsoOrganizationId: ssoOrganizationIdSchema.optional(),
+  })
+  .refine(
+    state => state.grantSsoOrganizationId === undefined || state.grantSsoAuthenticated === true,
+    { path: ['grantSsoOrganizationId'], message: 'SSO organization requires SSO authentication' }
+  );
 
 type TicketState = z.infer<typeof ticketStateSchema>;
 export type TicketMintRequest = TicketState;
@@ -59,6 +67,8 @@ export type ConnectionTicketConsumeResponse = {
   session?: z.infer<typeof sessionGrantSchema>;
   legacyInteractive?: boolean;
   legacySsoOrganizationId?: string;
+  grantSsoAuthenticated?: boolean;
+  grantSsoOrganizationId?: string;
 };
 
 export class ConnectionTicketDO extends DurableObject<Env> {
@@ -166,13 +176,15 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     };
 
     logPhase('entered');
+    const stored: TicketState = { ...input };
+    if (stored.grantSsoAuthenticated !== true) delete stored.grantSsoOrganizationId;
     const key = await ticketStorageKey(input.secret);
     const isShard = await this.resolveIsShard();
     if (isShard) {
-      await this.ctx.storage.put<TicketState>(key, input);
+      await this.ctx.storage.put<TicketState>(key, stored);
     } else {
       // Dual-write the legacy slot so rolled-back code can still redeem (and reaps both keys).
-      await this.ctx.storage.put<TicketState>({ [key]: input, [LEGACY_TICKET_KEY]: input });
+      await this.ctx.storage.put<TicketState>({ [key]: stored, [LEGACY_TICKET_KEY]: stored });
     }
     this.mintGeneration += 1;
     logPhase('put_complete');
@@ -251,6 +263,10 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       ...(stored.legacyInteractive === true ? { legacyInteractive: true } : {}),
       ...(stored.legacySsoOrganizationId !== undefined
         ? { legacySsoOrganizationId: stored.legacySsoOrganizationId }
+        : {}),
+      ...(stored.grantSsoAuthenticated === true ? { grantSsoAuthenticated: true } : {}),
+      ...(stored.grantSsoAuthenticated === true && stored.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: stored.grantSsoOrganizationId }
         : {}),
     } satisfies ConnectionTicketConsumeResponse;
   }

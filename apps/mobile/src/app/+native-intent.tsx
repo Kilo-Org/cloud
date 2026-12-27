@@ -103,15 +103,13 @@ export function redirectSystemPath({
     // Dev-only branch, folder, mode and repository sheets, opened with the
     // bridge the composer writes (`dev/<picker>-picker-fixture/<state>`).
     const agentChatPickerRoute = agentChatPickerFixtureRoute(path);
-    if (agentChatPickerRoute) {
-      return agentChatPickerRoute;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (agentChatPickerRoute) return agentChatPickerRoute;
     // Dev-only sign-in states (`dev/login-fixture/<state>`): a screen of its own
     // that writes the resumed sign-in record before the sign-in screen mounts.
     const loginFixture = loginFixtureRoute(path);
-    if (loginFixture) {
-      return loginFixture;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (loginFixture) return loginFixture;
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
     if (chatFixture) {
@@ -376,6 +374,11 @@ export function redirectSystemPath({
     const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;
+    // Dev-only organization Auto routing handoff states
+    // (`kiloapp:///dev/org-auto-routing-fixture/<state>`).
+    const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =
@@ -392,6 +395,9 @@ export function redirectSystemPath({
     if (kiloPassFixture) {
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
     }
+    const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (patFixture) return '/(auth)/personal-access-tokens-fixture';
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

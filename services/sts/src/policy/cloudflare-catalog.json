@@ -5,6 +5,11 @@
       "name": "Workers Scripts Write",
       "scope": "account"
     },
+    "individualWorkersContentReadOnly": {
+      "id": "1b68681d11f443a4979c6d08c3211f13",
+      "name": "Individual Workers Content Read-Only",
+      "scope": "worker"
+    },
     "workersContainersWrite": {
       "id": "bdbcd690c763475a985e8641dddc09f7",
       "name": "Workers Containers Write",

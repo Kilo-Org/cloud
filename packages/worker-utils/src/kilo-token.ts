@@ -77,6 +77,8 @@ export const kiloTokenPayload = z.object({
   cloudAgentAuthority: CloudAgentAuthoritySchema.optional(),
   relayGrant: RelayGrantClaimSchema.optional(),
   relayGrantKid: z.string().min(1).optional(),
+  relayGrantSsoAuthenticated: z.boolean().optional(),
+  relayGrantSsoOrganizationId: ssoOrganizationIdSchema.optional(),
   /**
    * Verified WorkOS organization attested by an interactive SSO sign-in (for example a live
    * UTS browser session). Minted only by the token policy path on non-exchangeable control tokens.
@@ -99,6 +101,8 @@ const signKiloTokenPayload = kiloTokenPayload
     cloudAgentAuthority: true,
     relayGrant: true,
     relayGrantKid: true,
+    relayGrantSsoAuthenticated: true,
+    relayGrantSsoOrganizationId: true,
     ssoOrganizationId: true,
   })
   .strict();

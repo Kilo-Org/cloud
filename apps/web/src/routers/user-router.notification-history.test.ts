@@ -3,7 +3,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { user_notification_history } from '@kilocode/db/schema';
 import { NOTIFICATION_HISTORY_RETENTION_MS } from '@kilocode/notifications/schemas';
-import { eq } from 'drizzle-orm';
+import { eq, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { listNotificationHistory } from '@/lib/notification-history';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -33,6 +35,42 @@ async function insertHistory(
 const iso = (offsetMs: number) => new Date(Date.now() - offsetMs).toISOString();
 
 describe('user.getNotificationHistory', () => {
+  it('uses a row-value cursor comparison for the keyset predicate', async () => {
+    let capturedWhere: SQL | undefined;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce((() => {
+      const query: Record<string, unknown> = {};
+      query.from = () => query;
+      query.where = (condition: SQL) => {
+        capturedWhere = condition;
+        return query;
+      };
+      query.orderBy = () => query;
+      query.limit = () => Promise.resolve([]);
+      return query;
+    }) as unknown as typeof db.select);
+    try {
+      await listNotificationHistory({
+        userId: 'user-1',
+        cursor: '2026-08-01T12:00:00.123456Z|00000000-0000-4000-8000-000000000001',
+      });
+    } finally {
+      selectSpy.mockRestore();
+    }
+
+    expect(capturedWhere).toBeDefined();
+    const dialect = new PgDialect();
+    const query = dialect.sqlToQuery(capturedWhere as SQL);
+    expect(query.sql).toContain(
+      '("user_notification_history"."created_at", "user_notification_history"."id") < ($3::timestamptz, $4::uuid)'
+    );
+    expect(query.params).toEqual([
+      'user-1',
+      expect.any(String),
+      '2026-08-01T12:00:00.123456Z',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+  });
+
   it('returns the newest rows first, in pages with a working cursor', async () => {
     const user = await insertTestUser();
     const newest = await insertHistory(user.id, {

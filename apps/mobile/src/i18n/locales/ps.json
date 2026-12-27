@@ -544,6 +544,10 @@
       "chat": "خبرې اترې",
       "notifications": "خبرتیاوې",
       "integrations": "ادغامونه"
+    },
+    "personalAccessTokens": {
+      "title": "شخصي لاسرسي ټوکنونه",
+      "rowSubtitle": "په kilo.ai کې د شخصي لاسرسي ټوکنونو پاڼه پرانیزي"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "د شرکت ځانګړتیا",
-    "enterpriseOnly": "عرضه کوونکي او ماډلونه یوازې د Enterprise په پلان کې شته.",
     "readOnly": "یوازې د سازمان مالکین او مدیران کولی شي دا تنظیمات بدل کړي.",
     "loadError": "عرضه کوونکي او ماډلونه پورته نشول",
     "tabModels": "ماډلونه",
@@ -5279,7 +5282,15 @@
       "eu": "اروپایي اتحادیه",
       "au": "آسټرالیا",
       "jp": "جاپان"
-    }
+    },
+    "autoRouting": "اتوماتیک لارښوونه",
+    "autoRoutingDescription": "وټاکئ چې Kilo د Efficient او Frontier لپاره ماډلونه څنګه ټاکي، او د دې سازمان لپاره ځانګړي روټرونه مدیریت کړئ.",
+    "autoRoutingReadOnly": "یوازې د سازمان مالکین، مدیران او د بیلنګ مدیران کولی شي د اتوماتیک لارښوونې تنظیمات بدل کړي. تاسو یې دلته لیدلی شئ.",
+    "autoRoutingModeTitle": "د پلیټفارم د لارښوونې حالت",
+    "autoRoutingModeDescription": "د هر ډالر لپاره غوره دقت، غوره دقت، یا تر ټولو ارزانه وټاکئ، یا د هر غړي حالت په میراث واخلئ.",
+    "customRoutersTitle": "ځانګړي روټرونه",
+    "customRoutersDescription": "غوښتنې د هغو ماډلونو په یوه ټولګه کې چې تاسو ټاکئ لارښوونه کړئ، د ننوتلو حالت او د بنچمارک پرمختګ سره.",
+    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ"
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",

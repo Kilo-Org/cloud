@@ -101,6 +101,10 @@ const ACCOUNT_SETTINGS = {
   language: defineSetting('account.language', 'common.language', 'language'),
   trustedHosts: defineSetting('account.trusted-hosts', 'trustedHosts.title'),
   passkeys: defineSetting('account.passkeys', 'profile.passkeysTitle'),
+  personalAccessTokens: defineSetting(
+    'account.personal-access-tokens',
+    'profile.personalAccessTokens.title'
+  ),
   providerKeys: defineSetting('account.provider-keys', 'profile.providerKeys.title'),
   dataExport: defineSetting('account.data-export', 'profile.dataExport.title'),
   blockedPeople: defineSetting('account.blocked-people', 'profile.blockedPeople.title'),

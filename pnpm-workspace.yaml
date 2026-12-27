@@ -51,7 +51,7 @@ catalog:
   '@useblacksmith/vitest': 0.8.8
   # The Vercel function's own OIDC token for STS: apps/web reads it through the
   # service-token client's `/vercel` subpath, which tests against the same pin.
-  '@vercel/oidc': 4.0.9
+  '@vercel/oidc': 6.0.0
   # vitest 4, for the workspaces that cannot run vitest 5; the `catalogs.vitest5`
   # note below says which workspaces stay here and why.
   '@vitest/coverage-v8': 4.1.12
@@ -98,7 +98,7 @@ catalog:
   # vitest 4; the `catalogs.vitest5` note below says which workspaces take
   # `catalog:vitest5` instead.
   vitest: 4.1.12
-  workers-tagged-logger: 1.0.0
+  workers-tagged-logger: 2.0.0
   wrangler: 4.173.1
   # The STS policy parser. `overrides` pins the same version tree-wide, so the
   # catalog pin is the one place both readers take it from.

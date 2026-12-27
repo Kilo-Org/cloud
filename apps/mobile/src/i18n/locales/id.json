@@ -543,6 +543,10 @@
       "chat": "obrolan",
       "notifications": "notifikasi",
       "integrations": "integrasi"
+    },
+    "personalAccessTokens": {
+      "title": "Token akses pribadi",
+      "rowSubtitle": "Membuka halaman token akses pribadi di kilo.ai"
     }
   },
   "preferences": {
@@ -5161,7 +5165,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Fitur perusahaan",
-    "enterpriseOnly": "Penyedia dan model tersedia di paket Enterprise.",
     "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah pengaturan ini.",
     "loadError": "Penyedia dan model tidak dapat dimuat",
     "tabModels": "Model",
@@ -5195,7 +5198,15 @@
       "eu": "Uni Eropa",
       "au": "Australia",
       "jp": "Jepang"
-    }
+    },
+    "autoRouting": "Perutean otomatis",
+    "autoRoutingDescription": "Pilih cara Kilo memilih model untuk Efficient dan Frontier, dan kelola perute kustom untuk organisasi ini.",
+    "autoRoutingReadOnly": "Hanya pemilik organisasi, admin, dan manajer penagihan yang dapat mengubah pengaturan perutean otomatis. Anda dapat melihatnya di sini.",
+    "autoRoutingModeTitle": "Mode perutean platform",
+    "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
+    "customRoutersTitle": "Perute kustom",
+    "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
+    "openAutoRouting": "Buka Perutean otomatis"
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

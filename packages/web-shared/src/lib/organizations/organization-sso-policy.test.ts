@@ -18,6 +18,7 @@ import {
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
+  resolveEffectiveOrganizationSsoPoliciesFromRows,
   resolveOrganizationSsoSnapshot,
   resolveOrganizationSsoSnapshotByWorkosOrganizationId,
   resolveSsoAuthoritiesForDomains,
@@ -34,6 +35,7 @@ type SnapshotQuery = {
   innerJoin: () => SnapshotQuery;
   where: () => SnapshotQuery;
   limit: () => Promise<unknown[]>;
+  $dynamic: () => SnapshotQuery;
   then: Promise<unknown[]>['then'];
 };
 
@@ -45,6 +47,7 @@ function fakeSnapshotQuery(rows: unknown[]): SnapshotQuery {
     innerJoin: () => query,
     where: () => query,
     limit: () => promise,
+    $dynamic: () => query,
     then: promise.then.bind(promise),
   };
   return query;
@@ -816,6 +819,73 @@ describe('organization SSO policy', () => {
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
+  });
+
+  test('reloads authorities for preloaded rows without inline authority rows', async () => {
+    const organizationId = '00000000-0000-0000-0000-000000000002';
+    const authorityRow = {
+      id: organizationId,
+      domain: 'preloaded.example',
+      matchedDomain: 'preloaded.example',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_sso_policy_preloaded',
+    };
+    const selectionResults: unknown[][] = [[authorityRow]];
+    type FakeQuery = {
+      from: () => FakeQuery;
+      leftJoin: () => FakeQuery;
+      innerJoin: () => FakeQuery;
+      where: () => Promise<unknown[]>;
+    };
+    const select = jest.fn(() => {
+      const rows = selectionResults.shift() ?? [];
+      const query: FakeQuery = {
+        from: () => query,
+        leftJoin: () => query,
+        innerJoin: () => query,
+        where: () => Promise.resolve(rows),
+      };
+      return query;
+    });
+    const client = { select } as unknown as typeof db;
+    const rows = [
+      {
+        id: organizationId,
+        deletedAt: null,
+        domains: ['preloaded.example'],
+        parentOrganizationId: null,
+        parentId: null,
+        parentDeletedAt: null,
+        parentDomains: [],
+        parentParentOrganizationId: null,
+        workosOrganizationId: 'org_sso_policy_preloaded',
+        parentWorkosOrganizationId: null,
+      },
+    ];
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        resolveEffectiveOrganizationSsoPoliciesFromRows(rows, [organizationId], client)
+      ).resolves.toEqual(
+        new Map([
+          [
+            organizationId,
+            {
+              status: 'required',
+              organizationId,
+              source: 'self',
+              sourceOrganizationId: organizationId,
+              domains: ['preloaded.example'],
+              workosOrganizationId: 'org_sso_policy_preloaded',
+            },
+          ],
+        ])
+      );
+      expect(select).toHaveBeenCalledTimes(1);
       expect(primarySelect).not.toHaveBeenCalled();
     } finally {
       primarySelect.mockRestore();

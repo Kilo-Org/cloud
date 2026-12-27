@@ -400,6 +400,36 @@ describe('the domain branch', () => {
       0
     );
     expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('resolves a legacy claimed domain in one statement without version joins', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({
+      name: 'Legacy Domain Statement',
+      domains: [domain],
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_legacydomain1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'domain', domain }, false)
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+    });
+    expect(result.body).not.toHaveProperty('organization_authority_version');
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toMatch(/uts_web_authority_versions/i);
   });
 });
 
@@ -517,6 +547,7 @@ describe('the organization branch', () => {
       0
     );
     expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
   });
 
   it('reads an optional organization in one statement', async () => {
@@ -542,6 +573,33 @@ describe('the organization branch', () => {
       0
     );
     expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('reads a legacy organization in one statement without version joins', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({ name: 'Legacy Organization Statement' });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_legacyorg1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'organization', appOrganizationId: organizationId }, false)
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+    });
+    expect(result.body).not.toHaveProperty('organization_authority_version');
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toMatch(/uts_web_authority_versions/i);
   });
 
   it('refuses a child organization whose required policy names a deleted parent', async () => {
@@ -823,6 +881,39 @@ describe('the connection branch', () => {
       0
     );
     expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('answers a legacy linked connection in one statement without version joins', async () => {
+    const domain = uniqueDomain();
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Legacy Linked',
+      domains: [domain],
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [domain],
+      connections: [{ id: 'conn_legacylinked1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'connection', workosConnectionId: 'conn_legacylinked1' }, false)
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+    });
+    expect(result.body).not.toHaveProperty('organization_authority_version');
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toMatch(/uts_web_authority_versions/i);
   });
 
   it('answers not_found when a linked external_org_id names a missing provider organization', async () => {

@@ -544,6 +544,10 @@
       "chat": "gesprek",
       "notifications": "meldingen",
       "integrations": "integraties"
+    },
+    "personalAccessTokens": {
+      "title": "Persoonlijke toegangstokens",
+      "rowSubtitle": "Opent de pagina voor persoonlijke toegangstokens op kilo.ai"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Functie voor ondernemingen",
-    "enterpriseOnly": "Aanbieders en modellen zijn beschikbaar in het Enterprise-abonnement.",
     "readOnly": "Alleen eigenaren en beheerders van de organisatie kunnen deze instellingen wijzigen.",
     "loadError": "Aanbieders en modellen konden niet worden geladen",
     "tabModels": "Modellen",
@@ -5279,7 +5282,15 @@
       "eu": "Europese Unie",
       "au": "Australië",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Automatische routering",
+    "autoRoutingDescription": "Kies hoe Kilo modellen selecteert voor Efficient en Frontier, en beheer aangepaste routers voor deze organisatie.",
+    "autoRoutingReadOnly": "Alleen eigenaren, beheerders en factuurbeheerders van de organisatie kunnen de instellingen voor automatische routering wijzigen. Je kunt ze hier bekijken.",
+    "autoRoutingModeTitle": "Platformrouteringsmodus",
+    "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
+    "customRoutersTitle": "Aangepaste routers",
+    "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
+    "openAutoRouting": "Automatische routering openen"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

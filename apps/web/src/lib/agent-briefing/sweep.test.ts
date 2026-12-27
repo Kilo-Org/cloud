@@ -202,9 +202,9 @@ it('discovers only charge ids and reconciles one grouped batch across personal a
   );
   expect(selectedOnlyIds).toBe(true);
 
-  expect(transactionSpy).toHaveBeenCalledTimes(1);
-  expect(transactionSelects).toHaveLength(1);
-  const [claimCall, usageCall] = transactionSelects[0]!;
+  expect(transactionSpy).toHaveBeenCalledTimes(2);
+  expect(transactionSelects).toHaveLength(2);
+  const [claimCall, usageCall] = transactionSelects[1]!;
   const claimSelection = claimCall?.[0] as Record<string, unknown>;
   expect(Object.keys(claimSelection).sort()).toEqual([
     'generation_deadline_at',
@@ -224,7 +224,7 @@ it('discovers only charge ids and reconciles one grouped batch across personal a
     'usageIds',
     'userId',
   ]);
-  expect(transactionSelects[0]).toHaveLength(2);
+  expect(transactionSelects[1]).toHaveLength(2);
 
   const reconciled = await db
     .select({
@@ -277,7 +277,7 @@ it('reconciles due charges in bounded chunks', async () => {
   );
   const transactionSpy = jest.spyOn(db, 'transaction');
   await sweepAgentBriefings(now);
-  expect(transactionSpy).toHaveBeenCalledTimes(2);
+  expect(transactionSpy).toHaveBeenCalledTimes(3);
   const rows = await db
     .select({
       nextChargeCheckAt: agent_briefing_snapshots.next_charge_check_at,

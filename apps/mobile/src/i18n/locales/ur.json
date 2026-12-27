@@ -544,6 +544,10 @@
       "chat": "چیٹ",
       "notifications": "اطلاعات",
       "integrations": "انٹیگریشنز"
+    },
+    "personalAccessTokens": {
+      "title": "ذاتی رسائی ٹوکنز",
+      "rowSubtitle": "kilo.ai پر ذاتی رسائی ٹوکنز کا صفحہ کھولتا ہے"
     }
   },
   "preferences": {
@@ -5245,7 +5249,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "انٹرپرائز خصوصیت",
-    "enterpriseOnly": "پرووائیڈرز اور ماڈلز انٹرپرائز پلان میں دستیاب ہیں۔",
     "readOnly": "صرف تنظیم کے مالکان اور منتظمین یہ ترتیبات تبدیل کر سکتے ہیں۔",
     "loadError": "پرووائیڈرز اور ماڈلز لوڈ نہیں ہو سکے",
     "tabModels": "ماڈلز",
@@ -5279,7 +5282,15 @@
       "eu": "یورپی یونین",
       "au": "آسٹریلیا",
       "jp": "جاپان"
-    }
+    },
+    "autoRouting": "خودکار روٹنگ",
+    "autoRoutingDescription": "منتخب کریں کہ Kilo Efficient اور Frontier کے لیے ماڈلز کیسے چنتا ہے، اور اس تنظیم کے لیے حسب ضرورت روٹرز کا انتظام کریں۔",
+    "autoRoutingReadOnly": "صرف تنظیم کے مالکان، منتظمین اور بلنگ مینیجرز خودکار روٹنگ ترتیبات تبدیل کر سکتے ہیں۔ آپ انہیں یہاں دیکھ سکتے ہیں۔",
+    "autoRoutingModeTitle": "پلیٹ فارم روٹنگ موڈ",
+    "autoRoutingModeDescription": "فی ڈالر بہترین درستگی، بہترین درستگی، یا سب سے سستا منتخب کریں، یا ہر رکن کا موڈ وراثت میں لیں۔",
+    "customRoutersTitle": "حسب ضرورت روٹرز",
+    "customRoutersDescription": "آپ کے منتخب کردہ ماڈلز کے پول میں درخواستیں روٹ کریں، انٹری اسٹیٹس اور بینچ مارک کی پیش رفت کے ساتھ۔",
+    "openAutoRouting": "خودکار روٹنگ کھولیں"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",

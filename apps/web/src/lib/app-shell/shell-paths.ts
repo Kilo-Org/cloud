@@ -77,10 +77,14 @@ export function buildAppShellTargetPath(target: AppShellTarget): string {
       return `${APP_SHELL_PREFIX}/connected-accounts`;
     case 'kilo-pass-refer':
       return `${APP_SHELL_PREFIX}/kilo-pass-refer`;
+    case 'personal-access-tokens':
+      return `${APP_SHELL_PREFIX}/personal-access-tokens`;
     case 'organization-sso':
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/sso`;
     case 'organization-data-collection':
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/data-collection`;
+    case 'organization-auto-routing':
+      return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/auto-routing`;
   }
 }
 

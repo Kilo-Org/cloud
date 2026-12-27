@@ -1,7 +1,7 @@
 import { DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
-import { and, asc, eq, gt, inArray, like, ne, not, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, ne, sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import {
@@ -16,7 +16,6 @@ import {
   pendingUploadAccountQuotaRefusal,
   pendingUploadMessageQuotaRefusal,
 } from '@/lib/r2/pending-upload-quota-refusal';
-import { escapeLikePattern } from '@/lib/sql-like';
 import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
 
 const CLOUD_AGENT_PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
@@ -58,114 +57,12 @@ export type AdmitPendingUploadParams = {
  * later flipped to 'linked' by linkPendingUploads before the message is
  * dispatched, or deleted by the reaper in every non-linked state.
  */
-export async function admitPendingUpload({
-  kiloUserId,
-  messageUuid,
-  attachmentId,
-  objectKey,
-  freshObjectKey,
-  byteSize,
-}: AdmitPendingUploadParams): Promise<string> {
-  return db.transaction(async tx => {
-    // The composer presigns every attached file at once, and the account-wide
-    // count below spans messages, so an unlocked count-then-insert lets
-    // parallel admits all read the same count and insert past a bound. The
-    // per-user lock covers both bounds and releases on commit or rollback.
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtext(${`cloud-agent-pending-upload-user:${kiloUserId}`}))`
-    );
-
-    // A retry of this attachment: same id and same key suffix. A different
-    // suffix is a different file type, so its row must not be reused.
-    const suffix = objectKey.slice(objectKey.lastIndexOf('.'));
-    const sameAttachment = and(
-      eq(cloud_agent_pending_uploads.attachment_id, attachmentId),
-      like(cloud_agent_pending_uploads.object_key, `%${escapeLikePattern(suffix)}`)
-    );
-
-    const sameAttachmentInMessage = and(
-      sameAttachment,
-      eq(cloud_agent_pending_uploads.message_uuid, messageUuid)
-    );
-    const messageCountCondition = and(
-      eq(cloud_agent_pending_uploads.status, 'pending'),
-      eq(cloud_agent_pending_uploads.message_uuid, messageUuid),
-      not(sameAttachment ?? sql`false`)
-    );
-    const accountCountCondition =
-      or(
-        eq(cloud_agent_pending_uploads.status, 'released'),
-        and(
-          eq(cloud_agent_pending_uploads.status, 'pending'),
-          not(sameAttachmentInMessage ?? sql`false`)
-        )
-      ) ?? sql`false`;
-    const countRows = await tx
-      .select({
-        messagePendingCount: sql<number>`(count(*) filter (where ${messageCountCondition}))::int`,
-        accountPendingCount: sql<number>`(count(*) filter (where ${accountCountCondition}))::int`,
-      })
-      .from(cloud_agent_pending_uploads)
-      .where(
-        and(
-          eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
-          inArray(cloud_agent_pending_uploads.status, ['pending', 'released'])
-        )
-      );
-    const messagePendingCount = countRows[0]?.messagePendingCount ?? 0;
-
-    if (messagePendingCount >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
-      throw pendingUploadMessageQuotaRefusal();
-    }
-
-    const accountPendingCount = countRows[0]?.accountPendingCount ?? 0;
-
-    if (accountPendingCount >= CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT) {
-      throw pendingUploadAccountQuotaRefusal();
-    }
-
-    const sizeRefusal = pendingUploadByteSizeRefusal(byteSize);
-    if (sizeRefusal) throw sizeRefusal;
-
-    const expiresAt = new Date(Date.now() + CLOUD_AGENT_PENDING_UPLOAD_TTL_MS).toISOString();
-
-    // Release, the reaper and linkPendingUploads do not take this lock, so the
-    // status check must be in the same statement as the refresh.
-    const refreshed = await tx
-      .update(cloud_agent_pending_uploads)
-      .set({ byte_size: byteSize, expires_at: expiresAt })
-      .where(
-        and(
-          eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
-          eq(cloud_agent_pending_uploads.message_uuid, messageUuid),
-          sameAttachment,
-          eq(cloud_agent_pending_uploads.status, 'pending')
-        )
-      )
-      .returning({ object_key: cloud_agent_pending_uploads.object_key });
-    const refreshedKey = refreshed[0]?.object_key;
-    if (refreshedKey !== undefined) return refreshedKey;
-
-    const row = {
-      kilo_user_id: kiloUserId,
-      message_uuid: messageUuid,
-      attachment_id: attachmentId,
-      byte_size: byteSize,
-      status: 'pending',
-      expires_at: expiresAt,
-    };
-    const inserted = await tx
-      .insert(cloud_agent_pending_uploads)
-      .values({ ...row, id: randomUUID(), object_key: objectKey })
-      .onConflictDoNothing({ target: cloud_agent_pending_uploads.object_key })
-      .returning({ id: cloud_agent_pending_uploads.id });
-    if (inserted.length > 0) return objectKey;
-
-    await tx
-      .insert(cloud_agent_pending_uploads)
-      .values({ ...row, id: randomUUID(), object_key: freshObjectKey });
-    return freshObjectKey;
-  });
+export async function admitPendingUpload(params: AdmitPendingUploadParams): Promise<string> {
+  const [result] = await admitPendingUploads([params]);
+  if (!result?.admitted) {
+    throw result?.error ?? pendingUploadConflictRefusal();
+  }
+  return result.objectKey;
 }
 
 export type AdmitPendingUploadsResultItem =

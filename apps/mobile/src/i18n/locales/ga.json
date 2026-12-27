@@ -547,6 +547,10 @@
       "chat": "comhrá",
       "notifications": "fógraí",
       "integrations": "comhtháthuithe"
+    },
+    "personalAccessTokens": {
+      "title": "Comharthaí rochtana pearsanta",
+      "rowSubtitle": "Osclaíonn sé leathanach na gcomharthaí rochtana pearsanta ar kilo.ai"
     }
   },
   "preferences": {
@@ -5527,7 +5531,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Gné fiontraíochta",
-    "enterpriseOnly": "Tá soláthraithe agus samhlacha ar fáil ar an bplean Enterprise.",
     "readOnly": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta na socruithe seo a athrú.",
     "loadError": "Níorbh fhéidir soláthraithe agus samhlacha a lódáil",
     "tabModels": "Samhlacha",
@@ -5561,7 +5564,15 @@
       "eu": "An tAontas Eorpach",
       "au": "An Astráil",
       "jp": "An tSeapáin"
-    }
+    },
+    "autoRouting": "Ródú uathoibríoch",
+    "autoRoutingDescription": "Roghnaigh conas a roghnaíonn Kilo samhlacha do Efficient agus Frontier, agus bainistigh ródóirí saincheaptha don eagraíocht seo.",
+    "autoRoutingReadOnly": "Ní féidir ach le húinéirí, riarthóirí agus bainisteoirí billeála na heagraíochta socruithe ródaithe uathoibríoch a athrú. Is féidir leat iad a fheiceáil anseo.",
+    "autoRoutingModeTitle": "Mód ródaithe an ardáin",
+    "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
+    "customRoutersTitle": "Ródóirí saincheaptha",
+    "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
+    "openAutoRouting": "Oscail Ródú uathoibríoch"
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

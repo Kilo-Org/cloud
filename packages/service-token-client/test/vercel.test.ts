@@ -1,4 +1,5 @@
 import type { IdentityTokenSource, MintRequest } from '@kilocode/sts-contracts';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { DENIED_RECHECK_MS } from '../src/client';
 import type * as ServiceTokenClient from '../src/client';
@@ -14,6 +15,16 @@ import {
 } from '../src/vercel';
 
 const STS = 'https://sts.test';
+
+describe('@vercel/oidc workspace pin', () => {
+  it('pins the catalog to 6.0.0 for every consumer', () => {
+    const workspace = readFileSync(
+      new URL('../../../pnpm-workspace.yaml', import.meta.url),
+      'utf8'
+    );
+    expect(/^ {2}'@vercel\/oidc':\s*(\S+)\s*$/m.exec(workspace)?.[1]).toBe('6.0.0');
+  });
+});
 
 function unsignedJwt(claims: Record<string, unknown>): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');

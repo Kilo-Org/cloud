@@ -9,7 +9,6 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
-import type { MiddlewareHandler } from 'hono';
 import type { ConnectTicketResponse } from '@kilocode/event-service';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -204,7 +203,7 @@ app.use(
 );
 
 // ── Structured logging context ──────────────────────────────────────────
-app.use('*', useWorkersLogger('event-service') as unknown as MiddlewareHandler);
+app.use('*', useWorkersLogger('event-service'));
 // Enable debug logs for the request only in local dev (WORKER_ENV === 'development').
 app.use('*', async (c, next) => {
   configureDevLogging(c.env);

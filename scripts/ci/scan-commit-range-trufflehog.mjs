@@ -65,6 +65,42 @@ function readBaseBlob(repoDir, baseSha, relPath) {
   return result.stdout;
 }
 
+const GENERATED_SNAPSHOT_PATH_RE = /^packages\/db\/src\/migrations\/meta\/(\d+)_snapshot\.json$/;
+
+/**
+ * Reads the base blob whose findings a path may already carry. A newly added
+ * Drizzle migration snapshot copies the whole schema, so its pre-existing schema
+ * identifiers also exist in the newest snapshot that existed at base. Falling
+ * back to that snapshot lets the exact-tuple suppression below ignore only
+ * findings that stay unchanged while any finding new to the snapshot still
+ * fails the scan.
+ */
+function readBaseSuppressionBlob(repoDir, baseSha, relPath) {
+  const content = readBaseBlob(repoDir, baseSha, relPath);
+  if (content !== null) return content;
+  const match = GENERATED_SNAPSHOT_PATH_RE.exec(relPath);
+  if (!match) return null;
+  const snapshotIdx = Number(match[1]);
+  const dir = relPath.slice(0, relPath.lastIndexOf('/'));
+  const listing = spawnSync('git', ['-C', repoDir, 'ls-tree', '--name-only', `${baseSha}:${dir}`], {
+    encoding: 'utf8',
+  });
+  if (listing.error || listing.status !== 0) return null;
+  const entries = listing.stdout.split('\n').filter(Boolean);
+  let previousName = null;
+  let previousIdx = -1;
+  for (const name of entries) {
+    const entry = /^(\d+)_snapshot\.json$/.exec(name);
+    if (!entry) continue;
+    const idx = Number(entry[1]);
+    if (idx >= snapshotIdx || idx <= previousIdx) continue;
+    previousIdx = idx;
+    previousName = name;
+  }
+  if (previousName === null) return null;
+  return readBaseBlob(repoDir, baseSha, `${dir}/${previousName}`);
+}
+
 function normalizeFindingPath(finding) {
   const relPath = finding?.SourceMetadata?.Data?.Filesystem?.file;
   if (typeof relPath !== 'string') return null;
@@ -102,7 +138,8 @@ function findingKey(finding) {
 /**
  * Loads base-blob findings for every uncached path in `relPaths` with a single
  * staged tree and one filesystem scan, then records each path's set in `cache`.
- * Paths that are missing or non-blob at base keep an empty set.
+ * Paths that are missing or non-blob at base keep an empty set, except new
+ * generated schema snapshots that inherit the latest base snapshot's content.
  */
 function loadBaseFindings(args, baseSha, relPaths, cache) {
   const pending = [];
@@ -121,7 +158,7 @@ function loadBaseFindings(args, baseSha, relPaths, cache) {
       const target = join(baseDir, relPath);
       if (!resolve(target).startsWith(`${resolvedBase}${sep}`)) continue;
       if (hasPathCollision(baseDir, relPath)) continue;
-      const content = readBaseBlob(args.repoDir, baseSha, relPath);
+      const content = readBaseSuppressionBlob(args.repoDir, baseSha, relPath);
       if (content === null) continue;
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
@@ -164,7 +201,9 @@ function loadBaseFindings(args, baseSha, relPaths, cache) {
  * suppressed when scanning the base blob of the same path with TruffleHog
  * produces the exact same detector, decoder, Raw, and RawV2 tuple. Verified
  * results, commit metadata, multi-part findings whose RawV2 differs from base,
- * and paths absent (or non-blob) at base are never suppressed.
+ * and paths absent (or non-blob) at base are never suppressed, apart from new
+ * generated schema snapshots whose unchanged content comes from the previous
+ * snapshot that existed at base.
  */
 function findingAlreadyInBase(finding, baseFindingsCache) {
   if (finding?.Verified === true) return false;

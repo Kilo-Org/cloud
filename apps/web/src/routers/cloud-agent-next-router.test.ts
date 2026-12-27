@@ -399,8 +399,10 @@ let createCaller: (
   interruptSession: (input: { sessionId: string }) => Promise<unknown>;
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getWakeup: (input: { sessionId: string }) => Promise<unknown>;
-  getBackgroundActivity: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
-  getAgentBoard: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
+  getBackgroundActivity: (input: {
+    cloudAgentSessionId: `workspace_${string}`;
+  }) => Promise<unknown>;
+  getAgentBoard: (input: { cloudAgentSessionId: `workspace_${string}` }) => Promise<unknown>;
   getSessionMessagesPage: CloudAgentNextClient['getSessionMessagesPage'];
   listWorkspaceArtifacts: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getWorkspaceArtifactDownloadUrl: (input: {
@@ -777,7 +779,8 @@ describe('cloudAgentNextRouter.getSessionMessagesPage', () => {
 
 describe('cloudAgentNextRouter session read failures', () => {
   const user = { id: 'oauth/worker-outage', is_admin: false } as User;
-  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const cloudAgentSessionId: `workspace_${string}` =
+    'workspace_12345678-1234-4234-9234-123456789abc';
 
   /** A cloud-agent Worker error envelope, as the tRPC client surfaces it. */
   function workerTrpcError(
@@ -1130,7 +1133,7 @@ describe('cloudAgentNextRouter session read failures', () => {
   ] as const)('%s session read failures', (procedure, readMock) => {
     const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
 
-    function read(input: { cloudAgentSessionId: string }): Promise<unknown> {
+    function read(input: { cloudAgentSessionId: `workspace_${string}` }): Promise<unknown> {
       return createCaller({ user })[procedure](input);
     }
 
@@ -1270,6 +1273,16 @@ describe('cloudAgentNextRouter session read failures', () => {
       } finally {
         log.mockRestore();
       }
+    });
+
+    it('rejects a malformed workspace session id at the input boundary', async () => {
+      const thrown = await read({ cloudAgentSessionId: 'workspace_not-a-uuid' }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+      expect(thrown).toMatchObject({ code: 'BAD_REQUEST' });
+      expect(readMock()).not.toHaveBeenCalled();
     });
   });
 

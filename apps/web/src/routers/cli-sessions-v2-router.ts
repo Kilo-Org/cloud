@@ -108,6 +108,7 @@ import {
   hostedWorkspacePullRequestRefreshFailureCause as failureCause,
   hostedWorkspacePullRequestRefreshFailureReason as failureReason,
   sessionTitleSchema,
+  storedCloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -682,7 +683,6 @@ function worktreeMembershipCondition(userId: string, organizationId: string | nu
 }
 
 const sessionIdField = z.string().min(1);
-const cloudAgentSessionIdField = z.string().min(1).max(255);
 
 function sessionNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
@@ -1343,7 +1343,7 @@ const sessionLookupProcedure = baseProcedure.input(GetSessionInputSchema).use(as
 });
 
 const GetByCloudAgentSessionIdInputSchema = z.object({
-  cloud_agent_session_id: cloudAgentSessionIdField,
+  cloud_agent_session_id: storedCloudAgentSessionIdSchema,
 });
 
 const DeleteSessionInputSchema = z.object({

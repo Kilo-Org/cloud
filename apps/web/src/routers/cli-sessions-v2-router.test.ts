@@ -3221,6 +3221,23 @@ describe('cli-sessions-v2-router', () => {
     });
   });
 
+  describe('getByCloudAgentSessionId stored id validation', () => {
+    it('accepts a 256-character stored id and rejects a 257-character id', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(256),
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(257),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+  });
+
   describe('parseGitHubOwnerRepo', () => {
     it('parses https URLs', () => {
       expect(parseGitHubOwnerRepo('https://github.com/Kilo/repo')).toEqual({

@@ -488,11 +488,11 @@ let createCaller: (
   getWakeup: (input: { organizationId: string; sessionId: string }) => Promise<unknown>;
   getBackgroundActivity: (input: {
     organizationId: string;
-    cloudAgentSessionId: string;
+    cloudAgentSessionId: `workspace_${string}`;
   }) => Promise<unknown>;
   getAgentBoard: (input: {
     organizationId: string;
-    cloudAgentSessionId: string;
+    cloudAgentSessionId: `workspace_${string}`;
   }) => Promise<unknown>;
   interruptSession: (input: { sessionId: string; organizationId: string }) => Promise<unknown>;
   getSessionMessagesPage: (
@@ -1045,7 +1045,8 @@ describe('organizationCloudAgentNextRouter.listWorkspaceArtifacts', () => {
 
 describe('organizationCloudAgentNextRouter board and activity session read failures', () => {
   const user = { id: 'oauth/org-read-owner', is_admin: false } as User;
-  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const cloudAgentSessionId: `workspace_${string}` =
+    'workspace_12345678-1234-4234-9234-123456789abc';
   const input = { organizationId: ORGANIZATION_ID, cloudAgentSessionId };
   const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
 
@@ -1222,6 +1223,20 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
       } finally {
         log.mockRestore();
       }
+    });
+
+    it('rejects a malformed workspace session id at the input boundary', async () => {
+      const caller = createCaller({ user });
+      const thrown = await caller[procedure]({
+        ...input,
+        cloudAgentSessionId: 'workspace_not-a-uuid',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+      expect(thrown).toMatchObject({ code: 'BAD_REQUEST' });
+      expect(readMock()).not.toHaveBeenCalled();
     });
   });
 

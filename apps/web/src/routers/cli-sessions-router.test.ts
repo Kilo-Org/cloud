@@ -3574,5 +3574,20 @@ describe('cli-sessions-router', () => {
         })
       ).rejects.toThrow('No kilo session found for this cloud-agent session');
     });
+
+    it('accepts a 256-character stored cloud agent session id and rejects a 257-character id', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessions.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(256),
+        })
+      ).rejects.toThrow('No kilo session found for this cloud-agent session');
+      await expect(
+        caller.cliSessions.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(257),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
   });
 });

@@ -2049,7 +2049,6 @@ it('keeps credential import versions unchanged for accounts that are not importe
   const cases = [
     { id: `uts_${randomUUID()}`, imported: false, version: null },
     { id: `bot-internal-${randomUUID()}`, imported: false, version: null },
-    { id: randomUUID(), imported: true, version: null },
     { id: randomUUID(), imported: false, version: 50 },
   ];
   for (const testCase of cases) {
@@ -2078,4 +2077,30 @@ it('advances credential import versions for imported Web accounts with a mirror 
     (await owner.query('select credential_import_version from uts.accounts where id = $1', [id]))
       .rows
   ).toEqual([{ credential_import_version: 11n }]);
+});
+
+it('advances credential import versions for legacy imported accounts with a mirror receipt', async () => {
+  const id = randomUUID();
+  await insertMirrorAccount(id, true, null);
+  expect(await attemptMirrorVersion(id, 10)).toBe('updated');
+  expect(
+    (await owner.query('select credential_import_version from uts.accounts where id = $1', [id]))
+      .rows
+  ).toEqual([{ credential_import_version: 10n }]);
+});
+
+it('reconciles a snapshot for a legacy imported account', async () => {
+  const snapshot = account();
+  const id = snapshot.app_user_id;
+  await owner.query(
+    `insert into uts.accounts
+       (id, primary_email, imported_at, credential_import_version, status_version, email_version)
+     values ($1, $2, now(), null, 0, 0)`,
+    [id, snapshot.primary_email]
+  );
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  expect(
+    (await owner.query('select credential_import_version from uts.accounts where id = $1', [id]))
+      .rows
+  ).toEqual([{ credential_import_version: 100n }]);
 });

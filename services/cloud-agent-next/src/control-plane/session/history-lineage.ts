@@ -10,10 +10,10 @@ export type HistoryLineage = { parentID: string };
 const lineageSchema = z.object({ parentID: z.string().min(1) });
 
 /**
- * One stored-ancestry walk. `owned` proves the chain reaches the root; `settled` is a complete
- * chain that ends elsewhere, a corrupt link, or a cycle, and no later delivery changes it;
- * `missing` names the session whose row is not stored yet, which is the only outcome a later
- * delivery can change.
+ * One stored-ancestry walk. `owned` proves the chain reaches the root; `settled` is an immutable
+ * negative: a cycle or a chain deeper than the walk cap, which no later delivery can change;
+ * `missing` names a session whose row is not stored yet or whose stored row still lacks a usable
+ * parent link, which a later live creation can fill.
  */
 export type StoredHistoryLineageState =
   | { state: 'owned'; parentID: string }
@@ -46,8 +46,10 @@ export function readStoredHistoryLineageState(
       )
       .get();
     if (row === undefined) return { state: 'missing', kiloSessionId: current };
+    // A stored row without a usable parent link is not final: a live `session.created` keeps its
+    // incoming parentID when the stored row has none, so wait for that session's next delivery.
     const parsed = lineageSchema.safeParse(row);
-    if (!parsed.success) return { state: 'settled' };
+    if (!parsed.success) return { state: 'missing', kiloSessionId: current };
     parentID ??= parsed.data.parentID;
     current = parsed.data.parentID;
   }

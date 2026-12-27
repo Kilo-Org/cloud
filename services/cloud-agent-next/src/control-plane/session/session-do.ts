@@ -3683,9 +3683,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const stored = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
     if (stored.state !== 'missing' || budgetMs <= 0) return stored.state;
     // The runtime forwards a session's creation to this object, and an upload can read before that
-    // delivery lands. Each wait follows the one session whose row is missing: a chain that is
-    // stored but ends elsewhere is settled and never changes, so only an absent row waits. The
-    // wait is memory only and bounded by the caller's budget; it is not a retry of an answered read.
+    // delivery lands. Each wait follows the one session whose row is missing or lacks a usable
+    // parent link that a live creation can still fill; a cycle or a chain deeper than the walk cap
+    // is settled and never changes. The wait is memory only and bounded by the caller's budget; it
+    // is not a retry of an answered read.
     const startedAt = Date.now();
     const deadline = startedAt + budgetMs;
     const answer = (state: StoredHistoryLineageState['state']) => {

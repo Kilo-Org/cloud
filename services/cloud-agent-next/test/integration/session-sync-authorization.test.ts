@@ -942,17 +942,76 @@ describe('Session Sync bulk descendant authorization', () => {
     });
   });
 
-  it('denies a stored chain that ends outside the root without waiting or retrying', async () => {
+  it('authorizes a parentless stored row once a live creation fills its parent', async () => {
     const f = await registeredFixture();
     postgres({});
     const child = nativeId();
-    const stranger = nativeId();
-    await publish(f.stub, stranger, undefined);
-    await publish(f.stub, child, stranger);
+    await publish(f.stub, child, undefined, 'session.updated');
+    await runInDurableObject(f.stub, instance => {
+      let resolveWaiter!: () => void;
+      const waiterRegistered = new Promise<void>(resolve => {
+        resolveWaiter = resolve;
+      });
+      (
+        instance as unknown as {
+          lineageWaiterRegistered?: Promise<void>;
+        }
+      ).lineageWaiterRegistered = waiterRegistered;
+      const proto = Object.getPrototypeOf(instance) as {
+        waitForLineageRow: (
+          this: unknown,
+          kiloSessionId: string,
+          deadline: number
+        ) => { promise: Promise<void>; cancel: () => void } | null;
+      };
+      const original = proto.waitForLineageRow;
+      vi.spyOn(proto, 'waitForLineageRow').mockImplementation(function (
+        this: unknown,
+        kiloSessionId,
+        deadline
+      ) {
+        const waiter = original.call(this, kiloSessionId, deadline);
+        if (kiloSessionId === child && waiter !== null) resolveWaiter();
+        return waiter;
+      });
+    });
+    const pending = f.service.authorizeUpload({ handle: f.handle, sessionID: child });
+    await runInDurableObject(f.stub, instance => {
+      const target = instance as unknown as {
+        lineageWaiterRegistered?: Promise<void>;
+      };
+      return target.lineageWaiterRegistered;
+    });
+    await publish(f.stub, child, f.kiloSessionId, 'session.created');
+    expect(await pending).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+  });
+
+  it('keeps a parentless stored row retryable instead of denying it', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const child = nativeId();
+    await publish(f.stub, child, undefined, 'session.updated');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: child })).toEqual({
+      retryable: 'ownership_unproven',
+    });
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_unproven',
+    });
+  });
+
+  it('denies a stored lineage cycle without waiting or retrying', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const child = nativeId();
+    const sibling = nativeId();
+    await publish(f.stub, child, sibling);
+    await publish(f.stub, sibling, child);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const startedAt = Date.now();
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: child })).toBeNull();
-    // A complete chain that ends at another session is settled: it can never prove this root.
+    // A stored cycle is immutable: it can never prove this root.
     expect(Date.now() - startedAt).toBeLessThan(800);
     expect(warnings(warn)).toEqual([]);
   });

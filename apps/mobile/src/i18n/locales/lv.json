@@ -3890,7 +3890,16 @@
       "notFound": "Šī grupa vairs neeksistē.",
       "permissionDenied": "Tikai organizācijas īpašnieks vai administrators var mainīt tās grupas.",
       "searchMembers": "Meklēt dalībniekus",
-      "selectAllVisible": "Atlasīt visus redzamos"
+      "selectAllVisible": "Atlasīt visus redzamos",
+      "modelAccessChoose": "Rediģēt izvēli",
+      "modelAccessDescription": "Izvēlieties, kurus modeļus un nodrošinātājus šīs grupas dalībnieki var izmantot. Tas papildina noklusējuma politiku un viņu citas grupas.",
+      "modelAccessEmpty": "Nav pieejamu modeļu vai nodrošinātāju.",
+      "modelAccessLabel": "Modeļu piekļuve",
+      "modelAccessNone": "Nav modeļu",
+      "modelAccessProvidersEmpty": "Nav pieejamu nodrošinātāju.",
+      "modelAccessSelected": "Atlasītie modeļi un nodrošinātāji",
+      "modelAccessSelectedOnly": "Tikai atlasītie",
+      "modelAccessSummary": "Modeļi: {{modelCount}}, nodrošinātāji: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Pārdēvēt organizāciju",

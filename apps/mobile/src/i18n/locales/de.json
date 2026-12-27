@@ -3825,7 +3825,16 @@
       "notFound": "Diese Gruppe existiert nicht mehr.",
       "permissionDenied": "Nur ein Inhaber oder Admin einer Organisation kann deren Gruppen ändern.",
       "searchMembers": "Mitglieder suchen",
-      "selectAllVisible": "Alle angezeigten auswählen"
+      "selectAllVisible": "Alle angezeigten auswählen",
+      "modelAccessChoose": "Auswahl bearbeiten",
+      "modelAccessDescription": "Wähle aus, welche Modelle und Anbieter Mitglieder dieser Gruppe verwenden können. Dies ergänzt die Standardrichtlinie und ihre anderen Gruppen.",
+      "modelAccessEmpty": "Keine Modelle oder Anbieter verfügbar.",
+      "modelAccessLabel": "Modellzugriff",
+      "modelAccessNone": "Keine Modelle",
+      "modelAccessProvidersEmpty": "Keine Anbieter verfügbar.",
+      "modelAccessSelected": "Ausgewählte Modelle & Anbieter",
+      "modelAccessSelectedOnly": "Nur ausgewählte",
+      "modelAccessSummary": "Modelle: {{modelCount}}, Anbieter: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "Wird aktiviert",

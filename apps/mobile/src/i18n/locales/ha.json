@@ -3821,7 +3821,16 @@
       "notFound": "Wannan rukunin ba ya wanzu kuma.",
       "permissionDenied": "Mai ƙungiya ko mai gudanarwa ne kawai zai iya canza rukunoninta.",
       "searchMembers": "Bincika membobi",
-      "selectAllVisible": "Zaɓi duk waɗanda aka nuna"
+      "selectAllVisible": "Zaɓi duk waɗanda aka nuna",
+      "modelAccessChoose": "Gyara zaɓi",
+      "modelAccessDescription": "Zaɓi wanne samfuri da masu bayarwa membobin wannan ƙungiya za su iya amfani da su. Wannan yana ƙara wa manufar tsoho da sauran ƙungiyoyinsu.",
+      "modelAccessEmpty": "Babu samfuri ko masu bayarwa da suke samuwa.",
+      "modelAccessLabel": "Damar samfuri",
+      "modelAccessNone": "Babu samfuri",
+      "modelAccessProvidersEmpty": "Babu masu bayarwa da suke samuwa.",
+      "modelAccessSelected": "Zaɓaɓɓun samfuri & masu bayarwa",
+      "modelAccessSelectedOnly": "Zaɓaɓɓun kawai",
+      "modelAccessSummary": "Samfura: {{modelCount}}, masu bayarwa: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Canza sunan ƙungiya",

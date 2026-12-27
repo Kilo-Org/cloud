@@ -3821,7 +3821,16 @@
       "notFound": "Tsy misy intsony ity vondrona ity.",
       "permissionDenied": "Ny tompon'ny fikambanana na ny mpitantana ihany no afaka manova ny vondrona ao aminy.",
       "searchMembers": "Karohy ny mpikambana",
-      "selectAllVisible": "Safidio izay rehetra aseho"
+      "selectAllVisible": "Safidio izay rehetra aseho",
+      "modelAccessChoose": "Ovay ny voafidy",
+      "modelAccessDescription": "Safidio ireo modely sy mpamatsy azon'ireo mpikamban'ity vondrona ity ampiasaina. Manampy amin'ny fitsipika mahazatra sy ny vondrona hafa misy azy ireo izany.",
+      "modelAccessEmpty": "Tsy misy modely na mpamatsy azo ampiasaina.",
+      "modelAccessLabel": "Fidirana amin'ny modely",
+      "modelAccessNone": "Tsy misy modely",
+      "modelAccessProvidersEmpty": "Tsy misy mpamatsy azo ampiasaina.",
+      "modelAccessSelected": "Modely sy mpamatsy voafidy",
+      "modelAccessSelectedOnly": "Voafidy ihany",
+      "modelAccessSummary": "Modely: {{modelCount}}, mpamatsy: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Ovao ny anaran'ny fikambanana",

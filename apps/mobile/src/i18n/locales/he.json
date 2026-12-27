@@ -3894,7 +3894,16 @@
       "notFound": "הקבוצה הזו כבר לא קיימת.",
       "permissionDenied": "רק בעלים או מנהל של ארגון יכולים לשנות את הקבוצות שלו.",
       "searchMembers": "חיפוש חברים",
-      "selectAllVisible": "בחרו את כל המוצגים"
+      "selectAllVisible": "בחרו את כל המוצגים",
+      "modelAccessChoose": "עריכת הבחירה",
+      "modelAccessDescription": "בחרו אילו מודלים וספקים חברי הקבוצה הזו יכולים להשתמש בהם. זה מתווסף למדיניות ברירת המחדל ולקבוצות האחרות שלהם.",
+      "modelAccessEmpty": "אין מודלים או ספקים זמינים.",
+      "modelAccessLabel": "גישה למודלים",
+      "modelAccessNone": "אין מודלים",
+      "modelAccessProvidersEmpty": "אין ספקים זמינים.",
+      "modelAccessSelected": "מודלים וספקים נבחרים",
+      "modelAccessSelectedOnly": "נבחרים בלבד",
+      "modelAccessSummary": "מודלים: {{modelCount}}, ספקים: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "בתהליך הפעלה",

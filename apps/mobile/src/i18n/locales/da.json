@@ -3821,7 +3821,16 @@
       "notFound": "Denne gruppe findes ikke længere.",
       "permissionDenied": "Kun en ejer eller administrator af organisationen kan ændre dens grupper.",
       "searchMembers": "Søg medlemmer",
-      "selectAllVisible": "Vælg alle viste"
+      "selectAllVisible": "Vælg alle viste",
+      "modelAccessChoose": "Rediger valg",
+      "modelAccessDescription": "Vælg, hvilke modeller og udbydere medlemmer af denne gruppe kan bruge. Dette lægges til standardpolitikken og deres andre grupper.",
+      "modelAccessEmpty": "Ingen modeller eller udbydere er tilgængelige.",
+      "modelAccessLabel": "Modeladgang",
+      "modelAccessNone": "Ingen modeller",
+      "modelAccessProvidersEmpty": "Ingen udbydere er tilgængelige.",
+      "modelAccessSelected": "Valgte modeller og udbydere",
+      "modelAccessSelectedOnly": "Kun valgte",
+      "modelAccessSummary": "Modeller: {{modelCount}}, udbydere: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Omdøb organisation",

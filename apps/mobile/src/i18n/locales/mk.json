@@ -3821,7 +3821,16 @@
       "notFound": "Оваа група веќе не постои.",
       "permissionDenied": "Само сопственик или администратор на организацијата може да ги менува нејзините групи.",
       "searchMembers": "Пребарај членови",
-      "selectAllVisible": "Избери сите прикажани"
+      "selectAllVisible": "Избери сите прикажани",
+      "modelAccessChoose": "Уреди избор",
+      "modelAccessDescription": "Изберете кои модели и провајдери можат да ги користат членовите на оваа група. Ова се додава на стандардната политика и на нивните други групи.",
+      "modelAccessEmpty": "Нема достапни модели или провајдери.",
+      "modelAccessLabel": "Пристап до модели",
+      "modelAccessNone": "Нема модели",
+      "modelAccessProvidersEmpty": "Нема достапни провајдери.",
+      "modelAccessSelected": "Избрани модели и провајдери",
+      "modelAccessSelectedOnly": "Само избраните",
+      "modelAccessSummary": "Модели: {{modelCount}}, провајдери: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Преименувај организација",

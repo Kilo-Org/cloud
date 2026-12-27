@@ -3890,7 +3890,16 @@
       "notFound": "Aquest grup ja no existeix.",
       "permissionDenied": "Només un propietari o administrador de l'organització pot canviar-ne els grups.",
       "searchMembers": "Cerca membres",
-      "selectAllVisible": "Selecciona tothom qui es mostra"
+      "selectAllVisible": "Selecciona tothom qui es mostra",
+      "modelAccessChoose": "Edita la selecció",
+      "modelAccessDescription": "Tria quins models i proveïdors poden fer servir els membres d'aquest grup. Això s'afegeix a la política predeterminada i als seus altres grups.",
+      "modelAccessEmpty": "No hi ha cap model ni proveïdor disponible.",
+      "modelAccessLabel": "Accés als models",
+      "modelAccessNone": "Cap model",
+      "modelAccessProvidersEmpty": "No hi ha cap proveïdor disponible.",
+      "modelAccessSelected": "Models i proveïdors seleccionats",
+      "modelAccessSelectedOnly": "Només els seleccionats",
+      "modelAccessSummary": "Models: {{modelCount}}, proveïdors: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Reanomena l'organització",

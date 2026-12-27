@@ -3963,7 +3963,16 @@
       "notFound": "Эта группа больше не существует.",
       "permissionDenied": "Изменять группы организации может только владелец или администратор.",
       "searchMembers": "Поиск участников",
-      "selectAllVisible": "Выбрать всех в списке"
+      "selectAllVisible": "Выбрать всех в списке",
+      "modelAccessChoose": "Изменить выбор",
+      "modelAccessDescription": "Выберите, какие модели и провайдеры могут использовать участники этой группы. Это добавляется к политике по умолчанию и их другим группам.",
+      "modelAccessEmpty": "Нет доступных моделей и провайдеров.",
+      "modelAccessLabel": "Доступ к моделям",
+      "modelAccessNone": "Нет моделей",
+      "modelAccessProvidersEmpty": "Нет доступных провайдеров.",
+      "modelAccessSelected": "Выбранные модели и провайдеры",
+      "modelAccessSelectedOnly": "Только выбранные",
+      "modelAccessSummary": "Модели: {{modelCount}}, провайдеры: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "Активация",

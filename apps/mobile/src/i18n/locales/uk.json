@@ -3963,7 +3963,16 @@
       "notFound": "Цієї групи більше не існує.",
       "permissionDenied": "Лише власник або адміністратор організації може змінювати її групи.",
       "searchMembers": "Пошук учасників",
-      "selectAllVisible": "Вибрати всіх показаних"
+      "selectAllVisible": "Вибрати всіх показаних",
+      "modelAccessChoose": "Редагувати вибір",
+      "modelAccessDescription": "Виберіть, які моделі та постачальники доступні учасникам цієї групи. Це додається до політики за замовчуванням і до їхніх інших груп.",
+      "modelAccessEmpty": "Немає доступних моделей або постачальників.",
+      "modelAccessLabel": "Доступ до моделей",
+      "modelAccessNone": "Немає моделей",
+      "modelAccessProvidersEmpty": "Немає доступних постачальників.",
+      "modelAccessSelected": "Вибрані моделі та постачальники",
+      "modelAccessSelectedOnly": "Лише вибрані",
+      "modelAccessSummary": "Моделі: {{modelCount}}, постачальники: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "Активація",

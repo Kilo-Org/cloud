@@ -3821,7 +3821,16 @@
       "notFound": "Ez a csoport már nem létezik.",
       "permissionDenied": "Csak a szervezet tulajdonosa vagy adminisztrátora módosíthatja a csoportokat.",
       "searchMembers": "Tagok keresése",
-      "selectAllVisible": "Az összes megjelenített kijelölése"
+      "selectAllVisible": "Az összes megjelenített kijelölése",
+      "modelAccessChoose": "Kiválasztás szerkesztése",
+      "modelAccessDescription": "Válassza ki, mely modelleket és szolgáltatókat használhatnak a csoport tagjai. Ez hozzáadódik az alapértelmezett házirendhez és a tagok egyéb csoportjaihoz.",
+      "modelAccessEmpty": "Nem érhető el modell vagy szolgáltató.",
+      "modelAccessLabel": "Modellhozzáférés",
+      "modelAccessNone": "Nincsenek modellek",
+      "modelAccessProvidersEmpty": "Nem érhető el szolgáltató.",
+      "modelAccessSelected": "Kiválasztott modellek és szolgáltatók",
+      "modelAccessSelectedOnly": "Csak a kiválasztottak",
+      "modelAccessSummary": "Modellek: {{modelCount}}, szolgáltatók: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Szervezet átnevezése",

@@ -3890,7 +3890,16 @@
       "notFound": "Ova grupa više ne postoji.",
       "permissionDenied": "Samo vlasnik ili administrator organizacije može mijenjati njezine grupe.",
       "searchMembers": "Pretraži članove",
-      "selectAllVisible": "Odaberi sve prikazane"
+      "selectAllVisible": "Odaberi sve prikazane",
+      "modelAccessChoose": "Uredi odabir",
+      "modelAccessDescription": "Odaberite koje modele i pružatelje članovi ove grupe mogu koristiti. To se dodaje zadanom pravilu i njihovim ostalim grupama.",
+      "modelAccessEmpty": "Nema dostupnih modela ni pružatelja.",
+      "modelAccessLabel": "Pristup modelima",
+      "modelAccessNone": "Nema modela",
+      "modelAccessProvidersEmpty": "Nema dostupnih pružatelja.",
+      "modelAccessSelected": "Odabrani modeli i pružatelji",
+      "modelAccessSelectedOnly": "Samo odabrani",
+      "modelAccessSummary": "Modeli: {{modelCount}}, pružatelji: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Preimenuj organizaciju",

@@ -3821,7 +3821,16 @@
       "notFound": "Энэ бүлэг байхгүй болсон.",
       "permissionDenied": "Зөвхөн байгууллагын эзэмшигч эсвэл админ бүлгүүдийг нь өөрчилж чадна.",
       "searchMembers": "Гишүүд хайх",
-      "selectAllVisible": "Харагдаж буй бүх гишүүнийг сонгох"
+      "selectAllVisible": "Харагдаж буй бүх гишүүнийг сонгох",
+      "modelAccessChoose": "Сонголтыг засах",
+      "modelAccessDescription": "Энэ бүлгийн гишүүдэд ямар модель болон нийлүүлэгч ашиглахыг сонгоно уу. Энэ нь анхдагч бодлого болон тэдний бусад бүлэгт нэмэгдэнэ.",
+      "modelAccessEmpty": "Модель болон нийлүүлэгч байхгүй.",
+      "modelAccessLabel": "Моделийн хандалт",
+      "modelAccessNone": "Модель байхгүй",
+      "modelAccessProvidersEmpty": "Нийлүүлэгч байхгүй.",
+      "modelAccessSelected": "Сонгосон модель болон нийлүүлэгч",
+      "modelAccessSelectedOnly": "Зөвхөн сонгосон",
+      "modelAccessSummary": "Модель: {{modelCount}}, нийлүүлэгч: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Байгууллагын нэрийг өөрчлөх",

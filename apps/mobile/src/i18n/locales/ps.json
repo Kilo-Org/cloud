@@ -3821,7 +3821,16 @@
       "notFound": "دا ډله نوره نشته.",
       "permissionDenied": "یوازې د سازمان مالک یا مدیر کولای شي د هغه ډلې بدلې کړي.",
       "searchMembers": "غړي وپلټئ",
-      "selectAllVisible": "ټول ښودل شوي وټاکئ"
+      "selectAllVisible": "ټول ښودل شوي وټاکئ",
+      "modelAccessChoose": "ټاکنه سمول",
+      "modelAccessDescription": "وټاکئ چې د دې ډلې غړي کوم ماډلونه او چمتو کوونکي کارولی شي. دا د ډیفالټ پالیسۍ او د دوی نورو ډلو ته اضافه کېږي.",
+      "modelAccessEmpty": "هیڅ ماډل یا چمتو کوونکی نشته.",
+      "modelAccessLabel": "د ماډل لاسرسی",
+      "modelAccessNone": "هیڅ ماډلونه نشته",
+      "modelAccessProvidersEmpty": "هیڅ چمتو کوونکی نشته.",
+      "modelAccessSelected": "ټاکل شوي ماډلونه او چمتو کوونکي",
+      "modelAccessSelectedOnly": "یوازې ټاکل شوي",
+      "modelAccessSummary": "ماډلونه: {{modelCount}}، چمتو کوونکي: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "د سازمان نوم بدل کړئ",

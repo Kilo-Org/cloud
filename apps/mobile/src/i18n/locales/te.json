@@ -3823,7 +3823,16 @@
       "notFound": "ఈ గ్రూప్ ఇక ఉనికిలో లేదు.",
       "permissionDenied": "సంస్థ యజమాని లేదా నిర్వాహకుడు మాత్రమే దాని గ్రూప్‌లను మార్చగలరు.",
       "searchMembers": "సభ్యులను శోధించండి",
-      "selectAllVisible": "చూపించిన అందరినీ ఎంచుకోండి"
+      "selectAllVisible": "చూపించిన అందరినీ ఎంచుకోండి",
+      "modelAccessChoose": "ఎంపికను సవరించండి",
+      "modelAccessDescription": "ఈ గ్రూప్ సభ్యులు ఏ మోడల్‌లు మరియు ప్రొవైడర్‌లను ఉపయోగించగలరో ఎంచుకోండి. ఇది డిఫాల్ట్ విధానం మరియు వారి ఇతర గ్రూపులకు జోడించబడుతుంది.",
+      "modelAccessEmpty": "మోడల్‌లు లేదా ప్రొవైడర్‌లు అందుబాటులో లేవు.",
+      "modelAccessLabel": "మోడల్ యాక్సెస్",
+      "modelAccessNone": "మోడల్‌లు లేవు",
+      "modelAccessProvidersEmpty": "ప్రొవైడర్‌లు అందుబాటులో లేవు.",
+      "modelAccessSelected": "ఎంచుకున్న మోడల్‌లు మరియు ప్రొవైడర్‌లు",
+      "modelAccessSelectedOnly": "ఎంచుకున్నవి మాత్రమే",
+      "modelAccessSummary": "మోడల్‌లు: {{modelCount}}, ప్రొవైడర్‌లు: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "సంస్థ పేరు మార్చండి",

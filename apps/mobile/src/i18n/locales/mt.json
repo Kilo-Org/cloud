@@ -4028,7 +4028,16 @@
       "notFound": "Dan il-grupp m'għadux jeżisti.",
       "permissionDenied": "Sid jew amministratur tal-organizzazzjoni biss jistgħu jibdlu l-gruppi tagħha.",
       "searchMembers": "Fittex membri",
-      "selectAllVisible": "Agħżel kull min jidher"
+      "selectAllVisible": "Agħżel kull min jidher",
+      "modelAccessChoose": "Editja l-għażla",
+      "modelAccessDescription": "Agħżel liema mudelli u fornituri jistgħu jużaw il-membri ta' dan il-grupp. Dan jiżdied mal-politika awtomatika u mal-gruppi l-oħra tagħhom.",
+      "modelAccessEmpty": "L-ebda mudell jew fornitur mhuwa disponibbli.",
+      "modelAccessLabel": "Aċċess għall-mudelli",
+      "modelAccessNone": "L-ebda mudell",
+      "modelAccessProvidersEmpty": "L-ebda fornitur mhuwa disponibbli.",
+      "modelAccessSelected": "Mudelli u fornituri magħżula",
+      "modelAccessSelectedOnly": "Magħżula biss",
+      "modelAccessSummary": "Mudelli: {{modelCount}}, fornituri: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Ibdel l-isem tal-organizzazzjoni",

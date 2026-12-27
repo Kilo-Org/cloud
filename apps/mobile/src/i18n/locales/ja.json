@@ -3763,7 +3763,16 @@
       "notFound": "このグループは存在しません。",
       "permissionDenied": "組織のオーナーまたは管理者のみがグループを変更できます。",
       "searchMembers": "メンバーを検索",
-      "selectAllVisible": "表示されている全員を選択"
+      "selectAllVisible": "表示されている全員を選択",
+      "modelAccessChoose": "選択を編集",
+      "modelAccessDescription": "このグループのメンバーが使用できるモデルとプロバイダーを選択します。これはデフォルトポリシーおよびメンバーの他のグループの設定に追加されます。",
+      "modelAccessEmpty": "利用可能なモデルまたはプロバイダーがありません。",
+      "modelAccessLabel": "モデルアクセス",
+      "modelAccessNone": "モデルなし",
+      "modelAccessProvidersEmpty": "利用可能なプロバイダーがありません。",
+      "modelAccessSelected": "選択したモデルとプロバイダー",
+      "modelAccessSelectedOnly": "選択のみ",
+      "modelAccessSummary": "モデル: {{modelCount}}、プロバイダー: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "有効化中",

@@ -3821,7 +3821,16 @@
       "notFound": "Tätä ryhmää ei enää ole.",
       "permissionDenied": "Vain organisaation omistaja tai ylläpitäjä voi muuttaa sen ryhmiä.",
       "searchMembers": "Hae jäseniä",
-      "selectAllVisible": "Valitse kaikki näkyvät"
+      "selectAllVisible": "Valitse kaikki näkyvät",
+      "modelAccessChoose": "Muokkaa valintaa",
+      "modelAccessDescription": "Valitse, mitä malleja ja tarjoajia tämän ryhmän jäsenet voivat käyttää. Tämä lisätään oletuskäytäntöön ja heidän muihin ryhmiinsä.",
+      "modelAccessEmpty": "Malleja tai tarjoajia ei ole saatavilla.",
+      "modelAccessLabel": "Mallien käyttöoikeus",
+      "modelAccessNone": "Ei malleja",
+      "modelAccessProvidersEmpty": "Tarjoajia ei ole saatavilla.",
+      "modelAccessSelected": "Valitut mallit ja tarjoajat",
+      "modelAccessSelectedOnly": "Vain valitut",
+      "modelAccessSummary": "Mallit: {{modelCount}}, tarjoajat: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Nimeä organisaatio uudelleen",

@@ -1,6 +1,8 @@
+/* eslint-disable max-lines -- group model access rules share this pure model suite with member selection */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  canonicalOrgGroupModelAccessDraft,
   isOrgGroupFormDirty,
   isOrgGroupFormDraft,
   normalizeOrgGroupMemberSearchQuery,
@@ -9,7 +11,11 @@ import {
   ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH,
   ORG_GROUP_NAME_MAX_LENGTH,
   orgGroupFormExit,
+  orgGroupModelAccessPoliciesForCreate,
+  orgGroupModelAccessUpdate,
   orgGroupNameError,
+  savedOrgGroupModelAccess,
+  selectGroupModelAccessSheetState,
   selectOrgGroupMemberPickerState,
   toggleOrgGroupMember,
   toggleOrgGroupMembers,
@@ -276,6 +282,22 @@ describe('isOrgGroupFormDraft', () => {
     ).toBe(true);
   });
 
+  it('accepts a stored draft with model access', () => {
+    expect(
+      isOrgGroupFormDraft({
+        name: 'Workshop',
+        description: '',
+        memberIds: [],
+        memberQuery: '',
+        modelAccess: {
+          mode: 'selected',
+          modelAllowList: ['anthropic/claude'],
+          providerAllowList: ['anthropic'],
+        },
+      })
+    ).toBe(true);
+  });
+
   it('refuses another build’s value instead of coercing it', () => {
     expect(
       isOrgGroupFormDraft({ name: 'Workshop', description: '', memberIds: [1], memberQuery: '' })
@@ -291,6 +313,237 @@ describe('isOrgGroupFormDraft', () => {
         extra: true,
       })
     ).toBe(false);
+    expect(
+      isOrgGroupFormDraft({
+        name: 'Workshop',
+        description: '',
+        memberIds: [],
+        memberQuery: '',
+        modelAccess: { mode: 'bogus', modelAllowList: [], providerAllowList: [] },
+      })
+    ).toBe(false);
     expect(isOrgGroupFormDraft(null)).toBe(false);
+  });
+});
+
+describe('savedOrgGroupModelAccess', () => {
+  it('reads each saved mode and falls back to defaults without a policy', () => {
+    expect(savedOrgGroupModelAccess(undefined)).toEqual({
+      mode: 'default',
+      modelAllowList: [],
+      providerAllowList: [],
+    });
+    expect(savedOrgGroupModelAccess({ policies: [] })).toEqual({
+      mode: 'default',
+      modelAllowList: [],
+      providerAllowList: [],
+    });
+    expect(
+      savedOrgGroupModelAccess({
+        policies: [{ type: 'model_access', data: { mode: 'all' } }],
+      })
+    ).toEqual({ mode: 'all', modelAllowList: [], providerAllowList: [] });
+    expect(
+      savedOrgGroupModelAccess({
+        policies: [{ type: 'model_access', data: { mode: 'none' } }],
+      })
+    ).toEqual({ mode: 'none', modelAllowList: [], providerAllowList: [] });
+  });
+
+  it('normalizes and sorts saved selections without dropping catalog-missing entries', () => {
+    expect(
+      savedOrgGroupModelAccess({
+        policies: [
+          {
+            type: 'model_access',
+            data: {
+              mode: 'selected',
+              model_allow_list: ['openai/gpt-4o:free', 'anthropic/claude', 'openai/gpt-4o'],
+              provider_allow_list: ['OpenAI', 'missing-provider', 'openai'],
+            },
+          },
+        ],
+      })
+    ).toEqual({
+      mode: 'selected',
+      modelAllowList: ['anthropic/claude', 'openai/gpt-4o'],
+      providerAllowList: ['missing-provider', 'openai'],
+    });
+  });
+});
+
+describe('canonicalOrgGroupModelAccessDraft', () => {
+  it('clears lists outside selected mode and keeps them normalized when selected', () => {
+    expect(
+      canonicalOrgGroupModelAccessDraft({
+        mode: 'all',
+        modelAllowList: ['openai/gpt-4o'],
+        providerAllowList: ['openai'],
+      })
+    ).toEqual({ mode: 'all', modelAllowList: [], providerAllowList: [] });
+    expect(
+      canonicalOrgGroupModelAccessDraft({
+        mode: 'selected',
+        modelAllowList: ['openai/gpt-4o:free', 'anthropic/claude', 'anthropic/claude'],
+        providerAllowList: ['OpenAI', 'openai', 'missing-provider'],
+      })
+    ).toEqual({
+      mode: 'selected',
+      modelAllowList: ['anthropic/claude', 'openai/gpt-4o'],
+      providerAllowList: ['missing-provider', 'openai'],
+    });
+  });
+});
+
+describe('orgGroupModelAccessUpdate', () => {
+  const selected = {
+    mode: 'selected' as const,
+    modelAllowList: ['anthropic/claude'],
+    providerAllowList: ['anthropic'],
+  };
+  const defaults = { mode: 'default' as const, modelAllowList: [], providerAllowList: [] };
+
+  it('omits the policy when the mode and normalized selections are unchanged', () => {
+    expect(
+      orgGroupModelAccessUpdate(selected, {
+        mode: 'selected',
+        modelAllowList: ['anthropic/claude:free', 'anthropic/claude'],
+        providerAllowList: ['Anthropic', 'anthropic'],
+      })
+    ).toBeUndefined();
+  });
+
+  it('sends null when resetting to defaults', () => {
+    expect(orgGroupModelAccessUpdate(selected, defaults)).toBeNull();
+  });
+
+  it('sends all and none modes', () => {
+    expect(
+      orgGroupModelAccessUpdate(defaults, {
+        mode: 'all',
+        modelAllowList: [],
+        providerAllowList: [],
+      })
+    ).toEqual({ type: 'model_access', data: { mode: 'all' } });
+    expect(
+      orgGroupModelAccessUpdate(
+        { mode: 'all', modelAllowList: [], providerAllowList: [] },
+        { mode: 'none', modelAllowList: [], providerAllowList: [] }
+      )
+    ).toEqual({ type: 'model_access', data: { mode: 'none' } });
+  });
+
+  it('sends sorted unique normalized selected lists', () => {
+    expect(
+      orgGroupModelAccessUpdate(defaults, {
+        mode: 'selected',
+        modelAllowList: ['openai/gpt-4o:free', 'anthropic/claude', 'anthropic/claude'],
+        providerAllowList: ['OpenAI', 'openai', 'missing-provider'],
+      })
+    ).toEqual({
+      type: 'model_access',
+      data: {
+        mode: 'selected',
+        model_allow_list: ['anthropic/claude', 'openai/gpt-4o'],
+        provider_allow_list: ['missing-provider', 'openai'],
+      },
+    });
+  });
+});
+
+describe('orgGroupModelAccessPoliciesForCreate', () => {
+  it('sends no policy for defaults and one policy for a chosen mode', () => {
+    expect(
+      orgGroupModelAccessPoliciesForCreate({
+        mode: 'default',
+        modelAllowList: [],
+        providerAllowList: [],
+      })
+    ).toEqual([]);
+    expect(
+      orgGroupModelAccessPoliciesForCreate({
+        mode: 'selected',
+        modelAllowList: ['openai/gpt-4o:free'],
+        providerAllowList: ['OpenAI'],
+      })
+    ).toEqual([
+      {
+        type: 'model_access',
+        data: {
+          mode: 'selected',
+          model_allow_list: ['openai/gpt-4o'],
+          provider_allow_list: ['openai'],
+        },
+      },
+    ]);
+  });
+});
+
+describe('model access dirty checks', () => {
+  it('treats a model access change as dirty and ignores list order or normalization', () => {
+    const initial = {
+      name: 'Design',
+      description: '',
+      memberIds: [],
+      modelAccess: {
+        mode: 'selected' as const,
+        modelAllowList: ['anthropic/claude'],
+        providerAllowList: ['anthropic'],
+      },
+    };
+    expect(isOrgGroupFormDirty(initial, initial)).toBe(false);
+    expect(
+      isOrgGroupFormDirty(
+        {
+          ...initial,
+          modelAccess: {
+            mode: 'selected',
+            modelAllowList: ['anthropic/claude:free', 'anthropic/claude'],
+            providerAllowList: ['Anthropic', 'anthropic'],
+          },
+        },
+        initial
+      )
+    ).toBe(false);
+    expect(
+      isOrgGroupFormDirty(
+        {
+          ...initial,
+          modelAccess: { mode: 'all', modelAllowList: [], providerAllowList: [] },
+        },
+        initial
+      )
+    ).toBe(true);
+    expect(
+      isOrgGroupFormDirty(
+        {
+          name: '',
+          description: '',
+          memberIds: [],
+          modelAccess: { mode: 'all', modelAllowList: [], providerAllowList: [] },
+        },
+        null
+      )
+    ).toBe(true);
+  });
+});
+
+describe('selectGroupModelAccessSheetState', () => {
+  it('separates loading, error, empty and happy states', () => {
+    expect(
+      selectGroupModelAccessSheetState({ isPending: true, isError: false, hasData: false }, 0)
+    ).toBe('loading');
+    expect(
+      selectGroupModelAccessSheetState({ isPending: false, isError: true, hasData: false }, 0)
+    ).toBe('error');
+    expect(
+      selectGroupModelAccessSheetState({ isPending: false, isError: false, hasData: true }, 0)
+    ).toBe('empty');
+    expect(
+      selectGroupModelAccessSheetState({ isPending: false, isError: false, hasData: true }, 2)
+    ).toBe('happy');
+    expect(
+      selectGroupModelAccessSheetState({ isPending: false, isError: true, hasData: true }, 2)
+    ).toBe('happy');
   });
 });

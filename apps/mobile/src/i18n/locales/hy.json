@@ -3821,7 +3821,16 @@
       "notFound": "Այս խումբն այլևս գոյություն չունի։",
       "permissionDenied": "Միայն կազմակերպության սեփականատերը կամ ադմինիստրատորը կարող են փոխել նրա խմբերը։",
       "searchMembers": "Որոնել անդամներ",
-      "selectAllVisible": "Ընտրել բոլոր ցուցադրված անդամներին"
+      "selectAllVisible": "Ընտրել բոլոր ցուցադրված անդամներին",
+      "modelAccessChoose": "Խմբագրել ընտրությունը",
+      "modelAccessDescription": "Ընտրեք, թե որ մոդելներն ու մատակարարներն կարող են օգտագործել այս խմբի անդամները։ Սա ավելացվում է լռելյայն քաղաքականությանը և նրանց մյուս խմբերին։",
+      "modelAccessEmpty": "Հասանելի մոդելներ կամ մատակարարներ չկան։",
+      "modelAccessLabel": "Մոդելների հասանելիություն",
+      "modelAccessNone": "Մոդելներ չկան",
+      "modelAccessProvidersEmpty": "Հասանելի մատակարարներ չկան։",
+      "modelAccessSelected": "Ընտրված մոդելներ և մատակարարներ",
+      "modelAccessSelectedOnly": "Միայն ընտրվածները",
+      "modelAccessSummary": "Մոդելներ՝ {{modelCount}}, մատակարարներ՝ {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Վերանվանել կազմակերպությունը",

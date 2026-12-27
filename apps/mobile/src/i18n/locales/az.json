@@ -3821,7 +3821,16 @@
       "notFound": "Bu qrup artıq mövcud deyil.",
       "permissionDenied": "Təşkilatın qruplarını yalnız təşkilat sahibi və ya inzibatçı dəyişə bilər.",
       "searchMembers": "Üzvləri axtar",
-      "selectAllVisible": "Göstərilən hər kəsi seç"
+      "selectAllVisible": "Göstərilən hər kəsi seç",
+      "modelAccessChoose": "Seçimi redaktə et",
+      "modelAccessDescription": "Bu qrupun üzvlərinin hansı modellərdən və provayderlərdən istifadə edə biləcəyini seçin. Bu, standart siyasətə və onların digər qruplarına əlavə olunur.",
+      "modelAccessEmpty": "Heç bir model və ya provayder mövcud deyil.",
+      "modelAccessLabel": "Model girişi",
+      "modelAccessNone": "Heç bir model yoxdur",
+      "modelAccessProvidersEmpty": "Mövcud provayder yoxdur.",
+      "modelAccessSelected": "Seçilmiş modellər və provayderlər",
+      "modelAccessSelectedOnly": "Yalnız seçilmişlər",
+      "modelAccessSummary": "Modellər: {{modelCount}}, provayderlər: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Təşkilatın adını dəyiş",

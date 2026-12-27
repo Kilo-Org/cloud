@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one dense dev-only path table sits beside the share, auth and web deep-link redirects */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -379,6 +380,12 @@ export function redirectSystemPath({
     const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+    // Dev-only organization group model access states
+    // (`kiloapp:///dev/org-group-model-access-fixture/<state>`).
+    const orgGroupModelAccessFixture = /dev\/org-group-model-access-fixture\/([^/?#]+)/.exec(path);
+    if (orgGroupModelAccessFixture) {
+      return `/(auth)/org-group-model-access-fixture?state=${orgGroupModelAccessFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

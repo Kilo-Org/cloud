@@ -3821,7 +3821,16 @@
       "notFound": "Αυτή η ομάδα δεν υπάρχει πλέον.",
       "permissionDenied": "Μόνο ο κάτοχος ή ο διαχειριστής του οργανισμού μπορεί να αλλάξει τις ομάδες του.",
       "searchMembers": "Αναζήτηση μελών",
-      "selectAllVisible": "Επιλογή όλων όσων εμφανίζονται"
+      "selectAllVisible": "Επιλογή όλων όσων εμφανίζονται",
+      "modelAccessChoose": "Επεξεργασία επιλογής",
+      "modelAccessDescription": "Επιλέξτε ποια μοντέλα και πάροχοι μπορούν να χρησιμοποιούν τα μέλη αυτής της ομάδας. Αυτό προστίθεται στην προεπιλεγμένη πολιτική και στις άλλες ομάδες τους.",
+      "modelAccessEmpty": "Δεν υπάρχουν διαθέσιμα μοντέλα ή πάροχοι.",
+      "modelAccessLabel": "Πρόσβαση σε μοντέλα",
+      "modelAccessNone": "Κανένα μοντέλο",
+      "modelAccessProvidersEmpty": "Δεν υπάρχουν διαθέσιμοι πάροχοι.",
+      "modelAccessSelected": "Επιλεγμένα μοντέλα και πάροχοι",
+      "modelAccessSelectedOnly": "Μόνο επιλεγμένα",
+      "modelAccessSummary": "Μοντέλα: {{modelCount}}, πάροχοι: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Μετονομασία οργανισμού",

@@ -16,6 +16,12 @@ type OrgGroupMemberSearchPage = RouterOutputs['organizations']['groups']['search
 /** A group as a manager sees it: its metadata, policies and member ids. */
 export type OrgGroup = Extract<OrgGroupList, { access: 'manager' }>['groups'][number];
 
+/** One model access policy as the group procedures read and write it. */
+export type OrgGroupModelAccessPolicy = Extract<
+  OrgGroup['policies'][number],
+  { type: 'model_access' }
+>;
+
 /**
  * One group, as the update and delete procedures take it. `get` answers the same
  * manager record the list's manager branch carries, so the edit screen resolves a
@@ -129,12 +135,16 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
 
   return {
     create: useMutation({
-      mutationFn: (input: { name: string; description: string | null }) =>
+      mutationFn: (input: {
+        name: string;
+        description: string | null;
+        policies?: readonly OrgGroupModelAccessPolicy[];
+      }) =>
         trpcClient.organizations.groups.create.mutate({
           organizationId,
           name: input.name,
           description: input.description,
-          policies: [],
+          policies: input.policies === undefined ? [] : [...input.policies],
         }),
       onSuccess,
       onError,
@@ -146,6 +156,7 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
         name: string;
         description: string | null;
         userIds: readonly string[];
+        modelPolicy?: OrgGroupModelAccessPolicy | null;
       }) =>
         trpcClient.organizations.groups.updateDetails.mutate({
           organizationId,
@@ -153,6 +164,7 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
           name: input.name,
           description: input.description,
           userIds: [...input.userIds],
+          ...(input.modelPolicy === undefined ? {} : { modelPolicy: input.modelPolicy }),
         }),
       onSuccess,
       onError,

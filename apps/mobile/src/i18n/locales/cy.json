@@ -4097,7 +4097,16 @@
       "notFound": "Nid yw'r grŵp hwn yn bodoli mwyach.",
       "permissionDenied": "Dim ond perchennog neu weinyddwr y sefydliad all newid ei grwpiau.",
       "searchMembers": "Chwilio am aelodau",
-      "selectAllVisible": "Dewiswch bawb a ddangosir"
+      "selectAllVisible": "Dewiswch bawb a ddangosir",
+      "modelAccessChoose": "Golygu'r dewis",
+      "modelAccessDescription": "Dewiswch pa fodelau a darparwyr y gall aelodau'r grŵp hwn eu defnyddio. Mae hyn yn ychwanegu at y polisi rhagosodedig a'u grwpiau eraill.",
+      "modelAccessEmpty": "Nid oes unrhyw fodelau na darparwyr ar gael.",
+      "modelAccessLabel": "Mynediad at fodelau",
+      "modelAccessNone": "Dim modelau",
+      "modelAccessProvidersEmpty": "Nid oes unrhyw ddarparwyr ar gael.",
+      "modelAccessSelected": "Modelau a darparwyr wedi'u dewis",
+      "modelAccessSelectedOnly": "Y rhai a ddewiswyd yn unig",
+      "modelAccessSummary": "Modelau: {{modelCount}}, darparwyr: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Ailenwi'r sefydliad",

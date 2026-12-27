@@ -4028,7 +4028,16 @@
       "notFound": "Níl an grúpa seo ann a thuilleadh.",
       "permissionDenied": "Ní féidir ach le húinéir nó le riarthóir eagraíochta grúpaí na heagraíochta a athrú.",
       "searchMembers": "Cuardaigh baill",
-      "selectAllVisible": "Roghnaigh gach duine atá le feiceáil"
+      "selectAllVisible": "Roghnaigh gach duine atá le feiceáil",
+      "modelAccessChoose": "Cuir rogha in eagar",
+      "modelAccessDescription": "Roghnaigh cé na samhlacha agus soláthraithe is féidir le baill an ghrúpa seo a úsáid. Cuirtear é seo leis an mbeartas réamhshocraithe agus lena ngrúpaí eile.",
+      "modelAccessEmpty": "Níl aon samhlacha ná soláthraithe ar fáil.",
+      "modelAccessLabel": "Rochtain ar shamhlacha",
+      "modelAccessNone": "Níl aon samhlacha",
+      "modelAccessProvidersEmpty": "Níl aon soláthraithe ar fáil.",
+      "modelAccessSelected": "Samhlacha & soláthraithe roghnaithe",
+      "modelAccessSelectedOnly": "Roghnaithe amháin",
+      "modelAccessSummary": "Samhlacha: {{modelCount}}, soláthraithe: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Athainmnigh an eagraíocht",

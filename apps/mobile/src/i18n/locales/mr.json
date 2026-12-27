@@ -3821,7 +3821,16 @@
       "notFound": "हा गट आता अस्तित्वात नाही.",
       "permissionDenied": "फक्त संस्थेचा मालक किंवा प्रशासक तिचे गट बदलू शकतो.",
       "searchMembers": "सदस्य शोधा",
-      "selectAllVisible": "दर्शविलेले सर्व निवडा"
+      "selectAllVisible": "दर्शविलेले सर्व निवडा",
+      "modelAccessChoose": "निवड संपादित करा",
+      "modelAccessDescription": "या गटातील सदस्य कोणती मॉडेल्स आणि प्रदाते वापरू शकतात ते निवडा. हे डीफॉल्ट धोरण आणि त्यांच्या इतर गटांमध्ये जोडले जाते.",
+      "modelAccessEmpty": "कोणतीही मॉडेल्स किंवा प्रदाते उपलब्ध नाहीत.",
+      "modelAccessLabel": "मॉडेल प्रवेश",
+      "modelAccessNone": "मॉडेल्स नाहीत",
+      "modelAccessProvidersEmpty": "कोणतेही प्रदाते उपलब्ध नाहीत.",
+      "modelAccessSelected": "निवडलेली मॉडेल्स आणि प्रदाते",
+      "modelAccessSelectedOnly": "फक्त निवडलेली",
+      "modelAccessSummary": "मॉडेल्स: {{modelCount}}, प्रदाते: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "संस्थेचे नाव बदला",

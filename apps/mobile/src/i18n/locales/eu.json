@@ -3821,7 +3821,16 @@
       "notFound": "Talde hau ez da jada existitzen.",
       "permissionDenied": "Erakundearen jabeak edo administratzaileak soilik alda ditzake erakundearen taldeak.",
       "searchMembers": "Kideak bilatu",
-      "selectAllVisible": "Hautatu erakutsitako guztiak"
+      "selectAllVisible": "Hautatu erakutsitako guztiak",
+      "modelAccessChoose": "Hautapena editatu",
+      "modelAccessDescription": "Aukeratu talde honetako kideek zein modelo eta hornitzaile erabil ditzaketen. Hau lehenespenezko politikari eta haien beste taldeei gehitzen zaie.",
+      "modelAccessEmpty": "Ez dago modelorik edo hornitzailerik erabilgarri.",
+      "modelAccessLabel": "Modeloetarako sarbidea",
+      "modelAccessNone": "Ez dago modelorik",
+      "modelAccessProvidersEmpty": "Ez dago hornitzailerik erabilgarri.",
+      "modelAccessSelected": "Hautatutako modeloak eta hornitzaileak",
+      "modelAccessSelectedOnly": "Hautatutakoak soilik",
+      "modelAccessSummary": "Modeloak: {{modelCount}}, hornitzaileak: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Berrizendatu erakundea",

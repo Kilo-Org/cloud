@@ -3821,7 +3821,16 @@
       "notFound": "Gareen kun amma hin jiru.",
       "permissionDenied": "Abbaa dhaabbataa ykn bulchaan dhaabbataa qofa gareewwan isaa jijjiiruu danda'a.",
       "searchMembers": "Miseensota barbaadi",
-      "selectAllVisible": "Hunda mul'atan filadhu"
+      "selectAllVisible": "Hunda mul'atan filadhu",
+      "modelAccessChoose": "Filannoo gulaali",
+      "modelAccessDescription": "Moodeelota fi dhiyeessitoota miseensonni garee kanaa itti fayyadamuu danda'an filadhu. Kun imaammata durtii fi gareewwan isaanii biroo irratti dabala.",
+      "modelAccessEmpty": "Moodeelonni ykn dhiyeessitoonni hin jiran.",
+      "modelAccessLabel": "Argannaa moodeelotaa",
+      "modelAccessNone": "Moodeelonni hin jiran",
+      "modelAccessProvidersEmpty": "Dhiyeessitoonni hin jiran.",
+      "modelAccessSelected": "Moodeelonni fi dhiyeessitoonni filataman",
+      "modelAccessSelectedOnly": "Filataman qofa",
+      "modelAccessSummary": "Moodeelonni: {{modelCount}}, dhiyeessitoonni: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Maqaa dhaabbataa jijjiiri",

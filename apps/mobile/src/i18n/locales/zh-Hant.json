@@ -3763,7 +3763,16 @@
       "notFound": "此群組已不存在。",
       "permissionDenied": "只有組織擁有者或管理員可以變更此組織的群組。",
       "searchMembers": "搜尋成員",
-      "selectAllVisible": "選取所有顯示的成員"
+      "selectAllVisible": "選取所有顯示的成員",
+      "modelAccessChoose": "編輯選取項目",
+      "modelAccessDescription": "選擇此群組成員可以使用的模型與供應商。這會新增至預設原則及他們的其他群組。",
+      "modelAccessEmpty": "沒有可用的模型或供應商。",
+      "modelAccessLabel": "模型存取",
+      "modelAccessNone": "沒有模型",
+      "modelAccessProvidersEmpty": "沒有可用的供應商。",
+      "modelAccessSelected": "已選取的模型與供應商",
+      "modelAccessSelectedOnly": "僅限已選取",
+      "modelAccessSummary": "模型：{{modelCount}}，供應商：{{providerCount}}"
     },
     "kiloPass": {
       "activating": "啟用中",

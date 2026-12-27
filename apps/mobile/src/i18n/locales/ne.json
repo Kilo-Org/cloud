@@ -3821,7 +3821,16 @@
       "notFound": "यो समूह अब अवस्थित छैन।",
       "permissionDenied": "संस्थाको मालिक वा प्रशासकले मात्र यसका समूहहरू परिवर्तन गर्न सक्छन्।",
       "searchMembers": "सदस्यहरू खोज्नुहोस्",
-      "selectAllVisible": "देखिएका सबैलाई चयन गर्नुहोस्"
+      "selectAllVisible": "देखिएका सबैलाई चयन गर्नुहोस्",
+      "modelAccessChoose": "चयन सम्पादन गर्नुहोस्",
+      "modelAccessDescription": "यस समूहका सदस्यहरूले कुन मोडेल र प्रदायकहरू प्रयोग गर्न सक्छन् त्यो छान्नुहोस्। यो पूर्वनिर्धारित नीति र तिनीहरूका अन्य समूहहरूमा थपिन्छ।",
+      "modelAccessEmpty": "कुनै मोडेल वा प्रदायक उपलब्ध छैन।",
+      "modelAccessLabel": "मोडेल पहुँच",
+      "modelAccessNone": "कुनै मोडेल छैन",
+      "modelAccessProvidersEmpty": "कुनै प्रदायक उपलब्ध छैन।",
+      "modelAccessSelected": "चयन गरिएका मोडेल र प्रदायकहरू",
+      "modelAccessSelectedOnly": "चयन गरिएका मात्र",
+      "modelAccessSummary": "मोडेलहरू: {{modelCount}}, प्रदायकहरू: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "संस्थाको नाम बदल्नुहोस्",

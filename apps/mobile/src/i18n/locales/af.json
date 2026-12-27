@@ -3821,7 +3821,16 @@
       "notFound": "Hierdie groep bestaan nie meer nie.",
       "permissionDenied": "Slegs 'n eienaar of administrateur van die organisasie kan sy groepe verander.",
       "searchMembers": "Soek lede",
-      "selectAllVisible": "Kies almal wat gewys word"
+      "selectAllVisible": "Kies almal wat gewys word",
+      "modelAccessChoose": "Wysig keuse",
+      "modelAccessDescription": "Kies watter modelle en verskaffers lede van hierdie groep kan gebruik. Dit voeg by die standaardbeleid en hul ander groepe.",
+      "modelAccessEmpty": "Geen modelle of verskaffers is beskikbaar nie.",
+      "modelAccessLabel": "Modeltoegang",
+      "modelAccessNone": "Geen modelle nie",
+      "modelAccessProvidersEmpty": "Geen verskaffers is beskikbaar nie.",
+      "modelAccessSelected": "Gekose modelle en verskaffers",
+      "modelAccessSelectedOnly": "Slegs gekose",
+      "modelAccessSummary": "Modelle: {{modelCount}}, verskaffers: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Hernoem organisasie",

@@ -3821,7 +3821,16 @@
       "notFound": "Seda gruppi enam ei ole.",
       "permissionDenied": "Ainult organisatsiooni omanik või administraator saab gruppe muuta.",
       "searchMembers": "Otsi liikmeid",
-      "selectAllVisible": "Vali kõik kuvatud liikmed"
+      "selectAllVisible": "Vali kõik kuvatud liikmed",
+      "modelAccessChoose": "Muuda valikut",
+      "modelAccessDescription": "Valige, milliseid mudeleid ja pakkujaid selle grupi liikmed saavad kasutada. See lisandub vaikepoliitikale ja nende teistele gruppidele.",
+      "modelAccessEmpty": "Mudeleid ega pakkujaid pole saadaval.",
+      "modelAccessLabel": "Mudelite juurdepääs",
+      "modelAccessNone": "Mudeleid pole",
+      "modelAccessProvidersEmpty": "Pakkujaid pole saadaval.",
+      "modelAccessSelected": "Valitud mudelid ja pakkujad",
+      "modelAccessSelectedOnly": "Ainult valitud",
+      "modelAccessSummary": "Mudelid: {{modelCount}}, pakkujad: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Nimeta organisatsioon ümber",

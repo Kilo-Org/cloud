@@ -3959,7 +3959,16 @@
       "notFound": "Tato skupina už neexistuje.",
       "permissionDenied": "Pouze vlastník organizace nebo správce může měnit její skupiny.",
       "searchMembers": "Hledat členy",
-      "selectAllVisible": "Vybrat všechny zobrazené"
+      "selectAllVisible": "Vybrat všechny zobrazené",
+      "modelAccessChoose": "Upravit výběr",
+      "modelAccessDescription": "Vyberte, které modely a poskytovatele mohou členové této skupiny používat. Přidá se k výchozím zásadám a jejich dalším skupinám.",
+      "modelAccessEmpty": "Nejsou k dispozici žádné modely ani poskytovatelé.",
+      "modelAccessLabel": "Přístup k modelům",
+      "modelAccessNone": "Žádné modely",
+      "modelAccessProvidersEmpty": "Nejsou k dispozici žádní poskytovatelé.",
+      "modelAccessSelected": "Vybrané modely a poskytovatelé",
+      "modelAccessSelectedOnly": "Pouze vybrané",
+      "modelAccessSummary": "Modely: {{modelCount}}, poskytovatelé: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Přejmenovat organizaci",

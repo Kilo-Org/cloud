@@ -3959,7 +3959,16 @@
       "notFound": "Гэтая група больш не існуе.",
       "permissionDenied": "Толькі ўладальнік або адміністратар арганізацыі можа змяняць яе групы.",
       "searchMembers": "Пошук удзельнікаў",
-      "selectAllVisible": "Выбраць усіх паказаных"
+      "selectAllVisible": "Выбраць усіх паказаных",
+      "modelAccessChoose": "Рэдагаваць выбар",
+      "modelAccessDescription": "Выберыце мадэлі і правайдэраў, якія ўдзельнікі гэтай групы могуць выкарыстоўваць. Гэта дадаецца да палітыкі па змаўчанні і іх іншых груп.",
+      "modelAccessEmpty": "Няма даступных мадэляў або правайдэраў.",
+      "modelAccessLabel": "Доступ да мадэляў",
+      "modelAccessNone": "Няма мадэляў",
+      "modelAccessProvidersEmpty": "Няма даступных правайдэраў.",
+      "modelAccessSelected": "Выбраныя мадэлі і правайдэры",
+      "modelAccessSelectedOnly": "Толькі выбраныя",
+      "modelAccessSummary": "Мадэлі: {{modelCount}}, правайдэры: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Перайменаваць арганізацыю",

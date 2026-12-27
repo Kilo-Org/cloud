@@ -3821,7 +3821,16 @@
       "notFound": "ეს ჯგუფი აღარ არსებობს.",
       "permissionDenied": "ორგანიზაციის ჯგუფების შეცვლა მხოლოდ მფლობელს ან ადმინისტრატორს შეუძლია.",
       "searchMembers": "წევრების ძებნა",
-      "selectAllVisible": "ყველა ნაჩვენების მონიშვნა"
+      "selectAllVisible": "ყველა ნაჩვენების მონიშვნა",
+      "modelAccessChoose": "არჩეულის რედაქტირება",
+      "modelAccessDescription": "აირჩიეთ, რომელი მოდელები და პროვაიდერები შეუძლიათ ამ ჯგუფის წევრებს გამოიყენონ. ეს ემატება ნაგულისხმევ პოლიტიკას და მათ სხვა ჯგუფებს.",
+      "modelAccessEmpty": "ხელმისაწვდომი მოდელები ან პროვაიდერები არ არის.",
+      "modelAccessLabel": "მოდელებზე წვდომა",
+      "modelAccessNone": "მოდელები არ არის",
+      "modelAccessProvidersEmpty": "პროვაიდერები ხელმისაწვდომი არ არის.",
+      "modelAccessSelected": "არჩეული მოდელები და პროვაიდერები",
+      "modelAccessSelectedOnly": "მხოლოდ არჩეული",
+      "modelAccessSummary": "მოდელები: {{modelCount}}, პროვაიდერები: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "ორგანიზაციის სახელის შეცვლა",

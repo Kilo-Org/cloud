@@ -3894,7 +3894,16 @@
       "notFound": "Questo gruppo non esiste più.",
       "permissionDenied": "Solo un proprietario o un amministratore dell'organizzazione può modificare i gruppi.",
       "searchMembers": "Cerca membri",
-      "selectAllVisible": "Seleziona tutti quelli mostrati"
+      "selectAllVisible": "Seleziona tutti quelli mostrati",
+      "modelAccessChoose": "Modifica selezione",
+      "modelAccessDescription": "Scegli quali modelli e provider i membri di questo gruppo possono usare. Questa selezione si aggiunge al criterio predefinito e a quella degli altri gruppi.",
+      "modelAccessEmpty": "Nessun modello o provider disponibile.",
+      "modelAccessLabel": "Accesso ai modelli",
+      "modelAccessNone": "Nessun modello",
+      "modelAccessProvidersEmpty": "Nessun provider disponibile.",
+      "modelAccessSelected": "Modelli e provider selezionati",
+      "modelAccessSelectedOnly": "Solo selezionati",
+      "modelAccessSummary": "Modelli: {{modelCount}}, provider: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "Attivazione in corso",

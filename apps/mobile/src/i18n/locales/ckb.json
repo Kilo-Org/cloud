@@ -3821,7 +3821,16 @@
       "notFound": "ئەم گرووپە چیتر بوونی نییە.",
       "permissionDenied": "تەنها خاوەن یان بەڕێوەبەری ڕێکخراو دەتوانێت گرووپەکانی بگۆڕێت.",
       "searchMembers": "گەڕان بەدوای ئەندامەکان",
-      "selectAllVisible": "هەموو کەسانی پیشاندراو هەڵبژێرە"
+      "selectAllVisible": "هەموو کەسانی پیشاندراو هەڵبژێرە",
+      "modelAccessChoose": "هەڵبژاردن دەستکاری بکە",
+      "modelAccessDescription": "هەڵبژێرە کام مۆد و دابینکەر ئەندامانی ئەم گرووپە دەتوانن بەکاری بهێنن. ئەمە بۆ سیاسەتی بنەڕەتی و گرووپەکانی دیکەیان زیاد دەکرێت.",
+      "modelAccessEmpty": "هیچ مۆدێک یان دابینکەرێک بەردەست نییە.",
+      "modelAccessLabel": "دەستگەیشتن بە مۆد",
+      "modelAccessNone": "هیچ مۆدێک نییە",
+      "modelAccessProvidersEmpty": "هیچ دابینکەرێک بەردەست نییە.",
+      "modelAccessSelected": "مۆد و دابینکەرە هەڵبژێردراوەکان",
+      "modelAccessSelectedOnly": "تەنها هەڵبژێردراوەکان",
+      "modelAccessSummary": "مۆدەکان: {{modelCount}}، دابینکەرەکان: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "گۆڕینی ناوی ڕێکخراوە",

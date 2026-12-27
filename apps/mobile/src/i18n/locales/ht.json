@@ -3821,7 +3821,16 @@
       "notFound": "Gwoup sa a pa egziste ankò.",
       "permissionDenied": "Se sèlman yon pwopriyetè oswa yon administratè òganizasyon ki ka chanje gwoup li yo.",
       "searchMembers": "Chèche manm",
-      "selectAllVisible": "Seleksyone tout moun ki parèt"
+      "selectAllVisible": "Seleksyone tout moun ki parèt",
+      "modelAccessChoose": "Modifye seleksyon an",
+      "modelAccessDescription": "Chwazi ki modèl ak founisè manm gwoup sa a ka itilize. Sa ajoute nan politik pa defo a ak lòt gwoup yo.",
+      "modelAccessEmpty": "Pa gen modèl ni founisè ki disponib.",
+      "modelAccessLabel": "Aksè modèl",
+      "modelAccessNone": "Pa gen modèl",
+      "modelAccessProvidersEmpty": "Pa gen founisè ki disponib.",
+      "modelAccessSelected": "Modèl ak founisè ki seleksyone yo",
+      "modelAccessSelectedOnly": "Sèlman seleksyone yo",
+      "modelAccessSummary": "Modèl: {{modelCount}}, founisè: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Chanje non òganizasyon",

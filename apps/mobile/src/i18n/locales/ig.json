@@ -3763,7 +3763,16 @@
       "notFound": "Ìgwè a adịkwaghị.",
       "permissionDenied": "Naanị onye nwe òtù nzukọ ma ọ bụ onye nchịkwa nwere ike ịgbanwe ìgwè ya.",
       "searchMembers": "Chọọ ndị otu",
-      "selectAllVisible": "Họrọ onye ọ bụla egosiri"
+      "selectAllVisible": "Họrọ onye ọ bụla egosiri",
+      "modelAccessChoose": "Dezie nhọrọ",
+      "modelAccessDescription": "Họrọ ụdị nlereanya na ndị na-eweta nke ndị otu òtù a nwere ike iji. Nke a na-agbakwunye na amụma ndabere na òtù ha ndị ọzọ.",
+      "modelAccessEmpty": "Ọnweghị ụdị nlereanya ma ọ bụ ndị na-eweta dịnụ.",
+      "modelAccessLabel": "Nnweta ụdị nlereanya",
+      "modelAccessNone": "Ọnweghị ụdị nlereanya",
+      "modelAccessProvidersEmpty": "Ọnweghị ndị na-eweta dịnụ.",
+      "modelAccessSelected": "Ụdị nlereanya na ndị na-eweta ahọpụtara",
+      "modelAccessSelectedOnly": "Naanị ndị ahọpụtara",
+      "modelAccessSummary": "Ụdị nlereanya: {{modelCount}}, ndị na-eweta: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Gbanwee aha òtù",

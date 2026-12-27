@@ -3890,7 +3890,16 @@
       "notFound": "Acest grup nu mai există.",
       "permissionDenied": "Numai un proprietar sau administrator al organizației poate modifica grupurile acesteia.",
       "searchMembers": "Caută membri",
-      "selectAllVisible": "Selectează toți membrii afișați"
+      "selectAllVisible": "Selectează toți membrii afișați",
+      "modelAccessChoose": "Editează selecția",
+      "modelAccessDescription": "Alege ce modele și furnizori pot folosi membrii acestui grup. Aceasta se adaugă la politica implicită și la celelalte grupuri ale lor.",
+      "modelAccessEmpty": "Niciun model sau furnizor nu este disponibil.",
+      "modelAccessLabel": "Acces la modele",
+      "modelAccessNone": "Niciun model",
+      "modelAccessProvidersEmpty": "Niciun furnizor nu este disponibil.",
+      "modelAccessSelected": "Modele și furnizori selectați",
+      "modelAccessSelectedOnly": "Doar cele selectate",
+      "modelAccessSummary": "Modele: {{modelCount}}, furnizori: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Redenumește organizația",

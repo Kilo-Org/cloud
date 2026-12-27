@@ -3762,7 +3762,16 @@
       "notFound": "ບໍ່ມີກຸ່ມນີ້ອີກແລ້ວ.",
       "permissionDenied": "ພຽງເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ດູແລລະບົບເທົ່ານັ້ນທີ່ປ່ຽນກຸ່ມຂອງອົງກອນໄດ້.",
       "searchMembers": "ຄົ້ນຫາສະມາຊິກ",
-      "selectAllVisible": "ເລືອກທຸກຄົນທີ່ສະແດງຢູ່"
+      "selectAllVisible": "ເລືອກທຸກຄົນທີ່ສະແດງຢູ່",
+      "modelAccessChoose": "ແກ້ໄຂການເລືອກ",
+      "modelAccessDescription": "ເລືອກວ່າສະມາຊິກຂອງກຸ່ມນີ້ສາມາດໃຊ້ໂມເດວ ແລະ ຜູ້ໃຫ້ບໍລິການໃດໄດ້. ສິ່ງນີ້ຈະເພີ່ມເຂົ້າໃນນະໂຍບາຍເລີ່ມຕົ້ນ ແລະ ກຸ່ມອື່ນໆຂອງພວກເຂົາ.",
+      "modelAccessEmpty": "ບໍ່ມີໂມເດວ ຫຼື ຜູ້ໃຫ້ບໍລິການທີ່ສາມາດໃຊ້ໄດ້.",
+      "modelAccessLabel": "ການເຂົ້າເຖິງໂມເດວ",
+      "modelAccessNone": "ບໍ່ມີໂມເດວ",
+      "modelAccessProvidersEmpty": "ບໍ່ມີຜູ້ໃຫ້ບໍລິການທີ່ສາມາດໃຊ້ໄດ້.",
+      "modelAccessSelected": "ໂມເດວ ແລະ ຜູ້ໃຫ້ບໍລິການທີ່ເລືອກ",
+      "modelAccessSelectedOnly": "ເລືອກເທົ່ານັ້ນ",
+      "modelAccessSummary": "ໂມເດວ: {{modelCount}}, ຜູ້ໃຫ້ບໍລິການ: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "ປ່ຽນຊື່ອົງກອນ",

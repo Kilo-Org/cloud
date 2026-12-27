@@ -3761,7 +3761,16 @@
       "notFound": "此群组已不存在。",
       "permissionDenied": "只有组织所有者或管理员可以更改其群组。",
       "searchMembers": "搜索成员",
-      "selectAllVisible": "选择所有已显示的成员"
+      "selectAllVisible": "选择所有已显示的成员",
+      "modelAccessChoose": "编辑选择",
+      "modelAccessDescription": "选择此群组成员可以使用的模型和提供商。这会叠加到默认策略及其所在其他群组的策略中。",
+      "modelAccessEmpty": "没有可用的模型或提供商。",
+      "modelAccessLabel": "模型访问权限",
+      "modelAccessNone": "无模型",
+      "modelAccessProvidersEmpty": "没有可用的提供商。",
+      "modelAccessSelected": "已选模型和提供商",
+      "modelAccessSelectedOnly": "仅所选",
+      "modelAccessSummary": "模型：{{modelCount}}，提供商：{{providerCount}}"
     },
     "kiloPass": {
       "activating": "正在激活",

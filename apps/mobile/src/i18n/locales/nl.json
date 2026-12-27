@@ -3825,7 +3825,16 @@
       "notFound": "Deze groep bestaat niet meer.",
       "permissionDenied": "Alleen een eigenaar of beheerder van de organisatie kan de groepen wijzigen.",
       "searchMembers": "Leden zoeken",
-      "selectAllVisible": "Iedereen die wordt getoond selecteren"
+      "selectAllVisible": "Iedereen die wordt getoond selecteren",
+      "modelAccessChoose": "Selectie bewerken",
+      "modelAccessDescription": "Kies welke modellen en providers leden van deze groep kunnen gebruiken. Dit wordt toegevoegd aan het standaardbeleid en hun andere groepen.",
+      "modelAccessEmpty": "Er zijn geen modellen of providers beschikbaar.",
+      "modelAccessLabel": "Modeltoegang",
+      "modelAccessNone": "Geen modellen",
+      "modelAccessProvidersEmpty": "Er zijn geen providers beschikbaar.",
+      "modelAccessSelected": "Geselecteerde modellen en providers",
+      "modelAccessSelectedOnly": "Alleen geselecteerd",
+      "modelAccessSummary": "Modellen: {{modelCount}}, providers: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "Wordt geactiveerd",

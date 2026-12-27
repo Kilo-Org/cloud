@@ -3821,7 +3821,16 @@
       "notFound": "Ky grup nuk ekziston më.",
       "permissionDenied": "Vetëm një pronar ose administrator i organizatës mund të ndryshojë grupet e saj.",
       "searchMembers": "Kërko anëtarë",
-      "selectAllVisible": "Zgjidh të gjithë të shfaqurit"
+      "selectAllVisible": "Zgjidh të gjithë të shfaqurit",
+      "modelAccessChoose": "Ndrysho përzgjedhjen",
+      "modelAccessDescription": "Zgjidhni cilat modele dhe ofrues mund të përdorin anëtarët e këtij grupi. Kjo shtohet te politika e paracaktuar dhe grupet e tyre të tjera.",
+      "modelAccessEmpty": "Nuk ka modele ose ofrues të disponueshëm.",
+      "modelAccessLabel": "Qasja në modele",
+      "modelAccessNone": "Asnjë model",
+      "modelAccessProvidersEmpty": "Nuk ka ofrues të disponueshëm.",
+      "modelAccessSelected": "Modelet dhe ofruesit e përzgjedhur",
+      "modelAccessSelectedOnly": "Vetëm të përzgjedhurit",
+      "modelAccessSummary": "Modele: {{modelCount}}, ofrues: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Riemërto organizatën",

@@ -4101,7 +4101,16 @@
       "notFound": "هذه المجموعة لم تعد موجودة.",
       "permissionDenied": "يمكن لمالك المؤسسة أو مشرفها فقط تغيير مجموعاتها.",
       "searchMembers": "بحث عن الأعضاء",
-      "selectAllVisible": "تحديد كل المعروضين"
+      "selectAllVisible": "تحديد كل المعروضين",
+      "modelAccessChoose": "تعديل التحديد",
+      "modelAccessDescription": "اختر النماذج والمزوّدين الذين يمكن لأعضاء هذه المجموعة استخدامها. يُضاف هذا إلى السياسة الافتراضية وإلى مجموعاتهم الأخرى.",
+      "modelAccessEmpty": "لا تتوفر أي نماذج أو مزوّدين.",
+      "modelAccessLabel": "الوصول إلى النماذج",
+      "modelAccessNone": "لا توجد نماذج",
+      "modelAccessProvidersEmpty": "لا يتوفر أي مزوّدين.",
+      "modelAccessSelected": "النماذج والمزوّدون المحددون",
+      "modelAccessSelectedOnly": "المحدد فقط",
+      "modelAccessSummary": "النماذج: {{modelCount}}، المزوّدون: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "جارٍ التفعيل",

@@ -1,8 +1,9 @@
+/* eslint-disable max-lines -- the model access rules share this pure model module with the member selection and draft contract */
 /**
  * The group form's rules, apart from the screen so they can be tested without a
  * renderer: the metadata bounds the server enforces
- * (`OrganizationGroupMetadataSchema`), and the member selection's add/remove
- * rules.
+ * (`OrganizationGroupMetadataSchema`), the model access policy conversion, and
+ * the member selection's add/remove rules.
  */
 
 import {
@@ -11,7 +12,11 @@ import {
   ORGANIZATION_GROUP_NAME_MAX_LENGTH,
   type OrganizationGroupNameError,
 } from '@kilocode/app-shared/organizations';
+import { normalizeModelId } from '@kilocode/app-shared/organizations/model-access';
+import { normalizeInferenceProviderIds } from '@kilocode/app-shared/organizations/model-access-providers';
 import * as z from 'zod';
+
+import { type OrgGroup, type OrgGroupModelAccessPolicy } from '@/lib/hooks/use-org-groups-queries';
 
 /** `OrganizationGroupMetadataSchema.name` bound, and the field's `maxLength`. */
 export const ORG_GROUP_NAME_MAX_LENGTH = ORGANIZATION_GROUP_NAME_MAX_LENGTH;
@@ -37,13 +42,186 @@ export function normalizeOrgGroupMemberSearchQuery(query: string): string {
   return query.trim().slice(0, ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH);
 }
 
-/** A group form's durable draft: its two texts, its member selection and search. */
+/** The group's model access mode, with `default` meaning no group policy. */
+export type OrgGroupModelAccessMode = 'default' | 'all' | 'none' | 'selected';
+
+/** A group's model access draft: the mode and, when selected, its allow lists. */
+export type OrgGroupModelAccessDraft = {
+  mode: OrgGroupModelAccessMode;
+  modelAllowList: readonly string[];
+  providerAllowList: readonly string[];
+};
+
+const DEFAULT_MODEL_ACCESS: OrgGroupModelAccessDraft = {
+  mode: 'default',
+  modelAllowList: [],
+  providerAllowList: [],
+};
+
+function sortedUniqueModels(ids: readonly string[]): string[] {
+  return [...new Set(ids.map(id => normalizeModelId(id)).filter(id => id.length > 0))].sort(
+    (a, b) => a.localeCompare(b)
+  );
+}
+
+function sortedUniqueProviders(slugs: readonly string[]): string[] {
+  return [...new Set(normalizeInferenceProviderIds(slugs))].sort((a, b) => a.localeCompare(b));
+}
+
+/** Normalize a draft's mode and, when selected, its allow lists. */
+export function canonicalOrgGroupModelAccessDraft(
+  draft: OrgGroupModelAccessDraft
+): OrgGroupModelAccessDraft {
+  if (draft.mode !== 'selected') {
+    return { mode: draft.mode, modelAllowList: [], providerAllowList: [] };
+  }
+  return {
+    mode: 'selected',
+    modelAllowList: sortedUniqueModels(draft.modelAllowList),
+    providerAllowList: sortedUniqueProviders(draft.providerAllowList),
+  };
+}
+
+function normalizedModelIds(ids: readonly string[]): Set<string> {
+  const normalized = new Set<string>();
+  for (const id of ids) {
+    const value = normalizeModelId(id);
+    if (value.length > 0) {
+      normalized.add(value);
+    }
+  }
+  return normalized;
+}
+
+function sameSet(first: ReadonlySet<string>, second: ReadonlySet<string>): boolean {
+  if (first.size !== second.size) {
+    return false;
+  }
+  for (const value of second) {
+    if (!first.has(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameModelAccess(
+  first: OrgGroupModelAccessDraft,
+  second: OrgGroupModelAccessDraft
+): boolean {
+  if (first.mode !== second.mode) {
+    return false;
+  }
+  if (first.mode !== 'selected') {
+    return true;
+  }
+  return (
+    sameSet(normalizedModelIds(first.modelAllowList), normalizedModelIds(second.modelAllowList)) &&
+    sameSet(
+      new Set(normalizeInferenceProviderIds(first.providerAllowList)),
+      new Set(normalizeInferenceProviderIds(second.providerAllowList))
+    )
+  );
+}
+
+/** The group's saved model access policy as the form's draft, or defaults. */
+export function savedOrgGroupModelAccess(
+  group: Pick<OrgGroup, 'policies'> | undefined
+): OrgGroupModelAccessDraft {
+  const policy = group?.policies[0];
+  if (policy === undefined) {
+    return { ...DEFAULT_MODEL_ACCESS };
+  }
+  if (policy.data.mode === 'selected') {
+    return canonicalOrgGroupModelAccessDraft({
+      mode: 'selected',
+      modelAllowList: policy.data.model_allow_list,
+      providerAllowList: policy.data.provider_allow_list,
+    });
+  }
+  return canonicalOrgGroupModelAccessDraft({
+    mode: policy.data.mode,
+    modelAllowList: [],
+    providerAllowList: [],
+  });
+}
+
+function modelAccessPolicyPayload(
+  draft: OrgGroupModelAccessDraft,
+  mode: Exclude<OrgGroupModelAccessMode, 'default'>
+): OrgGroupModelAccessPolicy {
+  if (mode === 'selected') {
+    return {
+      type: 'model_access',
+      data: {
+        mode: 'selected',
+        model_allow_list: [...draft.modelAllowList],
+        provider_allow_list: [...draft.providerAllowList],
+      },
+    };
+  }
+  return { type: 'model_access', data: { mode } };
+}
+
+/** The policies a create request sends: none for defaults, else one policy. */
+export function orgGroupModelAccessPoliciesForCreate(
+  draft: OrgGroupModelAccessDraft
+): readonly OrgGroupModelAccessPolicy[] {
+  const canonical = canonicalOrgGroupModelAccessDraft(draft);
+  const mode = canonical.mode;
+  if (mode === 'default') {
+    return [];
+  }
+  return [modelAccessPolicyPayload(canonical, mode)];
+}
+
+/** The updateDetails modelPolicy value, or undefined when the policy is unchanged. */
+export function orgGroupModelAccessUpdate(
+  initial: OrgGroupModelAccessDraft,
+  next: OrgGroupModelAccessDraft
+): OrgGroupModelAccessPolicy | null | undefined {
+  if (sameModelAccess(initial, next)) {
+    return undefined;
+  }
+  const after = canonicalOrgGroupModelAccessDraft(next);
+  const mode = after.mode;
+  if (mode === 'default') {
+    return null;
+  }
+  return modelAccessPolicyPayload(after, mode);
+}
+
+/** How the model access sheet's catalog query resolves to one of its four states. */
+type GroupModelAccessSheetState = 'loading' | 'error' | 'empty' | 'happy';
+
+export function selectGroupModelAccessSheetState(
+  query: Readonly<{ isPending: boolean; isError: boolean; hasData: boolean }>,
+  rowCount: number
+): GroupModelAccessSheetState {
+  if (query.isPending) {
+    return 'loading';
+  }
+  if (query.isError && !query.hasData) {
+    return 'error';
+  }
+  return rowCount === 0 ? 'empty' : 'happy';
+}
+
+/** A group form's durable draft: its texts, member selection, search and model access. */
 export type OrgGroupFormDraft = {
   name: string;
   description: string;
   memberIds: readonly string[];
   memberQuery: string;
+  /** Absent in drafts written before model access was part of the form. */
+  modelAccess?: OrgGroupModelAccessDraft;
 };
+
+const orgGroupModelAccessDraftSchema = z.strictObject({
+  mode: z.enum(['default', 'all', 'none', 'selected']),
+  modelAllowList: z.array(z.string()),
+  providerAllowList: z.array(z.string()),
+});
 
 /**
  * The draft's stored shape. Strict on purpose: a value that carries any other
@@ -55,6 +233,7 @@ const orgGroupFormDraftSchema = z.strictObject({
   description: z.string(),
   memberIds: z.array(z.string()),
   memberQuery: z.string(),
+  modelAccess: orgGroupModelAccessDraftSchema.optional(),
 });
 
 /** Shape guard for a stored group form draft; another build's value is refused. */
@@ -137,22 +316,38 @@ export function selectOrgGroupMemberPickerState(
   return visibleMemberCount === 0 ? { kind: 'empty' } : { kind: 'list' };
 }
 
+type OrgGroupFormValues = Readonly<{
+  name: string;
+  description: string;
+  memberIds: readonly string[];
+  modelAccess?: OrgGroupModelAccessDraft;
+}>;
+
 /** Whether a group form holds a change against the group it opened with. */
 export function isOrgGroupFormDirty(
-  values: Readonly<{ name: string; description: string; memberIds: readonly string[] }>,
-  initial: Readonly<{ name: string; description: string; memberIds: readonly string[] }> | null
+  values: OrgGroupFormValues,
+  initial: OrgGroupFormValues | null
 ): boolean {
   if (initial === null) {
+    const modelAccess =
+      values.modelAccess === undefined
+        ? DEFAULT_MODEL_ACCESS
+        : canonicalOrgGroupModelAccessDraft(values.modelAccess);
     return (
       values.name.trim().length > 0 ||
       values.description.trim().length > 0 ||
-      values.memberIds.length > 0
+      values.memberIds.length > 0 ||
+      modelAccess.mode !== 'default'
     );
   }
   if (
     values.name !== initial.name ||
     values.description !== initial.description ||
-    values.memberIds.length !== initial.memberIds.length
+    values.memberIds.length !== initial.memberIds.length ||
+    !sameModelAccess(
+      values.modelAccess ?? DEFAULT_MODEL_ACCESS,
+      initial.modelAccess ?? DEFAULT_MODEL_ACCESS
+    )
   ) {
     return true;
   }

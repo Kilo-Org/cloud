@@ -3959,7 +3959,16 @@
       "notFound": "Este grupo já não existe.",
       "permissionDenied": "Apenas um proprietário ou administrador da organização pode alterar os grupos.",
       "searchMembers": "Pesquisar membros",
-      "selectAllVisible": "Selecionar todos os visíveis"
+      "selectAllVisible": "Selecionar todos os visíveis",
+      "modelAccessChoose": "Editar seleção",
+      "modelAccessDescription": "Escolha os modelos e fornecedores que os membros deste grupo podem usar. Isto é adicionado à política predefinida e aos seus outros grupos.",
+      "modelAccessEmpty": "Não há modelos nem fornecedores disponíveis.",
+      "modelAccessLabel": "Acesso aos modelos",
+      "modelAccessNone": "Sem modelos",
+      "modelAccessProvidersEmpty": "Não há fornecedores disponíveis.",
+      "modelAccessSelected": "Modelos e fornecedores selecionados",
+      "modelAccessSelectedOnly": "Apenas selecionados",
+      "modelAccessSummary": "Modelos: {{modelCount}}, fornecedores: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Renomear organização",

@@ -3821,7 +3821,16 @@
       "notFound": "Kooxdan mar dambe ma jirto.",
       "permissionDenied": "Kaliya mulkiilaha ururka ama maamule ayaa beddeli kara kooxihiisa.",
       "searchMembers": "Raadi xubnaha",
-      "selectAllVisible": "Dooro dhammaan kuwa la muujiyay"
+      "selectAllVisible": "Dooro dhammaan kuwa la muujiyay",
+      "modelAccessChoose": "Tafatir xulashada",
+      "modelAccessDescription": "Dooro moodellada iyo bixiyayaasha ay xubnaha kooxdan isticmaali karaan. Tan waxay ku darsanaysaa siyaasadda caadiga ah iyo kooxahooda kale.",
+      "modelAccessEmpty": "Ma jiraan moodello ama bixiyayaal la heli karo.",
+      "modelAccessLabel": "Helitaanka moodellada",
+      "modelAccessNone": "Ma jiraan moodello",
+      "modelAccessProvidersEmpty": "Ma jiraan bixiyayaal la heli karo.",
+      "modelAccessSelected": "Moodellada iyo bixiyayaasha la xushay",
+      "modelAccessSelectedOnly": "Kaliya kuwa la xushay",
+      "modelAccessSummary": "Moodellada: {{modelCount}}, bixiyayaasha: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Beddel magaca ururka",

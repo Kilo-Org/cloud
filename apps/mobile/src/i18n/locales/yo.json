@@ -3764,7 +3764,16 @@
       "notFound": "Ẹgbẹ́ yìí kò sí mọ́.",
       "permissionDenied": "Ẹni tó ni àjọ tàbí alákòóso nìkan ni ó lè yí àwọn ẹgbẹ́ rẹ̀ padà.",
       "searchMembers": "Wá àwọn ọmọ ẹgbẹ́",
-      "selectAllVisible": "Yan gbogbo ẹni tó hàn"
+      "selectAllVisible": "Yan gbogbo ẹni tó hàn",
+      "modelAccessChoose": "Ṣàtúnṣe ìṣàyàn",
+      "modelAccessDescription": "Yan àwọn awoṣe àti olùpèsè tí àwọn ọmọ ẹgbẹ́ yìí lè lò. Èyí máa ń kún ìlànà ìpilẹ̀ àti àwọn ẹgbẹ́ wọn mìíràn.",
+      "modelAccessEmpty": "Kò sí àwọn awoṣe tàbí olùpèsè tó wà.",
+      "modelAccessLabel": "Ìwọlé sí awoṣe",
+      "modelAccessNone": "Kò sí awoṣe",
+      "modelAccessProvidersEmpty": "Kò sí olùpèsè tó wà.",
+      "modelAccessSelected": "Àwọn awoṣe & olùpèsè tí a yàn",
+      "modelAccessSelectedOnly": "Àwọn tí a yàn nìkan",
+      "modelAccessSummary": "Awoṣe: {{modelCount}}, olùpèsè: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Yí orúkọ àjọ padà",

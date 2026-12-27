@@ -3821,7 +3821,16 @@
       "notFound": "Þessi hópur er ekki lengur til.",
       "permissionDenied": "Aðeins eigandi eða stjórnandi stofnunar getur breytt hópum hennar.",
       "searchMembers": "Leita að meðlimum",
-      "selectAllVisible": "Velja alla sem sýndir eru"
+      "selectAllVisible": "Velja alla sem sýndir eru",
+      "modelAccessChoose": "Breyta vali",
+      "modelAccessDescription": "Veldu hvaða líkön og þjónustuveitur meðlimir þessa hóps geta notað. Þetta bætist við sjálfgefnu stefnuna og aðra hópa þeirra.",
+      "modelAccessEmpty": "Engin líkön eða þjónustuveitur eru tiltæk.",
+      "modelAccessLabel": "Aðgangur að líkönum",
+      "modelAccessNone": "Engin líkön",
+      "modelAccessProvidersEmpty": "Engar þjónustuveitur eru tiltækar.",
+      "modelAccessSelected": "Valin líkön og þjónustuveitur",
+      "modelAccessSelectedOnly": "Aðeins valið",
+      "modelAccessSummary": "Líkön: {{modelCount}}, þjónustuveitur: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Endurnefna félag",

@@ -3759,7 +3759,16 @@
       "notFound": "ไม่มีกลุ่มนี้แล้ว",
       "permissionDenied": "เฉพาะเจ้าของหรือผู้ดูแลระบบองค์กรเท่านั้นที่เปลี่ยนกลุ่มได้",
       "searchMembers": "ค้นหาสมาชิก",
-      "selectAllVisible": "เลือกทุกคนที่แสดง"
+      "selectAllVisible": "เลือกทุกคนที่แสดง",
+      "modelAccessChoose": "แก้ไขการเลือก",
+      "modelAccessDescription": "เลือกโมเดลและผู้ให้บริการที่สมาชิกของกลุ่มนี้สามารถใช้ได้ การเลือกนี้จะเพิ่มเข้ากับนโยบายเริ่มต้นและกลุ่มอื่นๆ ของพวกเขา",
+      "modelAccessEmpty": "ไม่มีโมเดลหรือผู้ให้บริการที่พร้อมใช้งาน",
+      "modelAccessLabel": "การเข้าถึงโมเดล",
+      "modelAccessNone": "ไม่มีโมเดล",
+      "modelAccessProvidersEmpty": "ไม่มีผู้ให้บริการที่พร้อมใช้งาน",
+      "modelAccessSelected": "โมเดลและผู้ให้บริการที่เลือก",
+      "modelAccessSelectedOnly": "เฉพาะที่เลือก",
+      "modelAccessSummary": "โมเดล: {{modelCount}}, ผู้ให้บริการ: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "เปลี่ยนชื่อองค์กร",

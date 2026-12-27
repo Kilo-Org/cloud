@@ -7,6 +7,7 @@ import {
   ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS,
   ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH,
   type OrgGroupFormDraft,
+  type OrgGroupModelAccessDraft,
 } from '@/components/organization/org-group-form-model';
 import { FormField } from '@/components/ui/form-field';
 import { SearchField } from '@/components/ui/search-field';
@@ -158,6 +159,11 @@ vi.mock('@/components/organization/group-member-picker', () => ({
     picker.onToggleAll = props.onToggleAll as (on: boolean) => void;
     return createElement('GroupMemberPicker', props);
   },
+}));
+vi.mock('@/components/organization/group-model-access-sheet', () => ({
+  GroupModelAccessField: 'GroupModelAccessField',
+  GroupModelAccessSheet: (props: Record<string, unknown>) =>
+    createElement('GroupModelAccessSheet', props),
 }));
 
 vi.mock('@/components/ui/dialog', () => ({
@@ -387,6 +393,34 @@ function selectMember(id: string): void {
   }
   act(() => {
     toggle(id, true);
+  });
+}
+
+function modelAccessHandler(
+  value: unknown,
+  message: string
+): (arg: OrgGroupModelAccessDraft) => void {
+  if (typeof value !== 'function') {
+    throw new TypeError(message);
+  }
+  return value as (arg: OrgGroupModelAccessDraft) => void;
+}
+
+function changeModelAccess(root: ReactTestInstance, next: OrgGroupModelAccessDraft): void {
+  const field = root.findAll(node => String(node.type) === 'GroupModelAccessField').at(0);
+  const props = field === undefined ? undefined : (field.props as Record<string, unknown>);
+  const handler = modelAccessHandler(props?.onChange, 'the model access field was not rendered');
+  act(() => {
+    handler(next);
+  });
+}
+
+function applyModelAccessSheet(root: ReactTestInstance, next: OrgGroupModelAccessDraft): void {
+  const sheet = root.findAll(node => String(node.type) === 'GroupModelAccessSheet').at(0);
+  const props = sheet === undefined ? undefined : (sheet.props as Record<string, unknown>);
+  const handler = modelAccessHandler(props?.onApply, 'the model access sheet was not rendered');
+  act(() => {
+    handler(next);
   });
 }
 
@@ -741,6 +775,7 @@ describe('GroupForm durable draft', () => {
       description: 'The workshop group',
       memberIds: [],
       memberQuery: '',
+      modelAccess: { mode: 'default', modelAllowList: [], providerAllowList: [] },
     });
 
     unmountOnce();
@@ -757,6 +792,7 @@ describe('GroupForm durable draft', () => {
       description: 'The workshop group',
       memberIds: ['user-1'],
       memberQuery: '',
+      modelAccess: { mode: 'default', modelAllowList: [], providerAllowList: [] },
     });
 
     unmountOnce();
@@ -814,6 +850,173 @@ describe('GroupForm durable draft', () => {
     const { unmountOnce } = await mountForm(undefined);
 
     expect(guard.props.onDiscard).toBe(draft.clear);
+
+    unmountOnce();
+  });
+});
+
+describe('GroupForm model access', () => {
+  it('omits modelPolicy when the saved policy is unchanged', async () => {
+    const { renderer, unmountOnce } = await mountForm(
+      storedGroup({ policies: [{ type: 'model_access', data: { mode: 'all' } }] })
+    );
+
+    changeName(renderer.root, 'Workshop 2');
+    await pressSave(renderer.root);
+
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop 2',
+        description: 'The workshop group',
+        userIds: [],
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
+
+  it('sends the updated mode when model access changes', async () => {
+    const { renderer, unmountOnce } = await mountForm(storedGroup());
+
+    changeModelAccess(renderer.root, {
+      mode: 'all',
+      modelAllowList: [],
+      providerAllowList: [],
+    });
+    await pressSave(renderer.root);
+
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: [],
+        modelPolicy: { type: 'model_access', data: { mode: 'all' } },
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
+
+  it('sends normalized selected lists and preserves unlisted entries', async () => {
+    const { renderer, unmountOnce } = await mountForm(storedGroup());
+
+    applyModelAccessSheet(renderer.root, {
+      mode: 'selected',
+      modelAllowList: ['openai/gpt-4o:free', 'anthropic/claude', 'anthropic/claude'],
+      providerAllowList: ['OpenAI', 'openai', 'missing-provider'],
+    });
+    await pressSave(renderer.root);
+
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: [],
+        modelPolicy: {
+          type: 'model_access',
+          data: {
+            mode: 'selected',
+            model_allow_list: ['anthropic/claude', 'openai/gpt-4o'],
+            provider_allow_list: ['missing-provider', 'openai'],
+          },
+        },
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
+
+  it('sends null when an existing policy is reset to defaults', async () => {
+    const { renderer, unmountOnce } = await mountForm(
+      storedGroup({
+        policies: [
+          {
+            type: 'model_access',
+            data: {
+              mode: 'selected',
+              model_allow_list: ['anthropic/claude'],
+              provider_allow_list: ['anthropic'],
+            },
+          },
+        ],
+      })
+    );
+
+    changeModelAccess(renderer.root, {
+      mode: 'default',
+      modelAllowList: [],
+      providerAllowList: [],
+    });
+    await pressSave(renderer.root);
+
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: [],
+        modelPolicy: null,
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
+
+  it('sends the selected policy on create when a non-default mode is chosen', async () => {
+    const { renderer, unmountOnce } = await mountForm(undefined);
+
+    changeName(renderer.root, 'Workshop');
+    changeModelAccess(renderer.root, {
+      mode: 'selected',
+      modelAllowList: ['anthropic/claude'],
+      providerAllowList: ['anthropic'],
+    });
+    await pressSave(renderer.root);
+
+    expect(mutations.create.mutate).toHaveBeenCalledWith(
+      {
+        name: 'Workshop',
+        description: null,
+        policies: [
+          {
+            type: 'model_access',
+            data: {
+              mode: 'selected',
+              model_allow_list: ['anthropic/claude'],
+              provider_allow_list: ['anthropic'],
+            },
+          },
+        ],
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
+
+  it('persists model access changes in the durable draft', async () => {
+    const { renderer, unmountOnce } = await mountForm(storedGroup());
+
+    changeModelAccess(renderer.root, {
+      mode: 'all',
+      modelAllowList: [],
+      providerAllowList: [],
+    });
+
+    expect(draft.save).toHaveBeenCalledWith({
+      name: 'Workshop',
+      description: 'The workshop group',
+      memberIds: [],
+      memberQuery: '',
+      modelAccess: { mode: 'all', modelAllowList: [], providerAllowList: [] },
+    });
 
     unmountOnce();
   });

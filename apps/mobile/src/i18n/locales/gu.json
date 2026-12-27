@@ -3821,7 +3821,16 @@
       "notFound": "આ ગ્રુપ હવે અસ્તિત્વમાં નથી.",
       "permissionDenied": "ફક્ત સંસ્થાનો માલિક અથવા એડમિન તેના ગ્રુપ બદલી શકે છે.",
       "searchMembers": "સભ્યો શોધો",
-      "selectAllVisible": "દેખાતા દરેકને પસંદ કરો"
+      "selectAllVisible": "દેખાતા દરેકને પસંદ કરો",
+      "modelAccessChoose": "પસંદગી સંપાદિત કરો",
+      "modelAccessDescription": "આ ગ્રુપના સભ્યો કયા મોડલ અને પ્રોવાઇડર વાપરી શકે તે પસંદ કરો. આ ડિફોલ્ટ નીતિ અને તેમના અન્ય ગ્રુપમાં ઉમેરાય છે.",
+      "modelAccessEmpty": "કોઈ મોડલ કે પ્રોવાઇડર ઉપલબ્ધ નથી.",
+      "modelAccessLabel": "મોડલ ઍક્સેસ",
+      "modelAccessNone": "કોઈ મોડલ નથી",
+      "modelAccessProvidersEmpty": "કોઈ પ્રોવાઇડર ઉપલબ્ધ નથી.",
+      "modelAccessSelected": "પસંદ કરેલા મોડલ અને પ્રોવાઇડર",
+      "modelAccessSelectedOnly": "ફક્ત પસંદ કરેલા",
+      "modelAccessSummary": "મોડલ: {{modelCount}}, પ્રોવાઇડર: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "સંસ્થાનું નામ બદલો",

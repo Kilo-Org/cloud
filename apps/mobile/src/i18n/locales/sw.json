@@ -3821,7 +3821,16 @@
       "notFound": "Kikundi hiki hakipo tena.",
       "permissionDenied": "Mmiliki au msimamizi wa shirika pekee anaweza kubadilisha vikundi vyake.",
       "searchMembers": "Tafuta wanachama",
-      "selectAllVisible": "Chagua wote wanaoonyeshwa"
+      "selectAllVisible": "Chagua wote wanaoonyeshwa",
+      "modelAccessChoose": "Hariri uteuzi",
+      "modelAccessDescription": "Chagua modeli na watoa huduma ambao wanachama wa kikundi hiki wanaweza kutumia. Hii inaongeza kwenye sera chaguo-msingi na vikundi vyao vingine.",
+      "modelAccessEmpty": "Hakuna modeli au watoa huduma wanaopatikana.",
+      "modelAccessLabel": "Ufikiaji wa modeli",
+      "modelAccessNone": "Hakuna modeli",
+      "modelAccessProvidersEmpty": "Hakuna watoa huduma wanaopatikana.",
+      "modelAccessSelected": "Modeli na watoa huduma waliochaguliwa",
+      "modelAccessSelectedOnly": "Waliochaguliwa pekee",
+      "modelAccessSummary": "Modeli: {{modelCount}}, watoa huduma: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Badilisha jina la shirika",

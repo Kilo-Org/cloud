@@ -3821,7 +3821,16 @@
       "notFound": "এই গ্রুপটি আর নেই।",
       "permissionDenied": "শুধু একটি সংস্থার মালিক বা অ্যাডমিন এর গ্রুপ পরিবর্তন করতে পারেন।",
       "searchMembers": "সদস্য খুঁজুন",
-      "selectAllVisible": "দেখানো সবাইকে নির্বাচন করুন"
+      "selectAllVisible": "দেখানো সবাইকে নির্বাচন করুন",
+      "modelAccessChoose": "নির্বাচন সম্পাদনা করুন",
+      "modelAccessDescription": "এই গ্রুপের সদস্যরা কোন মডেল ও প্রদানকারী ব্যবহার করতে পারবেন তা বেছে নিন। এটি ডিফল্ট নীতি এবং তাদের অন্যান্য গ্রুপের সাথে যুক্ত হয়।",
+      "modelAccessEmpty": "কোনো মডেল বা প্রদানকারী উপলব্ধ নেই।",
+      "modelAccessLabel": "মডেল অ্যাক্সেস",
+      "modelAccessNone": "কোনো মডেল নেই",
+      "modelAccessProvidersEmpty": "কোনো প্রদানকারী উপলব্ধ নেই।",
+      "modelAccessSelected": "নির্বাচিত মডেল ও প্রদানকারী",
+      "modelAccessSelectedOnly": "শুধুমাত্র নির্বাচিত",
+      "modelAccessSummary": "মডেল: {{modelCount}}, প্রদানকারী: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "সংস্থার নাম পরিবর্তন করুন",

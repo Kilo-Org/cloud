@@ -3759,7 +3759,16 @@
       "notFound": "Kumpulan ini tidak lagi wujud.",
       "permissionDenied": "Hanya pemilik atau pentadbir organisasi boleh mengubah kumpulannya.",
       "searchMembers": "Cari ahli",
-      "selectAllVisible": "Pilih semua yang dipaparkan"
+      "selectAllVisible": "Pilih semua yang dipaparkan",
+      "modelAccessChoose": "Edit pilihan",
+      "modelAccessDescription": "Pilih model dan penyedia yang boleh digunakan oleh ahli kumpulan ini. Ini menambah pada dasar lalai dan kumpulan mereka yang lain.",
+      "modelAccessEmpty": "Tiada model atau penyedia tersedia.",
+      "modelAccessLabel": "Akses model",
+      "modelAccessNone": "Tiada model",
+      "modelAccessProvidersEmpty": "Tiada penyedia tersedia.",
+      "modelAccessSelected": "Model & penyedia dipilih",
+      "modelAccessSelectedOnly": "Dipilih sahaja",
+      "modelAccessSummary": "Model: {{modelCount}}, penyedia: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Namakan semula organisasi",

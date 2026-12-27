@@ -3821,7 +3821,16 @@
       "notFound": "ይህ ቡድን ከእንግዲህ የለም።",
       "permissionDenied": "የድርጅቱ ባለቤት ወይም አስተዳዳሪ ብቻ ቡድኖቹን መቀየር ይችላል።",
       "searchMembers": "አባላትን ፈልግ",
-      "selectAllVisible": "የሚታዩትን ሁሉ ምረጥ"
+      "selectAllVisible": "የሚታዩትን ሁሉ ምረጥ",
+      "modelAccessChoose": "ምርጫውን አርትዕ",
+      "modelAccessDescription": "የዚህ ቡድን አባላት መጠቀም የሚችሏቸውን ሞዴሎችና አቅራቢዎች ይምረጡ። ይህ በነባሪው ፖሊሲ እና በሌሎች ቡድኖቻቸው ላይ ይጨምራል።",
+      "modelAccessEmpty": "ምንም ሞዴሎች ወይም አቅራቢዎች አይገኙም።",
+      "modelAccessLabel": "የሞዴል መዳረሻ",
+      "modelAccessNone": "ምንም ሞዴሎች የሉም",
+      "modelAccessProvidersEmpty": "ምንም አቅራቢዎች አይገኙም።",
+      "modelAccessSelected": "የተመረጡ ሞዴሎች እና አቅራቢዎች",
+      "modelAccessSelectedOnly": "የተመረጡት ብቻ",
+      "modelAccessSummary": "ሞዴሎች፦ {{modelCount}}፣ አቅራቢዎች፦ {{providerCount}}"
     },
     "hub": {
       "renameTitle": "የድርጅቱን ስም ይቀይሩ",

@@ -3821,7 +3821,16 @@
       "notFound": "این گروه دیگر وجود ندارد.",
       "permissionDenied": "فقط مالک یا مدیر سازمان می‌تواند گروه‌های آن را تغییر دهد.",
       "searchMembers": "جستجوی اعضا",
-      "selectAllVisible": "انتخاب همه افراد نمایش‌داده‌شده"
+      "selectAllVisible": "انتخاب همه افراد نمایش‌داده‌شده",
+      "modelAccessChoose": "ویرایش انتخاب",
+      "modelAccessDescription": "انتخاب کنید اعضای این گروه از کدام مدل‌ها و ارائه‌دهندگان می‌توانند استفاده کنند. این انتخاب به سیاست پیش‌فرض و گروه‌های دیگر آن‌ها اضافه می‌شود.",
+      "modelAccessEmpty": "هیچ مدل یا ارائه‌دهنده‌ای در دسترس نیست.",
+      "modelAccessLabel": "دسترسی به مدل‌ها",
+      "modelAccessNone": "هیچ مدلی",
+      "modelAccessProvidersEmpty": "هیچ ارائه‌دهنده‌ای در دسترس نیست.",
+      "modelAccessSelected": "مدل‌ها و ارائه‌دهندگان انتخاب‌شده",
+      "modelAccessSelectedOnly": "فقط موارد انتخاب‌شده",
+      "modelAccessSummary": "مدل‌ها: {{modelCount}}، ارائه‌دهندگان: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "تغییر نام سازمان",

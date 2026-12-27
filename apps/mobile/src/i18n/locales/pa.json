@@ -3821,7 +3821,16 @@
       "notFound": "ਇਹ ਗਰੁੱਪ ਹੁਣ ਮੌਜੂਦ ਨਹੀਂ ਹੈ।",
       "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ ਜਾਂ ਐਡਮਿਨ ਹੀ ਇਸ ਦੇ ਗਰੁੱਪ ਬਦਲ ਸਕਦਾ ਹੈ।",
       "searchMembers": "ਮੈਂਬਰ ਖੋਜੋ",
-      "selectAllVisible": "ਦਿਖਾਏ ਗਏ ਸਾਰਿਆਂ ਨੂੰ ਚੁਣੋ"
+      "selectAllVisible": "ਦਿਖਾਏ ਗਏ ਸਾਰਿਆਂ ਨੂੰ ਚੁਣੋ",
+      "modelAccessChoose": "ਚੋਣ ਸੋਧੋ",
+      "modelAccessDescription": "ਚੁਣੋ ਕਿ ਇਸ ਗਰੁੱਪ ਦੇ ਮੈਂਬਰ ਕਿਹੜੇ ਮਾਡਲ ਅਤੇ ਪ੍ਰਦਾਤਾ ਵਰਤ ਸਕਦੇ ਹਨ। ਇਹ ਡਿਫਾਲਟ ਪਾਲਿਸੀ ਅਤੇ ਉਨ੍ਹਾਂ ਦੇ ਹੋਰ ਗਰੁੱਪਾਂ ਵਿੱਚ ਸ਼ਾਮਲ ਹੁੰਦਾ ਹੈ।",
+      "modelAccessEmpty": "ਕੋਈ ਮਾਡਲ ਜਾਂ ਪ੍ਰਦਾਤਾ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "modelAccessLabel": "ਮਾਡਲ ਪਹੁੰਚ",
+      "modelAccessNone": "ਕੋਈ ਮਾਡਲ ਨਹੀਂ",
+      "modelAccessProvidersEmpty": "ਕੋਈ ਪ੍ਰਦਾਤਾ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "modelAccessSelected": "ਚੁਣੇ ਗਏ ਮਾਡਲ ਅਤੇ ਪ੍ਰਦਾਤਾ",
+      "modelAccessSelectedOnly": "ਸਿਰਫ਼ ਚੁਣੇ ਗਏ",
+      "modelAccessSummary": "ਮਾਡਲ: {{modelCount}}, ਪ੍ਰਦਾਤਾ: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "ਸੰਸਥਾ ਦਾ ਨਾਮ ਬਦਲੋ",

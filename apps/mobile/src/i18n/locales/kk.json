@@ -3821,7 +3821,16 @@
       "notFound": "Бұл топ енді жоқ.",
       "permissionDenied": "Ұйым иесі немесе әкімшісі ғана оның топтарын өзгерте алады.",
       "searchMembers": "Мүшелерді іздеу",
-      "selectAllVisible": "Көрсетілгендердің барлығын таңдаңыз"
+      "selectAllVisible": "Көрсетілгендердің барлығын таңдаңыз",
+      "modelAccessChoose": "Таңдауды өңдеу",
+      "modelAccessDescription": "Осы топ мүшелері қандай модельдер мен провайдерлерді пайдалана алатынын таңдаңыз. Бұл әдепкі саясатқа және олардың басқа топтарына қосылады.",
+      "modelAccessEmpty": "Қолжетімді модельдер немесе провайдерлер жоқ.",
+      "modelAccessLabel": "Модельдерге қолжетімділік",
+      "modelAccessNone": "Модельдер жоқ",
+      "modelAccessProvidersEmpty": "Қолжетімді провайдерлер жоқ.",
+      "modelAccessSelected": "Таңдалған модельдер мен провайдерлер",
+      "modelAccessSelectedOnly": "Тек таңдалғандар",
+      "modelAccessSummary": "Модельдер: {{modelCount}}, провайдерлер: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Ұйым атауын өзгерту",

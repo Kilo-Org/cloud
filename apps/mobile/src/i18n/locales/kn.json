@@ -3821,7 +3821,16 @@
       "notFound": "ಈ ಗುಂಪು ಇನ್ನಿಲ್ಲ.",
       "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಅಥವಾ ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಅದರ ಗುಂಪುಗಳನ್ನು ಬದಲಿಸಬಹುದು.",
       "searchMembers": "ಸದಸ್ಯರನ್ನು ಹುಡುಕಿ",
-      "selectAllVisible": "ತೋರಿಸಿರುವ ಎಲ್ಲರನ್ನೂ ಆಯ್ಕೆಮಾಡಿ"
+      "selectAllVisible": "ತೋರಿಸಿರುವ ಎಲ್ಲರನ್ನೂ ಆಯ್ಕೆಮಾಡಿ",
+      "modelAccessChoose": "ಆಯ್ಕೆಯನ್ನು ಸಂಪಾದಿಸಿ",
+      "modelAccessDescription": "ಈ ಗುಂಪಿನ ಸದಸ್ಯರು ಯಾವ ಮಾದರಿಗಳು ಮತ್ತು ಪೂರೈಕೆದಾರರನ್ನು ಬಳಸಬಹುದು ಎಂಬುದನ್ನು ಆಯ್ಕೆಮಾಡಿ. ಇದು ಡೀಫಾಲ್ಟ್ ನೀತಿಗೆ ಮತ್ತು ಅವರ ಇತರ ಗುಂಪುಗಳಿಗೆ ಸೇರಿಸುತ್ತದೆ.",
+      "modelAccessEmpty": "ಯಾವುದೇ ಮಾದರಿಗಳು ಅಥವಾ ಪೂರೈಕೆದಾರರು ಲಭ್ಯವಿಲ್ಲ.",
+      "modelAccessLabel": "ಮಾದರಿ ಪ್ರವೇಶ",
+      "modelAccessNone": "ಮಾದರಿಗಳಿಲ್ಲ",
+      "modelAccessProvidersEmpty": "ಯಾವುದೇ ಪೂರೈಕೆದಾರರು ಲಭ್ಯವಿಲ್ಲ.",
+      "modelAccessSelected": "ಆಯ್ಕೆಮಾಡಿದ ಮಾದರಿಗಳು ಮತ್ತು ಪೂರೈಕೆದಾರರು",
+      "modelAccessSelectedOnly": "ಆಯ್ಕೆಮಾಡಿದವು ಮಾತ್ರ",
+      "modelAccessSummary": "ಮಾದರಿಗಳು: {{modelCount}}, ಪೂರೈಕೆದಾರರು: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "ಸಂಸ್ಥೆಯ ಹೆಸರು ಬದಲಾಯಿಸಿ",

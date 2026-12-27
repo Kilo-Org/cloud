@@ -3821,7 +3821,16 @@
       "notFound": "Bu guruh endi mavjud emas.",
       "permissionDenied": "Faqat tashkilot egasi yoki administrator guruhlarni o‘zgartira oladi.",
       "searchMembers": "A'zolarni qidirish",
-      "selectAllVisible": "Ko‘rsatilgan a'zolarning barchasini tanlash"
+      "selectAllVisible": "Ko‘rsatilgan a'zolarning barchasini tanlash",
+      "modelAccessChoose": "Tanlovni tahrirlash",
+      "modelAccessDescription": "Bu guruh a'zolari qaysi model va provayderlardan foydalanishi mumkinligini tanlang. Bu standart qoidaga va ularning boshqa guruhlariga qo'shiladi.",
+      "modelAccessEmpty": "Hech qanday model yoki provayder mavjud emas.",
+      "modelAccessLabel": "Modellarga kirish",
+      "modelAccessNone": "Modellar yo'q",
+      "modelAccessProvidersEmpty": "Hech qanday provayder mavjud emas.",
+      "modelAccessSelected": "Tanlangan modellar va provayderlar",
+      "modelAccessSelectedOnly": "Faqat tanlangan",
+      "modelAccessSummary": "Modellar: {{modelCount}}, provayderlar: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Tashkilot nomini o'zgartirish",

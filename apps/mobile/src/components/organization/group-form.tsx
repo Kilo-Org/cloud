@@ -4,8 +4,13 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import {
+  GroupModelAccessField,
+  GroupModelAccessSheet,
+} from '@/components/organization/group-model-access-sheet';
 import { GroupMemberPicker } from '@/components/organization/group-member-picker';
 import {
+  canonicalOrgGroupModelAccessDraft,
   isOrgGroupFormDirty,
   isOrgGroupFormDraft,
   normalizeOrgGroupMemberSearchQuery,
@@ -14,7 +19,11 @@ import {
   ORG_GROUP_NAME_MAX_LENGTH,
   type OrgGroupFormDraft,
   orgGroupFormExit,
+  type OrgGroupModelAccessDraft,
+  orgGroupModelAccessPoliciesForCreate,
+  orgGroupModelAccessUpdate,
   orgGroupNameError,
+  savedOrgGroupModelAccess,
   selectOrgGroupMemberPickerState,
   sortOrgGroupMemberIds,
   toggleOrgGroupMember,
@@ -115,7 +124,7 @@ export function GroupForm({ organizationId, canManageBilling = false, group }: G
 
 /**
  * The create form's shape while its stored draft loads: the name row, the
- * description block, then the action bar.
+ * description block, the model access control, then the action bar.
  */
 function GroupFormSkeleton() {
   const { t } = useTranslation();
@@ -125,6 +134,7 @@ function GroupFormSkeleton() {
       <View className={SCREEN_BODY_CLASS}>
         <Skeleton className="h-11 rounded-lg" />
         <Skeleton className="h-20 rounded-lg" />
+        <Skeleton className="h-12 rounded-lg" />
         <Skeleton className="h-11 rounded-lg" />
       </View>
     </View>
@@ -142,11 +152,11 @@ type GroupFormBodyProps = Readonly<{
 /**
  * One organization group, created or edited.
  *
- * A create carries the name and description, which is all the create procedure
- * takes; the members belong to a record that exists, so the form offers them once
- * the group is saved and opens the new group for exactly that step. An edit saves
- * the metadata together with the member selection, which is the one
- * `updateDetails` call the web panel makes.
+ * A create carries the name, description and any chosen model access policy;
+ * the members belong to a record that exists, so the form offers them once the
+ * group is saved and opens the new group for exactly that step. An edit saves
+ * the metadata together with the member selection and any changed model access
+ * policy in the one `updateDetails` call the web panel makes.
  *
  * The route admits an owner or admin only — the mutations are
  * `organizationAdminMutationProcedure` — and hands this form the group it resolves.
@@ -159,6 +169,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const stackSafeReplace = useStackSafeReplace();
   const { t } = useTranslation();
   const mutations = useOrgGroupMutations(organizationId, canManageBilling);
+  const initialModelAccess = useMemo(() => savedOrgGroupModelAccess(group), [group]);
   const initial = useMemo(
     () =>
       group === undefined
@@ -167,23 +178,31 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
             name: group.name,
             description: group.description ?? '',
             memberIds: sortOrgGroupMemberIds(group.memberIds),
+            modelAccess: initialModelAccess,
           },
-    [group]
+    [group, initialModelAccess]
   );
   // The best content this body already has: the restored draft, else the group
   // it edits, else an empty create form.
   const restored = draft.value;
+  const seedModelAccess = canonicalOrgGroupModelAccessDraft(
+    restored?.modelAccess ?? initialModelAccess
+  );
   const seed: OrgGroupFormDraft = {
     name: restored?.name ?? initial?.name ?? '',
     description: restored?.description ?? initial?.description ?? '',
     memberIds: sortOrgGroupMemberIds(restored?.memberIds ?? initial?.memberIds ?? []),
     memberQuery: restored?.memberQuery ?? '',
+    modelAccess: seedModelAccess,
   };
   const nameRef = useRef(seed.name);
   const descriptionRef = useRef(seed.description);
   const memberSearchRef = useRef(seed.memberQuery);
   const [memberIds, setMemberIds] = useState<readonly string[]>(seed.memberIds);
   const memberIdsRef = useRef(memberIds);
+  const [modelAccess, setModelAccess] = useState<OrgGroupModelAccessDraft>(seedModelAccess);
+  const modelAccessRef = useRef(seedModelAccess);
+  const [modelAccessSheetOpen, setModelAccessSheetOpen] = useState(false);
   const [memberQuery, setMemberQuery] = useState(seed.memberQuery);
   const [searchQuery, setSearchQuery] = useState(
     normalizeOrgGroupMemberSearchQuery(seed.memberQuery)
@@ -213,12 +232,16 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   });
 
   const syncDirty = useCallback(
-    (nextMemberIds: readonly string[] = memberIdsRef.current) => {
+    (
+      nextMemberIds: readonly string[] = memberIdsRef.current,
+      nextModelAccess: OrgGroupModelAccessDraft = modelAccessRef.current
+    ) => {
       const next = isOrgGroupFormDirty(
         {
           name: nameRef.current,
           description: descriptionRef.current,
           memberIds: nextMemberIds,
+          modelAccess: nextModelAccess,
         },
         initial
       );
@@ -238,7 +261,8 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const saveDraftValues = useCallback(
     (
       nextMemberIds: readonly string[] = memberIdsRef.current,
-      nextMemberQuery: string = memberSearchRef.current
+      nextMemberQuery: string = memberSearchRef.current,
+      nextModelAccess: OrgGroupModelAccessDraft = modelAccessRef.current
     ) => {
       touchedRef.current = true;
       saveDraft({
@@ -246,6 +270,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
         description: descriptionRef.current,
         memberIds: nextMemberIds,
         memberQuery: nextMemberQuery,
+        modelAccess: nextModelAccess,
       });
     },
     [saveDraft]
@@ -253,9 +278,12 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
 
   /** One edit of the saved fields: the guard's verdict, then the draft. */
   const editValues = useCallback(
-    (nextMemberIds: readonly string[] = memberIdsRef.current) => {
-      syncDirty(nextMemberIds);
-      saveDraftValues(nextMemberIds);
+    (
+      nextMemberIds: readonly string[] = memberIdsRef.current,
+      nextModelAccess: OrgGroupModelAccessDraft = modelAccessRef.current
+    ) => {
+      syncDirty(nextMemberIds, nextModelAccess);
+      saveDraftValues(nextMemberIds, memberSearchRef.current, nextModelAccess);
     },
     [saveDraftValues, syncDirty]
   );
@@ -306,15 +334,20 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     }
     appliedRef.current = true;
     const arrivedMemberIds = sortOrgGroupMemberIds(arrived.memberIds);
+    const arrivedModelAccess = canonicalOrgGroupModelAccessDraft(
+      arrived.modelAccess ?? initialModelAccess
+    );
     nameRef.current = arrived.name;
     descriptionRef.current = arrived.description;
     memberSearchRef.current = arrived.memberQuery;
     memberIdsRef.current = arrivedMemberIds;
+    modelAccessRef.current = arrivedModelAccess;
     setMemberIds(arrivedMemberIds);
+    setModelAccess(arrivedModelAccess);
     setMemberQuery(arrived.memberQuery);
     commitMemberSearch(arrived.memberQuery, true);
     setApplyGeneration(generation => generation + 1);
-    syncDirty(arrivedMemberIds);
+    syncDirty(arrivedMemberIds, arrivedModelAccess);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the restored value: the refs are one mutable object and the setters are stable
   }, [draft.value]);
 
@@ -402,6 +435,14 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     },
     [editValues]
   );
+  const onModelAccessChange = useCallback(
+    (next: OrgGroupModelAccessDraft) => {
+      modelAccessRef.current = next;
+      setModelAccess(next);
+      editValues(memberIdsRef.current, next);
+    },
+    [editValues]
+  );
   const { fetchNextPage, isFetchingNextPage } = memberSearch;
   const onLoadMore = useCallback(() => {
     if (isFetchingNextPage) {
@@ -420,26 +461,36 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     }
     const payload = { name, description: description.length === 0 ? null : description };
     if (group === undefined) {
-      mutations.create.mutate(payload, {
-        onSuccess: created => {
-          draft.clear();
-          // Members belong to a group that exists, so the created group opens
-          // its own form for that step instead of dropping the selection. The
-          // form it replaces is retired once that push has landed: swapping two
-          // screens of one native stack in a single commit is the other Android
-          // Fabric crash `stack-safe-replace` exists for (KILO-APP-25).
-          guard.leaveWithoutAsking(() => {
-            stackSafeReplace.replace({
-              pathname: GROUP_FORM_PATH,
-              params: { groupId: created.result.id },
+      const policies = orgGroupModelAccessPoliciesForCreate(modelAccessRef.current);
+      mutations.create.mutate(
+        { ...payload, ...(policies.length > 0 ? { policies } : {}) },
+        {
+          onSuccess: created => {
+            draft.clear();
+            // Members belong to a group that exists, so the created group opens
+            // its own form for that step instead of dropping the selection. The
+            // form it replaces is retired once that push has landed: swapping two
+            // screens of one native stack in a single commit is the other Android
+            // Fabric crash that `stack-safe-replace` exists for.
+            guard.leaveWithoutAsking(() => {
+              stackSafeReplace.replace({
+                pathname: GROUP_FORM_PATH,
+                params: { groupId: created.result.id },
+              });
             });
-          });
-        },
-      });
+          },
+        }
+      );
       return;
     }
+    const modelPolicy = orgGroupModelAccessUpdate(initialModelAccess, modelAccessRef.current);
     mutations.updateDetails.mutate(
-      { groupId: group.id, ...payload, userIds: memberIds },
+      {
+        groupId: group.id,
+        ...payload,
+        userIds: memberIds,
+        ...(modelPolicy === undefined ? {} : { modelPolicy }),
+      },
       { onSuccess: leaveAfterSave }
     );
   };
@@ -511,6 +562,15 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
             }}
           />
 
+          <GroupModelAccessField
+            value={modelAccess}
+            onChange={onModelAccessChange}
+            onOpenSheet={() => {
+              setModelAccessSheetOpen(true);
+            }}
+            disabled={busy}
+          />
+
           {group === undefined ? null : (
             <View className="gap-2">
               <FormFieldLabel label={t('organization.groups.membersLabel')} />
@@ -559,6 +619,14 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
           onDelete={remove}
         />
       </TabScreenScrollView>
+      <GroupModelAccessSheet
+        visible={modelAccessSheetOpen}
+        initial={modelAccess}
+        onApply={onModelAccessChange}
+        onClose={() => {
+          setModelAccessSheetOpen(false);
+        }}
+      />
       {dialog}
       {guard.dialog}
     </View>

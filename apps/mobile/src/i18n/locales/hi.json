@@ -3825,7 +3825,16 @@
       "notFound": "यह ग्रुप अब मौजूद नहीं है।",
       "permissionDenied": "केवल संगठन का मालिक या एडमिन इसके ग्रुप बदल सकता है।",
       "searchMembers": "सदस्य खोजें",
-      "selectAllVisible": "दिख रहे सभी को चुनें"
+      "selectAllVisible": "दिख रहे सभी को चुनें",
+      "modelAccessChoose": "चयन संपादित करें",
+      "modelAccessDescription": "चुनें कि इस समूह के सदस्य किन मॉडल और प्रदाताओं का उपयोग कर सकते हैं। यह डिफ़ॉल्ट नीति और उनके अन्य समूहों में जोड़ा जाता है।",
+      "modelAccessEmpty": "कोई मॉडल या प्रदाता उपलब्ध नहीं हैं।",
+      "modelAccessLabel": "मॉडल एक्सेस",
+      "modelAccessNone": "कोई मॉडल नहीं",
+      "modelAccessProvidersEmpty": "कोई प्रदाता उपलब्ध नहीं हैं।",
+      "modelAccessSelected": "चयनित मॉडल और प्रदाता",
+      "modelAccessSelectedOnly": "केवल चयनित",
+      "modelAccessSummary": "मॉडल: {{modelCount}}, प्रदाता: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "सक्रिय हो रहा है",

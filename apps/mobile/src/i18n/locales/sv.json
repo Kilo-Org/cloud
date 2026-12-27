@@ -3821,7 +3821,16 @@
       "notFound": "Den här gruppen finns inte längre.",
       "permissionDenied": "Endast en ägare eller administratör för organisationen kan ändra dess grupper.",
       "searchMembers": "Sök medlemmar",
-      "selectAllVisible": "Välj alla som visas"
+      "selectAllVisible": "Välj alla som visas",
+      "modelAccessChoose": "Redigera val",
+      "modelAccessDescription": "Välj vilka modeller och leverantörer medlemmar i den här gruppen får använda. Detta läggs till i standardpolicyn och i deras andra grupper.",
+      "modelAccessEmpty": "Inga modeller eller leverantörer är tillgängliga.",
+      "modelAccessLabel": "Modellåtkomst",
+      "modelAccessNone": "Inga modeller",
+      "modelAccessProvidersEmpty": "Inga leverantörer är tillgängliga.",
+      "modelAccessSelected": "Valda modeller och leverantörer",
+      "modelAccessSelectedOnly": "Endast valda",
+      "modelAccessSummary": "Modeller: {{modelCount}}, leverantörer: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "Byt namn på organisation",

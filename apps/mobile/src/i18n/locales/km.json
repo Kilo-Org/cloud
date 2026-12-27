@@ -3759,7 +3759,16 @@
       "notFound": "ក្រុមនេះលែងមានទៀតហើយ។",
       "permissionDenied": "មានតែម្ចាស់ ឬអ្នកគ្រប់គ្រងអង្គការប៉ុណ្ណោះ ដែលអាចផ្លាស់ប្តូរក្រុមរបស់អង្គការបាន។",
       "searchMembers": "ស្វែងរកសមាជិក",
-      "selectAllVisible": "ជ្រើសរើសទាំងអស់ដែលបង្ហាញ"
+      "selectAllVisible": "ជ្រើសរើសទាំងអស់ដែលបង្ហាញ",
+      "modelAccessChoose": "កែសម្រួលជម្រើស",
+      "modelAccessDescription": "ជ្រើសរើសម៉ូដែល និងអ្នកផ្តល់សេវាដែលសមាជិកនៃក្រុមនេះអាចប្រើបាន។ វាបន្ថែមទៅលើគោលការណ៍លំនាំដើម និងក្រុមផ្សេងទៀតរបស់ពួកគេ។",
+      "modelAccessEmpty": "គ្មានម៉ូដែល ឬអ្នកផ្តល់សេវាដែលមានទេ។",
+      "modelAccessLabel": "ការចូលប្រើម៉ូដែល",
+      "modelAccessNone": "គ្មានម៉ូដែល",
+      "modelAccessProvidersEmpty": "គ្មានអ្នកផ្តល់សេវាដែលមានទេ។",
+      "modelAccessSelected": "ម៉ូដែល និងអ្នកផ្តល់សេវាដែលបានជ្រើសរើស",
+      "modelAccessSelectedOnly": "ជម្រើសដែលបានជ្រើសរើសតែប៉ុណ្ណោះ",
+      "modelAccessSummary": "ម៉ូដែល៖ {{modelCount}}, អ្នកផ្តល់សេវា៖ {{providerCount}}"
     },
     "hub": {
       "renameTitle": "ប្តូរឈ្មោះអង្គការ",

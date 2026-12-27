@@ -3821,7 +3821,16 @@
       "notFound": "ଏହି ଗ୍ରୁପ୍ ଆଉ ଅବସ୍ଥିତ ନାହିଁ।",
       "permissionDenied": "କେବଳ ଏକ ସଂଗଠନର ମାଲିକ କିମ୍ବା ପ୍ରଶାସକ ଏହାର ଗ୍ରୁପଗୁଡ଼ିକୁ ପରିବର୍ତ୍ତନ କରିପାରିବେ।",
       "searchMembers": "ସଦସ୍ୟ ସନ୍ଧାନ କରନ୍ତୁ",
-      "selectAllVisible": "ଦେଖାଯାଉଥିବା ସମସ୍ତଙ୍କୁ ଚୟନ କରନ୍ତୁ"
+      "selectAllVisible": "ଦେଖାଯାଉଥିବା ସମସ୍ତଙ୍କୁ ଚୟନ କରନ୍ତୁ",
+      "modelAccessChoose": "ଚୟନ ଏଡିଟ୍ କରନ୍ତୁ",
+      "modelAccessDescription": "ଏହି ଗ୍ରୁପ୍‌ର ସଦସ୍ୟମାନେ କେଉଁ ମୋଡ୍ ଏବଂ ପ୍ରୋଭାଇଡର୍ ବ୍ୟବହାର କରିପାରିବେ ଚୟନ କରନ୍ତୁ। ଏହା ଡିଫଲ୍ଟ ପଲିସି ଏବଂ ସେମାନଙ୍କର ଅନ୍ୟ ଗ୍ରୁପ୍‌ରେ ଯୋଡ଼ାଯାଏ।",
+      "modelAccessEmpty": "କୌଣସି ମୋଡ୍ କିମ୍ବା ପ୍ରୋଭାଇଡର୍ ଉପଲବ୍ଧ ନାହିଁ।",
+      "modelAccessLabel": "ମୋଡ୍ ପ୍ରବେଶ",
+      "modelAccessNone": "କୌଣସି ମୋଡ୍ ନାହିଁ",
+      "modelAccessProvidersEmpty": "କୌଣସି ପ୍ରୋଭାଇଡର୍ ଉପଲବ୍ଧ ନାହିଁ।",
+      "modelAccessSelected": "ଚୟନିତ ମୋଡ୍ ଏବଂ ପ୍ରୋଭାଇଡର୍",
+      "modelAccessSelectedOnly": "କେବଳ ଚୟନିତ",
+      "modelAccessSummary": "ମୋଡ୍: {{modelCount}}, ପ୍ରୋଭାଇଡର୍: {{providerCount}}"
     },
     "hub": {
       "renameTitle": "ସଂଗଠନର ନାମ ବଦଳାନ୍ତୁ",

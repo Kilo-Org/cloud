@@ -3765,7 +3765,16 @@
       "notFound": "Grup ini sudah tidak ada.",
       "permissionDenied": "Hanya pemilik atau admin organisasi yang dapat mengubah grupnya.",
       "searchMembers": "Cari anggota",
-      "selectAllVisible": "Pilih semua yang ditampilkan"
+      "selectAllVisible": "Pilih semua yang ditampilkan",
+      "modelAccessChoose": "Ubah pilihan",
+      "modelAccessDescription": "Pilih model dan penyedia yang dapat digunakan oleh anggota grup ini. Ini akan ditambahkan ke kebijakan default dan grup mereka yang lain.",
+      "modelAccessEmpty": "Tidak ada model atau penyedia yang tersedia.",
+      "modelAccessLabel": "Akses model",
+      "modelAccessNone": "Tidak ada model",
+      "modelAccessProvidersEmpty": "Tidak ada penyedia yang tersedia.",
+      "modelAccessSelected": "Model & penyedia yang dipilih",
+      "modelAccessSelectedOnly": "Hanya yang dipilih",
+      "modelAccessSummary": "Model: {{modelCount}}, penyedia: {{providerCount}}"
     },
     "kiloPass": {
       "activating": "Mengaktifkan",

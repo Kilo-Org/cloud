@@ -31,11 +31,15 @@ export type UserDataExportUtsRouteName = keyof typeof USER_DATA_EXPORT_UTS_ROUTE
 
 export {
   isActiveUserDataExportStatus,
+  isLeasedUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_ACTIVE_STATUSES,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUSES,
   USER_DATA_EXPORT_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   type UserDataExportActiveStatus,
+  type UserDataExportLeasedStatus,
   type UserDataExportStatus,
 } from './user-data-export-status';
 
@@ -58,6 +62,9 @@ export const USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN = new RegExp(
 export const USER_DATA_EXPORT_EMAIL_STATUSES = ['pending', 'sending', 'sent', 'failed'] as const;
 export type UserDataExportEmailStatus = (typeof USER_DATA_EXPORT_EMAIL_STATUSES)[number];
 export const USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS = 4;
+
+/** Maximum worker lease attempts before a stale export is failed instead of requeued. */
+export const USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS = 5;
 
 /** Admin data-export health filters, shared by URL parsing and server validation. */
 export const USER_DATA_EXPORT_HEALTH_FILTERS = [

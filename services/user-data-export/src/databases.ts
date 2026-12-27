@@ -6,7 +6,9 @@ import {
 } from '@kilocode/db/user-data-export-file';
 import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
   USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
   type UserDataExportStatus,
 } from '@kilocode/worker-uts-auth';
 import { sql, type SQL } from 'drizzle-orm';
@@ -28,6 +30,7 @@ export type PendingOutboxClaim = OutboxClaim & { export_id: string; generation: 
 // monotonic across every update so its exact PostgreSQL value fences older producers.
 const nextOutboxVersion = sql`GREATEST(clock_timestamp(), outbox.updated_at + interval '1 microsecond')`;
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
+const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
 
 function liveOutboxClaim(claim: OutboxClaim) {
   return sql`outbox.id = ${claim.id} AND outbox.updated_at = ${claim.version}
@@ -270,7 +273,7 @@ export function createStateDb(binding: HyperdriveBinding) {
             last_error_redacted = ${input.redactedMessage}, lease_token = NULL,
             lease_expires_at = NULL, updated_at = now()
           WHERE id = ${input.exportId} AND dispatch_generation = ${input.generation}
-            AND status IN ('processing', 'finalizing') AND lease_token = ${input.leaseToken}
+            AND status IN (${leasedStatusesSql}) AND lease_token = ${input.leaseToken}
         `)
       );
     },
@@ -408,7 +411,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_exports
         SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('processing', 'finalizing') AND lease_token = ${leaseToken}
+          AND status IN (${leasedStatusesSql}) AND lease_token = ${leaseToken}
       `);
     },
     async reconcile(): Promise<void> {
@@ -418,7 +421,8 @@ export function createStateDb(binding: HyperdriveBinding) {
           SET status = 'failed', failure_code = 'processing_attempts_exhausted',
             last_error_redacted = 'The export could not be completed after multiple attempts.',
             lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-          WHERE status IN ('processing', 'finalizing') AND attempt_count >= 5
+          WHERE status IN (${leasedStatusesSql})
+            AND attempt_count >= ${USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS}
             AND lease_expires_at < now()
         `)
       );
@@ -426,7 +430,8 @@ export function createStateDb(binding: HyperdriveBinding) {
         WITH stale AS (
           UPDATE user_data_exports
           SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-          WHERE status IN ('processing', 'finalizing') AND attempt_count < 5
+          WHERE status IN (${leasedStatusesSql})
+            AND attempt_count < ${USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS}
             AND lease_expires_at < now()
           RETURNING id, dispatch_generation
         )

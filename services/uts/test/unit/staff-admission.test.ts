@@ -1,10 +1,12 @@
 import {
   KILO_WEB_CLIENT_ID,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_RECOVERY_CLEAR_SCOPE,
   tokenKid,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +33,13 @@ vi.mock('../../src/sso-authority/prefetch', async importOriginal => {
 });
 
 import { staffAdmission } from '../../src/operator/staff';
+import {
+  STAFF_STEP_UP_PURPOSES,
+  STAFF_STEP_UP_PURPOSE_METADATA,
+  staffStepUpPolicy,
+  staffStepUpPurposeForAdminPath,
+  staffStepUpPurposeForScope,
+} from '../../src/signin/passkey/step-up-purpose';
 
 const ACCOUNT = 'staff-account';
 const NOW = Math.floor(Date.now() / 1000);
@@ -189,5 +198,32 @@ describe('staff admission step-up purpose wiring', () => {
       decisionBinding: binding,
     });
     expect(readStaffSession).toHaveBeenCalledWith(expect.anything(), sessionId, kid, null, null);
+  });
+
+  it('keeps step-up policy and purpose metadata aligned with the scope registry', () => {
+    for (const purpose of STAFF_STEP_UP_PURPOSES) {
+      const metadata = STAFF_STEP_UP_PURPOSE_METADATA[purpose];
+      expect(utsScopeEntry(metadata.scope)?.stepUp).toBe(true);
+      expect(staffStepUpPurposeForScope(metadata.scope)).toBe(purpose);
+      expect(staffStepUpPurposeForAdminPath(metadata.adminPath)).toBe(purpose);
+      expect(staffStepUpPurposeForAdminPath(`${metadata.adminPath}/nested`)).toBe(purpose);
+      expect(staffStepUpPolicy(metadata.scope)).toEqual({
+        required: true,
+        expectedPurpose: purpose,
+      });
+    }
+    expect(staffStepUpPolicy(UTS_KEYS_REVOKE_KID_SCOPE)).toEqual({
+      required: true,
+      expectedPurpose: 'staff:uts:keys.revoke-kid',
+    });
+    expect(staffStepUpPolicy(UTS_RECOVERY_CLEAR_SCOPE)).toEqual({
+      required: false,
+      expectedPurpose: null,
+    });
+    expect(staffStepUpPurposeForScope(UTS_RECOVERY_CLEAR_SCOPE)).toBeNull();
+    expect(staffStepUpPolicy(STS_SECRET_CRUD_APPROVE_SCOPE)).toEqual({
+      required: true,
+      expectedPurpose: null,
+    });
   });
 });

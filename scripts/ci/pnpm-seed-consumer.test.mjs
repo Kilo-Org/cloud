@@ -505,6 +505,7 @@ test('configure uses the seed store without touching the warm store or writing .
   assert.match(result.stdout, /^pnpm-store: source=seed reason=ok$/m);
   assert.equal(result.stdout.trim().split('\n').length, 1);
   assert.ok(result.envFile.includes(`pnpm_config_store_dir=${paths.store}`));
+  assert.ok(result.envFile.includes('pnpm_config_verify_store_integrity=true'));
   assert.ok(result.envFile.includes('pnpm_config_package_import_method=auto'));
   assert.ok(result.envFile.includes('pnpm_config_side_effects_cache=false'));
   assert.ok(result.envFile.includes('pnpm_config_fetch_retries=4'));
@@ -530,6 +531,7 @@ test('configure keeps the workspace store refresh on a main archive miss', async
     )
   );
   assert.ok(!result.envFile.includes(paths.store));
+  assert.ok(!result.envFile.includes('pnpm_config_verify_store_integrity'));
 });
 
 test('configure logs the legacy decision and still seeds the warm store without a seed', async t => {
@@ -543,5 +545,6 @@ test('configure logs the legacy decision and still seeds the warm store without 
   });
   assert.match(result.stdout, /^pnpm-store: source=legacy reason=invalid-manifest$/m);
   assert.ok(result.envFile.includes(`pnpm_config_store_dir=${warmStore}`));
+  assert.ok(!result.envFile.includes('pnpm_config_verify_store_integrity'));
   assert.equal(existsSync(join(warmStore, '.ready')), true);
 });

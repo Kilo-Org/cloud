@@ -128,6 +128,7 @@ runs:
         if [ "$USE_SEED" = "true" ]; then
           {
             echo "pnpm_config_store_dir=$SEED_PATH"
+            echo "pnpm_config_verify_store_integrity=true"
             echo "pnpm_config_package_import_method=auto"
             echo "pnpm_config_side_effects_cache=false"
             echo "pnpm_config_fetch_retries=4"

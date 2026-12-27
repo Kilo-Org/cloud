@@ -942,14 +942,15 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   `{"audience":"kilo-gateway","scope":"kilo-gateway:inference"}`; UTS derives the account and
   organization from the workload's policy. Each such policy must name that workload's exact
   registered `bot-internal-<slug>` account in the Kilo organization and grant no other scope; no
-  other workload may claim a registered CI bot account. A Web administrator provisions all ten
+  other workload may claim a registered CI bot account. Migration `0172` allows the account for
+  `ci-bouncer-review`, the scheduled Bouncer release review. A Web administrator provisions all
   bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
   which creates the Web records and ensures the UTS accounts and memberships through
   `/internal/internal-bot-account`. Provisioning requires admin step-up enabled on Web; this Worker
   always serves the route. After provisioning, verify every bot's UTS result is
   `ensured` (the mutation reports one outcome per bot, and its audit row records a
-  `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
-  that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —
+  `batch_incomplete` failure unless all succeeded) before enabling the corresponding jobs.
+  A policy for an unprovisioned bot mints nothing —
   every call is refused `account_inactive` or `membership_denied`. A blocked or removed account
   is not re-created by retrying the request.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh

@@ -928,6 +928,8 @@ describe('remote MCP server connection', () => {
       ipv6('fc00', '', '1'),
       ipv6('fe80', '', '1'),
       ipv6('ff02', '', '1'),
+      `${ipv6('2606', '4700', '4700', '1111', '0', '0', '0', '0')}::`,
+      ipv6('2606', '4700', '4700', '', '1000.0.1.1'),
       LOCAL_SUFFIX_HOST,
       RESERVED_TLD_HOST,
       `${LOOPBACK_HOST}.`,

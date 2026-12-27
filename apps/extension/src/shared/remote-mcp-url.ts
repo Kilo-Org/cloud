@@ -36,7 +36,7 @@ const parseIpv4 = (hostname: string): readonly number[] | undefined => {
 
 const expandIpv6 = (hostname: string): readonly number[] | undefined => {
   const withoutZone = hostname.split('%')[0] ?? '';
-  const embeddedIpv4 = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(withoutZone);
+  const embeddedIpv4 = /(?:^|:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(withoutZone);
   const embeddedAddress = embeddedIpv4?.[1];
   let value = withoutZone;
   if (embeddedAddress !== undefined) {
@@ -75,7 +75,7 @@ const expandIpv6 = (hostname: string): readonly number[] | undefined => {
     return left.length === 8 ? left : undefined;
   }
   const missing = 8 - left.length - right.length;
-  if (missing < 0) {
+  if (missing <= 0) {
     return undefined;
   }
   return [...left, ...Array.from({ length: missing }, () => 0), ...right];

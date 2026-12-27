@@ -48,3 +48,4 @@ export * from './session-ingest-wire';
 export * from './session-snapshot';
 export * from './tenant-roster-selection';
 export * from './worktree-session-manifest';
+export * from './session-sync-protocol';

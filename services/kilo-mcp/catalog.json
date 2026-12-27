@@ -49624,6 +49624,486 @@
     ],
     "searchBlob": "securityAuditLog.list Search and paginate security audit log entries, filtering by action type, actor email, resource type or ID, free-text metadata search, and a time range or cursor window. securityauditlog list before after action actoremail resourcetype resourceid fuzzysearch starttime endtime before after action actorEmail resourceType resourceId fuzzySearch startTime endTime"
   },
+  "sessionSync.applyBatch": {
+    "path": "sessionSync.applyBatch",
+    "kind": "mutation",
+    "summary": "Apply a bounded batch of session-sync entity puts and removes to a synced session, returning a durable receipt for idempotent retries.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "sourceID": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "batchID": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "through": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "changes": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "put"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "session",
+                      "message",
+                      "message-part",
+                      "inbox",
+                      "instruction-entry",
+                      "instruction-state",
+                      "instruction-blob",
+                      "asset"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "value": {}
+                },
+                "required": [
+                  "op",
+                  "kind",
+                  "id",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "put"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "session",
+                      "message",
+                      "message-part",
+                      "inbox",
+                      "instruction-entry",
+                      "instruction-state",
+                      "instruction-blob",
+                      "asset"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "blob": {
+                    "type": "object",
+                    "properties": {
+                      "hash": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 8388608
+                      }
+                    },
+                    "required": [
+                      "hash",
+                      "bytes"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind",
+                  "id",
+                  "blob"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "remove"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "message",
+                      "message-part",
+                      "inbox",
+                      "instruction-entry",
+                      "instruction-state",
+                      "instruction-blob",
+                      "asset"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "cause": {
+                    "type": "string",
+                    "enum": [
+                      "revert",
+                      "cancel",
+                      "instruction-removed",
+                      "consumed",
+                      "part-removed"
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind",
+                  "id",
+                  "cause"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "sessionId",
+        "version",
+        "sourceID",
+        "batchID",
+        "after",
+        "through",
+        "changes"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "applybatch",
+      "sessionid",
+      "organizationid",
+      "version",
+      "sourceid",
+      "batchid",
+      "after",
+      "through",
+      "changes"
+    ],
+    "searchBlob": "sessionSync.applyBatch Apply a bounded batch of session-sync entity puts and removes to a synced session, returning a durable receipt for idempotent retries. sessionsync applybatch sessionid organizationid version sourceid batchid after through changes sessionId organizationId version sourceID batchID after through changes"
+  },
+  "sessionSync.delete": {
+    "path": "sessionSync.delete",
+    "kind": "mutation",
+    "summary": "Tombstone a synced session in Session Sync so its synced state and entities are deleted.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "delete",
+      "sessionid",
+      "organizationid"
+    ],
+    "searchBlob": "sessionSync.delete Tombstone a synced session in Session Sync so its synced state and entities are deleted. sessionsync delete sessionid organizationid sessionId organizationId"
+  },
+  "sessionSync.getEntities": {
+    "path": "sessionSync.getEntities",
+    "kind": "query",
+    "summary": "Read one paginated page of entities and inline values from a synced session, optionally at a specific revision with a cursor.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "getentities",
+      "sessionid",
+      "organizationid",
+      "cursor",
+      "limit",
+      "revision"
+    ],
+    "searchBlob": "sessionSync.getEntities Read one paginated page of entities and inline values from a synced session, optionally at a specific revision with a cursor. sessionsync getentities sessionid organizationid cursor limit revision sessionId organizationId cursor limit revision"
+  },
+  "sessionSync.getState": {
+    "path": "sessionSync.getState",
+    "kind": "query",
+    "summary": "Read the current Session Sync state for one session, including revision, position, usage, last receipt, and status or deletion tombstone.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "getstate",
+      "sessionid",
+      "organizationid"
+    ],
+    "searchBlob": "sessionSync.getState Read the current Session Sync state for one session, including revision, position, usage, last receipt, and status or deletion tombstone. sessionsync getstate sessionid organizationid sessionId organizationId"
+  },
+  "sessionSync.register": {
+    "path": "sessionSync.register",
+    "kind": "mutation",
+    "summary": "Register a synced session for the current user or organization with its producer source ID, returning the session state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "sourceID": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "sessionId",
+        "version",
+        "sourceID"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "register",
+      "sessionid",
+      "organizationid",
+      "version",
+      "sourceid"
+    ],
+    "searchBlob": "sessionSync.register Register a synced session for the current user or organization with its producer source ID, returning the session state. sessionsync register sessionid organizationid version sourceid sessionId organizationId version sourceID"
+  },
+  "sessionSync.setStatus": {
+    "path": "sessionSync.setStatus",
+    "kind": "mutation",
+    "summary": "Update the status label of a synced session after a position, returning the stored status value, version, and update time.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "sourceID": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_-]*$"
+        }
+      },
+      "required": [
+        "sessionId",
+        "version",
+        "sourceID",
+        "after",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "setstatus",
+      "sessionid",
+      "organizationid",
+      "version",
+      "sourceid",
+      "after",
+      "status"
+    ],
+    "searchBlob": "sessionSync.setStatus Update the status label of a synced session after a position, returning the stored status value, version, and update time. sessionsync setstatus sessionid organizationid version sourceid after status sessionId organizationId version sourceID after status"
+  },
   "slack.getInstallation": {
     "path": "slack.getInstallation",
     "kind": "query",

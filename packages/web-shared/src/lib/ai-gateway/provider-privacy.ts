@@ -1,3 +1,4 @@
+import { ClassifierProviderSchema } from '@kilocode/auto-routing-contracts';
 import { z } from 'zod';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -6,10 +7,7 @@ import {
   compileProviderPreferences,
 } from './providers/openrouter/inference-provider-id';
 
-export const providerPrivacySchema = z.object({
-  data_collection: z.enum(['allow', 'deny']).optional(),
-  zdr: z.boolean().optional(),
-});
+export const providerPrivacySchema = z.object(ClassifierProviderSchema.shape);
 
 const providerIdsSchema = z
   .array(z.string())

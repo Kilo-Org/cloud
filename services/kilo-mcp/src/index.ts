@@ -3,8 +3,8 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
-  isMcpDelegatedReadPath,
   mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForCatalogTarget,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
   MCP_DELEGATED_READ_PATHS,
@@ -2270,13 +2270,7 @@ export function resolveUtsStepUpScope(
     : undefined;
   if (invokeRow !== undefined) {
     const decoded = decodeStringifiedInput(invokeRow.inputSchema, input);
-    const inputlessModel =
-      invokeRow.path === 'models.list' || isMcpDelegatedReadPath(invokeRow.path);
-    const schemas =
-      inputlessModel && Object.keys(invokeRow.inputSchema).length === 0
-        ? []
-        : [invokeRow.inputSchema];
-    const tenant = mcpInvokeTenantForTarget(invokeRow.path, schemas);
+    const tenant = mcpInvokeTenantForCatalogTarget(invokeRow.path, invokeRow.inputSchema);
     if (mcpInvokeTenantMatches(auth.organizationId ?? null, decoded, tenant)) {
       return KILO_MCP_CATALOG_INVOKE_SCOPE;
     }

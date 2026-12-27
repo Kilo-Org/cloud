@@ -280,6 +280,20 @@ const RESOURCE_TARGETS: Record<string, true> = {
   'codeReviews.cancel': true,
 };
 
+/**
+ * Computes the MCP invoke tenant for a catalog target from its path and published
+ * input schema. The inputless model reads are published with an empty schema object;
+ * normalize that to no schemas so they classify as resource-scoped.
+ */
+export function mcpInvokeTenantForCatalogTarget(
+  path: string,
+  inputSchema: Record<string, unknown>
+): McpInvokeTenant {
+  const inputlessModel = path === 'models.list' || isMcpDelegatedReadPath(path);
+  const schemas = inputlessModel && Object.keys(inputSchema).length === 0 ? [] : [inputSchema];
+  return mcpInvokeTenantForTarget(path, schemas);
+}
+
 const JSON_SCHEMA_COMBINATORS = ['allOf', 'anyOf', 'oneOf'] as const;
 
 function schemaDeclaresSelector(schema: unknown, selector: OrganizationSelector): boolean {

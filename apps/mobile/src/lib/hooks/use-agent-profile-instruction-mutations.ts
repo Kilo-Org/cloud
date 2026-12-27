@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   invalidateAgentProfileLists,
   invalidateAgentProfileSection,
@@ -28,8 +29,23 @@ const INSTRUCTION_MUTATION_KEY = 'agentProfiles:instruction';
 type InstructionToggleContext = {
   mutationKey: string;
   generation: number;
+  epoch: number;
   previousEnabled: boolean | undefined;
 };
+
+/** In-flight toggles for one instruction row, so a superseded failure still reconciles. */
+type InstructionToggleBurst = {
+  epoch: number;
+  pending: Set<number>;
+  dirty: boolean;
+};
+
+/**
+ * Shared across every mounted hook instance so a failure in one instance's
+ * burst still reaches the latest mutation's reconciliation in another. The
+ * epoch ties each burst to the account that started it.
+ */
+const instructionToggleBursts = new Map<string, InstructionToggleBurst>();
 
 /**
  * Every mutation the profile Instructions screen calls. A failed call toasts
@@ -40,9 +56,10 @@ type InstructionToggleContext = {
  * `onMutate`, updates the metadata, full-list, and single-instruction caches
  * immediately, and restores only the toggled row in `onError`. Each row has its
  * own generation so a failed toggle for one instruction cannot stomp another
- * instruction's newer optimistic value; a same-row overlap reconciles by
- * invalidating on failure. A successful toggle invalidates nothing, so neither
- * the list nor the full profile detail is refetched.
+ * instruction's newer optimistic value; a superseded same-row failure marks
+ * the row dirty and the burst invalidates once its latest generation settles.
+ * A successful toggle invalidates nothing, so neither the list nor the full
+ * profile detail is refetched.
  */
 export function useAgentProfileInstructionMutations(organizationId?: string) {
   const trpc = useTRPC();
@@ -71,6 +88,27 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
   };
   const toastError = (error: { message: string }) => {
     toast.error(agentProfileMutationErrorMessage(error.message));
+  };
+  /** Settles one toggle of a burst and reconciles the row once it drains dirty. */
+  const settleToggle = (
+    context: InstructionToggleContext,
+    variables: { profileId: string; instructionId: string }
+  ) => {
+    const burst = instructionToggleBursts.get(context.mutationKey);
+    if (!burst || burst.epoch !== context.epoch) {
+      return;
+    }
+    burst.pending.delete(context.generation);
+    if (burst.pending.size > 0) {
+      return;
+    }
+    instructionToggleBursts.delete(context.mutationKey);
+    if (!burst.dirty || !isCurrentAuthEpoch(context.epoch)) {
+      return;
+    }
+    // One reconciliation for the whole failed burst restores server truth.
+    invalidateSection(variables.profileId);
+    invalidateInstruction(variables.profileId, variables.instructionId);
   };
   // `networkMode: 'always'` keeps a save settling while the online manager is
   // offline, so the sheet's save button always returns to idle.
@@ -177,6 +215,16 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
           };
           const previousEnabled = findCachedEnabled();
           const generation = nextMutationGeneration(mutationKey);
+          const epoch = currentAuthEpoch();
+          const existingBurst = instructionToggleBursts.get(mutationKey);
+          const burst: InstructionToggleBurst =
+            existingBurst?.epoch === epoch
+              ? existingBurst
+              : { epoch, pending: new Set<number>(), dirty: false };
+          burst.pending.add(generation);
+          if (burst !== existingBurst) {
+            instructionToggleBursts.set(mutationKey, burst);
+          }
           const update = <T extends { id: string; enabled: boolean }>(rows: T[]) =>
             withRowEnabled(rows, variables.instructionId, variables.enabled);
           queryClient.setQueriesData<AgentProfileInstructionMetadataRow[]>(metadataFilter, old =>
@@ -191,8 +239,12 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
           return {
             mutationKey,
             generation,
+            epoch,
             previousEnabled,
           };
+        },
+        onSuccess: (_data, variables, context) => {
+          settleToggle(context, variables);
         },
         onError: (error, variables, context) => {
           if (context) {
@@ -230,11 +282,22 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
             } else if (
               isLatestMutationGenerationForAccount(context.mutationKey, context.generation)
             ) {
-              // A newer toggle for the same row owns the cache; reconcile with
-              // server truth instead of rolling back over its optimistic value.
+              // Sign-out ended the latest generation; reconcile with server
+              // truth instead of rolling back over it.
               invalidateSection(variables.profileId);
               invalidateInstruction(variables.profileId, variables.instructionId);
+            } else if (isCurrentAuthEpoch(context.epoch)) {
+              // A newer toggle for the same row owns the cache; mark the row
+              // dirty so the latest generation reconciles with server truth
+              // instead of rolling back over its optimistic value.
+              const burst = instructionToggleBursts.get(context.mutationKey);
+              if (burst?.epoch === context.epoch) {
+                burst.dirty = true;
+              }
             }
+          }
+          if (context) {
+            settleToggle(context, variables);
           }
           toastError(error);
         },

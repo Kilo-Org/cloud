@@ -48,9 +48,6 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
   useAgentProfileInstructionsMetadata: () => h.query,
   useAgentProfileInstruction: (profileId: string, instructionId: string | null) =>
     h.instruction(profileId, instructionId),
-  useAgentProfileInstructions: () => {
-    throw new Error('the list must read instruction metadata');
-  },
   useAgentProfileOverview: () => ({ data: { name: 'Team profile' }, isPending: false }),
 }));
 vi.mock('@/lib/hooks/use-agent-profile-instruction-mutations', () => ({
@@ -598,6 +595,43 @@ describe('ProfileInstructionsScreen row controls', () => {
     unmount();
   });
 
+  it('keeps the open edit draft when a background refetch of the loaded instruction fails', async () => {
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressRowControl(
+      renderer.root,
+      [
+        i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+        `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+      ].join(', ')
+    );
+    changeText(renderer.root, i18n.t('profiles.instructionNameLabel'), 'portal-rules');
+
+    h.instruction.mockImplementation((_profileId: string, instructionId: string | null) => {
+      const data = testInstructionDetail(instructionId);
+      const failed = instructionId === 'inst-1';
+      return {
+        data,
+        error: failed ? new Error('offline') : undefined,
+        isError: failed,
+        isPending: false,
+        isRefetching: failed,
+      };
+    });
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(1);
+    const name = findField(renderer.root, i18n.t('profiles.instructionNameLabel'))
+      .props as FieldProps;
+    expect(name.defaultValue).toBe('portal-rules');
+    expect(h.error).not.toHaveBeenCalled();
+    expect(h.instruction).toHaveBeenLastCalledWith('profile-1', 'inst-1');
+
+    unmount();
+  });
+
   it('names the path it opens after the file name', async () => {
     const { renderer, unmount } = await mountScreen();
 
@@ -768,6 +802,43 @@ describe('ProfileInstructionsScreen read-only row', () => {
       await Promise.resolve();
     });
     expect(sheetInstruction(renderer.root)).toBeNull();
+
+    unmount();
+  });
+
+  it('keeps the open preview when a background refetch of the loaded instruction fails', async () => {
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressRowControl(
+      renderer.root,
+      [INSTRUCTION_NAME, `.kilocode/rules/${INSTRUCTION_NAME}.md`].join(', ')
+    );
+    expect(sheetInstruction(renderer.root)).toMatchObject({
+      name: INSTRUCTION_NAME,
+      content: '# Rules',
+    });
+
+    h.instruction.mockImplementation((_profileId: string, instructionId: string | null) => {
+      const data = testInstructionDetail(instructionId);
+      const failed = instructionId === 'inst-1';
+      return {
+        data,
+        error: failed ? new Error('offline') : undefined,
+        isError: failed,
+        isPending: false,
+        isRefetching: failed,
+      };
+    });
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+
+    expect(sheetInstruction(renderer.root)).toMatchObject({
+      name: INSTRUCTION_NAME,
+      content: '# Rules',
+    });
+    expect(h.error).not.toHaveBeenCalled();
+    expect(h.instruction).toHaveBeenLastCalledWith('profile-1', 'inst-1');
 
     unmount();
   });

@@ -8,7 +8,6 @@ import { useTRPC } from '@/lib/trpc';
 export type {
   AgentProfileDetail,
   AgentProfileInstructionMetadataRow,
-  AgentProfileInstructionRow,
   AgentProfileListItem,
 } from '@/lib/hooks/agent-profile-types';
 export { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
@@ -231,15 +230,6 @@ export function useAgentProfileKiloCommands(profileId: string, organizationId?: 
   const trpc = useTRPC();
   return useQuery({
     ...trpc.agentProfiles.kiloCommands.queryOptions({ profileId, organizationId }),
-    ...PROFILE_READ_OPTIONS,
-  });
-}
-
-/** A single profile's instruction files. See `vars`. */
-export function useAgentProfileInstructions(profileId: string, organizationId?: string) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.agentProfiles.instructions.queryOptions({ profileId, organizationId }),
     ...PROFILE_READ_OPTIONS,
   });
 }

@@ -219,10 +219,15 @@ export function ProfileInstructionsScreen({
   const editingInstructionId = form.editing?.id ?? null;
   const closeForm = form.close;
 
-  // A failed detail fetch closes the selection it belongs to, so a later
-  // background refetch cannot pop the sheet open on its own.
+  // An initial detail fetch failure closes the selection it belongs to, so a
+  // later background refetch cannot pop the sheet open on its own. A failed
+  // refetch with cached content must keep the open draft or preview.
   useEffect(() => {
-    if (selectedInstructionId === null || !instructionDetail.isError) {
+    if (
+      selectedInstructionId === null ||
+      !instructionDetail.isError ||
+      loadedInstruction !== null
+    ) {
       return;
     }
     if (editingInstructionId === selectedInstructionId) {
@@ -235,6 +240,7 @@ export function ProfileInstructionsScreen({
   }, [
     selectedInstructionId,
     instructionDetail.isError,
+    loadedInstruction,
     editingInstructionId,
     previewId,
     closeForm,

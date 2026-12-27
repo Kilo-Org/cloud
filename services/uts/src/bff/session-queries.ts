@@ -9,7 +9,7 @@ import {
 import { Buffer } from 'node:buffer';
 import { advisoryLockSql, advisoryTryLockSharedSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
-import { type browserSessions, dpopProofs } from '../db/schema';
+import { type browserSessions, dpopProofs, stepUps } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import {
   browserSessionLivenessSql,
@@ -35,6 +35,36 @@ export const browserSessionTouchInterval = sql`make_interval(secs => ${BROWSER_S
 export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
 /** The staff-mint step-up window, in SQL. */
 export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
+
+/**
+ * The gate step-up one session accepts: completed within the shared Tier B re-authentication
+ * interval and unexpired. Exactly one of the browser and device sessions must be named; the
+ * other is explicitly matched as NULL.
+ */
+export function freshGateStepUp(
+  accountId: string,
+  browserSessionId: string | null,
+  deviceSessionId: string | null = null
+): SQL<boolean> {
+  if ((browserSessionId === null) === (deviceSessionId === null)) {
+    throw new Error('freshGateStepUp requires exactly one session id');
+  }
+  const s = stepUps;
+  return sql<boolean>`${s.accountId} = ${accountId}
+    and ${
+      browserSessionId === null
+        ? sql`${s.browserSessionId} is null`
+        : sql`${s.browserSessionId} = ${browserSessionId}::uuid`
+    }
+    and ${
+      deviceSessionId === null
+        ? sql`${s.deviceSessionId} is null`
+        : sql`${s.deviceSessionId} = ${deviceSessionId}::uuid`
+    }
+    and ${s.purpose} = 'gate'
+    and ${s.completedAt} > now() - ${recentSignInInterval}
+    and ${s.expiresAt} > now()`;
+}
 
 /**
  * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:

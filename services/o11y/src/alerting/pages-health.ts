@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { PAGES_DEPLOYMENTS } from '@kilocode/sts-contracts';
+import { PAGES_AUDIENCE, PAGES_DEV_AUDIENCE } from '@kilocode/sts-contracts/service-names';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import type { O11ySecretsEnv } from '../secrets';
 import { sendAlertNotification, type PagesHealthAlertPayload } from './notify';
@@ -11,10 +13,18 @@ export type PagesHealthTarget = {
   severity: AlertSeverity;
 };
 
-export const PAGES_HEALTH_TARGETS: readonly PagesHealthTarget[] = [
-  { name: 'pages', url: 'https://pages.kiloapps.io/health', severity: 'page' },
-  { name: 'pages-dev', url: 'https://pages-dev.kiloapps.io/health', severity: 'ticket' },
-];
+const PAGES_HEALTH_SEVERITY_BY_AUDIENCE = {
+  [PAGES_AUDIENCE]: 'page',
+  [PAGES_DEV_AUDIENCE]: 'ticket',
+} as const satisfies Readonly<Record<string, AlertSeverity>>;
+
+export const PAGES_HEALTH_TARGETS: readonly PagesHealthTarget[] = Object.values(
+  PAGES_DEPLOYMENTS
+).map(deployment => ({
+  name: deployment.audience,
+  url: `${deployment.origin}/health`,
+  severity: PAGES_HEALTH_SEVERITY_BY_AUDIENCE[deployment.audience],
+}));
 
 export const PAGES_HEALTH_TIMEOUT_MS = 10_000;
 export const PAGES_HEALTH_CONSECUTIVE_FAILURES_TO_ALERT = 2;

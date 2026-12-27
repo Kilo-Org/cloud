@@ -6,6 +6,8 @@ import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE as STS_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
+  PAGES_AUDIENCE,
+  PAGES_DEV_AUDIENCE,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts/service-names';
@@ -478,9 +480,9 @@ export const KILO_CHAT_USE_SCOPE = 'kilo-chat:chat.use';
  */
 export const EVENT_SERVICE_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
 /** Use the tools of the `pages` production deployment, the first-party Pages service. */
-export const PAGES_TOOLS_USE_SCOPE = 'pages:tools.use';
+export const PAGES_TOOLS_USE_SCOPE = `${PAGES_AUDIENCE}:tools.use`;
 /** Use the tools of the `pages-dev` deployment, the first-party Pages service. */
-export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
+export const PAGES_DEV_TOOLS_USE_SCOPE = `${PAGES_DEV_AUDIENCE}:tools.use`;
 /**
  * The consent line of `kilo-mcp:catalog.read`. It covers exactly what `kilo-api:mcp.read`, the
  * scope it delegates to, reads; a later permission needs a new line and a new consent.
@@ -1427,11 +1429,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     browserSessionCoalescable: true,
   }),
   // Pages (design 5.9): the `pages` and `pages-dev` deployments' tools, for the web app's Pages exchange only.
-  [PAGES_TOOLS_USE_SCOPE]: firstPartyScope('pages', [BFF], {
+  [PAGES_TOOLS_USE_SCOPE]: firstPartyScope(PAGES_AUDIENCE, [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
-  [PAGES_DEV_TOOLS_USE_SCOPE]: firstPartyScope('pages-dev', [BFF], {
+  [PAGES_DEV_TOOLS_USE_SCOPE]: firstPartyScope(PAGES_DEV_AUDIENCE, [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),

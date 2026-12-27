@@ -94,7 +94,7 @@ export async function enqueueUserDeletionTargets(params: {
 }): Promise<EnqueueResult[]> {
   const catalogVersion = resolvedCatalogVersion(params.catalogVersion);
   const results = new Array<EnqueueResult>(params.targets.length);
-  const groups = new Map<string, PreparedEnqueueTarget[]>();
+  const preparedTargets: PreparedEnqueueTarget[] = [];
 
   params.targets.forEach((target, index) => {
     const classified = classifyDeletionEnqueueTarget(target);
@@ -102,7 +102,7 @@ export async function enqueueUserDeletionTargets(params: {
       results[index] = { status: classified.kind, code: classified.code };
       return;
     }
-    const prepared: PreparedEnqueueTarget =
+    preparedTargets.push(
       classified.kind === 'ticket'
         ? {
             index,
@@ -119,14 +119,11 @@ export async function enqueueUserDeletionTargets(params: {
             email: classified.email,
             ticket: classified.ticket,
             pastedEmail: classified.pastedEmail,
-          };
-    const group = groups.get(prepared.canonicalKey);
-    if (group) {
-      group.push(prepared);
-    } else {
-      groups.set(prepared.canonicalKey, [prepared]);
-    }
+          }
+    );
   });
+
+  const groups = groupPreparedTargetsBySharedKey(preparedTargets);
 
   let failed = false;
   let firstError: unknown;
@@ -136,9 +133,10 @@ export async function enqueueUserDeletionTargets(params: {
       limit(async () => {
         if (failed) return;
         try {
-          let activeRequestId: string | null = null;
+          const activeRequestIds = new Map<string, string>();
           for (const item of group) {
             if (failed) return;
+            const activeRequestId = activeRequestIds.get(item.canonicalKey);
             if (activeRequestId) {
               results[item.index] = { status: 'already_active', requestId: activeRequestId };
               continue;
@@ -151,7 +149,7 @@ export async function enqueueUserDeletionTargets(params: {
               });
               results[item.index] = result;
               if (result.status === 'enqueued' || result.status === 'already_active') {
-                activeRequestId = result.requestId;
+                activeRequestIds.set(item.canonicalKey, result.requestId);
               }
               continue;
             }
@@ -165,7 +163,7 @@ export async function enqueueUserDeletionTargets(params: {
             });
             results[item.index] = outcome.result;
             if (outcome.matchesCanonicalTarget) {
-              activeRequestId = outcome.result.requestId;
+              activeRequestIds.set(item.canonicalKey, outcome.result.requestId);
             }
           }
         } catch (error) {
@@ -179,6 +177,61 @@ export async function enqueueUserDeletionTargets(params: {
   );
   if (failed) throw firstError;
   return results;
+}
+
+function groupPreparedTargetsBySharedKey(
+  items: PreparedEnqueueTarget[]
+): Map<number, PreparedEnqueueTarget[]> {
+  const parent = items.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (true) {
+      const next = parent[root];
+      if (next === undefined || next === root) break;
+      root = next;
+    }
+    let current = index;
+    while (true) {
+      const next = parent[current];
+      if (next === undefined || next === current) break;
+      parent[current] = root;
+      current = next;
+    }
+    return root;
+  };
+  const union = (left: number, right: number) => {
+    const leftRoot = find(left);
+    const rightRoot = find(right);
+    if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
+  };
+
+  const firstIndexByKey = new Map<string, number>();
+  items.forEach((item, index) => {
+    const keys = [item.canonicalKey];
+    if (item.kind === 'email' && item.ticket) {
+      keys.push(`ticket:${item.ticket.replace(/^#/, '')}`);
+    }
+    for (const key of keys) {
+      const firstIndex = firstIndexByKey.get(key);
+      if (firstIndex === undefined) {
+        firstIndexByKey.set(key, index);
+      } else {
+        union(firstIndex, index);
+      }
+    }
+  });
+
+  const groups = new Map<number, PreparedEnqueueTarget[]>();
+  items.forEach((item, index) => {
+    const root = find(index);
+    const group = groups.get(root);
+    if (group) {
+      group.push(item);
+    } else {
+      groups.set(root, [item]);
+    }
+  });
+  return groups;
 }
 
 type EmailTargetEnqueueOutcome =

@@ -1,6 +1,10 @@
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
+  STS_AUTO_ROUTING_ADMIN_READ,
+  STS_AUTO_ROUTING_ADMIN_WRITE,
+  STS_AUTO_ROUTING_CLASSIFY,
+  STS_AUTO_ROUTING_DECIDE,
   STS_ENVIRONMENTS,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_O11Y_ALERTING_READ,
@@ -425,6 +429,22 @@ describe('policy token grants', () => {
       })
     ).toThrow(
       `production: scope ${STS_O11Y_ALERTING_READ.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope].join(', ')}`
+    );
+    expectGrantThrow(
+      `scopes: ['${STS_AUTO_ROUTING_ADMIN_READ.scope}']\n`,
+      `scope ${STS_AUTO_ROUTING_ADMIN_READ.scope} may only be granted to workloads web`
+    );
+    expectGrantThrow(
+      `scopes: ['${STS_AUTO_ROUTING_ADMIN_WRITE.scope}']\n`,
+      `scope ${STS_AUTO_ROUTING_ADMIN_WRITE.scope} may only be granted to workloads web`
+    );
+    expectGrantThrow(
+      `scopes: ['${STS_AUTO_ROUTING_DECIDE.scope}']\n`,
+      `scope ${STS_AUTO_ROUTING_DECIDE.scope} may only be granted to workloads ai-gateway`
+    );
+    expectGrantThrow(
+      `scopes: ['${STS_AUTO_ROUTING_CLASSIFY.scope}']\n`,
+      `scope ${STS_AUTO_ROUTING_CLASSIFY.scope} may only be granted to workloads ai-gateway`
     );
   });
 
@@ -2664,10 +2684,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'notifications:internal.call': ['web'],
     'notifications:low-balance.dispatch': ['ai-gateway'],
     'kilo-chat:messages.post-as-user': ['cloudflare-webhook-agent-ingest', 'web'],
-    'auto-routing:admin.read': ['web'],
-    'auto-routing:admin.write': ['web'],
-    'auto-routing:decide': ['ai-gateway'],
-    'auto-routing:classify': ['ai-gateway'],
+    'auto-routing:admin.read': STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_READ.scope],
+    'auto-routing:admin.write': STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_WRITE.scope],
+    'auto-routing:decide': STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_DECIDE.scope],
+    'auto-routing:classify': STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_CLASSIFY.scope],
     'auto-routing-benchmark:admin.read': ['web'],
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],

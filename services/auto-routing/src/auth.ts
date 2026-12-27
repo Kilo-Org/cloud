@@ -9,6 +9,7 @@ import {
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
+  STS_SCOPE_WORKLOADS,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -42,13 +43,25 @@ export type RouteContract = { scope: string; workloads: readonly string[] };
 
 export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
   /** The web admin pages and the web routing-mode API read the classifier and routing settings. */
-  adminRead: { scope: STS_AUTO_ROUTING_ADMIN_READ.scope, workloads: ['web'] },
+  adminRead: {
+    scope: STS_AUTO_ROUTING_ADMIN_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_READ.scope],
+  },
   /** The same web routes change them. */
-  adminWrite: { scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope, workloads: ['web'] },
+  adminWrite: {
+    scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_WRITE.scope],
+  },
   /** The AI gateway's LLM proxy asks for a routing decision. */
-  decide: { scope: STS_AUTO_ROUTING_DECIDE.scope, workloads: ['ai-gateway'] },
+  decide: {
+    scope: STS_AUTO_ROUTING_DECIDE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_DECIDE.scope],
+  },
   /** The AI gateway asks for a manual request classification; a decide token does not reach it. */
-  classify: { scope: STS_AUTO_ROUTING_CLASSIFY.scope, workloads: ['ai-gateway'] },
+  classify: {
+    scope: STS_AUTO_ROUTING_CLASSIFY.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_CLASSIFY.scope],
+  },
 };
 
 /**

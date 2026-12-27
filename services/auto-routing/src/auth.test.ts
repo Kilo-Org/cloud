@@ -1,5 +1,5 @@
 import { AUTO_ROUTING_PRODUCTION_ORIGIN } from '@kilocode/auto-routing-contracts';
-import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_SCOPE_REGISTRY, STS_SCOPE_WORKLOADS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -423,6 +423,13 @@ describe('unregistered paths', () => {
 });
 
 describe('route table', () => {
+  it('derives every route family workloads from STS_SCOPE_WORKLOADS', () => {
+    for (const contract of Object.values(ROUTE_CONTRACTS)) {
+      expect(contract.workloads).toBe(
+        STS_SCOPE_WORKLOADS[contract.scope as keyof typeof STS_SCOPE_WORKLOADS]
+      );
+    }
+  });
   it('names every registered internal route, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [

@@ -72,7 +72,10 @@ export function staffStepUpPolicy(scope: string): {
   expectedPurpose: StaffStepUpPurpose | null;
 } {
   const required = utsScopeEntry(scope)?.stepUp === true;
-  return { required, expectedPurpose: required ? staffStepUpPurposeForScope(scope) : null };
+  return {
+    required,
+    expectedPurpose: required ? (STAFF_STEP_UP_PURPOSE_BY_SCOPE.get(scope) ?? null) : null,
+  };
 }
 
 /** Whether a value is one of the allowlisted staff step-up purpose strings. */

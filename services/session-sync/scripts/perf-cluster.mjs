@@ -4,7 +4,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { fileURLToPath } from 'node:url';
-import { assertGenerator, checkWatchdog, credentialFreeEnvironment } from './perf-identity.mjs';
+import {
+  assertGenerator,
+  checkWatchdog,
+  credentialFreeEnvironment,
+  runIDPattern,
+} from './perf-identity.mjs';
 import {
   finalizeClusterResult,
   maxShardIndex,
@@ -23,7 +28,7 @@ const nodeSchema = z.strictObject({
 });
 const schema = z.strictObject({
   version: z.literal(1),
-  runID: z.string().regex(/^[a-z0-9-]{3,48}$/),
+  runID: z.string().regex(runIDPattern),
   mode: z.enum(['local', 'cloud']).default('cloud'),
   operatorManifest: z.string().optional(),
   nodes: z.array(nodeSchema).min(1).max(4),

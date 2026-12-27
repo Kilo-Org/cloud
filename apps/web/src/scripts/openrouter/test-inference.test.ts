@@ -4,7 +4,7 @@ jest.mock('@/scripts/lib/auth', () => ({
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: jest.fn(),
-  TOKEN_EXPIRY: { oneHour: '1h' },
+  TOKEN_EXPIRY: { oneHour: 3600 },
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({

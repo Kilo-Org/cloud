@@ -10,7 +10,7 @@ import {
   worktreeFileRecordSchema,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { z } from 'zod';
-import { canonicalOrganizationUuidSchema } from './organization-id.js';
+import { canonicalOrganizationUuidSchema } from './organization-id';
 
 const workspaceScopedInputFields = {
   workspaceId: cloudAgentWorktreeIdSchema,

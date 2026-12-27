@@ -56,6 +56,10 @@ export {
   REMEDIATION_CANCEL_ROUTE_PATH,
   REMEDIATION_CANCEL_SCHEMA_VERSION,
   RemediationCancellationResponseSchema,
+  SecurityReviewOwnerSchema,
+  isOrgSecurityOwner,
+  isUserSecurityOwner,
+  toSecurityAgentCommandOwner,
 } from './security-auto-analysis-contracts';
 export type {
   ApplyAutoRemediationCommand,
@@ -69,7 +73,21 @@ export type {
   ManualRemediationStartResponse,
   ManualRemediationStartSuccessResponse,
   RemediationCancellationResponse,
+  SecurityReviewOwner,
+  SecurityReviewOwnerInput,
 } from './security-auto-analysis-contracts';
+export {
+  EXTRACTION_SERVICE_USER_AGENT,
+  EXTRACTION_SERVICE_VERSION,
+  EXTRACTION_SYSTEM_PROMPT,
+  EXTRACTION_TOOL_NAME,
+  ExtractionResultSchema,
+  SUBMIT_EXTRACTION_TOOL,
+  buildExtractionPrompt,
+  createFallbackExtraction,
+  parseExtractionResult,
+} from './security-finding-extraction';
+export type { ExtractionFindingInput, ExtractionResult } from './security-finding-extraction';
 export {
   SUBMIT_TRIAGE_TOOL,
   TRIAGE_SERVICE_USER_AGENT,

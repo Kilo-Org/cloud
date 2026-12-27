@@ -14,9 +14,6 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { NOTIFICATION_HISTORY_RETENTION_MS } from '@kilocode/notifications';
 import { sql } from 'drizzle-orm';
 
-/** The daily trigger that owns the prune; `wrangler.jsonc` declares it. */
-export const NOTIFICATION_HISTORY_PRUNE_CRON = '41 3 * * *';
-
 const PRUNE_BATCH_SIZE = 1000;
 /**
  * Cap on batches per run. A first run against a long-ignored table could hold

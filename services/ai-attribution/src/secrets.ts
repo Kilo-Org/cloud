@@ -5,6 +5,7 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -12,10 +13,7 @@ import {
  * kilo-ai-attribution.yaml grants it. `AI_ATTRIBUTION_ADMIN_SECRET` has no production reader, so
  * the policy does not grant it; only the development Secrets Store binding serves it.
  */
-const BINDINGS = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET',
-} as const;
+const BINDINGS = WORKER_SECRET_CONTRACTS['kilo-ai-attribution'].bindings;
 
 export type AiAttributionSecretName = keyof typeof BINDINGS;
 

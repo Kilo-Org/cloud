@@ -39,10 +39,7 @@ import {
 } from '../services/cloud-agent-worktree-scope';
 import { getSessionExport } from '../services/session-export';
 import { resolveAccessibleKiloSession } from '../services/session-access';
-import {
-  checkLegacyOrganizationSso,
-  type LegacyOrganizationSsoOutcome,
-} from '../services/legacy-organization-sso';
+import { checkLegacyOrganizationSso } from '../services/legacy-organization-sso';
 import {
   readCommittedSessionRetirement,
   sessionRetirementForCreation,
@@ -51,6 +48,10 @@ import { applyReportedSessionTitle, reportSessionTitleSchema } from '../services
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
 import type { ApiContext } from './api';
+import {
+  enforceLegacyOrganizationSso,
+  readLegacyOrganizationSsoRequest,
+} from './legacy-organization-sso';
 
 const createScopedSessionSchema = z
   .object({
@@ -65,39 +66,6 @@ type ScopedCreateBody = z.infer<typeof createScopedSessionSchema>;
 
 export const cloudAgentSessionScopeApi = new Hono<ApiContext>();
 
-type LegacyOrganizationSsoRequest = {
-  legacyInteractive?: boolean;
-  legacyOrganizationId?: string;
-  legacySsoOrganizationId?: string;
-};
-
-function readLegacyOrganizationSsoRequest(c: Context<ApiContext>): LegacyOrganizationSsoRequest {
-  const legacyInteractive = c.get('legacyInteractive');
-  const legacyOrganizationId = c.get('legacyOrganizationId');
-  const legacySsoOrganizationId = c.get('legacySsoOrganizationId');
-  return {
-    ...(legacyInteractive !== undefined && { legacyInteractive }),
-    ...(legacyOrganizationId !== undefined && { legacyOrganizationId }),
-    ...(legacySsoOrganizationId !== undefined && { legacySsoOrganizationId }),
-  };
-}
-
-function legacySsoScopeRefusal(
-  c: Context<ApiContext>,
-  outcome: LegacyOrganizationSsoOutcome
-): Response | null {
-  if (outcome === 'admitted') return null;
-  if (outcome === 'sso_required') {
-    return c.json({ success: false, error: 'sso_required' }, 403, {
-      'cache-control': 'no-store',
-    });
-  }
-  return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-    'cache-control': 'no-store',
-    'retry-after': '5',
-  });
-}
-
 function legacyOrganizationScopeRefusal(
   c: Context<ApiContext>,
   assertedOrganizationId: string | null
@@ -111,19 +79,6 @@ function legacyOrganizationScopeRefusal(
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
   return null;
-}
-
-async function checkLegacyScopeOrganizationSso(
-  c: Context<ApiContext>,
-  organizationId: string | null | undefined
-): Promise<Response | null> {
-  const outcome = await checkLegacyOrganizationSso({
-    connectionString: c.env.HYPERDRIVE.connectionString,
-    kiloUserId: c.get('user_id'),
-    organizationId,
-    ...readLegacyOrganizationSsoRequest(c),
-  });
-  return legacySsoScopeRefusal(c, outcome);
 }
 
 type ScopedRequestAssertion =
@@ -787,7 +742,7 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  const ssoRefusal = await checkLegacyScopeOrganizationSso(c, accessibleSession.organizationId);
+  const ssoRefusal = await enforceLegacyOrganizationSso(c, accessibleSession.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
   const result = await handleDirectIngestRequest({
@@ -879,7 +834,7 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   if (resolution.kind !== 'ok') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  const ssoRefusal = await checkLegacyScopeOrganizationSso(c, assertion.organizationId);
+  const ssoRefusal = await enforceLegacyOrganizationSso(c, assertion.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
   const result = await handleDirectIngestRequest({
@@ -947,7 +902,7 @@ cloudAgentSessionScopeApi.get('/session/:sessionId/export', async c => {
   if (resolution.kind !== 'ok') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  const ssoRefusal = await checkLegacyScopeOrganizationSso(c, assertion.data.organizationId);
+  const ssoRefusal = await enforceLegacyOrganizationSso(c, assertion.data.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
   const exported = await getSessionExport(c.env, sessionId.data, kiloUserId, {
@@ -1013,7 +968,7 @@ cloudAgentSessionScopeApi.post(
     if (resolution.kind !== 'ok') {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
-    const ssoRefusal = await checkLegacyScopeOrganizationSso(c, assertion.data.organizationId);
+    const ssoRefusal = await enforceLegacyOrganizationSso(c, assertion.data.organizationId);
     if (ssoRefusal) return ssoRefusal;
 
     const scope = and(

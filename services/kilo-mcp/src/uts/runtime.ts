@@ -6,14 +6,13 @@ import {
 } from '@kilocode/service-token-client';
 import {
   KILO_MCP_AUDIENCE,
-  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ENDPOINTS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsEnvironmentSchema,
   feedReaderSources,
   resourceOriginOf,
+  utsGrantScopesForAudience,
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
@@ -145,11 +144,9 @@ export function utsMetadata(request: Request, env: McpUtsEnv): Response {
     resource_name: 'Kilo MCP',
     resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
     authorization_servers: [config.issuer],
-    scopes_supported: [
-      KILO_MCP_CATALOG_READ_SCOPE,
-      KILO_MCP_CATALOG_INVOKE_SCOPE,
-      ...(usesOrgPendingInteractions(env) ? [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE] : []),
-    ],
+    scopes_supported: utsGrantScopesForAudience(KILO_MCP_AUDIENCE, {
+      mcpOrgPendingInteractions: usesOrgPendingInteractions(env),
+    }),
     bearer_methods_supported: ['header'],
   });
   return new Response(request.method === 'HEAD' ? null : body, {

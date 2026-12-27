@@ -2,6 +2,7 @@ import {
   MANAGER_LOGIN_PATH,
   MANAGER_PRODUCTION_BASE_URL,
   ManagerLoginResponseSchema,
+  normalizeManagerBaseUrl,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -793,7 +794,7 @@ export async function exchangeInfisicalOidcToken(
   }
   if (jwt.trim() === '') throw new InfisicalAuditAuthError('oidc_token_empty');
 
-  const url = `${baseUrl.replace(/\/+$/, '')}${INFISICAL_JWT_AUTH_LOGIN_PATH}`;
+  const url = `${normalizeManagerBaseUrl(baseUrl)}${INFISICAL_JWT_AUTH_LOGIN_PATH}`;
   try {
     return await timedFetch(
       http,

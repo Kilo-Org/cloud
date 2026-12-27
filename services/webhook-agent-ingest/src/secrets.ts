@@ -9,6 +9,7 @@ import {
   type BundleBinding,
 } from '@kilocode/secrets-client';
 import type * as WorkerdModule from 'cloudflare:workers';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import { resError } from '@kilocode/worker-utils';
 import { logger } from './util/logger';
 
@@ -20,13 +21,15 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
 );
 
 /**
- * The three names the reader knows. `INTERNAL_API_SECRET` serves only the `development` legacy
- * control API from its own Secrets Store binding: production authenticates that API with a scoped
- * STS token (#13809), so the policy grants the other two. Each name is its Secrets Store binding
- * and its manager and STS bundle name. STS resolves a name from
- * `/workloads/cloudflare-webhook-agent-ingest` first, then `/shared` (design 4.2).
+ * Every secret this Worker reads, by its STS lookup name mapped to the binding `development` reads.
+ * `INTERNAL_API_SECRET` serves only the `development` legacy control API from its own Secrets
+ * Store binding: production authenticates that API with a scoped STS token (#13809), so the policy
+ * grants the other two. STS resolves a name from `/workloads/cloudflare-webhook-agent-ingest`
+ * first, then `/shared` (design 4.2).
  */
-export type WebhookSecretName = 'INTERNAL_API_SECRET' | 'CALLBACK_TOKEN_SECRET' | 'NEXTAUTH_SECRET';
+const BINDINGS = WORKER_SECRET_CONTRACTS['cloudflare-webhook-agent-ingest'].bindings;
+
+export type WebhookSecretName = keyof typeof BINDINGS;
 
 /** Where a secret is read: the STS bundle, or the Worker's own bindings. */
 export type WebhookSecretsSource = 'secrets-store' | 'sts';
@@ -80,9 +83,8 @@ const UNSUPPORTED_ENVIRONMENT: StsReadResult = { ok: false, reason: 'unsupported
  * Production callback credentials share one `/shared` row with `web` and the Code Review Worker.
  * The canonical row is preferred; the legacy name is read only as a rollout fallback.
  */
-const CANONICAL_STS_NAMES: Partial<Record<WebhookSecretName, string>> = {
-  CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-};
+const CANONICAL_STS_NAMES: Partial<Record<WebhookSecretName, string>> =
+  WORKER_SECRET_CONTRACTS['cloudflare-webhook-agent-ingest'].canonicalStsNames;
 
 const stsReadMarker = createStsSourceReadMarker(() =>
   logger.info('Webhook secret source read succeeded', { source: 'sts' })

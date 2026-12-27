@@ -320,11 +320,12 @@ export function register(
     }
     assertHostedProducer(meta, producer, 'register');
     if (meta.source_id === null) {
+      const next = { ...meta, source_id: sourceID, last_activity_at: now, updated_at: now };
       db.update(session)
-        .set({ source_id: sourceID, last_activity_at: now })
+        .set({ source_id: sourceID, last_activity_at: now, updated_at: now })
         .where(eq(session.key, KEY))
         .run();
-      return { created: false, state: toState(db, { ...meta, source_id: sourceID }) };
+      return { created: false, state: toState(db, next) };
     }
     if (meta.source_id !== sourceID) {
       raise('source_conflict', 'The session is bound to another source');

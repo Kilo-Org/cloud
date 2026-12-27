@@ -61,6 +61,7 @@ import {
   CancelRemediationRequestSchema,
   ManualRemediationStartRequestSchema,
   resolveSecurityAgentModels,
+  toSecurityAgentCommandOwner,
   type ApplyAutoRemediationCommand,
   type CancelRemediationRequest,
   type ManualRemediationStartRequest,
@@ -245,12 +246,6 @@ type ApplyAutoRemediationCommandResult = {
   scanLimit: number;
   truncated: boolean;
 };
-
-function commandOwner(owner: ManualRemediationStartRequest['owner']): QueueOwner {
-  return owner.organizationId
-    ? { type: 'org', id: owner.organizationId }
-    : { type: 'user', id: owner.userId ?? '' };
-}
 
 function parseIntegrationRepositories(value: unknown): IntegrationRepository[] {
   const rawRepositories: unknown[] = Array.isArray(value) ? value : [];
@@ -2713,7 +2708,7 @@ export async function startManualRemediation(params: {
   ctx?: ExecutionContext;
 }): Promise<AdmissionResult> {
   const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
-  const owner = commandOwner(params.request.owner);
+  const owner = toSecurityAgentCommandOwner(params.request.owner);
   const actor = await getAnalysisActorById(db, params.request.actorUserId);
   if (!actor) {
     return rejectRemediationAdmission({
@@ -3054,7 +3049,7 @@ export async function cancelRemediation(params: {
   ctx?: ExecutionContext;
 }): Promise<{ success: true; status: 'cancelled' | 'cancellation_requested' }> {
   const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
-  const owner = commandOwner(params.request.owner);
+  const owner = toSecurityAgentCommandOwner(params.request.owner);
   const actor = await getAnalysisActorById(db, params.request.actorUserId);
   if (!actor) throw new Error('Remediation actor unavailable');
   const auditActor = toSecurityFindingAuditHumanActor(actor);

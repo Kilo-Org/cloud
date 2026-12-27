@@ -12,6 +12,12 @@ import {
 } from '@kilocode/notifications';
 
 import type { UserNotificationPreferences } from './cloud-agent-session-push';
+import {
+  DISPATCH_ERROR_MESSAGES,
+  DISPATCH_ERROR_PREFIXES,
+  formatAcceptedBookkeepingFailedError,
+  formatExpoTicketRejectedError,
+} from './dispatch-error';
 import { dispatchInternalPushCore, type InternalDispatchDeps } from './internal-dispatch-push';
 import {
   AGENT_BRIEFING_PUSH_IDEMPOTENCY_TTL_MS,
@@ -19,6 +25,30 @@ import {
   pushIdempotencyStorageKey,
   pushIdempotencyTtlMs,
 } from './push-idempotency';
+
+describe('dispatch error wire contract', () => {
+  it('pins the shared message strings to their deployed wire values', () => {
+    expect(DISPATCH_ERROR_PREFIXES).toEqual({
+      expoTicketRejected: 'Expo rejected',
+      acceptedBookkeepingFailed: 'Accepted push bookkeeping failed',
+    });
+    expect(DISPATCH_ERROR_MESSAGES).toEqual({
+      briefingEligibilityReadFailed: 'Briefing eligibility read failed',
+      unclassifiedTicketOutcome: 'Expo returned no classified push ticket outcomes',
+    });
+  });
+
+  it('formats ticket rejection errors with singular and plural counts', () => {
+    expect(formatExpoTicketRejectedError(1)).toBe('Expo rejected 1 push ticket');
+    expect(formatExpoTicketRejectedError(2)).toBe('Expo rejected 2 push tickets');
+  });
+
+  it('formats accepted bookkeeping failures with the diagnostic suffix', () => {
+    expect(formatAcceptedBookkeepingFailedError('connection reset')).toBe(
+      'Accepted push bookkeeping failed: connection reset'
+    );
+  });
+});
 
 const ALL_ON: UserNotificationPreferences = {
   agentPushEnabled: true,
@@ -525,6 +555,10 @@ describe('dispatchInternalPushCore', () => {
 
   it.each([
     { error: 'Expo rejected 1 push ticket', expectedReason: 'expo_ticket_rejected' },
+    {
+      error: 'Briefing eligibility read failed',
+      expectedReason: 'eligibility_read_failed',
+    },
     {
       error: 'Accepted push bookkeeping failed: connection reset',
       expectedReason: 'delivery_bookkeeping_failed',

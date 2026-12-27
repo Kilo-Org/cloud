@@ -16,6 +16,7 @@ import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
+import { classifyDispatchError } from './dispatch-error';
 import { agentBriefingIdempotencyKey } from './push-idempotency';
 
 type RecipientDOStub = {
@@ -213,22 +214,6 @@ function mapOutcome(kind: DispatchPushOutcome['kind']): PerRecipientResult['outc
     return 'failed';
   }
   return kind;
-}
-
-/**
- * Reduce a DO failure message to a stable, content-free classification. The
- * raw message can carry upstream detail (an Expo response excerpt, a database
- * error string) that must not cross into client logs or Sentry; the token is
- * what the dispatch client aggregates and alerts on.
- */
-function classifyDispatchError(error: string): string {
-  if (error.startsWith('Expo rejected')) return 'expo_ticket_rejected';
-  if (error === 'Briefing eligibility read failed') return 'eligibility_read_failed';
-  if (error.startsWith('Accepted push bookkeeping failed')) return 'delivery_bookkeeping_failed';
-  if (error === 'Expo returned no classified push ticket outcomes') {
-    return 'unclassified_ticket_outcome';
-  }
-  return 'send_failed';
 }
 
 /**

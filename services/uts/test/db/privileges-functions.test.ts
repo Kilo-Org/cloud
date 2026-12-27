@@ -96,6 +96,7 @@ describe('functions', () => {
       'uts.check_worktree_retirement_binding()',
       'uts.clear_credential_recovery(text,text,uuid,bigint,text,text)',
       'uts.clear_deleted_pending_mailbox_move()',
+      'uts.clear_kept_bot_key_on_reflag()',
       'uts.deny_bot_runtime_reopening()',
       'uts.deny_live_bot_runtime_delete()',
       'uts.deny_live_workspace_grant_delete()',

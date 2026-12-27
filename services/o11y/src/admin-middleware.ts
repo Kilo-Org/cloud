@@ -1,4 +1,6 @@
 import {
+  O11Y_LOCAL_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
@@ -63,10 +65,8 @@ const ADMIN_ROUTE_LABELS: Readonly<Record<AdminRoute, string>> = {
  * production, so development names the local Worker, on loopback.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
-  production: 'https://o11y.kiloapps.io',
+  production: O11Y_PRODUCTION_ORIGIN,
 };
-
-const LOCAL_ORIGIN = 'http://localhost:8829';
 
 /** The receiver contract of one admin route family; the label is the observation label. */
 function receiverRoute(route: AdminRoute): InternalRouteContract {
@@ -108,7 +108,7 @@ function createReceiver() {
     audience: O11Y_STS_AUDIENCE,
     routes: RECEIVER_ROUTES,
     resourceOrigins: RESOURCE_ORIGINS,
-    localOrigin: LOCAL_ORIGIN,
+    localOrigin: O11Y_LOCAL_ORIGIN,
   });
 }
 

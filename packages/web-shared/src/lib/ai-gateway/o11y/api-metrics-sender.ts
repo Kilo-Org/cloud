@@ -1,4 +1,9 @@
-import type { StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  O11Y_LOCAL_HOST,
+  O11Y_LOCAL_PORT,
+  O11Y_PRODUCTION_ORIGIN,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 
@@ -19,10 +24,10 @@ export function o11yStsOriginOf(
   environment: O11yStsEnvironment,
   runtime: VercelRuntime
 ): string | null {
-  if (environment === 'production') return 'https://o11y.kiloapps.io';
+  if (environment === 'production') return O11Y_PRODUCTION_ORIGIN;
   const offset = Number(runtime.KILO_PORT_OFFSET ?? 0);
   return Number.isInteger(offset) && offset >= 0 && offset <= 5000
-    ? `http://localhost:${8829 + offset}`
+    ? `http://${O11Y_LOCAL_HOST}:${O11Y_LOCAL_PORT + offset}`
     : null;
 }
 

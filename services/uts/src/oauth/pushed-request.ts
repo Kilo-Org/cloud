@@ -2,7 +2,7 @@ import { UTS_PAR_EXPIRES_IN_SECONDS, UTS_PAR_REQUEST_URI_PREFIX } from '@kilocod
 import type { JtiUse } from '../bff/client-auth';
 import type { GrantsAccess } from '../grants/store';
 import { anonymousWriter } from '../signin/network';
-import { randomCredential, sha256 } from '../token/credentials';
+import { isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import { type Window, windowRetryAfter } from '../windows';
 import { classifyFailure } from './errors';
 
@@ -35,7 +35,6 @@ export const MAX_PUSHED_PARAMS_LENGTH = 3072;
 const RESOLUTIONS_PER_NETWORK = 60;
 const resolutionWindows = new Map<string, Window>();
 
-const OPAQUE_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const pushWindows = new Map<string, Window>();
 
 export function isPushedRequestUri(value: string): boolean {
@@ -113,7 +112,7 @@ export async function resolvePushedRequest(
 ): Promise<PushedRequestResolution> {
   if (!isPushedRequestUri(requestUri)) return { status: 'refused' };
   const suffix = requestUri.slice(UTS_PAR_REQUEST_URI_PREFIX.length);
-  if (!OPAQUE_ID_PATTERN.test(suffix)) return { status: 'refused' };
+  if (!isRandomCredential(suffix)) return { status: 'refused' };
 
   const retryAfterSeconds = windowRetryAfter(
     resolutionWindows,

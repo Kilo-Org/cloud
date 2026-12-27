@@ -352,10 +352,10 @@ async function readRawInputs(
   }
 
   if (request.body === null) return { success: true, value: undefined };
-  const bytes = await readBoundedRequestBodyBytes(request, TRPC_MAX_BODY_BYTES);
-  if (bytes === undefined) return { success: false };
-  if (bytes.byteLength === 0) return { success: true, value: undefined };
   try {
+    const bytes = await readBoundedRequestBodyBytes(request, TRPC_MAX_BODY_BYTES);
+    if (bytes === undefined) return { success: false };
+    if (bytes.byteLength === 0) return { success: true, value: undefined };
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
     return { success: true, value: JSON.parse(text) };
   } catch {

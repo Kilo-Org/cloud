@@ -539,6 +539,78 @@ describe('the /v1 PAT lookup diagnostics', () => {
     expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('not-json-private-body');
   });
 
+  it('attributes a missing response body distinctly from invalid_json', async () => {
+    const { env: targetEnv } = lookupEnv();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 200 }))
+    );
+    const logs = capturePatLookupDiagnostics();
+
+    await expect(
+      authenticateV1(targetEnv, patRequest('203.0.113.52'), 'GET /v1/me')
+    ).rejects.toMatchObject({ status: 503 });
+
+    const events = logs.events();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        reason: 'response_body_missing',
+        httpStatus: 200,
+        aborted: false,
+      })
+    );
+    expect(events.some(event => event.reason === 'invalid_json')).toBe(false);
+    expect(events.some(event => event.reason === 'body_cancel_failed')).toBe(false);
+  });
+
+  it('attributes oversized response bodies distinctly from invalid_json', async () => {
+    const { env: targetEnv } = lookupEnv();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array(64 * 1024 + 1), { status: 200 }))
+    );
+    const logs = capturePatLookupDiagnostics();
+
+    await expect(
+      authenticateV1(targetEnv, patRequest('203.0.113.53'), 'GET /v1/me')
+    ).rejects.toMatchObject({ status: 503 });
+
+    const events = logs.events();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        reason: 'response_body_too_large',
+        httpStatus: 200,
+        aborted: false,
+      })
+    );
+    expect(events.some(event => event.reason === 'invalid_json')).toBe(false);
+    expect(events.some(event => event.reason === 'body_cancel_failed')).toBe(false);
+  });
+
+  it('attributes non-UTF-8 response bodies distinctly from invalid_json', async () => {
+    const { env: targetEnv } = lookupEnv();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0xff]), { status: 200 }))
+    );
+    const logs = capturePatLookupDiagnostics();
+
+    await expect(
+      authenticateV1(targetEnv, patRequest('203.0.113.54'), 'GET /v1/me')
+    ).rejects.toMatchObject({ status: 503 });
+
+    const events = logs.events();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        reason: 'response_body_invalid_utf8',
+        httpStatus: 200,
+        aborted: false,
+      })
+    );
+    expect(events.some(event => event.reason === 'invalid_json')).toBe(false);
+    expect(events.some(event => event.reason === 'body_cancel_failed')).toBe(false);
+  });
+
   it('attributes mid-body transport failures as transport_error', async () => {
     const { env: targetEnv } = lookupEnv();
     vi.stubGlobal(
@@ -568,6 +640,7 @@ describe('the /v1 PAT lookup diagnostics', () => {
       })
     );
     expect(events.some(event => event.reason === 'invalid_json')).toBe(false);
+    expect(events.some(event => event.reason === 'body_cancel_failed')).toBe(false);
     expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain(
       'private_body_transport_detail'
     );

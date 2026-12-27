@@ -1481,6 +1481,35 @@ describe('balance-validation', () => {
         message: 'Invalid request body',
       });
     });
+
+    it('rejects a disturbed POST body instead of throwing', async () => {
+      const request = new Request('https://worker.test/trpc/start', {
+        method: 'POST',
+        body: '{}',
+      });
+      await request.text();
+
+      await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+        success: false,
+        message: 'Invalid request body',
+      });
+    });
+
+    it('rejects a locked POST body instead of throwing', async () => {
+      const request = new Request('https://worker.test/trpc/start', {
+        method: 'POST',
+        body: '{}',
+      });
+      const reader = request.body!.getReader();
+      try {
+        await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+          success: false,
+          message: 'Invalid request body',
+        });
+      } finally {
+        reader.releaseLock();
+      }
+    });
   });
 
   describe('extractBalanceRequestScope', () => {

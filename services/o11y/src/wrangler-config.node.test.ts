@@ -1,9 +1,11 @@
 import { fileURLToPath } from 'node:url';
 import { O11Y_LOCAL_PORT, O11Y_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
-import { unstable_readConfig } from 'wrangler';
+import { experimental_readRawConfig, unstable_readConfig } from 'wrangler';
+import { z } from 'zod';
 
-// Resolves the effective config Wrangler deploys rather than the raw file.
+// Resolves the deploy config's routes and the raw checked-in local port so both stay aligned
+// with the shared o11y origins.
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
 describe('o11y wrangler.jsonc', () => {
@@ -23,7 +25,9 @@ describe('o11y wrangler.jsonc', () => {
   });
 
   it('serves local development on the shared o11y port', () => {
-    const production = unstable_readConfig({ config });
-    expect(production.dev?.port).toBe(O11Y_LOCAL_PORT);
+    const { dev } = z
+      .looseObject({ dev: z.looseObject({ port: z.number() }) })
+      .parse(experimental_readRawConfig({ config }).rawConfig);
+    expect(dev.port).toBe(O11Y_LOCAL_PORT);
   });
 });

@@ -71,6 +71,11 @@ const mockGetSessionUsageFromBilling = jest.fn() as jest.MockedFunction<
 const mockUpdateCodeReviewAttemptForCallback = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.updateCodeReviewAttemptForCallback
 >;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockTransitionCodeReviewCallback = jest.fn<any>();
+const mockResolveCodeReviewCallbackAttempt = jest.fn() as jest.MockedFunction<
+  typeof codeReviewsDbModule.resolveCodeReviewCallbackAttempt
+>;
 const mockGetLatestCodeReviewAttempt = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.getLatestCodeReviewAttempt
 >;
@@ -227,6 +232,8 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   backfillCodeReviewUsage: mockBackfillCodeReviewUsage,
   getSessionUsageFromBilling: mockGetSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback: mockUpdateCodeReviewAttemptForCallback,
+  transitionCodeReviewCallback: mockTransitionCodeReviewCallback,
+  resolveCodeReviewCallbackAttempt: mockResolveCodeReviewCallbackAttempt,
   getLatestCodeReviewAttempt: mockGetLatestCodeReviewAttempt,
   getCodeReviewAttemptForReview: mockGetCodeReviewAttemptForReview,
   listCodeReviewAttempts: mockListCodeReviewAttempts,
@@ -647,6 +654,101 @@ beforeEach(async () => {
       terminal_reason: params.terminalReason ?? null,
     })
   );
+  mockResolveCodeReviewCallbackAttempt.mockImplementation(async params => {
+    const latestAttempt = await mockGetLatestCodeReviewAttempt(params.codeReviewId);
+    const attempt = params.attemptId
+      ? ((await mockGetCodeReviewAttemptForReview(params.codeReviewId, params.attemptId)) ??
+        latestAttempt)
+      : latestAttempt;
+    return {
+      attempt,
+      latestAttempt,
+      shouldCreate: !attempt,
+      shouldUpdate: !!attempt && !['completed', 'failed', 'cancelled'].includes(attempt.status),
+    };
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  mockTransitionCodeReviewCallback.mockImplementation(async (params: any) => {
+    if (params.skipAttemptGuards) {
+      const updateResult = await mockUpdateCodeReviewStatusIfNonTerminal(
+        params.codeReviewId,
+        params.status,
+        params.reviewUpdates
+      );
+      if (!updateResult?.updated) {
+        return { outcome: 'cas-lost', review: null, attempt: params.verifiedAttempt ?? null };
+      }
+      return {
+        outcome: 'applied',
+        attempt: params.verifiedAttempt ?? null,
+        committedUsage: updateResult.committedUsage,
+      };
+    }
+    const attempt = await mockUpdateCodeReviewAttemptForCallback({
+      codeReviewId: params.codeReviewId,
+      attemptId: params.attemptId,
+      verifiedAttempt: params.verifiedAttempt,
+      status: params.status,
+      sessionId: params.sessionId,
+      cliSessionId: params.cliSessionId,
+      executionId: params.executionId,
+      errorMessage: params.errorMessage,
+      terminalReason: params.terminalReason,
+      startedAt: params.startedAt,
+      completedAt: params.completedAt,
+    });
+    if (params.status !== 'running' && attempt.status !== params.status) {
+      return { outcome: 'terminal-attempt', attempt };
+    }
+    const latestAttempt = await mockGetLatestCodeReviewAttempt(params.codeReviewId);
+    if (latestAttempt && attempt.id !== latestAttempt.id) {
+      return { outcome: 'stale-attempt', attempt, latestAttempt };
+    }
+    const lastReviewResult = mockGetCodeReviewById.mock.results.at(-1);
+    const currentReview =
+      lastReviewResult?.type === 'return'
+        ? await (lastReviewResult.value as Promise<CloudAgentCodeReview | null>)
+        : null;
+    if (
+      currentReview &&
+      (currentReview.status === 'completed' ||
+        currentReview.status === 'failed' ||
+        currentReview.status === 'cancelled')
+    ) {
+      return { outcome: 'review-terminal', review: currentReview, attempt };
+    }
+    const updatesLatestAttemptSession =
+      !!params.sessionId &&
+      latestAttempt?.id === attempt.id &&
+      attempt.session_id === params.sessionId;
+    if (
+      params.sessionId &&
+      currentReview?.session_id &&
+      params.sessionId !== currentReview.session_id &&
+      !updatesLatestAttemptSession
+    ) {
+      return { outcome: 'stale-session', review: currentReview, attempt };
+    }
+    const councilResult = params.resolveCouncilResult
+      ? params.resolveCouncilResult()
+      : params.councilResult;
+    if (councilResult) {
+      await mockSetCodeReviewCouncilResult(params.codeReviewId, councilResult);
+    }
+    const updateResult = await mockUpdateCodeReviewStatusIfNonTerminal(
+      params.codeReviewId,
+      params.status,
+      params.reviewUpdates
+    );
+    if (!updateResult?.updated) {
+      return { outcome: 'cas-lost', review: currentReview, attempt };
+    }
+    return {
+      outcome: 'applied',
+      attempt,
+      committedUsage: updateResult.committedUsage,
+    };
+  });
   mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
   mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
   mockListCodeReviewAttempts.mockResolvedValue([makeAttempt()]);
@@ -2421,6 +2523,18 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           cliSessionId: 'ses_current',
         }),
         makeParams(REVIEW_ID)
+      );
+      expect(mockTransitionCodeReviewCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          status: 'running',
+          sessionId: 'agent-current',
+          cliSessionId: 'ses_current',
+          reviewUpdates: expect.objectContaining({
+            sessionId: 'agent-current',
+            cliSessionId: 'ses_current',
+          }),
+        })
       );
 
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
@@ -4422,6 +4536,21 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           session_id: 'agent-new',
         })
       );
+      mockResolveCodeReviewCallbackAttempt.mockResolvedValue({
+        attempt: makeAttempt({
+          id: '00000000-0000-0000-0000-000000000301',
+          status: 'failed',
+          session_id: 'agent-old',
+        }),
+        latestAttempt: makeAttempt({
+          id: '00000000-0000-0000-0000-000000000302',
+          attempt_number: 2,
+          status: 'running',
+          session_id: 'agent-new',
+        }),
+        shouldCreate: false,
+        shouldUpdate: false,
+      });
 
       const response = await POST(
         makeRequest({
@@ -4505,9 +4634,18 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
     it('returns without a parent update or provider side effects when a failed callback hits a terminal attempt', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
-      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
-        makeAttempt({ id: '00000000-0000-0000-0000-000000000311', status: 'cancelled' })
-      );
+      const terminalAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000311',
+        status: 'cancelled',
+      });
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(terminalAttempt);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(terminalAttempt);
+      mockResolveCodeReviewCallbackAttempt.mockResolvedValue({
+        attempt: terminalAttempt,
+        latestAttempt: terminalAttempt,
+        shouldCreate: false,
+        shouldUpdate: false,
+      });
 
       const response = await POST(
         makeRequest({
@@ -4531,6 +4669,49 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockAddReactionToPR).not.toHaveBeenCalled();
       expect(mockAddReactionToMR).not.toHaveBeenCalled();
       expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+    });
+
+    it('returns the terminal response without a second transition when a callback loses to a terminal review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
+      mockTransitionCodeReviewCallback.mockResolvedValueOnce({
+        outcome: 'review-terminal',
+        review: makeReview({ status: 'completed', terminal_reason: null }),
+        attempt: null,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Review already in terminal state',
+        currentStatus: 'completed',
+      });
+      expect(mockTransitionCodeReviewCallback).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips council computation when a completed callback is stale', async () => {
+      const reviewId = REVIEW_ID;
+      const councilReview = makeReview({
+        id: reviewId,
+        status: 'running',
+        review_type: 'council',
+      });
+      mockGetCodeReviewById.mockResolvedValue(councilReview);
+      mockTransitionCodeReviewCallback.mockResolvedValueOnce({
+        outcome: 'stale-attempt',
+        attempt: makeAttempt({ id: '00000000-0000-0000-0000-000000000777', status: 'failed' }),
+        latestAttempt: makeAttempt({ id: '00000000-0000-0000-0000-000000000778' }),
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(reviewId));
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Stale callback from superseded attempt',
+      });
+      expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
     });
 
     it('keeps normal handling when a running callback reads back a terminal attempt', async () => {

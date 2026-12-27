@@ -215,17 +215,47 @@ export function providerPublishingCondition() {
   return sql`(${cloud_agent_code_reviews.manual_config} IS NULL OR ${cloud_agent_code_reviews.manual_config}->>${field} = ${providerMode})`;
 }
 
-function buildAttemptUpdateData(
-  fields: Omit<AttemptCallbackFields, 'codeReviewId'>
-): Partial<typeof cloud_agent_code_review_attempts.$inferInsert> {
-  const updateData: Partial<typeof cloud_agent_code_review_attempts.$inferInsert> = {
+type CodeReviewExecutionTransitionFields = {
+  status: CodeReviewStatus;
+  sessionId?: string;
+  cliSessionId?: string;
+  errorMessage?: string;
+  terminalReason?: CodeReviewTerminalReason;
+  startedAt?: Date;
+  completedAt?: Date;
+};
+
+type CodeReviewExecutionTransitionColumns = Partial<
+  Pick<
+    typeof cloud_agent_code_review_attempts.$inferInsert,
+    | 'status'
+    | 'updated_at'
+    | 'session_id'
+    | 'cli_session_id'
+    | 'error_message'
+    | 'terminal_reason'
+    | 'started_at'
+    | 'completed_at'
+  >
+>;
+
+/**
+ * Builds the execution-state columns shared by the review and attempt tables
+ * from one input shape, so the mirrored fields, string sanitization, and
+ * running/terminal timestamp defaults cannot drift between writers.
+ */
+function buildCodeReviewExecutionTransitionColumns(
+  fields: CodeReviewExecutionTransitionFields,
+  now = new Date()
+): CodeReviewExecutionTransitionColumns {
+  const timestamp = now.toISOString();
+  const updateData: CodeReviewExecutionTransitionColumns = {
     status: fields.status,
-    updated_at: new Date().toISOString(),
+    updated_at: timestamp,
   };
 
   if (fields.sessionId !== undefined) updateData.session_id = fields.sessionId;
   if (fields.cliSessionId !== undefined) updateData.cli_session_id = fields.cliSessionId;
-  if (fields.executionId !== undefined) updateData.execution_id = fields.executionId;
   if (fields.errorMessage !== undefined) {
     updateData.error_message = sanitizePostgresString(fields.errorMessage);
   }
@@ -234,13 +264,23 @@ function buildAttemptUpdateData(
   if (fields.completedAt !== undefined) updateData.completed_at = fields.completedAt.toISOString();
 
   if (fields.status === 'running' && !fields.startedAt) {
-    updateData.started_at = new Date().toISOString();
+    updateData.started_at = timestamp;
   }
   if (isTerminalCodeReviewStatus(fields.status) && !fields.completedAt) {
-    updateData.completed_at = new Date().toISOString();
+    updateData.completed_at = timestamp;
   }
 
   return updateData;
+}
+
+function buildAttemptUpdateData(
+  fields: Omit<AttemptCallbackFields, 'codeReviewId'>,
+  now?: Date
+): Partial<typeof cloud_agent_code_review_attempts.$inferInsert> {
+  return {
+    ...buildCodeReviewExecutionTransitionColumns(fields, now),
+    ...(fields.executionId !== undefined ? { execution_id: fields.executionId } : {}),
+  };
 }
 
 /**
@@ -1801,35 +1841,29 @@ export type CodeReviewStatusUpdates = {
  */
 function buildCodeReviewStatusUpdateData(
   status: CodeReviewStatus,
-  updates: CodeReviewStatusUpdates
+  updates: CodeReviewStatusUpdates,
+  now?: Date
 ): Partial<typeof cloud_agent_code_reviews.$inferInsert> {
   const updateData: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {
-    status,
-    updated_at: new Date().toISOString(),
+    ...buildCodeReviewExecutionTransitionColumns(
+      {
+        status,
+        sessionId: updates.sessionId,
+        cliSessionId: updates.cliSessionId,
+        errorMessage: updates.errorMessage,
+        terminalReason: updates.terminalReason,
+        startedAt: updates.startedAt,
+        completedAt: updates.completedAt,
+      },
+      now
+    ),
   };
 
-  if (updates.sessionId !== undefined) updateData.session_id = updates.sessionId;
-  if (updates.cliSessionId !== undefined) updateData.cli_session_id = updates.cliSessionId;
-  if (updates.errorMessage !== undefined) {
-    updateData.error_message = sanitizePostgresString(updates.errorMessage);
-  }
-  if (updates.terminalReason !== undefined) updateData.terminal_reason = updates.terminalReason;
-  if (updates.startedAt !== undefined) updateData.started_at = updates.startedAt.toISOString();
-  if (updates.completedAt !== undefined) {
-    updateData.completed_at = updates.completedAt.toISOString();
-  }
   if (updates.agentVersion !== undefined) updateData.agent_version = updates.agentVersion;
   if (updates.model !== undefined) updateData.model = updates.model;
   if (updates.totalTokensIn !== undefined) updateData.total_tokens_in = updates.totalTokensIn;
   if (updates.totalTokensOut !== undefined) updateData.total_tokens_out = updates.totalTokensOut;
   if (updates.totalCostMusd !== undefined) updateData.total_cost_musd = updates.totalCostMusd;
-
-  if (status === 'running' && !updates.startedAt) {
-    updateData.started_at = new Date().toISOString();
-  }
-  if (isTerminalCodeReviewStatus(status) && !updates.completedAt) {
-    updateData.completed_at = new Date().toISOString();
-  }
 
   return updateData;
 }
@@ -1981,6 +2015,430 @@ export async function updateCodeReviewStatusIfNonTerminalForCompletion(
   return committedUsage ? { updated: true, committedUsage } : { updated: false };
 }
 
+export type CallbackAttemptResolution = {
+  attempt: CloudAgentCodeReviewAttempt | null;
+  latestAttempt: CloudAgentCodeReviewAttempt | null;
+  shouldCreate: boolean;
+  shouldUpdate: boolean;
+};
+
+async function resolveCallbackAttemptInTransaction(
+  tx: DrizzleTransaction,
+  params: {
+    codeReviewId: string;
+    attemptId?: string;
+    status: CodeReviewStatus;
+    sessionId?: string;
+    cliSessionId?: string;
+  }
+): Promise<CallbackAttemptResolution> {
+  const attempts = cloud_agent_code_review_attempts;
+  const selectLatestAttempt = async () => {
+    const [latest] = await tx
+      .select()
+      .from(attempts)
+      .where(eq(attempts.code_review_id, params.codeReviewId))
+      .orderBy(desc(attempts.attempt_number))
+      .for('update')
+      .limit(1);
+    return latest ?? null;
+  };
+
+  if (params.attemptId) {
+    const [attempt] = await tx
+      .select()
+      .from(attempts)
+      .where(
+        and(eq(attempts.id, params.attemptId), eq(attempts.code_review_id, params.codeReviewId))
+      )
+      .for('update')
+      .limit(1);
+    if (!attempt) {
+      throw new Error(
+        `Code review attempt ${params.attemptId} not found for review ${params.codeReviewId}`
+      );
+    }
+    return {
+      attempt,
+      latestAttempt: await selectLatestAttempt(),
+      shouldCreate: false,
+      shouldUpdate: !isTerminalCodeReviewStatus(attempt.status),
+    };
+  }
+
+  if (params.status === 'running') {
+    const latestAttempt = await selectLatestAttempt();
+    if (!latestAttempt) {
+      return {
+        attempt: null,
+        latestAttempt: null,
+        shouldCreate: true,
+        shouldUpdate: false,
+      };
+    }
+    const sessionMatches =
+      (params.sessionId !== undefined && latestAttempt.session_id === params.sessionId) ||
+      (params.cliSessionId !== undefined && latestAttempt.cli_session_id === params.cliSessionId);
+    const latestAttemptIsRetry = latestAttempt.retry_of_attempt_id !== null;
+    const shouldUpdateLatestPending =
+      (!isTerminalCodeReviewStatus(latestAttempt.status) && sessionMatches) ||
+      (!latestAttemptIsRetry &&
+        (latestAttempt.status === 'pending' ||
+          (!latestAttempt.session_id &&
+            !latestAttempt.cli_session_id &&
+            !isTerminalCodeReviewStatus(latestAttempt.status))));
+    return {
+      attempt: latestAttempt,
+      latestAttempt,
+      shouldCreate: false,
+      shouldUpdate: shouldUpdateLatestPending,
+    };
+  }
+
+  let matchingAttempt: CloudAgentCodeReviewAttempt | undefined;
+  if (params.sessionId) {
+    [matchingAttempt] = await tx
+      .select()
+      .from(attempts)
+      .where(
+        and(
+          eq(attempts.code_review_id, params.codeReviewId),
+          eq(attempts.session_id, params.sessionId)
+        )
+      )
+      .orderBy(desc(attempts.attempt_number))
+      .for('update')
+      .limit(1);
+  }
+  if (!matchingAttempt && params.cliSessionId) {
+    [matchingAttempt] = await tx
+      .select()
+      .from(attempts)
+      .where(
+        and(
+          eq(attempts.code_review_id, params.codeReviewId),
+          eq(attempts.cli_session_id, params.cliSessionId)
+        )
+      )
+      .orderBy(desc(attempts.attempt_number))
+      .for('update')
+      .limit(1);
+  }
+
+  const latestAttempt = await selectLatestAttempt();
+  if (
+    !matchingAttempt &&
+    params.sessionId &&
+    latestAttempt?.session_id &&
+    latestAttempt.session_id !== params.sessionId
+  ) {
+    return {
+      attempt: latestAttempt,
+      latestAttempt,
+      shouldCreate: false,
+      shouldUpdate: false,
+    };
+  }
+
+  const targetAttempt = matchingAttempt ?? latestAttempt;
+  if (!targetAttempt) {
+    return {
+      attempt: null,
+      latestAttempt: null,
+      shouldCreate: true,
+      shouldUpdate: false,
+    };
+  }
+  return {
+    attempt: targetAttempt,
+    latestAttempt,
+    shouldCreate: false,
+    shouldUpdate: !isTerminalCodeReviewStatus(targetAttempt.status),
+  };
+}
+
+/**
+ * Reads the latest/matching attempt state for a callback without writing it,
+ * so the infra-retry path can decide whether to schedule a retry before any
+ * terminal attempt write commits.
+ */
+export async function resolveCodeReviewCallbackAttempt(params: {
+  codeReviewId: string;
+  attemptId?: string;
+  status: CodeReviewAttemptStatus;
+  sessionId?: string;
+  cliSessionId?: string;
+}): Promise<CallbackAttemptResolution> {
+  return await db.transaction(async tx => resolveCallbackAttemptInTransaction(tx, params));
+}
+
+export type CodeReviewCallbackTransitionParams = AttemptCallbackFields & {
+  verifiedAttempt?: Pick<CloudAgentCodeReviewAttempt, 'id' | 'code_review_id'>;
+  reviewUpdates: CodeReviewStatusUpdates;
+  councilResult?: CodeReviewCouncilResult | null;
+  resolveCouncilResult?: () => CodeReviewCouncilResult | null;
+  dispatchReservationId?: string;
+  /**
+   * Set by the infra-retry path after it already guarded the source attempt and
+   * a retry was not started, so only the parent CAS and guarded attempt write
+   * run together.
+   */
+  skipAttemptGuards?: boolean;
+  captureOperation?: string;
+};
+
+export type CodeReviewCallbackTransitionOutcome =
+  | {
+      outcome: 'applied';
+      attempt: CloudAgentCodeReviewAttempt;
+      committedUsage: CommittedCodeReviewUsage;
+    }
+  | { outcome: 'terminal-attempt'; attempt: CloudAgentCodeReviewAttempt }
+  | {
+      outcome: 'stale-attempt';
+      attempt: CloudAgentCodeReviewAttempt;
+      latestAttempt: CloudAgentCodeReviewAttempt | null;
+    }
+  | {
+      outcome: 'stale-session';
+      review: CloudAgentCodeReview;
+      attempt: CloudAgentCodeReviewAttempt;
+    }
+  | {
+      outcome: 'review-terminal';
+      review: CloudAgentCodeReview;
+      attempt: CloudAgentCodeReviewAttempt | null;
+    }
+  | {
+      outcome: 'cas-lost';
+      review: CloudAgentCodeReview;
+      attempt: CloudAgentCodeReviewAttempt | null;
+    };
+
+/**
+ * Applies one callback's review and attempt transition in a single transaction,
+ * locking the review row first. The review CAS rejects an already-terminal or
+ * wrong-reservation parent before any attempt row is written, so a rejected
+ * transition leaves the attempt untouched. Late callbacks never overwrite
+ * terminal attempts and stale attempts/sessions return without a parent write.
+ */
+export async function transitionCodeReviewCallback(
+  params: CodeReviewCallbackTransitionParams
+): Promise<CodeReviewCallbackTransitionOutcome> {
+  try {
+    return await db.transaction(async tx => {
+      const attempts = cloud_agent_code_review_attempts;
+      const [lockedReview] = await tx
+        .select()
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
+        .for('update')
+        .limit(1);
+      if (!lockedReview) {
+        throw new Error(`Code review ${params.codeReviewId} not found`);
+      }
+
+      if (
+        params.verifiedAttempt &&
+        (params.verifiedAttempt.id !== params.attemptId ||
+          params.verifiedAttempt.code_review_id !== params.codeReviewId)
+      ) {
+        throw new Error(
+          `Verified code review attempt ${params.verifiedAttempt.id} does not match callback attempt ${params.attemptId ?? 'none'}`
+        );
+      }
+      const transitionNow = new Date();
+      const attemptFields: Omit<AttemptCallbackFields, 'codeReviewId'> = {
+        status: params.status,
+        sessionId: params.sessionId,
+        cliSessionId: params.cliSessionId,
+        executionId: params.executionId,
+        errorMessage: params.errorMessage,
+        terminalReason: params.terminalReason,
+        startedAt: params.startedAt,
+        completedAt: params.completedAt,
+      };
+      const attemptUpdateData = buildAttemptUpdateData(attemptFields, transitionNow);
+      const resolution = await resolveCallbackAttemptInTransaction(tx, params);
+      let attempt = resolution.attempt;
+      const shouldUpdateAttempt = resolution.shouldUpdate;
+
+      const updateAttemptUnlessTerminal = async () => {
+        if (!attempt || !shouldUpdateAttempt) return attempt;
+        const [updated] = await tx
+          .update(attempts)
+          .set(attemptUpdateData)
+          .where(
+            and(
+              eq(attempts.id, attempt.id),
+              eq(attempts.code_review_id, params.codeReviewId),
+              notInArray(attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+            )
+          )
+          .returning();
+        if (!updated) {
+          throw new Error('Failed to update code review attempt');
+        }
+        return updated;
+      };
+
+      if (params.skipAttemptGuards) {
+        if (isTerminalCodeReviewStatus(lockedReview.status)) {
+          return {
+            outcome: 'cas-lost' as const,
+            review: lockedReview,
+            attempt,
+          };
+        }
+      } else {
+        if (
+          attempt &&
+          params.status !== 'running' &&
+          !shouldUpdateAttempt &&
+          attempt.status !== params.status
+        ) {
+          return { outcome: 'terminal-attempt' as const, attempt };
+        }
+
+        if (attempt && resolution.latestAttempt && attempt.id !== resolution.latestAttempt.id) {
+          const updatedAttempt = await updateAttemptUnlessTerminal();
+          return {
+            outcome: 'stale-attempt' as const,
+            attempt: updatedAttempt ?? attempt,
+            latestAttempt: resolution.latestAttempt,
+          };
+        }
+
+        if (isTerminalCodeReviewStatus(lockedReview.status)) {
+          return {
+            outcome: 'review-terminal' as const,
+            review: lockedReview,
+            attempt,
+          };
+        }
+
+        const effectiveSessionId = resolution.shouldCreate
+          ? (params.sessionId ?? null)
+          : shouldUpdateAttempt
+            ? (params.sessionId ?? attempt?.session_id ?? null)
+            : (attempt?.session_id ?? null);
+        const targetIsLatest =
+          resolution.shouldCreate ||
+          (resolution.latestAttempt !== null &&
+            attempt !== null &&
+            resolution.latestAttempt.id === attempt.id);
+        const updatesLatestAttemptSession =
+          !!params.sessionId &&
+          targetIsLatest &&
+          (resolution.shouldCreate ? true : effectiveSessionId === params.sessionId);
+        if (
+          params.sessionId &&
+          lockedReview.session_id &&
+          params.sessionId !== lockedReview.session_id &&
+          !updatesLatestAttemptSession
+        ) {
+          const updatedAttempt = await updateAttemptUnlessTerminal();
+          if (!updatedAttempt) {
+            throw new Error('Failed to resolve stale-session code review attempt');
+          }
+          return {
+            outcome: 'stale-session' as const,
+            review: lockedReview,
+            attempt: updatedAttempt,
+          };
+        }
+      }
+
+      const councilResult = params.resolveCouncilResult
+        ? params.resolveCouncilResult()
+        : params.councilResult;
+      const updateData: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {
+        ...buildCodeReviewStatusUpdateData(params.status, params.reviewUpdates, transitionNow),
+        ...(councilResult ? { council_result: councilResult } : {}),
+      };
+      const [updatedReview] = await tx
+        .update(cloud_agent_code_reviews)
+        .set(updateData)
+        .where(
+          and(
+            eq(cloud_agent_code_reviews.id, params.codeReviewId),
+            inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]),
+            params.dispatchReservationId
+              ? eq(cloud_agent_code_reviews.dispatch_reservation_id, params.dispatchReservationId)
+              : undefined
+          )
+        )
+        .returning({
+          cli_session_id: cloud_agent_code_reviews.cli_session_id,
+          completed_at: cloud_agent_code_reviews.completed_at,
+          model: cloud_agent_code_reviews.model,
+          total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
+          total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
+        });
+      if (!updatedReview) {
+        return {
+          outcome: 'cas-lost' as const,
+          review: lockedReview,
+          attempt,
+        };
+      }
+
+      if (resolution.shouldCreate) {
+        const [latest] = await tx
+          .select({ attempt_number: attempts.attempt_number })
+          .from(attempts)
+          .where(eq(attempts.code_review_id, params.codeReviewId))
+          .orderBy(desc(attempts.attempt_number))
+          .limit(1);
+        const transitionValues = attemptUpdateData;
+        const [created] = await tx
+          .insert(attempts)
+          .values({
+            code_review_id: params.codeReviewId,
+            attempt_number: (latest?.attempt_number ?? 0) + 1,
+            session_id: transitionValues.session_id ?? null,
+            cli_session_id: transitionValues.cli_session_id ?? null,
+            execution_id: transitionValues.execution_id ?? null,
+            status: transitionValues.status ?? params.status,
+            error_message: transitionValues.error_message ?? null,
+            terminal_reason: transitionValues.terminal_reason ?? null,
+            started_at: transitionValues.started_at ?? null,
+            completed_at: transitionValues.completed_at ?? null,
+            created_at: transitionValues.updated_at,
+            updated_at: transitionValues.updated_at,
+          })
+          .returning();
+        if (!created) {
+          throw new Error('Failed to create code review attempt');
+        }
+        attempt = created;
+      } else {
+        attempt = await updateAttemptUnlessTerminal();
+      }
+
+      if (!attempt) {
+        throw new Error('Failed to resolve code review attempt');
+      }
+      return {
+        outcome: 'applied' as const,
+        attempt,
+        committedUsage: updatedReview,
+      };
+    });
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: params.captureOperation ?? 'transitionCodeReviewCallback' },
+      extra: {
+        reviewId: params.codeReviewId,
+        attemptId: params.attemptId,
+        status: params.status,
+        terminalReason: params.terminalReason,
+      },
+    });
+    throw error;
+  }
+}
+
 /**
  * Applies a probed worker status to both the review and one attempt in a single
  * transaction, locking the parent row first. The review CAS requires a
@@ -2004,9 +2462,10 @@ export async function updateCodeReviewAttemptAndStatusIfNonTerminal(params: {
         .for('update')
         .limit(1);
 
+      const transitionNow = new Date();
       const [parent] = await tx
         .update(cloud_agent_code_reviews)
-        .set(buildCodeReviewStatusUpdateData(params.status, params.updates))
+        .set(buildCodeReviewStatusUpdateData(params.status, params.updates, transitionNow))
         .where(
           and(
             eq(cloud_agent_code_reviews.id, params.codeReviewId),
@@ -2021,15 +2480,18 @@ export async function updateCodeReviewAttemptAndStatusIfNonTerminal(params: {
       await tx
         .update(cloud_agent_code_review_attempts)
         .set(
-          buildAttemptUpdateData({
-            status: params.status,
-            sessionId: params.updates.sessionId,
-            cliSessionId: params.updates.cliSessionId,
-            errorMessage: params.updates.errorMessage,
-            terminalReason: params.updates.terminalReason,
-            startedAt: params.updates.startedAt,
-            completedAt: params.updates.completedAt,
-          })
+          buildAttemptUpdateData(
+            {
+              status: params.status,
+              sessionId: params.updates.sessionId,
+              cliSessionId: params.updates.cliSessionId,
+              errorMessage: params.updates.errorMessage,
+              terminalReason: params.updates.terminalReason,
+              startedAt: params.updates.startedAt,
+              completedAt: params.updates.completedAt,
+            },
+            transitionNow
+          )
         )
         .where(
           and(

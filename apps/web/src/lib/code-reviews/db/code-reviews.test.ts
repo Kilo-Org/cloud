@@ -49,6 +49,7 @@ import {
   listCodeReviews,
   supersedeActivePublisherAndCreateReview,
   updateCodeReviewAttemptForCallback,
+  transitionCodeReviewCallback,
   findPreviousCompletedReview,
   updateCodeReviewStatus,
   updateCodeReviewStatusIfNonTerminal,
@@ -4097,6 +4098,20 @@ describe('code review status writes', () => {
     return stored;
   }
 
+  async function insertAttempt(reviewId: string, overrides: Record<string, unknown> = {}) {
+    const [attempt] = await db
+      .insert(cloud_agent_code_review_attempts)
+      .values({
+        code_review_id: reviewId,
+        attempt_number: 1,
+        status: 'running',
+        ...overrides,
+      })
+      .returning();
+    if (!attempt) throw new Error('Expected stored attempt');
+    return attempt;
+  }
+
   it('maps every optional field to its column and stamps started_at for a running review', async () => {
     const reviewId = await insertReview();
 
@@ -4204,6 +4219,120 @@ describe('code review status writes', () => {
 
     const unchanged = await readReview(reviewId);
     expect(unchanged.status).toBe('completed');
+  });
+
+  it('transitions review and attempt together with shared execution columns', async () => {
+    const startedAt = new Date('2026-01-02T03:04:05.000Z');
+    const completedAt = new Date('2026-01-02T04:05:06.000Z');
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await insertAttempt(reviewId);
+
+    const outcome = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'failed',
+      sessionId: 'agent_status_transition',
+      cliSessionId: 'ses_status_transition',
+      errorMessage: 'gateway refused',
+      terminalReason: 'upstream_error',
+      startedAt,
+      completedAt,
+      reviewUpdates: {
+        sessionId: 'agent_status_transition',
+        cliSessionId: 'ses_status_transition',
+        errorMessage: 'gateway refused',
+        terminalReason: 'upstream_error',
+        startedAt,
+        completedAt,
+      },
+    });
+
+    expect(outcome.outcome).toBe('applied');
+    const storedReview = await readReview(reviewId);
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedReview.status).toBe('failed');
+    expect(storedReview.session_id).toBe('agent_status_transition');
+    expect(storedReview.cli_session_id).toBe('ses_status_transition');
+    expect(storedReview.error_message).toBe('gateway refused');
+    expect(storedReview.terminal_reason).toBe('upstream_error');
+    expect(new Date(storedReview.started_at ?? '').toISOString()).toBe(startedAt.toISOString());
+    expect(new Date(storedReview.completed_at ?? '').toISOString()).toBe(completedAt.toISOString());
+    expect(storedAttempt?.status).toBe('failed');
+    expect(storedAttempt?.session_id).toBe('agent_status_transition');
+    expect(storedAttempt?.cli_session_id).toBe('ses_status_transition');
+    expect(storedAttempt?.error_message).toBe('gateway refused');
+    expect(storedAttempt?.terminal_reason).toBe('upstream_error');
+    expect(new Date(storedAttempt?.started_at ?? '').toISOString()).toBe(startedAt.toISOString());
+    expect(new Date(storedAttempt?.completed_at ?? '').toISOString()).toBe(
+      completedAt.toISOString()
+    );
+    if (outcome.outcome === 'applied') {
+      expect(new Date(outcome.committedUsage.completed_at ?? '').toISOString()).toBe(
+        completedAt.toISOString()
+      );
+    }
+  });
+
+  it('derives identical default timestamps for review and attempt without caller timestamps', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await insertAttempt(reviewId, { status: 'pending' });
+
+    const outcome = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'running',
+      sessionId: 'agent_default_timestamps',
+      cliSessionId: 'ses_default_timestamps',
+      reviewUpdates: {
+        sessionId: 'agent_default_timestamps',
+        cliSessionId: 'ses_default_timestamps',
+      },
+    });
+
+    expect(outcome.outcome).toBe('applied');
+    const storedReview = await readReview(reviewId);
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt?.started_at).toBe(storedReview.started_at);
+    expect(storedAttempt?.updated_at).toBe(storedReview.updated_at);
+    expect(storedAttempt?.completed_at).toBeNull();
+    expect(storedReview.completed_at).toBeNull();
+  });
+
+  it('leaves the attempt unchanged when the guarded review CAS is lost', async () => {
+    const reviewId = await insertReview({
+      status: 'running',
+      dispatch_reservation_id: 'reservation-1',
+    });
+    const attempt = await insertAttempt(reviewId);
+
+    const outcome = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'failed',
+      errorMessage: 'gateway refused',
+      terminalReason: 'timeout',
+      dispatchReservationId: 'reservation-other',
+      reviewUpdates: {
+        errorMessage: 'gateway refused',
+        terminalReason: 'timeout',
+      },
+    });
+
+    expect(outcome.outcome).toBe('cas-lost');
+    const storedReview = await readReview(reviewId);
+    expect(storedReview.status).toBe('running');
+    expect(storedReview.dispatch_reservation_id).toBe('reservation-1');
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt?.status).toBe('running');
+    expect(storedAttempt?.error_message).toBeNull();
+    expect(storedAttempt?.terminal_reason).toBeNull();
+    expect(storedAttempt?.completed_at).toBeNull();
   });
 });
 

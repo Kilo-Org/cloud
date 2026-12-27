@@ -21,7 +21,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse, after } from 'next/server';
 import * as z from 'zod';
 import {
-  updateCodeReviewStatusIfNonTerminalForCompletion,
+  transitionCodeReviewCallback,
+  resolveCodeReviewCallbackAttempt,
   backfillCodeReviewUsage,
   type CommittedCodeReviewUsage,
   getCodeReviewById,
@@ -173,10 +174,7 @@ import {
   type CodeReviewAnalyticsFinding,
 } from '@/lib/code-reviews/analytics/contracts';
 import { finalizeCompletedCodeReviewWithAnalytics } from '@/lib/code-reviews/analytics/db';
-import {
-  computeCouncilResultForReview,
-  finalizeCouncilResultForReview,
-} from '@/lib/code-reviews/council/finalize-council-result';
+import { computeCouncilResultForReview } from '@/lib/code-reviews/council/finalize-council-result';
 import {
   getManualCodeReviewConfig,
   shouldPublishCodeReviewToProvider,
@@ -1598,6 +1596,7 @@ export async function POST(
       logExceptInTest('[code-review-status] Review not found', { reviewId });
       return NextResponse.json({ error: 'Review not found' }, { status: 404 });
     }
+    const reviewForProviderResolution = review;
 
     // The first GitHub `running` callback carries no session; the session
     // callback that follows owns the single in-progress check-run update.
@@ -1619,7 +1618,7 @@ export async function POST(
         return Promise.resolve({ integration: null, unavailableReason: 'missing' });
       }
       ownerScopedIntegrationResolutionPromise ??= resolveReviewProviderIntegrationState(
-        review,
+        reviewForProviderResolution,
         reviewOwner
       );
       return ownerScopedIntegrationResolutionPromise;
@@ -1628,7 +1627,7 @@ export async function POST(
       (await getOwnerScopedIntegrationResolution()).integration;
 
     const callbackCompletedAt = new Date();
-    let attempt: CloudAgentCodeReviewAttempt;
+    let attempt: CloudAgentCodeReviewAttempt | null = null;
     let latestAttempt = initialLatestAttempt;
     // Publication eligibility uses the row state before updateCodeReviewAttemptForCallback
     // writes session_id through the callback update.
@@ -1639,6 +1638,7 @@ export async function POST(
     let publicationOutcomeRecorded = false;
     let publicationObservation: SummaryPublicationObservation = { kind: 'not_read' };
     let analyticsCompletionApplied = false;
+    let parentTransitionApplied = false;
     let committedUsage: CommittedCodeReviewUsage | null = null;
 
     const reviewIsTerminal =
@@ -1890,6 +1890,139 @@ export async function POST(
       councilCallbackTokenSecret = secret;
     }
 
+    const buildCallbackAttemptFields = () => ({
+      codeReviewId: reviewId,
+      attemptId: attemptId ?? undefined,
+      verifiedAttempt:
+        initialLatestAttempt && initialLatestAttempt.id === attemptId
+          ? initialLatestAttempt
+          : (proofAttempt ?? undefined),
+      status,
+      sessionId,
+      cliSessionId,
+      executionId,
+      errorMessage,
+      terminalReason,
+      startedAt: status === 'running' ? callbackCompletedAt : undefined,
+      completedAt:
+        status === 'completed' || status === 'failed' || status === 'cancelled'
+          ? callbackCompletedAt
+          : undefined,
+    });
+    const buildParentStatusUpdates = () => {
+      const existingStartedAt = review?.started_at;
+      return {
+        sessionId,
+        cliSessionId,
+        errorMessage,
+        terminalReason,
+        startedAt:
+          status === 'running'
+            ? existingStartedAt
+              ? new Date(existingStartedAt)
+              : callbackCompletedAt
+            : undefined,
+        completedAt:
+          status === 'completed' || status === 'failed' || status === 'cancelled'
+            ? callbackCompletedAt
+            : undefined,
+      };
+    };
+    const isModelNotFoundCancellation =
+      status === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage);
+    const autoRetryCandidate = shouldAutoRetryCodeReviewFailure(
+      status,
+      terminalReason,
+      errorMessage
+    );
+    const respondToTerminalReview = async (
+      terminalReview: CloudAgentCodeReview,
+      terminalAttempt: CloudAgentCodeReviewAttempt | null
+    ) => {
+      logExceptInTest('[code-review-status] Review already in terminal state, skipping update', {
+        reviewId,
+        currentStatus: terminalReview.status,
+        requestedStatus: status,
+      });
+      await settleCodeReviewLedgerRow({
+        reviewId,
+        status: terminalReview.status,
+        terminalReason: terminalReview.terminal_reason,
+        triggerSource: terminalReview.trigger_source,
+      });
+      const terminalUpdatesLatestAttemptSession =
+        !!sessionId &&
+        terminalAttempt !== null &&
+        preUpdateAttemptId === terminalAttempt.id &&
+        preUpdateAttemptSessionId === sessionId;
+      const terminalSuperseded =
+        !!sessionId &&
+        !!preUpdateReviewSessionId &&
+        sessionId !== preUpdateReviewSessionId &&
+        !terminalUpdatesLatestAttemptSession;
+      if (
+        !terminalSuperseded &&
+        status === 'completed' &&
+        terminalReview.status === 'completed' &&
+        terminalReview.platform === PLATFORM.GITHUB &&
+        preUpdateAttemptId
+      ) {
+        const integration = await getOwnerScopedIntegration();
+        const publicationResult = await recordCodeReviewPublicationOutcome({
+          attemptId: preUpdateAttemptId,
+          reviewId,
+          platform: terminalReview.platform,
+          platformIntegrationId: integration?.id ?? null,
+          review: terminalReview,
+          integration,
+          clientScope: githubClientScope,
+          repoFullName: terminalReview.repo_full_name,
+          prNumber: terminalReview.pr_number,
+          previousSummaryBody: terminalReview.previous_summary_body,
+          previousSummaryObserved: terminalReview.previous_summary_observed,
+          shouldPublish: shouldPublishToProvider,
+        });
+        if (publicationResult.result === 'write_failed') {
+          return NextResponse.json(
+            { error: 'Failed to record code review publication outcome' },
+            { status: 500 }
+          );
+        }
+      }
+      return NextResponse.json({
+        success: true,
+        message: 'Review already in terminal state',
+        currentStatus: terminalReview.status,
+        terminalReason: terminalReview.terminal_reason,
+      });
+    };
+    const respondToLostParentTransition = async (fallbackReview: CloudAgentCodeReview) => {
+      const settledReview = await getCodeReviewById(reviewId);
+      const currentStatus = settledReview?.status ?? fallbackReview.status;
+      const currentTerminalReason =
+        settledReview?.terminal_reason ?? fallbackReview.terminal_reason;
+      logExceptInTest('[code-review-status] Review already in terminal state, skipping update', {
+        reviewId,
+        currentStatus,
+        requestedStatus: status,
+      });
+      await settleCodeReviewLedgerRow({
+        reviewId,
+        status: currentStatus,
+        terminalReason: currentTerminalReason,
+        triggerSource: settledReview?.trigger_source ?? fallbackReview.trigger_source,
+      });
+      return NextResponse.json({
+        success: true,
+        message: 'Review already in terminal state',
+        // The caller parses this into an enum of the three terminal values, so
+        // only a terminal row answers with one and a live row omits it.
+        ...(isTerminalCodeReviewStatus(currentStatus)
+          ? { currentStatus, terminalReason: currentTerminalReason }
+          : {}),
+      });
+    };
+
     if (gitlabMissingSummaryApplied) {
       // The confirmed-missing path already failed the parent and the accepted
       // attempt in one transaction. Skip both completion claims; the shared
@@ -2013,49 +2146,45 @@ export async function POST(
         getOwnerScopedIntegrationResolution(),
       ]);
       if (ledgerSettlement.status === 'rejected') throw ledgerSettlement.reason;
-    } else {
-      attempt = await updateCodeReviewAttemptForCallback({
+    } else if (autoRetryCandidate) {
+      // Resolve the source attempt without writing it: the retry decision below
+      // decides whether the source attempt is failed alone (retry dispatched) or
+      // atomically with the parent terminal transition (retry skipped/exhausted).
+      const resolution = await resolveCodeReviewCallbackAttempt({
         codeReviewId: reviewId,
         attemptId: attemptId ?? undefined,
-        verifiedAttempt:
-          initialLatestAttempt && initialLatestAttempt.id === attemptId
-            ? initialLatestAttempt
-            : (proofAttempt ?? undefined),
         status,
         sessionId,
         cliSessionId,
-        executionId,
-        errorMessage,
-        terminalReason,
-        startedAt: status === 'running' ? callbackCompletedAt : undefined,
-        completedAt:
-          status === 'completed' || status === 'failed' || status === 'cancelled'
-            ? callbackCompletedAt
-            : undefined,
       });
-      // The attempt update only claims a non-terminal attempt, so a late or
-      // redelivered callback for an attempt another terminalization already
-      // wrote (e.g. the cancelling caller) gets the stored attempt back. When
-      // a terminal request does not match that stored status, this callback
-      // did not claim its attempt and the winning caller owns the parent
-      // update and every side effect below: stop here before any of them ran.
-      // `running` requests keep their existing paths.
-      if (status !== 'running' && attempt.status !== status) {
-        logExceptInTest('[code-review-status] Stale callback for a terminal attempt', {
-          reviewId,
-          attemptId: attempt.id,
-          attemptStatus: attempt.status,
-          requestedStatus: status,
-        });
-        return NextResponse.json({
-          success: true,
-          message: 'Stale callback for a terminal attempt',
-        });
+      if (resolution.shouldCreate || !resolution.attempt) {
+        attempt = await updateCodeReviewAttemptForCallback(buildCallbackAttemptFields());
+      } else {
+        attempt = resolution.attempt;
+        if (isTerminalCodeReviewStatus(attempt.status)) {
+          await updateCodeReviewAttemptForCallback(buildCallbackAttemptFields());
+        }
+        const effectiveStatus = resolution.shouldUpdate ? status : attempt.status;
+        if (status !== 'running' && effectiveStatus !== status) {
+          logExceptInTest('[code-review-status] Stale callback for a terminal attempt', {
+            reviewId,
+            attemptId: attempt.id,
+            attemptStatus: attempt.status,
+            requestedStatus: status,
+          });
+          return NextResponse.json({
+            success: true,
+            message: 'Stale callback for a terminal attempt',
+          });
+        }
       }
 
-      latestAttempt = await getLatestCodeReviewAttempt(reviewId);
+      latestAttempt = resolution.latestAttempt ?? (await getLatestCodeReviewAttempt(reviewId));
       const isStaleAttempt = !!latestAttempt && attempt.id !== latestAttempt.id;
       if (isStaleAttempt) {
+        if (resolution.shouldUpdate) {
+          await updateCodeReviewAttemptForCallback(buildCallbackAttemptFields());
+        }
         logExceptInTest(
           '[code-review-status] Stale callback updated old attempt, skipping parent',
           {
@@ -2070,6 +2199,100 @@ export async function POST(
           message: 'Stale callback from superseded attempt',
         });
       }
+    } else {
+      // Non-analytics completion persists the council outcome in the same
+      // parent claim below, so a completed council review never lacks a result.
+      // The resolver runs inside the transition after all stale/terminal guards.
+      const councilState: { result: CodeReviewCouncilResult | null } = { result: null };
+      const resolveCouncilResult = () => {
+        if (status !== 'completed' || review.review_type !== 'council') return null;
+        councilState.result = computeCouncilResultForReview({
+          review,
+          lastAssistantMessageText: rawPayload.lastAssistantMessageText,
+          orgAgentConfig: councilOrgAgentConfig,
+          callbackTokenSecret: councilCallbackTokenSecret,
+        });
+        return councilState.result;
+      };
+      const transition = await transitionCodeReviewCallback({
+        ...buildCallbackAttemptFields(),
+        reviewUpdates: buildParentStatusUpdates(),
+        resolveCouncilResult,
+        captureOperation: 'updateCodeReviewStatusCallback',
+      });
+      if (transition.outcome === 'terminal-attempt') {
+        logExceptInTest('[code-review-status] Stale callback for a terminal attempt', {
+          reviewId,
+          attemptId: transition.attempt.id,
+          attemptStatus: transition.attempt.status,
+          requestedStatus: status,
+        });
+        return NextResponse.json({
+          success: true,
+          message: 'Stale callback for a terminal attempt',
+        });
+      }
+      if (transition.outcome === 'stale-attempt') {
+        logExceptInTest(
+          '[code-review-status] Stale callback updated old attempt, skipping parent',
+          {
+            reviewId,
+            attemptId: transition.attempt.id,
+            latestAttemptId: transition.latestAttempt?.id,
+            requestedStatus: status,
+          }
+        );
+        return NextResponse.json({
+          success: true,
+          message: 'Stale callback from superseded attempt',
+        });
+      }
+      if (transition.outcome === 'stale-session') {
+        logExceptInTest(
+          '[code-review-status] Stale callback from superseded session, skipping update',
+          {
+            reviewId,
+            callbackSessionId: sessionId,
+            reviewSessionId: transition.review.session_id,
+            requestedStatus: status,
+          }
+        );
+        return NextResponse.json({
+          success: true,
+          message: 'Stale callback from superseded session',
+        });
+      }
+      if (transition.outcome === 'cas-lost') {
+        if (isModelNotFoundCancellation) {
+          logExceptInTest(
+            '[code-review-status] Model unavailable cancellation was already persisted, skipping summary upsert',
+            { reviewId }
+          );
+          return NextResponse.json({
+            success: true,
+            message: 'Review already in terminal state',
+          });
+        }
+        return await respondToLostParentTransition(transition.review ?? review);
+      }
+      if (transition.outcome === 'review-terminal') {
+        return await respondToTerminalReview(transition.review, transition.attempt);
+      } else {
+        councilResult = councilState.result;
+        attempt = transition.attempt;
+        latestAttempt = attempt;
+        if (!isModelNotFoundCancellation) {
+          committedUsage = transition.committedUsage ?? null;
+        }
+        parentTransitionApplied = true;
+        if (councilResult) {
+          logExceptInTest('[finalize-council-result] Persisted council result', {
+            reviewId,
+            decision: councilResult.decision,
+            specialistCount: councilResult.specialists.length,
+          });
+        }
+      }
     }
 
     // Determine valid transitions based on incoming status
@@ -2077,64 +2300,7 @@ export async function POST(
       review.status === 'completed' || review.status === 'failed' || review.status === 'cancelled';
 
     if (isTerminalState) {
-      // Already in terminal state - skip parent update, but attempt history above is still recorded.
-      logExceptInTest('[code-review-status] Review already in terminal state, skipping update', {
-        reviewId,
-        currentStatus: review.status,
-        requestedStatus: status,
-      });
-      // Settle on this short-circuit path too: a transient settle failure on
-      // the first attempt would otherwise lose the terminal event forever,
-      // because redelivery lands here before any settle site. The CAS in
-      // settleOperation makes the retry safe.
-      await settleCodeReviewLedgerRow({
-        reviewId,
-        status: review.status,
-        terminalReason: review.terminal_reason,
-        triggerSource: review.trigger_source,
-      });
-      const terminalUpdatesLatestAttemptSession =
-        !!sessionId && preUpdateAttemptId === attempt.id && preUpdateAttemptSessionId === sessionId;
-      const terminalSuperseded =
-        !!sessionId &&
-        !!preUpdateReviewSessionId &&
-        sessionId !== preUpdateReviewSessionId &&
-        !terminalUpdatesLatestAttemptSession;
-      if (
-        !terminalSuperseded &&
-        status === 'completed' &&
-        review.status === 'completed' &&
-        review.platform === PLATFORM.GITHUB &&
-        preUpdateAttemptId
-      ) {
-        const integration = await getOwnerScopedIntegration();
-        const publicationResult = await recordCodeReviewPublicationOutcome({
-          attemptId: preUpdateAttemptId,
-          reviewId,
-          platform: review.platform,
-          platformIntegrationId: integration?.id ?? null,
-          review,
-          integration,
-          clientScope: githubClientScope,
-          repoFullName: review.repo_full_name,
-          prNumber: review.pr_number,
-          previousSummaryBody: review.previous_summary_body,
-          previousSummaryObserved: review.previous_summary_observed,
-          shouldPublish: shouldPublishToProvider,
-        });
-        if (publicationResult.result === 'write_failed') {
-          return NextResponse.json(
-            { error: 'Failed to record code review publication outcome' },
-            { status: 500 }
-          );
-        }
-      }
-      return NextResponse.json({
-        success: true,
-        message: 'Review already in terminal state',
-        currentStatus: review.status,
-        terminalReason: review.terminal_reason,
-      });
+      return await respondToTerminalReview(review, attempt);
     }
 
     // Defense-in-depth: reject callbacks from superseded sessions.
@@ -2144,7 +2310,10 @@ export async function POST(
     // has a session_id and the callback carries a different sessionId, the
     // callback belongs to a previous (superseded) session — ignore it.
     const updatesLatestAttemptSession =
-      sessionId && latestAttempt?.id === attempt.id && attempt.session_id === sessionId;
+      !!sessionId &&
+      attempt !== null &&
+      latestAttempt?.id === attempt.id &&
+      attempt.session_id === sessionId;
     if (
       !analyticsCompletionApplied &&
       !gitlabMissingSummaryApplied &&
@@ -2166,6 +2335,9 @@ export async function POST(
         success: true,
         message: 'Stale callback from superseded session',
       });
+    }
+    if (!attempt) {
+      throw new Error('Code review callback transition did not resolve an attempt');
     }
 
     /**
@@ -2257,8 +2429,19 @@ export async function POST(
     };
 
     if (shouldAutoRetryCodeReviewFailure(status, terminalReason, errorMessage)) {
+      if (!attempt) {
+        throw new Error('Code review callback transition did not resolve an attempt');
+      }
+      const markSourceAttemptFailed = async () => {
+        await updateCodeReviewAttemptForCallback({
+          ...buildCallbackAttemptFields(),
+          attemptId: attempt?.id ?? attemptId ?? undefined,
+          verifiedAttempt: attempt ?? undefined,
+        });
+      };
       const retryableReview = await getCodeReviewById(reviewId);
       if (!retryableReview || isSupersededReview(retryableReview)) {
+        await markSourceAttemptFailed();
         logExceptInTest('[code-review-status] Skipping infra retry for superseded review', {
           reviewId,
           status: retryableReview?.status,
@@ -2322,6 +2505,7 @@ export async function POST(
             try {
               const latestReview = await getCodeReviewById(reviewId);
               if (!latestReview || isSupersededReview(latestReview)) {
+                await markSourceAttemptFailed();
                 await updateCodeReviewAttemptForCallback({
                   codeReviewId: reviewId,
                   attemptId: retryAttempt.id,
@@ -2392,6 +2576,7 @@ export async function POST(
                 });
 
                 if (retryResult.success) {
+                  await markSourceAttemptFailed();
                   logExceptInTest(
                     '[code-review-status] Scheduled fresh retry after infra failure',
                     {
@@ -2436,6 +2621,7 @@ export async function POST(
               });
             }
           } else if (retryAttemptResult.outcome === 'existing-for-attempt') {
+            await markSourceAttemptFailed();
             logExceptInTest('[code-review-status] Fresh retry already queued for failed attempt', {
               reviewId,
               failedAttemptId: attempt.id,
@@ -2444,6 +2630,7 @@ export async function POST(
             });
             return NextResponse.json({ success: true, retried: true });
           } else if (retryAttemptResult.outcome === 'existing-for-review') {
+            await markSourceAttemptFailed();
             logExceptInTest('[code-review-status] Fresh retry already consumed for review', {
               reviewId,
               failedAttemptId: attempt.id,
@@ -2452,6 +2639,7 @@ export async function POST(
             });
             return NextResponse.json({ success: true, retried: false, skipped: 'already-retried' });
           } else if (retryAttemptResult.outcome === 'skipped-inactive') {
+            await markSourceAttemptFailed();
             logExceptInTest('[code-review-status] Skipping infra retry for inactive review', {
               reviewId,
               failedAttemptId: attempt.id,
@@ -2470,42 +2658,6 @@ export async function POST(
     // - running -> completed/failed (callback)
     // - queued -> completed/failed (edge case: immediate failure)
 
-    const parentStatusUpdates = {
-      sessionId,
-      cliSessionId,
-      errorMessage,
-      terminalReason,
-      startedAt:
-        status === 'running'
-          ? review.started_at
-            ? new Date(review.started_at)
-            : new Date()
-          : undefined,
-      completedAt:
-        status === 'completed' || status === 'failed' || status === 'cancelled'
-          ? new Date()
-          : undefined,
-    };
-    const isModelNotFoundCancellation =
-      status === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage);
-
-    // Non-analytics completion path only: persist the council outcome BEFORE marking the
-    // review completed. Writing it first means a `completed` council review always has a
-    // `council_result`; if this write fails it throws, the callback returns an error, and
-    // cloud-agent-next redelivers — retrying finalization — rather than leaving a completed
-    // run permanently without a result. The ANALYTICS path is handled above, where
-    // council_result is written atomically inside the completion transaction (its parent
-    // is already completed by the time control reaches here, so the redelivery-retry design
-    // would not hold on that path).
-    if (status === 'completed' && review.review_type === 'council' && !analyticsCompletionApplied) {
-      councilResult = await finalizeCouncilResultForReview({
-        review,
-        lastAssistantMessageText: rawPayload.lastAssistantMessageText,
-        orgAgentConfig: councilOrgAgentConfig,
-        callbackTokenSecret: councilCallbackTokenSecret,
-      });
-    }
-
     // Set when this request won a terminal claim whose ledger settlement still
     // runs after the claim; the independent owner/integration reads overlap it.
     let deferredLedgerSettlement: Promise<void> | null = null;
@@ -2521,23 +2673,8 @@ export async function POST(
         terminalReason: terminalReason ?? null,
         triggerSource: review.trigger_source,
       });
-    } else if (isModelNotFoundCancellation) {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
-        reviewId,
-        status,
-        parentStatusUpdates
-      );
-      if (!claimedTerminalUpdate.updated) {
-        logExceptInTest(
-          '[code-review-status] Model unavailable cancellation was already persisted, skipping summary upsert',
-          { reviewId }
-        );
-        return NextResponse.json({
-          success: true,
-          message: 'Review already in terminal state',
-        });
-      }
-      if (modelNotFoundRuntimeDiagnostics) {
+    } else if (parentTransitionApplied) {
+      if (isModelNotFoundCancellation && modelNotFoundRuntimeDiagnostics) {
         captureRuntimeModelNotFoundDiagnostics({
           reviewId,
           sessionId,
@@ -2553,46 +2690,23 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
-        reviewId,
-        status,
-        parentStatusUpdates
-      );
-      if (!claimedTerminalUpdate.updated) {
-        // The parent was terminalized by another caller between the read
-        // above and this write; its values stand. Nothing below may run for a
-        // terminal review, so stop before the gate check, reaction, summary
-        // comment or publication. Settle idempotently the way the other
-        // terminal short-circuits do, and answer like them.
-        const settledReview = await getCodeReviewById(reviewId);
-        const currentStatus = settledReview?.status ?? review.status;
-        const currentTerminalReason = settledReview?.terminal_reason ?? review.terminal_reason;
-        logExceptInTest('[code-review-status] Review already in terminal state, skipping update', {
-          reviewId,
-          currentStatus,
-          requestedStatus: status,
-        });
-        await settleCodeReviewLedgerRow({
-          reviewId,
-          status: currentStatus,
-          terminalReason: currentTerminalReason,
-          triggerSource: settledReview?.trigger_source ?? review.trigger_source,
-        });
-        return NextResponse.json({
-          success: true,
-          message: 'Review already in terminal state',
-          // The caller parses this into an enum of the three terminal values, so
-          // only a terminal row answers with one and a live row omits it.
-          ...(isTerminalCodeReviewStatus(currentStatus)
-            ? { currentStatus, terminalReason: currentTerminalReason }
-            : {}),
-        });
+      // The retry path did not dispatch a fresh retry. Apply the terminal parent
+      // and source attempt together so a crash cannot leave them disagreeing.
+      const finalAttemptFields = buildCallbackAttemptFields();
+      const transition = await transitionCodeReviewCallback({
+        ...finalAttemptFields,
+        reviewUpdates: buildParentStatusUpdates(),
+        councilResult,
+        attemptId: attempt.id,
+        verifiedAttempt: attempt,
+        skipAttemptGuards: true,
+        captureOperation: 'updateCodeReviewStatusCallback',
+      });
+      if (transition.outcome !== 'applied') {
+        return await respondToLostParentTransition(review);
       }
-      // Settle idempotently: a cross-request redelivery of this terminal
-      // callback settles through the terminal short-circuit above, where the
-      // compare-and-set and the deterministic event uuid make the repeat a
-      // no-op. Non-terminal statuses (running) are a no-op.
-      committedUsage = claimedTerminalUpdate.committedUsage;
+      attempt = transition.attempt;
+      committedUsage = transition.committedUsage ?? null;
       deferredLedgerSettlement = settleCodeReviewLedgerRow({
         reviewId,
         status,

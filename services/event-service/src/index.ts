@@ -47,7 +47,11 @@ import {
   verifyConnectionTicket,
 } from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
-import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
+import {
+  type ConnectionTicketConsumeResponse,
+  type ConnectionTicketDO,
+  type TicketMintRequest,
+} from './do/connection-ticket-do';
 import {
   checkUtsSessionRevocation,
   eventServiceFeedEnv,
@@ -372,13 +376,7 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | {
-      kind: 'ok';
-      userId: string;
-      deviceSessionId?: string;
-      mintedAt: number;
-      utsSession?: UtsSession;
-    }
+  | ({ kind: 'ok' } & ConnectionTicketConsumeResponse & { mintedAt: number })
   | { kind: 'invalid' }
   | { kind: 'secret_unavailable' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };

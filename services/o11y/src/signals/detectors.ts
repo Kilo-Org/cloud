@@ -9,18 +9,24 @@
  * so a historical replay and a live tick produce identical findings. All
  * findings are cardinality-bounded.
  */
+import { z } from 'zod';
+
 import {
   computeSignalFingerprint,
   DETECTOR_SIGNAL_CLASS,
+  DetectorIdSchema,
   flowForProcedure,
   flowForRefusalEvent,
   flowForRoute,
+  FlowIdSchema,
+  SignalClassSchema,
+  SignalEvidenceSchema,
+  SignalFingerprintSchema,
+  SignalSeveritySchema,
+  SurfaceSchema,
   type CriticalFlow,
   type DetectorId,
-  type FlowId,
-  type SignalClass,
   type SignalEvidence,
-  type SignalSeverity,
   type Surface,
 } from '@kilocode/app-shared/observability';
 
@@ -36,7 +42,7 @@ import {
   servedKey,
   type SignalEventRow,
 } from './noise-filters';
-import type { RefusalSourceId } from './state-types';
+import { REFUSAL_SOURCE_IDS, type RefusalSourceId } from './state-types';
 
 export const MIN_DISTINCT_ACTORS = 3;
 export const ZERO_SUCCESS_MIN_ACTORS = 5;
@@ -61,19 +67,23 @@ export const MAX_EVIDENCE_ROUTE_CHARS = 512;
 export const MAX_DEPLOYMENT_ID_CHARS = 128;
 export const MAX_SAMPLE_ROUTES = 5;
 
-export type SignalFinding = {
-  detectorId: DetectorId;
-  signalClass: SignalClass;
-  fingerprint: string;
-  surface: Surface;
-  severity: SignalSeverity;
-  mechanism: string;
-  failure: string;
-  flowId?: FlowId;
-  /** Internal provenance for per-source baseline/availability gating; never on the wire. */
-  source?: RefusalSourceId;
-  evidence: SignalEvidence;
-};
+/** The persisted shape of a finding: what a later close payload is built from. */
+export const SignalFindingSchema = z
+  .object({
+    detectorId: DetectorIdSchema,
+    signalClass: SignalClassSchema,
+    fingerprint: SignalFingerprintSchema,
+    surface: SurfaceSchema,
+    severity: SignalSeveritySchema,
+    mechanism: z.string().min(1).max(200),
+    failure: z.string().min(1).max(200),
+    flowId: FlowIdSchema.optional(),
+    /** Internal provenance for per-source baseline/availability gating; never on the wire. */
+    source: z.enum(REFUSAL_SOURCE_IDS).optional(),
+    evidence: SignalEvidenceSchema,
+  })
+  .strict();
+export type SignalFinding = z.infer<typeof SignalFindingSchema>;
 
 type DetectorContext = {
   surface?: Surface;

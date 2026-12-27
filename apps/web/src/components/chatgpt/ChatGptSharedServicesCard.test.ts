@@ -198,16 +198,40 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).toContain('Try again');
   });
 
-  it('reports the live connection when a declined attempt is returned late', async () => {
+  it('shows the failure alert beside the live connection when a declined attempt is returned late', async () => {
     const html = await render({
       status: connectedStatus(),
       authErrorCode: 'access_denied',
     });
 
-    expect(html).not.toContain('data-slot="alert"');
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
     expect(html).toContain('Connected as shared@example.com');
+    expect(html).toContain(USAGE_LINK_SUMMARY);
+    expect(html).toContain('role="switch"');
     expect(html).toContain('Disconnect');
-    expect(html).not.toContain('ChatGPT was not connected');
+  });
+
+  it('shows specific guidance for a known shared auth error', async () => {
+    const html = await render({
+      status: connectedStatus(),
+      authErrorCode: 'PROVIDER-ALREADY-LINKED',
+    });
+
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('You already have this type of account linked.');
+    expect(html).not.toContain("We couldn't connect");
+    expect(html).toContain('Connected as shared@example.com');
+  });
+
+  it('shows specific guidance for a common provider OAuth error', async () => {
+    const html = await render({
+      status: { state: 'disconnected' },
+      authErrorCode: 'login_required',
+    });
+
+    expect(html).toContain('Sign in to ChatGPT to complete the connection, then try again.');
+    expect(html).toContain('Try again');
   });
 
   it('renders a returned authorization error as a destructive alert with the specific declined copy', async () => {

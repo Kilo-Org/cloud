@@ -548,6 +548,45 @@ describe('morning briefing lifecycle', () => {
     expect(status.lastReconcileAction).toBe('enable');
   });
 
+  it('disable command persists disabled config and reconciles the job off', async () => {
+    const now = new Date().toISOString();
+    const harness = await createHarness({
+      preloadedConfig: {
+        enabled: true,
+        cronJobId: 'job-1',
+        cron: '0 8 * * *',
+        timezone: 'America/New_York',
+        interestTopics: [],
+        updatedAt: now,
+      },
+      initialCronJobs: [
+        {
+          id: 'job-1',
+          name: 'KiloClaw Morning Briefing',
+          enabled: true,
+          updatedAtMs: Date.parse(now),
+          createdAtMs: Date.parse(now),
+          payload: { toolsAllow: ['morning_briefing_generate'] },
+        },
+      ],
+    });
+    await waitForReconcileState(harness.stateDir, 'succeeded');
+
+    const response = await harness.commandHandler({ args: 'disable' });
+    expect(response.text).toContain('Morning Briefing disable requested.');
+    expect(response.text).toContain('- schedule retained: 0 8 * * *');
+
+    const stored = (await readJson(
+      path.join(harness.stateDir, 'morning-briefing', 'config.json')
+    )) as Record<string, unknown>;
+    expect(stored.enabled).toBe(false);
+
+    const status = await waitForReconcileState(harness.stateDir, 'succeeded');
+    expect(status.observedEnabled).toBe(false);
+    expect(harness.cronJobs.length).toBeGreaterThan(0);
+    expect(harness.cronJobs.every(job => job.enabled === false)).toBe(true);
+  });
+
   it('disable reconcile succeeds when only disabled jobs remain listed', async () => {
     const now = new Date().toISOString();
     const harness = await createHarness({
@@ -586,7 +625,7 @@ describe('morning briefing lifecycle', () => {
     const status = await waitForReconcileState(harness.stateDir, 'succeeded');
     const config = await readJson(path.join(harness.stateDir, 'morning-briefing', 'config.json'));
 
-    expect(config.enabled).toBe(false);
+    expect(config.cronJobId).toBeNull();
     expect(status.observedEnabled).toBe(false);
     expect(status.lastReconcileAction).toBe('disable');
     expect(harness.cronJobs.length).toBeGreaterThan(0);
@@ -2203,6 +2242,7 @@ describe('morning briefing lifecycle', () => {
       const configPath = path.join(harness.stateDir, 'morning-briefing', 'config.json');
       let handlerInvoked = false;
       let handlerMkdirCalls = 0;
+      let handlerMkdirInFlight = 0;
       let signalHandlerStorageDone: () => void = () => {};
       const handlerStorageDone = new Promise<void>(resolve => {
         signalHandlerStorageDone = resolve;
@@ -2212,14 +2252,24 @@ describe('morning briefing lifecycle', () => {
       const originalMkdir = fs.mkdir.bind(fs);
       const originalReadFile = fs.readFile.bind(fs);
       vi.spyOn(fs, 'mkdir').mockImplementation((async (...args: Parameters<typeof fs.mkdir>) => {
-        const result = await originalMkdir(...args);
         if (handlerInvoked) {
           handlerMkdirCalls += 1;
-          if (handlerMkdirCalls === 2) {
-            queueMicrotask(() => queueMicrotask(() => signalHandlerStorageDone()));
+          handlerMkdirInFlight += 1;
+        }
+        try {
+          return await originalMkdir(...args);
+        } finally {
+          if (handlerInvoked) {
+            handlerMkdirInFlight -= 1;
+            if (handlerMkdirInFlight === 0) {
+              setImmediate(() => {
+                if (handlerInvoked && handlerMkdirCalls > 0 && handlerMkdirInFlight === 0) {
+                  signalHandlerStorageDone();
+                }
+              });
+            }
           }
         }
-        return result;
       }) as typeof fs.mkdir);
       vi.spyOn(fs, 'readFile').mockImplementation(((...args: Parameters<typeof fs.readFile>) => {
         const result = originalReadFile(...args);
@@ -2233,9 +2283,10 @@ describe('morning briefing lifecycle', () => {
       }) as typeof fs.readFile);
 
       // Fire interests update while reconcile is paused and holding the
-      // stale config. The handler's ensureStorage completes either into
-      // queueConfigWrite (production) or into a pre-queue config read; in
-      // the latter case wait for that stale read before releasing.
+      // stale config. Wait until the handler's mkdir calls have drained
+      // and its continuation has run: it then either entered
+      // queueConfigWrite (production) or started a pre-queue config read.
+      // In the latter case wait for that stale read before releasing.
       const interestsResponse = new FakeResponse();
       handlerInvoked = true;
       const interestsDone = harness.interestsHttpHandler(

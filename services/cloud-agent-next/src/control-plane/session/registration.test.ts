@@ -438,7 +438,7 @@ describe('migrated origin permissions', () => {
     }
   );
 
-  it.each(['slack', 'github', 'linear', 'discord', 'security-agent', 'webhook', 'scheduled'])(
+  it.each(['slack', 'github', 'linear', 'discord', 'webhook', 'scheduled'])(
     'preserves non-interactive question denial for %s',
     createdOnPlatform => {
       const input = metadata();
@@ -448,6 +448,34 @@ describe('migrated origin permissions', () => {
       expect(spec.runtimeIsolation).toBe('per-session');
     }
   );
+
+  it('applies the read-only command guard to security-agent sessions', () => {
+    const input = metadata();
+    input.identity.createdOnPlatform = 'security-agent';
+    const { spec } = buildControlPlaneSessionRegistration(input, selection);
+    expect(spec.permission).toMatchObject({
+      question: 'deny',
+      edit: 'deny',
+      webfetch: 'deny',
+      websearch: 'deny',
+      codesearch: 'deny',
+      read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+      bash: { '*': 'deny', ls: 'allow', 'git status': 'allow' },
+    });
+    expect(spec.permission?.bash).toMatchObject({
+      '*': 'deny',
+      ls: 'allow',
+      'git status': 'allow',
+      'rm -rf': 'deny',
+      '*$*': 'deny',
+    });
+    expect(spec.env).toMatchObject({
+      CI: 'true',
+      GIT_TERMINAL_PROMPT: '0',
+      GH_PROMPT_DISABLED: '1',
+    });
+    expect(spec.runtimeIsolation).toBe('per-session');
+  });
 
   it('keeps interactive web permissions unchanged', () => {
     const input = metadata();

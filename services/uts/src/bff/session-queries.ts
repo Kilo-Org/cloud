@@ -66,6 +66,27 @@ export function freshGateStepUp(
     and ${s.expiresAt} > now()`;
 }
 
+/** The Tier B recent-sign-in window in SQL: inside the window and not in the future. */
+export function recentSignInSql(column: SQL | AnyPgColumn): SQL<boolean> {
+  return sql<boolean>`${column} > now() - ${recentSignInInterval} and ${column} <= now()`;
+}
+
+/** Whether a fresh gate step-up exists for this session. */
+export function hasFreshGateStepUpSql(
+  accountId: string,
+  browserSessionId: string | null,
+  deviceSessionId: string | null = null
+): SQL<boolean> {
+  const predicate = freshGateStepUp(accountId, browserSessionId, deviceSessionId);
+  return sql<boolean>`exists (select 1 from ${stepUps} where ${predicate})`;
+}
+
+/** Whether a sign-in at `authTime` is within the Tier B recent-sign-in window at `nowMs`. */
+export function isRecentSignIn(authTime: Date, nowMs: number = Date.now()): boolean {
+  const ageMs = nowMs - authTime.getTime();
+  return ageMs >= 0 && ageMs < UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000;
+}
+
 /**
  * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:
  * live session, active account, prepared-hold mask. One fragment each, so the read-only

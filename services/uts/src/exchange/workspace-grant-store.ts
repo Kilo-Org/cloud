@@ -15,7 +15,6 @@ import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
-  revocations,
   runtimeDelegationRevokedKeys,
   workspaceSidebarGrantRevocations as sidebarRetired,
   workspaceSidebarGrants as sidebar,
@@ -25,6 +24,7 @@ import {
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { browserSessionLivenessSql } from '../subjects/predicates';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
@@ -106,8 +106,6 @@ function browserSessionConditions(
   const conditions: SQL[] = [
     sql`${session.id} = ${values.sessionId}`,
     sql`${session.accountId} = ${values.accountId}`,
-    eq(session.status, 'active'),
-    sql`${session.expiresAt} > now() and ${session.idleExpiresAt} > now()`,
     sql`${values.issued} >= date_trunc('second', ${session.handleIssuedAt})`,
     notExists(
       tx
@@ -134,22 +132,17 @@ function browserSessionConditions(
   return conditions;
 }
 
-function browserAccountConditions(tx: UtsDb, values: BrowserAdmissionValues): SQL[] {
+function browserAccountConditions(values: BrowserAdmissionValues): SQL[] {
   return [
     eq(accounts.status, 'active'),
-    sql`(${isNull(accounts.revokedBefore)} OR ${accounts.revokedBefore} < ${values.issued})`,
-    notExists(
-      tx
-        .select({ id: revocations.subjectId })
-        .from(revocations)
-        .where(
-          and(
-            eq(revocations.kind, 'subject'),
-            sql`${revocations.subjectId} = ${values.accountId}`,
-            sql`${revocations.revokedBefore} >= ${values.issued}`
-          )
-        )
-    ),
+    browserSessionLivenessSql({
+      status: browserSessions.status,
+      idleExpiresAt: browserSessions.idleExpiresAt,
+      expiresAt: browserSessions.expiresAt,
+      accountId: browserSessions.accountId,
+      issuedAt: values.issued,
+      accountRevokedBefore: accounts.revokedBefore,
+    }),
   ];
 }
 
@@ -212,7 +205,7 @@ async function browserDeadline(
   const values = { sessionId: id, accountId: ownerId, issued, kid };
   const conditions = [
     ...browserSessionConditions(tx, values, options),
-    ...browserAccountConditions(tx, values),
+    ...browserAccountConditions(values),
   ];
   const qualifies = options.qualifies?.(session.expiresAt) ?? sql<boolean>`true`;
   const probe = options.probe;
@@ -458,7 +451,7 @@ export function worktreeGrant(
           accounts,
           and(
             sql`${accounts.id} = ${browserSessions.accountId}`,
-            ...browserAccountConditions(tx, values)
+            ...browserAccountConditions(values)
           )
         )
         .where(
@@ -695,7 +688,7 @@ export function sidebarGrant(
           accounts,
           and(
             sql`${accounts.id} = ${browserSessions.accountId}`,
-            ...browserAccountConditions(tx, values)
+            ...browserAccountConditions(values)
           )
         )
         .where(

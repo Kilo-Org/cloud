@@ -279,7 +279,7 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     expect(source.text).toContain('left join live on live.deadline > clock_timestamp()');
     expect(source.text).not.toContain('left join (');
     expect(source.text).not.toContain('live.id =');
-    expect(source.text).toMatch(/from "uts"\."revocations"/);
+    expect(source.text).toMatch(/from (?:uts|"uts")\.(?:revocations|"revocations")/);
     expect(source.text).toMatch(/"uts"\."browser_sessions"\."id" = \$\d+::uuid/);
     expect(source.text).toContain('for share of "browser_sessions"');
     expect(source.text).not.toMatch(/for share of[^)]*"accounts"/);

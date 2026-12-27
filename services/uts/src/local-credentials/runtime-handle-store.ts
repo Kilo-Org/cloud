@@ -5,15 +5,16 @@ import {
   UTS_RUNTIME_HANDLE_AUDIENCE,
   type RuntimeHandleBinding,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, gte, isNull, lt, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
-import { accounts, revocations, runtimeHandles, sandboxGrants } from '../db/schema';
+import { accounts, runtimeHandles, sandboxGrants } from '../db/schema';
 import {
   resolveOrgAuthorityOrNull,
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   assertAuthorityFence,
   authorityAnswerVersion,
@@ -24,22 +25,10 @@ import {
 } from '../subjects/selected-sso';
 
 /** The account and its revocation cut-off still admit the handle's grant. */
-function liveSubject(db: UtsDb) {
+function liveSubject() {
   return and(
     eq(accounts.status, 'active'),
-    or(isNull(accounts.revokedBefore), lt(accounts.revokedBefore, sandboxGrants.createdAt)),
-    notExists(
-      db
-        .select({ id: revocations.id })
-        .from(revocations)
-        .where(
-          and(
-            eq(revocations.kind, 'subject'),
-            eq(revocations.subjectId, accounts.id),
-            gte(revocations.revokedBefore, sandboxGrants.createdAt)
-          )
-        )
-    )
+    subjectRevocationFenceSql(accounts.id, sandboxGrants.createdAt, accounts.revokedBefore)
   );
 }
 
@@ -100,7 +89,7 @@ export async function issueRuntimeHandle(
     .select({ id: accounts.id })
     .from(sandboxGrants)
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
-    .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
+    .where(and(eq(sandboxGrants.id, grant.id), liveSubject()));
   if (!live) return null;
   if (!orgAuthorityIsMember(boundAuthority)) return null;
   if (selectedOrgSsoRequirement(boundAuthority) === 'required') return null;
@@ -170,7 +159,7 @@ export async function verifyRuntimeHandle(
     gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
     gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
     eq(sandboxGrants.status, 'active'),
-    liveSubject(db)
+    liveSubject()
   );
   const [row] = await db
     .select({ binding: runtimeHandles.binding, accountId: accounts.id, orgId: sandboxGrants.orgId })

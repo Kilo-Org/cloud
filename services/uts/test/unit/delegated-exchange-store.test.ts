@@ -199,7 +199,8 @@ describe('delegated exchange statements', () => {
     expect(select).toContain('uts.authority_holds');
     expect(select).toContain('uts.subject_operations');
     expect(select).not.toContain('from "uts"."revocations"');
-    expect(queries[2].text).toContain("date_trunc('second'");
+    expect(queries[2].text).toMatch(/(?:"uts"\.)?"revocations"\."revoked_before"\s*>=/);
+    expect(queries[2].text).not.toContain("date_trunc('second'");
   });
 
   it('issues a third-party grant in four statements and locks only the family row', async () => {

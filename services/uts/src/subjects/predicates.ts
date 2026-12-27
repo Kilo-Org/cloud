@@ -22,17 +22,25 @@ export function preparedHoldAccountMaskSql(
  * The subject-revocation fence at `issued`: neither a subject revocation row nor the account's
  * durable `revoked_before` cutoff may have advanced to or past the issuance timestamp.
  */
-export function subjectRevocationFenceSql(subject: SQLWrapper, issued: SQLWrapper): SQL<boolean> {
+export function subjectRevocationFenceSql(
+  subject: SQLWrapper,
+  issued: SQLWrapper,
+  accountRevokedBefore?: SQLWrapper
+): SQL<boolean> {
+  const accountFence =
+    accountRevokedBefore === undefined
+      ? sql`NOT EXISTS (
+          SELECT 1 FROM uts.accounts AS subject_cutoff
+          WHERE subject_cutoff.id = ${subject}
+            AND subject_cutoff.revoked_before >= ${issued}
+        )`
+      : sql`(${accountRevokedBefore} IS NULL OR ${accountRevokedBefore} < ${issued})`;
   return sql<boolean>`(NOT EXISTS (
     SELECT 1 FROM uts.revocations AS r
     WHERE r.kind = 'subject'
       AND r.subject_id = ${subject}
       AND r.revoked_before >= ${issued}
-  ) AND NOT EXISTS (
-    SELECT 1 FROM uts.accounts AS subject_cutoff
-    WHERE subject_cutoff.id = ${subject}
-      AND subject_cutoff.revoked_before >= ${issued}
-  ))`;
+  ) AND ${accountFence})`;
 }
 
 /** The subject-revocation fence as a Drizzle predicate over the supplied columns. */
@@ -51,11 +59,16 @@ export function browserSessionLivenessSql(columns: {
   expiresAt: SQLWrapper;
   accountId: SQLWrapper;
   issuedAt: SQLWrapper;
+  accountRevokedBefore?: SQLWrapper;
 }): SQL<boolean> {
   return sql<boolean>`(${columns.status} = 'active'
     AND ${columns.idleExpiresAt} > now()
     AND ${columns.expiresAt} > now()
-    AND ${subjectRevocationFenceSql(columns.accountId, columns.issuedAt)})`;
+    AND ${subjectRevocationFenceSql(
+      columns.accountId,
+      columns.issuedAt,
+      columns.accountRevokedBefore
+    )})`;
 }
 
 /**

@@ -235,7 +235,7 @@ export async function exchangeWorkloadOidcDelegated(
               and(
                 eq(revocations.kind, 'subject'),
                 eq(revocations.subjectId, input.botUserId),
-                sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
+                sql`${revocations.revokedBefore} >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
               ),
               and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
             )

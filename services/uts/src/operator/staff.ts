@@ -1,10 +1,10 @@
-import { utsScopeEntry, type UtsDecisionBinding } from '@kilocode/uts-contracts';
+import type { UtsDecisionBinding } from '@kilocode/uts-contracts';
 import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
 import { jsonResponse } from '../responses';
-import { staffStepUpPurposeForScope } from '../signin/passkey/step-up-purpose';
+import { staffStepUpPolicyForScope } from '../signin/passkey/step-up-purpose';
 import { BEARER_CHALLENGE, INVALID_TOKEN_CHALLENGE } from '../subjects/service-tokens';
 import { browserSessionConnectionById } from '../sso-authority/prefetch';
 import {
@@ -35,7 +35,7 @@ export type StaffCheck =
  * account before it mints the operator's token.
  */
 export function staffStepUpRequired(scope: string): boolean {
-  return utsScopeEntry(scope)?.stepUp === true;
+  return staffStepUpPolicyForScope(scope).required;
 }
 
 /**
@@ -56,8 +56,9 @@ export function staffAdmission(params: {
   /** Live WorkOS connection authority the session's original connection is checked against. */
   sso: SsoAuthority;
 }): (authorization: string | null) => Promise<StaffCheck> {
-  const requireStepUp = staffStepUpRequired(params.scope);
-  const expectedPurpose = staffStepUpPurposeForScope(params.scope);
+  const { required: requireStepUp, purpose: expectedPurpose } = staffStepUpPolicyForScope(
+    params.scope
+  );
   return async authorization => {
     const check = await checkAccountBearer(
       authorization,

@@ -33,7 +33,7 @@ import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
-import type { StaffStepUpPurpose } from './passkey/step-up-purpose';
+import { staffStepUpSpecForPurpose, type StaffStepUpPurpose } from './passkey/step-up-purpose';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
@@ -265,14 +265,11 @@ export function passkeyStepUpPage(
   sessionId: string,
   stepUpPurpose: StaffStepUpPurpose | null = null
 ): Response {
+  const stepUpSpec = stepUpPurpose === null ? null : staffStepUpSpecForPurpose(stepUpPurpose);
   const prompt =
-    stepUpPurpose === 'staff:sts:secret-crud.manage'
-      ? 'Confirm with your passkey to authorize secret changes on the admin secrets page.'
-      : stepUpPurpose === 'staff:internal-read-proxy:staff.manage'
-        ? 'Confirm with your passkey to authorize internal read-proxy management on the admin read-proxy page.'
-        : stepUpPurpose === 'staff:uts:keys.revoke-kid'
-          ? 'Confirm with your passkey to authorize signing-key revocation on the admin signing-keys page.'
-          : 'Confirm with your passkey to continue to the admin page.';
+    stepUpSpec === null
+      ? 'Confirm with your passkey to continue to the admin page.'
+      : `Confirm with your passkey to authorize ${stepUpSpec.actionLabel} on the ${stepUpSpec.pageLabel} page.`;
   const purposeAttribute =
     stepUpPurpose === null ? '' : ` data-step-up-purpose="${escapeHtml(stepUpPurpose)}"`;
   return render(

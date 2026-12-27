@@ -70,7 +70,12 @@ import {
 import { importClosure } from './import-graph';
 import { firstPartyClientProblems, scopeRegistryProblems } from './scope-registry';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
-import { staffStepUpPurposeForScope } from '../../src/signin/passkey/step-up-purpose';
+import {
+  staffStepUpPolicyForScope,
+  staffStepUpPurposeForScope,
+  staffStepUpSpecForAdminPath,
+  staffStepUpSpecForPurpose,
+} from '../../src/signin/passkey/step-up-purpose';
 
 /** The scope registry as code (design 5.3), checked against its rules. */
 
@@ -167,16 +172,35 @@ describe('the UTS scope registry', () => {
       ])
     );
     for (const scope of stepUpScopes) {
+      const policy = staffStepUpPolicyForScope(scope);
+      const purpose = staffStepUpPurposeForScope(scope);
+      expect(policy).toEqual({ required: true, purpose });
       if (scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
-        expect(staffStepUpPurposeForScope(scope)).toBeNull();
-      } else {
-        expect(staffStepUpPurposeForScope(scope)).not.toBeNull();
+        expect(purpose).toBeNull();
+        continue;
       }
+      expect(purpose).not.toBeNull();
+      if (purpose === null) continue;
+      const spec = staffStepUpSpecForPurpose(purpose);
+      expect(spec).not.toBeNull();
+      if (spec === null) continue;
+      expect(spec.purpose).toBe(purpose);
+      expect(spec.scope).toBe(scope);
+      expect(spec.pageLabel).not.toBe('');
+      expect(spec.actionLabel).not.toBe('');
+      expect(staffStepUpSpecForAdminPath(spec.adminPath)).toBe(spec);
+      expect(staffStepUpSpecForAdminPath(`${spec.adminPath}/nested`)).toBe(spec);
+      expect(staffStepUpSpecForAdminPath(`${spec.adminPath}-other`)).toBeNull();
+      expect(staffStepUpSpecForAdminPath('/admin/other')).toBeNull();
     }
     const purposes = stepUpScopes
       .filter(scope => scope !== STS_SECRET_CRUD_APPROVE_SCOPE)
       .map(scope => staffStepUpPurposeForScope(scope));
     expect(new Set(purposes).size).toBe(purposes.length);
+    expect(staffStepUpPolicyForScope(UTS_RECOVERY_CLEAR_SCOPE)).toEqual({
+      required: false,
+      purpose: null,
+    });
   });
 
   it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {

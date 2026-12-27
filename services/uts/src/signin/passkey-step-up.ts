@@ -1,7 +1,4 @@
 import {
-  ADMIN_READ_PROXY_PATH,
-  ADMIN_SECRETS_PATH,
-  ADMIN_SIGNING_KEYS_PATH,
   PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   markReauthRequired,
@@ -13,7 +10,7 @@ import { rateLimitedPage } from './flows';
 import { requestSession } from './handoff';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import { staffStepUpPurposeForAdminPath } from './passkey/step-up-purpose';
+import { staffStepUpSpecForAdminPath, type StaffStepUpSpec } from './passkey/step-up-purpose';
 import { escapeHtml, page, passkeyStepUpPage, unavailablePage } from './pages';
 import type { BrowserSession } from './store';
 
@@ -61,38 +58,36 @@ export function stepUpReturnUrl(
   return `${origin}${url.pathname}${url.search}${url.hash}`;
 }
 
-function isWithinAdminPath(pathname: string, prefix: string): boolean {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
-
 /**
  * A live session without a handle cannot get a step-up-gated token: only a handle-backed
  * session has the columns the mint reads. The recovery is the Web admin page's re-auth
  * flow, which mints a fresh handle, never a UTS-only sign-in.
  */
-function recoveryHref(webOrigin: string, destination: URL): string {
-  if (staffStepUpPurposeForAdminPath(destination.pathname) !== null) {
+function recoveryHref(
+  webOrigin: string,
+  destination: URL,
+  stepUpSpec: StaffStepUpSpec | null
+): string {
+  if (stepUpSpec !== null) {
     return markReauthRequired(new URL(destination)).toString();
   }
   return `${webOrigin}${PRODUCTION_SECRETS_REAUTH_PATH}`;
 }
 
-function recoveryPage(webOrigin: string, destination: URL): Response {
+function recoveryPage(
+  webOrigin: string,
+  destination: URL,
+  stepUpSpec: StaffStepUpSpec | null
+): Response {
   const { pathname, search } = destination;
   const callbackPath = `${pathname}${search}`;
   const signInHref = `${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
-  const pageLabel = isWithinAdminPath(pathname, ADMIN_READ_PROXY_PATH)
-    ? 'admin read-proxy'
-    : isWithinAdminPath(pathname, ADMIN_SECRETS_PATH)
-      ? 'admin secrets'
-      : isWithinAdminPath(pathname, ADMIN_SIGNING_KEYS_PATH)
-        ? 'admin signing-keys'
-        : 'admin re-authentication';
+  const pageLabel = stepUpSpec?.pageLabel ?? 'admin re-authentication';
   return page(
     'Verify your identity',
     'message',
     `<p>Return to the ${pageLabel} page and sign in again through Kilo, then retry this action.</p>
-<p><a class="button" href="${escapeHtml(recoveryHref(webOrigin, destination))}">Return to the ${pageLabel} page</a></p>
+<p><a class="button" href="${escapeHtml(recoveryHref(webOrigin, destination, stepUpSpec))}">Return to the ${pageLabel} page</a></p>
 <p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
     200
   );
@@ -120,6 +115,7 @@ export async function handlePasskeyStepUpPage(
   const url = new URL(request.url);
   const returnTo = stepUpReturnUrl(deps.config.environment, url.searchParams.get('return_to'));
   const destination = new URL(returnTo, url);
+  const stepUpSpec = staffStepUpSpecForAdminPath(destination.pathname);
   // The Web session that started this flow must be the issuer session behind the cookie.
   const expectedSessionId = url.searchParams.get('session_id');
   let session: BrowserSession | null;
@@ -140,19 +136,21 @@ export async function handlePasskeyStepUpPage(
     );
   }
   const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
-  if (session === null || session.hasHandle !== true) return recoveryPage(webOrigin, destination);
+  if (session === null || session.hasHandle !== true) {
+    return recoveryPage(webOrigin, destination, stepUpSpec);
+  }
   if (
     expectedSessionId !== null &&
     (!SESSION_ID.test(expectedSessionId) ||
       expectedSessionId.toLowerCase() !== session.sessionId.toLowerCase())
   ) {
-    return recoveryPage(webOrigin, destination);
+    return recoveryPage(webOrigin, destination, stepUpSpec);
   }
   return passkeyStepUpPage(
     returnTo,
     deps.config.relyingParty.rpId,
-    recoveryHref(webOrigin, destination),
+    recoveryHref(webOrigin, destination, stepUpSpec),
     session.sessionId,
-    staffStepUpPurposeForAdminPath(destination.pathname)
+    stepUpSpec?.purpose ?? null
   );
 }

@@ -236,6 +236,14 @@ describe('device_session_realtime_closes partial indexes', () => {
       const whereClauses: { operation: 'update' | 'delete'; where: SQL }[] = [];
       const makeChain = (operation: 'update' | 'delete') => {
         let where: SQL | undefined;
+        let recorded = false;
+        const recordWhere = () => {
+          if (!where) throw new Error('missing where clause');
+          if (!recorded) {
+            whereClauses.push({ operation, where });
+            recorded = true;
+          }
+        };
         const chain = {
           set() {
             return chain;
@@ -245,9 +253,15 @@ describe('device_session_realtime_closes partial indexes', () => {
             return chain;
           },
           returning() {
-            if (!where) throw new Error('missing where clause');
-            whereClauses.push({ operation, where });
+            recordWhere();
             return Promise.resolve([]);
+          },
+          then(
+            onFulfilled?: (value: { rowCount: number }) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) {
+            recordWhere();
+            return Promise.resolve({ rowCount: 0 }).then(onFulfilled, onRejected);
           },
         };
         return chain;

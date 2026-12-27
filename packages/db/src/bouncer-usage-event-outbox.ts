@@ -22,6 +22,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { BouncerCreditEventOutboxDatabase } from './bouncer-credit-event-outbox';
+import { purgeTerminalOutboxRows } from './outbox-purge';
 import {
   bouncer_usage_event_outbox,
   type BouncerUsageEventOutboxPayload,
@@ -267,29 +268,15 @@ export async function purgeExpiredBouncerUsageEvents(
   database: BouncerUsageEventOutboxDatabase,
   limit: number
 ): Promise<PurgeBouncerUsageEventOutboxResult> {
-  const delivered = await database
-    .delete(bouncer_usage_event_outbox)
-    .where(sql`${bouncer_usage_event_outbox.id} IN (
-      SELECT ${bouncer_usage_event_outbox.id}
-      FROM ${bouncer_usage_event_outbox}
-      WHERE ${bouncer_usage_event_outbox.status} = 'delivered'
-        AND ${bouncer_usage_event_outbox.delivered_at} < now() - make_interval(days => ${BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS})
-      ORDER BY ${bouncer_usage_event_outbox.delivered_at} ASC
-      LIMIT ${limit}
-    )`)
-    .returning({ id: bouncer_usage_event_outbox.id });
-
-  const failed = await database
-    .delete(bouncer_usage_event_outbox)
-    .where(sql`${bouncer_usage_event_outbox.id} IN (
-      SELECT ${bouncer_usage_event_outbox.id}
-      FROM ${bouncer_usage_event_outbox}
-      WHERE ${bouncer_usage_event_outbox.status} = 'failed'
-        AND ${bouncer_usage_event_outbox.created_at} < now() - make_interval(days => ${BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS})
-      ORDER BY ${bouncer_usage_event_outbox.created_at} ASC
-      LIMIT ${limit}
-    )`)
-    .returning({ id: bouncer_usage_event_outbox.id });
-
-  return { deliveredPurged: delivered.length, failedPurged: failed.length };
+  const deliveredPurged = await purgeTerminalOutboxRows(database, bouncer_usage_event_outbox, {
+    status: 'delivered',
+    retentionDays: BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
+    limit,
+  });
+  const failedPurged = await purgeTerminalOutboxRows(database, bouncer_usage_event_outbox, {
+    status: 'failed',
+    retentionDays: BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
+    limit,
+  });
+  return { deliveredPurged, failedPurged };
 }

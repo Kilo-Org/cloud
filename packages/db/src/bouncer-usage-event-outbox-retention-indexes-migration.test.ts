@@ -9,6 +9,8 @@ import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import { purgeExpiredBouncerUsageEvents } from './bouncer-usage-event-outbox';
+import type { LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0491_bouncer_usage_event_outbox_retention_indexes';
@@ -201,12 +203,29 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('matches the retention query predicates and bounds ordered index scan work', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'bouncer-usage-event-outbox.ts'), 'utf-8');
-    expect(source).toContain("status} = 'delivered'");
-    expect(source).toContain('ORDER BY ${bouncer_usage_event_outbox.delivered_at} ASC');
-    expect(source).toContain("status} = 'failed'");
-    expect(source).toContain('ORDER BY ${bouncer_usage_event_outbox.created_at} ASC');
+  it('matches the retention query predicates and bounds ordered index scan work', async () => {
+    const dialect = new PgDialect();
+    const whereClauses: SQL[] = [];
+    const db = {
+      delete: () => ({
+        where: (condition: SQL) => {
+          whereClauses.push(condition);
+          return Promise.resolve({ rowCount: 0 });
+        },
+      }),
+    } as unknown as LedgerDatabase;
+
+    await purgeExpiredBouncerUsageEvents(db, 100);
+
+    expect(whereClauses).toHaveLength(2);
+    const deliveredQuery = dialect.sqlToQuery(whereClauses[0]!);
+    expect(deliveredQuery.sql).toContain(`"bouncer_usage_event_outbox"."status" = 'delivered'`);
+    expect(deliveredQuery.sql).toContain(
+      'ORDER BY "bouncer_usage_event_outbox"."delivered_at" ASC'
+    );
+    const failedQuery = dialect.sqlToQuery(whereClauses[1]!);
+    expect(failedQuery.sql).toContain(`"bouncer_usage_event_outbox"."status" = 'failed'`);
+    expect(failedQuery.sql).toContain('ORDER BY "bouncer_usage_event_outbox"."created_at" ASC');
 
     const indexes = indexDefinitions(schema.bouncer_usage_event_outbox);
     const deliveredIndex = indexes.get('IDX_bouncer_usage_event_outbox_delivered_purge');

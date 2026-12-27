@@ -10,6 +10,8 @@ import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import { purgeExpiredBouncerCreditEvents } from './bouncer-credit-event-outbox';
+import type { LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0505_outbox_retention_indexes';
@@ -262,29 +264,39 @@ describe('outbox retention indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('bounds the analytics purge with literal predicates in timestamp index order', () => {
+  it('bounds the analytics purge with clamped retention limits', () => {
     const source = fs.readFileSync(path.join(__dirname, 'analytics-outbox.ts'), 'utf-8');
     expect(source).toContain('export const OUTBOX_PURGE_LIMIT = 5000;');
     expect(source).toContain('limit: number = OUTBOX_PURGE_LIMIT');
     expect(source).toContain('Math.min(Math.max(Math.floor(limit), 1), OUTBOX_PURGE_LIMIT)');
 
     const purgeSource = source.slice(source.indexOf('export async function purgeExpired'));
-    expect(purgeSource).toContain("WHERE ${analytics_event_outbox.status} = 'delivered'");
-    expect(purgeSource).toContain("WHERE ${analytics_event_outbox.status} = 'failed'");
-    expect(purgeSource).toContain('ORDER BY ${analytics_event_outbox.delivered_at} ASC');
-    expect(purgeSource).toContain('ORDER BY ${analytics_event_outbox.created_at} ASC');
-    expect(purgeSource.match(/LIMIT \$\{boundedLimit\}/g)).toHaveLength(2);
-    expect(purgeSource).not.toMatch(/eq\(analytics_event_outbox\.status/);
+    expect(purgeSource.match(/limit: boundedLimit/g)).toHaveLength(2);
   });
 
-  it('emits literal status predicates for the bouncer credit purge', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'bouncer-credit-event-outbox.ts'), 'utf-8');
-    const purgeSource = source.slice(source.indexOf('async function purgeTerminalRows'));
-    expect(purgeSource).toContain("sql`${bouncer_credit_event_outbox.status} = 'delivered'`");
-    expect(purgeSource).toContain("sql`${bouncer_credit_event_outbox.status} = 'failed'`");
-    expect(purgeSource).not.toContain('${bouncer_credit_event_outbox.status} = ${params.status}');
-    expect(purgeSource).toContain('ORDER BY ${timestamp} ASC');
-    expect(purgeSource).toContain('LIMIT ${params.limit}');
+  it('emits literal status predicates for the bouncer credit purge', async () => {
+    const dialect = new PgDialect();
+    const whereClauses: SQL[] = [];
+    const db = {
+      delete: () => ({
+        where: (condition: SQL) => {
+          whereClauses.push(condition);
+          return Promise.resolve({ rowCount: 0 });
+        },
+      }),
+    } as unknown as LedgerDatabase;
+
+    await purgeExpiredBouncerCreditEvents(db, 100);
+
+    expect(whereClauses).toHaveLength(2);
+    const delivered = dialect.sqlToQuery(whereClauses[0]!);
+    expect(delivered.sql).toContain(`"bouncer_credit_event_outbox"."status" = 'delivered'`);
+    expect(delivered.sql).toContain('ORDER BY "bouncer_credit_event_outbox"."delivered_at" ASC');
+    expect(delivered.sql).toMatch(/LIMIT \$\d+/);
+    const failed = dialect.sqlToQuery(whereClauses[1]!);
+    expect(failed.sql).toContain(`"bouncer_credit_event_outbox"."status" = 'failed'`);
+    expect(failed.sql).toContain('ORDER BY "bouncer_credit_event_outbox"."created_at" ASC');
+    expect(failed.sql).toMatch(/LIMIT \$\d+/);
   });
 
   it('bounds ordered partial index scan work for both purge paths', () => {

@@ -544,6 +544,10 @@
       "chat": "usapan",
       "notifications": "mga abiso",
       "integrations": "mga integration"
+    },
+    "personalAccessTokens": {
+      "title": "Mga personal na access token",
+      "rowSubtitle": "Binubuksan ang pahina ng mga personal na access token sa kilo.ai"
     }
   },
   "preferences": {

@@ -543,6 +543,10 @@
       "chat": "ສົນທະນາ",
       "notifications": "ການແຈ້ງເຕືອນ",
       "integrations": "ການເຊື່ອມໂຍງ"
+    },
+    "personalAccessTokens": {
+      "title": "ໂທເຄັນການເຂົ້າເຖິງສ່ວນຕົວ",
+      "rowSubtitle": "ເປີດໜ້າໂທເຄັນການເຂົ້າເຖິງສ່ວນຕົວໃນ kilo.ai"
     }
   },
   "preferences": {

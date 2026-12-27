@@ -544,6 +544,10 @@
       "chat": "txata",
       "notifications": "jakinarazpenak",
       "integrations": "integrazioak"
+    },
+    "personalAccessTokens": {
+      "title": "Sarbide-token pertsonalak",
+      "rowSubtitle": "kilo.ai-ko sarbide-token pertsonalen orria irekitzen du"
     }
   },
   "preferences": {

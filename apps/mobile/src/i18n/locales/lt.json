@@ -546,6 +546,10 @@
       "chat": "pokalbis",
       "notifications": "pranešimai",
       "integrations": "integracijos"
+    },
+    "personalAccessTokens": {
+      "title": "Asmeniniai prieigos žetonai",
+      "rowSubtitle": "Atidaro asmeninių prieigos žetonų puslapį svetainėje kilo.ai"
     }
   },
   "preferences": {

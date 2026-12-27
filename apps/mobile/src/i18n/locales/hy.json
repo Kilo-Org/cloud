@@ -544,6 +544,10 @@
       "chat": "զրույց",
       "notifications": "ծանուցումներ",
       "integrations": "ինտեգրումներ"
+    },
+    "personalAccessTokens": {
+      "title": "Անձնական հասանելիության թոկեններ",
+      "rowSubtitle": "Բացում է անձնական հասանելիության թոկենների էջը kilo.ai-ում"
     }
   },
   "preferences": {

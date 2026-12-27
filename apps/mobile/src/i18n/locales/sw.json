@@ -544,6 +544,10 @@
       "chat": "mazungumzo",
       "notifications": "arifa",
       "integrations": "miunganisho"
+    },
+    "personalAccessTokens": {
+      "title": "Tokeni za ufikiaji za kibinafsi",
+      "rowSubtitle": "Hufungua ukurasa wa tokeni za ufikiaji za kibinafsi kwenye kilo.ai"
     }
   },
   "preferences": {

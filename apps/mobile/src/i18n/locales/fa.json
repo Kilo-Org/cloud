@@ -544,6 +544,10 @@
       "chat": "گفت‌وگو",
       "notifications": "اعلان‌ها",
       "integrations": "یکپارچه‌سازی‌ها"
+    },
+    "personalAccessTokens": {
+      "title": "توکن‌های دسترسی شخصی",
+      "rowSubtitle": "صفحهٔ توکن‌های دسترسی شخصی را در kilo.ai باز می‌کند"
     }
   },
   "preferences": {

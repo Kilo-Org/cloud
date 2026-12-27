@@ -544,6 +544,10 @@
       "chat": "marii",
       "notifications": "beeksisota",
       "integrations": "walitti hidhamiinsota"
+    },
+    "personalAccessTokens": {
+      "title": "Tookiniiwwan argannaa dhuunfaa",
+      "rowSubtitle": "Fuula tookiniiwwan argannaa dhuunfaa kilo.ai irratti bana"
     }
   },
   "preferences": {

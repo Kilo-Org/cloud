@@ -544,6 +544,10 @@
       "chat": "ingxoxo",
       "notifications": "izaziso",
       "integrations": "ukuhlanganiswa"
+    },
+    "personalAccessTokens": {
+      "title": "Amathokheni okufinyelela komuntu siqu",
+      "rowSubtitle": "Ivula ikhasi lamathokheni okufinyelela komuntu siqu ku-kilo.ai"
     }
   },
   "preferences": {

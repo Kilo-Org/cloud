@@ -544,6 +544,10 @@
       "chat": "klets",
       "notifications": "kennisgewings",
       "integrations": "integrasies"
+    },
+    "personalAccessTokens": {
+      "title": "Persoonlike toegangstokens",
+      "rowSubtitle": "Maak die persoonlike toegangstokens-bladsy op kilo.ai oop"
     }
   },
   "preferences": {

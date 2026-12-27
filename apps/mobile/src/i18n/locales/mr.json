@@ -544,6 +544,10 @@
       "chat": "चॅट",
       "notifications": "सूचना",
       "integrations": "इंटिग्रेशन्स"
+    },
+    "personalAccessTokens": {
+      "title": "वैयक्तिक प्रवेश टोकन",
+      "rowSubtitle": "kilo.ai वर वैयक्तिक प्रवेश टोकन पृष्ठ उघडते"
     }
   },
   "preferences": {

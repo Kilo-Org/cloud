@@ -544,6 +544,10 @@
       "chat": "Söhbət",
       "notifications": "Bildirişlər",
       "integrations": "İnteqrasiyalar"
+    },
+    "personalAccessTokens": {
+      "title": "Şəxsi giriş tokenləri",
+      "rowSubtitle": "kilo.ai saytında şəxsi giriş tokenləri səhifəsini açır"
     }
   },
   "preferences": {

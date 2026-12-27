@@ -544,6 +544,10 @@
       "chat": "разговор",
       "notifications": "известувања",
       "integrations": "интеграции"
+    },
+    "personalAccessTokens": {
+      "title": "Лични пристапни токени",
+      "rowSubtitle": "Ја отвора страницата за лични пристапни токени на kilo.ai"
     }
   },
   "preferences": {

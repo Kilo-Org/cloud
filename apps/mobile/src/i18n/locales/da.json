@@ -544,6 +544,10 @@
       "chat": "samtale",
       "notifications": "notifikationer",
       "integrations": "integrationer"
+    },
+    "personalAccessTokens": {
+      "title": "Personlige adgangstokener",
+      "rowSubtitle": "Åbner siden for personlige adgangstokener på kilo.ai"
     }
   },
   "preferences": {

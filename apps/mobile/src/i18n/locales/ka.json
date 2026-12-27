@@ -544,6 +544,10 @@
       "chat": "ჩატი",
       "notifications": "შეტყობინებები",
       "integrations": "ინტეგრაციები"
+    },
+    "personalAccessTokens": {
+      "title": "პერსონალური წვდომის ტოკენები",
+      "rowSubtitle": "ხსნის პერსონალური წვდომის ტოკენების გვერდს kilo.ai-ზე"
     }
   },
   "preferences": {

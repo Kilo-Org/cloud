@@ -544,6 +544,10 @@
       "chat": "ଚାଟ୍",
       "notifications": "ବିଜ୍ଞପ୍ତି",
       "integrations": "ଇଣ୍ଟିଗ୍ରେସନ୍"
+    },
+    "personalAccessTokens": {
+      "title": "ବ୍ୟକ୍ତିଗତ ପ୍ରବେଶ ଟୋକନ୍",
+      "rowSubtitle": "kilo.ai ରେ ବ୍ୟକ୍ତିଗତ ପ୍ରବେଶ ଟୋକନ୍ ପୃଷ୍ଠା ଖୋଲେ"
     }
   },
   "preferences": {

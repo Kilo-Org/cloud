@@ -543,6 +543,10 @@
       "chat": "sembang",
       "notifications": "pemberitahuan",
       "integrations": "integrasi"
+    },
+    "personalAccessTokens": {
+      "title": "Token akses peribadi",
+      "rowSubtitle": "Membuka halaman token akses peribadi di kilo.ai"
     }
   },
   "preferences": {

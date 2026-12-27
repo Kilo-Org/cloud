@@ -548,6 +548,10 @@
       "chat": "الدردشة",
       "notifications": "الإشعارات",
       "integrations": "التكاملات"
+    },
+    "personalAccessTokens": {
+      "title": "رموز الوصول الشخصية",
+      "rowSubtitle": "فتح صفحة رموز الوصول الشخصية على kilo.ai"
     }
   },
   "preferences": {

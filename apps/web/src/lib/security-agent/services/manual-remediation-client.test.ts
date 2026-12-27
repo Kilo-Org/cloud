@@ -1,5 +1,13 @@
 import { TRPCError } from '@trpc/server';
 import type * as StsTokens from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  APPLY_AUTO_REMEDIATION_ROUTE_PATH,
+  APPLY_AUTO_REMEDIATION_SCHEMA_VERSION,
+  MANUAL_REMEDIATION_START_ROUTE_PATH,
+  MANUAL_REMEDIATION_START_SCHEMA_VERSION,
+  REMEDIATION_CANCEL_ROUTE_PATH,
+  REMEDIATION_CANCEL_SCHEMA_VERSION,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import type * as Client from './manual-remediation-client';
 
@@ -149,6 +157,108 @@ describe('submitManualRemediationStart', () => {
     expect(captured).toBeInstanceOf(TRPCError);
     expect((captured as TRPCError).code).toBe('BAD_GATEWAY');
     expect((captured as TRPCError).message).not.toContain('<');
+  });
+});
+
+describe('remediation Worker routes and wire schemas', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('pins the shared routes and schema versions to the worker wire contract', () => {
+    expect({
+      start: [MANUAL_REMEDIATION_START_ROUTE_PATH, MANUAL_REMEDIATION_START_SCHEMA_VERSION],
+      cancel: [REMEDIATION_CANCEL_ROUTE_PATH, REMEDIATION_CANCEL_SCHEMA_VERSION],
+      apply: [APPLY_AUTO_REMEDIATION_ROUTE_PATH, APPLY_AUTO_REMEDIATION_SCHEMA_VERSION],
+    }).toEqual({
+      start: ['/internal/remediation/start', 1],
+      cancel: ['/internal/remediation/cancel', 1],
+      apply: ['/internal/apply-auto-remediation', 1],
+    });
+  });
+
+  it('posts the start command to the canonical route and schema version', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 202,
+      json: () =>
+        Promise.resolve({
+          success: true,
+          accepted: true,
+          admitted: true,
+          remediationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          attemptId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+          attemptNumber: 1,
+        }),
+    });
+
+    await submitManualRemediationStart({
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      owner: { userId: 'user-123' },
+      actorUserId: 'user-123',
+    });
+
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).pathname).toBe('/internal/remediation/start');
+    expect(JSON.parse(String(init.body))).toEqual({
+      schemaVersion: 1,
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      owner: { userId: 'user-123' },
+      actorUserId: 'user-123',
+    });
+  });
+
+  it('posts cancellation and apply commands to their canonical routes and parses success', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: () => Promise.resolve({ success: true, status: 'cancelled' }),
+    });
+    await expect(
+      submitRemediationCancellation({
+        attemptId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      })
+    ).resolves.toEqual({ success: true, status: 'cancelled' });
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: () =>
+        Promise.resolve({
+          success: true,
+          accepted: true,
+          commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        }),
+    });
+    await expect(
+      submitApplyAutoRemediation({
+        commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      })
+    ).resolves.toEqual({ queued: true, commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff' });
+
+    const calls = mockFetch.mock.calls as Array<[string, RequestInit]>;
+    expect(calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/internal/remediation/cancel',
+      '/internal/apply-auto-remediation',
+    ]);
+    expect(calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      {
+        schemaVersion: 1,
+        attemptId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      },
+      {
+        schemaVersion: 1,
+        commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      },
+    ]);
   });
 });
 

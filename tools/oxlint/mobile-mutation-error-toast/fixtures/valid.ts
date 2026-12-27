@@ -86,3 +86,61 @@ const safeCycleB = { ...safeCycleA };
 export const safeCycle = useMutation(safeCycleA);
 const unrelatedRawHelper = (error: { message: string }) => toast.error(error.message);
 export const unrelatedRawHelperValue = unrelatedRawHelper;
+export const destructuredParameterLocalCopy = useMutation({
+  onError: ({ message }) => {
+    const copy = { message: t('common.somethingWentWrong') };
+    toast.error(copy.message);
+  },
+});
+const notifyMixedFields = ({ detail, localized }: { detail: string; localized: string }) => {
+  toast.error(localized);
+};
+export const mixedObjectArgumentSafe = useMutation({
+  onError: error => {
+    notifyMixedFields({ detail: error.message, localized: t('common.somethingWentWrong') });
+  },
+});
+const notifyMixedArray = ([detail, localized]: [string, string]) => {
+  toast.error(localized);
+};
+export const mixedArrayArgumentSafe = useMutation({
+  onError: error => {
+    notifyMixedArray([error.message, t('common.somethingWentWrong')]);
+  },
+});
+const notifyLocalizedField = (payload: { detail: string; localized: string }) => {
+  toast.error(payload.localized);
+};
+export const mixedPayloadPropertySafe = useMutation({
+  onError: error => {
+    notifyLocalizedField({ detail: error.message, localized: t('common.somethingWentWrong') });
+  },
+});
+const notifyLocalizedDestructure = (payload: { detail: string; localized: string }) => {
+  const { localized } = payload;
+  toast.error(localized);
+};
+export const mixedLocalDestructureSafe = useMutation({
+  onError: error => {
+    notifyLocalizedDestructure({
+      detail: error.message,
+      localized: t('common.somethingWentWrong'),
+    });
+  },
+});
+const showFirstRestValue = (...values: string[]) => {
+  toast.error(values[0]);
+};
+export const mixedRestArgumentSafe = useMutation({
+  onError: error => {
+    showFirstRestValue(t('common.somethingWentWrong'), error.message);
+  },
+});
+const showLocalizedValue = (value: string) => {
+  toast.error(value);
+};
+export const castCalleeSafeUse = useMutation({
+  onError: () => {
+    (showLocalizedValue as (value: string) => void)(t('common.somethingWentWrong'));
+  },
+});

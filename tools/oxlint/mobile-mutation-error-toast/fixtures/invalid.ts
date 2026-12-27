@@ -4,6 +4,7 @@ declare const announcingToast: { error: (message: string) => void };
 declare const trpc: {
   item: { update: { mutationOptions: (options: Record<string, unknown>) => object } };
 };
+declare const t: (key: string) => string;
 
 export const direct = useMutation({
   onError: error => toast.error(error.message), // reported
@@ -116,3 +117,128 @@ export const aliasedMessage = useMutation({
     toast.error(detail); // reported
   },
 });
+const toastUnknownFailure = (value: unknown) => {
+  toast.error(value as string); // reported
+};
+export const upgradedWrapperTaint = useMutation({
+  onError: error => {
+    toastUnknownFailure(error);
+    toastUnknownFailure(error.message);
+  },
+});
+const toastUnknownFailureReverse = (value: unknown) => {
+  toast.error(value as string); // reported
+};
+export const preservedWrapperMessageTaint = useMutation({
+  onError: error => {
+    toastUnknownFailureReverse(error.message);
+    toastUnknownFailureReverse(error);
+  },
+});
+export const restDestructuredParam = useMutation({
+  onError: ({ ...rest }: { message: string }) => toast.error(rest.message), // reported
+});
+const toastObjectRawMessage = ({ detail }: { detail: string }) => {
+  toast.error(detail); // reported
+};
+export const objectRawMessageHelper = useMutation({
+  onError: error => {
+    toastObjectRawMessage({ detail: error.message });
+  },
+});
+const toastArrayRawMessage = ([detail]: [string]) => {
+  toast.error(detail); // reported
+};
+export const arrayRawMessageHelper = useMutation({
+  onError: error => {
+    toastArrayRawMessage([error.message]);
+  },
+});
+const toastRestRawMessage = (first: string, ...rest: string[]) => {
+  toast.error(rest[0]); // reported
+};
+export const restRawMessageHelper = useMutation({
+  onError: error => {
+    toastRestRawMessage('prefix', error.message);
+  },
+});
+const castHandler = (error: { message: string }) => {
+  toast.error(error.message); // reported
+};
+export const castHandlerUse = useMutation({
+  onError: castHandler as (error: { message: string }) => void,
+});
+const showCastFailure = (value: { message: string }) => {
+  toast.error(value.message); // reported
+};
+export const castCalleeUse = useMutation({
+  onError: error => {
+    (showCastFailure as (value: { message: string }) => void)(error);
+  },
+});
+const showWrappedValue = (value: string) => {
+  toast.error(value); // reported
+};
+export const castCalleeRawMessageUse = useMutation({
+  onError: error => {
+    (showWrappedValue as (value: string) => void)(error.message);
+  },
+});
+const notifyMixedFieldsRaw = ({ detail }: { detail: string; localized: string }) => {
+  toast.error(detail); // reported
+};
+export const mixedObjectArgumentRaw = useMutation({
+  onError: error => {
+    notifyMixedFieldsRaw({ detail: error.message, localized: t('common.somethingWentWrong') });
+  },
+});
+const notifyMixedArrayRaw = ([detail]: [string, string]) => {
+  toast.error(detail); // reported
+};
+export const mixedArrayArgumentRaw = useMutation({
+  onError: error => {
+    notifyMixedArrayRaw([error.message, t('common.somethingWentWrong')]);
+  },
+});
+const notifyDetailField = (payload: { detail: string; localized: string }) => {
+  toast.error(payload.detail); // reported
+};
+export const mixedPayloadPropertyRaw = useMutation({
+  onError: error => {
+    notifyDetailField({ detail: error.message, localized: t('common.somethingWentWrong') });
+  },
+});
+const notifyLocalDetailDestructure = (payload: { detail: string; localized: string }) => {
+  const { detail } = payload;
+  toast.error(detail); // reported
+};
+export const mixedLocalDestructureRaw = useMutation({
+  onError: error => {
+    notifyLocalDetailDestructure({
+      detail: error.message,
+      localized: t('common.somethingWentWrong'),
+    });
+  },
+});
+const showSecondRestValue = (...values: string[]) => {
+  toast.error(values[1]); // reported
+};
+export const restRawMessageSecondSlot = useMutation({
+  onError: error => {
+    showSecondRestValue('safe', error.message);
+  },
+});
+const toastObjectRestRaw = ({ ...rest }: { message: string }) => {
+  toast.error(rest.message); // reported
+};
+export const objectRestRawHelper = useMutation({
+  onError: error => {
+    toastObjectRestRaw({ message: error.message });
+  },
+});
+const buildCastOptions = () => ({
+  onError: (error: { message: string }) => {
+    toast.error(error.message); // reported
+  },
+});
+export const castOptionsUse = useMutation((buildCastOptions as () => Record<string, unknown>)());

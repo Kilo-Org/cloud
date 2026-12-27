@@ -10,6 +10,8 @@ import { benchmarkProfiles, type caseResults, profileAttemptHistory } from './db
 import { isUsableGradedResult, usableGradedResultSql } from './case-reuse-predicates';
 import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
+  GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+  gatewayMisconfiguredProfileFailureAssignments,
   profileFailureAssignments,
   profileFailureResetAssignments,
   type ProfileFailure,
@@ -564,24 +566,16 @@ export async function settleProfileRunAttempts(
         updates.push(
           orm
             .update(benchmarkProfiles)
-            .set({
-              status: 'failed',
-              failure_class: 'server_misconfigured',
-              failure_reason: attempt.failure.reason.slice(
-                0,
-                BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH
-              ),
-              completed_at: nowIso,
-              updated_at: nowIso,
-              retry_after: sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${nowIso}, '+1 hour')`,
-            })
+            .set(gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso))
             .where(ownedProfile())
         );
       }
       settled.push({
         entry: attempt.entry,
         outcome: 'skip',
-        reason: attempt.gatewayMisconfigured ? 'server_misconfigured' : classification.reason,
+        reason: attempt.gatewayMisconfigured
+          ? GATEWAY_MISCONFIGURED_FAILURE_CLASS
+          : classification.reason,
         freshValid,
         copiedValid,
         permanent: false,
@@ -614,8 +608,9 @@ export async function settleProfileRunAttempts(
           .update(benchmarkProfiles)
           .set({
             ...profileFailureResetAssignments,
-            ...profileFailureAssignments(attempt.failure, nowIso, 0),
-            ...(attempt.gatewayMisconfigured ? { failure_class: 'server_misconfigured' } : {}),
+            ...(attempt.gatewayMisconfigured
+              ? gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso, 0)
+              : profileFailureAssignments(attempt.failure, nowIso, 0)),
           })
           .where(ownedProfile())
       );

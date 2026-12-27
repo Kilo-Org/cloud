@@ -57,11 +57,14 @@ export const SecureProxyRequestBodySchema = z.looseObject({
 });
 
 export {
+  parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
+  toQueueTraceCarrier,
   traceHeaders,
   traceLogFields,
   validateTracestate,
+  type QueueTraceCarrier,
   type TraceContext,
   type TraceContextHeaders,
 } from './trace';

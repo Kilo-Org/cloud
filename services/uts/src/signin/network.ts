@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { ClientAddressSchema, ipv6Hextets, unmappedAddress } from '../network-address';
+import { parseIPv6 } from '@kilocode/worker-utils/client-geo';
+import { ClientAddressSchema, unmappedAddress } from '../network-address';
 import type { NetworkContext } from './store';
 
 /**
@@ -54,8 +55,7 @@ function clientAddress(address: string | undefined): string | null {
 export function anonymousWriter(clientIp: string | null): string | null {
   if (clientIp === null) return null;
   if (!clientIp.includes(':')) return clientIp;
-  return `${ipv6Hextets(clientIp)
-    .slice(0, 3)
-    .map(group => group.toString(16))
-    .join(':')}::/48`;
+  const hextets = parseIPv6(clientIp);
+  if (hextets === null) return clientIp;
+  return `${hextets[0].toString(16)}:${hextets[1].toString(16)}:${hextets[2].toString(16)}::/48`;
 }

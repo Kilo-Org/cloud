@@ -76,9 +76,8 @@ export function networkIdentity(value: string | null): string | null {
   const hextets = parseIPv6(address);
   if (hextets === null) return null;
   // An IPv4-mapped address is the IPv4 address it carries, and belongs to that address's /24.
-  if (hextets.slice(0, 5).every(group => group === 0) && hextets[5] === 0xffff) {
-    return `${hextets[6] >> 8}.${hextets[6] & 0xff}.${hextets[7] >> 8}.0/24`;
-  }
+  const mapped = ipv4MappedAddress(hextets);
+  if (mapped !== null) return `${mapped.split('.').slice(0, 3).join('.')}.0/24`;
   return `${hextets[0].toString(16)}:${hextets[1].toString(16)}:${hextets[2].toString(16)}::/48`;
 }
 
@@ -90,7 +89,7 @@ function parseIPv4(value: string): number[] | null {
 }
 
 /** The eight groups of an IPv6 address, or null when the value is not one. */
-function parseIPv6(value: string): number[] | null {
+export function parseIPv6(value: string): number[] | null {
   if (!value.includes(':')) return null;
   const halves = value.split('::');
   if (halves.length > 2) return null;
@@ -104,6 +103,26 @@ function parseIPv6(value: string): number[] | null {
   const missing = 8 - leading.length - trailing.length;
   if (halves.length === 2 && missing < 1) return null;
   return [...leading, ...new Array<number>(halves.length === 2 ? missing : 0).fill(0), ...trailing];
+}
+
+/**
+ * The IPv4 address an IPv4-mapped IPv6 address carries, or null for any other address.
+ */
+export function ipv4MappedAddress(hextets: readonly number[]): string | null {
+  if (
+    hextets.length !== 8 ||
+    hextets[0] !== 0 ||
+    hextets[1] !== 0 ||
+    hextets[2] !== 0 ||
+    hextets[3] !== 0 ||
+    hextets[4] !== 0 ||
+    hextets[5] !== 0xffff
+  ) {
+    return null;
+  }
+  const high = hextets[6];
+  const low = hextets[7];
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
 }
 
 function groups(part: string, allowDottedTail: boolean): number[] | null {

@@ -974,6 +974,113 @@ describe('createExtensionAgentSessionManager', () => {
       expect(trpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
     });
 
+    it('bypasses a cached idle active-sessions snapshot on the empty-page liveness gate', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'idle' }] })
+          .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        trpc.cliSessionsV2.getSessionMessagesPage.query = mockQuery({
+          history: null,
+          kiloSessionId: SESSION_ID,
+        });
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+
+        /*
+         * First open warms the 5s active-sessions cache with an idle row and
+         * resolves the empty page immediately.
+         */
+        const firstResult = await capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        expect(firstResult).toMatchObject({ kind: 'success', messages: [] });
+        expect(listQuery).toHaveBeenCalledTimes(1);
+
+        /*
+         * Second open within the cache TTL must not reuse the stale idle
+         * roster: the forced gate read observes busy and runs the bounded
+         * history recovery until the persisted page arrives.
+         */
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({
+            history: {
+              messages: [
+                {
+                  info: { role: 'user', sessionID: SESSION_ID, time: {} },
+                  parts: [],
+                },
+              ],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(1000);
+
+        await expect(resultPromise).resolves.toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(listQuery).toHaveBeenCalledTimes(2);
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('bypasses a host-supplied active-sessions snapshot on the empty-page liveness gate', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const listQuery = vi
+          .fn()
+          .mockResolvedValue({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({
+            history: {
+              messages: [
+                {
+                  info: { role: 'user', sessionID: SESSION_ID, time: {} },
+                  parts: [],
+                },
+              ],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        createExtensionAgentSessionManager({
+          ...makeDefaultOptions(),
+          getCachedActiveSessions: () =>
+            ({ sessions: [{ id: SESSION_ID, status: 'idle' }] }) as never,
+          trpcClient: trpc as never,
+        });
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        await vi.advanceTimersByTimeAsync(1000);
+
+        await expect(resultPromise).resolves.toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(listQuery).toHaveBeenCalledTimes(1);
+        expect(pageQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('forwards the event-log watermark on an empty page so a reopened running session replays persisted events', async () => {
       vi.useFakeTimers();
       try {

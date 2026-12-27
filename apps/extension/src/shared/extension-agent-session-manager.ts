@@ -348,7 +348,8 @@ async function fetchExtensionSessionSnapshotPage(
     signal?: AbortSignal | undefined;
     /**
      * Read the organization's active-session roster. `forceRefresh` bypasses
-     * the short-TTL cache for liveness rechecks inside the retry loops.
+     * the short-TTL cache for the empty-page liveness gate and the retry
+     * loops.
      */
     fetchActiveSessions: (
       forceRefresh: boolean,
@@ -425,16 +426,19 @@ async function fetchExtensionSessionSnapshotPage(
      * resolves and rendered via the live CLI echo) or a reopened running
      * session whose persisted page has not been materialized yet.
      *
-     * A single non-forced liveness read determines whether the session is
-     * confirmed working. Idle, missing, and rejected reads resolve the empty
-     * page immediately so the WebSocket transport can connect and replay live
-     * events without blocking on multi-round probes. A confirmed-working
+     * A single forced liveness read determines whether the session is
+     * confirmed working. Forcing the read bypasses the short-TTL and
+     * host-supplied active-sessions snapshots so a running session that is
+     * briefly listed idle or missing in a stale roster still starts the
+     * bounded history recovery. Idle, missing, and rejected reads resolve the
+     * empty page immediately so the WebSocket transport can connect and replay
+     * live events without blocking on multi-round probes. A confirmed-working
      * session keeps the bounded history recovery so persisted messages are not
      * hidden when persistence lags the live turn.
      */
     let active: ActiveSessionsLiveness | null = null;
     try {
-      active = await fetchActiveSessions(false, signal);
+      active = await fetchActiveSessions(true, signal);
     } catch (error) {
       if (signal?.aborted === true) {
         throw error;

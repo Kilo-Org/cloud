@@ -4152,6 +4152,13 @@
       "when": 1798248000000,
       "tag": "0592_user_notification_history_id_tiebreaker_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 593,
+      "version": "7",
+      "when": 1798249000000,
+      "tag": "0593_cli_sessions_user_created_index",
+      "breakpoints": true
     }
   ]
 }

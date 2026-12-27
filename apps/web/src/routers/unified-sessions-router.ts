@@ -247,21 +247,34 @@ export const unifiedSessionsRouter = createTRPCRouter({
     }
 
     const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+    const branchLimit = effectiveLimit + 1;
+    const v1OrderColumn =
+      orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
+    const v2OrderColumn =
+      orderBy === 'updated_at' ? cli_sessions_v2.updated_at : cli_sessions_v2.created_at;
 
     const query = sql`
         SELECT * FROM (
-          SELECT ${v1Columns()}
-          FROM ${cliSessions}
-          WHERE ${joinWithAnd(v1Where)}
+          (
+            SELECT ${v1Columns()}
+            FROM ${cliSessions}
+            WHERE ${joinWithAnd(v1Where)}
+            ORDER BY ${v1OrderColumn} DESC
+            LIMIT ${branchLimit}
+          )
 
           UNION ALL
 
-          SELECT ${v2Columns()}
-          FROM ${cli_sessions_v2}
-          WHERE ${joinWithAnd(v2Where)}
+          (
+            SELECT ${v2Columns()}
+            FROM ${cli_sessions_v2}
+            WHERE ${joinWithAnd(v2Where)}
+            ORDER BY ${v2OrderColumn} DESC
+            LIMIT ${branchLimit}
+          )
         ) unified
         ORDER BY ${orderColumn} DESC
-        LIMIT ${effectiveLimit + 1}`;
+        LIMIT ${branchLimit}`;
 
     const { rows } = await db.execute<UnifiedSession>(query);
 
@@ -370,22 +383,35 @@ export const unifiedSessionsRouter = createTRPCRouter({
         FROM ${cli_sessions_v2}
         WHERE ${joinWithAnd(v2Where)}`;
 
-    const { rows } = await db.execute<UnifiedSession & { total_count: string }>(sql`
-        SELECT *, COUNT(*) OVER() AS total_count FROM (${unionQuery}) unified
-        ORDER BY updated_at DESC
-        LIMIT ${limit}
-        OFFSET ${offset}`);
+    type SearchRow = Omit<UnifiedSession, 'session_id'> & {
+      session_id: string | null;
+      total_count: string;
+    };
 
-    let total: number;
-    if (rows.length > 0) {
-      total = Number(rows[0].total_count);
-    } else {
-      const countResult = await db.execute<{ count: string }>(sql`
-          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`);
-      total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
+    const { rows } = await db.execute<SearchRow>(sql`
+        WITH unified AS MATERIALIZED (${unionQuery}),
+        total AS (
+          SELECT COUNT(*) AS total_count FROM unified
+        ),
+        page AS (
+          SELECT * FROM unified
+          ORDER BY updated_at DESC
+          LIMIT ${limit}
+          OFFSET ${offset}
+        )
+        SELECT page.*, total.total_count AS total_count
+        FROM total
+        LEFT JOIN page ON true
+        ORDER BY page.updated_at DESC NULLS LAST`);
+
+    const total = rows.length > 0 ? Number(rows[0].total_count) : 0;
+    const results: UnifiedSession[] = [];
+    for (const row of rows) {
+      const sessionId = row.session_id;
+      if (sessionId === null) continue;
+      const { total_count: _totalCount, ...session } = row;
+      results.push({ ...session, session_id: sessionId });
     }
-
-    const results = rows.map(({ total_count: _totalCount, ...session }) => session);
 
     return {
       results,

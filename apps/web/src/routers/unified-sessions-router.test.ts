@@ -9,7 +9,8 @@ import {
   type Organization,
   type User,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { unifiedSessionsRouter } from './unified-sessions-router';
@@ -514,5 +515,185 @@ describe('unifiedSessionsRouter filter parity', () => {
       includeSubSessions: true,
     });
     expect(new Set(searched.results.map(session => session.session_id))).toEqual(expected);
+  });
+});
+
+describe('unifiedSessionsRouter bounded query work', () => {
+  let user: User;
+  const ids: Record<'v1New' | 'v1Old' | 'v2Mid' | 'v2Oldest', string> = {
+    v1New: '',
+    v1Old: '',
+    v2Mid: '',
+    v2Oldest: '',
+  };
+  const needle = `unifiedbounded${crypto.randomUUID().replaceAll('-', '')}`;
+  const missingNeedle = `unifiedmissing${crypto.randomUUID().replaceAll('-', '')}`;
+
+  beforeAll(async () => {
+    user = await insertTestUser();
+    ids.v1New = crypto.randomUUID();
+    ids.v1Old = crypto.randomUUID();
+    ids.v2Mid = `ses_unified_bounded_${crypto.randomUUID()}`;
+    ids.v2Oldest = `ses_unified_bounded_${crypto.randomUUID()}`;
+
+    await db.insert(cliSessions).values([
+      {
+        session_id: ids.v1New,
+        kilo_user_id: user.id,
+        title: `${needle} v1 new`,
+        created_on_platform: 'vscode',
+        created_at: '2026-01-04T00:00:00.000Z',
+        updated_at: '2026-01-02T00:00:00.000Z',
+      },
+      {
+        session_id: ids.v1Old,
+        kilo_user_id: user.id,
+        title: `${needle} v1 old`,
+        created_on_platform: 'vscode',
+        created_at: '2026-01-02T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: ids.v2Mid,
+        kilo_user_id: user.id,
+        title: `${needle} v2 mid`,
+        created_on_platform: 'vscode',
+        created_at: '2026-01-03T00:00:00.000Z',
+        updated_at: '2026-01-04T00:00:00.000Z',
+      },
+      {
+        session_id: ids.v2Oldest,
+        kilo_user_id: user.id,
+        title: `${needle} v2 oldest`,
+        created_on_platform: 'vscode',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-03T00:00:00.000Z',
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db.delete(cliSessions).where(eq(cliSessions.kilo_user_id, user.id));
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+  });
+
+  async function captureQueries<T>(run: () => Promise<T>) {
+    const realExecute = db.execute.bind(db);
+    const statements: string[] = [];
+    const executeSpy = jest.spyOn(db, 'execute').mockImplementation((async (
+      query: Parameters<typeof db.execute>[0]
+    ) => {
+      statements.push(new PgDialect().sqlToQuery(query as SQL).sql);
+      return realExecute(query);
+    }) as typeof db.execute);
+    try {
+      return { result: await run(), statements };
+    } finally {
+      executeSpy.mockRestore();
+    }
+  }
+
+  it('returns matching, zero-match, and past-end search pages in one query', async () => {
+    const caller = unifiedSessionsRouter.createCaller({ user, headersList: new Headers() });
+
+    const matching = await captureQueries(() =>
+      caller.search({ search_string: needle, limit: 2, offset: 1 })
+    );
+    expect(matching.statements).toHaveLength(1);
+    expect(matching.result.results.map(session => session.session_id)).toEqual([
+      ids.v2Oldest,
+      ids.v1New,
+    ]);
+    expect(matching.result.total).toBe(4);
+    expect(matching.result.limit).toBe(2);
+    expect(matching.result.offset).toBe(1);
+    for (const session of matching.result.results) {
+      expect(session).not.toHaveProperty('total_count');
+    }
+
+    const zeroMatch = await captureQueries(() => caller.search({ search_string: missingNeedle }));
+    expect(zeroMatch.statements).toHaveLength(1);
+    expect(zeroMatch.result.results).toEqual([]);
+    expect(zeroMatch.result.total).toBe(0);
+
+    const pastEnd = await captureQueries(() =>
+      caller.search({ search_string: needle, limit: 2, offset: 4 })
+    );
+    expect(pastEnd.statements).toHaveLength(1);
+    expect(pastEnd.result.results).toEqual([]);
+    expect(pastEnd.result.total).toBe(4);
+    expect(pastEnd.result.limit).toBe(2);
+    expect(pastEnd.result.offset).toBe(4);
+
+    for (const { statements } of [matching, zeroMatch, pastEnd]) {
+      const text = statements[0] ?? '';
+      expect(text).toMatch(/WITH unified AS MATERIALIZED/i);
+      expect(text.match(/FROM "cli_sessions"/g)).toHaveLength(1);
+      expect(text.match(/FROM "cli_sessions_v2"/g)).toHaveLength(1);
+    }
+  });
+
+  it('pushes bounded per-branch ordering into list and preserves cursors', async () => {
+    const caller = unifiedSessionsRouter.createCaller({ user, headersList: new Headers() });
+
+    const createdFirst = await captureQueries(() =>
+      caller.list({ limit: 2, orderBy: 'created_at', includeSubSessions: true })
+    );
+    expect(createdFirst.statements).toHaveLength(1);
+    const createdText = createdFirst.statements[0] ?? '';
+    expect(createdText.match(/ORDER BY "cli_sessions"\."created_at" DESC/g)).toHaveLength(1);
+    expect(createdText.match(/ORDER BY "cli_sessions_v2"\."created_at" DESC/g)).toHaveLength(1);
+    expect(createdText.match(/\bORDER BY\b/g)).toHaveLength(3);
+    expect(createdText.match(/\bLIMIT\b/g)).toHaveLength(3);
+    expect(createdFirst.result.cliSessions.map(session => session.session_id)).toEqual([
+      ids.v1New,
+      ids.v2Mid,
+    ]);
+    expect(createdFirst.result.nextCursor).toBe('2026-01-03T00:00:00.000Z');
+
+    const createdNext = await captureQueries(() =>
+      caller.list({
+        limit: 2,
+        orderBy: 'created_at',
+        cursor: createdFirst.result.nextCursor ?? undefined,
+        includeSubSessions: true,
+      })
+    );
+    expect(createdNext.result.cliSessions.map(session => session.session_id)).toEqual([
+      ids.v1Old,
+      ids.v2Oldest,
+    ]);
+    expect(createdNext.result.nextCursor).toBeNull();
+
+    const updatedFirst = await captureQueries(() =>
+      caller.list({ limit: 2, orderBy: 'updated_at', includeSubSessions: true })
+    );
+    expect(updatedFirst.statements).toHaveLength(1);
+    const updatedText = updatedFirst.statements[0] ?? '';
+    expect(updatedText.match(/ORDER BY "cli_sessions"\."updated_at" DESC/g)).toHaveLength(1);
+    expect(updatedText.match(/ORDER BY "cli_sessions_v2"\."updated_at" DESC/g)).toHaveLength(1);
+    expect(updatedText.match(/\bORDER BY\b/g)).toHaveLength(3);
+    expect(updatedText.match(/\bLIMIT\b/g)).toHaveLength(3);
+    expect(updatedFirst.result.cliSessions.map(session => session.session_id)).toEqual([
+      ids.v2Mid,
+      ids.v2Oldest,
+    ]);
+    expect(updatedFirst.result.nextCursor).toBe('2026-01-03T00:00:00.000Z');
+
+    const updatedNext = await captureQueries(() =>
+      caller.list({
+        limit: 2,
+        orderBy: 'updated_at',
+        cursor: updatedFirst.result.nextCursor ?? undefined,
+        includeSubSessions: true,
+      })
+    );
+    expect(updatedNext.result.cliSessions.map(session => session.session_id)).toEqual([
+      ids.v1New,
+      ids.v1Old,
+    ]);
+    expect(updatedNext.result.nextCursor).toBeNull();
   });
 });

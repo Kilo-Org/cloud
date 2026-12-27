@@ -4,6 +4,7 @@ import {
   WidgetGrantRevocationsSchema,
   ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
+  hasOnlyDirectWorkflowClaims,
   raceRpcCall,
   utsScopeEntry,
   utsVerifierScopeRegistry,
@@ -24,7 +25,6 @@ import {
 import {
   NO_STORE_HEADERS,
   RESOURCE_METADATA_PATH,
-  WORKFLOW_CLAIMS,
   bearerChallenge,
   createUtsOriginResolver,
   createUtsVerifierCache,
@@ -389,7 +389,7 @@ export function createUtsUserGate<Route extends string>(
         actor.act !== undefined ||
         actor.client_id !== undefined ||
         !route.actorWorkloads.includes(actor.sub) ||
-        Object.keys(result.claims).some(key => !WORKFLOW_CLAIMS.has(key))
+        !hasOnlyDirectWorkflowClaims(result.claims)
       ) {
         return challenged('delegation', metadataUrl, route.scope);
       }

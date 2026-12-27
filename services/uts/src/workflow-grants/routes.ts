@@ -16,7 +16,7 @@ import {
   UTS_GIT_FORGE_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
-  UtsAccessTokenClaimsSchema,
+  UtsDirectWorkflowTokenClaimsSchema,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   type UtsEnvironment,
   WorkflowGrantMigrateGitForgeRequestSchema,
@@ -411,7 +411,7 @@ export async function handleWorkflowTokenRequest(
   )
     return oauthError('access_denied', 403, 'grant_inactive');
   const audience = audienceOfScope(scope);
-  const claims = UtsAccessTokenClaimsSchema.parse({
+  const claims = UtsDirectWorkflowTokenClaimsSchema.parse({
     iss: deps.config.endpoints.issuer,
     exp: nowSeconds + lifetimeSeconds,
     aud: audience,

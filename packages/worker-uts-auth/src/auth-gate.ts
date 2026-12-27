@@ -7,6 +7,7 @@ import {
   UtsScopeSchema,
   WorkflowGrantResponseSchema,
   audienceOfScope,
+  hasOnlyDirectWorkflowClaims,
   isInteractiveUserUtsGrant,
   utsScopeEntry,
   utsVerifierScopeRegistry,
@@ -30,7 +31,6 @@ import {
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 import {
   NO_STORE_HEADERS,
-  WORKFLOW_CLAIMS,
   bearerChallenge,
   createUtsOriginResolver,
   createUtsVerifierCache,
@@ -563,7 +563,7 @@ export function createUtsAuthGate<
             caller.actor.act !== undefined ||
             caller.actor.client_id !== undefined ||
             claims.req !== workflow.workload ||
-            Object.keys(claims).some(key => !WORKFLOW_CLAIMS.has(key))
+            !hasOnlyDirectWorkflowClaims(claims)
           ) {
             return challenged('delegation', metadataUrl, candidate);
           }

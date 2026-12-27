@@ -1,9 +1,8 @@
 import 'server-only';
 
-import { USAGE_WRITER_TELEMETRY } from '@kilocode/app-shared/observability';
 import { pool, taggedWriterPool } from '@kilocode/web-shared/lib/drizzle';
 import {
-  USAGE_CLASS_LIMIT_NON_LLM,
+  USAGE_WRITER_TELEMETRY,
   type USAGE_WRITE_SOURCES,
   type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
@@ -48,8 +47,8 @@ export function createQueueWriterAdmission(
   const poolMax = writerPool.options.max;
   const limit = dedicatedNonLlm ? poolMax : Math.max(1, poolMax - 2);
   const writerClass = dedicatedNonLlm
-    ? USAGE_CLASS_LIMIT_NON_LLM
-    : USAGE_WRITER_TELEMETRY.writerCaller.queue;
+    ? USAGE_WRITER_TELEMETRY.writerClass.nonLlm
+    : USAGE_WRITER_TELEMETRY.writerClass.queue;
   let active = 0;
   // Released slots pass directly to the oldest waiter, so `active` stays at `limit`
   // while anyone waits and new callers cannot overtake the queue.

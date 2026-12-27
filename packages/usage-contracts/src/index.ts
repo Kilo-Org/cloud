@@ -29,6 +29,48 @@ export function isUsageWriteSource(value: string | null | undefined): value is U
   return value === USAGE_WRITE_SOURCES.QUEUE || value === USAGE_WRITE_SOURCES.REGION_HANDOFF;
 }
 
+/**
+ * Runtime-neutral contract for usage-writer telemetry shared by the web emitters
+ * and the o11y health query. Keep all route, event, field, caller, class,
+ * entrypoint, and outcome literals here so the query cannot drift from the
+ * emitted lines.
+ */
+export const USAGE_WRITER_TELEMETRY = {
+  route: LLM_USAGE_WRITE_PATH,
+  events: {
+    admission: 'usage_writer_admission',
+    completion: 'usage_record_completion',
+  },
+  fields: {
+    event: 'event',
+    writerCaller: 'writer_caller',
+    writerClass: 'writer_class',
+    entrypoint: 'entrypoint',
+    outcome: 'outcome',
+    sampleRate: 'sample_rate',
+  },
+  writerCaller: {
+    queue: USAGE_WRITE_SOURCES.QUEUE,
+  },
+  writerClass: {
+    queue: 'queue',
+    nonLlm: USAGE_CLASS_LIMIT_NON_LLM,
+  },
+  entrypoints: {
+    gateway: 'gateway',
+    writerEndpoint: 'writer_endpoint',
+    unknown: 'unknown',
+  },
+  outcomes: {
+    admitted: 'admitted',
+    rejected: 'rejected',
+    recorded: 'recorded',
+    duplicate: 'duplicate',
+    error: 'error',
+    notRecorded: 'not_recorded',
+  },
+} as const;
+
 export {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,

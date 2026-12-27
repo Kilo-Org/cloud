@@ -1,7 +1,5 @@
-import {
-  USAGE_WRITER_TELEMETRY,
-  UsageWriterCountsSchema,
-} from '@kilocode/app-shared/observability';
+import { UsageWriterCountsSchema } from '@kilocode/app-shared/observability';
+import { USAGE_WRITER_TELEMETRY } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { AxiomClient } from '../signals/axiom';
 
@@ -31,7 +29,7 @@ export async function readUsageWriterCounts(client: AxiomClient, observedAtMs: n
 | where message contains '${telemetry.events.admission}' or message contains '${telemetry.events.completion}'
 | extend m = parse_json(message)
 | where tostring(m.${fields.writerCaller}) == '${telemetry.writerCaller.queue}'
-| extend admission = tostring(m.${fields.event}) == '${telemetry.events.admission}' and tostring(m.${fields.writerClass}) == '${telemetry.writerCaller.queue}', completion = tostring(m.${fields.event}) == '${telemetry.events.completion}' and tostring(m.${fields.entrypoint}) == '${telemetry.entrypoints.writerEndpoint}', outcome = tostring(m.${fields.outcome})
+| extend admission = tostring(m.${fields.event}) == '${telemetry.events.admission}' and tostring(m.${fields.writerClass}) == '${telemetry.writerClass.queue}', completion = tostring(m.${fields.event}) == '${telemetry.events.completion}' and tostring(m.${fields.entrypoint}) == '${telemetry.entrypoints.writerEndpoint}', outcome = tostring(m.${fields.outcome})
 | where (admission and outcome == '${telemetry.outcomes.rejected}') or completion
 | extend success = outcome in ('${telemetry.outcomes.recorded}', '${telemetry.outcomes.duplicate}'), sampleRate = todouble(m.${fields.sampleRate})
 | summarize rejected = countif(admission), failed = countif(outcome in ('${telemetry.outcomes.error}', '${telemetry.outcomes.notRecorded}')), successes = countif(success), recentSuccesses = countif(success and _time >= datetime(${new Date(endMs - 15_000).toISOString()})) by sampleRate`,

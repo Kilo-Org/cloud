@@ -4,10 +4,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import {
   USAGE_QUEUE_DEPTH_PATH,
   USAGE_WRITER_COUNTS_PATH,
-  USAGE_WRITER_TELEMETRY,
   UsageQueueDepthSchema,
   UsageWriterObservationSchema,
 } from '@kilocode/app-shared/observability';
+import { USAGE_WRITER_TELEMETRY } from '@kilocode/worker-utils';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
 import { readUsageWriterCounts } from '../src/alerting/usage-writer-counts';
 import { createAxiomClient } from '../src/signals/axiom';
@@ -63,6 +63,7 @@ it('queries one fixed minute per observation bucket and rejects partial or missi
     USAGE_WRITER_TELEMETRY.fields.outcome,
     USAGE_WRITER_TELEMETRY.fields.sampleRate,
     USAGE_WRITER_TELEMETRY.writerCaller.queue,
+    USAGE_WRITER_TELEMETRY.writerClass.queue,
     USAGE_WRITER_TELEMETRY.entrypoints.writerEndpoint,
     USAGE_WRITER_TELEMETRY.outcomes.rejected,
     USAGE_WRITER_TELEMETRY.outcomes.recorded,

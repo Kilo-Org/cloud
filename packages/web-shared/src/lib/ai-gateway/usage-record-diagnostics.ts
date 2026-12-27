@@ -1,12 +1,15 @@
 import 'server-only';
 
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { USAGE_WRITER_TELEMETRY } from '@kilocode/app-shared/observability';
 import { pool } from '@kilocode/web-shared/lib/drizzle';
 import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { AUTO_ROUTING_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts';
-import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import {
+  CLASSIFICATION_SOURCE_CODES,
+  ROUTING_OUTCOME_CODES,
+  USAGE_WRITER_TELEMETRY,
+} from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata, UsageWriteSource } from '@kilocode/usage-contracts';
 import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
 import { autoModelTier } from './auto-model';

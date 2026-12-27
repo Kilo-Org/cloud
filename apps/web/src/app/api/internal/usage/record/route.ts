@@ -1,7 +1,6 @@
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
 import { acquireQueueUsageAdmission, readUsageWriteSource } from '@/lib/usage-record-admission';
 import { NextResponse } from 'next/server';
-import { USAGE_WRITER_TELEMETRY } from '@kilocode/app-shared/observability';
 import type { NextRequest } from 'next/server';
 
 import {
@@ -10,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import {
   LLM_USAGE_WRITE_PATH,
+  USAGE_WRITER_TELEMETRY,
   UsageRecordBatchRequestSchema,
   UsageRecordRequestSchema,
   isUsageWriteSource,

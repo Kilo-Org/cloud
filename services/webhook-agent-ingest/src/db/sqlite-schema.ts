@@ -1,9 +1,13 @@
 import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
+import {
+  WEBHOOK_PROCESS_STATUSES,
+  type WebhookProcessStatus,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { sqliteTable, text, integer, index, check } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
 
-export const PROCESS_STATUSES = ['captured', 'inprogress', 'success', 'failed'] as const;
-export type ProcessStatus = (typeof PROCESS_STATUSES)[number];
+export const PROCESS_STATUSES = WEBHOOK_PROCESS_STATUSES;
+export type ProcessStatus = WebhookProcessStatus;
 
 export const requests = sqliteTable(
   'requests',

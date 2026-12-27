@@ -74,6 +74,29 @@ export const existingChatWorkspaceSettingsError =
 export const triggerActivationModeSchema = z.enum(['webhook', 'scheduled']);
 export type TriggerActivationMode = z.infer<typeof triggerActivationModeSchema>;
 
+export const WEBHOOK_PROCESS_STATUSES = ['captured', 'inprogress', 'success', 'failed'] as const;
+export type WebhookProcessStatus = (typeof WEBHOOK_PROCESS_STATUSES)[number];
+export const webhookProcessStatusSchema = z.enum(WEBHOOK_PROCESS_STATUSES);
+export const ACTIVE_WEBHOOK_PROCESS_STATUSES = [
+  'captured',
+  'inprogress',
+] as const satisfies readonly WebhookProcessStatus[];
+export type ActiveWebhookProcessStatus = (typeof ACTIVE_WEBHOOK_PROCESS_STATUSES)[number];
+export const TERMINAL_WEBHOOK_PROCESS_STATUSES = [
+  'success',
+  'failed',
+] as const satisfies readonly WebhookProcessStatus[];
+export const DEDUPLICATING_WEBHOOK_PROCESS_STATUSES = [
+  'captured',
+  'inprogress',
+  'success',
+] as const satisfies readonly WebhookProcessStatus[];
+export function isActiveWebhookProcessStatus(
+  status: string | null | undefined
+): status is ActiveWebhookProcessStatus {
+  return ACTIVE_WEBHOOK_PROCESS_STATUSES.some(active => active === status);
+}
+
 export const TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH = 10_000;
 export const TRIGGER_VARIANT_MAX_LENGTH = 50;
 export const TRIGGER_CRON_EXPRESSION_MAX_LENGTH = 100;

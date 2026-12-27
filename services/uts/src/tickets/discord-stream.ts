@@ -1,6 +1,7 @@
 import {
   BotRuntimeLinkSchema,
   DISCORD_RUN_STREAM_PATHS,
+  DISCORD_RUN_STREAM_TICKET_PREFIX,
   DISCORD_RUN_STREAM_WORKLOADS,
   discordStreamRedemption,
   discordStreamReference,
@@ -93,7 +94,7 @@ export async function handleDiscordStream(
           if (!link) return invalid();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
-          const ticket = `ds1.${randomCredential()}`;
+          const ticket = `${DISCORD_RUN_STREAM_TICKET_PREFIX}${randomCredential()}`;
           const hash = byteaParameter(await sha256(ticket));
           const accepted = await session.access(store =>
             store.transaction(tx =>

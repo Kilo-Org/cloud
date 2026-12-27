@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   DISCORD_RUN_STREAM_PATHS,
+  DISCORD_RUN_STREAM_TICKET_PREFIX,
   DISCORD_RUN_STREAM_WORKLOADS,
   discordRunStreamWorkloadForScope,
+  discordStreamTicket,
 } from './discord-stream';
 
 describe('discord run stream workloads', () => {
@@ -29,5 +31,31 @@ describe('discord run stream workloads', () => {
     for (const scope of ['', 'unknown', 'toString', 'constructor', '__proto__']) {
       expect(discordRunStreamWorkloadForScope(scope)).toBeUndefined();
     }
+  });
+});
+
+describe('discordStreamTicket', () => {
+  it('uses the canonical ds1. prefix', () => {
+    expect(DISCORD_RUN_STREAM_TICKET_PREFIX).toBe('ds1.');
+  });
+
+  it('accepts the canonical prefix followed by a 43-character base64url body', () => {
+    const ticket = `${DISCORD_RUN_STREAM_TICKET_PREFIX}${'A'.repeat(43)}`;
+    expect(discordStreamTicket.safeParse({ ticket }).success).toBe(true);
+  });
+
+  it('escapes regex metacharacters in the prefix so the dot is literal', () => {
+    const ticket = `ds1X${'A'.repeat(43)}`;
+    expect(discordStreamTicket.safeParse({ ticket }).success).toBe(false);
+  });
+
+  it('rejects a different prefix', () => {
+    const ticket = `ds2.${'A'.repeat(43)}`;
+    expect(discordStreamTicket.safeParse({ ticket }).success).toBe(false);
+  });
+
+  it('rejects a body shorter than 43 characters', () => {
+    const ticket = `${DISCORD_RUN_STREAM_TICKET_PREFIX}${'A'.repeat(42)}`;
+    expect(discordStreamTicket.safeParse({ ticket }).success).toBe(false);
   });
 });

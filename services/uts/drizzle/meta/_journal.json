@@ -1254,6 +1254,13 @@
       "when": 1800009200000,
       "tag": "0178_restrict_uts_import_account_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1800009600000,
+      "tag": "0179_drop_bind_org_bot_keys_service_account",
+      "breakpoints": true
     }
   ]
 }

@@ -3518,6 +3518,10 @@ test('the Linux mobile checks skip native asset downloads under the repository s
   );
   const assignments = [];
   for (const [file, workflow] of Object.entries(allWorkflows)) {
+    // A workflow-level env block reaches every job of that workflow.
+    if (workflow.env && Object.keys(expectedEnv).some(key => key in workflow.env)) {
+      assignments.push(`${file}:(workflow env)`);
+    }
     for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
       if (job.env && Object.keys(expectedEnv).some(key => key in job.env)) {
         assignments.push(`${file}:${name}`);
@@ -3560,11 +3564,15 @@ test('the Linux mobile checks skip native asset downloads under the repository s
     }
   }
 
-  // The off switch is declared as a repository variable in the manifest.
+  // The off switch is declared as a repository variable in the manifest. Both
+  // values are valid: '0' is the rollback and must not fail this suite.
   const githubEnv = load(
     readFileSync(new URL('../config/env/github.yaml', import.meta.url), 'utf8')
   );
-  assert.equal(githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS.production, '1');
+  assert.ok(
+    ['0', '1'].includes(githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS.production),
+    'the repository switch is 0 or 1'
+  );
   assert.deepEqual(githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS.targets, ['github:repo']);
 
   // react-native-enriched-markdown honors these environment fallbacks only when

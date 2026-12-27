@@ -65,6 +65,7 @@ import {
 import { getSessionSyncDb } from './postgres';
 import { readRequestBytes, type RequestBodyFailure } from './request-body';
 import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
+import grantContract from './session-grant-contract.json';
 
 export type { Principal };
 
@@ -86,6 +87,20 @@ export type AuthEnv = CloudAgentUploadEnv &
     STS_RESOURCE_ORIGIN?: string;
   };
 
+const GRANT_VERSION = grantContract.version;
+const GRANT_ALGORITHM = grantContract.algorithm;
+const GRANT_TYPE = grantContract.type;
+const GRANT_ISSUER = grantContract.issuer;
+const GRANT_AUDIENCE = grantContract.audience;
+// Bounds how long a revoked or blocked account keeps sync access, and how often clients exchange.
+const GRANT_TTL_SECONDS = grantContract.ttlSeconds;
+const GRANT_REQUIRED_CLAIMS = grantContract.requiredClaims;
+const MIN_GRANT_SECRET_BYTES = 32;
+const MAX_EXCHANGE_BODY_BYTES = 1024;
+const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
+/** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
+export const AUTH_CLOCK_SKEW_SECONDS = grantContract.clockSkewSeconds;
+
 /**
  * The UTS contract of `POST /v1/auth/exchange`: a session-bound user token for this one scope. The
  * body's `organizationID` selects the route. Without one the grant is personal and the token must
@@ -93,7 +108,7 @@ export type AuthEnv = CloudAgentUploadEnv &
  * (design 5.8, Q17), and the membership check still runs as for a legacy credential.
  */
 const userGateConfig: UtsUserGateConfig<SessionSyncUserRoute> = {
-  audience: 'session-sync',
+  audience: GRANT_AUDIENCE,
   routes: {
     exchange: {
       scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
@@ -114,16 +129,6 @@ const developmentUserGate = createUtsUserGate({
 });
 export type SessionSyncUserRoute = 'exchange' | 'organizationExchange';
 
-const GRANT_ISSUER = 'session-sync';
-const GRANT_AUDIENCE = 'session-sync';
-// Bounds how long a revoked or blocked account keeps sync access, and how often clients exchange.
-const GRANT_TTL_SECONDS = 300;
-const MIN_GRANT_SECRET_BYTES = 32;
-const MAX_EXCHANGE_BODY_BYTES = 1024;
-const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
-/** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
-export const AUTH_CLOCK_SKEW_SECONDS = 5;
-
 const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const grantLocalSessionSync = z.enum([...ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES, 'unavailable']);
 export type GrantLocalSessionSync = z.infer<typeof grantLocalSessionSync>;
@@ -131,7 +136,7 @@ export type GrantLocalSessionSync = z.infer<typeof grantLocalSessionSync>;
 // The principal is validated separately so grants and exchange share one schema.
 const grantClaims = z
   .strictObject({
-    version: z.literal(1),
+    version: z.literal(GRANT_VERSION),
     iss: z.literal(GRANT_ISSUER),
     aud: z.literal(GRANT_AUDIENCE),
     sub: z.string(),
@@ -707,14 +712,14 @@ async function exchangeRequest(
     );
     const exp = Math.min(now + GRANT_TTL_SECONDS, credential.expiresAt);
     const grant = await new SignJWT({
-      version: 1,
+      version: GRANT_VERSION,
       tenant: issued.data.tenant,
       env: environment,
       ...(account.localSessionSync !== undefined && {
         localSessionSync: account.localSessionSync,
       }),
     })
-      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setProtectedHeader({ alg: GRANT_ALGORITHM, typ: GRANT_TYPE })
       .setIssuer(GRANT_ISSUER)
       .setAudience(GRANT_AUDIENCE)
       .setSubject(issued.data.userID)
@@ -754,10 +759,10 @@ export async function verifyGrant(
   let payload: unknown;
   try {
     ({ payload } = await jwtVerify(token, key, {
-      algorithms: ['HS256'],
+      algorithms: [GRANT_ALGORITHM],
       issuer: GRANT_ISSUER,
       audience: GRANT_AUDIENCE,
-      requiredClaims: ['sub', 'iat', 'exp'],
+      requiredClaims: GRANT_REQUIRED_CLAIMS,
     }));
   } catch {
     return undefined;

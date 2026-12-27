@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { grant, session } from './perf-common.mjs';
 import { assertGeneratorExits } from './perf-control.mjs';
+import { signSessionGrant } from './session-grant.mjs';
 
 test('controller reports child exit codes and signals before summary reads', () => {
   assert.doesNotThrow(() => assertGeneratorExits([{ role: 'sdk', code: 0 }]));
@@ -145,6 +146,25 @@ test(
           (await request(a, '/v1/presence/ticket', { role: 'runner' }, bearer)).status,
           401
         );
+      const now = Math.floor(Date.now() / 1000);
+      const futureIat = offset =>
+        signSessionGrant({
+          subject: a.user,
+          tenant: { type: 'user', id: a.user },
+          environment: 'development',
+          secret,
+          now: now + offset,
+        });
+      assert.equal(
+        (await request(a, `/v1/sessions/${a.id}`, { sourceID: a.source }, futureIat(5), 'PUT'))
+          .status,
+        200
+      );
+      assert.equal(
+        (await request(a, `/v1/sessions/${a.id}`, { sourceID: a.source }, futureIat(6), 'PUT'))
+          .status,
+        401
+      );
       const runner = await connect(a, await mint(a));
       const advertisement = {
         name: 'synthetic',

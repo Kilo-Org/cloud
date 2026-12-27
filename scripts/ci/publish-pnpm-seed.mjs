@@ -272,15 +272,19 @@ export async function preparePnpmSeed(options) {
     throw seedError('invalid_generation', 'invalid generation');
   }
   const root = resolve(repositoryRoot);
-  const key = computePnpmSeedKey({
-    root,
-    platform,
-    arch,
-    libc,
-    nodeVersion,
-    pnpmVersion,
-  });
-  if (key.status !== 'valid') throw seedError('seed_key_unsupported', key.reason);
+  let key;
+  try {
+    key = computePnpmSeedKey({
+      root,
+      platform,
+      arch,
+      libc,
+      nodeVersion,
+      pnpmVersion,
+    });
+  } catch (error) {
+    throw seedError('seed_key_failed', error?.message ?? 'cannot compute seed key');
+  }
   const packageManager =
     pnpmVersion ?? JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).packageManager;
   const resolvedPnpm = String(packageManager).replace(/^pnpm@/, '');
@@ -290,7 +294,7 @@ export async function preparePnpmSeed(options) {
   }
   const archive = await archivePnpmStore(resolve(storeDir));
   const manifest = validatePnpmSeedManifest({
-    ...{ version: 1, repository: REPO, sourceSha, key: key.key, platform },
+    ...{ version: 1, repository: REPO, sourceSha, key, platform },
     ...{ arch, libc, nodeVersion, pnpmVersion: resolvedPnpm, storeVersion: STORE_VERSION },
     ...{ archiveSha256: sha256(archive), generation, compressedBytes: archive.length },
     ...{ unpackedBytes: inventory.unpackedBytes, fileCount: inventory.fileCount },

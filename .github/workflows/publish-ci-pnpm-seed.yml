@@ -34,7 +34,6 @@ on:
       - pnpm-workspace.yaml
       - patches/**
       - scripts/affected-workspaces.mjs
-      - scripts/ci/check-cache-key.mjs
       - scripts/ci/pnpm-seed-key.mjs
       - scripts/ci/publish-pnpm-seed.mjs
       - .github/workflows/publish-ci-pnpm-seed.yml

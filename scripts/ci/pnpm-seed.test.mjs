@@ -455,7 +455,7 @@ test('seed publish publishes only through the checkout publisher script with fix
   const runs = publish.steps
     .map(step => step.run)
     .filter(Boolean)
-    .map(script => script.replace(/\\\n\s*/g, ' '));
+    .map(script => script.replace(/\\\n\s*/g, ' ').replace(/\s+/g, ' ').trim());
   const commands = runs.map(script => script.replaceAll('publish-pnpm-seed.mjs', 'publisher.mjs'));
   assert.equal(commands.some(script => /\b(?:pnpm|npm|npx|yarn|corepack)\b/.test(script)), false);
   assert.equal(commands.some(script => /\binstall\b/.test(script)), false);

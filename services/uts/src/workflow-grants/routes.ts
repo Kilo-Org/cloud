@@ -200,13 +200,11 @@ async function createGrant(
     return oauthError('access_denied', 403);
   }
   if (
-    scopes.some(scope => BITBUCKET_SCOPES.has(scope)) &&
-    (purpose !== UTS_GIT_FORGE_PURPOSE ||
-      orgId === null ||
-      scopes.length !== BITBUCKET_SCOPES.size ||
-      scopes.some(scope => !BITBUCKET_SCOPES.has(scope)))
+    purpose === UTS_GIT_FORGE_PURPOSE
+      ? !isCanonicalGitForgeGrantScopeSet(scopes, orgId)
+      : scopes.some(scope => BITBUCKET_SCOPES.has(scope))
   ) {
-    return oauthError('invalid_scope', 400, 'Bitbucket Code Reviewer needs an organization grant');
+    return oauthError('invalid_scope', 400, 'the scopes do not name one canonical workflow grant');
   }
   const binding =
     target === undefined

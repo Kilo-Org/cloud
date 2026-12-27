@@ -3,6 +3,9 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
   SANDBOX_V1_SCOPES,
   UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
   UTS_FACTORY_WORKFLOW_INACTIVE_HEADER,
@@ -390,6 +393,53 @@ describe('POST /account/workflow-grants', () => {
       orgId: ORG,
       sandboxV1EnabledIds: factoryConfig.sandboxV1EnabledIds,
     });
+  });
+
+  it('rejects non-canonical git-forge browser consent without writing a grant', async () => {
+    const cases: [string[], string | undefined][] = [
+      [[GITHUB_USER_TOKEN_SCOPE, GITLAB_CREDENTIALS_READ_SCOPE], undefined],
+      [
+        [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE, ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES)],
+        ORG,
+      ],
+      [Object.values(BITBUCKET_CODE_REVIEW_SCOPES).slice(0, 2), ORG],
+      [[BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE], undefined],
+      [[GITHUB_USER_TOKEN_SCOPE], ORG],
+    ];
+    const store = recordingGrants();
+    for (const [scopes, org] of cases) {
+      const response = await call(
+        { purpose: 'git-forge', scope: scopes, ...(org === undefined ? {} : { org }) },
+        grantDeps({ grants: store.access })
+      );
+      expect(response.status, scopes.join(',')).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    }
+    expect(store.creates).toHaveLength(0);
+  });
+
+  it('accepts each canonical git-forge scope set on browser consent', async () => {
+    const cases: [string[], string | undefined][] = [
+      [[GITHUB_USER_TOKEN_SCOPE], undefined],
+      [[GITLAB_CREDENTIALS_READ_SCOPE], undefined],
+      [[GITLAB_CREDENTIALS_READ_SCOPE], ORG],
+      [[BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE], ORG],
+      [Object.values(BITBUCKET_CODE_REVIEW_SCOPES), ORG],
+    ];
+    for (const [scopes, org] of cases) {
+      const store = recordingGrants();
+      const response = await call(
+        { purpose: 'git-forge', scope: scopes, ...(org === undefined ? {} : { org }) },
+        grantDeps({ grants: store.access })
+      );
+      expect(response.status, scopes.join(',')).toBe(200);
+      expect(store.creates[0]).toMatchObject({
+        purpose: 'git-forge',
+        requestingWorkload: WORKLOAD,
+        scopes: [...scopes].sort(),
+        orgId: org ?? null,
+      });
+    }
   });
 
   it('admits an uppercase Factory consent org through the configured org allowlist', async () => {

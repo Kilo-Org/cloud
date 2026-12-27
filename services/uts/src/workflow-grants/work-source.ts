@@ -1,4 +1,5 @@
 import {
+  GITHUB_USER_TOKEN_SCOPE,
   KILO_WEB_CLIENT_ID,
   type TokenExchangeResponse,
   type UtsEnvironment,
@@ -268,7 +269,7 @@ export type WebWorkGrantRevokeValidator = (
  */
 function forgeRetirementScope(target: string): string | null {
   if (UtsGitHubForgeRetirementTargetSchema.safeParse(target).success) {
-    return 'git-token-service:github-user-authorizations.read';
+    return GITHUB_USER_TOKEN_SCOPE;
   }
   return null;
 }

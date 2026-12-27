@@ -1,4 +1,5 @@
 import {
+  GITHUB_USER_TOKEN_SCOPE,
   SecurityPrincipalRequestSchema,
   UTS_GIT_FORGE_PURPOSE,
   UTS_GIT_FORGE_WORKLOAD,
@@ -1123,7 +1124,7 @@ export async function revokeGitForgeGrant(
         grant &&
         (grant.purpose !== UTS_GIT_FORGE_PURPOSE ||
           grant.requestingWorkload !== UTS_GIT_FORGE_WORKLOAD ||
-          scope !== 'git-token-service:github-user-authorizations.read' ||
+          scope !== GITHUB_USER_TOKEN_SCOPE ||
           grant.scopes.length !== 1 ||
           grant.scopes[0] !== scope)
       ) {

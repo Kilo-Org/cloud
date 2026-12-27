@@ -12,6 +12,7 @@ import {
   botTokenLifetimeSeconds,
   botTokenPolicies,
 } from '../../src/bot-token/policy';
+import { BENCHMARK_BOT_TOKEN_POLICY } from '../../src/bot-token/production-policies';
 
 /** The bot-token policy loader (src/bot-token/policy.ts): the switch and every load rule. */
 
@@ -197,6 +198,28 @@ describe('bot-token policies', () => {
       'misconfigured'
     );
     expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toEqual(first);
+  });
+
+  it('admit bundled:development only when UTS_ENVIRONMENT is development', () => {
+    for (const raw of ['bundled:development', '  bundled:development\n']) {
+      expect(
+        botTokenPolicies({ BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'development' }, utsScopeEntry)
+      ).toEqual({ status: 'on', policies: [BENCHMARK_BOT_TOKEN_POLICY] });
+    }
+    for (const envName of [undefined, 'production', 'staging', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:development',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:development BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=development'],
+      });
+    }
   });
 
   it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {

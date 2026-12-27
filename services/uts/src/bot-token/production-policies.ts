@@ -22,20 +22,26 @@ import {
  * payer organization and scope constants are reused across the allow-list.
  */
 export const BUNDLED_PRODUCTION_POLICIES_SELECTOR = 'bundled:production';
+export const BUNDLED_DEVELOPMENT_POLICIES_SELECTOR = 'bundled:development';
+
+export const BENCHMARK_BOT_TOKEN_POLICY = {
+  workload: BENCHMARK_BOT.workload,
+  account: BENCHMARK_BOT.userId,
+  org: BENCHMARK_BOT.organizationId,
+  scopes: [
+    KILO_GATEWAY_INFERENCE_SCOPE,
+    KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+    KILO_API_BENCHMARK_CATALOG_SCOPE,
+    KILO_API_AUTO_ROUTING_READ_SCOPE,
+  ],
+  lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+} as const;
+
+/** Local development only needs the benchmark bot policy. */
+export const DEVELOPMENT_BOT_TOKEN_POLICIES = [BENCHMARK_BOT_TOKEN_POLICY] as const;
 
 export const PRODUCTION_BOT_TOKEN_POLICIES = [
-  {
-    workload: BENCHMARK_BOT.workload,
-    account: BENCHMARK_BOT.userId,
-    org: BENCHMARK_BOT.organizationId,
-    scopes: [
-      KILO_GATEWAY_INFERENCE_SCOPE,
-      KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
-      KILO_API_BENCHMARK_CATALOG_SCOPE,
-      KILO_API_AUTO_ROUTING_READ_SCOPE,
-    ],
-    lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
-  },
+  BENCHMARK_BOT_TOKEN_POLICY,
   {
     workload: BOUNCER_WATCH_BOT.workload,
     account: BOUNCER_WATCH_BOT.userId,

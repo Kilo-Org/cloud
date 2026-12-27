@@ -47,6 +47,10 @@ import {
 } from './worker-configs';
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
+import {
+  BENCHMARK_BOT_TOKEN_POLICY,
+  BUNDLED_DEVELOPMENT_POLICIES_SELECTOR,
+} from '../../src/bot-token/production-policies';
 import { workflowTokenPolicies, workflowTokenPoliciesFor } from '../../src/workflow-grants/policy';
 import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
@@ -994,6 +998,12 @@ describe('the UTS configs themselves', () => {
       ])
     );
     const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
+    const devVars = VarsSchema.parse(dev).vars ?? {};
+    expect(devVars.BOT_TOKEN_POLICIES).toBe(BUNDLED_DEVELOPMENT_POLICIES_SELECTOR);
+    expect(botTokenPolicies(devVars, utsScopeEntry)).toEqual({
+      status: 'on',
+      policies: [BENCHMARK_BOT_TOKEN_POLICY],
+    });
     const testConfig = experimental_readRawConfig({
       config: join(repoRoot, MINT_TEST_CONFIG),
     }).rawConfig;

@@ -19,7 +19,9 @@ import type { Env } from '../env';
 import { memoizePolicy } from '../policy-cache';
 import type { ScopeRegistry } from '../scopes/policy';
 import {
+  BUNDLED_DEVELOPMENT_POLICIES_SELECTOR,
   BUNDLED_PRODUCTION_POLICIES_SELECTOR,
+  DEVELOPMENT_BOT_TOKEN_POLICIES,
   PRODUCTION_BOT_TOKEN_POLICIES,
 } from './production-policies';
 
@@ -157,6 +159,14 @@ function loadBotTokenPolicies(
       };
     }
     json = PRODUCTION_BOT_TOKEN_POLICIES;
+  } else if (trimmed === BUNDLED_DEVELOPMENT_POLICIES_SELECTOR) {
+    if (env.UTS_ENVIRONMENT !== 'development') {
+      return {
+        status: 'misconfigured',
+        problems: ['bundled:development BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=development'],
+      };
+    }
+    json = DEVELOPMENT_BOT_TOKEN_POLICIES;
   } else {
     try {
       json = JSON.parse(trimmed);

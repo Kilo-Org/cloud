@@ -112,8 +112,18 @@ export async function verifyPnpmStore(storeDir) {
   if (names.some(name => name.startsWith('index.db-'))) {
     storeError('pending_sqlite_log', 'pending SQLite WAL or journal');
   }
-  if (names.some(name => name !== 'files' && name !== 'index.db')) {
+  const allowed = new Set(['files', 'index.db', 'projects']);
+  if (names.some(name => !allowed.has(name))) {
     storeError('unexpected_entry', 'entry outside v11/files and v11/index.db');
+  }
+  if (names.includes('projects')) {
+    const projectsStat = lstatOrNull(join(v11, 'projects'));
+    if (!projectsStat || projectsStat.isSymbolicLink()) {
+      storeError('symlink', 'store symbolic link');
+    }
+    if (!projectsStat.isDirectory()) {
+      storeError('unexpected_entry', 'projects not directory');
+    }
   }
   if (!names.includes('files')) storeError('missing_files', 'store missing v11/files');
   if (!names.includes('index.db')) storeError('missing_database', 'store missing v11/index.db');

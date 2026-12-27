@@ -163,8 +163,8 @@ for (const [name, breakStore, reason] of [
   [
     'store containing an entry outside v11/files and v11/index.db is rejected',
     (_repo, store) => {
-      mkdirSync(join(store, 'v11/projects'), { recursive: true });
-      writeFileSync(join(store, 'v11/projects/state.json'), 'STORE_SECRET_CONTENT');
+      mkdirSync(join(store, 'v11/cache'), { recursive: true });
+      writeFileSync(join(store, 'v11/cache/state.json'), 'STORE_SECRET_CONTENT');
     },
     /outside v11\/files and v11\/index\.db/i,
   ],
@@ -188,6 +188,29 @@ for (const [name, breakStore, reason] of [
     );
   });
 }
+
+test('v11/projects is excluded from the seed inventory and archive', async t => {
+  const { repo, store } = await storeFixture(t);
+  mkdirSync(join(store, 'v11/projects'), { recursive: true });
+  writeFileSync(join(store, 'v11/projects/state.json'), 'project metadata');
+  const prepared = await P.preparePnpmSeed({
+    storeDir: store,
+    repositoryRoot: repo.root,
+    sourceSha: repo.git('rev-parse', 'HEAD'),
+    generation: '43',
+    ...TOOL,
+    ...VERSIONS,
+  });
+  assert.equal(prepared.manifest.fileCount, 2);
+  const directory = mkdtempSync(join(tmpdir(), 'seed-archive-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const archivePath = join(directory, 'seed.tar.zst');
+  const tarPath = join(directory, 'seed.tar');
+  writeFileSync(archivePath, prepared.archive);
+  writeFileSync(tarPath, execFileSync('zstd', ['-q', '-dc', archivePath]));
+  const listing = execFileSync('tar', ['-tf', tarPath], { encoding: 'utf8' });
+  assert.doesNotMatch(listing, /v11\/projects/);
+});
 
 test('the archive is byte-identical for the same store built twice', async t => {
   const { repo, store } = await storeFixture(t);

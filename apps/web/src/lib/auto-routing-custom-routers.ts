@@ -554,12 +554,22 @@ async function fetchVariantStatuses(
 async function fetchVariantStatusesBatch(
   routers: readonly CustomRouterDefinition[]
 ): Promise<(CustomRouterStatusSnapshot | null)[]> {
-  const entries = routers.map((router, index) => ({
-    index,
-    router,
-    context: customRouterStatusContext(router),
-  }));
   const results: (CustomRouterStatusSnapshot | null)[] = new Array(routers.length).fill(null);
+  const entries: {
+    index: number;
+    router: CustomRouterDefinition;
+    context: CustomRouterStatusRequest;
+  }[] = [];
+  routers.forEach((router, index) => {
+    try {
+      entries.push({ index, router, context: customRouterStatusContext(router) });
+    } catch (error) {
+      captureException(error, {
+        tags: { source: 'auto_routing_custom_router_status' },
+        extra: { routerId: router.id },
+      });
+    }
+  });
   const chunks: (typeof entries)[] = [];
   for (let offset = 0; offset < entries.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
     chunks.push(entries.slice(offset, offset + MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE));
@@ -1235,9 +1245,22 @@ async function withRouterBenchmarkFenceForSlug<T>(
 
 function benchmarkSubjectFromRow(row: AutoRoutingCustomRouter): CustomRouterBenchmarkSubject {
   const router = toCustomRouterDefinition(row);
+  let context: CustomRouterBenchmarkContext;
+  try {
+    context = customRouterBenchmarkContext(router);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      captureException(error, {
+        tags: { source: 'auto_routing_custom_router_benchmark_context' },
+        extra: { routerId: router.id },
+      });
+      throw invalidRequest(error);
+    }
+    throw error;
+  }
   return {
     router,
-    context: customRouterBenchmarkContext(router),
+    context,
     poolVersion: customRouterPoolVersion(router),
   };
 }

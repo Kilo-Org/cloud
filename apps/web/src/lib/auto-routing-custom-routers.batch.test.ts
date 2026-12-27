@@ -201,6 +201,31 @@ describe('listCustomRoutersCore status batching', () => {
     expect(listed.routers[1]?.entries[0]?.variants[0]?.status).toBe('ready');
   });
 
+  test('skips a router whose stored entries fail context validation without failing the list', async () => {
+    const invalid = definition('bad');
+    invalid.entries = [
+      { kind: 'gateway', model: SONNET },
+      { kind: 'gateway', model: SONNET },
+    ];
+    const valid = definition('good', 'google/gemini-2.5-flash');
+    mockedListRouters.mockResolvedValue([invalid, valid]);
+    mockedBatchStatuses.mockResolvedValue({
+      status: 200,
+      body: { results: [statusBody(valid, 'ready')] },
+    });
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(mockedBatchStatuses).toHaveBeenCalledWith([
+      expect.objectContaining({
+        routerId: valid.id,
+        entries: valid.entries,
+      }),
+    ]);
+    expect(listed.routers[0]?.entries.map(entry => entry.variants)).toEqual([[], []]);
+    expect(listed.routers[1]?.entries[0]?.variants[0]?.status).toBe('ready');
+  });
+
   test('chunks multi-router listings by the batch size bound', async () => {
     const routers = Array.from({ length: MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE + 1 }, (_, index) =>
       definition(`r${index}`)

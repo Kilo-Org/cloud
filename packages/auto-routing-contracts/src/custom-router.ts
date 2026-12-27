@@ -1161,12 +1161,13 @@ export function requiresClientEval(entry: CustomRouterEntryRef): boolean {
 export function customRouterBenchmarkContext(
   router: Pick<CustomRouterDefinition, 'ownerType' | 'ownerId' | 'baseRouter' | 'entries'>
 ): CustomRouterBenchmarkContext {
+  const entries = CustomRouterEntriesSchema.parse(router.entries);
   return CustomRouterBenchmarkContextSchema.parse({
     ownerType: router.ownerType,
     ownerId: router.ownerId,
     baseRouter: router.baseRouter,
-    entries: router.entries,
-    clientEvalEntryKeys: router.entries.filter(requiresClientEval).map(customRouterEntryKey),
+    entries,
+    clientEvalEntryKeys: entries.filter(requiresClientEval).map(customRouterEntryKey),
   });
 }
 

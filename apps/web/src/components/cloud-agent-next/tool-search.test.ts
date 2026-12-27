@@ -120,11 +120,91 @@ describe('extractSearchUrls', () => {
     const urls = [
       `https://example.com/(a)"${'a'.repeat(10)}>${'b'.repeat(50)}"${'c'.repeat(50)}`,
       `https://example.com/(a)[${'a'.repeat(10)}>${'b'.repeat(50)}]${'c'.repeat(50)}`,
+      `https://example.com/(a)[${'a'.repeat(10)}<${'b'.repeat(50)}]${'c'.repeat(50)}`,
       `https://example.com/(a){${'a'.repeat(10)})${'b'.repeat(50)}}${'c'.repeat(50)}`,
       `https://example.com/(a)"${'a'.repeat(10)})${'b'.repeat(50)}"${'c'.repeat(50)}`,
       `https://example.com/(a)'${'a'.repeat(10)}>${'b'.repeat(50)}'${'c'.repeat(50)}`,
     ];
     expect(extractSearchUrls(urls.join(' '))).toEqual(urls);
+  });
+
+  it('handles nested bracketed and braced path content after parentheses', () => {
+    const urls = [
+      'https://example.com/(a)[[x]tail]',
+      'https://example.com/(a){{x}tail}',
+      'https://example.com/(a)[[x]](c)',
+      'https://example.com/(a){{x}}(c)',
+      'https://example.com/(a)[[x<y]]tail',
+      'https://example.com/(a){{x<y}}tail',
+    ];
+    expect(extractSearchUrls(urls.join(' '))).toEqual(urls);
+  });
+
+  it('stops at repeated unclosed brackets without rescanning remaining output', () => {
+    const output = 'https://example.com/(a)[<'.repeat(20_000);
+    const originalExec = RegExp.prototype.exec;
+    const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      this: RegExp,
+      input: string
+    ) {
+      if (this.source.startsWith('^\\/\\/') && input.length > 1_000) {
+        throw new Error('Unexpected full-tail schema scan');
+      }
+      return originalExec.call(this, input);
+    });
+    try {
+      expect(extractSearchUrls(output)).toEqual(['https://example.com/(a)']);
+    } finally {
+      exec.mockRestore();
+    }
+  });
+
+  it('stops path scanning when the authority prefix cannot match', () => {
+    const output = `https://${'a'.repeat(80)}/(a)[<`.repeat(2_000) + ']'.repeat(2_000);
+    const originalExec = RegExp.prototype.exec;
+    const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      this: RegExp,
+      input: string
+    ) {
+      if (this.source.startsWith('^\\/\\/') && input.length > 1_000) {
+        throw new Error('Unexpected full-tail schema scan');
+      }
+      return originalExec.call(this, input);
+    });
+    try {
+      expect(extractSearchUrls(output)).toEqual([]);
+    } finally {
+      exec.mockRestore();
+    }
+  });
+
+  it('keeps long dot and exclamation runs without repeated scanning', () => {
+    const urls = [
+      `https://example.com/${'.'.repeat(200_000)}x`,
+      `https://example.com/${'!'.repeat(200_000)}x`,
+    ];
+    expect(extractSearchUrls(urls.join(' '))).toEqual(urls);
+  });
+
+  it('treats unmatched outer brackets as unclosed alongside inner pairs', () => {
+    expect(extractSearchUrls('https://example.com/(a)[[x]')).toEqual(['https://example.com/(a)']);
+    expect(extractSearchUrls('https://example.com/(a){{x}')).toEqual(['https://example.com/(a)']);
+  });
+
+  it('keeps parenthesis depth scoped to the surrounding path segment', () => {
+    expect(extractSearchUrls('https://example.com/(a)[(]b)')).toEqual([
+      'https://example.com/(a)[(]b',
+    ]);
+    expect(extractSearchUrls('https://example.com/(a){(}b)')).toEqual([
+      'https://example.com/(a){(}b',
+    ]);
+  });
+
+  it('tracks path starts after a trailing-dot host', () => {
+    expect(extractSearchUrls('https://example.com./path')).toEqual(['https://example.com']);
+    expect(extractSearchUrls('https://user@example.com./path')).toEqual([
+      'https://user@example.com',
+    ]);
   });
 
   it('validates a long parenthesized URL without repeated prefix matching', () => {

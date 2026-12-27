@@ -208,6 +208,22 @@ describe('mint transaction queries', () => {
     expect(audit?.sql).toContain('INSERT INTO');
   });
 
+  it('filters subject tombstone revocation to revoking operations and newer unblocks', async () => {
+    const access = botTokenAccess(connectionString, context, memberOrgs());
+
+    await expect(access(store => store.mint(input))).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+
+    const precheck = state.queries[1];
+    expect(precheck?.sql).toContain("t.reason = 'account_deleted'");
+    expect(precheck?.sql).toContain(
+      "t.operation in ('revoke', 'credential_reset_sync', 'workos_relink_sync')"
+    );
+    expect(precheck?.sql).toContain("u.operation = 'unblock'");
+    expect(precheck?.sql).toContain('u.source_version > t.source_version');
+  });
+
   it('omits the subject_operations fence when membership has no authorityVersion', async () => {
     const workload = 'ci-kilocode-docs-sync';
     const accountId = gatewayCiBotAccountId(workload);

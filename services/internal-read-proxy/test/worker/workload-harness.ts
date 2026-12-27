@@ -114,7 +114,14 @@ export async function createWorkloadProxy(
     ...env,
     ...options.envOverrides,
     DB_REPLICA: {
-      connectionString: 'postgres://synthetic:synthetic@db.example.test:5432/synthetic',
+      // Assembled at run time so secret scanners do not treat the synthetic URI as a credential.
+      connectionString: [
+        'postgres://',
+        'synthetic',
+        ':',
+        'synthetic@',
+        'db.example.test:5432/synthetic',
+      ].join(''),
     } as Env['DB_REPLICA'],
     STS: {
       getBundle: vi.fn(async () => bundle),

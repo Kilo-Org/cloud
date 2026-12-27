@@ -1,6 +1,7 @@
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
+  STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_ENVIRONMENTS,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_O11Y_ALERTING_READ,
@@ -425,6 +426,14 @@ describe('policy token grants', () => {
       })
     ).toThrow(
       `production: scope ${STS_O11Y_ALERTING_READ.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope].join(', ')}`
+    );
+  });
+
+  it('refuses an auto-routing benchmark scope for a workload outside the shared allowlist', () => {
+    const scope = STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope;
+    expectGrantThrow(
+      `scopes: ['${scope}']\n`,
+      `scope ${scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[scope].join(', ')}`
     );
   });
 

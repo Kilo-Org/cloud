@@ -188,17 +188,6 @@ export const STS_O11Y_ALERTING_READ = stsScope('o11y', 'alerting.read');
 export const STS_O11Y_ALERTING_WRITE = stsScope('o11y', 'alerting.write');
 
 /**
- * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
- * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
- * other workload is refused, and a receiver checks the same list as defense in depth.
- */
-export const STS_SCOPE_WORKLOADS = {
-  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
-  [STS_O11Y_ALERTING_READ.scope]: ['web'],
-  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
-
-/**
  * The web app's AI attribution debug page reads one file's attribution events and debug data
  * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
  * (`apps/web/src/lib/ai-attribution-service.ts`). The Worker's `GET /admin/health` and
@@ -767,6 +756,22 @@ export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = stsScope(
   'auto-routing-benchmark',
   'case-inference'
 );
+
+/**
+ * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
+ * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
+ * other workload is refused, and a receiver checks the same list as defense in depth.
+ */
+export const STS_SCOPE_WORKLOADS = {
+  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
+  [STS_O11Y_ALERTING_READ.scope]: ['web'],
+  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope]: ['ai-gateway', 'auto-routing', 'web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope]: ['auto-routing'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /**
  * Prepares a Cloud Agent session through the internal `prepareSession` tRPC procedure

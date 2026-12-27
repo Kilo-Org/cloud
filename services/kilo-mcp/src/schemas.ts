@@ -131,7 +131,11 @@ export const submitOtpArgsSchema = z
     otp: z.string().transform((value, ctx) => {
       const normalized = parseTotpCode(value);
       if (normalized === null) {
-        ctx.addIssue({ code: 'custom', message: 'otp must be a 6-digit code' });
+        ctx.issues.push({
+          code: 'custom',
+          message: 'otp must be a 6-digit code',
+          input: undefined,
+        });
         return z.NEVER;
       }
       return normalized;

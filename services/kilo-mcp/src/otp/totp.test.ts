@@ -150,6 +150,15 @@ describe('parseTotpCode', () => {
       expect(parseTotpCode(submitted), submitted).toBeNull();
     }
   });
+
+  it('caps the raw input length before normalization', () => {
+    const padded = `${' '.repeat(5)}123456${' '.repeat(5)}`;
+    const tooLong = `${padded} `;
+    expect(padded).toHaveLength(MAX_TOTP_INPUT_LENGTH);
+    expect(tooLong).toHaveLength(MAX_TOTP_INPUT_LENGTH + 1);
+    expect(parseTotpCode(padded)).toBe('123456');
+    expect(parseTotpCode(tooLong)).toBeNull();
+  });
 });
 
 describe('verifyTotp', () => {
@@ -240,6 +249,20 @@ describe('verifyTotp', () => {
         ok: false,
       });
     }
+  });
+
+  it('caps the raw input length before normalization', async () => {
+    const nowMs = 1_111_111_109 * 1000;
+    const code = await totpCode(RFC_SECRET, nowMs);
+    const padded = `${' '.repeat(5)}${code}${' '.repeat(5)}`;
+    const tooLong = `${padded} `;
+    expect(padded).toHaveLength(MAX_TOTP_INPUT_LENGTH);
+    expect(tooLong).toHaveLength(MAX_TOTP_INPUT_LENGTH + 1);
+    await expect(verifyTotp(RFC_SECRET, padded, nowMs)).resolves.toEqual({
+      ok: true,
+      step: currentStep(nowMs),
+    });
+    await expect(verifyTotp(RFC_SECRET, tooLong, nowMs)).resolves.toEqual({ ok: false });
   });
 
   it('refuses a malformed code without decoding the secret (no HMAC runs)', async () => {

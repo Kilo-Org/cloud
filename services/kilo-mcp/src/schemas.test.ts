@@ -236,6 +236,7 @@ describe('submitOtpArgsSchema', () => {
       expect(parsed.success, otp).toBe(false);
       if (!parsed.success) {
         expect(parsed.error.issues[0]?.message).toBe('otp must be a 6-digit code');
+        expect(parsed.error.issues[0]?.path).toEqual(['otp']);
         if (otp.length > 0) {
           expect(JSON.stringify(parsed.error.issues)).not.toContain(otp);
         }

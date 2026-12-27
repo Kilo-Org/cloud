@@ -6044,5 +6044,34 @@
       "disconnectAll": "Datgysylltu'r cyfan",
       "sessions": "Sesiynau SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Hunaniaeth GitHub",
+    "entrySubtitle": "Rheoli eich cyfrif GitHub personol",
+    "description": "Defnyddiwch eich hunaniaeth GitHub personol ar gyfer gweithredoedd Asiant Cloud cymwys lle mae gan Ap GitHub Kilo fynediad i ystorfeydd.",
+    "connectFailed": "Ni allai'r cysylltiad GitHub ddechrau. Ail-lwythwch ei statws a cheisiwch eto.",
+    "connectOpenFailed": "Ni ellid agor mewngofnodi GitHub.",
+    "disconnectedToast": "Datgysylltwyd hunaniaeth GitHub",
+    "connectedToast": "Cysylltwyd hunaniaeth GitHub",
+    "disconnectFailed": "Methodd datgysylltu GitHub. Ail-lwythwch ei statws a cheisiwch eto.",
+    "providedTokenExpires": "Tocyn a ddarparwyd · Yn dod i ben {{date}}",
+    "providedTokenNoExpiry": "Tocyn a ddarparwyd · Dyddiad dod i ben yn anhysbys",
+    "providedTokenNote": "Ni all Kilo adnewyddu tocyn a ddarparwyd. Amnewidiwch ef pan fydd yn dod i ben. Mae datgysylltu yn tynnu'r copi a storwyd gan Kilo.",
+    "revokedNotice": "Nid yw eich manylion GitHub yn ddilys mwyach. Amnewidiwch y tocyn neu ailgysylltwch drwy GitHub.",
+    "provideToken": "Darparu tocyn",
+    "replaceToken": "Amnewid tocyn",
+    "tokenLabel": "Tocyn mynediad personol neu docyn mynediad OAuth",
+    "tokenHelp": "Mae Kilo yn gwirio eich hunaniaeth GitHub. Mae'r gweithredoedd sydd ar gael yn dibynnu ar ganiatadau'r tocyn.",
+    "connectToken": "Cysylltu tocyn",
+    "disconnectConfirmTitle": "Datgysylltu eich hunaniaeth GitHub?",
+    "disconnectConfirmAppMessage": "Bydd Kilo yn dirymu ei awdurdodiad Ap GitHub ar gyfer eich cyfrif.",
+    "disconnectConfirmProvidedMessage": "Bydd Kilo yn tynnu ei docyn a storwyd. I dirymu'r tocyn gwreiddiol, defnyddiwch ei ddyroddwr.",
+    "tokenInvalid": "Gwrthododd GitHub y tocyn hwn. Gwiriwch y tocyn a cheisiwch eto.",
+    "tokenRequestInvalid": "Rhowch docyn mynediad personol neu docyn mynediad OAuth heb fylchau.",
+    "tokenRateLimited": "Cyfyngodd GitHub y cais hwn. Arhoswch a cheisiwch eto.",
+    "connectionConflict": "Newidiodd eich cysylltiad GitHub. Ail-lwythwch ei statws a cheisiwch eto.",
+    "anotherAccount": "Mae'r cyfrif GitHub hwn wedi'i gysylltu â chyfrif Kilo arall.",
+    "disconnectFirst": "Datgysylltwch y cyfrif GitHub presennol cyn cysylltu cyfrif arall.",
+    "tokenFailed": "Ni allai GitHub ddilysu'r tocyn hwn. Ceisiwch eto."
   }
 }

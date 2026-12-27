@@ -5762,5 +5762,34 @@
       "disconnectAll": "Tout déconnecter",
       "sessions": "Sessions SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identité GitHub",
+    "entrySubtitle": "Gérer votre compte GitHub personnel",
+    "description": "Utilisez votre identité GitHub personnelle pour les actions Cloud Agent éligibles lorsque l’application GitHub Kilo a accès au dépôt.",
+    "connectFailed": "La connexion GitHub n’a pas pu démarrer. Rechargez son statut et réessayez.",
+    "connectOpenFailed": "Impossible d’ouvrir la connexion à GitHub.",
+    "disconnectedToast": "Identité GitHub déconnectée",
+    "connectedToast": "Identité GitHub connectée",
+    "disconnectFailed": "Échec de la déconnexion GitHub. Rechargez son statut et réessayez.",
+    "providedTokenExpires": "Jeton fourni · Expire le {{date}}",
+    "providedTokenNoExpiry": "Jeton fourni · Expiration inconnue",
+    "providedTokenNote": "Kilo ne peut pas actualiser un jeton fourni. Remplacez-le lorsqu’il expire. La déconnexion supprime la copie stockée par Kilo.",
+    "revokedNotice": "Votre identifiant GitHub n’est plus valide. Remplacez le jeton ou reconnectez-vous via GitHub.",
+    "provideToken": "Fournir un jeton",
+    "replaceToken": "Remplacer le jeton",
+    "tokenLabel": "Jeton d’accès personnel ou jeton d’accès OAuth",
+    "tokenHelp": "Kilo vérifie votre identité GitHub. Les actions disponibles dépendent des autorisations du jeton.",
+    "connectToken": "Connecter le jeton",
+    "disconnectConfirmTitle": "Déconnecter votre identité GitHub ?",
+    "disconnectConfirmAppMessage": "Kilo révoquera son autorisation d’application GitHub pour votre compte.",
+    "disconnectConfirmProvidedMessage": "Kilo supprimera son jeton stocké. Pour révoquer le jeton d’origine, utilisez son émetteur.",
+    "tokenInvalid": "GitHub a rejeté ce jeton. Vérifiez le jeton et réessayez.",
+    "tokenRequestInvalid": "Saisissez un jeton d’accès personnel ou un jeton d’accès OAuth sans espaces.",
+    "tokenRateLimited": "GitHub a limité cette requête. Attendez et réessayez.",
+    "connectionConflict": "Votre connexion GitHub a changé. Rechargez son statut et réessayez.",
+    "anotherAccount": "Ce compte GitHub est connecté à un autre compte Kilo.",
+    "disconnectFirst": "Déconnectez le compte GitHub actuel avant d’en connecter un autre.",
+    "tokenFailed": "GitHub n’a pas pu valider ce jeton. Réessayez."
   }
 }

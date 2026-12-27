@@ -5586,5 +5586,34 @@
       "disconnectAll": "Kwụpụ njikọ niile",
       "sessions": "Nnọkọ SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Njirimara GitHub",
+    "entrySubtitle": "Jikwaa akaụntụ GitHub gị nkeonwe",
+    "description": "Jiri njirimara GitHub gị nkeonwe maka omume Cloud Agent ruru eru ebe ngwa Kilo GitHub nwere ohere ịnweta ebe nchekwa.",
+    "connectFailed": "Enweghị ike ịmalite njikọ GitHub. Bugharia ọnọdụ ya ma nwaa ọzọ.",
+    "connectOpenFailed": "Enweghị ike imeghe nbanye GitHub.",
+    "disconnectedToast": "Njirimara GitHub akwụsịla njikọ",
+    "connectedToast": "Ejikọrọ njirimara GitHub",
+    "disconnectFailed": "Ịkwụpụ GitHub dara. Bugharia ọnọdụ ya ma nwaa ọzọ.",
+    "providedTokenExpires": "Token enyere · Ọ na-agwụ {{date}}",
+    "providedTokenNoExpiry": "Token enyere · Amaghị mgbe ọ ga-agwụ",
+    "providedTokenNote": "Kilo enweghị ike imegharị token e nyere. Dochie ya mgbe ọ ga-agwụ. Ịkwụpụ na-ewepụ nnomi nke Kilo chekwara.",
+    "revokedNotice": "Njirimara GitHub gị adịkwaghị irè. Dochie token ahụ ma ọ bụ jikọọ ọzọ site na GitHub.",
+    "provideToken": "Nye token",
+    "replaceToken": "Dochie token",
+    "tokenLabel": "Token ohere nkeonwe ma ọ bụ token ohere OAuth",
+    "tokenHelp": "Kilo na-enyocha njirimara GitHub gị. Omume dịnụ dabere na ikike token ahụ.",
+    "connectToken": "Jikọọ token",
+    "disconnectConfirmTitle": "Ịkwụpụ njirimara GitHub gị?",
+    "disconnectConfirmAppMessage": "Kilo ga-akagbu ikike ngwa GitHub ya maka akaụntụ gị.",
+    "disconnectConfirmProvidedMessage": "Kilo ga-ewepụ token ọ chekwara. Iji kagbuo token mbụ ahụ, jiri onye nyere ya.",
+    "tokenInvalid": "GitHub jụrụ token a. Lelee token ahụ ma nwaa ọzọ.",
+    "tokenRequestInvalid": "Tinye token ohere nkeonwe ma ọ bụ token ohere OAuth na-enweghị oghere.",
+    "tokenRateLimited": "GitHub kpachiri arịrịọ a. Chere ma nwaa ọzọ.",
+    "connectionConflict": "Njikọ GitHub gị gbanwere. Bugharia ọnọdụ ya ma nwaa ọzọ.",
+    "anotherAccount": "Ejikọrọ akaụntụ GitHub a na akaụntụ Kilo ọzọ.",
+    "disconnectFirst": "Kwụpụ akaụntụ GitHub ugbu a tupu ị jikọọ akaụntụ ọzọ.",
+    "tokenFailed": "Enweghị ike GitHub ịkwado token a. Nwaa ọzọ."
   }
 }

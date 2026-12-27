@@ -5856,5 +5856,34 @@
       "disconnectAll": "Desconectar todos",
       "sessions": "Sessões SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identidade GitHub",
+    "entrySubtitle": "Gerencie sua conta pessoal do GitHub",
+    "description": "Use sua identidade pessoal do GitHub para ações elegíveis do Cloud Agent onde o GitHub App do Kilo tem acesso ao repositório.",
+    "connectFailed": "Não foi possível iniciar a conexão com o GitHub. Recarregue o status e tente novamente.",
+    "connectOpenFailed": "Não foi possível abrir o login do GitHub.",
+    "disconnectedToast": "Identidade GitHub desconectada",
+    "connectedToast": "Identidade GitHub conectada",
+    "disconnectFailed": "Falha ao desconectar o GitHub. Recarregue o status e tente novamente.",
+    "providedTokenExpires": "Token fornecido · Expira em {{date}}",
+    "providedTokenNoExpiry": "Token fornecido · Validade desconhecida",
+    "providedTokenNote": "O Kilo não pode atualizar um token fornecido. Substitua-o quando expirar. Desconectar remove a cópia armazenada pelo Kilo.",
+    "revokedNotice": "Sua credencial do GitHub não é mais válida. Substitua o token ou reconecte pelo GitHub.",
+    "provideToken": "Fornecer um token",
+    "replaceToken": "Substituir token",
+    "tokenLabel": "Token de acesso pessoal ou token de acesso OAuth",
+    "tokenHelp": "O Kilo verifica sua identidade GitHub. As ações disponíveis dependem das permissões do token.",
+    "connectToken": "Conectar token",
+    "disconnectConfirmTitle": "Desconectar sua identidade GitHub?",
+    "disconnectConfirmAppMessage": "O Kilo revogará a autorização do GitHub App para sua conta.",
+    "disconnectConfirmProvidedMessage": "O Kilo removerá o token armazenado. Para revogar o token original, use seu emissor.",
+    "tokenInvalid": "O GitHub rejeitou este token. Verifique o token e tente novamente.",
+    "tokenRequestInvalid": "Insira um token de acesso pessoal ou token de acesso OAuth sem espaços.",
+    "tokenRateLimited": "O GitHub limitou esta solicitação. Aguarde e tente novamente.",
+    "connectionConflict": "Sua conexão com o GitHub mudou. Recarregue o status e tente novamente.",
+    "anotherAccount": "Esta conta do GitHub está conectada a outra conta do Kilo.",
+    "disconnectFirst": "Desconecte a conta atual do GitHub antes de conectar outra conta.",
+    "tokenFailed": "O GitHub não conseguiu validar este token. Tente novamente."
   }
 }

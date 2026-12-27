@@ -5668,5 +5668,34 @@
       "disconnectAll": "Katkesta kõik ühendused",
       "sessions": "SSH seansid"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHubi identiteet",
+    "entrySubtitle": "Halda oma isiklikku GitHubi kontot",
+    "description": "Kasuta oma isiklikku GitHubi identiteeti sobivateks Cloud Agent toiminguteks, kus Kilo GitHubi rakendusel on ligipääs hoidlatele.",
+    "connectFailed": "GitHubi ühendust ei saanud alustada. Laadi selle olek uuesti ja proovi uuesti.",
+    "connectOpenFailed": "GitHubi sisselogimist ei saanud avada.",
+    "disconnectedToast": "GitHubi identiteet ühendati lahti",
+    "connectedToast": "GitHubi identiteet ühendati",
+    "disconnectFailed": "GitHubi lahtiühendamine ebaõnnestus. Laadi selle olek uuesti ja proovi uuesti.",
+    "providedTokenExpires": "Esitatud token · Aegub {{date}}",
+    "providedTokenNoExpiry": "Esitatud token · Aegumine teadmata",
+    "providedTokenNote": "Kilo ei saa esitatud tokenit värskendada. Asenda see, kui see aegub. Lahtiühendamine eemaldab Kilo salvestatud koopia.",
+    "revokedNotice": "Sinu GitHubi volitus ei kehti enam. Asenda token või ühenda GitHubi kaudu uuesti.",
+    "provideToken": "Esita token",
+    "replaceToken": "Asenda token",
+    "tokenLabel": "Isiklik juurdepääsutoken või OAuthi juurdepääsutoken",
+    "tokenHelp": "Kilo kontrollib sinu GitHubi identiteeti. Saadaolevad toimingud sõltuvad tokeni õigustest.",
+    "connectToken": "Ühenda token",
+    "disconnectConfirmTitle": "Kas ühendada sinu GitHubi identiteet lahti?",
+    "disconnectConfirmAppMessage": "Kilo tühistab oma GitHubi rakenduse volituse sinu konto jaoks.",
+    "disconnectConfirmProvidedMessage": "Kilo eemaldab oma salvestatud tokeni. Algse tokeni tühistamiseks kasuta selle väljastajat.",
+    "tokenInvalid": "GitHub lükkas selle tokeni tagasi. Kontrolli tokenit ja proovi uuesti.",
+    "tokenRequestInvalid": "Sisesta isiklik juurdepääsutoken või OAuthi juurdepääsutoken ilma tühikuteta.",
+    "tokenRateLimited": "GitHub piiras seda taotlust. Oota ja proovi uuesti.",
+    "connectionConflict": "Sinu GitHubi ühendus muutus. Laadi selle olek uuesti ja proovi uuesti.",
+    "anotherAccount": "See GitHubi konto on ühendatud teise Kilo kontoga.",
+    "disconnectFirst": "Ühenda praegune GitHubi konto lahti enne teise konto ühendamist.",
+    "tokenFailed": "GitHub ei saanud seda tokenit valideerida. Proovi uuesti."
   }
 }

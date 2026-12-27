@@ -5668,5 +5668,34 @@
       "disconnectAll": "Dekonekte tout",
       "sessions": "Sesyon SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Idantite GitHub",
+    "entrySubtitle": "Jere kont GitHub pèsonèl ou",
+    "description": "Sèvi ak idantite GitHub pèsonèl ou pou aksyon Cloud Agent ki kalifye kote aplikasyon Kilo GitHub gen aksè depo.",
+    "connectFailed": "Koneksyon GitHub pa t kapab kòmanse. Rechaje estati li epi eseye ankò.",
+    "connectOpenFailed": "Pa t kapab louvri idantifikasyon GitHub.",
+    "disconnectedToast": "Idantite GitHub dekonekte",
+    "connectedToast": "Idantite GitHub konekte",
+    "disconnectFailed": "Dekonekte GitHub echwe. Rechaje estati li epi eseye ankò.",
+    "providedTokenExpires": "Token yo bay · Ekspire {{date}}",
+    "providedTokenNoExpiry": "Token yo bay · Dat ekspirasyon enkoni",
+    "providedTokenNote": "Kilo pa ka rafrechi yon token yo bay. Ranplase l lè li ekspire. Dekonekte retire kopi Kilo a ki anrejistre.",
+    "revokedNotice": "Idantifyan GitHub ou pa valid ankò. Ranplase token an oswa rekonekte atravè GitHub.",
+    "provideToken": "Bay yon token",
+    "replaceToken": "Ranplase token",
+    "tokenLabel": "Token aksè pèsonèl oswa token aksè OAuth",
+    "tokenHelp": "Kilo verifye idantite GitHub ou. Aksyon ki disponib yo depann de pèmisyon token an.",
+    "connectToken": "Konekte token",
+    "disconnectConfirmTitle": "Dekonekte idantite GitHub ou?",
+    "disconnectConfirmAppMessage": "Kilo pral revoke otorizasyon aplikasyon GitHub li pou kont ou.",
+    "disconnectConfirmProvidedMessage": "Kilo pral retire token li ki anrejistre. Pou revoke token orijinal la, sèvi ak moun ki emèt li.",
+    "tokenInvalid": "GitHub rejte token sa a. Verifye token an epi eseye ankò.",
+    "tokenRequestInvalid": "Antre yon token aksè pèsonèl oswa token aksè OAuth san espas.",
+    "tokenRateLimited": "GitHub limite demann sa a. Tann epi eseye ankò.",
+    "connectionConflict": "Koneksyon GitHub ou chanje. Rechaje estati li epi eseye ankò.",
+    "anotherAccount": "Kont GitHub sa a konekte ak yon lòt kont Kilo.",
+    "disconnectFirst": "Dekonekte kont GitHub aktyèl la anvan ou konekte yon lòt kont.",
+    "tokenFailed": "GitHub pa t kapab valide token sa a. Eseye ankò."
   }
 }

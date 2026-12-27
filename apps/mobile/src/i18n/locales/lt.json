@@ -5856,5 +5856,34 @@
       "disconnectAll": "Atsijungti nuo visų",
       "sessions": "SSH sesijos"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub tapatybė",
+    "entrySubtitle": "Tvarkykite savo asmeninę GitHub paskyrą",
+    "description": "Naudokite savo asmeninę GitHub tapatybę tinkamiems Cloud Agent veiksmams, kai Kilo GitHub programėlė turi prieigą prie saugyklų.",
+    "connectFailed": "Nepavyko pradėti GitHub ryšio. Iš naujo įkelkite jo būseną ir bandykite dar kartą.",
+    "connectOpenFailed": "Nepavyko atidaryti GitHub prisijungimo.",
+    "disconnectedToast": "GitHub tapatybė atjungta",
+    "connectedToast": "GitHub tapatybė prijungta",
+    "disconnectFailed": "Nepavyko atjungti GitHub. Iš naujo įkelkite ryšio būseną ir bandykite dar kartą.",
+    "providedTokenExpires": "Pateiktas žetonas · Galioja iki {{date}}",
+    "providedTokenNoExpiry": "Pateiktas žetonas · Galiojimas nežinomas",
+    "providedTokenNote": "Kilo negali atnaujinti pateikto žetono. Pakeiskite jį, kai jis baigs galioti. Atjungus pašalinama Kilo saugoma kopija.",
+    "revokedNotice": "Jūsų GitHub prisijungimo duomenys nebegalioja. Pakeiskite žetoną arba prisijunkite iš naujo per GitHub.",
+    "provideToken": "Pateikti žetoną",
+    "replaceToken": "Pakeisti žetoną",
+    "tokenLabel": "Asmeninis prieigos žetonas arba OAuth prieigos žetonas",
+    "tokenHelp": "Kilo patikrina jūsų GitHub tapatybę. Galimi veiksmai priklauso nuo žetono leidimų.",
+    "connectToken": "Prijungti žetoną",
+    "disconnectConfirmTitle": "Atjungti jūsų GitHub tapatybę?",
+    "disconnectConfirmAppMessage": "Kilo atšauks savo GitHub programėlės autorizaciją jūsų paskyrai.",
+    "disconnectConfirmProvidedMessage": "Kilo pašalins saugomą žetoną. Norėdami atšaukti pradinį žetoną, naudokitės jo išdavėjo paslaugomis.",
+    "tokenInvalid": "GitHub atmetė šį žetoną. Patikrinkite žetoną ir bandykite dar kartą.",
+    "tokenRequestInvalid": "Įveskite asmeninį prieigos žetoną arba OAuth prieigos žetoną be tarpų.",
+    "tokenRateLimited": "GitHub apribojo šią užklausą. Palaukite ir bandykite dar kartą.",
+    "connectionConflict": "Jūsų GitHub ryšys pasikeitė. Iš naujo įkelkite jo būseną ir bandykite dar kartą.",
+    "anotherAccount": "Ši GitHub paskyra prijungta prie kitos Kilo paskyros.",
+    "disconnectFirst": "Prieš prijungdami kitą paskyrą, atjunkite dabartinę GitHub paskyrą.",
+    "tokenFailed": "GitHub negalėjo patvirtinti šio žetono. Bandykite dar kartą."
   }
 }

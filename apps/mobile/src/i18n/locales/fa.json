@@ -5668,5 +5668,34 @@
       "disconnectAll": "قطع اتصال همه",
       "sessions": "نشست‌های SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "هویت GitHub",
+    "entrySubtitle": "حساب شخصی GitHub خود را مدیریت کنید",
+    "description": "از هویت شخصی GitHub خود برای اقدامات واجد شرایط Cloud Agent استفاده کنید، جایی که اپ GitHub کیلو به مخزن دسترسی دارد.",
+    "connectFailed": "اتصال GitHub آغاز نشد. وضعیت آن را تازه‌سازی کنید و دوباره تلاش کنید.",
+    "connectOpenFailed": "صفحه ورود GitHub باز نشد.",
+    "disconnectedToast": "هویت GitHub قطع شد",
+    "connectedToast": "هویت GitHub متصل شد",
+    "disconnectFailed": "قطع اتصال GitHub ناموفق بود. وضعیت آن را تازه‌سازی کنید و دوباره تلاش کنید.",
+    "providedTokenExpires": "توکن ارائه‌شده · تاریخ انقضا {{date}}",
+    "providedTokenNoExpiry": "توکن ارائه‌شده · انقضا نامشخص",
+    "providedTokenNote": "کیلو نمی‌تواند توکن ارائه‌شده را تازه‌سازی کند. وقتی منقضی شد آن را جایگزین کنید. قطع اتصال نسخه ذخیره‌شدهٔ کیلو را حذف می‌کند.",
+    "revokedNotice": "اعتبارنامه GitHub شما دیگر معتبر نیست. توکن را جایگزین کنید یا از طریق GitHub دوباره متصل شوید.",
+    "provideToken": "ارائه توکن",
+    "replaceToken": "جایگزینی توکن",
+    "tokenLabel": "توکن دسترسی شخصی یا توکن دسترسی OAuth",
+    "tokenHelp": "کیلو هویت GitHub شما را بررسی می‌کند. اقدامات موجود به مجوزهای توکن بستگی دارد.",
+    "connectToken": "اتصال توکن",
+    "disconnectConfirmTitle": "هویت GitHub خود را قطع می‌کنید؟",
+    "disconnectConfirmAppMessage": "کیلو مجوز اپ GitHub خود را برای حساب شما لغو می‌کند.",
+    "disconnectConfirmProvidedMessage": "کیلو توکن ذخیره‌شده خود را حذف می‌کند. برای لغو توکن اصلی، از صادرکننده آن استفاده کنید.",
+    "tokenInvalid": "GitHub این توکن را رد کرد. توکن را بررسی کنید و دوباره تلاش کنید.",
+    "tokenRequestInvalid": "یک توکن دسترسی شخصی یا توکن دسترسی OAuth بدون فاصله وارد کنید.",
+    "tokenRateLimited": "GitHub این درخواست را محدود کرد. صبر کنید و دوباره تلاش کنید.",
+    "connectionConflict": "اتصال GitHub شما تغییر کرد. وضعیت آن را تازه‌سازی کنید و دوباره تلاش کنید.",
+    "anotherAccount": "این حساب GitHub به حساب دیگری در کیلو متصل است.",
+    "disconnectFirst": "پیش از اتصال حساب دیگر، حساب GitHub فعلی را قطع کنید.",
+    "tokenFailed": "GitHub نتوانست این توکن را اعتبارسنجی کند. دوباره تلاش کنید."
   }
 }

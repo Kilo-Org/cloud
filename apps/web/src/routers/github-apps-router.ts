@@ -664,6 +664,7 @@ export const githubAppsRouter = createTRPCRouter({
     }),
 
   disconnectUserAuthorization: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(GitHubIdentityPreconditionSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -697,6 +698,7 @@ export const githubAppsRouter = createTRPCRouter({
     }),
 
   provideUserToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .use(async ({ next }) => {
       const result = await next();
       if (!result.ok && result.error.cause instanceof z.ZodError) {

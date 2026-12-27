@@ -5668,5 +5668,34 @@
       "disconnectAll": "සියල්ල විසන්ධි කරන්න",
       "sessions": "SSH සැසි"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub අනන්‍යතාවය",
+    "entrySubtitle": "ඔබේ පුද්ගලික GitHub ගිණුම කළමනාකරණය කරන්න",
+    "description": "Kilo GitHub යෙදුමට ගබඩා ප්‍රවේශය ඇති විට, සුදුසු Cloud Agent ක්‍රියා සඳහා ඔබේ පුද්ගලික GitHub අනන්‍යතාවය භාවිත කරන්න.",
+    "connectFailed": "GitHub සම්බන්ධතාවය ආරම්භ කළ නොහැකි විය. එහි තත්ත්වය නැවත පූරණය කර නැවත උත්සාහ කරන්න.",
+    "connectOpenFailed": "GitHub පුරනය වීම විවෘත කළ නොහැකි විය.",
+    "disconnectedToast": "GitHub අනන්‍යතාවය විසන්ධි කරන ලදී",
+    "connectedToast": "GitHub අනන්‍යතාවය සම්බන්ධ කරන ලදී",
+    "disconnectFailed": "GitHub විසන්ධි කිරීම අසාර්ථක විය. එහි තත්ත්වය නැවත පූරණය කර නැවත උත්සාහ කරන්න.",
+    "providedTokenExpires": "සපයන ලද ටෝකනය · කල් ඉකුත් වන්නේ {{date}}",
+    "providedTokenNoExpiry": "සපයන ලද ටෝකනය · කල් ඉකුත් වීම නොදනී",
+    "providedTokenNote": "Kilo සපයන ලද ටෝකනය නැවත අලුත් කළ නොහැක. එය කල් ඉකුත් වූ විට ප්‍රතිස්ථාපනය කරන්න. විසන්ධි කිරීම Kilo ගබඩා කළ පිටපත ඉවත් කරයි.",
+    "revokedNotice": "ඔබේ GitHub සත්‍යාපන දත්ත තවදුරටත් වලංගු නොවේ. ටෝකනය ප්‍රතිස්ථාපනය කරන්න හෝ GitHub හරහා නැවත සම්බන්ධ කරන්න.",
+    "provideToken": "ටෝකනයක් සපයන්න",
+    "replaceToken": "ටෝකනය ප්‍රතිස්ථාපනය කරන්න",
+    "tokenLabel": "පුද්ගලික ප්‍රවේශ ටෝකනය හෝ OAuth ප්‍රවේශ ටෝකනය",
+    "tokenHelp": "Kilo ඔබේ GitHub අනන්‍යතාවය පරීක්ෂා කරයි. ලබා ගත හැකි ක්‍රියා ටෝකනයේ අවසර මත රඳා පවතී.",
+    "connectToken": "ටෝකනය සම්බන්ධ කරන්න",
+    "disconnectConfirmTitle": "ඔබේ GitHub අනන්‍යතාවය විසන්ධි කරන්නද?",
+    "disconnectConfirmAppMessage": "Kilo ඔබේ ගිණුම සඳහා එහි GitHub App අවසරය අවලංගු කරයි.",
+    "disconnectConfirmProvidedMessage": "Kilo එහි ගබඩා කළ ටෝකනය ඉවත් කරයි. මුල් ටෝකනය අවලංගු කිරීමට, එහි නිකුත් කරන්නා භාවිත කරන්න.",
+    "tokenInvalid": "GitHub මෙම ටෝකනය ප්‍රතික්ෂේප කළේය. ටෝකනය පරීක්ෂා කර නැවත උත්සාහ කරන්න.",
+    "tokenRequestInvalid": "අවකාශ නොමැතිව පුද්ගලික ප්‍රවේශ ටෝකනයක් හෝ OAuth ප්‍රවේශ ටෝකනයක් ඇතුළත් කරන්න.",
+    "tokenRateLimited": "GitHub මෙම ඉල්ලීම සීමා කළේය. රැඳී සිට නැවත උත්සාහ කරන්න.",
+    "connectionConflict": "ඔබේ GitHub සම්බන්ධතාවය වෙනස් විය. එහි තත්ත්වය නැවත පූරණය කර නැවත උත්සාහ කරන්න.",
+    "anotherAccount": "මෙම GitHub ගිණුම වෙනත් Kilo ගිණුමකට සම්බන්ධ කර ඇත.",
+    "disconnectFirst": "වෙනත් ගිණුමක් සම්බන්ධ කිරීමට පෙර වත්මන් GitHub ගිණුම විසන්ධි කරන්න.",
+    "tokenFailed": "GitHub මෙම ටෝකනය වලංගු කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
   }
 }

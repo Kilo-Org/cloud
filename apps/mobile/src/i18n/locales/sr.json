@@ -5762,5 +5762,34 @@
       "disconnectAll": "Prekini sve veze",
       "sessions": "SSH sesije"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub identitet",
+    "entrySubtitle": "Upravljajte svojim ličnim GitHub nalogom",
+    "description": "Koristite svoj lični GitHub identitet za dozvoljene radnje Cloud Agent-a tamo gde Kilo GitHub App ima pristup repozitorijumu.",
+    "connectFailed": "GitHub povezivanje nije moglo da se pokrene. Osvežite njegov status i pokušajte ponovo.",
+    "connectOpenFailed": "Nije moguće otvoriti GitHub prijavu.",
+    "disconnectedToast": "Veza sa GitHub identitetom je prekinuta",
+    "connectedToast": "GitHub identitet je povezan",
+    "disconnectFailed": "Prekidanje veze sa GitHub-om nije uspelo. Osvežite status i pokušajte ponovo.",
+    "providedTokenExpires": "Dostavljeni token · Ističe {{date}}",
+    "providedTokenNoExpiry": "Dostavljeni token · Rok važenja nepoznat",
+    "providedTokenNote": "Kilo ne može da osveži dostavljeni token. Zamenite ga kada istekne. Prekidanje veze uklanja Kilo-ovu sačuvanu kopiju.",
+    "revokedNotice": "Vaš GitHub akreditiv više nije važeći. Zamenite token ili se ponovo povežite putem GitHub-a.",
+    "provideToken": "Dostavite token",
+    "replaceToken": "Zamenite token",
+    "tokenLabel": "Lični pristupni token ili OAuth pristupni token",
+    "tokenHelp": "Kilo proverava vaš GitHub identitet. Dostupne radnje zavise od dozvola tokena.",
+    "connectToken": "Povežite token",
+    "disconnectConfirmTitle": "Prekinuti vezu sa svojim GitHub identitetom?",
+    "disconnectConfirmAppMessage": "Kilo će opozvati autorizaciju svoje GitHub App za vaš nalog.",
+    "disconnectConfirmProvidedMessage": "Kilo će ukloniti svoj sačuvani token. Da opozovete originalni token, koristite njegovog izdavaoca.",
+    "tokenInvalid": "GitHub je odbio ovaj token. Proverite token i pokušajte ponovo.",
+    "tokenRequestInvalid": "Unesite lični pristupni token ili OAuth pristupni token bez razmaka.",
+    "tokenRateLimited": "GitHub je ograničio ovaj zahtev. Sačekajte i pokušajte ponovo.",
+    "connectionConflict": "Vaša GitHub veza se promenila. Osvežite njen status i pokušajte ponovo.",
+    "anotherAccount": "Ovaj GitHub nalog je povezan sa drugim Kilo nalogom.",
+    "disconnectFirst": "Prekinite vezu sa trenutnim GitHub nalogom pre povezivanja drugog naloga.",
+    "tokenFailed": "GitHub nije mogao da validira ovaj token. Pokušajte ponovo."
   }
 }

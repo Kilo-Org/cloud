@@ -5668,5 +5668,34 @@
       "disconnectAll": "Hunda walqunnamtii addaan kuti",
       "sessions": "Turtiiwwan SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Eenyummaa GitHub",
+    "entrySubtitle": "Herrega GitHub dhuunfaa kee bulchi",
+    "description": "Gochaawwan Cloud Agent mijatoo ta'an bakka appiin Kilo GitHub App argannaa kuusaa qabu keessatti eenyummaa GitHub dhuunfaa kee fayyadami.",
+    "connectFailed": "Walittiqqamni GitHub eegaluu hin dandeenye. Haala isaa irra deebi'ii fe'iitii yaali.",
+    "connectOpenFailed": "Seensa GitHub banuu hin dandeenye.",
+    "disconnectedToast": "Eenyummaan GitHub adda kuteera",
+    "connectedToast": "Eenyummaan GitHub walitti qabameera",
+    "disconnectFailed": "Addaan kutuu GitHub hin milkoofne. Haala isaa irra deebi'ii fe'iitii yaali.",
+    "providedTokenExpires": "Tokkanii kenname · {{date}} irratti xumurama",
+    "providedTokenNoExpiry": "Tokkanii kenname · Yeroon xumuramu hin beekamu",
+    "providedTokenNote": "Kilo tokkanii kenname haaromsuu hin danda'u. Yeroo inni xumuramu bakka buusi. Addaan kutuu koppii Kilo keessa kuufame ni balleessa.",
+    "revokedNotice": "Ragaan mirkaneessaa GitHub kee amma hin fudhatamu. Tokkanii bakka buusi yookaan GitHub irraa irra deebi'ii walitti qabi.",
+    "provideToken": "Tokkanii dhiyeessi",
+    "replaceToken": "Tokkanii bakka buusi",
+    "tokenLabel": "Tokkanii argannaa dhuunfaa yookaan tokkanii argannaa OAuth",
+    "tokenHelp": "Kilo eenyummaa GitHub kee mirkaneessa. Gochaawwan argamoon hayyama tokkanii irratti hundaa'u.",
+    "connectToken": "Tokkanii walitti qabi",
+    "disconnectConfirmTitle": "Eenyummaa GitHub kee adda kutuu barbaadaa?",
+    "disconnectConfirmAppMessage": "Kilo hayyama GitHub App herrega keetiif kennate ni haqu.",
+    "disconnectConfirmProvidedMessage": "Kilo tokkanii itti kuufate ni balleessa. Tokkanii aslii haquuf, kan isa kenne fayyadami.",
+    "tokenInvalid": "GitHub tokkanii kana hin fudhanne. Tokkanii ilaaliitii irra deebi'i yaali.",
+    "tokenRequestInvalid": "Tokkanii argannaa dhuunfaa yookaan tokkanii argannaa OAuth bakka duwwaa malee galchi.",
+    "tokenRateLimited": "GitHub gaaffii kana daangeesse. Eegii irra deebi'i yaali.",
+    "connectionConflict": "Walittiqqamni GitHub kee jijjiirame. Haala isaa irra deebi'ii fe'iitii yaali.",
+    "anotherAccount": "Herregni GitHub kun herrega Kilo biraatti walitti qabameera.",
+    "disconnectFirst": "Herrega biraa walitti qabuu dura herrega GitHub ammaa adda kuti.",
+    "tokenFailed": "GitHub tokkanii kana mirkaneessuu hin dandeenye. Irra deebi'i yaali."
   }
 }

@@ -215,6 +215,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitCommit: 'GitCommit',
   GitMerge: 'GitMerge',
   MessageSquare: 'MessageSquare',
+  UserRound: 'UserRound',
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 vi.mock('react-native', () => ({
@@ -330,6 +331,7 @@ describe('IntegrationsScreen', () => {
     const root = renderer.root;
 
     expect(findOne(root, 'RowMock').map(row => row.props.title)).toEqual([
+      'GitHub identity',
       'GitHub',
       'Slack',
       'GitLab',
@@ -343,6 +345,14 @@ describe('IntegrationsScreen', () => {
     expect(connect?.props.accessibilityLabel).toBe('GitHub, Connect');
     press(connect);
     expect(calls.connect).toHaveBeenCalledWith('github');
+  });
+
+  it('opens the personal GitHub identity screen from the hub', () => {
+    const renderer = mount();
+    const row = rowTitled(renderer.root, 'GitHub identity');
+
+    press(row);
+    expect(calls.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/github-identity');
   });
 
   it('states an empty scope once, through each row, with no page-level line', () => {
@@ -586,9 +596,18 @@ describe('IntegrationsScreen', () => {
     ];
     const root = mount().root;
 
-    // The personal scope belongs to the viewer, so every row offers its action
-    // and nothing needs explaining.
-    expect(findOne(root, 'RowMock').every(row => actionOf(row) != null)).toBe(true);
+    // The personal scope belongs to the viewer, so every provider row offers its
+    // action and nothing needs explaining. The GitHub identity row navigates to
+    // its own screen instead of carrying a connection action.
+    const personalRows = findOne(root, 'RowMock');
+    expect(
+      personalRows
+        .filter(row => row.props.title !== 'GitHub identity')
+        .every(row => actionOf(row) != null)
+    ).toBe(true);
+    expect(personalRows.find(row => row.props.title === 'GitHub identity')?.props.onPress).toEqual(
+      expect.any(Function)
+    );
     expect(sharedNotes(root)).toEqual([]);
     const header = findOne(root, 'ScreenHeaderMock')[0];
     expect(header?.props.title).toBe('Integrations');
@@ -597,10 +616,12 @@ describe('IntegrationsScreen', () => {
 
   it('names the organization in the header of the organization scope', () => {
     state.role = 'member';
-    const header = findOne(mount('org-1').root, 'ScreenHeaderMock')[0];
+    const root = mount('org-1').root;
+    const header = findOne(root, 'ScreenHeaderMock')[0];
 
     expect(header?.props.title).toBe('Integrations');
     expect(header?.props.subtitle).toBe('Acme');
+    expect(findOne(root, 'RowMock').some(row => row.props.title === 'GitHub identity')).toBe(false);
   });
 
   it('retries a failed read from the error state', () => {

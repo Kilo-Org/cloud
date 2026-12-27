@@ -5856,5 +5856,34 @@
       "disconnectAll": "Rozłącz wszystko",
       "sessions": "Sesje SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Tożsamość GitHub",
+    "entrySubtitle": "Zarządzaj swoim osobistym kontem GitHub",
+    "description": "Używaj swojej osobistej tożsamości GitHub do kwalifikujących się działań Cloud Agent, gdy aplikacja Kilo GitHub ma dostęp do repozytorium.",
+    "connectFailed": "Nie można rozpocząć połączenia z GitHub. Odśwież jego status i spróbuj ponownie.",
+    "connectOpenFailed": "Nie można otworzyć logowania do GitHub.",
+    "disconnectedToast": "Odłączono tożsamość GitHub",
+    "connectedToast": "Połączono tożsamość GitHub",
+    "disconnectFailed": "Nie udało się odłączyć GitHub. Odśwież jego status i spróbuj ponownie.",
+    "providedTokenExpires": "Podany token · Wygasa {{date}}",
+    "providedTokenNoExpiry": "Podany token · Data wygaśnięcia nieznana",
+    "providedTokenNote": "Kilo nie może odświeżyć podanego tokenu. Zastąp go, gdy wygaśnie. Odłączenie usuwa kopię przechowywaną przez Kilo.",
+    "revokedNotice": "Twoje poświadczenie GitHub nie jest już ważne. Zastąp token lub połącz ponownie przez GitHub.",
+    "provideToken": "Podaj token",
+    "replaceToken": "Zastąp token",
+    "tokenLabel": "Osobisty token dostępu lub token dostępu OAuth",
+    "tokenHelp": "Kilo sprawdza twoją tożsamość GitHub. Dostępne działania zależą od uprawnień tokenu.",
+    "connectToken": "Połącz token",
+    "disconnectConfirmTitle": "Odłączyć twoją tożsamość GitHub?",
+    "disconnectConfirmAppMessage": "Kilo cofnie autoryzację swojej aplikacji GitHub App dla twojego konta.",
+    "disconnectConfirmProvidedMessage": "Kilo usunie przechowywany token. Aby unieważnić pierwotny token, użyj jego wystawcy.",
+    "tokenInvalid": "GitHub odrzucił ten token. Sprawdź token i spróbuj ponownie.",
+    "tokenRequestInvalid": "Wprowadź osobisty token dostępu lub token dostępu OAuth bez spacji.",
+    "tokenRateLimited": "GitHub ograniczył to żądanie. Poczekaj i spróbuj ponownie.",
+    "connectionConflict": "Twoje połączenie z GitHub uległo zmianie. Odśwież jego status i spróbuj ponownie.",
+    "anotherAccount": "To konto GitHub jest połączone z innym kontem Kilo.",
+    "disconnectFirst": "Odłącz bieżące konto GitHub przed połączeniem innego konta.",
+    "tokenFailed": "GitHub nie mógł zweryfikować tego tokenu. Spróbuj ponownie."
   }
 }

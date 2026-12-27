@@ -5668,5 +5668,34 @@
       "disconnectAll": "سب منقطع کریں",
       "sessions": "SSH سیشنز"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub شناخت",
+    "entrySubtitle": "اپنا ذاتی GitHub اکاؤنٹ منظم کریں",
+    "description": "قابلِ اہل Cloud Agent اقدامات کے لیے اپنی ذاتی GitHub شناخت استعمال کریں جہاں Kilo GitHub App کو ریپوزٹری تک رسائی حاصل ہو۔",
+    "connectFailed": "GitHub کنکشن شروع نہیں ہو سکا۔ اس کی حیثیت دوبارہ لوڈ کریں اور دوبارہ کوشش کریں۔",
+    "connectOpenFailed": "GitHub سائن اِن نہیں کھل سکا۔",
+    "disconnectedToast": "GitHub شناخت منقطع ہو گئی",
+    "connectedToast": "GitHub شناخت منسلک ہو گئی",
+    "disconnectFailed": "GitHub منقطع کرنا ناکام ہو گیا۔ اس کی حیثیت دوبارہ لوڈ کریں اور دوبارہ کوشش کریں۔",
+    "providedTokenExpires": "فراہم کردہ ٹوکن · {{date}} کو ختم ہوگا",
+    "providedTokenNoExpiry": "فراہم کردہ ٹوکن · میعاد نامعلوم",
+    "providedTokenNote": "Kilo فراہم کردہ ٹوکن ریفریش نہیں کر سکتا۔ میعاد ختم ہونے پر اسے تبدیل کریں۔ منقطع کرنے سے Kilo کی محفوظ کردہ کاپی ہٹ جاتی ہے۔",
+    "revokedNotice": "آپ کی GitHub سند اب درست نہیں ہے۔ ٹوکن تبدیل کریں یا GitHub کے ذریعے دوبارہ منسلک کریں۔",
+    "provideToken": "ٹوکن فراہم کریں",
+    "replaceToken": "ٹوکن تبدیل کریں",
+    "tokenLabel": "ذاتی رسائی ٹوکن یا OAuth رسائی ٹوکن",
+    "tokenHelp": "Kilo آپ کی GitHub شناخت کی جانچ کرتا ہے۔ دستیاب اقدامات ٹوکن کی اجازتوں پر منحصر ہیں۔",
+    "connectToken": "ٹوکن منسلک کریں",
+    "disconnectConfirmTitle": "اپنی GitHub شناخت منقطع کریں؟",
+    "disconnectConfirmAppMessage": "Kilo آپ کے اکاؤنٹ کے لیے اپنی GitHub App اجازت منسوخ کر دے گا۔",
+    "disconnectConfirmProvidedMessage": "Kilo اپنا محفوظ کردہ ٹوکن ہٹا دے گا۔ اصل ٹوکن منسوخ کرنے کے لیے اس کے جاری کنندہ کو استعمال کریں۔",
+    "tokenInvalid": "GitHub نے یہ ٹوکن مسترد کر دیا۔ ٹوکن جانچیں اور دوبارہ کوشش کریں۔",
+    "tokenRequestInvalid": "ذاتی رسائی ٹوکن یا OAuth رسائی ٹوکن بغیر خالی جگہوں کے درج کریں۔",
+    "tokenRateLimited": "GitHub نے اس درخواست کو محدود کر دیا۔ انتظار کریں اور دوبارہ کوشش کریں۔",
+    "connectionConflict": "آپ کا GitHub کنکشن بدل گیا۔ اس کی حیثیت دوبارہ لوڈ کریں اور دوبارہ کوشش کریں۔",
+    "anotherAccount": "یہ GitHub اکاؤنٹ کسی دوسرے Kilo اکاؤنٹ سے منسلک ہے۔",
+    "disconnectFirst": "کسی دوسرے اکاؤنٹ کو منسلک کرنے سے پہلے موجودہ GitHub اکاؤنٹ منقطع کریں۔",
+    "tokenFailed": "GitHub یہ ٹوکن تصدیق نہیں کر سکا۔ دوبارہ کوشش کریں۔"
   }
 }

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one file holds every deep-link redirect and fixture path mapping. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -386,6 +387,15 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
     if (kiloPassFixture) {
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    }
+    // Dev-only GitHub identity states (`kiloapp:///dev/github-identity-fixture/<state>`):
+    // each link opens one fixed screen state without a backend.
+    const githubIdentityFixture =
+      /(?:^|\/)dev\/github-identity-fixture\/(connected|disconnected|token-form|error|loading)\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (githubIdentityFixture) {
+      return `/(auth)/github-identity-fixture?state=${githubIdentityFixture[1]}`;
     }
   }
   if (handleAppActionPath({ path, initial })) {

@@ -5668,5 +5668,34 @@
       "disconnectAll": "ሁሉንም አቋርጥ",
       "sessions": "የSSH ክፍለ ጊዜዎች"
     }
+  },
+  "githubIdentity": {
+    "title": "የ GitHub ማንነት",
+    "entrySubtitle": "የግል GitHub መለያዎን ያስተዳድሩ",
+    "description": "የ Kilo GitHub መተግበሪያ የማከማቻ መዳረሻ ባለው ቦታ ለሚፈቀዱ የ Cloud Agent እርምጃዎች የግል GitHub ማንነትዎን ይጠቀሙ።",
+    "connectFailed": "የ GitHub ግንኙነት መጀመር አልቻለም። ሁኔታውን እንደገና ይጫኑ እና እንደገና ይሞክሩ።",
+    "connectOpenFailed": "የ GitHub መግቢያን መክፈት አልቻለም።",
+    "disconnectedToast": "የ GitHub ማንነት ተለያይቷል",
+    "connectedToast": "የ GitHub ማንነት ተገናኝቷል",
+    "disconnectFailed": "የ GitHub ግንኙነት ማቋረጥ አልተሳካም። ሁኔታውን እንደገና ይጫኑ እና እንደገና ይሞክሩ።",
+    "providedTokenExpires": "የተሰጠ ቶከን · ያበቃል {{date}}",
+    "providedTokenNoExpiry": "የተሰጠ ቶከን · የማብቂያ ጊዜ አይታወቅም",
+    "providedTokenNote": "Kilo የተሰጠ ቶከን ማደስ አይችልም። ሲያበቃ ይተኩት። ማቋረጥ በ Kilo የተከማቸውን ቅጂ ያስወግዳል።",
+    "revokedNotice": "የ GitHub ምስክርዎ ከእንግዲህ ትክክል አይደለም። ቶከኑን ይተኩ ወይም በ GitHub በኩል እንደገና ይገናኙ።",
+    "provideToken": "ቶከን ያቅርቡ",
+    "replaceToken": "ቶከን ይተኩ",
+    "tokenLabel": "የግል መዳረሻ ቶከን ወይም የ OAuth መዳረሻ ቶከን",
+    "tokenHelp": "Kilo የ GitHub ማንነትዎን ይመረምራል። ያሉ እርምጃዎች በቶከኑ ፈቃዶች ላይ ይወሰናሉ።",
+    "connectToken": "ቶከን ያገናኙ",
+    "disconnectConfirmTitle": "የ GitHub ማንነትዎን ማቋረጥ ይፈልጋሉ?",
+    "disconnectConfirmAppMessage": "Kilo ለመለያዎ የ GitHub መተግበሪያ ፈቃዱን ይሰርዛል።",
+    "disconnectConfirmProvidedMessage": "Kilo የተከማቸውን ቶከን ያስወግዳል። ዋናውን ቶከን ለመሰረዝ አውጪውን ይጠቀሙ።",
+    "tokenInvalid": "GitHub ይህን ቶከን ውድቅ አድርጓል። ቶከኑን ያረጋግጡ እና እንደገና ይሞክሩ።",
+    "tokenRequestInvalid": "የግል መዳረሻ ቶከን ወይም የ OAuth መዳረሻ ቶከን ያለ ክፍተት ያስገቡ።",
+    "tokenRateLimited": "GitHub ይህን ጥያቄ ገድቧል። ይጠብቁ እና እንደገና ይሞክሩ።",
+    "connectionConflict": "የ GitHub ግንኙነትዎ ተቀይሯል። ሁኔታውን እንደገና ይጫኑ እና እንደገና ይሞክሩ።",
+    "anotherAccount": "ይህ የ GitHub መለያ ከሌላ Kilo መለያ ጋር ተገናኝቷል።",
+    "disconnectFirst": "ሌላ መለያ ከማገናኘትዎ በፊት የአሁኑን የ GitHub መለያ ያቋርጡ።",
+    "tokenFailed": "GitHub ይህን ቶከን ማረጋገጥ አልቻለም። እንደገና ይሞክሩ።"
   }
 }

@@ -5856,5 +5856,34 @@
       "disconnectAll": "Prekini vse",
       "sessions": "Seje SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identiteta GitHub",
+    "entrySubtitle": "Upravljajte svoj osebni račun GitHub",
+    "description": "Uporabite svojo osebno identiteto GitHub za ustrezna dejanja Cloud Agent, kjer ima aplikacija Kilo GitHub dostop do repozitorija.",
+    "connectFailed": "Povezave z GitHubom ni bilo mogoče zagnati. Znova naložite stanje povezave in poskusite znova.",
+    "connectOpenFailed": "Ni bilo mogoče odpreti prijave v GitHub.",
+    "disconnectedToast": "Identiteta GitHub je prekinjena",
+    "connectedToast": "Identiteta GitHub je povezana",
+    "disconnectFailed": "Prekinitev povezave z GitHubom ni uspela. Znova naložite njeno stanje in poskusite znova.",
+    "providedTokenExpires": "Posredovani žeton · Poteče {{date}}",
+    "providedTokenNoExpiry": "Posredovani žeton · Potek neznan",
+    "providedTokenNote": "Kilo ne more osvežiti posredovanega žetona. Zamenjajte ga, ko poteče. Prekinitev povezave odstrani kopijo, ki jo hrani Kilo.",
+    "revokedNotice": "Vaše poverilnice za GitHub niso več veljavne. Zamenjajte žeton ali se znova povežite prek GitHuba.",
+    "provideToken": "Posredujte žeton",
+    "replaceToken": "Zamenjajte žeton",
+    "tokenLabel": "Osebni dostopni žeton ali dostopni žeton OAuth",
+    "tokenHelp": "Kilo preveri vašo identiteto GitHub. Razpoložljiva dejanja so odvisna od dovoljenj žetona.",
+    "connectToken": "Povežite žeton",
+    "disconnectConfirmTitle": "Ali želite prekiniti povezavo s svojo identiteto GitHub?",
+    "disconnectConfirmAppMessage": "Kilo bo preklical svojo avtorizacijo aplikacije GitHub za vaš račun.",
+    "disconnectConfirmProvidedMessage": "Kilo bo odstranil svoj shranjeni žeton. Če želite preklicati izvirni žeton, uporabite njegovega izdajatelja.",
+    "tokenInvalid": "GitHub je zavrnil ta žeton. Preverite žeton in poskusite znova.",
+    "tokenRequestInvalid": "Vnesite osebni dostopni žeton ali dostopni žeton OAuth brez presledkov.",
+    "tokenRateLimited": "GitHub je omejil to zahtevo. Počakajte in poskusite znova.",
+    "connectionConflict": "Vaša povezava z GitHubom se je spremenila. Znova naložite njeno stanje in poskusite znova.",
+    "anotherAccount": "Ta račun GitHub je povezan z drugim računom Kilo.",
+    "disconnectFirst": "Preden povežete drug račun, prekinite povezavo s trenutnim računom GitHub.",
+    "tokenFailed": "GitHub tega žetona ni mogel preveriti. Poskusite znova."
   }
 }

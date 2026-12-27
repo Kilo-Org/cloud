@@ -5668,5 +5668,34 @@
       "disconnectAll": "Ontkoppel alles",
       "sessions": "SSH-sessies"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub-identiteit",
+    "entrySubtitle": "Bestuur jou persoonlike GitHub-rekening",
+    "description": "Gebruik jou persoonlike GitHub-identiteit vir geskikte Cloud Agent-aksies waar die Kilo GitHub-app toegang tot die repository het.",
+    "connectFailed": "GitHub-verbinding kon nie begin nie. Herlaai die status en probeer weer.",
+    "connectOpenFailed": "Kon nie GitHub-aanmelding oopmaak nie.",
+    "disconnectedToast": "GitHub-identiteit afgekoppel",
+    "connectedToast": "GitHub-identiteit gekoppel",
+    "disconnectFailed": "GitHub-ontkoppeling misluk. Herlaai die status en probeer weer.",
+    "providedTokenExpires": "Verskafde token · Verval {{date}}",
+    "providedTokenNoExpiry": "Verskafde token · Vervaldatum onbekend",
+    "providedTokenNote": "Kilo kan nie 'n verskafde token vernuwe nie. Vervang dit wanneer dit verval. Ontkoppel verwyder Kilo se gestoorde kopie.",
+    "revokedNotice": "Jou GitHub-aanmelding is nie meer geldig nie. Vervang die token of koppel weer deur GitHub.",
+    "provideToken": "Verskaf 'n token",
+    "replaceToken": "Vervang token",
+    "tokenLabel": "Persoonlike toegangstoken of OAuth-toegangstoken",
+    "tokenHelp": "Kilo kontroleer jou GitHub-identiteit. Beskikbare aksies hang af van die token se toestemmings.",
+    "connectToken": "Koppel token",
+    "disconnectConfirmTitle": "Ontkoppel jou GitHub-identiteit?",
+    "disconnectConfirmAppMessage": "Kilo sal sy GitHub-app-magtiging vir jou rekening intrek.",
+    "disconnectConfirmProvidedMessage": "Kilo sal sy gestoorde token verwyder. Om die oorspronklike token te herroep, gebruik sy uitgewer.",
+    "tokenInvalid": "GitHub het hierdie token verwerp. Kontroleer die token en probeer weer.",
+    "tokenRequestInvalid": "Voer 'n persoonlike toegangstoken of OAuth-toegangstoken sonder spasies in.",
+    "tokenRateLimited": "GitHub het hierdie versoek beperk. Wag en probeer weer.",
+    "connectionConflict": "Jou GitHub-verbinding het verander. Herlaai die status en probeer weer.",
+    "anotherAccount": "Hierdie GitHub-rekening is aan 'n ander Kilo-rekening gekoppel.",
+    "disconnectFirst": "Ontkoppel die huidige GitHub-rekening voordat jy 'n ander rekening koppel.",
+    "tokenFailed": "GitHub kon nie hierdie token valideer nie. Probeer weer."
   }
 }

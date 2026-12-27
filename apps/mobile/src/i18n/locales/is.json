@@ -5668,5 +5668,34 @@
       "disconnectAll": "Aftengja allar",
       "sessions": "SSH-lotur"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub-auðkenni",
+    "entrySubtitle": "Stjórnaðu persónulega GitHub-reikningnum þínum",
+    "description": "Notaðu persónulega GitHub-auðkennið þitt fyrir gjaldgengar Cloud Agent-aðgerðir þar sem Kilo GitHub-appið hefur aðgang að geymslu.",
+    "connectFailed": "Ekki tókst að hefja GitHub-tenginguna. Endurhlaða stöðu hennar og reyndu aftur.",
+    "connectOpenFailed": "Ekki tókst að opna GitHub-innskráningu.",
+    "disconnectedToast": "GitHub-auðkenni aftengt",
+    "connectedToast": "GitHub-auðkenni tengt",
+    "disconnectFailed": "Ekki tókst að aftengja GitHub. Endurhlaða stöðuna og reyndu aftur.",
+    "providedTokenExpires": "Veitt teikn · Rennur út {{date}}",
+    "providedTokenNoExpiry": "Veitt teikn · Gildistími óþekktur",
+    "providedTokenNote": "Kilo getur ekki endurnýjað veitt teikn. Skiptu því út þegar það rennur út. Aftenging fjarlægir afritið sem Kilo geymir.",
+    "revokedNotice": "GitHub-auðkenningin þín er ekki lengur gild. Skiptu út teikninu eða tengdu aftur í gegnum GitHub.",
+    "provideToken": "Veita teikn",
+    "replaceToken": "Skipta um teikn",
+    "tokenLabel": "Persónulegt aðgangsteikn eða OAuth-aðgangsteikn",
+    "tokenHelp": "Kilo athugar GitHub-auðkennið þitt. Tiltækar aðgerðir fara eftir heimildum teiknsins.",
+    "connectToken": "Tengja teikn",
+    "disconnectConfirmTitle": "Aftengja GitHub-auðkennið þitt?",
+    "disconnectConfirmAppMessage": "Kilo mun afturkalla heimildina fyrir GitHub-appið sitt á reikningnum þínum.",
+    "disconnectConfirmProvidedMessage": "Kilo mun fjarlægja geymt teikn sitt. Til að afturkalla upprunalega teiknið skaltu nota útgefanda þess.",
+    "tokenInvalid": "GitHub hafnaði þessu teikni. Athugaðu teiknið og reyndu aftur.",
+    "tokenRequestInvalid": "Sláðu inn persónulegt aðgangsteikn eða OAuth-aðgangsteikn án bila.",
+    "tokenRateLimited": "GitHub takmarkaði þessa beiðni. Bíddu og reyndu aftur.",
+    "connectionConflict": "GitHub-tengingin þín breyttist. Endurhlaða stöðu hennar og reyndu aftur.",
+    "anotherAccount": "Þessi GitHub-reikningur er tengdur öðrum Kilo-reikningi.",
+    "disconnectFirst": "Aftengdu núverandi GitHub-reikning áður en þú tengir annan reikning.",
+    "tokenFailed": "GitHub gat ekki staðfest þetta teikn. Reyndu aftur."
   }
 }

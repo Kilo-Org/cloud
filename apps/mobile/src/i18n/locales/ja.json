@@ -5581,5 +5581,34 @@
       "disconnectAll": "すべて切断",
       "sessions": "SSHセッション"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub ID",
+    "entrySubtitle": "個人の GitHub アカウントを管理",
+    "description": "Kilo GitHub App がリポジトリにアクセスできる対象の Cloud Agent アクションでは、個人の GitHub ID を使用します。",
+    "connectFailed": "GitHub の接続を開始できませんでした。ステータスを再読み込みして、もう一度お試しください。",
+    "connectOpenFailed": "GitHub のサインインを開けませんでした。",
+    "disconnectedToast": "GitHub ID の接続を解除しました",
+    "connectedToast": "GitHub ID を接続しました",
+    "disconnectFailed": "GitHub の接続解除に失敗しました。ステータスを再読み込みして、もう一度お試しください。",
+    "providedTokenExpires": "提供されたトークン · 有効期限 {{date}}",
+    "providedTokenNoExpiry": "提供されたトークン · 有効期限不明",
+    "providedTokenNote": "Kilo は提供されたトークンを更新できません。期限が切れたら置き換えてください。接続を解除すると、Kilo が保存したコピーが削除されます。",
+    "revokedNotice": "GitHub の認証情報は無効になりました。トークンを置き換えるか、GitHub 経由で再接続してください。",
+    "provideToken": "トークンを指定",
+    "replaceToken": "トークンを置き換え",
+    "tokenLabel": "個人用アクセストークンまたは OAuth アクセストークン",
+    "tokenHelp": "Kilo は GitHub ID を確認します。利用可能な操作はトークンの権限によって異なります。",
+    "connectToken": "トークンを接続",
+    "disconnectConfirmTitle": "GitHub ID の接続を解除しますか？",
+    "disconnectConfirmAppMessage": "Kilo はお使いのアカウントに対する GitHub App の認可を取り消します。",
+    "disconnectConfirmProvidedMessage": "Kilo は保存されたトークンを削除します。元のトークンを取り消すには、発行元を使用してください。",
+    "tokenInvalid": "GitHub はこのトークンを拒否しました。トークンを確認して、もう一度お試しください。",
+    "tokenRequestInvalid": "スペースを含めずに個人用アクセストークンまたは OAuth アクセストークンを入力してください。",
+    "tokenRateLimited": "GitHub はこのリクエストを制限しました。待ってからもう一度お試しください。",
+    "connectionConflict": "GitHub の接続が変更されました。ステータスを再読み込みして、もう一度お試しください。",
+    "anotherAccount": "この GitHub アカウントは別の Kilo アカウントに接続されています。",
+    "disconnectFirst": "別のアカウントを接続する前に、現在の GitHub アカウントの接続を解除してください。",
+    "tokenFailed": "GitHub はこのトークンを検証できませんでした。もう一度お試しください。"
   }
 }

@@ -5668,5 +5668,34 @@
       "disconnectAll": "सबै विच्छेद गर्नुहोस्",
       "sessions": "SSH सत्रहरू"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub पहिचान",
+    "entrySubtitle": "आफ्नो व्यक्तिगत GitHub खाता व्यवस्थापन गर्नुहोस्",
+    "description": "योग्य Cloud Agent कार्यहरूका लागि आफ्नो व्यक्तिगत GitHub पहिचान प्रयोग गर्नुहोस्, जहाँ Kilo GitHub App सँग रिपोजिटरी पहुँच छ।",
+    "connectFailed": "GitHub जडान सुरु हुन सकेन। यसको स्थिति पुनः लोड गरी फेरि प्रयास गर्नुहोस्।",
+    "connectOpenFailed": "GitHub साइन-इन खोल्न सकेन।",
+    "disconnectedToast": "GitHub पहिचान डिस्कनेक्ट भयो",
+    "connectedToast": "GitHub पहिचान जडान भयो",
+    "disconnectFailed": "GitHub डिस्कनेक्ट असफल भयो। यसको स्थिति पुनः लोड गरी फेरि प्रयास गर्नुहोस्।",
+    "providedTokenExpires": "प्रदान गरिएको टोकन · {{date}} मा म्याद समाप्त हुन्छ",
+    "providedTokenNoExpiry": "प्रदान गरिएको टोकन · म्याद अज्ञात",
+    "providedTokenNote": "Kilo ले प्रदान गरिएको टोकन रिफ्रेस गर्न सक्दैन। म्याद सकिएपछि यसलाई प्रतिस्थापन गर्नुहोस्। डिस्कनेक्ट गर्दा Kilo ले भण्डारण गरेको प्रतिलिपि हटाउँछ।",
+    "revokedNotice": "तपाईंको GitHub प्रमाणपत्र अब मान्य छैन। टोकन प्रतिस्थापन गर्नुहोस् वा GitHub मार्फत फेरि जडान गर्नुहोस्।",
+    "provideToken": "टोकन प्रदान गर्नुहोस्",
+    "replaceToken": "टोकन प्रतिस्थापन गर्नुहोस्",
+    "tokenLabel": "व्यक्तिगत पहुँच टोकन वा OAuth पहुँच टोकन",
+    "tokenHelp": "Kilo ले तपाईंको GitHub पहिचान जाँच्छ। उपलब्ध कार्यहरू टोकनका अनुमतिहरूमा निर्भर हुन्छन्।",
+    "connectToken": "टोकन जडान गर्नुहोस्",
+    "disconnectConfirmTitle": "तपाईंको GitHub पहिचान डिस्कनेक्ट गर्ने हो?",
+    "disconnectConfirmAppMessage": "Kilo ले तपाईंको खाताका लागि आफ्नो GitHub App प्राधिकरण रद्द गर्नेछ।",
+    "disconnectConfirmProvidedMessage": "Kilo ले आफ्नो भण्डारण गरिएको टोकन हटाउनेछ। मूल टोकन रद्द गर्न यसको जारीकर्ता प्रयोग गर्नुहोस्।",
+    "tokenInvalid": "GitHub ले यो टोकन अस्वीकार गर्‍यो। टोकन जाँच गरी फेरि प्रयास गर्नुहोस्।",
+    "tokenRequestInvalid": "स्पेस बिना व्यक्तिगत पहुँच टोकन वा OAuth पहुँच टोकन प्रविष्ट गर्नुहोस्।",
+    "tokenRateLimited": "GitHub ले यो अनुरोध सीमित गर्‍यो। कुर्नुहोस् र फेरि प्रयास गर्नुहोस्।",
+    "connectionConflict": "तपाईंको GitHub जडान परिवर्तन भयो। यसको स्थिति पुनः लोड गरी फेरि प्रयास गर्नुहोस्।",
+    "anotherAccount": "यो GitHub खाता अर्को Kilo खातासँग जडान भएको छ।",
+    "disconnectFirst": "अर्को खाता जडान गर्नु अघि हालको GitHub खाता डिस्कनेक्ट गर्नुहोस्।",
+    "tokenFailed": "GitHub ले यो टोकन प्रमाणित गर्न सकेन। फेरि प्रयास गर्नुहोस्।"
   }
 }

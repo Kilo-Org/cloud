@@ -5668,5 +5668,34 @@
       "disconnectAll": "Անջատել բոլորը",
       "sessions": "SSH սեսիաներ"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub ինքնություն",
+    "entrySubtitle": "Կառավարեք ձեր անձնական GitHub հաշիվը",
+    "description": "Օգտագործեք ձեր անձնական GitHub ինքնությունը համապատասխան Cloud Agent գործողությունների համար, որտեղ Kilo GitHub հավելվածն ունի պահոցի հասանելիություն։",
+    "connectFailed": "GitHub կապը չհաջողվեց սկսել։ Վերաբեռնեք դրա կարգավիճակը և փորձեք կրկին։",
+    "connectOpenFailed": "Չհաջողվեց բացել GitHub մուտքը։",
+    "disconnectedToast": "GitHub ինքնությունը անջատվեց",
+    "connectedToast": "GitHub ինքնությունը միացվեց",
+    "disconnectFailed": "GitHub-ի անջատումը ձախողվեց։ Վերաբեռնեք դրա կարգավիճակը և փորձեք կրկին։",
+    "providedTokenExpires": "Տրամադրված թոքեն · Ավարտվում է {{date}}",
+    "providedTokenNoExpiry": "Տրամադրված թոքեն · Ավարտը անհայտ է",
+    "providedTokenNote": "Kilo-ն չի կարող թարմացնել տրամադրված թոքենը։ Փոխարինեք այն, երբ ավարտվի։ Անջատումը հեռացնում է Kilo-ի պահված պատճենը։",
+    "revokedNotice": "Ձեր GitHub հավատարմագիրը այլևս վավեր չէ։ Փոխարինեք թոքենը կամ նորից միացեք GitHub-ի միջոցով։",
+    "provideToken": "Տրամադրեք թոքեն",
+    "replaceToken": "Փոխարինել թոքենը",
+    "tokenLabel": "Անձնական հասանելիության թոքեն կամ OAuth հասանելիության թոքեն",
+    "tokenHelp": "Kilo-ն ստուգում է ձեր GitHub ինքնությունը։ Հասանելի գործողությունները կախված են թոքենի թույլտվություններից։",
+    "connectToken": "Միացնել թոքենը",
+    "disconnectConfirmTitle": "Անջատե՞լ ձեր GitHub ինքնությունը։",
+    "disconnectConfirmAppMessage": "Kilo-ն կչեղարկի իր GitHub հավելվածի թույլտվությունը ձեր հաշվի համար։",
+    "disconnectConfirmProvidedMessage": "Kilo-ն կհեռացնի իր պահված թոքենը։ Բնօրինակ թոքենը չեղարկելու համար օգտագործեք դրա տրամադրողին։",
+    "tokenInvalid": "GitHub-ը մերժեց այս թոքենը։ Ստուգեք թոքենը և փորձեք կրկին։",
+    "tokenRequestInvalid": "Մուտքագրեք անձնական հասանելիության թոքեն կամ OAuth հասանելիության թոքեն՝ առանց բացատների։",
+    "tokenRateLimited": "GitHub-ը սահմանափակեց այս հարցումը։ Սպասեք և փորձեք կրկին։",
+    "connectionConflict": "Ձեր GitHub կապը փոխվեց։ Վերաբեռնեք դրա կարգավիճակը և փորձեք կրկին։",
+    "anotherAccount": "Այս GitHub հաշիվը միացված է մեկ այլ Kilo հաշվի։",
+    "disconnectFirst": "Անջատեք ընթացիկ GitHub հաշիվը նախքան մեկ այլ հաշիվ միացնելը։",
+    "tokenFailed": "GitHub-ը չկարողացավ վավերացնել այս թոքենը։ Փորձեք կրկին։"
   }
 }

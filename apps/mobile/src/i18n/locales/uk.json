@@ -5856,5 +5856,34 @@
       "disconnectAll": "Відключити всі",
       "sessions": "Сеанси SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Ідентичність GitHub",
+    "entrySubtitle": "Керуйте своїм особистим обліковим записом GitHub",
+    "description": "Використовуйте свою особисту ідентичність GitHub для відповідних дій Cloud Agent там, де Kilo GitHub App має доступ до репозиторіїв.",
+    "connectFailed": "Не вдалося запустити підключення GitHub. Оновіть статус і спробуйте ще раз.",
+    "connectOpenFailed": "Не вдалося відкрити сторінку входу GitHub.",
+    "disconnectedToast": "Ідентичність GitHub від’єднано",
+    "connectedToast": "Ідентичність GitHub підключено",
+    "disconnectFailed": "Не вдалося від’єднати GitHub. Оновіть статус і спробуйте ще раз.",
+    "providedTokenExpires": "Наданий токен · Спливає {{date}}",
+    "providedTokenNoExpiry": "Наданий токен · Термін дії невідомий",
+    "providedTokenNote": "Kilo не може оновити наданий токен. Замініть його, коли термін дії спливе. Від’єднання видаляє збережену копію Kilo.",
+    "revokedNotice": "Ваші облікові дані GitHub більше не дійсні. Замініть токен або повторно підключіться через GitHub.",
+    "provideToken": "Надати токен",
+    "replaceToken": "Замінити токен",
+    "tokenLabel": "Персональний токен доступу або токен доступу OAuth",
+    "tokenHelp": "Kilo перевіряє вашу ідентичність GitHub. Доступні дії залежать від дозволів токена.",
+    "connectToken": "Підключити токен",
+    "disconnectConfirmTitle": "Від’єднати вашу ідентичність GitHub?",
+    "disconnectConfirmAppMessage": "Kilo відкличе авторизацію свого застосунку GitHub App для вашого облікового запису.",
+    "disconnectConfirmProvidedMessage": "Kilo видалить свій збережений токен. Щоб відкликати оригінальний токен, скористайтеся його видавцем.",
+    "tokenInvalid": "GitHub відхилив цей токен. Перевірте токен і спробуйте ще раз.",
+    "tokenRequestInvalid": "Введіть персональний токен доступу або токен доступу OAuth без пробілів.",
+    "tokenRateLimited": "GitHub обмежив цей запит. Зачекайте і спробуйте ще раз.",
+    "connectionConflict": "Ваше підключення GitHub змінилося. Оновіть статус і спробуйте ще раз.",
+    "anotherAccount": "Цей обліковий запис GitHub підключено до іншого облікового запису Kilo.",
+    "disconnectFirst": "Від’єднайте поточний обліковий запис GitHub, перш ніж підключати інший обліковий запис.",
+    "tokenFailed": "GitHub не зміг перевірити цей токен. Спробуйте ще раз."
   }
 }

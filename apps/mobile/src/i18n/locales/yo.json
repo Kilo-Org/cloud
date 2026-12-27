@@ -5588,5 +5588,34 @@
       "disconnectAll": "Ge gbogbo ìsopọ̀",
       "sessions": "Àwọn ìpàdé SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Ìdàmọ̀ GitHub",
+    "entrySubtitle": "Ṣàkóso akáùntì GitHub ti ara rẹ",
+    "description": "Lo ìdàmọ̀ GitHub ti ara rẹ fún àwọn ìṣe Cloud Agent tí ó yẹ níbi tí Kilo GitHub App ní ìwọ̀ sí repository.",
+    "connectFailed": "Ìsopọ̀ GitHub kò lè bẹ̀rẹ̀. Tún ṣàfihàn ipò rẹ̀ kí o sì tún gbìyànjú.",
+    "connectOpenFailed": "A kò lè ṣí ojú ìwọlé GitHub.",
+    "disconnectedToast": "A ti ge ìsopọ̀ ìdàmọ̀ GitHub",
+    "connectedToast": "A ti so ìdàmọ̀ GitHub pọ̀",
+    "disconnectFailed": "Kò ṣeé ṣe láti ge ìsopọ̀ GitHub. Tún ṣàfihàn ipò rẹ̀ kí o sì tún gbìyànjú.",
+    "providedTokenExpires": "Tọ́kẹ̀nì tí a pèsè · Ó máa parí ní {{date}}",
+    "providedTokenNoExpiry": "Tọ́kẹ̀nì tí a pèsè · Ìgbà tí ó máa parí kò dájú",
+    "providedTokenNote": "Kilo kò lè tún ṣe ìmúdájú tọ́kẹ̀nì tí a pèsè. Rọ́pò rẹ̀ nígbà tí ó bá parí. Nígbà tí a bá ge ìsopọ̀, ẹ̀dà tí Kilo tọ́jú yóò parẹ́.",
+    "revokedNotice": "Ẹ̀rí ìdàmọ̀ GitHub rẹ kò wúlò mọ́. Rọ́pò tọ́kẹ̀nì náà tàbí tún so pọ̀ nípa GitHub.",
+    "provideToken": "Pèsè tọ́kẹ̀nì",
+    "replaceToken": "Rọ́pò tọ́kẹ̀nì",
+    "tokenLabel": "Tọ́kẹ̀nì ìwọ̀sí ti ara ẹni tàbí tọ́kẹ̀nì ìwọ̀sí OAuth",
+    "tokenHelp": "Kilo ń ṣàyẹ̀wò ìdàmọ̀ GitHub rẹ. Àwọn ìṣe tí ó wà dá lórí àwọn ìyọ̀nda tọ́kẹ̀nì náà.",
+    "connectToken": "So tọ́kẹ̀nì pọ̀",
+    "disconnectConfirmTitle": "Ṣé kí a ge ìsopọ̀ ìdàmọ̀ GitHub rẹ?",
+    "disconnectConfirmAppMessage": "Kilo yóò fagilé ìfìhọ̀wọ̀sí rẹ̀ sí GitHub App fún akáùntì rẹ.",
+    "disconnectConfirmProvidedMessage": "Kilo yóò yọ tọ́kẹ̀nì tí ó tọ́jú kúrò. Láti fagilé tọ́kẹ̀nì àkọ́kọ́ náà, lo olùpèsè rẹ̀.",
+    "tokenInvalid": "GitHub kọ tọ́kẹ̀nì yìí. Ṣàyẹ̀wò tọ́kẹ̀nì náà kí o sì tún gbìyànjú.",
+    "tokenRequestInvalid": "Tẹ̀ tọ́kẹ̀nì ìwọ̀sí ti ara ẹni tàbí tọ́kẹ̀nì ìwọ̀sí OAuth láìsí ààyè kankan.",
+    "tokenRateLimited": "Ìbéèrè yìí ti dé ìṣààlà tí GitHub gbé kalẹ̀. Dúró kí o sì tún gbìyànjú.",
+    "connectionConflict": "Ìsopọ̀ GitHub rẹ ti yípadà. Tún ṣàfihàn ipò rẹ̀ kí o sì tún gbìyànjú.",
+    "anotherAccount": "Akáùntì GitHub yìí ti sopọ̀ sí akáùntì Kilo mìíràn.",
+    "disconnectFirst": "Ge ìsopọ̀ sí akáùntì GitHub tí ó wà ní báyìí kí o tó so akáùntì mìíràn pọ̀.",
+    "tokenFailed": "GitHub kò lè ṣàyẹ̀wò dájú nípa tọ́kẹ̀nì yìí. Tún gbìyànjú."
   }
 }

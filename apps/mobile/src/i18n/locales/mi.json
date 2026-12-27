@@ -5668,5 +5668,34 @@
       "disconnectAll": "Wetekina katoa",
       "sessions": "Ngā wātū SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Tuakiri GitHub",
+    "entrySubtitle": "Whakahaeretia tō pūkete GitHub whaiaro",
+    "description": "Whakamahia tō tuakiri GitHub whaiaro mō ngā mahi Cloud Agent e tika ana ina whai uru pūranga te Kilo GitHub App.",
+    "connectFailed": "Kāore i taea te tīmata te hononga GitHub. Utaina anō tōna tūnga ā whakamātauria anō.",
+    "connectOpenFailed": "Kāore i taea te whakatuwhera i te whakaurunga GitHub.",
+    "disconnectedToast": "Kua wehea te tuakiri GitHub",
+    "connectedToast": "Kua honoa te tuakiri GitHub",
+    "disconnectFailed": "I rahua te wehenga GitHub. Utaina anō tōna tūnga ā whakamātauria anō.",
+    "providedTokenExpires": "Token kua homai · Ka pau i te {{date}}",
+    "providedTokenNoExpiry": "Token kua homai · Kāore e mōhiotia te paunga",
+    "providedTokenNote": "Kāore e taea e Kilo te whakahōu i tētahi token kua homai. Whakakapihia ina pau. Ka tangohia e te wehenga te kape kua rongoatia a Kilo.",
+    "revokedNotice": "Kua kore e whai mana tō taipitopito whakamana GitHub. Whakakapihia te token, honoa anō rānei mā GitHub.",
+    "provideToken": "Homai he token",
+    "replaceToken": "Whakakapi token",
+    "tokenLabel": "Token uru whaiaro, token uru OAuth rānei",
+    "tokenHelp": "Ka tirotiro a Kilo i tō tuakiri GitHub. Ka whakawhirinaki ngā mahi e wātea ana ki ngā mana o te token.",
+    "connectToken": "Hono token",
+    "disconnectConfirmTitle": "Wehea tō tuakiri GitHub?",
+    "disconnectConfirmAppMessage": "Ka whakakore a Kilo i tana whakaaetanga GitHub App mō tō pūkete.",
+    "disconnectConfirmProvidedMessage": "Ka tangohia e Kilo tana token kua rongoatia. Hei whakakore i te token taketake, whakamahia tana kaiwhakaputa.",
+    "tokenInvalid": "I whakahē a GitHub i tēnei token. Tirohia te token ā whakamātauria anō.",
+    "tokenRequestInvalid": "Whakaurua he token uru whaiaro, he token uru OAuth rānei, kia kore he mokowā.",
+    "tokenRateLimited": "I whakawhāiti a GitHub i tēnei tono. Tatari ā whakamātauria anō.",
+    "connectionConflict": "Kua rereke tō hononga GitHub. Utaina anō tōna tūnga ā whakamātauria anō.",
+    "anotherAccount": "Kua honoa tēnei pūkete GitHub ki tētahi atu pūkete Kilo.",
+    "disconnectFirst": "Wehea te pūkete GitHub o nāianei i mua i te hono i tētahi atu pūkete.",
+    "tokenFailed": "Kāore i taea e GitHub te manatoko i tēnei token. Whakamātauria anō."
   }
 }

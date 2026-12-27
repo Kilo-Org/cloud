@@ -5668,5 +5668,34 @@
       "disconnectAll": "Shkëput të gjitha",
       "sessions": "Seancat SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identiteti i GitHub-it",
+    "entrySubtitle": "Menaxho llogarinë tënde personale të GitHub-it",
+    "description": "Përdor identitetin tënd personal të GitHub-it për veprime të kualifikuara të Cloud Agent, aty ku aplikacioni Kilo GitHub ka akses në depo.",
+    "connectFailed": "Lidhja me GitHub nuk mund të fillonte. Ringarko statusin dhe provo përsëri.",
+    "connectOpenFailed": "Hyrja në GitHub nuk mund të hapej.",
+    "disconnectedToast": "Identiteti i GitHub-it u shkëput",
+    "connectedToast": "Identiteti i GitHub-it u lidh",
+    "disconnectFailed": "Shkëputja e GitHub-it dështoi. Ringarko statusin dhe provo përsëri.",
+    "providedTokenExpires": "Token i dhënë · Skadon {{date}}",
+    "providedTokenNoExpiry": "Token i dhënë · Skadimi i panjohur",
+    "providedTokenNote": "Kilo nuk mund të rifreskojë një token të dhënë. Zëvendësoje kur të skadojë. Shkëputja heq kopjen e ruajtur nga Kilo.",
+    "revokedNotice": "Kredenciali yt i GitHub-it nuk është më i vlefshëm. Zëvendëso tokenin ose rilidhu përmes GitHub-it.",
+    "provideToken": "Jep një token",
+    "replaceToken": "Zëvendëso tokenin",
+    "tokenLabel": "Token personal aksesi ose token aksesi OAuth",
+    "tokenHelp": "Kilo kontrollon identitetin tënd të GitHub-it. Veprimet e disponueshme varen nga lejet e tokenit.",
+    "connectToken": "Lidh tokenin",
+    "disconnectConfirmTitle": "Shkëput identitetin tënd të GitHub-it?",
+    "disconnectConfirmAppMessage": "Kilo do të anulojë autorizimin e aplikacionit GitHub për llogarinë tënde.",
+    "disconnectConfirmProvidedMessage": "Kilo do të heqë tokenin e ruajtur. Për të anuluar tokenin origjinal, përdor lëshuesin e tij.",
+    "tokenInvalid": "GitHub e refuzoi këtë token. Kontrollo tokenin dhe provo përsëri.",
+    "tokenRequestInvalid": "Fut një token personal aksesi ose token aksesi OAuth pa hapësira.",
+    "tokenRateLimited": "GitHub e kufizoi këtë kërkesë. Prit dhe provo përsëri.",
+    "connectionConflict": "Lidhja jote me GitHub ndryshoi. Ringarko statusin dhe provo përsëri.",
+    "anotherAccount": "Kjo llogari GitHub është e lidhur me një llogari tjetër Kilo.",
+    "disconnectFirst": "Shkëput llogarinë aktuale të GitHub-it përpara se të lidhësh një llogari tjetër.",
+    "tokenFailed": "GitHub nuk mundi ta vërtetojë këtë token. Provo përsëri."
   }
 }

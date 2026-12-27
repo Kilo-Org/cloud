@@ -5668,5 +5668,34 @@
       "disconnectAll": "Hamısının bağlantısını kəs",
       "sessions": "SSH sessiyaları"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub kimliyi",
+    "entrySubtitle": "Şəxsi GitHub hesabınızı idarə edin",
+    "description": "Kilo GitHub Tətbiqinin repozitoriya girişi olduğu yerlərdə uyğun Cloud Agent əməliyyatları üçün şəxsi GitHub kimliyinizdən istifadə edin.",
+    "connectFailed": "GitHub bağlantısı başlaya bilmədi. Statusunu yeniləyib təkrar cəhd edin.",
+    "connectOpenFailed": "GitHub girişi açıla bilmədi.",
+    "disconnectedToast": "GitHub kimliyinin bağlantısı kəsildi",
+    "connectedToast": "GitHub kimliyi qoşuldu",
+    "disconnectFailed": "GitHub bağlantısını kəsmək alınmadı. Statusunu yeniləyib təkrar cəhd edin.",
+    "providedTokenExpires": "Təqdim olunmuş token · {{date}} tarixində bitir",
+    "providedTokenNoExpiry": "Təqdim olunmuş token · Bitmə tarixi naməlum",
+    "providedTokenNote": "Kilo təqdim olunmuş tokeni yeniləyə bilməz. Müddəti bitdikdə onu əvəz edin. Bağlantını kəsmək Kilonun saxladığı kopyanı silir.",
+    "revokedNotice": "GitHub etimadnaməniz artıq etibarlı deyil. Tokeni əvəz edin və ya GitHub vasitəsilə yenidən qoşulun.",
+    "provideToken": "Token təqdim edin",
+    "replaceToken": "Tokeni əvəz edin",
+    "tokenLabel": "Şəxsi giriş tokeni və ya OAuth giriş tokeni",
+    "tokenHelp": "Kilo GitHub kimliyinizi yoxlayır. Mövcud əməliyyatlar tokenin icazələrindən asılıdır.",
+    "connectToken": "Tokeni qoş",
+    "disconnectConfirmTitle": "GitHub kimliyinizin bağlantısını kəsmək istəyirsiniz?",
+    "disconnectConfirmAppMessage": "Kilo hesabınız üçün GitHub Tətbiqi icazəsini ləğv edəcək.",
+    "disconnectConfirmProvidedMessage": "Kilo saxladığı tokeni siləcək. Orijinal tokeni ləğv etmək üçün tokeni verən tərəfdən istifadə edin.",
+    "tokenInvalid": "GitHub bu tokeni rədd etdi. Tokeni yoxlayıb təkrar cəhd edin.",
+    "tokenRequestInvalid": "Boşluqsuz şəxsi giriş tokeni və ya OAuth giriş tokeni daxil edin.",
+    "tokenRateLimited": "GitHub bu sorğunu məhdudlaşdırdı. Gözləyib təkrar cəhd edin.",
+    "connectionConflict": "GitHub bağlantınız dəyişdi. Statusunu yeniləyib təkrar cəhd edin.",
+    "anotherAccount": "Bu GitHub hesabı başqa bir Kilo hesabına qoşulub.",
+    "disconnectFirst": "Başqa hesabı qoşmazdan əvvəl cari GitHub hesabının bağlantısını kəsin.",
+    "tokenFailed": "GitHub bu tokeni yoxlaya bilmədi. Təkrar cəhd edin."
   }
 }

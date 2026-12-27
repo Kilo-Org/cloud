@@ -5950,5 +5950,34 @@
       "disconnectAll": "Dícheangail uile",
       "sessions": "Seisiúin SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Aitheantas GitHub",
+    "entrySubtitle": "Bainistigh do chuntas pearsanta GitHub",
+    "description": "Úsáid d’aitheantas pearsanta GitHub le haghaidh gníomhartha Cloud Agent incháilithe nuair a bhíonn rochtain stórais ag an Aip GitHub Kilo.",
+    "connectFailed": "Níorbh fhéidir nasc GitHub a thosú. Athlódáil a stádas agus bain triail eile as.",
+    "connectOpenFailed": "Níorbh fhéidir síniú isteach GitHub a oscailt.",
+    "disconnectedToast": "Aitheantas GitHub dínasctha",
+    "connectedToast": "Aitheantas GitHub ceangailte",
+    "disconnectFailed": "Theip ar dhínascadh GitHub. Athlódáil a stádas agus bain triail eile as.",
+    "providedTokenExpires": "Tásca soláthartha · Éagann {{date}}",
+    "providedTokenNoExpiry": "Tásca soláthartha · Ní fios cathain a éagann sé",
+    "providedTokenNote": "Ní féidir le Kilo tásca soláthartha a athnuachan. Cuir ceann nua ina ionad nuair a éagann sé. Baineann dínascadh an chóip stóráilte atá ag Kilo.",
+    "revokedNotice": "Níl do dhintiúr GitHub bailí a thuilleadh. Cuir tásca nua ina ionad nó athnasc trí GitHub.",
+    "provideToken": "Soláthair tásca",
+    "replaceToken": "Athchuir tásca",
+    "tokenLabel": "Tásca rochtana pearsanta nó tásca rochtana OAuth",
+    "tokenHelp": "Seiceálann Kilo d’aitheantas GitHub. Braitheann na gníomhartha atá ar fáil ar cheadanna an tásca.",
+    "connectToken": "Ceangail tásca",
+    "disconnectConfirmTitle": "An bhfuil tú ag iarraidh d’aitheantas GitHub a dhínascadh?",
+    "disconnectConfirmAppMessage": "Cúlghairfidh Kilo an t-údarú GitHub App atá aige le haghaidh do chuntais.",
+    "disconnectConfirmProvidedMessage": "Bainfidh Kilo an tásca stóráilte atá aige. Chun an tásca bunaidh a chúlghairm, úsáid a eisitheoir.",
+    "tokenInvalid": "Dhiúltaigh GitHub don tásca seo. Seiceáil an tásca agus bain triail eile as.",
+    "tokenRequestInvalid": "Cuir isteach tásca rochtana pearsanta nó tásca rochtana OAuth gan spásanna.",
+    "tokenRateLimited": "Chuir GitHub teorainn leis an iarratas seo. Fan agus bain triail eile as.",
+    "connectionConflict": "Athraíodh do nasc GitHub. Athlódáil a stádas agus bain triail eile as.",
+    "anotherAccount": "Tá an cuntas GitHub seo ceangailte le cuntas Kilo eile.",
+    "disconnectFirst": "Dínasc an cuntas GitHub reatha sula gceanglaíonn tú cuntas eile.",
+    "tokenFailed": "Níorbh fhéidir le GitHub an tásca seo a bhailíochtú. Bain triail eile as."
   }
 }

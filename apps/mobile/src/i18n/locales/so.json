@@ -5668,5 +5668,34 @@
       "disconnectAll": "Gooy dhammaan",
       "sessions": "Kalfadhiyada SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Aqoonsiga GitHub",
+    "entrySubtitle": "Maaree akoontkaaga gaarka ah ee GitHub",
+    "description": "Isticmaal aqoonsigaaga gaarka ah ee GitHub ficillada Wakiilka Cloud ee u qalma halka app-ka Kilo GitHub uu gelitaan ugu leeyahay kaydka.",
+    "connectFailed": "Isku xirka GitHub ma bilaaban karo. Dib u soo rar xaaladdiisa oo isku day mar kale.",
+    "connectOpenFailed": "Lama furi karo galitaanka GitHub.",
+    "disconnectedToast": "Aqoonsiga GitHub waa la gooyay",
+    "connectedToast": "Aqoonsiga GitHub waa la xidhay",
+    "disconnectFailed": "Kala xirista GitHub waa fashilantay. Dib u soo rar xaaladdiisa oo isku day mar kale.",
+    "providedTokenExpires": "Token la bixiyay · Wuxuu dhammaanayaa {{date}}",
+    "providedTokenNoExpiry": "Token la bixiyay · Muddada dhammaadkiisa lama garanayo",
+    "providedTokenNote": "Kilo ma cusboonaysiin karo token la bixiyay. Beddel marka uu dhamaado. Kala xirista waxay tirtirtaa nuqulka Kilo kaydiyay.",
+    "revokedNotice": "Aqoonsigaaga GitHub hadda ma ansaxo. Beddel token-ka ama dib ugu xidh GitHub.",
+    "provideToken": "Bixi token",
+    "replaceToken": "Beddel token",
+    "tokenLabel": "Token gelitaan shakhsi ah ama token gelitaan OAuth",
+    "tokenHelp": "Kilo waxay hubisaa aqoonsigaaga GitHub. Ficillada la heli karo waxay ku xirnaadaan ogolaanshaha token-ka.",
+    "connectToken": "Ku xidh token",
+    "disconnectConfirmTitle": "Ma kala xirtaa aqoonsigaaga GitHub?",
+    "disconnectConfirmAppMessage": "Kilo waxay baajin doontaa ogolaanshaha app-ka GitHub ee akoontkaaga.",
+    "disconnectConfirmProvidedMessage": "Kilo waxay ka saari doontaa token-ka ay kaydisay. Si aad u baajiso token-ka asalka ah, isticmaal bixiyaha.",
+    "tokenInvalid": "GitHub wuu diiday token-kan. Hubi token-ka oo isku day mar kale.",
+    "tokenRequestInvalid": "Geli token gelitaan shakhsi ah ama token gelitaan OAuth oo aan meel bannaan lahayn.",
+    "tokenRateLimited": "GitHub wuu xaddiday codsigan. Sug oo isku day mar kale.",
+    "connectionConflict": "Isku xirkaaga GitHub wuu isbeddelay. Dib u soo rar xaaladdiisa oo isku day mar kale.",
+    "anotherAccount": "Akoontkan GitHub waxaa ku xiran akoont kale oo Kilo ah.",
+    "disconnectFirst": "Kala xir akoontka GitHub ee hadda jira ka hor intaadan xidhin akoont kale.",
+    "tokenFailed": "GitHub ma xaqiijin karo token-kan. Isku day mar kale."
   }
 }

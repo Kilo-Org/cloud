@@ -5762,5 +5762,34 @@
       "disconnectAll": "Atvienot visas",
       "sessions": "SSH sesijas"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub identitāte",
+    "entrySubtitle": "Pārvaldiet savu personīgo GitHub kontu",
+    "description": "Izmantojiet savu personīgo GitHub identitāti atbilstošām Cloud Agent darbībām, kurās Kilo GitHub App ir piekļuve repozitorijam.",
+    "connectFailed": "GitHub savienojumu nevarēja sākt. Pārlādējiet tā statusu un mēģiniet vēlreiz.",
+    "connectOpenFailed": "Nevarēja atvērt GitHub pieteikšanos.",
+    "disconnectedToast": "GitHub identitāte atvienota",
+    "connectedToast": "GitHub identitāte savienota",
+    "disconnectFailed": "GitHub atvienošana neizdevās. Pārlādējiet tā statusu un mēģiniet vēlreiz.",
+    "providedTokenExpires": "Norādītais tokens · Beidzas {{date}}",
+    "providedTokenNoExpiry": "Norādītais tokens · Derīguma termiņš nav zināms",
+    "providedTokenNote": "Kilo nevar atjaunot norādīto tokenu. Aizstājiet to, kad tas beidzas. Atvienošana noņem Kilo saglabāto kopiju.",
+    "revokedNotice": "Jūsu GitHub akreditācijas dati vairs nav derīgi. Aizstājiet tokenu vai atkārtoti izveidojiet savienojumu ar GitHub.",
+    "provideToken": "Norādīt tokenu",
+    "replaceToken": "Aizstāt tokenu",
+    "tokenLabel": "Personīgais piekļuves tokens vai OAuth piekļuves tokens",
+    "tokenHelp": "Kilo pārbauda jūsu GitHub identitāti. Pieejamās darbības ir atkarīgas no tokena atļaujām.",
+    "connectToken": "Savienot tokenu",
+    "disconnectConfirmTitle": "Atvienot jūsu GitHub identitāti?",
+    "disconnectConfirmAppMessage": "Kilo atsauks savu GitHub App autorizāciju jūsu kontam.",
+    "disconnectConfirmProvidedMessage": "Kilo noņems savu saglabāto tokenu. Lai atsauktu sākotnējo tokenu, izmantojiet tā izdevēju.",
+    "tokenInvalid": "GitHub noraidīja šo tokenu. Pārbaudiet tokenu un mēģiniet vēlreiz.",
+    "tokenRequestInvalid": "Ievadiet personīgo piekļuves tokenu vai OAuth piekļuves tokenu bez atstarpēm.",
+    "tokenRateLimited": "GitHub ierobežoja šo pieprasījumu. Uzgaidiet un mēģiniet vēlreiz.",
+    "connectionConflict": "Jūsu GitHub savienojums mainījās. Pārlādējiet tā statusu un mēģiniet vēlreiz.",
+    "anotherAccount": "Šis GitHub konts ir savienots ar citu Kilo kontu.",
+    "disconnectFirst": "Pirms cita konta pievienošanas atvienojiet pašreizējo GitHub kontu.",
+    "tokenFailed": "GitHub nevarēja validēt šo tokenu. Mēģiniet vēlreiz."
   }
 }

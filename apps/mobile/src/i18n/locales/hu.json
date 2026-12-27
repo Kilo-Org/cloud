@@ -5668,5 +5668,34 @@
       "disconnectAll": "Összes lecsatlakoztatása",
       "sessions": "SSH-munkamenetek"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub-identitás",
+    "entrySubtitle": "Saját GitHub-fiók kezelése",
+    "description": "Használja személyes GitHub-identitását a jogosult Cloud Agent-műveletekhez, ahol a Kilo GitHub App adattár-hozzáféréssel rendelkezik.",
+    "connectFailed": "A GitHub-kapcsolatot nem sikerült elindítani. Töltse újra az állapotát, és próbálja újra.",
+    "connectOpenFailed": "Nem sikerült megnyitni a GitHub-bejelentkezést.",
+    "disconnectedToast": "GitHub-identitás leválasztva",
+    "connectedToast": "GitHub-identitás csatlakoztatva",
+    "disconnectFailed": "A GitHub leválasztása nem sikerült. Töltse újra az állapotát, és próbálja újra.",
+    "providedTokenExpires": "Megadott token · Lejár: {{date}}",
+    "providedTokenNoExpiry": "Megadott token · A lejárat ismeretlen",
+    "providedTokenNote": "A Kilo nem tudja frissíteni a megadott tokent. Cserélje ki, amikor lejár. A leválasztás eltávolítja a Kilo által tárolt másolatot.",
+    "revokedNotice": "A GitHub-hitelesítő adatai már nem érvényesek. Cserélje ki a tokent, vagy csatlakozzon újra a GitHubon keresztül.",
+    "provideToken": "Token megadása",
+    "replaceToken": "Token cseréje",
+    "tokenLabel": "Személyes hozzáférési token vagy OAuth-hozzáférési token",
+    "tokenHelp": "A Kilo ellenőrzi a GitHub-identitását. Az elérhető műveletek a token engedélyeitől függenek.",
+    "connectToken": "Token csatlakoztatása",
+    "disconnectConfirmTitle": "Leválasztja a GitHub-identitását?",
+    "disconnectConfirmAppMessage": "A Kilo visszavonja a GitHub App engedélyét a fiókjához.",
+    "disconnectConfirmProvidedMessage": "A Kilo eltávolítja a tárolt tokent. Az eredeti token visszavonásához használja annak kibocsátóját.",
+    "tokenInvalid": "A GitHub elutasította ezt a tokent. Ellenőrizze a tokent, és próbálja újra.",
+    "tokenRequestInvalid": "Adjon meg egy személyes hozzáférési tokent vagy OAuth-hozzáférési tokent szóközök nélkül.",
+    "tokenRateLimited": "A GitHub korlátozta ezt a kérést. Várjon, és próbálja újra.",
+    "connectionConflict": "A GitHub-kapcsolata megváltozott. Töltse újra az állapotát, és próbálja újra.",
+    "anotherAccount": "Ez a GitHub-fiók egy másik Kilo-fiókhoz van csatlakoztatva.",
+    "disconnectFirst": "A másik fiók csatlakoztatása előtt válassza le a jelenlegi GitHub-fiókot.",
+    "tokenFailed": "A GitHub nem tudta érvényesíteni ezt a tokent. Próbálja újra."
   }
 }

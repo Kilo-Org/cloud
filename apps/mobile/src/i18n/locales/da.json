@@ -5668,5 +5668,34 @@
       "disconnectAll": "Afbryd alle",
       "sessions": "SSH-sessioner"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub-identitet",
+    "entrySubtitle": "Administrer din personlige GitHub-konto",
+    "description": "Brug din personlige GitHub-identitet til kvalificerede Cloud Agent-handlinger, hvor Kilo GitHub-appen har adgang til repositorier.",
+    "connectFailed": "GitHub-forbindelsen kunne ikke starte. Genindlæs dens status og prøv igen.",
+    "connectOpenFailed": "Kunne ikke åbne GitHub-login.",
+    "disconnectedToast": "GitHub-identitet afbrudt",
+    "connectedToast": "GitHub-identitet forbundet",
+    "disconnectFailed": "Afbrydelse af GitHub mislykkedes. Genindlæs dens status og prøv igen.",
+    "providedTokenExpires": "Angivet token · Udløber {{date}}",
+    "providedTokenNoExpiry": "Angivet token · Udløb ukendt",
+    "providedTokenNote": "Kilo kan ikke forny et angivet token. Erstat det, når det udløber. Afbrydelse fjerner Kilos gemte kopi.",
+    "revokedNotice": "Din GitHub-legitimation er ikke længere gyldig. Erstat tokenet, eller opret forbindelse igen via GitHub.",
+    "provideToken": "Angiv et token",
+    "replaceToken": "Erstat token",
+    "tokenLabel": "Personligt adgangstoken eller OAuth-adgangstoken",
+    "tokenHelp": "Kilo kontrollerer din GitHub-identitet. Tilgængelige handlinger afhænger af tokenets tilladelser.",
+    "connectToken": "Forbind token",
+    "disconnectConfirmTitle": "Vil du afbryde din GitHub-identitet?",
+    "disconnectConfirmAppMessage": "Kilo vil tilbagekalde sin godkendelse af GitHub-appen for din konto.",
+    "disconnectConfirmProvidedMessage": "Kilo fjerner sit gemte token. Hvis du vil tilbagekalde det oprindelige token, skal du bruge udstederen.",
+    "tokenInvalid": "GitHub afviste dette token. Kontroller tokenet og prøv igen.",
+    "tokenRequestInvalid": "Indtast et personligt adgangstoken eller et OAuth-adgangstoken uden mellemrum.",
+    "tokenRateLimited": "GitHub begrænsede denne anmodning. Vent og prøv igen.",
+    "connectionConflict": "Din GitHub-forbindelse er ændret. Genindlæs dens status og prøv igen.",
+    "anotherAccount": "Denne GitHub-konto er forbundet med en anden Kilo-konto.",
+    "disconnectFirst": "Afbryd den aktuelle GitHub-konto, før du forbinder en anden konto.",
+    "tokenFailed": "GitHub kunne ikke validere dette token. Prøv igen."
   }
 }

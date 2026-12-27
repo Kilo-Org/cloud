@@ -5668,5 +5668,34 @@
       "disconnectAll": "Idiskonekta lahat",
       "sessions": "Mga sesyon ng SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identidad ng GitHub",
+    "entrySubtitle": "Pamahalaan ang iyong personal na account sa GitHub",
+    "description": "Gamitin ang iyong personal na identidad sa GitHub para sa mga kwalipikadong aksyon ng Cloud Agent kung saan may access sa repository ang Kilo GitHub App.",
+    "connectFailed": "Hindi masimulan ang koneksyon sa GitHub. I-reload ang status nito at subukan muli.",
+    "connectOpenFailed": "Hindi mabuksan ang pag-sign in sa GitHub.",
+    "disconnectedToast": "Nakadiskonekta ang identidad ng GitHub",
+    "connectedToast": "Nakakonekta ang identidad ng GitHub",
+    "disconnectFailed": "Nabigo ang pagdiskonekta sa GitHub. I-reload ang status nito at subukan muli.",
+    "providedTokenExpires": "Ibinigay na token · Mag-e-expire sa {{date}}",
+    "providedTokenNoExpiry": "Ibinigay na token · Hindi alam ang expiry",
+    "providedTokenNote": "Hindi mare-refresh ng Kilo ang ibinigay na token. Palitan ito kapag nag-expire. Aalisin ng pagdiskonekta ang nakaimbak na kopya ng Kilo.",
+    "revokedNotice": "Hindi na valid ang iyong GitHub credential. Palitan ang token o kumonekta muli sa pamamagitan ng GitHub.",
+    "provideToken": "Magbigay ng token",
+    "replaceToken": "Palitan ang token",
+    "tokenLabel": "Personal access token o OAuth access token",
+    "tokenHelp": "Sinusuri ng Kilo ang iyong identidad sa GitHub. Nakadepende ang mga available na aksyon sa mga permission ng token.",
+    "connectToken": "Ikonekta ang token",
+    "disconnectConfirmTitle": "Idiskonekta ang iyong identidad sa GitHub?",
+    "disconnectConfirmAppMessage": "Babawiin ng Kilo ang authorization ng GitHub App nito para sa iyong account.",
+    "disconnectConfirmProvidedMessage": "Aalisin ng Kilo ang nakaimbak nitong token. Para bawiin ang orihinal na token, gamitin ang issuer nito.",
+    "tokenInvalid": "Tinanggihan ng GitHub ang token na ito. Suriin ang token at subukan muli.",
+    "tokenRequestInvalid": "Maglagay ng personal access token o OAuth access token na walang espasyo.",
+    "tokenRateLimited": "Nilimitahan ng GitHub ang request na ito. Maghintay at subukan muli.",
+    "connectionConflict": "Nagbago ang iyong koneksyon sa GitHub. I-reload ang status nito at subukan muli.",
+    "anotherAccount": "Nakakonekta ang GitHub account na ito sa ibang Kilo account.",
+    "disconnectFirst": "Idiskonekta muna ang kasalukuyang GitHub account bago ikonekta ang ibang account.",
+    "tokenFailed": "Hindi ma-validate ng GitHub ang token na ito. Subukan muli."
   }
 }

@@ -6044,5 +6044,34 @@
       "disconnectAll": "قطع اتصال الكل",
       "sessions": "جلسات SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "هوية GitHub",
+    "entrySubtitle": "إدارة حسابك الشخصي على GitHub",
+    "description": "استخدم هويتك الشخصية على GitHub لإجراءات Cloud Agent المؤهلة حيث يكون لتطبيق Kilo على GitHub وصول إلى المستودعات.",
+    "connectFailed": "تعذر بدء الاتصال بـ GitHub. أعد تحميل حالته وحاول مرة أخرى.",
+    "connectOpenFailed": "تعذر فتح تسجيل الدخول إلى GitHub.",
+    "disconnectedToast": "تم فصل هوية GitHub",
+    "connectedToast": "تم ربط هوية GitHub",
+    "disconnectFailed": "فشل فصل GitHub. أعد تحميل حالته وحاول مرة أخرى.",
+    "providedTokenExpires": "رمز مميز مقدم · تنتهي صلاحيته في {{date}}",
+    "providedTokenNoExpiry": "رمز مميز مقدم · تاريخ الانتهاء غير معروف",
+    "providedTokenNote": "لا يمكن لـ Kilo تحديث رمز مميز مقدم. استبدله عند انتهاء صلاحيته. يؤدي الفصل إلى إزالة النسخة المخزنة لدى Kilo.",
+    "revokedNotice": "لم تعد بيانات اعتماد GitHub الخاصة بك صالحة. استبدل الرمز المميز أو أعد الاتصال عبر GitHub.",
+    "provideToken": "تقديم رمز مميز",
+    "replaceToken": "استبدال الرمز المميز",
+    "tokenLabel": "رمز وصول شخصي أو رمز وصول OAuth",
+    "tokenHelp": "يتحقق Kilo من هوية GitHub الخاصة بك. تعتمد الإجراءات المتاحة على أذونات الرمز المميز.",
+    "connectToken": "ربط الرمز المميز",
+    "disconnectConfirmTitle": "هل تريد فصل هوية GitHub؟",
+    "disconnectConfirmAppMessage": "سيُلغي Kilo تفويض تطبيق GitHub لحسابك.",
+    "disconnectConfirmProvidedMessage": "ستُزيل Kilo رمزها المميز المخزن. لإلغاء الرمز المميز الأصلي، استخدم جهة إصداره.",
+    "tokenInvalid": "رفض GitHub هذا الرمز المميز. تحقق من الرمز المميز وحاول مرة أخرى.",
+    "tokenRequestInvalid": "أدخل رمز وصول شخصي أو رمز وصول OAuth بدون مسافات.",
+    "tokenRateLimited": "قيّد GitHub هذا الطلب. انتظر وحاول مرة أخرى.",
+    "connectionConflict": "تغير اتصال GitHub الخاص بك. أعد تحميل حالته وحاول مرة أخرى.",
+    "anotherAccount": "حساب GitHub هذا مرتبط بحساب Kilo آخر.",
+    "disconnectFirst": "افصل حساب GitHub الحالي قبل ربط حساب آخر.",
+    "tokenFailed": "تعذر على GitHub التحقق من هذا الرمز المميز. حاول مرة أخرى."
   }
 }

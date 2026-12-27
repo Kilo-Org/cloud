@@ -5762,5 +5762,34 @@
       "disconnectAll": "Deconectează tot",
       "sessions": "Sesiuni SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identitate GitHub",
+    "entrySubtitle": "Gestionează-ți contul personal GitHub",
+    "description": "Folosește-ți identitatea GitHub personală pentru acțiuni eligibile Cloud Agent acolo unde aplicația Kilo GitHub are acces la repository.",
+    "connectFailed": "Nu s-a putut porni conexiunea GitHub. Reîncarcă starea și încearcă din nou.",
+    "connectOpenFailed": "Nu s-a putut deschide autentificarea GitHub.",
+    "disconnectedToast": "Identitate GitHub deconectată",
+    "connectedToast": "Identitate GitHub conectată",
+    "disconnectFailed": "Deconectarea GitHub a eșuat. Reîncarcă starea și încearcă din nou.",
+    "providedTokenExpires": "Token furnizat · Expiră {{date}}",
+    "providedTokenNoExpiry": "Token furnizat · Expirare necunoscută",
+    "providedTokenNote": "Kilo nu poate reîmprospăta un token furnizat. Înlocuiește-l când expiră. Deconectarea elimină copia stocată de Kilo.",
+    "revokedNotice": "Credențialul tău GitHub nu mai este valid. Înlocuiește tokenul sau reconectează-te prin GitHub.",
+    "provideToken": "Furnizează un token",
+    "replaceToken": "Înlocuiește tokenul",
+    "tokenLabel": "Token de acces personal sau token de acces OAuth",
+    "tokenHelp": "Kilo verifică identitatea ta GitHub. Acțiunile disponibile depind de permisiunile tokenului.",
+    "connectToken": "Conectează tokenul",
+    "disconnectConfirmTitle": "Deconectezi identitatea ta GitHub?",
+    "disconnectConfirmAppMessage": "Kilo va revoca autorizarea aplicației GitHub pentru contul tău.",
+    "disconnectConfirmProvidedMessage": "Kilo va elimina tokenul stocat. Pentru a revoca tokenul original, folosește emitentul acestuia.",
+    "tokenInvalid": "GitHub a respins acest token. Verifică tokenul și încearcă din nou.",
+    "tokenRequestInvalid": "Introdu un token de acces personal sau un token de acces OAuth fără spații.",
+    "tokenRateLimited": "GitHub a limitat această cerere. Așteaptă și încearcă din nou.",
+    "connectionConflict": "Conexiunea ta GitHub s-a schimbat. Reîncarcă starea și încearcă din nou.",
+    "anotherAccount": "Acest cont GitHub este conectat la un alt cont Kilo.",
+    "disconnectFirst": "Deconectează contul GitHub curent înainte de a conecta alt cont.",
+    "tokenFailed": "GitHub nu a putut valida acest token. Încearcă din nou."
   }
 }

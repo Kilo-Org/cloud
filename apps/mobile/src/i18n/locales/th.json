@@ -5582,5 +5582,34 @@
       "disconnectAll": "ตัดการเชื่อมต่อทั้งหมด",
       "sessions": "เซสชัน SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "ตัวตน GitHub",
+    "entrySubtitle": "จัดการบัญชี GitHub ส่วนตัวของคุณ",
+    "description": "ใช้ตัวตน GitHub ส่วนตัวของคุณสำหรับการดำเนินการ Cloud Agent ที่เข้าเงื่อนไขซึ่ง Kilo GitHub App มีสิทธิ์เข้าถึง repository",
+    "connectFailed": "ไม่สามารถเริ่มการเชื่อมต่อ GitHub ได้ โหลดสถานะใหม่แล้วลองอีกครั้ง",
+    "connectOpenFailed": "ไม่สามารถเปิดการลงชื่อเข้าใช้ GitHub ได้",
+    "disconnectedToast": "ตัดการเชื่อมต่อตัวตน GitHub แล้ว",
+    "connectedToast": "เชื่อมต่อตัวตน GitHub แล้ว",
+    "disconnectFailed": "ตัดการเชื่อมต่อ GitHub ไม่สำเร็จ โหลดสถานะใหม่แล้วลองอีกครั้ง",
+    "providedTokenExpires": "โทเค็นที่ให้มา · หมดอายุ {{date}}",
+    "providedTokenNoExpiry": "โทเค็นที่ให้มา · ไม่ทราบวันหมดอายุ",
+    "providedTokenNote": "Kilo ไม่สามารถรีเฟรชโทเค็นที่ให้มาได้ เปลี่ยนโทเค็นเมื่อหมดอายุ การตัดการเชื่อมต่อจะลบสำเนาที่ Kilo จัดเก็บไว้",
+    "revokedNotice": "ข้อมูลรับรอง GitHub ของคุณไม่ถูกต้องอีกต่อไป เปลี่ยนโทเค็นหรือเชื่อมต่อใหม่ผ่าน GitHub",
+    "provideToken": "ระบุโทเค็น",
+    "replaceToken": "เปลี่ยนโทเค็น",
+    "tokenLabel": "โทเค็นการเข้าถึงส่วนบุคคลหรือโทเค็นการเข้าถึง OAuth",
+    "tokenHelp": "Kilo ตรวจสอบตัวตน GitHub ของคุณ การดำเนินการที่ใช้ได้จะขึ้นอยู่กับสิทธิ์ของโทเค็น",
+    "connectToken": "เชื่อมต่อโทเค็น",
+    "disconnectConfirmTitle": "ตัดการเชื่อมต่อตัวตน GitHub ของคุณหรือไม่",
+    "disconnectConfirmAppMessage": "Kilo จะเพิกถอนการอนุญาต GitHub App ของตนสำหรับบัญชีของคุณ",
+    "disconnectConfirmProvidedMessage": "Kilo จะลบโทเค็นที่จัดเก็บไว้ หากต้องการเพิกถอนโทเค็นต้นฉบับ ให้ใช้ผู้ออกโทเค็น",
+    "tokenInvalid": "GitHub ปฏิเสธโทเค็นนี้ ตรวจสอบโทเค็นแล้วลองอีกครั้ง",
+    "tokenRequestInvalid": "ป้อนโทเค็นการเข้าถึงส่วนบุคคลหรือโทเค็นการเข้าถึง OAuth โดยไม่มีช่องว่าง",
+    "tokenRateLimited": "GitHub จำกัดคำขอนี้ โปรดรอแล้วลองอีกครั้ง",
+    "connectionConflict": "การเชื่อมต่อ GitHub ของคุณมีการเปลี่ยนแปลง โหลดสถานะใหม่แล้วลองอีกครั้ง",
+    "anotherAccount": "บัญชี GitHub นี้เชื่อมต่อกับบัญชี Kilo อื่นอยู่",
+    "disconnectFirst": "ตัดการเชื่อมต่อบัญชี GitHub ปัจจุบันก่อนเชื่อมต่อบัญชีอื่น",
+    "tokenFailed": "GitHub ไม่สามารถตรวจสอบโทเค็นนี้ได้ ลองอีกครั้ง"
   }
 }

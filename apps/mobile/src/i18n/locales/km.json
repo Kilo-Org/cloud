@@ -5581,5 +5581,34 @@
       "disconnectAll": "ផ្ដាច់ការតភ្ជាប់ទាំងអស់",
       "sessions": "សេសសុន SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "អត្តសញ្ញាណ GitHub",
+    "entrySubtitle": "គ្រប់គ្រងគណនី GitHub ផ្ទាល់ខ្លួនរបស់អ្នក",
+    "description": "ប្រើអត្តសញ្ញាណ GitHub ផ្ទាល់ខ្លួនរបស់អ្នកសម្រាប់សកម្មភាព Cloud Agent ដែលអាចអនុវត្តបាន នៅកន្លែងដែល Kilo GitHub App មានសិទ្ធិចូលប្រើឃ្លាំងកូដ។",
+    "connectFailed": "មិនអាចចាប់ផ្តើមការតភ្ជាប់ GitHub បានទេ។ ផ្ទុកស្ថានភាពរបស់វាឡើងវិញ ហើយព្យាយាមម្តងទៀត។",
+    "connectOpenFailed": "មិនអាចបើកការចូល GitHub បានទេ។",
+    "disconnectedToast": "បានផ្តាច់អត្តសញ្ញាណ GitHub",
+    "connectedToast": "បានភ្ជាប់អត្តសញ្ញាណ GitHub",
+    "disconnectFailed": "ការផ្តាច់ GitHub បរាជ័យ។ ផ្ទុកស្ថានភាពរបស់វាឡើងវិញ ហើយព្យាយាមម្តងទៀត។",
+    "providedTokenExpires": "ថូខឹនដែលបានផ្តល់ · ផុតកំណត់ {{date}}",
+    "providedTokenNoExpiry": "ថូខឹនដែលបានផ្តល់ · មិនស្គាល់ពេលផុតកំណត់",
+    "providedTokenNote": "Kilo មិនអាចធ្វើឱ្យថូខឹនដែលបានផ្តល់ស្រស់ថ្មីបានទេ។ ជំនួសវានៅពេលវាផុតកំណត់។ ការផ្តាច់នឹងលុបច្បាប់ចម្លងដែល Kilo បានរក្សាទុក។",
+    "revokedNotice": "ព័ត៌មានសម្ងាត់ GitHub របស់អ្នកលែងមានសុពលភាពទៀតហើយ។ ជំនួសថូខឹន ឬភ្ជាប់ឡើងវិញតាមរយៈ GitHub។",
+    "provideToken": "ផ្តល់ថូខឹន",
+    "replaceToken": "ជំនួសថូខឹន",
+    "tokenLabel": "ថូខឹនចូលប្រើផ្ទាល់ខ្លួន ឬថូខឹនចូលប្រើ OAuth",
+    "tokenHelp": "Kilo ពិនិត្យអត្តសញ្ញាណ GitHub របស់អ្នក។ សកម្មភាពដែលអាចប្រើបានអាស្រ័យលើសិទ្ធិរបស់ថូខឹន។",
+    "connectToken": "ភ្ជាប់ថូខឹន",
+    "disconnectConfirmTitle": "ផ្តាច់អត្តសញ្ញាណ GitHub របស់អ្នក?",
+    "disconnectConfirmAppMessage": "Kilo នឹងដកការអនុញ្ញាត GitHub App របស់ខ្លួនសម្រាប់គណនីរបស់អ្នក។",
+    "disconnectConfirmProvidedMessage": "Kilo នឹងលុបថូខឹនដែលខ្លួនបានរក្សាទុក។ ដើម្បីដកថូខឹនដើម សូមប្រើអ្នកផ្តល់វា។",
+    "tokenInvalid": "GitHub បានបដិសេធថូខឹននេះ។ ពិនិត្យថូខឹន ហើយព្យាយាមម្តងទៀត។",
+    "tokenRequestInvalid": "បញ្ចូលថូខឹនចូលប្រើផ្ទាល់ខ្លួន ឬថូខឹនចូលប្រើ OAuth ដោយគ្មានចន្លោះ។",
+    "tokenRateLimited": "GitHub បានកំណត់សំណើនេះ។ រង់ចាំ ហើយព្យាយាមម្តងទៀត។",
+    "connectionConflict": "ការតភ្ជាប់ GitHub របស់អ្នកបានផ្លាស់ប្តូរ។ ផ្ទុកស្ថានភាពរបស់វាឡើងវិញ ហើយព្យាយាមម្តងទៀត។",
+    "anotherAccount": "គណនី GitHub នេះត្រូវបានភ្ជាប់ទៅគណនី Kilo ផ្សេងទៀត។",
+    "disconnectFirst": "ផ្តាច់គណនី GitHub បច្ចុប្បន្ន មុនពេលភ្ជាប់គណនីផ្សេងទៀត។",
+    "tokenFailed": "GitHub មិនអាចផ្ទៀងផ្ទាត់ថូខឹននេះបានទេ។ ព្យាយាមម្តងទៀត។"
   }
 }

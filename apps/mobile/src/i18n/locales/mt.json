@@ -5950,5 +5950,34 @@
       "disconnectAll": "Skonnettja kollha",
       "sessions": "Sessjonijiet SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identità GitHub",
+    "entrySubtitle": "Immaniġġja l-kont GitHub personali tiegħek",
+    "description": "Uża l-identità GitHub personali tiegħek għal azzjonijiet eliġibbli tal-Aġent Cloud fejn il-Kilo GitHub App għandu aċċess għar-repożitorju.",
+    "connectFailed": "Il-konnessjoni ma' GitHub ma setgħetx tibda. Erġa' tgħabbi l-istat tagħha u erġa' pprova.",
+    "connectOpenFailed": "Ma setax jinfetaħ id-dħul fil-GitHub.",
+    "disconnectedToast": "L-identità GitHub ġiet skonnettjata",
+    "connectedToast": "L-identità GitHub ġiet konnessa",
+    "disconnectFailed": "Is-skonnessjoni minn GitHub falliet. Erġa' tgħabbi l-istat tagħha u erġa' pprova.",
+    "providedTokenExpires": "Token ipprovdut · Jiskadi {{date}}",
+    "providedTokenNoExpiry": "Token ipprovdut · Skadenza mhux magħrufa",
+    "providedTokenNote": "Kilo ma jistax jaġġorna token ipprovdut. Ibdel it-token meta jiskadi. Is-skonnessjoni tneħħi l-kopja maħżuna ta' Kilo.",
+    "revokedNotice": "Il-kredenzjali GitHub tiegħek m'għadhomx validi. Ibdel it-token jew erġa' qabbad permezz ta' GitHub.",
+    "provideToken": "Ipprovdi token",
+    "replaceToken": "Ibdel token",
+    "tokenLabel": "Token ta' aċċess personali jew token ta' aċċess OAuth",
+    "tokenHelp": "Kilo jivverifika l-identità GitHub tiegħek. L-azzjonijiet disponibbli jiddependu mill-permessi tat-token.",
+    "connectToken": "Qabbad token",
+    "disconnectConfirmTitle": "Tiskonnettja l-identità GitHub tiegħek?",
+    "disconnectConfirmAppMessage": "Kilo se jirrevoka l-awtorizzazzjoni tal-GitHub App tiegħu għall-kont tiegħek.",
+    "disconnectConfirmProvidedMessage": "Kilo se jneħħi t-token maħżun tiegħu. Biex tirrevoka t-token oriġinali, uża l-emittent tagħha.",
+    "tokenInvalid": "GitHub irrifjuta dan it-token. Iċċekkja t-token u erġa' pprova.",
+    "tokenRequestInvalid": "Daħħal token ta' aċċess personali jew token ta' aċċess OAuth mingħajr spazji.",
+    "tokenRateLimited": "GitHub illimita din it-talba. Stenna u erġa' pprova.",
+    "connectionConflict": "Il-konnessjoni tiegħek ma' GitHub inbidlet. Erġa' tgħabbi l-istat tagħha u erġa' pprova.",
+    "anotherAccount": "Dan il-kont GitHub huwa konness ma' kont Kilo ieħor.",
+    "disconnectFirst": "Skonnettja l-kont GitHub attwali qabel ma tqabbad kont ieħor.",
+    "tokenFailed": "GitHub ma setax jivvalida dan it-token. Erġa' pprova."
   }
 }

@@ -454,6 +454,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/kilo-pass-fixture\//, '(auth)/kilo-pass-fixture'],
   [/^dev\/child-session-callback-fixture\//, '(auth)/child-session-callback-fixture'],
   [/^dev\/usage-scope-fixture\//, '(auth)/usage-scope-fixture'],
+  [/^dev\/github-identity-fixture\//, '(auth)/github-identity-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

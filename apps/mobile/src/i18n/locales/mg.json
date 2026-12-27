@@ -5668,5 +5668,34 @@
       "disconnectAll": "Tapaho ny fifandraisana rehetra",
       "sessions": "Session SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Mombamomba GitHub",
+    "entrySubtitle": "Tantano ny kaonty GitHub manokanao",
+    "description": "Ampiasao ny mombamomba GitHub manokanao ho an'ny hetsika Cloud Agent azo atao izay ahafahan'ny Kilo GitHub App miditra amin'ny repository.",
+    "connectFailed": "Tsy afaka nanomboka ny fifandraisana GitHub. Avereno ny satany dia andramo indray.",
+    "connectOpenFailed": "Tsy afaka nanokatra ny pejy fidirana GitHub.",
+    "disconnectedToast": "Tapaka ny fifandraisana amin'ny mombamomba GitHub",
+    "connectedToast": "Mifandray ny mombamomba GitHub",
+    "disconnectFailed": "Tsy nahomby ny fanapahana ny fifandraisana GitHub. Avereno ny satany dia andramo indray.",
+    "providedTokenExpires": "Token nomena · Mety lany {{date}}",
+    "providedTokenNoExpiry": "Token nomena · Tsy fantatra ny daty lany",
+    "providedTokenNote": "Tsy afaka manavao token nomena ny Kilo. Soloy izy rehefa lany. Ny fanapahana ny fifandraisana dia manala ny kopia voatahirin'ny Kilo.",
+    "revokedNotice": "Tsy manan-kery intsony ny porofo fidirana GitHub-nao. Soloy ny token na mifandraisa indray amin'ny alalan'ny GitHub.",
+    "provideToken": "Omeo token",
+    "replaceToken": "Soloy token",
+    "tokenLabel": "Token fidirana manokana na token fidirana OAuth",
+    "tokenHelp": "Mamarinana ny mombamomba GitHub-nao ny Kilo. Miankina amin'ny fahefan'ny token ny hetsika azo atao.",
+    "connectToken": "Mampifandray token",
+    "disconnectConfirmTitle": "Hanapaka ny fifandraisana amin'ny mombamomba GitHub-nao?",
+    "disconnectConfirmAppMessage": "Hanafoana ny fanomezan-dalana GitHub App an'ny Kilo amin'ny kaontinao ny Kilo.",
+    "disconnectConfirmProvidedMessage": "Hanala ny token voatahiriny ny Kilo. Raha hanafoana ny token tany am-boalohany, ampiasao ny mpanome azy.",
+    "tokenInvalid": "Nandà ity token ity ny GitHub. Hamarino ny token dia andramo indray.",
+    "tokenRequestInvalid": "Ampidiro token fidirana manokana na token fidirana OAuth tsy misy elanelana.",
+    "tokenRateLimited": "Nampihatra fetra tamin'ity fangatahana ity ny GitHub. Miandrasa dia andramo indray.",
+    "connectionConflict": "Niova ny fifandraisana GitHub-nao. Avereno ny satany dia andramo indray.",
+    "anotherAccount": "Mifandray amin'ny kaonty Kilo hafa ity kaonty GitHub ity.",
+    "disconnectFirst": "Tapaho ny fifandraisana amin'ny kaonty GitHub ankehitriny alohan'ny hampifandraisana kaonty hafa.",
+    "tokenFailed": "Tsy afaka nanamarina ity token ity ny GitHub. Andramo indray."
   }
 }

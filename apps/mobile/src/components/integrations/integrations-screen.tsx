@@ -1,4 +1,5 @@
 import { type OrganizationRole } from '@kilocode/app-shared/organizations';
+import { type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import Animated, { FadeOut } from 'react-native-reanimated';
@@ -13,7 +14,9 @@ import {
   SettingsTarget,
 } from '@/components/settings-search/settings-target';
 import { TabScreenScrollView } from '@/components/tab-screen';
+import { ConfigureRow } from '@/components/ui/configure-row';
 import { useConfirmDialog } from '@/components/ui/dialog';
+import { UserRound } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Section } from '@/components/ui/section';
@@ -247,6 +250,19 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
         <Section>
           <Text variant="muted">{t('integrations.subtitle')}</Text>
           {noteKey ? <Text variant="caption">{t(noteKey)}</Text> : null}
+          {scope === 'personal' ? (
+            <RowGroup leadingTile>
+              <ConfigureRow
+                icon={UserRound}
+                title={t('githubIdentity.title')}
+                subtitle={t('githubIdentity.entrySubtitle')}
+                subtitleNumberOfLines={2}
+                onPress={() => {
+                  pushOnce('/(app)/(tabs)/(3_profile)/github-identity' as Href);
+                }}
+              />
+            </RowGroup>
+          ) : null}
           {rows.length > 0 ? (
             <RowGroup leadingTile>
               {rows.map(row => (

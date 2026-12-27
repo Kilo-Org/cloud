@@ -5668,5 +5668,34 @@
       "disconnectAll": "Tenganisha vyote",
       "sessions": "Vikao vya SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Utambulisho wa GitHub",
+    "entrySubtitle": "Dhibiti akaunti yako ya kibinafsi ya GitHub",
+    "description": "Tumia utambulisho wako wa kibinafsi wa GitHub kwa vitendo vinavyostahiki vya Wakala wa Wingu ambapo Programu ya GitHub ya Kilo ina ufikiaji wa hifadhi.",
+    "connectFailed": "Muunganisho wa GitHub haukuweza kuanza. Pakia upya hali yake na ujaribu tena.",
+    "connectOpenFailed": "Haikuweza kufungua kuingia kwa GitHub.",
+    "disconnectedToast": "Utambulisho wa GitHub umetenganishwa",
+    "connectedToast": "Utambulisho wa GitHub umeunganishwa",
+    "disconnectFailed": "Kutenganisha GitHub kumeshindikana. Pakia upya hali yake na ujaribu tena.",
+    "providedTokenExpires": "Token iliyotolewa · Inaisha {{date}}",
+    "providedTokenNoExpiry": "Token iliyotolewa · Muda wa kuisha haujulikani",
+    "providedTokenNote": "Kilo haiwezi kuhuisha token iliyotolewa. Ibadilisha inapoisha. Kutenganisha huondoa nakala iliyohifadhiwa ya Kilo.",
+    "revokedNotice": "Kitambulisho chako cha GitHub hakina uhalali tena. Ibadilisha token au unganisha tena kupitia GitHub.",
+    "provideToken": "Toa token",
+    "replaceToken": "Badilisha token",
+    "tokenLabel": "Token ya ufikiaji ya kibinafsi au token ya ufikiaji ya OAuth",
+    "tokenHelp": "Kilo hukagua utambulisho wako wa GitHub. Vitendo vinavyopatikana hutegemea ruhusa za token.",
+    "connectToken": "Unganisha token",
+    "disconnectConfirmTitle": "Tenganisha utambulisho wako wa GitHub?",
+    "disconnectConfirmAppMessage": "Kilo itabatilisha idhini ya Programu yake ya GitHub kwa akaunti yako.",
+    "disconnectConfirmProvidedMessage": "Kilo itaondoa token yake iliyohifadhiwa. Ili kubatilisha token asili, tumia mtoaji wake.",
+    "tokenInvalid": "GitHub ilikataa token hii. Angalia token na ujaribu tena.",
+    "tokenRequestInvalid": "Weka token ya ufikiaji ya kibinafsi au token ya ufikiaji ya OAuth bila nafasi.",
+    "tokenRateLimited": "GitHub imeweka kikomo kwa ombi hili. Subiri na ujaribu tena.",
+    "connectionConflict": "Muunganisho wako wa GitHub umebadilika. Pakia upya hali yake na ujaribu tena.",
+    "anotherAccount": "Akaunti hii ya GitHub imeunganishwa na akaunti nyingine ya Kilo.",
+    "disconnectFirst": "Tenganisha akaunti ya sasa ya GitHub kabla ya kuunganisha akaunti nyingine.",
+    "tokenFailed": "GitHub haikuweza kuthibitisha token hii. Jaribu tena."
   }
 }

@@ -5856,5 +5856,34 @@
       "disconnectAll": "Odpojit vše",
       "sessions": "Relace SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identita GitHub",
+    "entrySubtitle": "Spravujte svůj osobní účet GitHub",
+    "description": "Používejte svou osobní identitu GitHub pro oprávněné akce Cloud Agenta, kde má aplikace Kilo GitHub přístup k repozitáři.",
+    "connectFailed": "Připojení k GitHubu se nepodařilo spustit. Načtěte znovu jeho stav a zkuste to znovu.",
+    "connectOpenFailed": "Nepodařilo se otevřít přihlášení k GitHubu.",
+    "disconnectedToast": "Identita GitHub odpojena",
+    "connectedToast": "Identita GitHub připojena",
+    "disconnectFailed": "Odpojení GitHubu se nezdařilo. Načtěte znovu jeho stav a zkuste to znovu.",
+    "providedTokenExpires": "Poskytnutý token · Vyprší {{date}}",
+    "providedTokenNoExpiry": "Poskytnutý token · Platnost neznámá",
+    "providedTokenNote": "Kilo nemůže obnovit poskytnutý token. Nahraďte ho, až vyprší. Odpojením odstraníte kopii uloženou v Kilu.",
+    "revokedNotice": "Váš přihlašovací údaj GitHub už není platný. Nahraďte token nebo se znovu připojte přes GitHub.",
+    "provideToken": "Zadat token",
+    "replaceToken": "Nahradit token",
+    "tokenLabel": "Osobní přístupový token nebo přístupový token OAuth",
+    "tokenHelp": "Kilo ověří vaši identitu GitHub. Dostupné akce závisí na oprávněních tokenu.",
+    "connectToken": "Připojit token",
+    "disconnectConfirmTitle": "Odpojit vaši identitu GitHub?",
+    "disconnectConfirmAppMessage": "Kilo zruší autorizaci své aplikace GitHub pro váš účet.",
+    "disconnectConfirmProvidedMessage": "Kilo odstraní svůj uložený token. Chcete-li zrušit původní token, použijte jeho vydavatele.",
+    "tokenInvalid": "GitHub tento token odmítl. Zkontrolujte token a zkuste to znovu.",
+    "tokenRequestInvalid": "Zadejte osobní přístupový token nebo přístupový token OAuth bez mezer.",
+    "tokenRateLimited": "GitHub omezil tento požadavek. Počkejte a zkuste to znovu.",
+    "connectionConflict": "Vaše připojení k GitHubu se změnilo. Načtěte znovu jeho stav a zkuste to znovu.",
+    "anotherAccount": "Tento účet GitHub je připojen k jinému účtu Kilo.",
+    "disconnectFirst": "Před připojením jiného účtu odpojte aktuální účet GitHub.",
+    "tokenFailed": "GitHub nemohl tento token ověřit. Zkuste to znovu."
   }
 }

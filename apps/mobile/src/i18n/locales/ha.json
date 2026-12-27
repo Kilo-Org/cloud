@@ -5668,5 +5668,34 @@
       "disconnectAll": "Katse duka",
       "sessions": "Zamannin SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Asalin GitHub",
+    "entrySubtitle": "Sarrafa asusun GitHub ɗinka na kai",
+    "description": "Yi amfani da asalin GitHub ɗinka na kai don ayyukan Wakilin Cloud da suka cancanta inda Manhajar GitHub ta Kilo ke da damar yin amfani da ma'ajiyar.",
+    "connectFailed": "Ba a iya fara haɗin GitHub ba. Sake loda matsayinsa ka sake gwadawa.",
+    "connectOpenFailed": "Ba a iya buɗe shigar GitHub ba.",
+    "disconnectedToast": "An cire haɗin asalin GitHub",
+    "connectedToast": "An haɗa asalin GitHub",
+    "disconnectFailed": "Cire haɗin GitHub ya gaza. Sake loda matsayinsa ka sake gwadawa.",
+    "providedTokenExpires": "Token da aka bayar · Yana ƙarewa {{date}}",
+    "providedTokenNoExpiry": "Token da aka bayar · Ba a san lokacin ƙarewa ba",
+    "providedTokenNote": "Kilo ba zai iya sabunta token da aka bayar ba. Maye gurbinsa idan ya ƙare. Cire haɗin yana cire kwafin da Kilo ya adana.",
+    "revokedNotice": "Shaidar shiga GitHub ɗinka ba ta da inganci kuma. Maye gurbin token ɗin ko sake haɗawa ta hanyar GitHub.",
+    "provideToken": "Bayar da token",
+    "replaceToken": "Maye gurbin token",
+    "tokenLabel": "Token shiga na kai ko token shiga na OAuth",
+    "tokenHelp": "Kilo yana duba asalin GitHub ɗinka. Ayyukan da suke akwai sun dogara da izinin token ɗin.",
+    "connectToken": "Haɗa token",
+    "disconnectConfirmTitle": "Cire haɗin asalin GitHub ɗinka?",
+    "disconnectConfirmAppMessage": "Kilo zai soke izinin Manhajar GitHub ɗinsa don asusunka.",
+    "disconnectConfirmProvidedMessage": "Kilo zai cire token ɗinsa da ya adana. Don soke ainihin token, yi amfani da mai bayar da shi.",
+    "tokenInvalid": "GitHub ya ƙi wannan token. Duba token ɗin ka sake gwadawa.",
+    "tokenRequestInvalid": "Shigar da token shiga na kai ko token shiga na OAuth ba tare da sarari ba.",
+    "tokenRateLimited": "GitHub ya iyakance wannan buƙatar. Jira ka sake gwadawa.",
+    "connectionConflict": "Haɗin GitHub ɗinka ya canza. Sake loda matsayinsa ka sake gwadawa.",
+    "anotherAccount": "An haɗa wannan asusun GitHub da wani asusun Kilo.",
+    "disconnectFirst": "Cire haɗin asusun GitHub na yanzu kafin haɗa wani asusun.",
+    "tokenFailed": "GitHub bai iya tabbatar da wannan token ba. Sake gwadawa."
   }
 }

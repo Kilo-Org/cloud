@@ -5582,5 +5582,34 @@
       "disconnectAll": "Putuskan semua",
       "sessions": "Sesi SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Identiti GitHub",
+    "entrySubtitle": "Urus akaun GitHub peribadi anda",
+    "description": "Gunakan identiti GitHub peribadi anda untuk tindakan Ejen Awan yang layak apabila Aplikasi GitHub Kilo mempunyai akses repositori.",
+    "connectFailed": "Sambungan GitHub tidak dapat dimulakan. Muat semula statusnya dan cuba lagi.",
+    "connectOpenFailed": "Tidak dapat membuka log masuk GitHub.",
+    "disconnectedToast": "Identiti GitHub diputuskan sambungan",
+    "connectedToast": "Identiti GitHub disambungkan",
+    "disconnectFailed": "Pemutusan sambungan GitHub gagal. Muat semula statusnya dan cuba lagi.",
+    "providedTokenExpires": "Token yang diberikan · Tamat {{date}}",
+    "providedTokenNoExpiry": "Token yang diberikan · Tarikh tamat tidak diketahui",
+    "providedTokenNote": "Kilo tidak dapat menyegarkan token yang diberikan. Gantikannya apabila ia tamat. Memutuskan sambungan akan mengalih keluar salinan yang disimpan oleh Kilo.",
+    "revokedNotice": "Kredensial GitHub anda tidak lagi sah. Gantikan token atau sambung semula melalui GitHub.",
+    "provideToken": "Sediakan token",
+    "replaceToken": "Gantikan token",
+    "tokenLabel": "Token akses peribadi atau token akses OAuth",
+    "tokenHelp": "Kilo menyemak identiti GitHub anda. Tindakan yang tersedia bergantung pada kebenaran token.",
+    "connectToken": "Sambungkan token",
+    "disconnectConfirmTitle": "Putuskan sambungan identiti GitHub anda?",
+    "disconnectConfirmAppMessage": "Kilo akan membatalkan kebenaran Aplikasi GitHub miliknya untuk akaun anda.",
+    "disconnectConfirmProvidedMessage": "Kilo akan mengalih keluar token yang disimpannya. Untuk membatalkan token asal, gunakan pengeluarannya.",
+    "tokenInvalid": "GitHub menolak token ini. Semak token dan cuba lagi.",
+    "tokenRequestInvalid": "Masukkan token akses peribadi atau token akses OAuth tanpa ruang.",
+    "tokenRateLimited": "GitHub mengehadkan permintaan ini. Tunggu dan cuba lagi.",
+    "connectionConflict": "Sambungan GitHub anda telah berubah. Muat semula statusnya dan cuba lagi.",
+    "anotherAccount": "Akaun GitHub ini disambungkan ke akaun Kilo lain.",
+    "disconnectFirst": "Putuskan sambungan akaun GitHub semasa sebelum menyambungkan akaun lain.",
+    "tokenFailed": "GitHub tidak dapat mengesahkan token ini. Cuba lagi."
   }
 }

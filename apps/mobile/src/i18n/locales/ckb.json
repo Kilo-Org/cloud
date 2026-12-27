@@ -5668,5 +5668,34 @@
       "disconnectAll": "هەموو پەیوەندییەکان بپچڕێنە",
       "sessions": "دانیشتنەکانی SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "ناسنامەی GitHub",
+    "entrySubtitle": "هەژماری کەسی GitHubـت بەڕێوەببە",
+    "description": "ناسنامەی کەسی GitHubـت بۆ کردارە شایستەکانی ئاژەنتی Cloud بەکاربهێنە لەو شوێنانەی کە ئەپی Kilo لە GitHub دەستگەیشتنی بە ڕیپۆزیتۆری هەیە.",
+    "connectFailed": "نەتوانرا پەیوەندی GitHub دەست پێبکات. دۆخەکەی نوێ بکەرەوە و دووبارە هەوڵبدە.",
+    "connectOpenFailed": "نەتوانرا چوونەژوورەوەی GitHub بکرێتەوە.",
+    "disconnectedToast": "ناسنامەی GitHub پچڕا",
+    "connectedToast": "ناسنامەی GitHub پەیوەست کرا",
+    "disconnectFailed": "پچڕاندنی GitHub سەرکەوتوو نەبوو. دۆخەکەی نوێ بکەرەوە و دووبارە هەوڵبدە.",
+    "providedTokenExpires": "تۆکنی پێدراو · لە {{date}} بەسەردەچێت",
+    "providedTokenNoExpiry": "تۆکنی پێدراو · کۆتاییهاتنەکەی نەزانراوە",
+    "providedTokenNote": "Kilo ناتوانێت تۆکنی پێدراو نوێ بکاتەوە. کاتێک بەسەردەچێت، بیگۆڕە. پچڕاندن کۆپی هەڵگیراوی Kilo لادەبات.",
+    "revokedNotice": "بڕوانامەی GitHubـت چیتر بەکارنایەت. تۆکنەکە بگۆڕە یان لە ڕێگەی GitHub پەیوەندی دووبارە بکەوە.",
+    "provideToken": "تۆکنێک دابین بکە",
+    "replaceToken": "تۆکنەکە بگۆڕە",
+    "tokenLabel": "تۆکنی دەستگەیشتنی کەسی یان تۆکنی دەستگەیشتنی OAuth",
+    "tokenHelp": "Kilo ناسنامەی GitHubـت پشکنین دەکات. کردارە بەردەستەکان پشت دەبەستێن بە مۆڵەتەکانی تۆکنەکە.",
+    "connectToken": "تۆکنەکە پەیوەست بکە",
+    "disconnectConfirmTitle": "ناسنامەی GitHubـت بپچڕێنیت؟",
+    "disconnectConfirmAppMessage": "Kilo مۆڵەتپێدانی ئەپی GitHub بۆ هەژمارەکەت هەڵدەوەشێنێتەوە.",
+    "disconnectConfirmProvidedMessage": "Kilo تۆکنە هەڵگیراوەکەی لادەبات. بۆ هەڵوەشاندنەوەی تۆکنی ڕەسەن، دەرکەرەکەی بەکاربهێنە.",
+    "tokenInvalid": "GitHub ئەم تۆکنەی ڕەتکردەوە. تۆکنەکە بپشکنە و دووبارە هەوڵبدە.",
+    "tokenRequestInvalid": "تۆکنی دەستگەیشتنی کەسی یان تۆکنی دەستگەیشتنی OAuth بێ بۆشایی بنووسە.",
+    "tokenRateLimited": "GitHub ئەم داواکاریەی سنووردار کرد. چاوەڕوان بە و دووبارە هەوڵبدە.",
+    "connectionConflict": "پەیوەندی GitHubـت گۆڕا. دۆخەکەی نوێ بکەرەوە و دووبارە هەوڵبدە.",
+    "anotherAccount": "ئەم هەژماری GitHub پەیوەست کراوە بە هەژمارێکی دیکەی Kilo.",
+    "disconnectFirst": "پێش پەیوەستکردنی هەژمارێکی دیکە، هەژماری GitHubی ئێستا بپچڕێنە.",
+    "tokenFailed": "GitHub نەتوانی ئەم تۆکنە پشتڕاست بکاتەوە. دووبارە هەوڵبدە."
   }
 }

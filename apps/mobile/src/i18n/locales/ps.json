@@ -5668,5 +5668,34 @@
       "disconnectAll": "ټول پرې کړئ",
       "sessions": "SSH سیشنونه"
     }
+  },
+  "githubIdentity": {
+    "title": "د GitHub هویت",
+    "entrySubtitle": "خپل شخصي GitHub حساب مدیریت کړئ",
+    "description": "خپل شخصي GitHub هویت د هغو وړ Cloud Agent کړنو لپاره وکاروئ چې Kilo GitHub App پکې ریپوزیټري ته لاسرسی لري.",
+    "connectFailed": "د GitHub اړیکه پیل نشوه. د هغې حالت بیا بار کړئ او بیا هڅه وکړئ.",
+    "connectOpenFailed": "د GitHub ننوتنه خلاصه نشوه.",
+    "disconnectedToast": "د GitHub هویت قطع شو",
+    "connectedToast": "د GitHub هویت وصل شو",
+    "disconnectFailed": "د GitHub قطع کول ناکام شو. د هغې حالت بیا بار کړئ او بیا هڅه وکړئ.",
+    "providedTokenExpires": "ورکړل شوی ټوکن · په {{date}} کې پای ته رسیږي",
+    "providedTokenNoExpiry": "ورکړل شوی ټوکن · د پای نېټه نامعلومه ده",
+    "providedTokenNote": "Kilo نشي کولی ورکړل شوی ټوکن تازه کړي. کله چې پای ته ورسیږي، بدل یې کړئ. قطع کول د Kilo ذخیره شوې کاپي حذف کوي.",
+    "revokedNotice": "ستاسو د GitHub اعتبارنامه نوره معتبره نه ده. ټوکن بدل کړئ یا د GitHub له لارې بیا وصل شئ.",
+    "provideToken": "یو ټوکن وړاندې کړئ",
+    "replaceToken": "ټوکن بدل کړئ",
+    "tokenLabel": "شخصي لاسرسي ټوکن یا OAuth لاسرسي ټوکن",
+    "tokenHelp": "Kilo ستاسو د GitHub هویت تاییدوي. شته کړنې د ټوکن د اجازتونو پورې اړه لري.",
+    "connectToken": "ټوکن وصل کړئ",
+    "disconnectConfirmTitle": "خپل GitHub هویت قطع کړئ؟",
+    "disconnectConfirmAppMessage": "Kilo به ستاسو د حساب لپاره د خپل GitHub App اجازه لغوه کړي.",
+    "disconnectConfirmProvidedMessage": "Kilo به خپل ذخیره شوی ټوکن لرې کړي. د اصلي ټوکن د لغوه کولو لپاره، د هغه صادروونکی وکاروئ.",
+    "tokenInvalid": "GitHub دا ټوکن رد کړ. ټوکن وګورئ او بیا هڅه وکړئ.",
+    "tokenRequestInvalid": "شخصي لاسرسي ټوکن یا OAuth لاسرسي ټوکن پرته له تشو ځایونو ولیکئ.",
+    "tokenRateLimited": "GitHub دا غوښتنه محدوده کړه. انتظار وکړئ او بیا هڅه وکړئ.",
+    "connectionConflict": "ستاسو د GitHub اړیکه بدله شوه. د هغې حالت بیا بار کړئ او بیا هڅه وکړئ.",
+    "anotherAccount": "دا GitHub حساب له بل Kilo حساب سره وصل دی.",
+    "disconnectFirst": "د بل حساب د وصلولو دمخه اوسنی GitHub حساب قطع کړئ.",
+    "tokenFailed": "GitHub نشو کولی دا ټوکن تایید کړي. بیا هڅه وکړئ."
   }
 }

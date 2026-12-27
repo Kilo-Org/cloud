@@ -5668,5 +5668,34 @@
       "disconnectAll": "Ngắt kết nối tất cả",
       "sessions": "Phiên SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Danh tính GitHub",
+    "entrySubtitle": "Quản lý tài khoản GitHub cá nhân của bạn",
+    "description": "Sử dụng danh tính GitHub cá nhân của bạn cho các hành động Cloud Agent đủ điều kiện khi Kilo GitHub App có quyền truy cập kho lưu trữ.",
+    "connectFailed": "Không thể bắt đầu kết nối GitHub. Tải lại trạng thái và thử lại.",
+    "connectOpenFailed": "Không thể mở trang đăng nhập GitHub.",
+    "disconnectedToast": "Đã ngắt kết nối danh tính GitHub",
+    "connectedToast": "Đã kết nối danh tính GitHub",
+    "disconnectFailed": "Ngắt kết nối GitHub không thành công. Tải lại trạng thái và thử lại.",
+    "providedTokenExpires": "Token được cung cấp · Hết hạn {{date}}",
+    "providedTokenNoExpiry": "Token được cung cấp · Không rõ ngày hết hạn",
+    "providedTokenNote": "Kilo không thể làm mới token được cung cấp. Hãy thay thế token khi nó hết hạn. Ngắt kết nối sẽ xóa bản sao đã lưu của Kilo.",
+    "revokedNotice": "Thông tin xác thực GitHub của bạn không còn hợp lệ. Hãy thay thế token hoặc kết nối lại qua GitHub.",
+    "provideToken": "Cung cấp token",
+    "replaceToken": "Thay thế token",
+    "tokenLabel": "Token truy cập cá nhân hoặc token truy cập OAuth",
+    "tokenHelp": "Kilo kiểm tra danh tính GitHub của bạn. Các hành động khả dụng phụ thuộc vào quyền của token.",
+    "connectToken": "Kết nối token",
+    "disconnectConfirmTitle": "Ngắt kết nối danh tính GitHub của bạn?",
+    "disconnectConfirmAppMessage": "Kilo sẽ thu hồi ủy quyền GitHub App của mình cho tài khoản của bạn.",
+    "disconnectConfirmProvidedMessage": "Kilo sẽ xóa token đã lưu của mình. Để thu hồi token gốc, hãy sử dụng bên phát hành token.",
+    "tokenInvalid": "GitHub đã từ chối token này. Hãy kiểm tra token và thử lại.",
+    "tokenRequestInvalid": "Nhập token truy cập cá nhân hoặc token truy cập OAuth không có khoảng trắng.",
+    "tokenRateLimited": "GitHub đã giới hạn yêu cầu này. Hãy chờ và thử lại.",
+    "connectionConflict": "Kết nối GitHub của bạn đã thay đổi. Tải lại trạng thái và thử lại.",
+    "anotherAccount": "Tài khoản GitHub này đã được kết nối với một tài khoản Kilo khác.",
+    "disconnectFirst": "Hãy ngắt kết nối tài khoản GitHub hiện tại trước khi kết nối tài khoản khác.",
+    "tokenFailed": "GitHub không thể xác thực token này. Hãy thử lại."
   }
 }

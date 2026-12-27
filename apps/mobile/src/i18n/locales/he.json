@@ -5762,5 +5762,34 @@
       "disconnectAll": "התנתקות מהכול",
       "sessions": "סשנים של SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "זהות GitHub",
+    "entrySubtitle": "נהל את חשבון GitHub האישי שלך",
+    "description": "השתמש בזהות GitHub האישית שלך לפעולות זכאיות של Cloud Agent שבהן לאפליקציית GitHub של Kilo יש גישה למאגרים.",
+    "connectFailed": "לא ניתן היה להתחיל את החיבור ל-GitHub. טען מחדש את הסטטוס ונסה שוב.",
+    "connectOpenFailed": "לא ניתן היה לפתוח את ההתחברות ל-GitHub.",
+    "disconnectedToast": "זהות GitHub נותקה",
+    "connectedToast": "זהות GitHub חוברה",
+    "disconnectFailed": "ניתוק GitHub נכשל. טען מחדש את הסטטוס ונסה שוב.",
+    "providedTokenExpires": "טוקן שסופק · תוקף עד {{date}}",
+    "providedTokenNoExpiry": "טוקן שסופק · תוקף לא ידוע",
+    "providedTokenNote": "Kilo לא יכול לרענן טוקן שסופק. החלף אותו כשפג תוקפו. ניתוק מסיר את העותק השמור של Kilo.",
+    "revokedNotice": "פרטי ההזדהות שלך ב-GitHub אינם תקפים עוד. החלף את הטוקן או התחבר מחדש דרך GitHub.",
+    "provideToken": "ספק טוקן",
+    "replaceToken": "החלף טוקן",
+    "tokenLabel": "טוקן גישה אישי או טוקן גישה של OAuth",
+    "tokenHelp": "Kilo בודק את זהות ה-GitHub שלך. הפעולות הזמינות תלויות בהרשאות הטוקן.",
+    "connectToken": "חבר טוקן",
+    "disconnectConfirmTitle": "לנתק את זהות ה-GitHub שלך?",
+    "disconnectConfirmAppMessage": "Kilo יבטל את ההרשאה של אפליקציית GitHub שלו עבור חשבונך.",
+    "disconnectConfirmProvidedMessage": "Kilo יסיר את הטוקן השמור שלו. כדי לבטל את הטוקן המקורי, השתמש במנפיק שלו.",
+    "tokenInvalid": "GitHub דחה את הטוקן הזה. בדוק את הטוקן ונסה שוב.",
+    "tokenRequestInvalid": "הזן טוקן גישה אישי או טוקן גישה של OAuth ללא רווחים.",
+    "tokenRateLimited": "GitHub הגביל את הבקשה הזו. המתן ונסה שוב.",
+    "connectionConflict": "החיבור שלך ל-GitHub השתנה. טען מחדש את הסטטוס ונסה שוב.",
+    "anotherAccount": "חשבון GitHub הזה מחובר לחשבון Kilo אחר.",
+    "disconnectFirst": "נתק את חשבון GitHub הנוכחי לפני חיבור חשבון אחר.",
+    "tokenFailed": "GitHub לא הצליח לאמת את הטוקן הזה. נסה שוב."
   }
 }

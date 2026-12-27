@@ -5581,5 +5581,34 @@
       "disconnectAll": "全部中斷連線",
       "sessions": "SSH 工作階段"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub 身分",
+    "entrySubtitle": "管理您的個人 GitHub 帳號",
+    "description": "在 Kilo GitHub App 具有儲存庫存取權限的情況下，使用您的個人 GitHub 身分執行符合資格的 Cloud Agent 動作。",
+    "connectFailed": "無法啟動 GitHub 連線。請重新載入其狀態並再試一次。",
+    "connectOpenFailed": "無法開啟 GitHub 登入。",
+    "disconnectedToast": "GitHub 身分已中斷連線",
+    "connectedToast": "GitHub 身分已連線",
+    "disconnectFailed": "GitHub 中斷連線失敗。請重新載入其狀態並再試一次。",
+    "providedTokenExpires": "提供的權杖 · 到期日 {{date}}",
+    "providedTokenNoExpiry": "提供的權杖 · 到期時間不明",
+    "providedTokenNote": "Kilo 無法更新提供的權杖。請在權杖到期時予以更換。中斷連線會移除 Kilo 儲存的副本。",
+    "revokedNotice": "您的 GitHub 認證已失效。請更換權杖，或透過 GitHub 重新連線。",
+    "provideToken": "提供權杖",
+    "replaceToken": "更換權杖",
+    "tokenLabel": "個人存取權杖或 OAuth 存取權杖",
+    "tokenHelp": "Kilo 會檢查您的 GitHub 身分。可用的動作取決於權杖的權限。",
+    "connectToken": "連線權杖",
+    "disconnectConfirmTitle": "要中斷您的 GitHub 身分連線嗎？",
+    "disconnectConfirmAppMessage": "Kilo 會撤銷其對您帳號的 GitHub App 授權。",
+    "disconnectConfirmProvidedMessage": "Kilo 會移除其儲存的權杖。若要撤銷原始權杖，請使用其簽發者。",
+    "tokenInvalid": "GitHub 拒絕了此權杖。請檢查權杖並再試一次。",
+    "tokenRequestInvalid": "請輸入不含空格的個人存取權杖或 OAuth 存取權杖。",
+    "tokenRateLimited": "GitHub 限制了此要求。請稍候片刻並再試一次。",
+    "connectionConflict": "您的 GitHub 連線已變更。請重新載入其狀態並再試一次。",
+    "anotherAccount": "此 GitHub 帳號已連線至另一個 Kilo 帳號。",
+    "disconnectFirst": "請先中斷目前 GitHub 帳號的連線，再連線其他帳號。",
+    "tokenFailed": "GitHub 無法驗證此權杖。請再試一次。"
   }
 }

@@ -5668,5 +5668,34 @@
       "disconnectAll": "Katkaise kaikki yhteydet",
       "sessions": "SSH-istunnot"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub-identiteetti",
+    "entrySubtitle": "Hallinnoi henkilökohtaista GitHub-tiliäsi",
+    "description": "Käytä henkilökohtaista GitHub-identiteettiäsi kelvollisiin Cloud Agent -toimintoihin, joissa Kilo GitHub App -sovelluksella on pääsy repositorioon.",
+    "connectFailed": "GitHub-yhteyttä ei voitu aloittaa. Lataa sen tila uudelleen ja yritä uudelleen.",
+    "connectOpenFailed": "GitHub-kirjautumista ei voitu avata.",
+    "disconnectedToast": "GitHub-identiteetti irrotettu",
+    "connectedToast": "GitHub-identiteetti yhdistetty",
+    "disconnectFailed": "GitHub-yhteyden katkaisu epäonnistui. Lataa sen tila uudelleen ja yritä uudelleen.",
+    "providedTokenExpires": "Annettu token · Vanhenee {{date}}",
+    "providedTokenNoExpiry": "Annettu token · Vanhenemisaika tuntematon",
+    "providedTokenNote": "Kilo ei voi päivittää annettua tokenia. Vaihda se, kun se vanhenee. Irrottaminen poistaa Kilon tallentaman kopion.",
+    "revokedNotice": "GitHub-tunnuksesi ei ole enää voimassa. Vaihda token tai yhdistä uudelleen GitHubin kautta.",
+    "provideToken": "Anna token",
+    "replaceToken": "Vaihda token",
+    "tokenLabel": "Henkilökohtainen käyttöoikeustoken tai OAuth-käyttöoikeustoken",
+    "tokenHelp": "Kilo tarkistaa GitHub-identiteettisi. Käytettävissä olevat toiminnot riippuvat tokenin käyttöoikeuksista.",
+    "connectToken": "Yhdistä token",
+    "disconnectConfirmTitle": "Irrotetaanko GitHub-identiteettisi?",
+    "disconnectConfirmAppMessage": "Kilo peruu GitHub App -valtuutuksen tililläsi.",
+    "disconnectConfirmProvidedMessage": "Kilo poistaa tallentamansa tokenin. Voit perua alkuperäisen tokenin sen myöntäjän kautta.",
+    "tokenInvalid": "GitHub hylkäsi tämän tokenin. Tarkista token ja yritä uudelleen.",
+    "tokenRequestInvalid": "Anna henkilökohtainen käyttöoikeustoken tai OAuth-käyttöoikeustoken ilman välilyöntejä.",
+    "tokenRateLimited": "GitHub rajoitti tätä pyyntöä. Odota ja yritä uudelleen.",
+    "connectionConflict": "GitHub-yhteytesi muuttui. Lataa sen tila uudelleen ja yritä uudelleen.",
+    "anotherAccount": "Tämä GitHub-tili on yhdistetty toiseen Kilo-tiliin.",
+    "disconnectFirst": "Irrota nykyinen GitHub-tili ennen kuin yhdistät toisen tilin.",
+    "tokenFailed": "GitHub ei voinut vahvistaa tätä tokenia. Yritä uudelleen."
   }
 }

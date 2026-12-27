@@ -5580,5 +5580,34 @@
       "disconnectAll": "全部断开",
       "sessions": "SSH 会话"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub 身份",
+    "entrySubtitle": "管理你的个人 GitHub 账户",
+    "description": "在 Kilo GitHub App 拥有仓库访问权限时，使用你的个人 GitHub 身份执行符合条件的 Cloud Agent 操作。",
+    "connectFailed": "GitHub 连接无法启动。请重新加载其状态后重试。",
+    "connectOpenFailed": "无法打开 GitHub 登录。",
+    "disconnectedToast": "GitHub 身份已断开连接",
+    "connectedToast": "GitHub 身份已连接",
+    "disconnectFailed": "GitHub 断开连接失败。请重新加载其状态后重试。",
+    "providedTokenExpires": "提供的令牌 · 有效期至 {{date}}",
+    "providedTokenNoExpiry": "提供的令牌 · 到期时间未知",
+    "providedTokenNote": "Kilo 无法刷新提供的令牌。令牌过期后请更换。断开连接会移除 Kilo 存储的副本。",
+    "revokedNotice": "你的 GitHub 凭据已失效。请更换令牌或通过 GitHub 重新连接。",
+    "provideToken": "提供令牌",
+    "replaceToken": "更换令牌",
+    "tokenLabel": "个人访问令牌或 OAuth 访问令牌",
+    "tokenHelp": "Kilo 会验证你的 GitHub 身份。可用操作取决于令牌的权限。",
+    "connectToken": "连接令牌",
+    "disconnectConfirmTitle": "断开你的 GitHub 身份连接？",
+    "disconnectConfirmAppMessage": "Kilo 将撤销针对你账户的 GitHub App 授权。",
+    "disconnectConfirmProvidedMessage": "Kilo 将移除其存储的令牌。如需撤销原始令牌，请使用其签发方。",
+    "tokenInvalid": "GitHub 拒绝了这个令牌。请检查令牌后重试。",
+    "tokenRequestInvalid": "请输入不含空格的个人访问令牌或 OAuth 访问令牌。",
+    "tokenRateLimited": "GitHub 限制了此请求。请稍候后重试。",
+    "connectionConflict": "你的 GitHub 连接已发生变化。请重新加载其状态后重试。",
+    "anotherAccount": "此 GitHub 账户已连接到另一个 Kilo 账户。",
+    "disconnectFirst": "请先断开当前 GitHub 账户的连接，然后再连接其他账户。",
+    "tokenFailed": "GitHub 无法验证此令牌。请重试。"
   }
 }

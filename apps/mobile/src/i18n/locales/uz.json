@@ -5668,5 +5668,34 @@
       "disconnectAll": "Barchasini uzish",
       "sessions": "SSH sessiyalari"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub identifikatsiyasi",
+    "entrySubtitle": "Shaxsiy GitHub hisobingizni boshqaring",
+    "description": "Kilo GitHub App repozitoriyga kirish huquqiga ega bo‘lgan hollarda mos Cloud Agent amallari uchun shaxsiy GitHub identifikatsiyangizdan foydalaning.",
+    "connectFailed": "GitHub ulanishini boshlab bo‘lmadi. Holatini qayta yuklab, qayta urinib ko‘ring.",
+    "connectOpenFailed": "GitHub’ga kirishni ochib bo‘lmadi.",
+    "disconnectedToast": "GitHub identifikatsiyasi uzildi",
+    "connectedToast": "GitHub identifikatsiyasi ulandi",
+    "disconnectFailed": "GitHub uzilishi amalga oshmadi. Holatini qayta yuklab, qayta urinib ko‘ring.",
+    "providedTokenExpires": "Taqdim etilgan token · {{date}} da tugaydi",
+    "providedTokenNoExpiry": "Taqdim etilgan token · Muddati noma’lum",
+    "providedTokenNote": "Kilo taqdim etilgan tokenni yangilay olmaydi. Muddati tugaganda uni almashtiring. Uzish Kilo saqlagan nusxani o‘chiradi.",
+    "revokedNotice": "GitHub kredensialingiz endi amal qilmaydi. Tokenni almashtiring yoki GitHub orqali qayta ulaning.",
+    "provideToken": "Token taqdim eting",
+    "replaceToken": "Tokenni almashtirish",
+    "tokenLabel": "Shaxsiy kirish tokeni yoki OAuth kirish tokeni",
+    "tokenHelp": "Kilo GitHub identifikatsiyangizni tekshiradi. Mavjud amallar tokenning ruxsatlariga bog‘liq.",
+    "connectToken": "Tokenni ulash",
+    "disconnectConfirmTitle": "GitHub identifikatsiyangizni uzishni istaysizmi?",
+    "disconnectConfirmAppMessage": "Kilo hisobingiz uchun GitHub App avtorizatsiyasini bekor qiladi.",
+    "disconnectConfirmProvidedMessage": "Kilo saqlangan tokenni o‘chiradi. Asl tokenni bekor qilish uchun uning chiqaruvchisidan foydalaning.",
+    "tokenInvalid": "GitHub bu tokenni rad etdi. Tokenni tekshirib, qayta urinib ko‘ring.",
+    "tokenRequestInvalid": "Shaxsiy kirish tokeni yoki OAuth kirish tokenini bo‘sh joysiz kiriting.",
+    "tokenRateLimited": "GitHub bu so‘rovni chekladi. Kuting va qayta urinib ko‘ring.",
+    "connectionConflict": "GitHub ulanishingiz o‘zgardi. Holatini qayta yuklab, qayta urinib ko‘ring.",
+    "anotherAccount": "Bu GitHub hisobi boshqa Kilo hisobiga ulangan.",
+    "disconnectFirst": "Boshqa hisobni ulashdan oldin joriy GitHub hisobini uzing.",
+    "tokenFailed": "GitHub bu tokenni tasdiqlay olmadi. Qayta urinib ko‘ring."
   }
 }

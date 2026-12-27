@@ -5669,5 +5669,34 @@
       "disconnectAll": "सभी डिस्कनेक्ट करें",
       "sessions": "SSH सत्र"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub पहचान",
+    "entrySubtitle": "अपना व्यक्तिगत GitHub खाता प्रबंधित करें",
+    "description": "जहाँ Kilo GitHub App के पास रिपॉज़िटरी एक्सेस है, वहाँ योग्य Cloud Agent क्रियाओं के लिए अपनी व्यक्तिगत GitHub पहचान का उपयोग करें।",
+    "connectFailed": "GitHub कनेक्शन शुरू नहीं हो सका। इसकी स्थिति पुनः लोड करें और फिर प्रयास करें।",
+    "connectOpenFailed": "GitHub साइन-इन खोल नहीं सका।",
+    "disconnectedToast": "GitHub पहचान डिस्कनेक्ट हो गई",
+    "connectedToast": "GitHub पहचान कनेक्ट हो गई",
+    "disconnectFailed": "GitHub डिस्कनेक्ट विफल रहा। इसकी स्थिति पुनः लोड करें और फिर प्रयास करें।",
+    "providedTokenExpires": "प्रदान किया गया टोकन · {{date}} को समाप्त होगा",
+    "providedTokenNoExpiry": "प्रदान किया गया टोकन · समाप्ति अज्ञात",
+    "providedTokenNote": "Kilo प्रदान किया गया टोकन रीफ़्रेश नहीं कर सकता। इसकी समाप्ति होने पर इसे बदलें। डिस्कनेक्ट करने से Kilo की संग्रहीत प्रति हट जाती है।",
+    "revokedNotice": "आपका GitHub क्रेडेंशियल अब मान्य नहीं है। टोकन बदलें या GitHub के माध्यम से पुनः कनेक्ट करें।",
+    "provideToken": "टोकन प्रदान करें",
+    "replaceToken": "टोकन बदलें",
+    "tokenLabel": "व्यक्तिगत एक्सेस टोकन या OAuth एक्सेस टोकन",
+    "tokenHelp": "Kilo आपकी GitHub पहचान की जाँच करता है। उपलब्ध क्रियाएँ टोकन की अनुमतियों पर निर्भर करती हैं।",
+    "connectToken": "टोकन कनेक्ट करें",
+    "disconnectConfirmTitle": "अपनी GitHub पहचान डिस्कनेक्ट करें?",
+    "disconnectConfirmAppMessage": "Kilo आपके खाते के लिए अपना GitHub App प्राधिकरण रद्द कर देगा।",
+    "disconnectConfirmProvidedMessage": "Kilo अपना संग्रहीत टोकन हटा देगा। मूल टोकन रद्द करने के लिए उसके जारीकर्ता का उपयोग करें।",
+    "tokenInvalid": "GitHub ने इस टोकन को अस्वीकार कर दिया। टोकन जाँचें और फिर प्रयास करें।",
+    "tokenRequestInvalid": "बिना स्पेस के व्यक्तिगत एक्सेस टोकन या OAuth एक्सेस टोकन दर्ज करें।",
+    "tokenRateLimited": "GitHub ने इस अनुरोध को सीमित कर दिया। प्रतीक्षा करें और फिर प्रयास करें।",
+    "connectionConflict": "आपका GitHub कनेक्शन बदल गया। इसकी स्थिति पुनः लोड करें और फिर प्रयास करें।",
+    "anotherAccount": "यह GitHub खाता किसी अन्य Kilo खाते से कनेक्ट है।",
+    "disconnectFirst": "दूसरा खाता कनेक्ट करने से पहले वर्तमान GitHub खाता डिस्कनेक्ट करें।",
+    "tokenFailed": "GitHub इस टोकन को मान्य नहीं कर सका। फिर प्रयास करें।"
   }
 }

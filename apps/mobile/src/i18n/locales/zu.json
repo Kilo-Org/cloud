@@ -5668,5 +5668,34 @@
       "disconnectAll": "Nqamula konke",
       "sessions": "Amaseshini e-SSH"
     }
+  },
+  "githubIdentity": {
+    "title": "Isazisi se-GitHub",
+    "entrySubtitle": "Phatha i-akhawunti yakho yomuntu siqu ye-GitHub",
+    "description": "Sebenzisa isazisi sakho se-GitHub ukuze uthole izenzo ezifanelekile ze-Cloud Agent lapho i-Kilo GitHub App inokufinyelela khona kuma-repository.",
+    "connectFailed": "Ukuxhumana ne-GitHub akukwazanga ukuqala. Layisha kabusha isimo sokuxhumana bese uzama futhi.",
+    "connectOpenFailed": "Akukwazanga ukuvula ukungena kwe-GitHub.",
+    "disconnectedToast": "Isazisi se-GitHub sinqanyuliwe",
+    "connectedToast": "Isazisi se-GitHub sixhunyiwe",
+    "disconnectFailed": "Ukunqanyula i-GitHub kuhlulekile. Layisha kabusha isimo sokuxhumana bese uzama futhi.",
+    "providedTokenExpires": "Ithokheni enikeziwe · Iphela {{date}}",
+    "providedTokenNoExpiry": "Ithokheni enikeziwe · Ukuphela akwaziwa",
+    "providedTokenNote": "I-Kilo ayikwazi ukuvuselela ithokheni enikeziwe. Yishintshe lapho iphela. Ukunqanyula kususa ikhophi egciniwe ye-Kilo.",
+    "revokedNotice": "Isiqinisekiso sakho se-GitHub asisasebenzi. Shintsha ithokheni noma uxhume kabusha nge-GitHub.",
+    "provideToken": "Nikeza ithokheni",
+    "replaceToken": "Shintsha ithokheni",
+    "tokenLabel": "Ithokheni yokufinyelela yomuntu siqu noma ithokheni yokufinyelela ye-OAuth",
+    "tokenHelp": "I-Kilo ihlola isazisi sakho se-GitHub. Izenzo ezitholakalayo zincike ezimvumweni zethokheni.",
+    "connectToken": "Xhuma ithokheni",
+    "disconnectConfirmTitle": "Unqanyule isazisi sakho se-GitHub?",
+    "disconnectConfirmAppMessage": "I-Kilo izohoxisa ugunyazwa lwayo lwe-GitHub App kwi-akhawunti yakho.",
+    "disconnectConfirmProvidedMessage": "I-Kilo izosusa ithokheni yayo egciniwe. Ukuze uhoxise ithokheni yasekuqaleni, sebenzisa umkhiphi wayo.",
+    "tokenInvalid": "I-GitHub yalahla leli thokheni. Hlola ithokheni bese uzama futhi.",
+    "tokenRequestInvalid": "Faka ithokheni yokufinyelela yomuntu siqu noma ithokheni yokufinyelela ye-OAuth ngaphandle kwezikhala.",
+    "tokenRateLimited": "I-GitHub ikhawulele lesi sicelo. Linda bese uzama futhi.",
+    "connectionConflict": "Ukuxhumana kwakho ne-GitHub kushintshile. Layisha kabusha isimo sokuxhumana bese uzama futhi.",
+    "anotherAccount": "Le akhawunti ye-GitHub ixhunywe kwenye i-akhawunti ye-Kilo.",
+    "disconnectFirst": "Nqanyula i-akhawunti ye-GitHub yamanje ngaphambi kokuxhuma enye i-akhawunti.",
+    "tokenFailed": "I-GitHub ayikwazanga ukuqinisekisa leli thokheni. Zama futhi."
   }
 }

@@ -5668,5 +5668,34 @@
       "disconnectAll": "Deskonektatu guztiak",
       "sessions": "SSH saioak"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub identitatea",
+    "entrySubtitle": "Kudeatu zure GitHub kontu pertsonala",
+    "description": "Erabili zure GitHub identitate pertsonala hautagarriak diren Cloud Agent ekintzetarako, Kilo GitHub App-ak biltegi-sarbidea duen tokietan.",
+    "connectFailed": "Ezin izan da GitHub konexioa hasi. Birkargatu haren egoera eta saiatu berriro.",
+    "connectOpenFailed": "Ezin izan da GitHub saio-hasiera ireki.",
+    "disconnectedToast": "GitHub identitatea deskonektatu da",
+    "connectedToast": "GitHub identitatea konektatu da",
+    "disconnectFailed": "GitHub deskonexioak huts egin du. Birkargatu haren egoera eta saiatu berriro.",
+    "providedTokenExpires": "Emandako tokena · {{date}} iraungiko da",
+    "providedTokenNoExpiry": "Emandako tokena · Iraungipena ezezaguna",
+    "providedTokenNote": "Kilok ezin du emandako tokena berritu. Ordezkatu iraungitzen denean. Deskonektatzeak Kilok gordetako kopia kentzen du.",
+    "revokedNotice": "Zure GitHub kredentziala dagoeneko ez da baliozkoa. Ordezkatu tokena edo konektatu berriro GitHub bidez.",
+    "provideToken": "Eman token bat",
+    "replaceToken": "Ordezkatu tokena",
+    "tokenLabel": "Sarbide-token pertsonala edo OAuth sarbide-tokena",
+    "tokenHelp": "Kilok zure GitHub identitatea egiaztatzen du. Ekintza erabilgarriak tokenaren baimenen araberakoak dira.",
+    "connectToken": "Konektatu tokena",
+    "disconnectConfirmTitle": "Deskonektatu zure GitHub identitatea?",
+    "disconnectConfirmAppMessage": "Kilok zure konturako GitHub App baimena baliogabetuko du.",
+    "disconnectConfirmProvidedMessage": "Kilok gordetako tokena kenduko du. Jatorrizko tokena baliogabetzeko, erabili haren jaulkitzailea.",
+    "tokenInvalid": "GitHubek token hau baztertu du. Egiaztatu tokena eta saiatu berriro.",
+    "tokenRequestInvalid": "Sartu sarbide-token pertsonal bat edo OAuth sarbide-token bat espaziorik gabe.",
+    "tokenRateLimited": "GitHubek eskaera hau mugatu du. Itxaron eta saiatu berriro.",
+    "connectionConflict": "Zure GitHub konexioa aldatu da. Birkargatu haren egoera eta saiatu berriro.",
+    "anotherAccount": "GitHub kontu hau beste Kilo kontu batera konektatuta dago.",
+    "disconnectFirst": "Deskonektatu uneko GitHub kontua beste kontu bat konektatu aurretik.",
+    "tokenFailed": "GitHubek ezin izan du token hau balioztatu. Saiatu berriro."
   }
 }

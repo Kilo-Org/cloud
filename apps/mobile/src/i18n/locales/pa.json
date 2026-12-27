@@ -5668,5 +5668,34 @@
       "disconnectAll": "ਸਾਰੇ ਡਿਸਕਨੈਕਟ ਕਰੋ",
       "sessions": "SSH ਸੈਸ਼ਨ"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub ਪਛਾਣ",
+    "entrySubtitle": "ਆਪਣੇ ਨਿੱਜੀ GitHub ਖਾਤੇ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰੋ",
+    "description": "ਯੋਗ Cloud Agent ਕਾਰਵਾਈਆਂ ਲਈ ਆਪਣੀ ਨਿੱਜੀ GitHub ਪਛਾਣ ਵਰਤੋ, ਜਿੱਥੇ Kilo GitHub ਐਪ ਕੋਲ ਰਿਪੋਜ਼ਟਰੀ ਪਹੁੰਚ ਹੈ।",
+    "connectFailed": "GitHub ਕਨੈਕਸ਼ਨ ਸ਼ੁਰੂ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਇਸਦੀ ਸਥਿਤੀ ਮੁੜ ਲੋਡ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "connectOpenFailed": "GitHub ਸਾਈਨ-ਇਨ ਨਹੀਂ ਖੋਲ੍ਹ ਸਕਿਆ।",
+    "disconnectedToast": "GitHub ਪਛਾਣ ਡਿਸਕਨੈਕਟ ਹੋ ਗਈ",
+    "connectedToast": "GitHub ਪਛਾਣ ਜੁੜ ਗਈ",
+    "disconnectFailed": "GitHub ਡਿਸਕਨੈਕਟ ਅਸਫਲ ਰਿਹਾ। ਇਸਦੀ ਸਥਿਤੀ ਮੁੜ ਲੋਡ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "providedTokenExpires": "ਦਿੱਤਾ ਗਿਆ ਟੋਕਨ · {{date}} ਨੂੰ ਖਤਮ ਹੁੰਦਾ ਹੈ",
+    "providedTokenNoExpiry": "ਦਿੱਤਾ ਗਿਆ ਟੋਕਨ · ਮਿਆਦ ਅਗਿਆਤ",
+    "providedTokenNote": "Kilo ਦਿੱਤਾ ਗਿਆ ਟੋਕਨ ਤਾਜ਼ਾ ਨਹੀਂ ਕਰ ਸਕਦਾ। ਇਸਦੀ ਮਿਆਦ ਖਤਮ ਹੋਣ 'ਤੇ ਇਸਨੂੰ ਬਦਲੋ। ਡਿਸਕਨੈਕਟ ਕਰਨ ਨਾਲ Kilo ਦੀ ਸੰਗ੍ਰਹਿਤ ਕਾਪੀ ਹਟ ਜਾਂਦੀ ਹੈ।",
+    "revokedNotice": "ਤੁਹਾਡਾ GitHub ਪ੍ਰਮਾਣ-ਪੱਤਰ ਹੁਣ ਵੈਧ ਨਹੀਂ ਹੈ। ਟੋਕਨ ਬਦਲੋ ਜਾਂ GitHub ਰਾਹੀਂ ਦੁਬਾਰਾ ਜੁੜੋ।",
+    "provideToken": "ਟੋਕਨ ਪ੍ਰਦਾਨ ਕਰੋ",
+    "replaceToken": "ਟੋਕਨ ਬਦਲੋ",
+    "tokenLabel": "ਨਿੱਜੀ ਪਹੁੰਚ ਟੋਕਨ ਜਾਂ OAuth ਪਹੁੰਚ ਟੋਕਨ",
+    "tokenHelp": "Kilo ਤੁਹਾਡੀ GitHub ਪਛਾਣ ਦੀ ਜਾਂਚ ਕਰਦਾ ਹੈ। ਉਪਲਬਧ ਕਾਰਵਾਈਆਂ ਟੋਕਨ ਦੀਆਂ ਅਨੁਮਤੀਆਂ 'ਤੇ ਨਿਰਭਰ ਕਰਦੀਆਂ ਹਨ।",
+    "connectToken": "ਟੋਕਨ ਕਨੈਕਟ ਕਰੋ",
+    "disconnectConfirmTitle": "ਕੀ ਤੁਸੀਂ ਆਪਣੀ GitHub ਪਛਾਣ ਡਿਸਕਨੈਕਟ ਕਰਨਾ ਚਾਹੁੰਦੇ ਹੋ?",
+    "disconnectConfirmAppMessage": "Kilo ਤੁਹਾਡੇ ਖਾਤੇ ਲਈ ਆਪਣੀ GitHub ਐਪ ਅਧਿਕਾਰਤਾ ਰੱਦ ਕਰੇਗਾ।",
+    "disconnectConfirmProvidedMessage": "Kilo ਆਪਣਾ ਸੰਗ੍ਰਹਿਤ ਟੋਕਨ ਹਟਾ ਦੇਵੇਗਾ। ਮੂਲ ਟੋਕਨ ਰੱਦ ਕਰਨ ਲਈ ਇਸਦੇ ਜਾਰੀਕਰਤਾ ਦੀ ਵਰਤੋਂ ਕਰੋ।",
+    "tokenInvalid": "GitHub ਨੇ ਇਸ ਟੋਕਨ ਨੂੰ ਅਸਵੀਕਾਰ ਕੀਤਾ। ਟੋਕਨ ਦੀ ਜਾਂਚ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "tokenRequestInvalid": "ਬਿਨਾਂ ਖਾਲੀ ਥਾਂਵਾਂ ਦੇ ਨਿੱਜੀ ਪਹੁੰਚ ਟੋਕਨ ਜਾਂ OAuth ਪਹੁੰਚ ਟੋਕਨ ਦਰਜ ਕਰੋ।",
+    "tokenRateLimited": "GitHub ਨੇ ਇਸ ਬੇਨਤੀ ਨੂੰ ਸੀਮਿਤ ਕੀਤਾ। ਉਡੀਕ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "connectionConflict": "ਤੁਹਾਡਾ GitHub ਕਨੈਕਸ਼ਨ ਬਦਲ ਗਿਆ। ਇਸਦੀ ਸਥਿਤੀ ਮੁੜ ਲੋਡ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "anotherAccount": "ਇਹ GitHub ਖਾਤਾ ਕਿਸੇ ਹੋਰ Kilo ਖਾਤੇ ਨਾਲ ਜੁੜਿਆ ਹੋਇਆ ਹੈ।",
+    "disconnectFirst": "ਕੋਈ ਹੋਰ ਖਾਤਾ ਜੋੜਨ ਤੋਂ ਪਹਿਲਾਂ ਮੌਜੂਦਾ GitHub ਖਾਤਾ ਡਿਸਕਨੈਕਟ ਕਰੋ।",
+    "tokenFailed": "GitHub ਇਸ ਟੋਕਨ ਦੀ ਪੁਸ਼ਟੀ ਨਹੀਂ ਕਰ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
   }
 }

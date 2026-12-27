@@ -5668,5 +5668,34 @@
       "disconnectAll": "Alle trennen",
       "sessions": "SSH-Sitzungen"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub-Identität",
+    "entrySubtitle": "Verwalten Sie Ihr persönliches GitHub-Konto",
+    "description": "Verwenden Sie Ihre persönliche GitHub-Identität für berechtigte Cloud-Agent-Aktionen, sofern die Kilo GitHub App Repository-Zugriff hat.",
+    "connectFailed": "Die GitHub-Verbindung konnte nicht gestartet werden. Laden Sie den Status neu und versuchen Sie es erneut.",
+    "connectOpenFailed": "GitHub-Anmeldung konnte nicht geöffnet werden.",
+    "disconnectedToast": "GitHub-Identität getrennt",
+    "connectedToast": "GitHub-Identität verbunden",
+    "disconnectFailed": "GitHub-Trennung fehlgeschlagen. Laden Sie den Status neu und versuchen Sie es erneut.",
+    "providedTokenExpires": "Angegebenes Token · Läuft am {{date}} ab",
+    "providedTokenNoExpiry": "Angegebenes Token · Ablauf unbekannt",
+    "providedTokenNote": "Kilo kann ein angegebenes Token nicht aktualisieren. Ersetzen Sie es, wenn es abläuft. Durch Trennen wird die von Kilo gespeicherte Kopie entfernt.",
+    "revokedNotice": "Ihre GitHub-Zugangsdaten sind nicht mehr gültig. Ersetzen Sie das Token oder verbinden Sie sich erneut über GitHub.",
+    "provideToken": "Token angeben",
+    "replaceToken": "Token ersetzen",
+    "tokenLabel": "Persönliches Zugriffstoken oder OAuth-Zugriffstoken",
+    "tokenHelp": "Kilo prüft Ihre GitHub-Identität. Verfügbare Aktionen hängen von den Berechtigungen des Tokens ab.",
+    "connectToken": "Token verbinden",
+    "disconnectConfirmTitle": "GitHub-Identität trennen?",
+    "disconnectConfirmAppMessage": "Kilo widerruft die Autorisierung der GitHub App für Ihr Konto.",
+    "disconnectConfirmProvidedMessage": "Kilo entfernt sein gespeichertes Token. Um das ursprüngliche Token zu widerrufen, verwenden Sie dessen Aussteller.",
+    "tokenInvalid": "GitHub hat dieses Token abgelehnt. Prüfen Sie das Token und versuchen Sie es erneut.",
+    "tokenRequestInvalid": "Geben Sie ein persönliches Zugriffstoken oder OAuth-Zugriffstoken ohne Leerzeichen ein.",
+    "tokenRateLimited": "GitHub hat diese Anfrage gedrosselt. Warten Sie und versuchen Sie es erneut.",
+    "connectionConflict": "Ihre GitHub-Verbindung hat sich geändert. Laden Sie den Status neu und versuchen Sie es erneut.",
+    "anotherAccount": "Dieses GitHub-Konto ist mit einem anderen Kilo-Konto verbunden.",
+    "disconnectFirst": "Trennen Sie das aktuelle GitHub-Konto, bevor Sie ein anderes Konto verbinden.",
+    "tokenFailed": "GitHub konnte dieses Token nicht validieren. Versuchen Sie es erneut."
   }
 }

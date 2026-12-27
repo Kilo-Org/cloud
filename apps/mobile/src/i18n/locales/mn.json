@@ -5668,5 +5668,34 @@
       "disconnectAll": "Бүгдийг салгах",
       "sessions": "SSH сессүүд"
     }
+  },
+  "githubIdentity": {
+    "title": "GitHub таних мэдээлэл",
+    "entrySubtitle": "Хувийн GitHub бүртгэлээ удирдана уу",
+    "description": "Kilo GitHub App репозиторид хандах эрхтэй үед Cloud Agent-ийн зөвшөөрөгдөх үйлдлүүдэд хувийн GitHub таних мэдээллээ ашиглана уу.",
+    "connectFailed": "GitHub холболт эхэлж чадсангүй. Төлөвийг нь дахин ачаалаад дахин оролдоно уу.",
+    "connectOpenFailed": "GitHub нэвтрэх хуудсыг нээж чадсангүй.",
+    "disconnectedToast": "GitHub таних мэдээлэл салгагдлаа",
+    "connectedToast": "GitHub таних мэдээлэл холбогдлоо",
+    "disconnectFailed": "GitHub салгах үйлдэл амжилтгүй боллоо. Төлөвийг нь дахин ачаалаад дахин оролдоно уу.",
+    "providedTokenExpires": "Өгөгдсөн токен · {{date}} хугацаа дуусна",
+    "providedTokenNoExpiry": "Өгөгдсөн токен · Хугацаа тодорхойгүй",
+    "providedTokenNote": "Kilo нь өгөгдсөн токеныг шинэчилж чадахгүй. Хугацаа дуусахад түүнийг солино уу. Салгах нь Kilo-д хадгалагдсан хуулбарыг устгана.",
+    "revokedNotice": "Таны GitHub нэвтрэх мэдээлэл хүчингүй болсон. Токеныг солино уу эсвэл GitHub-аар дахин холбогдоно уу.",
+    "provideToken": "Токен өгөх",
+    "replaceToken": "Токеныг солих",
+    "tokenLabel": "Хувийн хандалтын токен эсвэл OAuth хандалтын токен",
+    "tokenHelp": "Kilo таны GitHub таних мэдээллийг шалгана. Боломжтой үйлдлүүд токены зөвшөөрлөөс хамаарна.",
+    "connectToken": "Токеныг холбох",
+    "disconnectConfirmTitle": "GitHub таних мэдээллээ салгах уу?",
+    "disconnectConfirmAppMessage": "Kilo нь таны бүртгэлийн GitHub App зөвшөөрлийг цуцлана.",
+    "disconnectConfirmProvidedMessage": "Kilo нь хадгалсан токеныг устгана. Анхны токеныг цуцлахын тулд олгогчийг нь ашиглана уу.",
+    "tokenInvalid": "GitHub энэ токеныг хүлээж аваагүй. Токеныг шалгаад дахин оролдоно уу.",
+    "tokenRequestInvalid": "Хувийн хандалтын токен эсвэл OAuth хандалтын токеныг зайгүйгээр оруулна уу.",
+    "tokenRateLimited": "GitHub энэ хүсэлтийг хязгаарласан. Хүлээгээд дахин оролдоно уу.",
+    "connectionConflict": "Таны GitHub холболт өөрчлөгдсөн. Төлөвийг нь дахин ачаалаад дахин оролдоно уу.",
+    "anotherAccount": "Энэ GitHub бүртгэл өөр Kilo бүртгэлтэй холбогдсон байна.",
+    "disconnectFirst": "Өөр бүртгэл холбохын өмнө одоогийн GitHub бүртгэлийг салгана уу.",
+    "tokenFailed": "GitHub энэ токеныг баталгаажуулж чадсангүй. Дахин оролдоно уу."
   }
 }

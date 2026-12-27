@@ -84,6 +84,7 @@ import {
   PAID_CASE_UNUSABLE_REASON,
   canonicalRequestCaseDisplayTransitionSql,
   canonicalTerminalRequestCaseValuesSql,
+  liveRequestCaseRunJoinSql,
   mutableRequestCaseDisplayGuardSql,
   platformCoverageStatements,
   recoverablePendingOutputPayloadSql,
@@ -1217,7 +1218,9 @@ export async function listPaidRequestCasePlan(
  * Rows come from this owner's request for this router and engine identity only, across all
  * repetitions (a reopen is not repetition-scoped), and only while the request is `preparing` or
  * `active`. A pair whose request cases are all terminal (`reused`, `done`, `failed`, `paused`)
- * is not waiting: it falls back to the registry row alone.
+ * is not waiting: it falls back to the registry row alone. A queued/running display row is
+ * still owed only while its canonical `benchmark_case_runs` row is missing or live, so a stale
+ * mirror never keeps an already-settled pair waiting.
  */
 export async function listPaidRequestedPairs(
   db: D1Database,
@@ -1230,15 +1233,18 @@ export async function listPaidRequestedPairs(
   }
 ): Promise<Set<string>> {
   if (input.models.length === 0) return new Set();
+  const runJoin = liveRequestCaseRunJoinSql('rq', 'case_run');
   const rows = await db
     .prepare(
       `SELECT DISTINCT rq.model, rq.variant
       FROM paid_benchmark_requests AS req
       JOIN paid_benchmark_request_cases AS rq ON rq.request_id = req.id
+      LEFT JOIN benchmark_case_runs AS case_run ON ${runJoin}
       WHERE req.owner_type = ? AND req.owner_id = ? AND req.router = ?
         AND req.engine_identity = ? AND req.status IN ('preparing', 'active')
         AND rq.model IN (SELECT value FROM json_each(?))
-        AND rq.status IN ('queued', 'running')`
+        AND rq.status IN ('queued', 'running')
+        AND (case_run.status IS NULL OR case_run.status IN ('queued', 'running'))`
     )
     .bind(
       input.ownerType === 'org' ? 'organization' : 'user',

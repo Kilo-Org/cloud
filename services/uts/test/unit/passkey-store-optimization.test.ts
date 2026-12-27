@@ -5,8 +5,10 @@ import { applyMigrations } from '../../scripts/migrator';
 import type { UtsDb } from '../../src/db/client';
 import { gatePasses } from '../../src/db/tables';
 import {
+  PASSKEY_ACCOUNT_LIMIT,
   completeSignIn,
   completeStepUp,
+  createChallenge,
   createStepUpChallengeForSession,
   liveBrowserSession,
   readAssertion,
@@ -712,7 +714,7 @@ describe('passkey registration round trips', () => {
         rp_id: null,
         user_handle: null,
         duplicate: true,
-        key_count: 20,
+        key_count: PASSKEY_ACCOUNT_LIMIT,
         existing: [],
       },
     });
@@ -730,7 +732,7 @@ describe('passkey registration round trips', () => {
         rp_id: 'app.kilo.ai',
         user_handle: USER_HANDLE,
         duplicate: true,
-        key_count: 20,
+        key_count: PASSKEY_ACCOUNT_LIMIT,
         existing: [],
       },
     });
@@ -746,7 +748,7 @@ describe('passkey registration round trips', () => {
         rp_id: 'app.kilo.ai',
         user_handle: USER_HANDLE,
         duplicate: false,
-        key_count: 20,
+        key_count: PASSKEY_ACCOUNT_LIMIT,
         existing: [],
       },
     });
@@ -756,6 +758,20 @@ describe('passkey registration round trips', () => {
     expect(
       executes(capped.statements).some(statement => statement.text.includes('with pass as'))
     ).toBe(false);
+
+    const belowCap = registrationTx({
+      pre: {
+        rp_id: 'app.kilo.ai',
+        user_handle: USER_HANDLE,
+        duplicate: false,
+        key_count: PASSKEY_ACCOUNT_LIMIT - 1,
+        existing: [],
+      },
+      saved: { gate_pass_id: null, passkey_id: null },
+    });
+    await expect(registerPasskey(belowCap.tx, registration)).resolves.toEqual({
+      outcome: 'gate_required',
+    });
 
     const noPass = registrationTx({
       pre: {
@@ -818,6 +834,57 @@ const INDEX = 'gate_passes_open_session_action_idx';
 const INDEX_QUALIFIED = `"uts"."${INDEX}"`;
 const CREATE_STATEMENT = `CREATE INDEX CONCURRENTLY "${INDEX}" ON "uts"."gate_passes" USING btree ("browser_session_id","account_id","action","passed_at") WHERE ((status = 'open'::uts.gate_pass_status) AND (browser_session_id IS NOT NULL));`;
 const MIGRATION_TAG = '0133_gate_passes_open_session_action_idx';
+
+describe('passkey account limit', () => {
+  it('matches the applied database trigger cap', async () => {
+    const migration = await migrationByTag('0030_signin_write_invariants');
+    const start = migration.sql.indexOf('CREATE FUNCTION uts.check_passkey_registration_cap()');
+    expect(start).toBeGreaterThan(-1);
+    const end = migration.sql.indexOf('$$;', start);
+    const capTrigger = migration.sql.slice(start, end);
+    expect(capTrigger).toContain(`>= ${PASSKEY_ACCOUNT_LIMIT} THEN`);
+    expect(capTrigger).toContain(
+      `an account can register at most ${PASSKEY_ACCOUNT_LIMIT} passkeys`
+    );
+    expect(PASSKEY_ACCOUNT_LIMIT).toBe(20);
+  });
+
+  it('refuses registration challenges at the account limit and allows one below', async () => {
+    const credentials = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        credentialId: Buffer.alloc(16, index + 40),
+        transports: ['internal'],
+        backupEligible: false,
+        rpId: 'app.kilo.ai',
+        userHandle: USER_HANDLE,
+      }));
+    const challengeTx = (count: number) =>
+      fakeTx({
+        onSelect: statement => {
+          if (statement.tables.includes('browser_sessions')) return [liveSessionRow()];
+          if (statement.tables.includes('passkey_credentials')) return credentials(count);
+          return [];
+        },
+      });
+    const input = {
+      ceremony: 'registration' as const,
+      challengeHash: CHALLENGE_HASH,
+      rpId: 'app.kilo.ai',
+      sessionTokenHash: TOKEN_HASH,
+      newUserHandle: USER_HANDLE,
+    };
+
+    const atLimit = challengeTx(PASSKEY_ACCOUNT_LIMIT);
+    await expect(createChallenge(atLimit.tx, input)).resolves.toEqual({
+      outcome: 'limit_reached',
+    });
+
+    const belowLimit = challengeTx(PASSKEY_ACCOUNT_LIMIT - 1);
+    await expect(createChallenge(belowLimit.tx, input)).resolves.toEqual({
+      outcome: 'gate_required',
+    });
+  });
+});
 
 describe('account passkey loader', () => {
   it('reads all account credentials once and excludes other relying parties from step-up', async () => {

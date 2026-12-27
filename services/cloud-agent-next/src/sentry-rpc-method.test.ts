@@ -232,6 +232,33 @@ class SharedDetachedErrorProbe {
   }
 }
 
+class SyncThrowingThenableProbe {
+  readonly failure = new TypeError('sync-thenable-failure');
+  thenCalls = 0;
+
+  throwsInThen(): PromiseLike<never> {
+    return {
+      then: () => {
+        this.thenCalls += 1;
+        throw this.failure;
+      },
+    };
+  }
+}
+
+class SynchronousCallbackThenableProbe {
+  readonly consumerFailure = new RangeError('consumer-callback-failure');
+
+  thenable(): { then(onFulfilled?: (value: string) => unknown): Promise<string> } {
+    return {
+      then(onFulfilled) {
+        onFulfilled?.('value');
+        return Promise.resolve('value');
+      },
+    };
+  }
+}
+
 class SyncNestedExceptionProbe {
   helper(): never {
     throw new TypeError('sync-helper-failure');
@@ -372,6 +399,55 @@ describe('Durable Object error-only method wrapper', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(error, context, 'thenable');
     expect(rpcMethodForError(error)).toBe('thenable');
+  });
+
+  it('captures synchronous custom then throws on direct and awaited use', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SyncThrowingThenableProbe.prototype, onError);
+    const probe = new SyncThrowingThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const directResult = probe.throwsInThen();
+    expect(probe.thenCalls).toBe(0);
+    expect(onError).not.toHaveBeenCalled();
+    const directError = thrownBy(() => {
+      void directResult.then(() => undefined);
+    });
+    expect(directError).toBe(probe.failure);
+    expect(probe.thenCalls).toBe(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'throwsInThen');
+    expect(rpcMethodForError(probe.failure)).toBe('throwsInThen');
+
+    onError.mockClear();
+    let awaitedError: unknown;
+    try {
+      await probe.throwsInThen();
+    } catch (error) {
+      awaitedError = error;
+    }
+    expect(awaitedError).toBe(probe.failure);
+    expect(probe.thenCalls).toBe(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'throwsInThen');
+    expect(rpcMethodForError(probe.failure)).toBe('throwsInThen');
+  });
+
+  it('does not attribute a synchronous consumer callback exception to the RPC method', () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SynchronousCallbackThenableProbe.prototype, onError);
+    const probe = new SynchronousCallbackThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.thenable();
+    const error = thrownBy(() =>
+      result.then(() => {
+        throw probe.consumerFailure;
+      })
+    );
+    expect(error).toBe(probe.consumerFailure);
+    expect(rpcMethodForError(probe.consumerFailure)).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('does not double-consume a nested lazy thenable', async () => {

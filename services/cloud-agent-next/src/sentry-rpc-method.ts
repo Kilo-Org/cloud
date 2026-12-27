@@ -410,19 +410,48 @@ function wrapTopLevelThenable(
           onFulfilled?: ((value: unknown) => unknown) | null,
           onRejected?: ((reason: unknown) => unknown) | null
         ) => {
+          let consumerCallbackError: { value: unknown } | undefined;
+          const rethrowConsumerError = (error: unknown): never => {
+            consumerCallbackError = { value: error };
+            throw error;
+          };
+          const wrappedOnFulfilled =
+            typeof onFulfilled === 'function'
+              ? (value: unknown) => {
+                  try {
+                    return onFulfilled(value);
+                  } catch (error) {
+                    return rethrowConsumerError(error);
+                  }
+                }
+              : onFulfilled;
           const wrappedOnRejected = (reason: unknown) => {
             if (!reported) {
               reported = true;
               handleFailure(onError, reason, context, rpcMethod, invocation);
             }
-            if (typeof onRejected === 'function') return onRejected(reason);
+            if (typeof onRejected === 'function') {
+              try {
+                return onRejected(reason);
+              } catch (error) {
+                return rethrowConsumerError(error);
+              }
+            }
             throw reason;
           };
-          const derived: unknown = Reflect.apply(
-            originalThen as (...args: unknown[]) => unknown,
-            target,
-            [onFulfilled, wrappedOnRejected]
-          );
+          let derived: unknown;
+          try {
+            derived = Reflect.apply(originalThen as (...args: unknown[]) => unknown, target, [
+              wrappedOnFulfilled,
+              wrappedOnRejected,
+            ]);
+          } catch (error) {
+            if (consumerCallbackError?.value !== error && !reported) {
+              reported = true;
+              handleFailure(onError, error, context, rpcMethod, invocation);
+            }
+            throw error;
+          }
           return derived;
         };
       }

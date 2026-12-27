@@ -27,6 +27,10 @@ import {
   OUTBOX_MAX_RETRY_BACKOFF_MS,
   EXPIRED_UNSETTLED_OUTCOME_CODE,
 } from '@kilocode/db/analytics-outbox';
+import {
+  MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+  WORKSPACE_SESSION_DELETE_INTENT,
+} from '@kilocode/db/operation-ledger';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -604,37 +608,182 @@ describe('analytics outbox (integration)', () => {
     expect(settledReconcile[0]?.status).toBe('failed');
     expect(settledReconcile[0]?.outcome_code).toBe(EXPIRED_UNSETTLED_OUTCOME_CODE);
     expect(untouched[0]?.status).toBe('admitted');
+
+    const secondPass = await purgeExpired(db);
+    expect(secondPass.expiredUnsettledLedgerSettled).toBe(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, expiredAdmitted.id))
+    ).toHaveLength(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, expiredReconcile.id))
+    ).toHaveLength(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, future.id))
+    ).toHaveLength(1);
   });
 
-  it('does not settle terminal ledger rows in the backstop', async () => {
+  it('purges expired terminal ledger rows across non-sandbox domains', async () => {
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + HOUR_MS).toISOString();
     const expiredAt = new Date(now.getTime() - DAY_MS).toISOString();
+    const futureExpiresAt = new Date(now.getTime() + DAY_MS).toISOString();
 
-    const [terminal] = await db
+    const [sessionCompleted, codeReviewFailed, renewalNoOp, liveSession] = await db
       .insert(operation_ledgers)
-      .values({
-        operation_key: 'already-settled',
-        domain: 'session',
-        intent: 'create',
-        kilo_user_id: 'backstop-user',
-        taxonomy: 'safe-retry',
-        status: 'completed',
-        outcome_code: 'ok',
-        settled_at: new Date(now.getTime() - HOUR_MS).toISOString(),
-        lease_expires_at: leaseExpiresAt,
-        expires_at: expiredAt,
-      })
+      .values([
+        {
+          operation_key: 'retention-session-completed',
+          domain: 'session',
+          intent: 'create',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'completed',
+          outcome_code: 'ok',
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+        {
+          operation_key: 'retention-code-review-failed',
+          domain: 'code_review',
+          intent: 'review',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'failed',
+          outcome_code: 'provider_error',
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+        {
+          operation_key: 'retention-renewal-no-op',
+          domain: 'admin_kiloclaw_stripe_renewals',
+          intent: 'renew',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'no_op',
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+        {
+          operation_key: 'retention-live-session',
+          domain: 'session',
+          intent: 'create',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'completed',
+          outcome_code: 'ok',
+          lease_expires_at: leaseExpiresAt,
+          expires_at: futureExpiresAt,
+        },
+      ])
       .returning();
-    if (!terminal) throw new Error('Ledger fixture insert failed');
+    if (!sessionCompleted || !codeReviewFailed || !renewalNoOp || !liveSession) {
+      throw new Error('Ledger fixture insert failed');
+    }
 
     const result = await purgeExpired(db);
     expect(result.expiredUnsettledLedgerSettled).toBe(0);
 
-    const [row] = await db
+    expect(
+      await db
+        .select()
+        .from(operation_ledgers)
+        .where(
+          sql`${operation_ledgers.id} IN (${sessionCompleted.id}, ${codeReviewFailed.id}, ${renewalNoOp.id})`
+        )
+    ).toEqual([]);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, liveSession.id))
+    ).toEqual([expect.objectContaining({ status: 'completed' })]);
+  });
+
+  it('retains generation-pinned session teardown rows past expiry', async () => {
+    const now = new Date();
+    const leaseExpiresAt = new Date(now.getTime() + HOUR_MS).toISOString();
+    const expiredAt = new Date(now.getTime() - DAY_MS).toISOString();
+    const fixture = {
+      domain: 'session',
+      kilo_user_id: 'retention-user',
+      taxonomy: 'safe-retry',
+      lease_expires_at: leaseExpiresAt,
+      expires_at: expiredAt,
+    };
+
+    const [
+      workspaceTeardown,
+      managedTeardown,
+      nonPinnedTeardown,
+      orgScopedTeardown,
+      nonTerminalPinnedTeardown,
+    ] = await db
+      .insert(operation_ledgers)
+      .values([
+        {
+          ...fixture,
+          operation_key: 'pinned-workspace-completed',
+          intent: WORKSPACE_SESSION_DELETE_INTENT,
+          status: 'completed',
+          outcome_code: 'ok',
+          canonical_result: { generation: 'gen-workspace' },
+        },
+        {
+          ...fixture,
+          operation_key: 'pinned-managed-failed',
+          intent: MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+          status: 'failed',
+          outcome_code: 'conflict',
+          canonical_result: { generation: null },
+        },
+        {
+          ...fixture,
+          operation_key: 'non-pinned-no-canonical',
+          intent: WORKSPACE_SESSION_DELETE_INTENT,
+          status: 'completed',
+          outcome_code: 'ok',
+          canonical_result: { kiloSessionId: 'session-1' },
+        },
+        {
+          ...fixture,
+          operation_key: 'org-scoped-teardown',
+          intent: WORKSPACE_SESSION_DELETE_INTENT,
+          organization_id: 'org-1',
+          status: 'completed',
+          outcome_code: 'ok',
+          canonical_result: { generation: 'gen-org' },
+        },
+        {
+          ...fixture,
+          operation_key: 'pinned-non-terminal',
+          intent: WORKSPACE_SESSION_DELETE_INTENT,
+          status: 'reconcile_pending',
+          canonical_result: { generation: 'gen-pending' },
+        },
+      ])
+      .returning();
+    if (
+      !workspaceTeardown ||
+      !managedTeardown ||
+      !nonPinnedTeardown ||
+      !orgScopedTeardown ||
+      !nonTerminalPinnedTeardown
+    ) {
+      throw new Error('Ledger fixture insert failed');
+    }
+
+    const result = await purgeExpired(db);
+    expect(result.expiredUnsettledLedgerSettled).toBe(0);
+
+    const remaining = await db
       .select()
       .from(operation_ledgers)
-      .where(eq(operation_ledgers.id, terminal.id));
-    expect(row?.status).toBe('completed');
+      .where(sql`${operation_ledgers.kilo_user_id} = 'retention-user'`)
+      .orderBy(operation_ledgers.operation_key);
+    expect(remaining.map(row => row.operation_key)).toEqual([
+      'pinned-managed-failed',
+      'pinned-non-terminal',
+      'pinned-workspace-completed',
+    ]);
+    expect(remaining.find(row => row.operation_key === 'pinned-non-terminal')?.status).toBe(
+      'reconcile_pending'
+    );
   });
 });

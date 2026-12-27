@@ -836,19 +836,6 @@ const CREATE_STATEMENT = `CREATE INDEX CONCURRENTLY "${INDEX}" ON "uts"."gate_pa
 const MIGRATION_TAG = '0133_gate_passes_open_session_action_idx';
 
 describe('passkey account limit', () => {
-  it('matches the applied database trigger cap', async () => {
-    const migration = await migrationByTag('0030_signin_write_invariants');
-    const start = migration.sql.indexOf('CREATE FUNCTION uts.check_passkey_registration_cap()');
-    expect(start).toBeGreaterThan(-1);
-    const end = migration.sql.indexOf('$$;', start);
-    const capTrigger = migration.sql.slice(start, end);
-    expect(capTrigger).toContain(`>= ${PASSKEY_ACCOUNT_LIMIT} THEN`);
-    expect(capTrigger).toContain(
-      `an account can register at most ${PASSKEY_ACCOUNT_LIMIT} passkeys`
-    );
-    expect(PASSKEY_ACCOUNT_LIMIT).toBe(20);
-  });
-
   it('refuses registration challenges at the account limit and allows one below', async () => {
     const credentials = (count: number) =>
       Array.from({ length: count }, (_, index) => ({

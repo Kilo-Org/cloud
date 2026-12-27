@@ -54,7 +54,7 @@ import { base64url } from '../../token/credentials';
 import { deviceBound } from './hardware';
 
 const now = sql<string>`now()`;
-/** Maximum passkeys an account may register; the database trigger enforces the same cap. */
+/** Maximum passkeys an account may register; enforced by createChallenge and registerPasskey. */
 export const PASSKEY_ACCOUNT_LIMIT = 20;
 /** The challenge lifetime in SQL. */
 const passkeyChallengeInterval = sql`make_interval(secs => ${UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS})`;

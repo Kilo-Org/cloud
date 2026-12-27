@@ -3,6 +3,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
 } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -44,6 +45,23 @@ import {
   verifyExternalOidcJwt,
   verifyExternalOidcJwtDetailed,
 } from '../../src/oidc-exchange/verify-jwt';
+
+const scopeLifetimeOverrides = vi.hoisted(() => new Map<string, number>());
+
+// Distinct per-scope lifetimes prove mintForTrustPolicies reads the shared scope registry instead
+// of keeping its own hardcoded workload OIDC maximum lifetime.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    utsScopeEntry: (scope: string) => {
+      const entry = actual.utsScopeEntry(scope);
+      if (!entry) return entry;
+      const maxLifetimeSeconds = scopeLifetimeOverrides.get(scope);
+      return maxLifetimeSeconds === undefined ? entry : { ...entry, maxLifetimeSeconds };
+    },
+  };
+});
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -3746,4 +3764,122 @@ describe('listOidcPoliciesForOrg SQL', () => {
     expect(statement.sql).toContain('order by "uts"."oidc_trust_policies"."created_at" desc');
     expect(statement.params).toEqual([orgId, 'active', botUserId]);
   });
+});
+
+describe('mintForTrustPolicies scope lifetime registry contract', () => {
+  const orgId = '11111111-1111-4111-8111-111111111111';
+  const botUserId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+  const utsIssuer = 'https://uts.kiloapps.io';
+
+  function makePolicy(issuer: string, extraClaims: Record<string, string>): StoredOidcTrustPolicy {
+    return {
+      id: 'pol-lifetime',
+      orgId,
+      botUserId,
+      name: 'pol-lifetime',
+      issuer,
+      audience: null,
+      subjectPattern: 'repo:acme/*',
+      extraClaims,
+      maxTtlSeconds: 900,
+      status: 'active',
+      createdBy: 'u1',
+      createdAt: new Date(0).toISOString(),
+      lastUsedAt: null,
+      revokedAt: null,
+    };
+  }
+
+  function fakeMintStore() {
+    const db = {
+      execute: async () => ({
+        rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: async () => [{ id: 'ok' }] }),
+        }),
+      }),
+    };
+    return {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) => fn(db),
+      transaction: async (fn: (db: unknown) => Promise<unknown>) => fn(db),
+    } as never;
+  }
+
+  async function signedToken(issuer: string, scope: string) {
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'k1';
+    publicJwk.use = 'sig';
+    const now = Math.floor(Date.now() / 1000);
+    const input = `${jsonToBase64Url({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${jsonToBase64Url({
+      iss: issuer,
+      sub: 'repo:acme/app:main',
+      aud: utsIssuer,
+      iat: now,
+      exp: now + 300,
+      scope,
+    })}`;
+    const sig = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(input)
+    );
+    return { token: `${input}.${bytesToBase64Url(new Uint8Array(sig))}`, publicJwk };
+  }
+
+  function fetcherForJwks(issuer: string, publicJwk: JwkKey) {
+    return (async (url: string | URL | Request) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
+      }
+      return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+    }) as typeof fetch;
+  }
+
+  afterEach(() => {
+    scopeLifetimeOverrides.clear();
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+  });
+
+  it.each([
+    { scope: KILO_GATEWAY_INFERENCE_SCOPE, maxLifetimeSeconds: 420 },
+    { scope: KILO_MCP_CATALOG_READ_SCOPE, maxLifetimeSeconds: 180 },
+  ] as const)(
+    'caps token TTL at $scope registry maxLifetimeSeconds ($maxLifetimeSeconds)',
+    async ({ scope, maxLifetimeSeconds }) => {
+      scopeLifetimeOverrides.set(scope, maxLifetimeSeconds);
+      const issuer = `https://oidc-ttl-${maxLifetimeSeconds}.example.com`;
+      const { token, publicJwk } = await signedToken(issuer, scope);
+      let signedExpiresInSeconds: number | undefined;
+
+      const result = await mintForTrustPolicies({
+        store: fakeMintStore(),
+        utsIssuer,
+        environment: 'production',
+        grantType: 'token_exchange',
+        token,
+        serviceAccountId: botUserId,
+        policies: [makePolicy(issuer, { scope })],
+        verify: { requireIat: true },
+        targetScope: scope,
+        expiresIn: 900,
+        signInferenceToken: async claims => {
+          signedExpiresInSeconds = claims.expiresInSeconds;
+          return { status: 'signed', token: 'minted-jwt' };
+        },
+        isServiceAccountActive: async () => 'active',
+        fetchImpl: fetcherForJwks(issuer, publicJwk),
+      });
+
+      expect(result).toMatchObject({ ok: true, expiresIn: maxLifetimeSeconds, scope });
+      expect(signedExpiresInSeconds).toBe(maxLifetimeSeconds);
+    }
+  );
 });

@@ -478,6 +478,17 @@ function canAttemptClaimFastPath(expectedClaimToken: string | undefined): boolea
   return expectedClaimToken.trim().length > 0 && isWellFormedUnicode(expectedClaimToken);
 }
 
+const CANONICAL_LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * True when `value` is the exact lowercase hyphenated spelling PostgreSQL returns for a
+ * `uuid`. Fast transition statements hash this value into the deterministic outbox event
+ * identity, so non-canonical input must use the locked path and its stored `row.id`.
+ */
+function isCanonicalLowercaseUuid(value: string): boolean {
+  return CANONICAL_LOWERCASE_UUID.test(value);
+}
+
 function insertValuesAreSafeForSpeculativeInsert(values: NewOperationLedgerRow): boolean {
   const textValues = [
     values.operation_key,
@@ -1348,6 +1359,7 @@ async function trySettleFastPath(
   database: LedgerDatabase,
   input: SettleOperationInput
 ): Promise<SettleOperationResult | null> {
+  if (!isCanonicalLowercaseUuid(input.rowId)) return null;
   if (!isWellFormedUnicode(input.status)) return null;
   if (input.outcomeCode !== undefined && input.outcomeCode !== null) {
     if (!isWellFormedUnicode(input.outcomeCode)) return null;
@@ -1393,6 +1405,7 @@ async function tryMarkReconcilePendingFastPath(
   database: LedgerDatabase,
   input: MarkReconcilePendingInput
 ): Promise<OperationLedgerRow | null> {
+  if (!isCanonicalLowercaseUuid(input.rowId)) return null;
   if (!canAttemptClaimFastPath(input.expectedClaimToken)) return null;
   let outbox: PreparedOutboxInsert | null = null;
   if (input.outboxEvent) {

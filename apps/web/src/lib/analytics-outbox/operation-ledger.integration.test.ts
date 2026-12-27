@@ -1163,6 +1163,43 @@ describe('operation ledger (integration)', () => {
     expect(other).not.toBe(first);
   });
 
+  it('hashes the stored canonical UUID for fast-path outbox events', async () => {
+    const settleAdmitted = await admitSession('canonical-outbox-settle-user');
+    if (settleAdmitted.admission !== 'admitted') throw new Error('Expected admission');
+    const settleRowId = settleAdmitted.row.id;
+    const settleEvent = terminalSessionEvent();
+    const expectedSettleUuid = await computeEventUuid(settleRowId, settleEvent.eventName);
+
+    const settled = await settleOperation(db, {
+      rowId: `{${settleRowId.toUpperCase()}}`,
+      status: 'completed',
+      outboxEvent: settleEvent,
+    });
+    expect(settled.settled).toBe(true);
+    expect(settled.row?.id).toBe(settleRowId);
+
+    const reconcileAdmitted = await admitSession('canonical-outbox-reconcile-user');
+    if (reconcileAdmitted.admission !== 'admitted') throw new Error('Expected admission');
+    const reconcileRowId = reconcileAdmitted.row.id;
+    const reconcileEvent = terminalSessionEvent({ outcome: 'ambiguous' });
+    const expectedReconcileUuid = await computeEventUuid(
+      reconcileRowId,
+      `${reconcileEvent.eventName}:ambiguous`
+    );
+
+    const reconciled = await markReconcilePending(db, {
+      rowId: reconcileRowId.replaceAll('-', '').toUpperCase(),
+      outboxEvent: reconcileEvent,
+    });
+    expect(reconciled?.status).toBe('reconcile_pending');
+    expect(reconciled?.id).toBe(reconcileRowId);
+
+    const outboxRows = await db.select().from(analytics_event_outbox);
+    expect(outboxRows.map(row => row.event_uuid).sort()).toEqual(
+      [expectedSettleUuid, expectedReconcileUuid].sort()
+    );
+  });
+
   it('uses one statement for fresh admissions and eligible fast transitions', async () => {
     const fresh = await measureStatements(() =>
       admitOperation(db, {

@@ -1980,7 +1980,12 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
         'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
       ]) &&
       identity.callerWorkflowRefs === undefined &&
-      sameList(identity.events, ['push'])
+      sameList(identity.events, ['push', 'schedule']) &&
+      sameList(policy.secrets, [
+        'KWF_SLACK_ALERT_WEBHOOK_URL',
+        'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN',
+      ]) &&
+      sameList(policy.localOnlySecrets ?? [], ['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'])
     );
   }
   return (

@@ -517,10 +517,16 @@
       "requireRefProtected": true,
       "directWorkflow": true,
       "events": [
-        "push"
+        "push",
+        "schedule"
       ]
     },
-    "secrets": [],
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ],
+    "localOnlySecrets": [
+      "BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN"
+    ],
     "dynamic": [
       {
         "grant": "cloudflare-deploy",

@@ -221,6 +221,8 @@ test('serves the external callers keys declared in action.yml', () => {
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_APP_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
+    ['ci-deploy-bouncer', 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
+    ['ci-deploy-bouncer', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_AXIOM_TOKEN'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_INFISICAL_TOKEN'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_STRIPE_KEY'],

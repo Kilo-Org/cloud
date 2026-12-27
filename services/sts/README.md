@@ -2051,9 +2051,13 @@ identity:
   repositoryId: '<repository id>'
   repositoryOwnerId: '<owner id>'
   environment: production
+  refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main]
-  events: [push]
-secrets: []
+  requireRefProtected: true
+  directWorkflow: true
+  events: [push, schedule]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
+localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
@@ -2068,9 +2072,16 @@ dynamic:
     allowAllScripts: true # one request without a script mints for both Workers
     intendedRoutes: [] # zone route patterns the job may add or change; bouncer uses a Custom Domain
     ttlSeconds: 900 # 300 to 3600; the default is 3600
-    maxActive: 2 # unexpired tokens at once
-    maxPerHour: 12 # mint requests per hour, whatever their outcome; at most 30
+    maxActive: 2 # run attempts holding unexpired tokens
+    maxPerHour: 12 # run attempts per hour
+    maxPerRun: 2 # one mint for deployment and one for rollback
 ```
+
+Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
+require the same direct workflow on protected `main` in `production`. The health check reads
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
+`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. A GitHub rerun gets a new attempt. Retrying a
+mint within the same attempt consumes its remaining allowance, even if the mint fails.
 
 STS sends only the ids: the `account` groups apply to the account in `CF_DEPLOY_ACCOUNT_ID`, the
 `zone` groups to each listed zone. A name never authorizes and is never sent. It is Cloudflare's

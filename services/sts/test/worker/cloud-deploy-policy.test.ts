@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import {
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
@@ -8,6 +9,7 @@ import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import {
+  bundleFolder,
   policyFileProblems,
   Q71_CLOUDFLARE_DEPLOY_CARVE_OUT,
   type GithubIdentity,
@@ -754,6 +756,9 @@ dynamic:
       },
       zones: [KILOAPPS_ZONE],
       intendedRoutes: [],
+      ttlSeconds: 900,
+      maxActive: 2,
+      maxPerHour: 12,
       maxPerRun: 2,
     });
   });
@@ -782,7 +787,10 @@ dynamic:
       { jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/other.yml@refs/heads/main'] },
     ],
     ['caller workflow', { callerWorkflowRefs: [DEPLOY_WORKERS] }],
-    ['event', { events: ['push', 'workflow_dispatch'] }],
+    ['event', { events: ['push', 'schedule', 'workflow_dispatch'] }],
+    ['push only', { events: ['push'] }],
+    ['schedule only', { events: ['schedule'] }],
+    ['direct workflow', { directWorkflow: undefined }],
     [
       'workflow event override',
       {
@@ -892,10 +900,45 @@ dynamic:
   });
 });
 
-describe('deploy-workers.yml caller pins', () => {
-  it('requires a protected ref for ci-deploy-bouncer and rejects unprotected tokens', async () => {
+describe('Bouncer deployment policy', () => {
+  it('serves the shared alert webhook but never a shared Bouncer deploy query token', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+    if (!policy) throw new Error('missing Bouncer deploy policy');
+    const token = 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN';
+    const webhook = 'KWF_SLACK_ALERT_WEBHOOK_URL';
+    const path = bundleFolder(policy).path;
+    expect(path).toBe('/ci/ci-deploy-bouncer');
+    expect(policy.secrets).toEqual([webhook, token]);
+    expect(policyFileProblems({ ...policy, localOnlySecrets: [] }).join('\n')).toContain(
+      'Workers Routes Write requires zone patterns'
+    );
+    const entry = (path: string, name: string) => ({
+      path,
+      name,
+      value: `${path}:${name}`,
+      id: `${path}/${name}`,
+      version: 1,
+    });
+    const resolve = (entries: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries, refused: [] },
+        { entries: policy.secrets.map(name => entry('/shared', name)), refused: [] },
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+    expect(resolve([]).missing).toEqual([token]);
+    expect(resolve([entry(path, token)]).secrets).toMatchObject({
+      [token]: { source: 'own', value: `${path}:${token}` },
+      [webhook]: { source: 'shared', value: `/shared:${webhook}` },
+    });
+  });
+
+  it('admits only direct Bouncer push and schedule jobs on protected main in production', async () => {
     const policy = policyIndex.get('production', 'ci-deploy-bouncer');
     if (policy?.identity.kind !== 'github-oidc') throw new Error('missing Bouncer deploy policy');
+    expect(policy.identity.events).toEqual(['push', 'schedule']);
     expect(policy.identity.requireRefProtected).toBe(true);
     expect(
       policyFileProblems({
@@ -914,33 +957,51 @@ describe('deploy-workers.yml caller pins', () => {
       audience: STS_ISSUER,
       fetch: providerFetch([github]).fetch,
     });
-    const claims = (refProtected: string | null): Record<string, string> => ({
+    const claims = {
       sub: 'repo:Kilo-Org@201822503/bouncer@1395255492:environment:production',
       repository: 'Kilo-Org/bouncer',
       repository_id: '1395255492',
       repository_owner_id: '201822503',
       environment: 'production',
       ref: 'refs/heads/main',
-      ...(refProtected === null ? {} : { ref_protected: refProtected }),
-      event_name: 'push',
+      ref_protected: 'true',
+      event_name: 'schedule',
       job_workflow_ref: WORKFLOW,
       workflow_ref: WORKFLOW,
       run_id: '4242',
-    });
+    };
+    const verify = async (overrides: Partial<typeof claims>) =>
+      verifier.verify(await signToken(github, { ...claims, ...overrides }));
 
-    expect(await verifier.verify(await signToken(github, claims('true')))).toMatchObject({
-      status: 'verified',
-      workload: 'ci-deploy-bouncer',
-    });
-    for (const refProtected of ['false', null]) {
-      expect(await verifier.verify(await signToken(github, claims(refProtected)))).toMatchObject({
+    for (const event_name of ['push', 'schedule']) {
+      expect(await verify({ event_name })).toMatchObject({
+        status: 'verified',
+        workload: 'ci-deploy-bouncer',
+      });
+    }
+    for (const ref_protected of ['false', undefined]) {
+      expect(await verify({ ref_protected })).toMatchObject({
         status: 'denied',
         reason: 'identity_rejected',
         subject: { actor: 'ci-deploy-bouncer' },
       });
     }
+    const other = WORKFLOW.replace('deploy.yml', 'other.yml');
+    for (const override of [
+      { event_name: 'workflow_dispatch' },
+      { event_name: 'pull_request' },
+      { workflow_ref: other, job_workflow_ref: other },
+      { workflow_ref: other },
+      { repository: 'Kilo-Org/other', sub: claims.sub.replace('/bouncer@', '/other@') },
+      { ref: 'refs/heads/other' },
+      { environment: 'preview', sub: claims.sub.replace('production', 'preview') },
+    ]) {
+      expect(await verify(override), JSON.stringify(override)).toMatchObject({ status: 'denied' });
+    }
   });
+});
 
+describe('deploy-workers.yml caller pins', () => {
   const STS_ISSUER = 'https://sts.test';
   const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
   const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';

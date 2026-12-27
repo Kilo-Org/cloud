@@ -109,6 +109,7 @@ import {
   verifyOtpRequestState,
   type InputRequiredResult,
 } from './mrtr';
+import { AUTHENTICATOR_DIGITS, MAX_TOTP_INPUT_LENGTH, parseTotpCode } from './otp/totp';
 import {
   completeCatalogResourceArgument,
   completionCompleteParamsSchema,
@@ -608,6 +609,8 @@ const PROTECTED_TOOLS = [
         },
         otp: {
           type: 'string',
+          minLength: AUTHENTICATOR_DIGITS,
+          maxLength: MAX_TOTP_INPUT_LENGTH,
           description:
             'The current one-time code the user reads from their authenticator app for this Kilo account.',
         },
@@ -1303,20 +1306,20 @@ async function runTool(
           },
         };
       }
-      const rawOtp = elicitation.content?.['otp'];
-      if (typeof rawOtp !== 'string' || rawOtp.trim().length === 0 || rawOtp.length > 16) {
+      const otp = parseTotpCode(elicitation.content?.['otp']);
+      if (otp === null) {
         return {
           kind: 'input_required',
           result: buildOtpElicitationResult({
             path,
             requestState: mrtrContext.requestState,
-            retryMessage: `Enter a valid authenticator code to approve "${path}".`,
+            retryMessage: `Enter a valid ${AUTHENTICATOR_DIGITS}-digit authenticator code to approve "${path}".`,
           }),
         };
       }
       const claimed = await claimAndExecuteProtectedRequest({
         requestId: verifiedState.rid,
-        otp: rawOtp.trim(),
+        otp,
         auth,
         deps,
         trace,

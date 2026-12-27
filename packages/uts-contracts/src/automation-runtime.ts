@@ -9,6 +9,7 @@ import {
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   UtsReviewAttemptTargetSchema,
   UtsWorkGrantTargetSchema,
+  SecurityAttemptTargetSchema,
 } from './work-grants';
 
 export const UTS_AUTOMATION_RUNTIME_ADMISSION_PATH =
@@ -18,7 +19,6 @@ export const UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE =
 export const UTS_AUTOMATION_REQUEST_HEADER = 'x-kilo-automation-request-id';
 
 const targetSlug = /^[A-Za-z0-9_-]+$/;
-const findingAttempt = /^finding:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[0-9a-f]{64}$/;
 const subject = z.string().min(1).max(255);
 const scope = z.enum([
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
@@ -36,7 +36,7 @@ export const AutomationRuntimeSourceSchema = z
     binding.extend({
       scope: z.literal(scope.enum[UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]),
       rootGrantId: z.uuid(),
-      target: z.string().regex(findingAttempt),
+      target: z.string().refine(value => SecurityAttemptTargetSchema.safeParse(value).success),
     }),
     binding.extend({
       scope: z.enum([

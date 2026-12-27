@@ -35,7 +35,7 @@ export const UtsWorkGrantTargetSchema = z
  */
 const lowercase = (target: string) => target === target.toLowerCase();
 export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]).refine(lowercase);
-const SecurityAttemptTargetSchema = z
+export const SecurityAttemptTargetSchema = z
   .templateLiteral(['finding:', z.uuid(), ':', z.string().regex(/^[0-9a-f]{64}$/)])
   .refine(lowercase);
 export const UtsInstallationTargetSchema = z

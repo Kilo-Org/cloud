@@ -1440,4 +1440,96 @@ describe('relation privileges', () => {
     );
     expect(Number(stamped.rows[0]?.feed_seq)).toBe(before + 1);
   });
+
+  it('restricts import account updates and deletes to imported non-reserved rows', async () => {
+    const owner = await db.connectAsOwner();
+    const importer = await db.connect('uts_import');
+    const email = () => `${randomUUID()}@example.test`;
+    const insert = async (id: string, importedAt: Date | null) => {
+      const address = email();
+      await owner.query(
+        'INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, $3)',
+        [id, address, importedAt]
+      );
+      return address;
+    };
+    const policies = await owner.query<{
+      policyname: string;
+      qual: string;
+      with_check: string | null;
+    }>(
+      `SELECT policyname, qual, with_check FROM pg_policies
+       WHERE schemaname = 'uts' AND tablename = 'accounts'
+         AND policyname IN ('accounts_import_update', 'accounts_import_delete')`
+    );
+    expect(policies.rows).toHaveLength(2);
+    for (const policy of policies.rows) {
+      expect(policy.qual).toContain('imported_at IS NOT NULL');
+      expect(policy.qual).toContain("!~ '^(uts_|bot-(ci|internal)-)'");
+    }
+    const updatePolicy = policies.rows.find(row => row.policyname === 'accounts_import_update');
+    expect(updatePolicy?.with_check).toContain('imported_at IS NOT NULL');
+    expect(updatePolicy?.with_check).toContain("!~ '^(uts_|bot-(ci|internal)-)'");
+    expect(
+      policies.rows.find(row => row.policyname === 'accounts_import_delete')?.with_check
+    ).toBeNull();
+    const importedId = randomUUID();
+    await insert(importedId, new Date());
+    const protectedRows: { id: string; email: string }[] = [];
+    for (const [id, importedAt] of [
+      [`uts_${randomUUID()}`, new Date()],
+      [`bot-ci-${randomUUID()}`, new Date()],
+      [`bot-internal-${randomUUID()}`, new Date()],
+      [randomUUID(), null],
+    ] as const) {
+      protectedRows.push({ id, email: await insert(id, importedAt) });
+    }
+
+    for (const row of protectedRows) {
+      const updated = await importer.query(
+        'UPDATE uts.accounts SET primary_email = $1 WHERE id = $2',
+        [email(), row.id]
+      );
+      expect(updated.rowCount).toBe(0);
+      const deleted = await importer.query('DELETE FROM uts.accounts WHERE id = $1', [row.id]);
+      expect(deleted.rowCount).toBe(0);
+      expect(
+        (await owner.query('SELECT primary_email FROM uts.accounts WHERE id = $1', [row.id])).rows
+      ).toEqual([{ primary_email: row.email }]);
+      expect(
+        (await importer.query('SELECT id FROM uts.accounts WHERE id = $1', [row.id])).rowCount
+      ).toBe(1);
+    }
+
+    const updatedAt = new Date();
+    const updated = await importer.query('UPDATE uts.accounts SET updated_at = $1 WHERE id = $2', [
+      updatedAt,
+      importedId,
+    ]);
+    expect(updated.rowCount).toBe(1);
+    expect(
+      (await owner.query('SELECT updated_at FROM uts.accounts WHERE id = $1', [importedId])).rows
+    ).toEqual([{ updated_at: updatedAt }]);
+
+    const renameState = await sqlStateOf(() =>
+      importer.query('UPDATE uts.accounts SET id = $1 WHERE id = $2', [
+        `uts_${randomUUID()}`,
+        importedId,
+      ])
+    );
+    expect(['42501', '23514']).toContain(renameState);
+    expect(
+      await sqlStateOf(() => importer.query('DELETE FROM uts.accounts WHERE id = $1', [importedId]))
+    ).toBe('23514');
+
+    const app = await db.connect('uts_app_a');
+    const native = protectedRows[0];
+    const locked = await app.query('SELECT id FROM uts.accounts WHERE id = $1 FOR UPDATE', [
+      native.id,
+    ]);
+    expect(locked.rowCount).toBe(1);
+    expect(
+      await sqlStateOf(() => app.query('DELETE FROM uts.accounts WHERE id = $1', [native.id]))
+    ).toBe('23514');
+  });
 });

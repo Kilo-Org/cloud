@@ -1247,6 +1247,13 @@
       "when": 1800008800000,
       "tag": "0177_guard_uts_import_bot_key_keep",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1800009200000,
+      "tag": "0178_restrict_uts_import_account_rls",
+      "breakpoints": true
     }
   ]
 }

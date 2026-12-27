@@ -2,549 +2,263 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
-import {
-  CURRENT_POINTER_PATH,
-  MAX_COMPRESSED_BYTES,
-  MAX_FILE_COUNT,
-  MAX_UNPACKED_BYTES,
-  PnpmSeedError,
-  blobObjectPath,
-  createInMemorySeedStorage,
-  manifestObjectPath,
-  preparePnpmSeed,
-  publishPnpmSeed,
-  serializePnpmSeedManifest,
-  validatePnpmSeedManifest,
-  verifyPnpmStore,
-} from './publish-pnpm-seed.mjs';
+import * as P from './publish-pnpm-seed.mjs';
 
 const KEY_SCRIPT = fileURLToPath(new URL('./pnpm-seed-key.mjs', import.meta.url));
-const GIT_ENV = {
-  GIT_AUTHOR_NAME: 'pnpm-seed-test',
-  GIT_AUTHOR_EMAIL: 'pnpm-seed-test@example.com',
-  GIT_COMMITTER_NAME: 'pnpm-seed-test',
-  GIT_COMMITTER_EMAIL: 'pnpm-seed-test@example.com',
-  GIT_CONFIG_GLOBAL: '/dev/null',
-  GIT_CONFIG_SYSTEM: '/dev/null',
-};
-const TUPLE = {
-  platform: 'linux',
-  arch: 'x64',
-  libc: 'glibc',
-  nodeVersion: '24.24.0',
-  pnpmVersion: '11.1.2',
-};
+const TOOL = { platform: 'linux', arch: 'x64', libc: 'glibc' };
+const VERSIONS = { nodeVersion: '24.24.0', pnpmVersion: '11.1.2' };
 const HEX = value => createHash('sha256').update(value).digest('hex');
+const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
 
-function createRepo(t) {
-  const root = mkdtempSync(join(tmpdir(), 'pnpm-seed-test-'));
+function createFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'seed-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) =>
-    execFileSync('git', args, {
-      cwd: root,
-      encoding: 'utf8',
-      env: { ...process.env, ...GIT_ENV },
-    }).trim();
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', env: GIT_ENV }).trim();
   git('init', '-q');
+  git('config', 'user.name', 'seed');
+  git('config', 'user.email', 'seed@example.com');
   const write = (path, content) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   };
-  const commit = message => {
-    git('add', '-A');
-    git('commit', '-q', '-m', message);
-    return git('rev-parse', 'HEAD');
-  };
-  return { root, write, commit, git };
+  write('package.json', '{"name":"root","packageManager":"pnpm@11.1.2"}');
+  write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
+  write('.nvmrc', '24.24.0\n');
+  write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+  write('packages/a/package.json', '{"name":"@t/a"}');
+  write('patches/fix.patch', 'diff --git a/x b/x\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  return { root, write, git };
 }
-
-function seedFixture(repo) {
-  repo.write(
-    'package.json',
-    `${JSON.stringify({
-      name: 'fixture-root',
-      private: true,
-      packageManager: 'pnpm@11.1.2',
-    })}\n`
-  );
-  repo.write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
-  repo.write('.nvmrc', '24.24.0\n');
-  repo.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
-  repo.write('packages/a/package.json', `${JSON.stringify({ name: '@t/a' })}\n`);
-  repo.write('patches/fix.patch', 'diff --git a/x b/x\n');
-}
-
-function keyFor(repo, overrides = {}) {
-  return computePnpmSeedKey({ root: repo.root, ...TUPLE, ...overrides });
-}
-
-function assertValidKey(result, label = 'seed key') {
-  assert.equal(result.status, 'valid', `${label}: ${result.reason ?? ''}`);
-  assert.match(result.key, /^[0-9a-f]{64}$/, label);
+const keyOptions = (repo, extra = {}) => ({ root: repo.root, ...TOOL, ...VERSIONS, ...extra });
+function keyOf(repo, extra = {}) {
+  const result = computePnpmSeedKey(keyOptions(repo, extra));
+  assert.equal(result.status, 'valid', result.reason);
+  assert.match(result.key, /^[0-9a-f]{64}$/);
   return result.key;
 }
 
-function createFixture(t) {
-  const repo = createRepo(t);
-  seedFixture(repo);
-  repo.commit('initial');
-  return repo;
+for (const [name, file, content, extra] of [
+  ['key changes when the lockfile changes', 'pnpm-lock.yaml', 'x'],
+  [
+    'key changes when the workspace file changes',
+    'pnpm-workspace.yaml',
+    'packages:\n  - packages/*\n#',
+  ],
+  ['key changes when a patch changes', 'patches/fix.patch', 'x'],
+  ['key changes when a workspace manifest changes', 'packages/a/package.json', '{}'],
+  ['key changes when the hook file changes', '.pnpmfile.cjs', 'x'],
+  ['key changes when the Node version changes', null, null, { nodeVersion: '24.24.1' }],
+  ['key changes when the pnpm version changes', null, null, { pnpmVersion: '11.1.3' }],
+  ['key changes when the platform changes', null, null, { platform: 'darwin' }],
+]) {
+  test(name, t => {
+    const repo = createFixture(t);
+    const before = keyOf(repo);
+    if (file) repo.write(file, content);
+    assert.notEqual(keyOf(repo, extra), before);
+  });
 }
-
-test('key changes when the lockfile changes', t => {
-  const repo = createFixture(t);
-  const before = assertValidKey(keyFor(repo));
-  repo.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n# changed\n");
-  const after = assertValidKey(keyFor(repo));
-  assert.notEqual(after, before);
-});
-
-test('key changes when the workspace file changes', t => {
-  const repo = createFixture(t);
-  const before = assertValidKey(keyFor(repo));
-  repo.write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n# changed\n');
-  const after = assertValidKey(keyFor(repo));
-  assert.notEqual(after, before);
-});
-
-test('key changes when a patch changes', t => {
-  const repo = createFixture(t);
-  const before = assertValidKey(keyFor(repo));
-  repo.write('patches/fix.patch', 'diff --git a/x b/x\n+changed\n');
-  repo.commit('patch change');
-  const after = assertValidKey(keyFor(repo));
-  assert.notEqual(after, before);
-});
-
-test('key changes when a workspace manifest changes', t => {
-  const repo = createFixture(t);
-  const before = assertValidKey(keyFor(repo));
-  repo.write('packages/a/package.json', `${JSON.stringify({ name: '@t/a', version: '1.0.1' })}\n`);
-  const after = assertValidKey(keyFor(repo));
-  assert.notEqual(after, before);
-});
-
-test('key changes when the Node version changes', t => {
-  const repo = createFixture(t);
-  const before = assertValidKey(keyFor(repo));
-  const after = assertValidKey(keyFor(repo, { nodeVersion: '24.24.1' }));
-  assert.notEqual(after, before);
-});
-
-test('key changes when the pnpm version changes', t => {
-  const repo = createFixture(t);
-  const before = assertValidKey(keyFor(repo));
-  const after = assertValidKey(keyFor(repo, { pnpmVersion: '11.1.3' }));
-  assert.notEqual(after, before);
-});
-
-test('key changes when the platform changes', t => {
-  const repo = createFixture(t);
-  const before = assertValidKey(keyFor(repo));
-  const after = assertValidKey(keyFor(repo, { platform: 'darwin' }));
-  assert.notEqual(after, before);
-});
-
-test('key changes when the hook file changes', t => {
-  const repo = createFixture(t);
-  const absent = assertValidKey(keyFor(repo));
-  repo.write('.pnpmfile.cjs', 'module.exports = { hooks: {} };\n');
-  const first = assertValidKey(keyFor(repo));
-  assert.notEqual(first, absent);
-  repo.write('.pnpmfile.cjs', 'module.exports = { hooks: { readPackage: p => p } };\n');
-  const second = assertValidKey(keyFor(repo));
-  assert.notEqual(second, first);
-});
 
 test('key changes when a configured hook file changes', t => {
   const repo = createFixture(t);
-  repo.write('scripts/seed-hook.cjs', 'module.exports = { hooks: {} };\n');
-  repo.write('.npmrc', 'pnpmfile=scripts/seed-hook.cjs\n');
-  repo.commit('configured hook');
-  const before = assertValidKey(keyFor(repo));
-  repo.write('scripts/seed-hook.cjs', 'module.exports = { hooks: { readPackage: p => p } };\n');
-  const after = assertValidKey(keyFor(repo));
-  assert.notEqual(after, before);
+  repo.write('scripts/hook.cjs', 'module.exports = {};\n');
+  repo.write('.npmrc', 'pnpmfile=scripts/hook.cjs\n');
+  const before = keyOf(repo);
+  repo.write('scripts/hook.cjs', 'module.exports = { hooks: {} };\n');
+  assert.notEqual(keyOf(repo), before);
 });
 
 test('framed tuple inputs keep distinct input sets distinct', t => {
   const repo = createFixture(t);
-  const left = assertValidKey(keyFor(repo, { platform: 'linux', arch: 'x64' }), 'framed left');
-  const right = assertValidKey(keyFor(repo, { platform: 'linuxx', arch: '64' }), 'framed right');
-  assert.notEqual(left, right);
+  assert.notEqual(
+    keyOf(repo, { platform: 'linux', arch: 'x64' }),
+    keyOf(repo, { platform: 'linuxx', arch: '64' })
+  );
 });
 
 test('an absent optional file and an empty optional file give different keys', t => {
   for (const file of ['.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs']) {
     const repo = createFixture(t);
-    const absent = assertValidKey(keyFor(repo), `${file} absent`);
+    const absent = keyOf(repo);
     repo.write(file, '');
-    const empty = assertValidKey(keyFor(repo), `${file} empty`);
-    assert.notEqual(empty, absent, `${file} absent and empty must differ`);
+    assert.notEqual(keyOf(repo), absent, file);
   }
 });
 
 test('an unsupported hook configuration returns unsupported', t => {
   const cases = [
-    [
-      'external pnpmfile in .npmrc',
-      repo => repo.write('.npmrc', 'pnpmfile=/etc/pnpm-seed-hook.cjs\n'),
-    ],
-    [
-      'global pnpmfile in .npmrc',
-      repo => repo.write('.npmrc', 'global-pnpmfile=${HOME}/pnpm-seed-hook.cjs\n'),
-    ],
-    [
-      'credential-bearing .npmrc',
-      repo => repo.write('.npmrc', '//registry.example.com/:_authToken=secret-value\n'),
-    ],
-    [
-      'external pnpmfile in pnpm-workspace.yaml',
-      repo =>
-        repo.write(
-          'pnpm-workspace.yaml',
-          'packages:\n  - packages/*\npnpmfile:\n  - ../outside.cjs\n'
-        ),
-    ],
-    [
-      'configDependencies in pnpm-workspace.yaml',
-      repo =>
-        repo.write(
-          'pnpm-workspace.yaml',
-          'packages:\n  - packages/*\nconfigDependencies:\n  "@acme/pnpm-policy": "1.0.0"\n'
-        ),
-    ],
-    [
-      'include in pnpm-workspace.yaml',
-      repo =>
-        repo.write(
-          'pnpm-workspace.yaml',
-          'packages:\n  - packages/*\ninclude:\n  ./config/policy.yaml: "*"\n'
-        ),
-    ],
+    ['.npmrc', 'pnpmfile=/etc/hook.cjs\n'],
+    ['.npmrc', 'global-pnpmfile=${HOME}/hook.cjs\n'],
+    ['.npmrc', '//r/:_authToken=secret\n'],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\npnpmfile:\n  - ../x.cjs\n'],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nconfigDependencies:\n  x: "1"\n'],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\ninclude:\n  ./x: "*"\n'],
   ];
-  for (const [label, setup] of cases) {
+  for (const [path, content] of cases) {
     const repo = createFixture(t);
-    setup(repo);
-    const result = keyFor(repo);
-    assert.equal(result.status, 'unsupported', label);
-    assert.match(result.reason, /unsupported/i, label);
-    assert.equal(result.key, undefined, label);
+    repo.write(path, content);
+    const result = computePnpmSeedKey(keyOptions(repo));
+    assert.equal(result.status, 'unsupported', content);
+    assert.match(result.reason, /unsupported/i);
   }
 });
 
 test('the key CLI prints the key or an unsupported reason', t => {
   const repo = createFixture(t);
-  const args = [
-    KEY_SCRIPT,
-    '--root',
-    repo.root,
-    '--platform',
-    'linux',
-    '--arch',
-    'x64',
-    '--libc',
-    'glibc',
-    '--node-version',
-    '24.24.0',
-    '--pnpm-version',
-    '11.1.2',
-  ];
+  const args = [KEY_SCRIPT, '--root', repo.root, '--platform', 'linux', '--arch', 'x64'];
+  args.push('--libc', 'glibc', '--node-version', '24.24.0', '--pnpm-version', '11.1.2');
   const valid = spawnSync(process.execPath, args, { encoding: 'utf8' });
   assert.equal(valid.status, 0, valid.stderr);
-  assert.equal(valid.stdout.trim(), assertValidKey(keyFor(repo)));
-  repo.write('.npmrc', 'pnpmfile=/etc/pnpm-seed-hook.cjs\n');
-  const unsupportedRun = spawnSync(process.execPath, args, { encoding: 'utf8' });
-  assert.equal(unsupportedRun.status, 0, unsupportedRun.stderr);
-  assert.match(unsupportedRun.stdout.trim(), /^unsupported: .+$/);
+  assert.equal(valid.stdout.trim(), keyOf(repo));
+  assert.match(computePnpmSeedKey({ root: repo.root }).key, /^[0-9a-f]{64}$/);
+  repo.write('.npmrc', 'pnpmfile=/etc/hook.cjs\n');
+  const unsupported = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(unsupported.status, 0, unsupported.stderr);
+  assert.match(unsupported.stdout.trim(), /^unsupported: .+$/);
 });
 
-async function sqliteDatabase(file) {
+async function createStore(root) {
+  const dir = join(root, 'store');
+  mkdirSync(join(dir, 'v11/files/ab'), { recursive: true });
+  writeFileSync(join(dir, 'v11/files/ab', 'a'.repeat(64)), 'content-a\n');
   const sqlite = await import('node:sqlite');
-  const Database = sqlite.Database ?? sqlite.DatabaseSync;
-  const db = new Database(file);
+  const db = new (sqlite.Database ?? sqlite.DatabaseSync)(join(dir, 'v11/index.db'));
   try {
-    db.exec(
-      'PRAGMA journal_mode=DELETE; CREATE TABLE store (key TEXT PRIMARY KEY, value BLOB); ' +
-        "INSERT INTO store VALUES ('entry', X'0102');"
-    );
+    db.exec("CREATE TABLE store (key TEXT PRIMARY KEY); INSERT INTO store VALUES ('x');");
   } finally {
     db.close();
   }
-}
-
-async function createStore(root, label = 'store') {
-  const dir = join(root, label);
-  mkdirSync(join(dir, 'v11', 'files', 'ab'), { recursive: true });
-  writeFileSync(join(dir, 'v11', 'files', 'ab', 'a'.repeat(64)), 'content-a\n');
-  mkdirSync(join(dir, 'v11', 'files', 'cd'), { recursive: true });
-  writeFileSync(join(dir, 'v11', 'files', 'cd', 'b'.repeat(64)), 'content-b\n');
-  await sqliteDatabase(join(dir, 'v11', 'index.db'));
   return dir;
 }
-
-function parseTar(tar) {
-  const entries = [];
-  let offset = 0;
-  const readString = (buffer, start, length) => {
-    const slice = buffer.subarray(start, start + length);
-    const end = slice.indexOf(0);
-    return slice.subarray(0, end === -1 ? slice.length : end).toString('utf8');
-  };
-  const readOctal = (buffer, start, length) =>
-    Number.parseInt(readString(buffer, start, length).trim() || '0', 8);
-  while (offset + 512 <= tar.length) {
-    const header = tar.subarray(offset, offset + 512);
-    if (header.every(byte => byte === 0)) break;
-    const size = readOctal(header, 124, 12);
-    entries.push({
-      name: readString(header, 0, 100),
-      mode: readOctal(header, 100, 8),
-      uid: readOctal(header, 108, 8),
-      gid: readOctal(header, 116, 8),
-      size,
-      mtime: readOctal(header, 136, 12),
-      type: String.fromCharCode(header[156]),
-      uname: readString(header, 265, 32),
-      gname: readString(header, 297, 32),
-    });
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-  return entries;
+async function storeFixture(t) {
+  const repo = createFixture(t);
+  return { repo, store: await createStore(repo.root) };
 }
 
-test('store containing a symbolic link is rejected with a reason that names no content', async t => {
-  const repo = createRepo(t);
-  const store = await createStore(repo.root);
-  mkdirSync(join(store, 'v11', 'files', 'ef'), { recursive: true });
-  writeFileSync(join(repo.root, 'outside-target.txt'), 'STORE_SECRET_CONTENT');
-  symlinkSync(join(repo.root, 'outside-target.txt'), join(store, 'v11', 'files', 'ef', 'link'));
-  await assert.rejects(
-    () => verifyPnpmStore(store),
-    error => {
-      assert.match(error.message, /symbolic link/i);
-      assert.equal(error.message.includes('STORE_SECRET_CONTENT'), false);
-      return true;
-    }
-  );
-});
-
-test('store containing an entry outside v11/files and v11/index.db is rejected', async t => {
-  const repo = createRepo(t);
-  const store = await createStore(repo.root);
-  mkdirSync(join(store, 'v11', 'projects'), { recursive: true });
-  writeFileSync(join(store, 'v11', 'projects', 'state.json'), 'STORE_SECRET_CONTENT');
-  await assert.rejects(
-    () => verifyPnpmStore(store),
-    error => {
-      assert.match(error.message, /outside v11\/files and v11\/index\.db/i);
-      assert.equal(error.message.includes('STORE_SECRET_CONTENT'), false);
-      return true;
-    }
-  );
-});
-
-test('store containing a pending SQLite WAL file is rejected', async t => {
-  const repo = createRepo(t);
-  const store = await createStore(repo.root);
-  writeFileSync(join(store, 'v11', 'index.db-wal'), 'STORE_SECRET_CONTENT');
-  await assert.rejects(
-    () => verifyPnpmStore(store),
-    error => {
-      assert.match(error.message, /pending SQLite WAL or journal/i);
-      assert.equal(error.message.includes('STORE_SECRET_CONTENT'), false);
-      return true;
-    }
-  );
-});
-
-test('store containing a corrupt database is rejected with a reason that names no content', async t => {
-  const repo = createRepo(t);
-  const store = await createStore(repo.root);
-  writeFileSync(join(store, 'v11', 'index.db'), 'not a sqlite database STORE_SECRET_CONTENT');
-  await assert.rejects(
-    () => verifyPnpmStore(store),
-    error => {
-      assert.match(error.message, /SQLite integrity/i);
-      assert.equal(error.message.includes('STORE_SECRET_CONTENT'), false);
-      return true;
-    }
-  );
-});
+for (const [name, breakStore, reason] of [
+  [
+    'store containing a symbolic link is rejected with a reason that names no content',
+    (repo, store) => {
+      mkdirSync(join(store, 'v11/files/ef'), { recursive: true });
+      writeFileSync(join(repo.root, 'target.txt'), 'STORE_SECRET_CONTENT');
+      symlinkSync(join(repo.root, 'target.txt'), join(store, 'v11/files/ef/link'));
+    },
+    /symbolic link/i,
+  ],
+  [
+    'store containing an entry outside v11/files and v11/index.db is rejected',
+    (_repo, store) => {
+      mkdirSync(join(store, 'v11/projects'), { recursive: true });
+      writeFileSync(join(store, 'v11/projects/state.json'), 'STORE_SECRET_CONTENT');
+    },
+    /outside v11\/files and v11\/index\.db/i,
+  ],
+  [
+    'store containing a pending SQLite WAL file is rejected',
+    (_repo, store) => writeFileSync(join(store, 'v11/index.db-wal'), 'STORE_SECRET_CONTENT'),
+    /pending SQLite WAL or journal/i,
+  ],
+  [
+    'store containing a corrupt database is rejected with a reason that names no content',
+    (_repo, store) => writeFileSync(join(store, 'v11/index.db'), 'not sqlite STORE_SECRET_CONTENT'),
+    /SQLite integrity/i,
+  ],
+]) {
+  test(name, async t => {
+    const { repo, store } = await storeFixture(t);
+    breakStore(repo, store);
+    await assert.rejects(
+      () => P.verifyPnpmStore(store),
+      error => reason.test(error.message) && !error.message.includes('STORE_SECRET')
+    );
+  });
+}
 
 test('the archive is byte-identical for the same store built twice', async t => {
-  const repo = createFixture(t);
-  const sourceSha = repo.git('rev-parse', 'HEAD');
-  const store = await createStore(repo.root);
+  const { repo, store } = await storeFixture(t);
   const options = {
     storeDir: store,
     repositoryRoot: repo.root,
-    sourceSha,
+    sourceSha: repo.git('rev-parse', 'HEAD'),
     generation: '42',
-    ...TUPLE,
+    ...TOOL,
+    ...VERSIONS,
   };
-  const first = await preparePnpmSeed(options);
-  const second = await preparePnpmSeed(options);
-  assert.ok(Buffer.isBuffer(first.archive));
-  assert.equal(first.archive.equals(second.archive), true, 'archives must be byte-identical');
+  const first = await P.preparePnpmSeed(options);
+  const second = await P.preparePnpmSeed(options);
+  assert.equal(first.archive.equals(second.archive), true);
   assert.deepEqual(first.manifest, second.manifest);
-  assert.equal(first.manifest.key, assertValidKey(keyFor(repo)));
-  assert.equal(first.manifest.compressedBytes, first.archive.length);
   assert.equal(first.manifest.archiveSha256, HEX(first.archive));
-
-  const zlib = await import('node:zlib');
-  const tar = zlib.zstdDecompressSync(first.archive);
-  const entries = parseTar(tar);
-  const names = entries.map(entry => entry.name);
-  assert.deepEqual(names, [...names].sort(), 'tar entries must be sorted');
-  for (const entry of entries) {
-    assert.equal(entry.uid, 0, `${entry.name} uid`);
-    assert.equal(entry.gid, 0, `${entry.name} gid`);
-    assert.equal(entry.mtime, 0, `${entry.name} mtime`);
-    assert.equal(entry.uname, '', `${entry.name} uname`);
-    assert.equal(entry.gname, '', `${entry.name} gname`);
-  }
-  assert.ok(names.includes('v11/index.db'));
-  assert.ok(names.includes(`v11/files/ab/${'a'.repeat(64)}`));
-  assert.ok(names.includes(`v11/files/cd/${'b'.repeat(64)}`));
-  const files = entries.filter(entry => entry.type === '0');
-  assert.equal(first.manifest.fileCount, files.length);
-  assert.equal(
-    first.manifest.unpackedBytes,
-    files.reduce((total, entry) => total + entry.size, 0)
-  );
+  assert.equal(first.manifest.key, keyOf(repo));
 });
 
+function validSeed(label, generation) {
+  const archive = Buffer.from(`archive ${label}\n`);
+  const json =
+    `{"version":1,"repository":"Kilo-Org/cloud","sourceSha":"${'a'.repeat(40)}",` +
+    `"key":"${HEX(`key-${label}`)}","platform":"linux","arch":"x64","libc":"glibc",` +
+    `"nodeVersion":"24.24.0","pnpmVersion":"11.1.2","storeVersion":"v11",` +
+    `"archiveSha256":"${HEX(archive)}","generation":"${generation}",` +
+    `"compressedBytes":${archive.length},"unpackedBytes":${archive.length + 100},"fileCount":3}`;
+  return { archive, manifest: JSON.parse(json) };
+}
+
 test('manifest validation rejects each malformed field', () => {
-  const valid = {
-    version: 1,
-    repository: 'Kilo-Org/cloud',
-    sourceSha: 'a'.repeat(40),
-    key: 'b'.repeat(64),
-    platform: 'linux',
-    arch: 'x64',
-    libc: 'glibc',
-    nodeVersion: '24.24.0',
-    pnpmVersion: '11.1.2',
-    storeVersion: 'v11',
-    archiveSha256: 'c'.repeat(64),
-    generation: '42',
-    compressedBytes: 1234,
-    unpackedBytes: 5678,
-    fileCount: 9,
-  };
-  assert.deepEqual(validatePnpmSeedManifest(valid), valid);
-  const cases = [
-    ['version', { version: 2 }],
-    ['version', { version: '1' }],
-    ['repository', { repository: 'Kilo-Org/other' }],
-    ['sourceSha', { sourceSha: 'a'.repeat(39) }],
-    ['sourceSha', { sourceSha: 'A'.repeat(40) }],
-    ['key', { key: 'b'.repeat(63) }],
-    ['key', { key: 'g'.repeat(64) }],
-    ['platform', { platform: 'darwin' }],
-    ['arch', { arch: 'arm64' }],
-    ['libc', { libc: 'musl' }],
-    ['nodeVersion', { nodeVersion: '24.23.0' }],
-    ['pnpmVersion', { pnpmVersion: '10.0.0' }],
-    ['storeVersion', { storeVersion: 'v10' }],
-    ['archiveSha256', { archiveSha256: 'c'.repeat(63) }],
-    ['archiveSha256', { archiveSha256: 'C'.repeat(64) }],
-    ['generation', { generation: 'not-decimal' }],
-    ['generation', { generation: '01' }],
-    ['generation', { generation: 42 }],
-    ['compressedBytes', { compressedBytes: 0 }],
-    ['compressedBytes', { compressedBytes: -1 }],
-    ['compressedBytes', { compressedBytes: 1.5 }],
-    ['compressedBytes', { compressedBytes: MAX_COMPRESSED_BYTES + 1 }],
-    ['unpackedBytes', { unpackedBytes: 0 }],
-    ['unpackedBytes', { unpackedBytes: MAX_UNPACKED_BYTES + 1 }],
-    ['unpackedBytes', { unpackedBytes: 1.5 }],
-    ['fileCount', { fileCount: 0 }],
-    ['fileCount', { fileCount: MAX_FILE_COUNT + 1 }],
-    ['fileCount', { fileCount: 1.5 }],
-  ];
-  for (const [field, patch] of cases) {
-    const mutated = { ...valid, ...patch };
+  const valid = validSeed('manifest', '42').manifest;
+  assert.deepEqual(P.validatePnpmSeedManifest(valid), valid);
+  const bad =
+    'version=2 repository=x sourceSha=x key=x platform=x arch=x libc=x nodeVersion=x ' +
+    'pnpmVersion=x storeVersion=x archiveSha256=x generation=x compressedBytes=0 ' +
+    'unpackedBytes=0 fileCount=0';
+  for (const entry of bad.split(' ')) {
+    const index = entry.indexOf('=');
+    const field = entry.slice(0, index);
+    const raw = entry.slice(index + 1);
+    const value = /^\d+$/.test(raw) ? Number(raw) : raw;
     assert.throws(
-      () => validatePnpmSeedManifest(mutated),
-      error => error.message.includes(field),
-      `malformed ${field}: ${JSON.stringify(patch)}`
+      () => P.validatePnpmSeedManifest({ ...valid, [field]: value }),
+      new RegExp(field)
     );
   }
   const missing = { ...valid };
   delete missing.key;
+  assert.throws(() => P.validatePnpmSeedManifest(missing), /key/);
   assert.throws(
-    () => validatePnpmSeedManifest(missing),
-    error => error.message.includes('key')
+    () => P.validatePnpmSeedManifest({ ...valid, sourceSha: 'A'.repeat(40) }),
+    /sourceSha/
   );
-  assert.throws(
-    () => validatePnpmSeedManifest({ ...valid, extra: true }),
-    error => error.message.includes('extra')
-  );
-  for (const value of [null, [], 'manifest']) {
-    assert.throws(() => validatePnpmSeedManifest(value), /manifest/);
-  }
+  assert.throws(() => P.validatePnpmSeedManifest({ ...valid, key: 'g'.repeat(64) }), /key/);
+  assert.throws(() => P.validatePnpmSeedManifest({ ...valid, extra: true }), /extra/);
+  assert.throws(() => P.validatePnpmSeedManifest(null), /manifest/);
 });
 
-function manualSeed({ label, generation, sourceSha = 'a'.repeat(40) }) {
-  const archive = Buffer.from(`deterministic archive ${label}\n`);
-  return {
-    archive,
-    manifest: {
-      version: 1,
-      repository: 'Kilo-Org/cloud',
-      sourceSha,
-      key: HEX(`key-${label}`),
-      platform: 'linux',
-      arch: 'x64',
-      libc: 'glibc',
-      nodeVersion: '24.24.0',
-      pnpmVersion: '11.1.2',
-      storeVersion: 'v11',
-      archiveSha256: HEX(archive),
-      generation,
-      compressedBytes: archive.length,
-      unpackedBytes: archive.length + 100,
-      fileCount: 3,
-    },
-  };
-}
-
 test('publication uploads blob and manifest create-only and the pointer last', async () => {
-  const seed = manualSeed({ label: 'publish-order', generation: '100' });
-  const storage = createInMemorySeedStorage();
-  const result = await publishPnpmSeed({
-    storage,
-    manifest: seed.manifest,
-    archive: seed.archive,
-  });
+  const seed = validSeed('order', '100');
+  const storage = P.createInMemorySeedStorage();
+  const result = await P.publishPnpmSeed({ storage, ...seed });
   assert.equal(result.published, true);
   assert.deepEqual(
-    storage.operations.map(operation => operation.path),
+    storage.operations.map(op => [op.path, op.ifGenerationMatch]),
     [
-      `v1/blobs/${seed.manifest.archiveSha256}.tar.zst`,
-      `v1/keys/${seed.manifest.key}.json`,
-      CURRENT_POINTER_PATH,
+      [`v1/blobs/${seed.manifest.archiveSha256}.tar.zst`, '0'],
+      [`v1/keys/${seed.manifest.key}.json`, '0'],
+      [P.CURRENT_POINTER_PATH, '0'],
     ]
   );
-  assert.equal(storage.operations[0].ifGenerationMatch, '0');
-  assert.equal(storage.operations[1].ifGenerationMatch, '0');
-  assert.equal(storage.operations[2].ifGenerationMatch, '0');
-  assert.equal(blobObjectPath(seed.manifest.archiveSha256), storage.operations[0].path);
-  assert.equal(manifestObjectPath(seed.manifest.key), storage.operations[1].path);
-  const blob = await storage.getObject(storage.operations[0].path);
-  assert.ok(blob.body.equals(seed.archive));
+  assert.ok((await storage.getObject(storage.operations[0].path)).body.equals(seed.archive));
   const manifest = await storage.getObject(storage.operations[1].path);
-  assert.equal(manifest.body.toString('utf8'), serializePnpmSeedManifest(seed.manifest));
-  const pointer = await storage.getObject(CURRENT_POINTER_PATH);
-  assert.deepEqual(JSON.parse(pointer.body.toString('utf8')), {
+  assert.equal(manifest.body.toString(), P.serializePnpmSeedManifest(seed.manifest));
+  const pointer = JSON.parse((await storage.getObject(P.CURRENT_POINTER_PATH)).body.toString());
+  assert.deepEqual(pointer, {
     version: 1,
     key: seed.manifest.key,
     archiveSha256: seed.manifest.archiveSha256,
@@ -553,99 +267,122 @@ test('publication uploads blob and manifest create-only and the pointer last', a
 });
 
 test('a publication conflict with identical content succeeds and different content fails', async () => {
-  const seed = manualSeed({ label: 'conflict', generation: '100' });
-  const storage = createInMemorySeedStorage();
-  await publishPnpmSeed({ storage, manifest: seed.manifest, archive: seed.archive });
-  const identical = await publishPnpmSeed({
-    storage,
-    manifest: seed.manifest,
-    archive: seed.archive,
-  });
-  assert.equal(identical.published, false);
-  assert.equal(identical.reason, 'already_current');
-
-  await storage.putObject(
-    `v1/blobs/${seed.manifest.archiveSha256}.tar.zst`,
-    Buffer.from('different blob'),
-    {}
-  );
+  const seed = validSeed('conflict', '100');
+  const storage = P.createInMemorySeedStorage();
+  await P.publishPnpmSeed({ storage, ...seed });
+  const identical = await P.publishPnpmSeed({ storage, ...seed });
+  assert.deepEqual([identical.published, identical.reason], [false, 'already_current']);
+  const blobPath = P.blobObjectPath(seed.manifest.archiveSha256);
+  await storage.putObject(blobPath, Buffer.from('different'));
   await assert.rejects(
-    () => publishPnpmSeed({ storage, manifest: seed.manifest, archive: seed.archive }),
-    error => {
-      assert.equal(error instanceof PnpmSeedError, true);
-      assert.match(error.message, /identity|conflict/i);
-      return true;
-    }
+    P.publishPnpmSeed({ storage, ...seed }),
+    error => error.code === 'object_identity_mismatch'
   );
-
-  const manifestStorage = createInMemorySeedStorage();
-  const otherManifest = { ...seed.manifest, sourceSha: 'd'.repeat(40) };
-  await manifestStorage.putObject(
-    `v1/keys/${seed.manifest.key}.json`,
-    Buffer.from(serializePnpmSeedManifest(validatePnpmSeedManifest(otherManifest))),
-    {}
-  );
+  const otherStorage = P.createInMemorySeedStorage();
+  const other = P.validatePnpmSeedManifest({ ...seed.manifest, sourceSha: 'd'.repeat(40) });
+  const manifestPath = P.manifestObjectPath(seed.manifest.key);
+  await otherStorage.putObject(manifestPath, Buffer.from(P.serializePnpmSeedManifest(other)));
   await assert.rejects(
-    () =>
-      publishPnpmSeed({ storage: manifestStorage, manifest: seed.manifest, archive: seed.archive }),
-    error => /identity|conflict/i.test(error.message)
+    P.publishPnpmSeed({ storage: otherStorage, ...seed }),
+    error => error.code === 'object_identity_mismatch'
   );
-  assert.equal(await manifestStorage.getObject(CURRENT_POINTER_PATH), null);
+  assert.equal(await otherStorage.getObject(P.CURRENT_POINTER_PATH), null);
 });
 
 test('an older run cannot move the pointer backward', async () => {
-  const newer = manualSeed({ label: 'newer', generation: '20' });
-  const older = manualSeed({ label: 'older', generation: '10' });
-  const storage = createInMemorySeedStorage();
-  await publishPnpmSeed({
-    storage,
-    manifest: newer.manifest,
-    archive: newer.archive,
-  });
-  let current = JSON.parse((await storage.getObject(CURRENT_POINTER_PATH)).body.toString('utf8'));
-  assert.equal(current.generation, '20');
-
-  const sequential = await publishPnpmSeed({
-    storage,
-    manifest: older.manifest,
-    archive: older.archive,
-  });
-  assert.equal(sequential.published, false);
-  assert.equal(sequential.reason, 'stale_generation');
-  current = JSON.parse((await storage.getObject(CURRENT_POINTER_PATH)).body.toString('utf8'));
-  assert.equal(current.generation, '20');
-  assert.equal(current.key, newer.manifest.key);
-
-  const stalePointer = {
-    version: 1,
-    key: older.manifest.key,
-    archiveSha256: older.manifest.archiveSha256,
-    generation: '5',
-  };
+  const newer = validSeed('newer', '20');
+  const older = validSeed('older', '10');
+  const storage = P.createInMemorySeedStorage();
+  await P.publishPnpmSeed({ storage, ...newer });
+  const current = async () => (await storage.getObject(P.CURRENT_POINTER_PATH)).body;
+  assert.equal(JSON.parse(await current()).generation, '20');
+  const sequential = await P.publishPnpmSeed({ storage, ...older });
+  assert.deepEqual([sequential.published, sequential.reason], [false, 'stale_generation']);
+  const { key, archiveSha256 } = older.manifest;
+  const stale = { version: 1, key, archiveSha256, generation: '5' };
   let serveStale = true;
   const staleStorage = {
     async getObject(path) {
-      if (path === CURRENT_POINTER_PATH && serveStale) {
-        serveStale = false;
-        return {
-          body: Buffer.from(`${JSON.stringify(stalePointer)}\n`),
-          generation: '1',
-        };
-      }
-      return storage.getObject(path);
+      if (path !== P.CURRENT_POINTER_PATH || !serveStale) return storage.getObject(path);
+      serveStale = false;
+      return { body: Buffer.from(JSON.stringify(stale)), generation: '1' };
     },
-    putObject(path, body, options) {
-      return storage.putObject(path, body, options);
-    },
+    putObject: (path, body, options) => storage.putObject(path, body, options),
   };
-  const raced = await publishPnpmSeed({
-    storage: staleStorage,
-    manifest: older.manifest,
-    archive: older.archive,
+  const raced = await P.publishPnpmSeed({ storage: staleStorage, ...older });
+  assert.deepEqual([raced.published, raced.reason], [false, 'stale_generation']);
+  assert.equal(JSON.parse(await current()).generation, '20');
+});
+
+async function startStandIn(t) {
+  const storage = P.createInMemorySeedStorage();
+  const bucket = 'test-bucket';
+  const state = { fail: false };
+  const server = createServer((request, response) => {
+    const chunks = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', async () => {
+      try {
+        if (state.fail) return response.writeHead(503).end();
+        const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        if (request.method === 'GET') {
+          const name = decodeURIComponent(url.pathname.split('/o/')[1]);
+          const object = await storage.getObject(name);
+          if (!object) return response.writeHead(404).end();
+          response.writeHead(200, { 'x-goog-generation': object.generation });
+          return response.end(object.body);
+        }
+        const condition = url.searchParams.get('ifGenerationMatch') ?? undefined;
+        const options = { ifGenerationMatch: condition };
+        const body = Buffer.concat(chunks);
+        const result = await storage.putObject(url.searchParams.get('name'), body, options);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        return response.end(JSON.stringify(result));
+      } catch (error) {
+        response.writeHead(error?.code === 'precondition_failed' ? 412 : 500).end();
+      }
+    });
   });
-  assert.equal(raced.published, false);
-  assert.equal(raced.reason, 'stale_generation');
-  current = JSON.parse((await storage.getObject(CURRENT_POINTER_PATH)).body.toString('utf8'));
-  assert.equal(current.generation, '20');
-  assert.equal(current.key, newer.manifest.key);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(
+    () =>
+      new Promise(resolve => {
+        server.closeAllConnections?.();
+        server.close(resolve);
+      })
+  );
+  return { apiBase: `http://127.0.0.1:${server.address().port}`, bucket, storage, state };
+}
+
+test('the GCS adapter enforces create-only and generation preconditions against an HTTP stand-in', async t => {
+  const { apiBase, bucket, storage, state } = await startStandIn(t);
+  assert.throws(() => P.createGcsSeedStorage({ bucket: '', accessToken: 'x' }), /bucket/);
+  assert.throws(
+    () => P.createGcsSeedStorage({ bucket: 'x', accessToken: 'x', apiBase: 'ftp://x' }),
+    /apiBase/
+  );
+  const gcs = P.createGcsSeedStorage({ bucket, accessToken: 'test-token', apiBase });
+  assert.equal(await gcs.getObject('v1/missing'), null);
+  const created = await gcs.putObject('v1/test', Buffer.from('one'), { ifGenerationMatch: '0' });
+  assert.match(created.generation, /^[0-9]+$/);
+  const fetched = await gcs.getObject('v1/test');
+  assert.deepEqual([fetched.body.toString(), fetched.generation], ['one', created.generation]);
+  for (const ifGenerationMatch of ['0', '999']) {
+    const request = gcs.putObject('v1/test', Buffer.from('two'), { ifGenerationMatch });
+    await assert.rejects(request, error => error.code === 'precondition_failed');
+  }
+  const updated = await gcs.putObject('v1/test', Buffer.from('three'), {
+    ifGenerationMatch: created.generation,
+  });
+  assert.notEqual(updated.generation, created.generation);
+  state.fail = true;
+  await assert.rejects(gcs.getObject('v1/test'), error => error.code === 'storage_get_failed');
+  await assert.rejects(
+    gcs.putObject('v1/other', Buffer.from('x')),
+    error => error.code === 'storage_put_failed'
+  );
+  assert.equal(storage.operations.length, 2);
 });

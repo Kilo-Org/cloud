@@ -980,9 +980,8 @@ export const connectRemoteMcpServer = async ({
    * started (and the first client may already be connected when initialize
    * succeeded without auth before tools/list challenged with 401).
    */
-  const connectFetch = withoutBackgroundSse(server.url, fetchFn);
-
   const connectAndList = async () => {
+    const connectFetch = withoutBackgroundSse(server.url, fetchFn);
     const initialTimeoutMs =
       allowInteractiveSignIn && authProvider !== undefined ? AUTH_TIMEOUT_MS : CONNECT_TIMEOUT_MS;
     const transport = makeTransport(server, connectFetch, authProvider);

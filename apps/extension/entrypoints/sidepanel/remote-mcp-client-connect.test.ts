@@ -377,6 +377,18 @@ describe('remote MCP server connection', () => {
     expect(result.lastError).toContain('Network failure');
   });
 
+  it('returns unavailable instead of rejecting when server.url is malformed', async () => {
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: baseServer({ url: 'not-a-valid-url' }),
+    });
+
+    expect(result.status).toBe('unavailable');
+    expect(result.cachedTools).toHaveLength(0);
+  });
+
   it('closes the client in finally block even on error', async () => {
     mocks.close.mockClear();
     mocks.connect.mockRejectedValueOnce(new Error('boom'));

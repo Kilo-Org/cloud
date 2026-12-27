@@ -359,6 +359,7 @@ export function invalidateAgentProfileSection(
     }
     case 'instructions': {
       void queryClient.invalidateQueries(trpc.instructions.queryFilter(input));
+      void queryClient.invalidateQueries(trpc.instructionsMetadata.queryFilter(input));
       return;
     }
     case 'agents': {

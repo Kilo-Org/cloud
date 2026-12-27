@@ -48,6 +48,8 @@ export const agentProfilesMobileRouter = createTRPCRouter({
   deleteInstruction: agentProfilesRouter.deleteInstruction,
   setInstructionEnabled: agentProfilesRouter.setInstructionEnabled,
   instructions: agentProfilesRouter.instructions,
+  instructionsMetadata: agentProfilesRouter.instructionsMetadata,
+  instruction: agentProfilesRouter.instruction,
   previewConfigImport: agentProfilesRouter.previewConfigImport,
   applyConfigImport: agentProfilesRouter.applyConfigImport,
   createKiloCommand: agentProfilesRouter.createKiloCommand,

@@ -127,13 +127,16 @@ export const profileKiloCommandResponseSchema = z.object({
   updatedAt: z.string(),
 });
 
-export const profileInstructionResponseSchema = z.object({
+export const profileInstructionMetadataSchema = z.object({
   id: z.uuid(),
   name: z.string(),
-  content: z.string(),
   enabled: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
+});
+
+export const profileInstructionResponseSchema = profileInstructionMetadataSchema.extend({
+  content: z.string(),
 });
 
 export const profileResponseSchema = z.object({

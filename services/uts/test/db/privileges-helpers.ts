@@ -326,7 +326,13 @@ export const AUTHORITY_COLUMN_GRANTS = {
     INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],
   },
   authority_holds: {
-    SELECT: ['predecessor_version', 'last_version', 'saved_status', 'saved_blocked_at'],
+    SELECT: [
+      'predecessor_version',
+      'last_version',
+      'saved_status',
+      'saved_blocked_at',
+      'recovery_required',
+    ],
     INSERT: [
       'intent_id',
       'subject',
@@ -335,7 +341,14 @@ export const AUTHORITY_COLUMN_GRANTS = {
       'batch_digest',
       'state',
     ],
-    UPDATE: ['state', 'resolved_at', 'applied_count', 'saved_status', 'saved_blocked_at'],
+    UPDATE: [
+      'state',
+      'resolved_at',
+      'applied_count',
+      'saved_status',
+      'saved_blocked_at',
+      'recovery_required',
+    ],
   },
   authority_hold_effects: {
     SELECT: [

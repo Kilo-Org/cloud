@@ -35,12 +35,13 @@ export {
   meetsWebhookSecretStrength,
 };
 
-export const webhookTriggerTargetSchema = z.enum([
+export const WEBHOOK_TRIGGER_TARGETS = [
   'cloud_agent',
   'cloud_agent_chat',
   'kiloclaw_chat',
-]);
-export type WebhookTriggerTarget = z.infer<typeof webhookTriggerTargetSchema>;
+] as const;
+export type WebhookTriggerTarget = (typeof WEBHOOK_TRIGGER_TARGETS)[number];
+export const webhookTriggerTargetSchema = z.enum(WEBHOOK_TRIGGER_TARGETS);
 
 export function supportsSkipIfRunning(target: string): boolean {
   return target === 'cloud_agent';
@@ -71,8 +72,9 @@ export function hasExistingChatWorkspaceSettings(
 export const existingChatWorkspaceSettingsError =
   'An existing chat uses its workspace settings. Do not specify a repository, profile, environment, sandbox, or KiloClaw instance.';
 
-export const triggerActivationModeSchema = z.enum(['webhook', 'scheduled']);
-export type TriggerActivationMode = z.infer<typeof triggerActivationModeSchema>;
+export const TRIGGER_ACTIVATION_MODES = ['webhook', 'scheduled'] as const;
+export type TriggerActivationMode = (typeof TRIGGER_ACTIVATION_MODES)[number];
+export const triggerActivationModeSchema = z.enum(TRIGGER_ACTIVATION_MODES);
 
 export const WEBHOOK_PROCESS_STATUSES = ['captured', 'inprogress', 'success', 'failed'] as const;
 export type WebhookProcessStatus = (typeof WEBHOOK_PROCESS_STATUSES)[number];

@@ -116,6 +116,11 @@ async function fetchServedModelIds(): Promise<Set<string> | null> {
   }
 }
 
+type OpenAiModelSupportOptions = {
+  /** Caller already verified `readOpenAiChatGptPartnerKey() !== null` for this request. */
+  partnerKeyVerified?: boolean;
+};
+
 /**
  * True when the partner project can serve `modelId`.
  *
@@ -128,14 +133,23 @@ async function fetchServedModelIds(): Promise<Set<string> | null> {
  * stored, and refetches the same descriptor through `fetchMetadata` under
  * `REQUEST_TIMEOUT_MS` only when no usable row exists; the metadata cache is the
  * only request path.
+ *
+ * The lookup is partner-key-gated by default. A caller that already verified
+ * the key passes `partnerKeyVerified` to skip the repeated key read.
  */
-export async function isOpenAiModelServed(modelId: string): Promise<boolean> {
-  return (await lookupOpenAiModelSupport(modelId)) ?? true;
+export async function isOpenAiModelServed(
+  modelId: string,
+  options: OpenAiModelSupportOptions = {}
+): Promise<boolean> {
+  return (await lookupOpenAiModelSupport(modelId, options)) ?? true;
 }
 
 /** Null means the list is unavailable. A billing decision must distinguish that from a match. */
-export async function lookupOpenAiModelSupport(modelId: string): Promise<boolean | null> {
-  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
+export async function lookupOpenAiModelSupport(
+  modelId: string,
+  options: OpenAiModelSupportOptions = {}
+): Promise<boolean | null> {
+  if (!options.partnerKeyVerified && (await readOpenAiChatGptPartnerKey()) === null) return null;
 
   if (!cachedModelIds || Date.now() >= cacheExpiresAt) {
     if (Date.now() < failureExpiresAt) return null;

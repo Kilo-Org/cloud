@@ -125,19 +125,6 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
     ...(traceContext ? { traceContext } : {}),
   });
 
-  // Fire-and-forget: trigger review execution via HTTP context (no 15-min wall time limit)
-  c.executionCtx.waitUntil(
-    c.env.CODE_REVIEW_ORCHESTRATOR.get(id)
-      .runReview()
-      .catch((error: Error) => {
-        console.error('[POST /review] runReview failed:', {
-          reviewId: body.reviewId,
-          error: error.message,
-          ...traceLogFields(traceContext),
-        });
-      })
-  );
-
   console.log('[POST /review] Review started', {
     reviewId: body.reviewId,
     owner: body.owner,

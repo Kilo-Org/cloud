@@ -271,10 +271,10 @@ export function startEnkryptInputGuardrail(
       completedUsage: EnkryptUsageRecord[]
     ): Promise<EnkryptCachedScanResult[]> => {
       if (!request) return [];
-      // With a previously acquired key the scan planner can still report calls the deadline
-      // prevented, without another key read or an outbound scan.
+      // Reuse the key acquired by the blocking scan, including after the deadline, without
+      // another key read. A client abort resolves through readEnkryptApiKey(stop) to report it.
       const key =
-        deadline.aborted && !signal.aborted && acquiredApiKey !== undefined
+        !signal.aborted && acquiredApiKey !== undefined
           ? { kind: 'ready' as const, value: acquiredApiKey }
           : await readEnkryptApiKey(stop);
       if (key.kind === 'failed') throw new Error('key_read_failed');

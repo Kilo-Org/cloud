@@ -2802,6 +2802,7 @@ export const authorityHolds = uts.table(
       .notNull()
       .defaultNow(),
     resolvedAt: timestamp('resolved_at', { withTimezone: true, mode: 'string' }),
+    recoveryRequired: boolean('recovery_required').notNull().default(false),
   },
   table => [
     index('authority_holds_committed_versions_idx')
@@ -2824,6 +2825,10 @@ export const authorityHolds = uts.table(
       sql`((applied_count >= 0) AND (applied_count <= (last_version - predecessor_version)))`
     ),
     check('authority_holds_check2', sql`((state = 'prepared'::text) = (resolved_at IS NULL))`),
+    check(
+      'authority_holds_recovery_required_check',
+      sql`((NOT recovery_required) OR (state = 'committed'::text))`
+    ),
   ]
 );
 

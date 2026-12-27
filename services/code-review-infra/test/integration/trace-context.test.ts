@@ -169,6 +169,9 @@ describe('code-review trace context propagation', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const statusCall = callsFor('/api/internal/code-review-status/').at(0);
@@ -220,6 +223,7 @@ describe('code-review trace context propagation', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
     await fetchReview('statusRead', `/reviews/${reviewId}/status`);
 
     const statusCall = callsFor('/api/internal/code-review-status/').at(0);
@@ -251,6 +255,7 @@ describe('code-review trace context propagation', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
     await fetchReview('statusRead', `/reviews/${reviewId}/status`);
 
     const prepareCall = callsFor('/trpc/prepareSession').at(0);

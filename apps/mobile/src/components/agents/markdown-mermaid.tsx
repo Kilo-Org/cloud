@@ -10,7 +10,7 @@ import { tokenSchemeForSurface } from '@/lib/pr-review/diff/syntax-colors';
 
 import { MarkdownCodeFence } from './markdown-code-fence';
 import { type MarkdownCopyCodeHandler } from './markdown-handlers';
-import { HOST_PAGE, MERMAID_VERSION, SCRIPT_FILE_NAME } from './markdown-mermaid-host';
+import { HOST_PAGE, PAGE_FILE_NAME, SCRIPT_FILE_NAME } from './markdown-mermaid-host';
 import { type MarkdownPalette } from './markdown-palette';
 import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-theme';
 
@@ -29,7 +29,6 @@ import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-the
  * page edit ships even when the Mermaid version stays the same.
  */
 const HOST_DIRECTORY_NAME = 'mermaid-host';
-const PAGE_FILE_NAME = `diagram-${MERMAID_VERSION}.html`;
 
 type MermaidHost = { pageUri: string; directoryUri: string };
 

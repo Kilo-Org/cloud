@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { isValidGitLabRepositoryUrl } from '@kilocode/worker-utils/gitlab-url';
-import type { GitLabCredentialBroker } from './gitlab-credential-broker.js';
+import type { GitLabCredentialService } from './gitlab-credential-service.js';
 import {
   matchGitLabRepositoryToIntegration,
   type GitLabLookupService,
@@ -28,7 +28,7 @@ export type GetGitLabTokenSuccess = SharedGetGitLabTokenSuccess & {
 
 export type GetGitLabTokenResult = GetGitLabTokenSuccess | GetGitLabTokenFailure;
 
-type GitLabCredentialResolver = Pick<GitLabCredentialBroker, 'resolveCredential'> & {
+type GitLabCredentialResolver = Pick<GitLabCredentialService, 'getCredential'> & {
   hasProjectCredentialCandidates?(
     actor: { userId: string; orgId?: string },
     integrationId: string
@@ -259,7 +259,7 @@ async function evaluateGitLabProjectTokenCandidate(
     }
   }
 
-  const integrationCredential = await resolver.resolveCredential(params, {
+  const integrationCredential = await resolver.getCredential(params, {
     credential: 'integration',
     integrationId: match.integrationId,
   });
@@ -286,7 +286,7 @@ async function evaluateGitLabProjectTokenCandidate(
   );
   if (projectId === null) return { status: 'lookup_failed' };
 
-  const projectCredential = await resolver.resolveCredential(params, {
+  const projectCredential = await resolver.getCredential(params, {
     credential: 'project-exact',
     integrationId: match.integrationId,
     projectId: String(projectId),
@@ -335,7 +335,7 @@ export async function resolveGitLabRuntimeToken(
   if (params.createdOnPlatform !== 'code-review') {
     const integration = await dependencies.lookupService.findGitLabIntegration(params);
     if (!integration.success) return integration;
-    const credential = await dependencies.credentialResolver.resolveCredential(params, {
+    const credential = await dependencies.credentialResolver.getCredential(params, {
       credential: 'integration',
       integrationId: integration.integrationId,
     });

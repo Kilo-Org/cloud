@@ -27,7 +27,14 @@
 import { and, eq, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
-import { device_session_realtime_closes, type DeviceSessionRealtimeCloseRow } from './schema';
+import {
+  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
+  device_session_realtime_closes,
+  type DeviceSessionRealtimeCloseReceiver,
+  type DeviceSessionRealtimeCloseRow,
+} from './schema';
+
+export { DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS, type DeviceSessionRealtimeCloseReceiver };
 
 // ----- constants -----------------------------------------------------------
 
@@ -66,11 +73,6 @@ export const DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000
 export const DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS = 30;
 export const DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS = 30;
 export const DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT = 5_000;
-
-/** Receivers a realtime close is delivered to. Mirrors the CHECK constraint. */
-export const DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS = ['session-ingest', 'event-service'] as const;
-export type DeviceSessionRealtimeCloseReceiver =
-  (typeof DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS)[number];
 
 /**
  * Fixed reason enum stored in `last_error`. Never add free-form text: every

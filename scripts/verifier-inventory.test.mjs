@@ -518,21 +518,37 @@ const EXCEPTIONS = {
   },
   'packages/worker-uts-auth/src/shared.ts': {
     reason:
-      'Shared definition of userBearerFamily, which classifies a bearer through @kilocode/verify/bearer-family without verifying a token',
-    signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify/bearer-family'", 'export function userBearerFamily('],
+      'Shared definition of userBearerFamily, which classifies credentials through @kilocode/verify/bearer-family without verifying a token, and of createUtsVerifierCache, which constructs UTS user-token verifiers with the UTS issuer',
+    signals: { 'verify-library': 2 },
+    pins: [
+      "'@kilocode/verify/bearer-family'",
+      'export function userBearerFamily(',
+      'issuer: UTS_ENDPOINTS[target.environment].issuer',
+    ],
   },
   'packages/worker-uts-auth/src/index.ts': {
     reason:
-      'Shared Worker user-route gate over the phase 2 library for UTS user tokens only (UTS issuer, no STS issuer, no PAT port); each Worker that adopts it is a listed surface',
+      'Shared Worker user-route gate for UTS user tokens only (UTS issuer, no STS issuer, no PAT port), using the shared UTS verifier cache; each Worker that adopts it is a listed surface',
     signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
+    pins: [
+      "'@kilocode/verify'",
+      {
+        file: 'packages/worker-uts-auth/src/shared.ts',
+        contains: 'issuer: UTS_ENDPOINTS[target.environment].issuer',
+      },
+    ],
   },
   'packages/worker-uts-auth/src/auth-gate.ts': {
     reason:
-      'Shared Worker unified auth gate over @kilocode/verify for UTS user access tokens and UTS PATs with compile-time-enforced organization + SSO authorization; each adopting Worker is a listed surface',
+      'Shared Worker unified auth gate for UTS user access tokens and UTS PATs with compile-time-enforced organization + SSO authorization, using the shared UTS verifier cache; each adopting Worker is a listed surface',
     signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[environment].issuer'],
+    pins: [
+      "'@kilocode/verify'",
+      {
+        file: 'packages/worker-uts-auth/src/shared.ts',
+        contains: 'issuer: UTS_ENDPOINTS[target.environment].issuer',
+      },
+    ],
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:

@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const realSetImmediate = setImmediate;
+const realDateNow = Date.now.bind(Date);
+
 vi.mock('@sinclair/typebox', () => ({
   Type: {
     Object: (value: unknown) => value,
@@ -47,6 +50,7 @@ type TestHarness = {
   loggerInfo: ReturnType<typeof vi.fn>;
   loggerWarn: ReturnType<typeof vi.fn>;
   runCommandWithTimeout: ReturnType<typeof vi.fn>;
+  waitForReconcileLoopIdle: (timeoutMs?: number) => Promise<void>;
 };
 
 type RegisteredTool = {
@@ -155,6 +159,18 @@ async function createHarness(options?: {
    * reconcile finish.
    */
   cronAddBarrier?: Promise<void>;
+  /**
+   * Called when the mocked `cron add` starts, before it awaits
+   * `cronAddBarrier`. Lets a test wait until reconcile holds the config
+   * write lock with its stale read before racing a handler against it.
+   */
+  onCronAddStarted?: () => void;
+  /**
+   * Cron jobs already registered before the plugin registers. The seed
+   * makes the startup reconcile produce the same result in either order;
+   * it does not stop the reconcile from running beside the test.
+   */
+  initialCronJobs?: CronJob[];
 }): Promise<TestHarness> {
   // `gatherGithubEmptyResultContext` reads from `process.env`. Use
   // vi.stubEnv so the value is scoped to the test and `vi.unstubAllEnvs`
@@ -197,7 +213,10 @@ async function createHarness(options?: {
   }
 
   let sequence = 0;
-  const cronJobs: CronJob[] = [];
+  const cronJobs: CronJob[] = (options?.initialCronJobs ?? []).map(job => ({
+    ...job,
+    payload: { toolsAllow: [...job.payload.toolsAllow] },
+  }));
   const sentMessages: Array<{
     channel: string;
     target: string;
@@ -336,6 +355,7 @@ async function createHarness(options?: {
         // The race test holds reconcile here so a concurrent interests
         // handler can land on the config write queue while reconcile is
         // mid-flight inside `ensureCronJob`.
+        options?.onCronAddStarted?.();
         if (options?.cronAddBarrier) {
           await options.cronAddBarrier;
         }
@@ -398,6 +418,58 @@ async function createHarness(options?: {
   const tools = new Map<string, RegisteredTool>();
   const loggerInfo = vi.fn();
   const loggerWarn = vi.fn();
+
+  const preloadedEnabled = options?.preloadedConfig?.enabled === true;
+  const preloadedObservedEnabled = options?.preloadedStatus?.observedEnabled;
+  const startupReconcile =
+    options?.preloadedStatus?.reconcileState === 'in_progress' ||
+    preloadedEnabled ||
+    (typeof preloadedObservedEnabled === 'boolean' &&
+      preloadedObservedEnabled !== preloadedEnabled);
+  let fsOperationStarts = 0;
+  let fsOperationsInFlight = 0;
+  let reconcileObservationEnabled = false;
+  if (startupReconcile) {
+    reconcileObservationEnabled = true;
+    const track = <T>(operation: Promise<T>): Promise<T> => {
+      fsOperationStarts += 1;
+      fsOperationsInFlight += 1;
+      return operation.finally(() => {
+        fsOperationsInFlight -= 1;
+      });
+    };
+    const originalMkdir = fs.mkdir.bind(fs);
+    const originalReadFile = fs.readFile.bind(fs);
+    const originalWriteFile = fs.writeFile.bind(fs);
+    vi.spyOn(fs, 'mkdir').mockImplementation(((...args: Parameters<typeof fs.mkdir>) =>
+      track(originalMkdir(...args))) as typeof fs.mkdir);
+    vi.spyOn(fs, 'readFile').mockImplementation(((...args: Parameters<typeof fs.readFile>) =>
+      track(originalReadFile(...args))) as typeof fs.readFile);
+    vi.spyOn(fs, 'writeFile').mockImplementation(((...args: Parameters<typeof fs.writeFile>) =>
+      track(originalWriteFile(...args))) as typeof fs.writeFile);
+  }
+
+  const waitForReconcileLoopIdle = async (timeoutMs = 2000): Promise<void> => {
+    if (!reconcileObservationEnabled) {
+      throw new Error('waitForReconcileLoopIdle requires startup reconcile observation');
+    }
+    const deadline = realDateNow() + timeoutMs;
+    let quietTurns = 0;
+    while (quietTurns < 2) {
+      if (realDateNow() >= deadline) {
+        throw new Error(
+          `Timed out waiting for the reconcile loop to end (state-file operations still active: ${fsOperationsInFlight})`
+        );
+      }
+      const startsBefore = fsOperationStarts;
+      await new Promise(resolve => realSetImmediate(resolve));
+      if (fsOperationsInFlight === 0 && fsOperationStarts === startsBefore) {
+        quietTurns += 1;
+      } else {
+        quietTurns = 0;
+      }
+    }
+  };
 
   morningBriefingPlugin.register({
     runtime: {
@@ -466,6 +538,10 @@ async function createHarness(options?: {
     throw new Error('Failed to register command or HTTP handlers');
   }
 
+  if (reconcileObservationEnabled) {
+    await waitForReconcileLoopIdle();
+  }
+
   return {
     stateDir,
     commandHandler,
@@ -480,11 +556,27 @@ async function createHarness(options?: {
     loggerInfo,
     loggerWarn,
     runCommandWithTimeout,
+    waitForReconcileLoopIdle,
   };
 }
 
-async function readJson(filePath: string): Promise<Record<string, unknown>> {
-  return JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<string, unknown>;
+async function readJson(filePath: string, timeoutMs = 2000): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const raw = await fs.readFile(filePath, 'utf8');
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch (error) {
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out waiting for ${filePath} to hold complete JSON: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
 }
 
 async function waitForReconcileState(
@@ -497,7 +589,7 @@ async function waitForReconcileState(
 
   while (Date.now() < deadline) {
     try {
-      const status = await readJson(statusPath);
+      const status = await readJson(statusPath, Math.max(1, deadline - Date.now()));
       if (status.reconcileState === expectedState) {
         return status;
       }
@@ -516,6 +608,53 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+describe('readJson', () => {
+  it('returns complete JSON once a concurrent writer finishes', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'read-json-'));
+    const target = path.join(dir, 'status.json');
+    const value = { reconcileState: 'succeeded', marker: 'x'.repeat(1000) };
+    const content = JSON.stringify(value, null, 2);
+    let completionTimer: NodeJS.Timeout | undefined;
+    try {
+      await fs.writeFile(target, content.slice(0, 40), 'utf8');
+      const readPromise = readJson(target);
+      completionTimer = setTimeout(() => {
+        void fs.writeFile(target, content, 'utf8');
+      }, 30);
+      await expect(readPromise).resolves.toEqual(value);
+    } finally {
+      clearTimeout(completionTimer);
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails with the file path when the content never holds complete JSON', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'read-json-'));
+    const target = path.join(dir, 'status.json');
+    try {
+      await fs.writeFile(target, '{"reconcileState":', 'utf8');
+      await expect(readJson(target, 100)).rejects.toThrow(
+        /Timed out waiting for .*status\.json to hold complete JSON/
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates a missing file error without waiting', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'read-json-'));
+    const target = path.join(dir, 'missing.json');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    try {
+      await expect(readJson(target, 2000)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(readFileSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy).toHaveBeenCalledWith(target, 'utf8');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('morning briefing lifecycle', () => {
   it('enable command converges to enabled state via reconcile', async () => {
     const harness = await createHarness();
@@ -532,19 +671,86 @@ describe('morning briefing lifecycle', () => {
     expect(status.lastReconcileAction).toBe('enable');
   });
 
-  it('disable reconcile succeeds when only disabled jobs remain listed', async () => {
-    const harness = await createHarness();
-
-    await harness.commandHandler({ args: 'enable' });
+  it('disable command persists disabled config and reconciles the job off', async () => {
+    const now = new Date().toISOString();
+    const harness = await createHarness({
+      preloadedConfig: {
+        enabled: true,
+        cronJobId: 'job-1',
+        cron: '0 8 * * *',
+        timezone: 'America/New_York',
+        interestTopics: [],
+        updatedAt: now,
+      },
+      initialCronJobs: [
+        {
+          id: 'job-1',
+          name: 'KiloClaw Morning Briefing',
+          enabled: true,
+          updatedAtMs: Date.parse(now),
+          createdAtMs: Date.parse(now),
+          payload: { toolsAllow: ['morning_briefing_generate'] },
+        },
+      ],
+    });
     await waitForReconcileState(harness.stateDir, 'succeeded');
+    await harness.waitForReconcileLoopIdle();
 
-    const disableResponse = await harness.commandHandler({ args: 'disable' });
-    expect(disableResponse.text).toContain('Morning Briefing disable requested.');
+    const response = await harness.commandHandler({ args: 'disable' });
+    expect(response.text).toContain('Morning Briefing disable requested.');
+    expect(response.text).toContain('- schedule retained: 0 8 * * *');
+
+    const stored = (await readJson(
+      path.join(harness.stateDir, 'morning-briefing', 'config.json')
+    )) as Record<string, unknown>;
+    expect(stored.enabled).toBe(false);
+
+    const status = await waitForReconcileState(harness.stateDir, 'succeeded');
+    await harness.waitForReconcileLoopIdle();
+    expect(status.observedEnabled).toBe(false);
+    expect(harness.cronJobs.length).toBeGreaterThan(0);
+    expect(harness.cronJobs.every(job => job.enabled === false)).toBe(true);
+  });
+
+  it('disable reconcile succeeds when only disabled jobs remain listed', async () => {
+    const now = new Date().toISOString();
+    const harness = await createHarness({
+      preloadedConfig: {
+        enabled: false,
+        cronJobId: 'job-1',
+        cron: '0 7 * * *',
+        timezone: 'UTC',
+        updatedAt: now,
+      },
+      preloadedStatus: {
+        lastGeneratedDate: null,
+        lastGeneratedAt: null,
+        lastPath: null,
+        sourceSummary: [],
+        failures: [],
+        observedEnabled: true,
+        reconcileState: 'idle',
+        lastReconcileAt: null,
+        lastReconcileError: null,
+        lastReconcileDurationMs: null,
+        lastReconcileAction: null,
+      },
+      initialCronJobs: [
+        {
+          id: 'job-1',
+          name: 'KiloClaw Morning Briefing',
+          enabled: true,
+          updatedAtMs: Date.parse(now),
+          createdAtMs: Date.parse(now),
+          payload: { toolsAllow: ['morning_briefing_generate'] },
+        },
+      ],
+    });
 
     const status = await waitForReconcileState(harness.stateDir, 'succeeded');
     const config = await readJson(path.join(harness.stateDir, 'morning-briefing', 'config.json'));
 
-    expect(config.enabled).toBe(false);
+    expect(config.cronJobId).toBeNull();
     expect(status.observedEnabled).toBe(false);
     expect(status.lastReconcileAction).toBe('disable');
     expect(harness.cronJobs.length).toBeGreaterThan(0);
@@ -574,15 +780,16 @@ describe('morning briefing lifecycle', () => {
         lastReconcileDurationMs: null,
         lastReconcileAction: null,
       },
-    });
-
-    harness.cronJobs.push({
-      id: 'job-existing',
-      name: 'KiloClaw Morning Briefing',
-      enabled: true,
-      updatedAtMs: Date.now(),
-      createdAtMs: Date.now(),
-      payload: { toolsAllow: ['morning_briefing_generate'] },
+      initialCronJobs: [
+        {
+          id: 'job-existing',
+          name: 'KiloClaw Morning Briefing',
+          enabled: true,
+          updatedAtMs: Date.parse(now),
+          createdAtMs: Date.parse(now),
+          payload: { toolsAllow: ['morning_briefing_generate'] },
+        },
+      ],
     });
 
     const status = await waitForReconcileState(harness.stateDir, 'succeeded');
@@ -591,12 +798,41 @@ describe('morning briefing lifecycle', () => {
   });
 
   it('status payload exposes reconcile failure details', async () => {
-    const harness = await createHarness({ disableCommandFails: true });
+    const now = new Date().toISOString();
+    const harness = await createHarness({
+      disableCommandFails: true,
+      preloadedConfig: {
+        enabled: false,
+        cronJobId: 'job-1',
+        cron: '0 7 * * *',
+        timezone: 'UTC',
+        updatedAt: now,
+      },
+      preloadedStatus: {
+        lastGeneratedDate: null,
+        lastGeneratedAt: null,
+        lastPath: null,
+        sourceSummary: [],
+        failures: [],
+        observedEnabled: true,
+        reconcileState: 'idle',
+        lastReconcileAt: null,
+        lastReconcileError: null,
+        lastReconcileDurationMs: null,
+        lastReconcileAction: null,
+      },
+      initialCronJobs: [
+        {
+          id: 'job-1',
+          name: 'KiloClaw Morning Briefing',
+          enabled: true,
+          updatedAtMs: Date.parse(now),
+          createdAtMs: Date.parse(now),
+          payload: { toolsAllow: ['morning_briefing_generate'] },
+        },
+      ],
+    });
 
-    await harness.commandHandler({ args: 'enable' });
-    await waitForReconcileState(harness.stateDir, 'succeeded');
-
-    await harness.commandHandler({ args: 'disable' });
     await waitForReconcileState(harness.stateDir, 'failed');
 
     const response = new FakeResponse();
@@ -743,6 +979,36 @@ describe('morning briefing lifecycle', () => {
     await waitForReconcileState(harness.stateDir, 'succeeded');
     const config = await readJson(path.join(harness.stateDir, 'morning-briefing', 'config.json'));
     expect(config.timezone).toBe('UTC');
+  });
+
+  it('waits for the startup reconcile loop under fake timers', async () => {
+    vi.useFakeTimers();
+    const now = new Date().toISOString();
+    const harness = await createHarness({
+      preloadedConfig: {
+        enabled: true,
+        cronJobId: 'job-1',
+        cron: '0 8 * * *',
+        timezone: 'UTC',
+        interestTopics: [],
+        updatedAt: now,
+      },
+      initialCronJobs: [
+        {
+          id: 'job-1',
+          name: 'KiloClaw Morning Briefing',
+          enabled: true,
+          updatedAtMs: Date.parse(now),
+          createdAtMs: Date.parse(now),
+          payload: { toolsAllow: ['morning_briefing_generate'] },
+        },
+      ],
+    });
+    await harness.waitForReconcileLoopIdle();
+    const status = await readJson(path.join(harness.stateDir, 'morning-briefing', 'status.json'));
+    expect(status.reconcileState).toBe('succeeded');
+    expect(status.observedEnabled).toBe(true);
+    expect(harness.cronJobs.some(job => job.id === 'job-1' && job.enabled)).toBe(true);
   });
 
   it('sends adapted briefing message to configured channel targets and persists delivery metadata', async () => {
@@ -1875,6 +2141,7 @@ describe('morning briefing lifecycle', () => {
     });
 
     it('preserves enabled / cron / timezone / interestTopics when only location updates', async () => {
+      const now = new Date().toISOString();
       const harness = await createHarness({
         preloadedConfig: {
           enabled: true,
@@ -1883,9 +2150,20 @@ describe('morning briefing lifecycle', () => {
           timezone: 'America/New_York',
           interestTopics: ['Tech', 'AI'],
           userLocation: null,
-          updatedAt: new Date().toISOString(),
+          updatedAt: now,
         },
+        initialCronJobs: [
+          {
+            id: 'job-1',
+            name: 'KiloClaw Morning Briefing',
+            enabled: true,
+            updatedAtMs: Date.parse(now),
+            createdAtMs: Date.parse(now),
+            payload: { toolsAllow: ['morning_briefing_generate'] },
+          },
+        ],
       });
+      await waitForReconcileState(harness.stateDir, 'succeeded');
       const response = new FakeResponse();
 
       await harness.userLocationHttpHandler(
@@ -1937,8 +2215,19 @@ describe('morning briefing lifecycle', () => {
           interestTopics: [],
           updatedAt: now,
         },
+        initialCronJobs: [
+          {
+            id: 'cron-1',
+            name: 'KiloClaw Morning Briefing',
+            enabled: true,
+            updatedAtMs: Date.parse(now),
+            createdAtMs: Date.parse(now),
+            payload: { toolsAllow: ['morning_briefing_generate'] },
+          },
+        ],
       });
 
+      await waitForReconcileState(harness.stateDir, 'succeeded');
       const response = new FakeResponse();
       await harness.interestsHttpHandler(createJsonRequest({ topics: ['Finance'] }), response);
 
@@ -2072,18 +2361,23 @@ describe('morning briefing lifecycle', () => {
       // final spread overwrites the fresh interestTopics with the
       // stale base it read at the start.
       //
-      // The barrier holds reconcile inside `cron add` so this test
-      // deterministically lands the interests write during the race
-      // window. Without `queueConfigWrite`, the assertions below would
-      // see `interestTopics: []` (clobbered by reconcile's stale base);
-      // with the queue, both edits land cleanly.
+      // The barrier holds reconcile inside `cron add`, after it has
+      // acquired the config queue and read `StoredConfig`, so the
+      // interests handler is invoked while reconcile holds its stale
+      // base. The handler must read config under the queue after
+      // reconcile releases it to keep reconcile's job id.
       let releaseCronAdd: () => void = () => {};
       const cronAddBarrier = new Promise<void>(resolve => {
         releaseCronAdd = resolve;
       });
+      let signalCronAddStarted: () => void = () => {};
+      const cronAddStarted = new Promise<void>(resolve => {
+        signalCronAddStarted = resolve;
+      });
       const preloadedAt = new Date(Date.now() - 60_000).toISOString();
       const harness = await createHarness({
         cronAddBarrier,
+        onCronAddStarted: () => signalCronAddStarted(),
         preloadedConfig: {
           enabled: false,
           cronJobId: null,
@@ -2096,21 +2390,69 @@ describe('morning briefing lifecycle', () => {
 
       // Trigger reconcile: enableHttpHandler writes the config and
       // kicks off the reconcile loop in the background. The cron `add`
-      // call inside reconcile now blocks on `cronAddBarrier`.
+      // call inside reconcile blocks on `cronAddBarrier`, holding the
+      // config write lock with its stale read.
       await harness.enableHttpHandler(createJsonRequest({}), new FakeResponse());
+      await cronAddStarted;
 
-      // Fire interests update while reconcile is paused. With the
-      // queue this Promise blocks on the lock; without the queue it
-      // completes immediately on the stale base.
+      const configPath = path.join(harness.stateDir, 'morning-briefing', 'config.json');
+      let handlerInvoked = false;
+      let handlerMkdirCalls = 0;
+      let handlerMkdirInFlight = 0;
+      let signalHandlerStorageDone: () => void = () => {};
+      const handlerStorageDone = new Promise<void>(resolve => {
+        signalHandlerStorageDone = resolve;
+      });
+      const handlerSync: { configReadDone: Promise<void> | null } = { configReadDone: null };
+
+      const originalMkdir = fs.mkdir.bind(fs);
+      const originalReadFile = fs.readFile.bind(fs);
+      vi.spyOn(fs, 'mkdir').mockImplementation((async (...args: Parameters<typeof fs.mkdir>) => {
+        if (handlerInvoked) {
+          handlerMkdirCalls += 1;
+          handlerMkdirInFlight += 1;
+        }
+        try {
+          return await originalMkdir(...args);
+        } finally {
+          if (handlerInvoked) {
+            handlerMkdirInFlight -= 1;
+            if (handlerMkdirInFlight === 0) {
+              setImmediate(() => {
+                if (handlerInvoked && handlerMkdirCalls > 0 && handlerMkdirInFlight === 0) {
+                  signalHandlerStorageDone();
+                }
+              });
+            }
+          }
+        }
+      }) as typeof fs.mkdir);
+      vi.spyOn(fs, 'readFile').mockImplementation(((...args: Parameters<typeof fs.readFile>) => {
+        const result = originalReadFile(...args);
+        if (handlerInvoked && args[0] === configPath) {
+          handlerSync.configReadDone = Promise.resolve(result).then(
+            () => undefined,
+            () => undefined
+          );
+        }
+        return result;
+      }) as typeof fs.readFile);
+
+      // Fire interests update while reconcile is paused and holding the
+      // stale config. Wait until the handler's mkdir calls have drained
+      // and its continuation has run: it then either entered
+      // queueConfigWrite (production) or started a pre-queue config read.
+      // In the latter case wait for that stale read before releasing.
       const interestsResponse = new FakeResponse();
+      handlerInvoked = true;
       const interestsDone = harness.interestsHttpHandler(
         createJsonRequest({ topics: ['Tech', 'AI'] }),
         interestsResponse
       );
-
-      // Give the interests handler a tick to enqueue (without
-      // releasing reconcile).
-      await new Promise(resolve => setTimeout(resolve, 20));
+      await handlerStorageDone;
+      if (handlerSync.configReadDone) {
+        await handlerSync.configReadDone;
+      }
 
       // Release reconcile; it finishes its write and the interests
       // handler then takes the lock.
@@ -2120,7 +2462,6 @@ describe('morning briefing lifecycle', () => {
 
       expect(interestsResponse.statusCode).toBe(200);
 
-      const configPath = path.join(harness.stateDir, 'morning-briefing', 'config.json');
       const stored = (await readJson(configPath)) as Record<string, unknown>;
       // Reconcile's enable spread + interests write both landed.
       expect(stored.enabled).toBe(true);

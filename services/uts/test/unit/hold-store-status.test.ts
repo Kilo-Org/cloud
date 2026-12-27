@@ -17,6 +17,7 @@ type HeldRow = {
   status?: string | null;
   lastVersion?: string;
   predecessorVersion?: string;
+  recoveryRequired?: boolean;
 };
 
 function reference(): AuthorityHoldReference {
@@ -256,5 +257,45 @@ describe('authority hold status', () => {
     expect(committed.drizzleCalls).toBe(0);
     expect(committed.transactionCalls).toBe(1);
     expect(committed.events.slice(0, 3)).toEqual(['transaction', 'lock', 'tx-select']);
+  });
+
+  it('replays a committed recovery hold as the recovery refusal', async () => {
+    const hold = fixture({
+      statusHeld: { state: 'committed', count: 2, recoveryRequired: true },
+    });
+
+    await expect(status(hold.store)).resolves.toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(hold.drizzleCalls).toBe(1);
+    expect(hold.transactionCalls).toBe(0);
+
+    const committed = fixture({
+      txHeld: {
+        state: 'committed',
+        count: 3,
+        status: null,
+        lastVersion: '3',
+        predecessorVersion: '0',
+        recoveryRequired: true,
+      },
+    });
+    await expect(
+      authorityHold(
+        committed.store,
+        {
+          environment: 'development',
+          workload: 'web',
+          action: 'commit',
+          request: reference(),
+        },
+        false
+      )
+    ).resolves.toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(committed.events).toEqual(['transaction', 'lock', 'tx-select']);
   });
 });

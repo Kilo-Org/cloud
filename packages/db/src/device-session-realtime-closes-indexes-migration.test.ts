@@ -11,6 +11,7 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
   claimDueDeviceSessionRealtimeCloses,
   purgeTerminalDeviceSessionRealtimeCloses,
   reclaimStaleDeviceSessionRealtimeCloses,
@@ -92,6 +93,22 @@ describe('device_session_realtime_closes partial indexes', () => {
       sql: `"device_session_realtime_closes"."status" = 'failed'`,
       params: [],
     });
+  });
+
+  it('derives the receiver check constraint from the shared receiver tuple', () => {
+    expect(schema.DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS).toBe(
+      DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS
+    );
+    const check = getTableConfig(schema.device_session_realtime_closes).checks.find(
+      candidate => candidate.name === 'device_session_realtime_closes_receiver_check'
+    );
+    expect(check).toBeDefined();
+    if (!check) throw new Error('missing receiver check constraint');
+    const query = new PgDialect().sqlToQuery(check.value);
+    expect(query.sql).toBe(
+      `"device_session_realtime_closes"."receiver" IN ('session-ingest', 'event-service')`
+    );
+    expect(query.params).toEqual([]);
   });
 
   it('keeps the status and check constraints unchanged', () => {

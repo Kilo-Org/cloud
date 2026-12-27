@@ -1,5 +1,5 @@
 import { asc, eq, inArray, or } from 'drizzle-orm';
-import { cliSessions, sharedCliSessions } from '@kilocode/db/schema';
+import { app_reported_messages, cliSessions, sharedCliSessions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cliSessionBlobSelect,
@@ -202,6 +202,11 @@ async function cleanupSessionRows(
 
   if (rows.length > 0) {
     const ids = rows.map(row => row.id);
+    // `app_reported_messages.cli_session_id` is ON DELETE SET NULL, so session-linked
+    // reports must be deleted before the sessions that attribute them.
+    await db
+      .delete(app_reported_messages)
+      .where(inArray(app_reported_messages.cli_session_id, ids));
     await db.delete(cliSessions).where(inArray(cliSessions.session_id, ids));
     currentProgress = incrementProcessed(currentProgress, ids.length);
   }

@@ -1,0 +1,1 @@
+export const GLANCEABLE_STALE_MS = 1_800_000;

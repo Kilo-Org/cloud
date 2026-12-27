@@ -6,6 +6,8 @@ import {
   LOCAL_STS_ISSUER,
   MANAGER_PRODUCTION_BASE_URL,
   MANAGER_PRODUCTION_PROJECT_ID,
+  O11Y_LOCAL_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
   STS_ISSUERS,
   USAGE_INGEST_PRODUCTION_ORIGIN,
 } from '@kilocode/sts-contracts';
@@ -246,6 +248,21 @@ describe('checked-in issuer and development-port defaults', () => {
       hostname.split('.')[0] === manifest.name;
     const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
     expect(viaWorkersDev || viaCustomDomain).toBe(true);
+  });
+
+  it('pins the production o11y origin in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(vercel.vars.O11Y_SERVICE_URL_AI_GATEWAY?.production.trim()).toBe(O11Y_PRODUCTION_ORIGIN);
+    expect(vercel.vars.O11Y_SERVICE_URL_APP?.production.trim()).toBe(O11Y_PRODUCTION_ORIGIN);
+  });
+
+  it('pins the local o11y origin in the local env manifest', () => {
+    const local = parseYaml(readFileSync(join(repoRoot, 'config/env/local.yaml'), 'utf8')) as {
+      vars: Record<string, { dev: string }>;
+    };
+    expect(local.vars.LOCAL_WEB_O11Y_SERVICE_URL?.dev).toBe(O11Y_LOCAL_ORIGIN);
   });
 
   it('points the local stack paths at the development catalog entries', () => {

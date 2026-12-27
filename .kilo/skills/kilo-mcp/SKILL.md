@@ -155,6 +155,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `reviewMemory`
 - `securityAgent`
 - `securityAuditLog`
+- `sessionSync`
 - `slack`
 - `spendAlerts`
 - `stepUp`

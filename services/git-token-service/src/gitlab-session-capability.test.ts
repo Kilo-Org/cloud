@@ -357,3 +357,105 @@ describe.each([{ type: 'integration' }, claims.source] as const)(
     });
   }
 );
+
+describe('GitLab project subpath and method policy', () => {
+  const codec = new GitLabSessionCapabilityCodec(encryptionKey);
+  const session = codec.decode(codec.issue(claims));
+  const project = '/gitlab/api/v4/projects/Acme%2Fplatform%2Fwidgets';
+
+  it.each([
+    ['POST', `${project}/merge_requests/7/approval_rules`],
+    ['PUT', `${project}/merge_requests/7/approval_rules`],
+    ['DELETE', `${project}/merge_requests/7/approval_rules`],
+    ['POST', `${project}/merge_requests/7/approval_rules/12`],
+    ['PUT', `${project}/merge_requests/7/approval_rules/12`],
+    ['DELETE', `${project}/merge_requests/7/approval_rules/12`],
+    ['POST', `${project}/merge_requests/7/APPROVAL_RULES`],
+    ['POST', `${project}/merge_requests/7/%61pproval_rules`],
+    ['PUT', `${project}/merge_requests/7/approval_rules.json`],
+    ['POST', `${project}/merge_requests/7/approval_rules.JSON/12`],
+    ['POST', `${project}/merge_requests/7/approve`],
+    ['POST', `${project}/merge_requests/7/unapprove`],
+    ['POST', `${project}/merge_requests/7/reset_approvals`],
+    ['PUT', `${project}/merge_requests/7/approval_settings`],
+    ['PUT', `${project}/merge_requests/7/merge`],
+    ['POST', `${project}/merge_requests/7/merge_ref`],
+    ['POST', `${project}/merge_requests/7/rebase`],
+    ['POST', `${project}/merge_requests/7/cancel_merge_when_pipeline_succeeds`],
+    ['GET', `${project}/merge_requests/7/approval_rules/`],
+    ['POST', `${project}/pipelines`],
+    ['DELETE', `${project}/pipelines/12`],
+    ['POST', `${project}/pipelines/12/variables`],
+    ['GET', `${project}/pipelines/12/variables`],
+    ['GET', `${project}/pipeline`],
+    ['POST', `${project}/jobs/5/erase`],
+    ['DELETE', `${project}/jobs/5`],
+    ['POST', `${project}/releases/permalink/latest`],
+    ['POST', `${project}/repository/merged_branches`],
+    ['OPTIONS', `${project}/merge_requests`],
+    ['TRACE', `${project}/merge_requests`],
+    ['CUSTOM', `${project}/issues`],
+    ['GET', `${project}/merge_requests/7/..`],
+    ['GET', `${project}/merge_requests/7/%2E%2E`],
+    ['GET', `${project}/merge_requests/7/notes/%00`],
+    ['GET', `${project}/merge_requests/7/notes/a%5Cb`],
+    ['GET', `${project}/merge_requests/7/notes/%252F`],
+    ['GET', `${project}/merge_requests/7//notes`],
+    ['GET', `${project}/merge_requests/7.json/notes`],
+    ['GET', `${project}/merge_requests%2F7`],
+  ] as const)('refuses %s %s', (method, pathname) => {
+    expect(validateGitLabSessionCapabilityPath(method, pathname, session, '/gitlab')).toEqual({
+      failure: 'invalid_upstream_request',
+      authSurface: 'api',
+    });
+  });
+
+  it('refuses malformed percent-encoding in a nested segment as an invalid upstream URL', () => {
+    expect(
+      validateGitLabSessionCapabilityPath(
+        'GET',
+        `${project}/merge_requests/7/notes/%ZZ`,
+        session,
+        '/gitlab'
+      )
+    ).toEqual({ failure: 'invalid_upstream_url', authSurface: 'api' });
+  });
+
+  it.each([
+    ['GET', project],
+    ['HEAD', project],
+    ['GET', `${project}/merge_requests/7/approval_state`],
+    ['GET', `${project}/merge_requests/7/approvals`],
+    ['GET', `${project}/merge_requests/7/approval_rules`],
+    ['GET', `${project}/merge_requests/7/approval_rules/12`],
+    ['GET', `${project}/merge_requests/7/approval_rules.json`],
+    ['GET', `${project}/merge_requests/7/changes`],
+    ['GET', `${project}/approval_rules`],
+    ['POST', `${project}/merge_requests`],
+    ['DELETE', `${project}/merge_requests/7`],
+    ['PUT', `${project}/merge_requests/7/notes/3`],
+    ['POST', `${project}/merge_requests/7/discussions`],
+    ['PATCH', `${project}/issues/1.json`],
+    ['POST', `${project}/pipeline`],
+    ['POST', `${project}/pipelines/12/retry`],
+    ['POST', `${project}/pipelines/12/cancel`],
+    ['GET', `${project}/pipelines/12/jobs`],
+    ['GET', `${project}/uploads/secret123/archive.tar.gz`],
+    ['DELETE', `${project}/repository/branches/feature%2Fdeploy`],
+    ['POST', `${project}/repository/files/src%2Fmain.ts`],
+    ['GET', `${project}/repository/files/src%2Fmain.ts/raw`],
+    ['GET', `${project}/repository/archive.tar.gz`],
+    ['GET', `${project}/releases/permalink/latest`],
+    ['POST', `${project}/releases`],
+    ['GET', `${project}/protected_branches/feature%2Fdeploy`],
+    ['GET', `${project}/hooks.json`],
+    ['GET', `${project}/jobs/12/trace`],
+    ['GET', `${project}/jobs/12/artifacts/logs%2Fbuild.txt`],
+    ['GET', `${project}/wikis/Home`],
+    ['PATCH', `${project}/labels/team%2Fbackend`],
+  ] as const)('permits %s %s', (method, pathname) => {
+    expect(validateGitLabSessionCapabilityPath(method, pathname, session, '/gitlab').failure).toBe(
+      null
+    );
+  });
+});

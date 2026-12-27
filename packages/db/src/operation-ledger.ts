@@ -22,7 +22,7 @@
  * of `` `${ledger_row_id}:${event_name}` ``. An ambiguous phase adds the
  * `:ambiguous` suffix, so later reconciliation can emit the terminal outcome.
  */
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations, SQL } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
@@ -360,6 +360,181 @@ async function runInTransaction<T>(
   return work(database);
 }
 
+const OPERATION_LEDGER_COLUMNS = getTableColumns(operation_ledgers);
+
+/** Maps a raw `execute()` row with the same column decoders as a Drizzle query. */
+function mapSqlOperationLedgerRow(row: Record<string, unknown>): OperationLedgerRow {
+  const mapped: Record<string, unknown> = {};
+  for (const [key, column] of Object.entries(OPERATION_LEDGER_COLUMNS)) {
+    const value = row[key];
+    if (value === null || value === undefined) {
+      mapped[key] = null;
+      continue;
+    }
+    const decoder = column as { mapFromDriverValue?: (driverValue: unknown) => unknown };
+    mapped[key] = decoder.mapFromDriverValue ? decoder.mapFromDriverValue(value) : value;
+  }
+  return mapped as OperationLedgerRow;
+}
+
+function isWellFormedUnicode(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0) return false;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** True only for plain JSON values whose SQL jsonb merge matches JSON.stringify semantics. */
+function isSqlMergeSafeJsonValue(value: unknown, seen: Set<object>): boolean {
+  if (value === null) return true;
+  switch (typeof value) {
+    case 'string':
+      return isWellFormedUnicode(value);
+    case 'boolean':
+      return true;
+    case 'number':
+      return Number.isFinite(value);
+    case 'object':
+      break;
+    default:
+      return false;
+  }
+  const object = value;
+  if (seen.has(object)) return false;
+  // `JSON.stringify` invokes `toJSON` even when it is non-enumerable or inherited.
+  if ('toJSON' in object) return false;
+  if (Array.isArray(object)) {
+    seen.add(object);
+    for (let index = 0; index < object.length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(object, String(index));
+      // Sparse arrays and accessor elements do not have a stable JSON representation.
+      if (!descriptor || descriptor.get || descriptor.set) return false;
+      if (!isSqlMergeSafeJsonValue(descriptor.value, seen)) return false;
+    }
+    seen.delete(object);
+    return true;
+  }
+  const prototype: unknown = Object.getPrototypeOf(object);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  if (
+    Object.getOwnPropertySymbols(object).some(symbol =>
+      Object.prototype.propertyIsEnumerable.call(object, symbol)
+    )
+  ) {
+    return false;
+  }
+  seen.add(object);
+  for (const key of Object.keys(object)) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    // A getter could yield a different value during `JSON.stringify` than it did here.
+    if (!descriptor || descriptor.get || descriptor.set) return false;
+    if (!isWellFormedUnicode(key) || !isSqlMergeSafeJsonValue(descriptor.value, seen)) {
+      return false;
+    }
+  }
+  seen.delete(object);
+  return true;
+}
+
+/**
+ * Serializes a canonical-result patch for a single-statement SQL merge, or returns null when
+ * the locked path must run. `bytes` is a conservative upper bound on the patch's contribution
+ * to the merged JSON.stringify UTF-8 byte length (a superset of the SQL merge's keys/values).
+ */
+function canonicalPatchToSqlMerge(
+  patch: Record<string, unknown> | null | undefined
+): { json: string; bytes: number } | null {
+  if (patch === null || patch === undefined) {
+    return { json: '{}', bytes: 2 };
+  }
+  if (typeof patch !== 'object' || Array.isArray(patch)) return null;
+  // Sandbox claim-token protection is validated and enforced by the locked merge path.
+  if (Object.prototype.hasOwnProperty.call(patch, '_claimToken')) return null;
+  if (!isSqlMergeSafeJsonValue(patch, new Set())) return null;
+  let json: string;
+  try {
+    json = JSON.stringify(patch);
+  } catch {
+    return null;
+  }
+  if (typeof json !== 'string') return null;
+  const bytes = new TextEncoder().encode(json).length;
+  // Even an empty canonical_result serializes to `{}` (2 bytes), so a larger patch cannot
+  // satisfy the conservative SQL bound and must use the locked path.
+  if (bytes > MAX_CANONICAL_RESULT_BYTES - 2) return null;
+  return { json, bytes };
+}
+
+function canAttemptClaimFastPath(expectedClaimToken: string | undefined): boolean {
+  if (expectedClaimToken === undefined) return true;
+  return expectedClaimToken.trim().length > 0 && isWellFormedUnicode(expectedClaimToken);
+}
+
+const CANONICAL_LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * True when `value` is the exact lowercase hyphenated spelling PostgreSQL returns for a
+ * `uuid`. Fast transition statements hash this value into the deterministic outbox event
+ * identity, so non-canonical input must use the locked path and its stored `row.id`.
+ */
+function isCanonicalLowercaseUuid(value: string): boolean {
+  return CANONICAL_LOWERCASE_UUID.test(value);
+}
+
+function insertValuesAreSafeForSpeculativeInsert(values: NewOperationLedgerRow): boolean {
+  const textValues = [
+    values.operation_key,
+    values.domain,
+    values.intent,
+    values.kilo_user_id,
+    values.organization_id,
+    values.resource_key,
+    values.taxonomy,
+    values.status,
+    values.admitted_at,
+    values.lease_expires_at,
+    values.expires_at,
+  ];
+  for (const value of textValues) {
+    if (typeof value === 'string' && !isWellFormedUnicode(value)) return false;
+  }
+  if (
+    values.canonical_result !== null &&
+    values.canonical_result !== undefined &&
+    !isSqlMergeSafeJsonValue(values.canonical_result, new Set())
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * SQL predicate matching the `canWriteClaimedOperation` eligibility for the fast path.
+ * Non-sandbox rows accept an omitted token; sandbox rows always require a matching string.
+ */
+function claimWritePredicateSql(expectedClaimToken: string | undefined): SQL {
+  if (expectedClaimToken === undefined) {
+    return sql`domain <> 'sandbox_v1'`;
+  }
+  return sql`(jsonb_typeof(canonical_result -> '_claimToken') = 'string' AND canonical_result ->> '_claimToken' = ${expectedClaimToken})`;
+}
+
+/** Progress and acceptance only enforce a supplied token for sandbox rows. */
+function progressClaimWritePredicateSql(expectedClaimToken: string | undefined): SQL {
+  if (expectedClaimToken === undefined) {
+    return sql`domain <> 'sandbox_v1'`;
+  }
+  return sql`(domain <> 'sandbox_v1' OR (jsonb_typeof(canonical_result -> '_claimToken') = 'string' AND canonical_result ->> '_claimToken' = ${expectedClaimToken}))`;
+}
+
 /**
  * Merges `patch` over the row's stored `canonical_result` and enforces the
  * `MAX_CANONICAL_RESULT_BYTES` bound. Throws before any write, so an oversized
@@ -449,12 +624,15 @@ function claimedCanonicalResult(
   return mergeCanonicalResult(row, null, claimToken);
 }
 
+function admissionCanonicalResult(input: AdmitOperationInput): Record<string, unknown> | null {
+  return input.claimToken === undefined
+    ? (input.initialCanonicalResult ?? null)
+    : { ...input.initialCanonicalResult, _claimToken: input.claimToken };
+}
+
 function admissionInsertValues(input: AdmitOperationInput, now: Date): NewOperationLedgerRow {
   const retentionSeconds = input.retentionSeconds ?? LEDGER_RETENTION_DAYS * 86_400;
-  const canonicalResult =
-    input.claimToken === undefined
-      ? (input.initialCanonicalResult ?? null)
-      : { ...input.initialCanonicalResult, _claimToken: input.claimToken };
+  const canonicalResult = admissionCanonicalResult(input);
   if (canonicalResult !== null) assertCanonicalResultSize(canonicalResult);
   return {
     operation_key: input.operationKey,
@@ -470,6 +648,64 @@ function admissionInsertValues(input: AdmitOperationInput, now: Date): NewOperat
     lease_expires_at: new Date(now.getTime() + input.leaseSeconds * 1000).toISOString(),
     expires_at: new Date(now.getTime() + retentionSeconds * 1000).toISOString(),
   };
+}
+
+/**
+ * Builds insert values for the speculative fresh-admission insert, or returns null when the
+ * input needs the locked path (unserializable/oversized canonical data, non-finite timestamps,
+ * or values whose SQL and JavaScript formatting could differ). Check canonical data before
+ * spreading it so accessor properties and `toJSON` hooks use the locked path.
+ */
+function admissionInsertValuesForSpeculativeInsert(
+  input: AdmitOperationInput,
+  now: Date
+): NewOperationLedgerRow | null {
+  const retentionSeconds = input.retentionSeconds ?? LEDGER_RETENTION_DAYS * 86_400;
+  if (
+    input.initialCanonicalResult != null &&
+    !isSqlMergeSafeJsonValue(input.initialCanonicalResult, new Set())
+  ) {
+    return null;
+  }
+  if (input.claimToken !== undefined && !isWellFormedUnicode(input.claimToken)) return null;
+  const canonicalResult = admissionCanonicalResult(input);
+  if (canonicalResult !== null) {
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(canonicalResult);
+    } catch {
+      return null;
+    }
+    if (typeof serialized !== 'string') return null;
+    if (new TextEncoder().encode(serialized).length > MAX_CANONICAL_RESULT_BYTES) return null;
+  }
+  const admittedAt = now.toISOString();
+  const leaseMs = now.getTime() + input.leaseSeconds * 1000;
+  const expiresMs = now.getTime() + retentionSeconds * 1000;
+  if (!Number.isFinite(leaseMs) || !Number.isFinite(expiresMs)) return null;
+  let leaseExpiresAt: string;
+  let expiresAt: string;
+  try {
+    leaseExpiresAt = new Date(leaseMs).toISOString();
+    expiresAt = new Date(expiresMs).toISOString();
+  } catch {
+    return null;
+  }
+  const values: NewOperationLedgerRow = {
+    operation_key: input.operationKey,
+    domain: input.domain,
+    intent: input.intent,
+    kilo_user_id: input.userId,
+    organization_id: input.orgId ?? null,
+    resource_key: input.resourceKey ?? null,
+    taxonomy: input.taxonomy,
+    status: OPERATION_STATUS_ADMITTED,
+    canonical_result: canonicalResult,
+    admitted_at: admittedAt,
+    lease_expires_at: leaseExpiresAt,
+    expires_at: expiresAt,
+  };
+  return insertValuesAreSafeForSpeculativeInsert(values) ? values : null;
 }
 
 /**
@@ -507,6 +743,33 @@ export async function admitOperation(
   ) {
     throw new RangeError('Operation ledger retentionSeconds must be positive and finite');
   }
+
+  // Fresh identities need one conflict-safe INSERT, not a pool-level transaction. Build the
+  // values defensively: when initial canonical data cannot be inserted, the locked path keeps
+  // its original validation and error ordering, including duplicate classification.
+  let insertValues: NewOperationLedgerRow | null = null;
+  try {
+    insertValues = admissionInsertValuesForSpeculativeInsert(input, new Date());
+  } catch {
+    insertValues = null;
+  }
+  if (insertValues) {
+    const [row] = await database
+      .insert(operation_ledgers)
+      .values(insertValues)
+      .onConflictDoNothing({
+        target: [
+          operation_ledgers.kilo_user_id,
+          operation_ledgers.domain,
+          operation_ledgers.operation_key,
+        ],
+      })
+      .returning();
+    if (row) {
+      return { admission: 'admitted', row };
+    }
+  }
+
   return runInTransaction(database, tx => admitOperationInTransaction(tx, input));
 }
 
@@ -732,6 +995,36 @@ async function updateNonTerminalRow(
     providerRef?: string | null;
   }
 ): Promise<ProgressWriteResult> {
+  const safeProviderRef =
+    options.providerRef === undefined ||
+    options.providerRef === null ||
+    isWellFormedUnicode(options.providerRef);
+  const fastPatch =
+    safeProviderRef && canAttemptClaimFastPath(options.expectedClaimToken)
+      ? canonicalPatchToSqlMerge(patch)
+      : null;
+  if (fastPatch) {
+    const [updated] = await database
+      .update(operation_ledgers)
+      .set({
+        canonical_result: sql`coalesce(canonical_result, '{}'::jsonb) || ${fastPatch.json}::jsonb`,
+        ...(options.providerRef !== undefined ? { provider_ref: options.providerRef } : {}),
+      })
+      .where(
+        and(
+          eq(operation_ledgers.id, rowId),
+          inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
+          sql`(canonical_result IS NULL OR jsonb_typeof(canonical_result) = 'object')`,
+          progressClaimWritePredicateSql(options.expectedClaimToken),
+          sql`octet_length(coalesce(canonical_result, '{}'::jsonb)::text) + ${fastPatch.bytes}::integer <= ${MAX_CANONICAL_RESULT_BYTES}::integer`
+        )
+      )
+      .returning();
+    if (updated) {
+      return updated;
+    }
+  }
+
   return runInTransaction(database, async tx => {
     const [row] = await tx
       .select()
@@ -857,6 +1150,8 @@ export async function settleOperation(
   database: LedgerDatabase,
   input: SettleOperationInput
 ): Promise<SettleOperationResult> {
+  const fastResult = await trySettleFastPath(database, input);
+  if (fastResult) return fastResult;
   return runInTransaction(database, tx => settleOperationInTransaction(tx, input));
 }
 
@@ -934,6 +1229,8 @@ export async function markReconcilePending(
   database: LedgerDatabase,
   input: MarkReconcilePendingInput
 ): Promise<OperationLedgerRow | null> {
+  const fastRow = await tryMarkReconcilePendingFastPath(database, input);
+  if (fastRow) return fastRow;
   return runInTransaction(database, async tx => {
     const [row] = await tx
       .select()
@@ -974,6 +1271,168 @@ export async function markReconcilePending(
   });
 }
 
+// ----- fast transition statements ------------------------------------------------
+
+type PreparedOutboxInsert = {
+  eventUuid: string;
+  eventName: string;
+  distinctId: string;
+  propertiesJson: string;
+};
+
+async function prepareFastOutboxInsert(
+  rowId: string,
+  event: OutboxEventInput
+): Promise<PreparedOutboxInsert | null> {
+  try {
+    validateOutboxEvent(event);
+    if (
+      !isWellFormedUnicode(event.eventName) ||
+      !isWellFormedUnicode(event.distinctId) ||
+      !isSqlMergeSafeJsonValue(event.properties, new Set())
+    ) {
+      return null;
+    }
+    const values = await outboxInsertValues(rowId, event);
+    const propertiesJson = JSON.stringify(values.properties);
+    if (typeof propertiesJson !== 'string') return null;
+    return {
+      eventUuid: values.event_uuid,
+      eventName: values.event_name,
+      distinctId: values.distinct_id,
+      propertiesJson,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function outboxInsertCteSql(outbox: PreparedOutboxInsert): SQL {
+  return sql`, outbox_insert AS (
+    INSERT INTO analytics_event_outbox (
+      event_uuid, event_name, distinct_id, properties, status, attempts
+    )
+    SELECT
+      ${outbox.eventUuid}::uuid,
+      ${outbox.eventName}::text,
+      ${outbox.distinctId}::text,
+      ${outbox.propertiesJson}::jsonb,
+      'pending',
+      0
+    FROM updated
+    WHERE true
+    ON CONFLICT (event_uuid) DO NOTHING
+  )`;
+}
+
+function nonTerminalStatusListSql(): SQL {
+  return sql.join(
+    OPERATION_NON_TERMINAL_STATUSES.map(status => sql`${status}`),
+    sql`, `
+  );
+}
+
+/**
+ * Projects the updated row; `mapSqlOperationLedgerRow` applies the same column decoders as
+ * Drizzle's `select()`/`.returning()`, so timestamp and jsonb values match those queries.
+ */
+const UPDATED_ROW_SELECT_SQL = sql`SELECT
+  id,
+  operation_key,
+  domain,
+  intent,
+  kilo_user_id,
+  organization_id,
+  resource_key,
+  provider_ref,
+  taxonomy,
+  status,
+  outcome_code,
+  canonical_result,
+  admitted_at,
+  settled_at,
+  lease_expires_at,
+  expires_at
+FROM updated`;
+
+async function trySettleFastPath(
+  database: LedgerDatabase,
+  input: SettleOperationInput
+): Promise<SettleOperationResult | null> {
+  if (!isCanonicalLowercaseUuid(input.rowId)) return null;
+  if (!isWellFormedUnicode(input.status)) return null;
+  if (input.outcomeCode !== undefined && input.outcomeCode !== null) {
+    if (!isWellFormedUnicode(input.outcomeCode)) return null;
+  }
+  if (!canAttemptClaimFastPath(input.expectedClaimToken)) return null;
+  const patch = canonicalPatchToSqlMerge(input.canonicalResult);
+  if (!patch) return null;
+  let outbox: PreparedOutboxInsert | null = null;
+  if (input.outboxEvent) {
+    outbox = await prepareFastOutboxInsert(input.rowId, input.outboxEvent);
+    if (!outbox) return null;
+  }
+  const now = new Date().toISOString();
+  const outboxCte = outbox ? outboxInsertCteSql(outbox) : sql``;
+  const result = await database.execute(sql`
+    WITH updated AS (
+      UPDATE operation_ledgers
+      SET
+        status = ${input.status},
+        outcome_code = ${input.outcomeCode ?? null},
+        canonical_result = coalesce(canonical_result, '{}'::jsonb) || ${patch.json}::jsonb,
+        settled_at = ${now}::timestamptz
+      WHERE
+        id = ${input.rowId}::uuid
+        AND status IN (${nonTerminalStatusListSql()})
+        AND (canonical_result IS NULL OR jsonb_typeof(canonical_result) = 'object')
+        AND ${claimWritePredicateSql(input.expectedClaimToken)}
+        AND octet_length(coalesce(canonical_result, '{}'::jsonb)::text) + ${patch.bytes}::integer
+          <= ${MAX_CANONICAL_RESULT_BYTES}::integer
+      RETURNING *
+    )${outboxCte}
+    ${UPDATED_ROW_SELECT_SQL}
+  `);
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    settled: true,
+    row: mapSqlOperationLedgerRow(row),
+  };
+}
+
+async function tryMarkReconcilePendingFastPath(
+  database: LedgerDatabase,
+  input: MarkReconcilePendingInput
+): Promise<OperationLedgerRow | null> {
+  if (!isCanonicalLowercaseUuid(input.rowId)) return null;
+  if (!canAttemptClaimFastPath(input.expectedClaimToken)) return null;
+  let outbox: PreparedOutboxInsert | null = null;
+  if (input.outboxEvent) {
+    outbox = await prepareFastOutboxInsert(input.rowId, input.outboxEvent);
+    if (!outbox) return null;
+  }
+  const now = new Date().toISOString();
+  const outboxCte = outbox ? outboxInsertCteSql(outbox) : sql``;
+  const result = await database.execute(sql`
+    WITH updated AS (
+      UPDATE operation_ledgers
+      SET
+        status = ${OPERATION_STATUS_RECONCILE_PENDING},
+        lease_expires_at = ${now}::timestamptz
+      WHERE
+        id = ${input.rowId}::uuid
+        AND status = ${OPERATION_STATUS_ADMITTED}
+        AND ${claimWritePredicateSql(input.expectedClaimToken)}
+      RETURNING *
+    )${outboxCte}
+    ${UPDATED_ROW_SELECT_SQL}
+  `);
+  const row = result.rows[0];
+  if (!row) return null;
+  return mapSqlOperationLedgerRow(row);
+}
+
 // ----- outbox insert (the only insert path for analytics_event_outbox) -------------
 
 function validateOutboxEvent(event: OutboxEventInput): void {
@@ -991,6 +1450,24 @@ function validateOutboxEvent(event: OutboxEventInput): void {
   }
 }
 
+async function outboxInsertValues(
+  rowId: string,
+  event: OutboxEventInput
+): Promise<NewAnalyticsEventOutboxRow> {
+  const eventIdentity =
+    event.properties.outcome === 'ambiguous' ? `${event.eventName}:ambiguous` : event.eventName;
+  const eventUuid = await computeEventUuid(rowId, eventIdentity);
+
+  return {
+    event_uuid: eventUuid,
+    event_name: event.eventName,
+    distinct_id: event.distinctId,
+    properties: event.properties,
+    status: 'pending',
+    attempts: 0,
+  };
+}
+
 /**
  * Inserts an outbox row with the deterministic UUIDv5 `event_uuid`. Ambiguous
  * and definitive outcomes have separate identities. A conflict skips a repeat
@@ -1000,20 +1477,7 @@ async function insertOutboxEvent(
   tx: LedgerTransaction,
   params: { rowId: string; event: OutboxEventInput }
 ): Promise<AnalyticsEventOutboxRow | null> {
-  const eventIdentity =
-    params.event.properties.outcome === 'ambiguous'
-      ? `${params.event.eventName}:ambiguous`
-      : params.event.eventName;
-  const eventUuid = await computeEventUuid(params.rowId, eventIdentity);
-
-  const values: NewAnalyticsEventOutboxRow = {
-    event_uuid: eventUuid,
-    event_name: params.event.eventName,
-    distinct_id: params.event.distinctId,
-    properties: params.event.properties,
-    status: 'pending',
-    attempts: 0,
-  };
+  const values = await outboxInsertValues(params.rowId, params.event);
 
   const [inserted] = await tx
     .insert(analytics_event_outbox)

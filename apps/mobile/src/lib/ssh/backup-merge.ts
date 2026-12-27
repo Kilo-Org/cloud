@@ -9,6 +9,7 @@ import { createForward } from './forwards';
 import { createHost, updateHost } from './hosts';
 import { jumpChainsEnd } from './import-limits';
 import { createKey } from './keys';
+import { hostPattern } from './known-host-pattern';
 import { trustHostKey } from './known-hosts';
 import { createSnippet } from './snippets';
 
@@ -76,37 +77,83 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
       identity: hostIdentity,
       label: row => row.label,
     }),
-    knownHosts: unique({
-      collection: 'knownHosts',
-      rows: incoming.knownHosts,
-      known: existing.knownHosts,
-      identity: row => JSON.stringify([row.hostPattern, row.keyAlgorithm]),
-      label: row => row.hostPattern,
-    }),
-    snippets: unique({
-      collection: 'snippets',
-      rows: incoming.snippets,
-      known: existing.snippets,
-      identity: row => JSON.stringify([scope(row.hostId), row.label]),
-      label: row => row.label,
-      existingIdentity: row => JSON.stringify([scope(row.hostId, existingIdentities), row.label]),
-    }),
-    forwards: unique({
-      collection: 'forwards',
-      rows: incoming.forwards,
-      known: existing.forwards,
-      identity: row =>
-        JSON.stringify([scope(row.hostId), row.direction, row.bindHost, row.bindPort]),
-      label: row => row.label ?? `${row.bindHost}:${row.bindPort}`,
-      existingIdentity: row =>
-        JSON.stringify([
-          scope(row.hostId, existingIdentities),
-          row.direction,
-          row.bindHost,
-          row.bindPort,
-        ]),
-    }),
+    knownHosts: [],
+    snippets: [],
+    forwards: [],
   };
+  const addedHostIds = new Set(additions.hosts.map(host => host.id));
+  const addedHostPatterns = new Set(
+    additions.hosts.map(host => hostPattern(host.hostname, host.port).toLowerCase())
+  );
+  const existingHostPatterns = new Set(
+    existing.hosts.map(host => hostPattern(host.hostname, host.port).toLowerCase())
+  );
+  const existingKnownHostPatterns = new Set(
+    existing.knownHosts.map(row => row.hostPattern.toLowerCase())
+  );
+  const rejectedKnownHostPatterns = new Set<string>();
+  const rejectKnownHost = (row: SshBackup['knownHosts'][number]) => {
+    const pattern = row.hostPattern.toLowerCase();
+    if (rejectedKnownHostPatterns.has(pattern)) {
+      return;
+    }
+    rejectedKnownHostPatterns.add(pattern);
+    conflicts.push({ collection: 'knownHosts', label: row.hostPattern });
+  };
+  const forwardLabel = (row: SshBackup['forwards'][number]) =>
+    row.label ?? `${row.bindHost}:${row.bindPort}`;
+  additions.knownHosts = unique({
+    collection: 'knownHosts',
+    rows: incoming.knownHosts.filter(row => {
+      const pattern = row.hostPattern.toLowerCase();
+      if (
+        !addedHostPatterns.has(pattern) ||
+        existingHostPatterns.has(pattern) ||
+        existingKnownHostPatterns.has(pattern)
+      ) {
+        rejectKnownHost(row);
+        return false;
+      }
+      return true;
+    }),
+    known: existing.knownHosts,
+    identity: row => JSON.stringify([row.hostPattern.toLowerCase(), row.keyAlgorithm]),
+    label: row => row.hostPattern,
+  });
+  additions.snippets = unique({
+    collection: 'snippets',
+    rows: incoming.snippets.filter(row => {
+      if (row.hostId !== null && !addedHostIds.has(row.hostId)) {
+        conflicts.push({ collection: 'snippets', label: row.label });
+        return false;
+      }
+      return true;
+    }),
+    known: existing.snippets,
+    identity: row => JSON.stringify([scope(row.hostId), row.label]),
+    label: row => row.label,
+    existingIdentity: row => JSON.stringify([scope(row.hostId, existingIdentities), row.label]),
+  });
+  additions.forwards = unique({
+    collection: 'forwards',
+    rows: incoming.forwards.filter(row => {
+      if (!addedHostIds.has(row.hostId)) {
+        conflicts.push({ collection: 'forwards', label: forwardLabel(row) });
+        return false;
+      }
+      return true;
+    }),
+    known: existing.forwards,
+    identity: row => JSON.stringify([scope(row.hostId), row.direction, row.bindHost, row.bindPort]),
+    label: forwardLabel,
+    existingIdentity: row =>
+      JSON.stringify([
+        scope(row.hostId, existingIdentities),
+        row.direction,
+        row.bindHost,
+        row.bindPort,
+      ]),
+  });
   const incomingById = new Map(incoming.hosts.map(host => [host.id, host]));
   // The chain runs through identities, because two rows with one identity become
   // one stored host. A host already on this device is named by its id, and its own
@@ -145,6 +192,7 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
       incoming.keys.map(key => [key.id, keysByFingerprint.get(key.fingerprintSha256)])
     );
     const hostsByIdentity = new Map(existing.hosts.map(host => [hostIdentity(host), host.id]));
+    const createdHostIds = new Map<string, string>();
     for (const host of plan.additions.hosts) {
       const created = createHost(
         db,
@@ -156,6 +204,7 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
         host.createdAt
       );
       hostsByIdentity.set(hostIdentity(host), created.id);
+      createdHostIds.set(host.id, created.id);
     }
     const hostIds = new Map(
       incoming.hosts.map(host => [host.id, hostsByIdentity.get(hostIdentity(host))])
@@ -180,7 +229,7 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
         db,
         {
           ...snippet,
-          hostId: snippet.hostId === null ? null : requiredId(hostIds, snippet.hostId),
+          hostId: snippet.hostId === null ? null : requiredId(createdHostIds, snippet.hostId),
         },
         snippet.createdAt
       );
@@ -191,7 +240,7 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
       ]);
     }
     for (const forward of plan.additions.forwards) {
-      createForward(db, { ...forward, hostId: requiredId(hostIds, forward.hostId) });
+      createForward(db, { ...forward, hostId: requiredId(createdHostIds, forward.hostId) });
     }
   });
   return plan;

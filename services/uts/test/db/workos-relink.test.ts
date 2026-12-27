@@ -3,6 +3,7 @@ import type { WebMirrorImportRequest, WorkosRelinkRequest } from '@kilocode/uts-
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { clearCredentialRecovery } from '../../src/recovery/store';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { insertBrowserSession, TestDatabase, waitForLockWaiters } from './harness';
@@ -34,6 +35,7 @@ const authorityFixture = new AuthorityFixture();
 const actor = 'system:workos-relink';
 let db: TestDatabase;
 let owner: pg.Client;
+let operatorStore: IdentityStore;
 let copier: SubjectStore;
 let app: SubjectStore;
 let appWithoutSso: SubjectStore;
@@ -43,6 +45,7 @@ let ssoReads = 0;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
+  operatorStore = new IdentityStore(await db.connect('uts_kid_revoker_a'));
   const ports = { sso: authorityFixture.sso };
   copier = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_import')),
@@ -1243,15 +1246,70 @@ describe('a held WorkOS relink', () => {
     return { subject, prepared };
   }
 
-  it('refuses to commit a hold whose relink left the account no way in', async () => {
+  it('quarantines and commits a hold whose relink left the account no way in, and clears it', async () => {
     const { subject, prepared } = await heldRelinkLeftEmpty();
+    const reference = {
+      subject,
+      intent_id: prepared.intent_id,
+      batch_digest: prepared.batch_digest,
+    };
     expect(
-      await app.authorityHold({
-        ...caller,
-        action: 'commit',
-        request: { subject, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest },
-      })
+      await app.authorityHold({ ...caller, action: 'commit', request: reference })
     ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(await signIn(subject)).toMatchObject({
+      methods: [],
+      passkeys: 0,
+      account: quarantined,
+    });
+    const {
+      rows: [hold],
+    } = await owner.query<{
+      state: string;
+      resolved_at: Date | null;
+      recovery_required: boolean;
+    }>(
+      'SELECT state, resolved_at, recovery_required FROM uts.authority_holds WHERE intent_id = $1',
+      [prepared.intent_id]
+    );
+    expect(hold?.state).toBe('committed');
+    expect(hold?.resolved_at).toBeInstanceOf(Date);
+    expect(hold?.recovery_required).toBe(true);
+    expect(
+      await auditAttributes(owner, subject, 'ai.kilo.uts.authority_hold.committed')
+    ).toContainEqual(
+      expect.objectContaining({ intentId: prepared.intent_id, recoveryRequired: true })
+    );
+    const { rows: revocations } = await owner.query<{ kind: string }>(
+      `SELECT kind::text AS kind FROM uts.revocations
+       WHERE subject_id = $1 AND kind IN ('subject', 'blocked_account')
+       ORDER BY kind`,
+      [subject]
+    );
+    expect(revocations).toEqual([{ kind: 'blocked_account' }, { kind: 'subject' }]);
+    for (const action of ['status', 'commit'] as const) {
+      expect(await app.authorityHold({ ...caller, action, request: reference })).toMatchObject({
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+      });
+    }
+
+    await owner.query(
+      `UPDATE uts.accounts SET blocked_at = now() - interval '2 minutes' WHERE id = $1`,
+      [subject]
+    );
+    expect(
+      await clearCredentialRecovery(operatorStore, {
+        environment: 'development',
+        subject,
+        operationId: randomUUID(),
+        sourceVersion: 101,
+        accountId: 'staff-operator-1',
+        sessionId: 'staff-session-1',
+      })
+    ).toMatchObject({ status: 'cleared' });
+    expect(await signIn(subject)).toMatchObject({
+      account: { status: 'active', recovery: false },
+    });
   });
 
   it('refuses a direct commit of that hold at the database', async () => {

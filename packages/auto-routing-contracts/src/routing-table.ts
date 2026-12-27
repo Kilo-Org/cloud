@@ -131,7 +131,9 @@ function blendedUsdPerToken(pricing: CandidatePricing): number {
 
 export type LinkedCostSummary = {
   avgCostUsd: number | null;
+  /** Mean input tokens outside the cached-read subset, including cache writes. */
   avgInputTokens?: number | null;
+  /** Mean cached-read subset of input, priced at the cache-read rate. */
   avgCachedInputTokens?: number | null;
   avgOutputTokens?: number | null;
   avgReasoningTokens?: number | null;

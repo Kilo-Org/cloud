@@ -57,7 +57,7 @@ const FINAL_ANSWER =
   '\n\nIMPORTANT: Your final message must contain ONLY the answer in the exact requested format - no explanations, no preamble, no extra words.';
 
 describe('parseContainerRunResponse token usage', () => {
-  it('exposes separate token categories to CLI consumers', () => {
+  it('stores uncached input beside cached reads for CLI consumers', () => {
     const result = parseContainerRunResponse(
       {
         exitCode: 0,
@@ -66,7 +66,7 @@ describe('parseContainerRunResponse token usage', () => {
         stdoutLines: [
           JSON.stringify({
             type: 'step_finish',
-            part: { tokens: { input: 11, cache: { read: 22 }, output: 33, reasoning: 44 } },
+            part: { tokens: { input: 11, cache: { read: 22 }, output: 44, reasoning: 55 } },
           }),
         ],
       },
@@ -76,8 +76,32 @@ describe('parseContainerRunResponse token usage', () => {
     expect(result).toMatchObject({
       inputTokens: 11,
       cachedInputTokens: 22,
-      outputTokens: 33,
-      reasoningTokens: 44,
+      outputTokens: 44,
+      reasoningTokens: 55,
+    });
+  });
+
+  it('does not resurrect a valid input total after an overflowing step', () => {
+    const step = (tokens: Record<string, unknown>) =>
+      JSON.stringify({ type: 'step_finish', part: { tokens } });
+    const result = parseContainerRunResponse(
+      {
+        exitCode: 0,
+        durationMs: 12,
+        stderrTail: '',
+        stdoutLines: [
+          step({ input: Number.MAX_SAFE_INTEGER, cache: { read: 20 } }),
+          step({ input: 10, cache: { read: 0 }, output: 44, reasoning: 55 }),
+        ],
+      },
+      Date.now(),
+      'candidate/model'
+    );
+    expect(result).toMatchObject({
+      inputTokens: null,
+      cachedInputTokens: 20,
+      outputTokens: 44,
+      reasoningTokens: 55,
     });
   });
 });

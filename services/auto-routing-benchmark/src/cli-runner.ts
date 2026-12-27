@@ -14,6 +14,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { PaidExecutionKey } from './scheduler';
 import { THROTTLE_DIAGNOSTIC, ToolEvidenceSchema, parseKiloRunEvents } from './kilo-events';
+import { toSummaryInputTokenUsage } from './token-usage';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
 import { formatError } from './error-log';
@@ -524,8 +525,8 @@ export function parseContainerRunResponse(
   const {
     text,
     costUsd,
-    inputTokens,
-    cachedInputTokens,
+    inputTokens: measuredInputTokens,
+    cachedInputTokens: measuredCachedInputTokens,
     outputTokens,
     reasoningTokens,
     eventCount,
@@ -534,6 +535,10 @@ export function parseContainerRunResponse(
     hasThrottleError: providerThrottled,
     notFoundModels,
   } = parseKiloRunEvents(body.stdoutLines ?? []);
+  const { inputTokens, cachedInputTokens } = toSummaryInputTokenUsage({
+    inputTokens: measuredInputTokens,
+    cachedInputTokens: measuredCachedInputTokens,
+  });
   let unavailableModelId: string | undefined;
   if (
     text.length === 0 &&

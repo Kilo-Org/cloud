@@ -41,6 +41,7 @@ import {
   BenchmarkInferenceApiSchema,
   benchmarkGatewayAssignmentParts,
   isVirtualAutoModelId,
+  type BenchmarkAdmissionRefusalReason,
   type BenchmarkCaseInvocation,
   type BenchmarkCaseStopReason,
   type BenchmarkGatewayAssignment,
@@ -104,41 +105,54 @@ export const CASE_INFERENCE_MAX_OUTPUT_TOKENS = BENCHMARK_CASE_INFERENCE_MAX_OUT
 export const CASE_INFERENCE_GATEWAY_PATH = BENCHMARK_CASE_INFERENCE_URL_PATH;
 const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai${BENCHMARK_CASE_INFERENCE_STS_PATH}`;
 
+/** Legacy in-flight refusal reasons absent from the admission refusal contract. */
+type LegacyAdmissionRefusalReason = 'receipt_unconfirmed' | 'admission_busy' | 'not_live';
+type BenchmarkRefusalReason = BenchmarkAdmissionRefusalReason | LegacyAdmissionRefusalReason;
+
+type RefusalDisposition =
+  | 'rotate'
+  | 'rotate_detach'
+  | 'outstanding_receipt'
+  | 'legacy_receipt'
+  | 'not_live'
+  | 'permanently_failed'
+  | 'assignment_invalid'
+  | 'admission_unavailable'
+  | 'pre_upstream_refused'
+  | 'unclassified';
+
 /**
- * A refusal that provably made no provider call, so another candidate may be tried. Every
- * other refusal (case paused, duplicate, admission unavailable, unknown) either may already
- * have committed work or must not move: those fence the attempt instead of rotating.
+ * Single canonical classification for every refusal reason. Exhaustive over the contract enum
+ * so contract drift fails typecheck; ambiguous contract values stay explicitly unclassified.
  */
-const ROTATABLE_REFUSALS: Record<string, true> = {
-  payment_refused: true,
-  payer_unavailable: true,
-  payer_changed: true,
-  attempt_superseded: true,
+const REFUSAL_DISPOSITIONS = {
+  payment_refused: 'rotate_detach',
+  payer_unavailable: 'rotate_detach',
+  payer_changed: 'rotate',
+  attempt_superseded: 'rotate',
   // Kilo latched coverage while this user selection was in flight: the same model request is
   // reselected as a platform call, so no user provider call ever happens.
-  platform_joined: true,
-};
+  platform_joined: 'rotate',
+  case_paused: 'not_live',
+  generation_closed: 'not_live',
+  not_live: 'not_live',
+  outstanding_receipt: 'outstanding_receipt',
+  receipt_unconfirmed: 'legacy_receipt',
+  admission_busy: 'legacy_receipt',
+  permanently_failed: 'permanently_failed',
+  assignment_invalid: 'assignment_invalid',
+  admission_unavailable: 'admission_unavailable',
+  pre_upstream_refused: 'pre_upstream_refused',
+  already_settled: 'unclassified',
+  no_funded_payer: 'unclassified',
+  duplicate_attempt: 'unclassified',
+} as const satisfies Record<BenchmarkRefusalReason, RefusalDisposition>;
 
-/**
- * Refusals that prove the selected account cannot pay. Only these detach it for the
- * generation; a superseded or platform-joined selection is retired without marking the
- * account bad, so it stays eligible for its other cases.
- */
-const DETACHING_REFUSALS: Record<string, true> = {
-  payment_refused: true,
-  payer_unavailable: true,
-};
-
-/**
- * Refusals that mean "the outcome is not known yet", not "this payer cannot pay". A delayed
- * or missing native receipt, a busy admission path, or a still-open previous attempt must
- * never be read as no funds: the case pauses (retryable) so the receipt can land, and the
- * original model request is never reassigned.
- */
-const RECEIPT_UNCONFIRMED_REFUSALS: Record<string, true> = {
-  receipt_unconfirmed: true,
-  admission_busy: true,
-};
+function refusalDisposition(reason: string | null): RefusalDisposition {
+  return reason !== null && Object.hasOwn(REFUSAL_DISPOSITIONS, reason)
+    ? REFUSAL_DISPOSITIONS[reason as BenchmarkRefusalReason]
+    : 'unclassified';
+}
 
 /** A bounded budget for trying candidate payers before answering "retry admission". */
 const PAYER_ATTEMPT_DEADLINE_MS = 15_000;
@@ -923,123 +937,94 @@ export async function handleCaseInference(
         );
       }
       const refusal = refusalReason(refusalBody);
-      if (refusal === 'outstanding_receipt') {
-        // The gateway still sees this payer's earlier permit as unbooked, even though we waited
-        // for it before forwarding. Do not replay: a second forward would open a provider call
-        // that nobody has re-checked against a fresh credit read. Keep the money state pending —
-        // no detach, no grade, no funding pause — and let the caller retry later.
-        return stopResponse(
-          'infra_unavailable',
-          failure(
-            'receipt_unconfirmed',
-            'An earlier admitted call for this case is still awaiting its native receipt.'
-          ),
-          409
-        );
-      }
-      if (refusal !== null && RECEIPT_UNCONFIRMED_REFUSALS[refusal] === true) {
-        // A previous attempt's receipt has not landed, so this reply is not model output and
-        // must never be graded. Keep the payer and the original model request: the money state
-        // is unproven, and a pending receipt must never be read as "free to call again".
-        //
-        // The stop is infrastructure, not a money verdict, so the runner neither pauses the plan
-        // nor charges this attempt. Whether this generation may be requeued is decided by the
-        // exact D1 admit/attempt guard downstream: if it was already admitted the guard refuses
-        // and the case is quarantined rather than replayed, which is why this branch carries no
-        // retryable status of its own.
-        return stopResponse(
-          'infra_unavailable',
-          failure(
-            'receipt_unconfirmed',
-            'Native usage for an earlier attempt is not confirmed yet.'
-          ),
-          409
-        );
-      }
-      if (refusal !== null && ROTATABLE_REFUSALS[refusal] === true) {
-        if (DETACHING_REFUSALS[refusal] === true) {
-          // Only a real payment/identity failure retires the account for this generation.
-          const refused = await deps.refusePayer?.({ payer, invocation, reason: refusal });
-          // The store could not prove another candidate may be tried, so this is the decisive
-          // answer: our own canonical money verdict, never the gateway's body replayed to the
-          // runner. It is correct even after an earlier call of this case already billed — that
-          // charge stays, and the runner pauses instead of grading this refusal.
-          if (!refused)
+      const disposition = refusalDisposition(refusal);
+      switch (disposition) {
+        case 'outstanding_receipt':
+          // The gateway still sees this payer's earlier permit as unbooked. Keep the money
+          // state pending — no detach, no grade, no funding pause — and let the caller retry.
+          return stopResponse(
+            'infra_unavailable',
+            failure(
+              'receipt_unconfirmed',
+              'An earlier admitted call for this case is still awaiting its native receipt.'
+            ),
+            409
+          );
+        case 'legacy_receipt':
+          // An earlier attempt's receipt has not landed: infrastructure, not a money verdict.
+          // Never grade or replay; the D1 admit/attempt guard decides whether requeue is safe.
+          return stopResponse(
+            'infra_unavailable',
+            failure(
+              'receipt_unconfirmed',
+              'Native usage for an earlier attempt is not confirmed yet.'
+            ),
+            409
+          );
+        case 'rotate':
+        case 'rotate_detach': {
+          // Only a real payment/identity failure retires the account and may yield no_payer;
+          // superseded or platform-joined selections rotate without marking the account bad.
+          if (
+            disposition === 'rotate_detach' &&
+            refusal !== null &&
+            !(await deps.refusePayer?.({ payer, invocation, reason: refusal }))
+          )
             return stopResponse(
               'no_payer',
               failure('no_payer', 'No other payer can fund this case.'),
               402
             );
+          continue payerLoop;
         }
-        // `platform_joined` / `payer_changed` / `attempt_superseded` are not the account's
-        // fault: the old selection is simply superseded. Loop again so the store resolves the
-        // same model request under the new authority (Kilo coverage or a fresh candidate); the
-        // repeated assignment guard stops the loop if the store has nothing new to offer.
-        continue payerLoop;
-      }
-      // Pre-provider refusals whose meaning this route owns: answer them as our own typed
-      // verdict so the runner never has to interpret a gateway body to classify the case.
-      // `permanently_failed` is a distinct stop, never a payment refusal.
-      if (refusal === 'permanently_failed')
-        return stopResponse(
-          'model_permanently_failed',
-          failure(
-            'permanently_failed',
-            'This model is permanently failed and cannot be benchmarked.'
-          ),
-          409
-        );
-      // The case is no longer live for this generation. Nothing reached a provider, so this is
-      // its own terminal class: not a pause, not a model outcome, not an outage.
-      if (refusal === 'case_paused' || refusal === 'generation_closed' || refusal === 'not_live')
-        return stopResponse(
-          'not_live',
-          failure('case_not_live', 'This case is no longer running its admitted generation.'),
-          409
-        );
-      // The signed envelope itself was rejected: missing, unsigned, malformed or expired. That
-      // proves nothing about the payer — the gateway never resolved it — so this must never
-      // rotate to another account, detach one, or charge anything. Nothing was dispatched, so
-      // the model request is not fenced as ambiguous either. It is a bug in the credential this
-      // Worker minted, so it surfaces as infrastructure rather than a funding or model verdict.
-      if (refusal === 'assignment_invalid')
-        return stopResponse(
-          'infra_unavailable',
-          failure(
-            'assignment_invalid',
-            'This Worker signed an assignment the gateway rejected; check the signing secret and envelope.'
-          ),
-          503
-        );
-      // The admit callback itself was unreachable or answered 5xx: a proven pre-provider
-      // infrastructure stop. Nothing was dispatched, so the lane retries through normal
-      // admission under the usual fence rather than grading or pausing the case.
-      if (refusal === 'admission_unavailable')
-        return stopResponse(
-          'infra_unavailable',
-          failure('admission_unavailable', 'The gateway could not confirm admission; retry.'),
-          503
-        );
-      // The gateway's generic pre-upstream guard is shared with unrelated gates; only a
-      // confirmed exhausted case budget is a terminal budget stop. Otherwise preserve the
-      // existing ambiguous-stop handling.
-      if (refusal === 'pre_upstream_refused') {
-        const budget = await readPaidCaseBudget(input.db, {
-          key: caseKey,
-          generation: invocation.generation,
-          excludeModelRequestId: modelRequestId,
-        });
-        if (paidCaseBudgetExhausted(budget))
-          return limitResponse(
-            'case_budget_exceeded',
-            'This case generation exhausted its model request or spend budget.'
+        case 'permanently_failed':
+          return stopResponse(
+            'model_permanently_failed',
+            failure(
+              'permanently_failed',
+              'This model is permanently failed and cannot be benchmarked.'
+            ),
+            409
           );
-        return unclassifiedRefusal(response.status);
+        case 'not_live':
+          return stopResponse(
+            'not_live',
+            failure('case_not_live', 'This case is no longer running its admitted generation.'),
+            409
+          );
+        case 'assignment_invalid':
+          return stopResponse(
+            'infra_unavailable',
+            failure(
+              'assignment_invalid',
+              'This Worker signed an assignment the gateway rejected; check the signing secret and envelope.'
+            ),
+            503
+          );
+        case 'admission_unavailable':
+          return stopResponse(
+            'infra_unavailable',
+            failure('admission_unavailable', 'The gateway could not confirm admission; retry.'),
+            503
+          );
+        case 'pre_upstream_refused': {
+          // Only a confirmed exhausted case budget is terminal; otherwise preserve ambiguity.
+          const budget = await readPaidCaseBudget(input.db, {
+            key: caseKey,
+            generation: invocation.generation,
+            excludeModelRequestId: modelRequestId,
+          });
+          if (paidCaseBudgetExhausted(budget))
+            return limitResponse(
+              'case_budget_exceeded',
+              'This case generation exhausted its model request or spend budget.'
+            );
+          return unclassifiedRefusal(response.status);
+        }
+        case 'unclassified':
+          // Never forward or replay an unclassified gateway refusal body.
+          return unclassifiedRefusal(response.status);
       }
-      // A refusal this route cannot classify: it may already have committed work, so it must
-      // not be graded and must not be replayed automatically. Answer our own trusted ambiguous
-      // stop instead of forwarding a body the runner would have to interpret.
-      return unclassifiedRefusal(response.status);
     }
   }
 }

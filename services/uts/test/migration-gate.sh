@@ -40,7 +40,7 @@ cleanup() {
     query "SELECT pg_terminate_backend($holder_backend)" >/dev/null 2>&1 || true
   fi
   if [[ -n $holder_fifo ]]; then
-    exec 9>&- 2>/dev/null || true
+    exec 9>&-
   fi
   if [[ -n $holder ]]; then
     kill "$holder" 2>/dev/null || true

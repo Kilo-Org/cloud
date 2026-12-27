@@ -1,3 +1,4 @@
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
@@ -5,7 +6,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsOrgsListItem,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { familyOrgAuthorityIsCurrent } from '../../src/grants/third-party-refresh';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
@@ -687,5 +688,51 @@ describe('familyOrgAuthorityIsCurrent', () => {
     expect(queries).toHaveLength(1);
     expect(isBrowserSession(queries[0])).toBe(true);
     expect(queries[0].text).toContain('for share nowait');
+  });
+});
+
+describe('delegated exchange shared contracts', () => {
+  it('enforces the contracts max lifetime constant', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UtsContracts>();
+      return { ...actual, UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS: 111 };
+    });
+    try {
+      const { exchangeDelegated: exchange } = await import('../../src/token/delegated-store');
+      const accepted = database(query => (isGrantSelect(query) ? grantRows(liveGrant) : undefined));
+      await expect(
+        exchange(accepted.db, { ...input, lifetimeSeconds: 111 }, authority)
+      ).resolves.toMatchObject({ outcome: 'issued' });
+
+      const rejected = database();
+      await expect(
+        exchange(rejected.db, { ...input, lifetimeSeconds: 112 }, authority)
+      ).rejects.toMatchObject({ failure: 'permanent', sqlState: '22023' });
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('refuses an MCP exchange when the contracts predicate rejects without querying families', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UtsContracts>();
+      return { ...actual, allowsMcpOrgPendingInteractionsExchange: () => false };
+    });
+    try {
+      const { exchangeDelegated: exchange } = await import('../../src/token/delegated-store');
+      const { db, queries } = database(query =>
+        isClaim(query) ? [[mcpInput.grantId]] : undefined
+      );
+      await expect(exchange(db, mcpInput, authority)).resolves.toEqual({
+        outcome: 'invalid_grant',
+      });
+      expect(queries.some(isMcpGateFamilySelect)).toBe(false);
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 });

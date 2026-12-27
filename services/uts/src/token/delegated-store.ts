@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+  allowsMcpOrgPendingInteractionsExchange,
   orgMembershipRevocationKey,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -207,9 +208,13 @@ export async function exchangeDelegated(
   let mcpGateRefused = false;
   if (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE) {
     if (
-      clientKind !== 'third_party' ||
-      actor !== 'kilo-mcp' ||
-      subjectScope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+      !allowsMcpOrgPendingInteractionsExchange({
+        scope,
+        subjectScope,
+        clientKind,
+        actor,
+        orgId: input.orgId,
+      })
     ) {
       mcpGateRefused = true;
     } else {
@@ -231,7 +236,7 @@ export async function exchangeDelegated(
     if (
       !Number.isInteger(input.lifetimeSeconds) ||
       input.lifetimeSeconds < 1 ||
-      input.lifetimeSeconds > 300
+      input.lifetimeSeconds > UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS
     ) {
       throw new IdentityStoreError('permanent', {
         sqlState: '22023',

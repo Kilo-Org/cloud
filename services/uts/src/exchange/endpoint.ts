@@ -1,10 +1,8 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
-  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   WORKLOAD_OIDC_CLIENT_ID,
   RuntimeDelegationDeadlineSchema,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
@@ -21,6 +19,7 @@ import {
   UtsAccessTokenClaimsSchema,
   UtsWorkGrantTargetSchema,
   acrOfAmr,
+  allowsMcpOrgPendingInteractionsExchange,
   audienceOfScope,
   isGuardedMcpTarget,
   isServiceAccountUserId,
@@ -373,10 +372,13 @@ export async function handleTokenExchange(
   }
   const client = identifyClient(claims.client_id);
   if (
-    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
-    (claims.scope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-      client.kind !== 'third_party' ||
-      claims.org === undefined)
+    !allowsMcpOrgPendingInteractionsExchange({
+      scope,
+      subjectScope: claims.scope,
+      clientKind: client.kind,
+      actor,
+      orgId: claims.org,
+    })
   ) {
     return oauthError(
       'invalid_grant',

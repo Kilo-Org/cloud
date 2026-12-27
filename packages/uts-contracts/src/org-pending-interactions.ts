@@ -4,6 +4,8 @@ import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  THIRD_PARTY_CLIENTS,
 } from './scopes';
 import { SubjectSchema } from './subjects';
 import type { UtsAccessTokenClaims } from './token';
@@ -41,6 +43,22 @@ export const OrgPendingInteractionsGrantSchema = z.discriminatedUnion('scope', [
 ]);
 
 export type OrgPendingInteractionsGrant = z.infer<typeof OrgPendingInteractionsGrantSchema>;
+export function allowsMcpOrgPendingInteractionsExchange(input: {
+  scope: string;
+  subjectScope: string;
+  clientKind: 'first_party' | 'third_party' | 'unknown';
+  actor: string;
+  orgId: string | null | undefined;
+}): boolean {
+  if (input.scope !== KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE) return true;
+  return (
+    input.clientKind === THIRD_PARTY_CLIENTS &&
+    input.actor === UTS_TOKEN_EXCHANGE_ACTOR &&
+    input.subjectScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+    input.orgId !== null &&
+    input.orgId !== undefined
+  );
+}
 
 type CallerClaims = Pick<
   UtsAccessTokenClaims,

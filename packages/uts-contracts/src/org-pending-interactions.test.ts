@@ -4,11 +4,13 @@ import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   McpOrgPendingInteractionsGrantSchema,
   MobileOrgPendingInteractionsGrantSchema,
+  allowsMcpOrgPendingInteractionsExchange,
   orgPendingInteractionsGrant,
 } from './org-pending-interactions';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
 import { SelectedOrganizationMcpCurrentRequestSchema } from './selected-organization-mcp';
 import { SelectedOrganizationMobileCurrentRequestSchema } from './selected-organization';
@@ -165,5 +167,42 @@ describe('pending-interactions grant schemas', () => {
     expect(
       SelectedOrganizationMcpCurrentRequestSchema.safeParse({ ...mcp, extra: true }).success
     ).toBe(false);
+  });
+});
+
+describe('MCP pending-interactions exchange admission', () => {
+  const base = {
+    scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    clientKind: 'third_party' as const,
+    actor: UTS_TOKEN_EXCHANGE_ACTOR,
+    orgId: ORG_ID,
+  };
+
+  it('admits non-MCP scopes unconditionally', () => {
+    expect(
+      allowsMcpOrgPendingInteractionsExchange({
+        ...base,
+        scope: 'kilo-api:mcp.read',
+        clientKind: 'unknown',
+        actor: 'other',
+        orgId: null,
+      })
+    ).toBe(true);
+  });
+
+  it('admits a valid MCP exchange', () => {
+    expect(allowsMcpOrgPendingInteractionsExchange(base)).toBe(true);
+  });
+
+  it.each([
+    ['first_party clientKind', { clientKind: 'first_party' as const }],
+    ['unknown clientKind', { clientKind: 'unknown' as const }],
+    ['non-UTS actor', { actor: 'other-actor' }],
+    ['mismatched subjectScope', { subjectScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE }],
+    ['null orgId', { orgId: null }],
+    ['undefined orgId', { orgId: undefined }],
+  ])('rejects %s', (_name, override) => {
+    expect(allowsMcpOrgPendingInteractionsExchange({ ...base, ...override })).toBe(false);
   });
 });

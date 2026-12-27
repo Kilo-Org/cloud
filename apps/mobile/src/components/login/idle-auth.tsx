@@ -547,7 +547,13 @@ export function IdleAuth({
             // disabled-primary Continue fill. Button's default size carries the 44px
             // minimum touch target.
             variant="ghost"
-            className="border border-neutral-300 bg-transparent active:opacity-80 dark:border-neutral-700"
+            className={cn(
+              // The extra top margin separates the secondary disclosure from
+              // the primary Continue action, so it no longer shares the tight
+              // field-to-submit rhythm.
+              'border border-neutral-300 bg-transparent active:opacity-80 dark:border-neutral-700',
+              compact ? 'mt-1' : 'mt-2'
+            )}
             disabled={authBusy}
             onPress={() => {
               void startBrowserAuth();

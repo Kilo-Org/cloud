@@ -29,9 +29,10 @@ import {
  * Bot-token policies (design 5.3, 6.5): which STS workload may mint tokens for which internal bot
  * account, in which organization, with which scopes and for how long. They are selected by the
  * Worker var `BOT_TOKEN_POLICIES` in `wrangler.jsonc` — either an inline JSON array or the exact
- * selector `"bundled:production"` (admitted only when `UTS_ENVIRONMENT === 'production'`), which
- * loads the reviewed list from `src/bot-token/production-policies.ts` to stay under Cloudflare's
- * 5,120-byte text-binding cap. An absent var or an empty array turns the mint off, and a var that
+ * selector `"bundled:production"` (admitted only when `UTS_ENVIRONMENT === 'production'`) or
+ * `"bundled:development"` (admitted only when `UTS_ENVIRONMENT === 'development'`), which load the
+ * reviewed lists from `src/bot-token/production-policies.ts` to stay under Cloudflare's 5,120-byte
+ * text-binding cap. An absent var or an empty array turns the mint off, and a var that
  * fails any rule below also keeps it off and logs the problems. Schema errors report the issue
  * path and code, parse and selector errors use fixed messages, and policy-rule problems identify
  * the failing rule and, for most policy rules, the workload and bot account identifiers (other

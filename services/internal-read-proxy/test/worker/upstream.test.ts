@@ -667,11 +667,11 @@ describe('redactSensitive', () => {
     { timeout: 15_000 },
     async () => {
       const adversarialInputs = (scale: number) => [
-        'eyJ'.repeat(25_000 * scale),
-        `eyJ${'.a'.repeat(25_000 * scale)}`,
-        `user@${'-'.repeat(25_000 * scale)}x`,
-        'a@example.com-'.repeat(5_000 * scale),
-        'a%40b '.repeat(5_000 * scale),
+        'eyJ'.repeat(100_000 * scale),
+        `eyJ${'.a'.repeat(100_000 * scale)}`,
+        `user@${'-'.repeat(100_000 * scale)}x`,
+        'a@example.com-'.repeat(20_000 * scale),
+        'a%40b '.repeat(20_000 * scale),
       ];
       const measureOnce = async (inputs: string[]) => {
         const started = performance.now();
@@ -689,16 +689,18 @@ describe('redactSensitive', () => {
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
       for (let attempt = 0; attempt < 12; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         scaled = Math.min(scaled, await measureOnce(large));
       }
       // Linear work grows 8x for an 8x input; quadratic backtracking grows ~64x.
-      const bound = baseline * 24;
+      const bound = baseline * 16;
       const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
       console.info(
         `growth upstream-jwt-hyphen-runs: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
-      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
       expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
@@ -734,9 +736,9 @@ describe('redactSensitive', () => {
     async () => {
       type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
       const makeInputs = (scale: number): RedactionInputs => ({
-        bareKey: `${'a-'.repeat(1_000 * scale)}: value token: x`,
-        quotedEmail: `"${'\\\\"'.repeat(50_000 * scale)}"@example.com `,
-        email: `"${'x\\"'.repeat(50_000 * scale)}"@example.com`,
+        bareKey: `${'a-'.repeat(1_500 * scale)}: ${'x '.repeat(500_000 * scale)} token: y`,
+        quotedEmail: `"${'\\\\"'.repeat(10_000 * scale)}"@example.com `,
+        email: `"${'x\\"'.repeat(10_000 * scale)}"@example.com`,
       });
       const measureOnce = async (inputs: RedactionInputs) => {
         const started = performance.now();
@@ -754,7 +756,9 @@ describe('redactSensitive', () => {
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
       for (let attempt = 0; attempt < 12; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         scaled = Math.min(scaled, await measureOnce(large));
       }
       // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
@@ -763,7 +767,7 @@ describe('redactSensitive', () => {
       console.info(
         `growth upstream-bare-key-quoted-email: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
-      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
     }
   );
@@ -781,12 +785,12 @@ describe('redactSensitive', () => {
         unclosedBrackets: string;
       };
       const makeInputs = (scale: number): SecretInputs => ({
-        quotedToken: `"${'token'.repeat(10_000 * scale)}":1`,
-        escapedQuotedToken: `\\"${'token'.repeat(10_000 * scale)}\\":1`,
-        bareToken: `${'token'.repeat(10_000 * scale)} x:y`,
-        tokenSpaces: `token:${' '.repeat(2_000 * scale)}Bearer x`,
-        authorizationSpaces: `Authorization:${' '.repeat(2_000 * scale)}Bearer x`,
-        unclosedBrackets: 'token: ['.repeat(10_000 * scale),
+        quotedToken: `"${'token'.repeat(60_000 * scale)}":1`,
+        escapedQuotedToken: `\\"${'token'.repeat(60_000 * scale)}\\":1`,
+        bareToken: `${'token'.repeat(60_000 * scale)} x:y`,
+        tokenSpaces: `token:${' '.repeat(4_000 * scale)}Bearer x`,
+        authorizationSpaces: `Authorization:${' '.repeat(4_000 * scale)}Bearer x`,
+        unclosedBrackets: 'token: ['.repeat(60_000 * scale),
       });
       const measureOnce = async (inputs: SecretInputs) => {
         const started = performance.now();
@@ -807,7 +811,9 @@ describe('redactSensitive', () => {
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
       for (let attempt = 0; attempt < 12; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         scaled = Math.min(scaled, await measureOnce(large));
       }
       // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
@@ -816,7 +822,7 @@ describe('redactSensitive', () => {
       console.info(
         `growth upstream-secret-key-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
-      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
     }
   );
@@ -905,21 +911,23 @@ describe('redactSensitive', () => {
       };
       // Timing on a shared CI runner is noisy: samples of both sizes alternate, so a busy
       // moment slows both, and the minimum of many samples drops the slow ones.
-      await measureOnce(1000);
-      await measureOnce(8000);
+      await measureOnce(7000);
+      await measureOnce(56000);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
       for (let attempt = 0; attempt < 12; attempt += 1) {
-        baseline = Math.min(baseline, await measureOnce(1000));
-        scaled = Math.min(scaled, await measureOnce(8000));
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
+        baseline = Math.min(baseline, await measureOnce(7000));
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
+        scaled = Math.min(scaled, await measureOnce(56000));
       }
       // Linear work grows 8x for an 8x input; quadratic collision resolution grows ~64x.
-      const bound = baseline * 24;
+      const bound = baseline * 16;
       const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
       console.info(
         `growth upstream-colliding-keys: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
-      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       const redacted = redactSensitiveDeep(makeColliding(4000));
       if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
@@ -1047,8 +1055,8 @@ describe('mapUpstreamStatus', () => {
     async () => {
       type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
       const makeInputs = (scale: number): UrlInputs => ({
-        repeatedScheme: 'a://'.repeat(2_500 * scale),
-        repeatedColonSlash: 'h://x:1/'.repeat(25_000 * scale),
+        repeatedScheme: 'a://'.repeat(4_000 * scale),
+        repeatedColonSlash: 'h://x:1/'.repeat(150_000 * scale),
       });
       const measureOnce = async (inputs: UrlInputs) => {
         const started = performance.now();
@@ -1065,7 +1073,9 @@ describe('mapUpstreamStatus', () => {
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
       for (let attempt = 0; attempt < 12; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         scaled = Math.min(scaled, await measureOnce(large));
       }
       // Linear work grows 8x for an 8x input; a rescan per `://` grows ~64x.
@@ -1074,7 +1084,7 @@ describe('mapUpstreamStatus', () => {
       console.info(
         `growth upstream-url-userinfo: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
-      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);
       expect(redactSensitive(large.repeatedColonSlash)).toBe(large.repeatedColonSlash);

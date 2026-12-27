@@ -14,7 +14,7 @@ import { normalizeSingleStatementSql, redactSqlPreview } from '../../src/db/sql-
 const PG_SUPER_URL =
   process.env.DB_MIGRATION_LEASE_PG17_URL ?? process.env.DB_MIGRATION_LEASE_PG15_URL;
 describe('sql-sanitize', () => {
-  it('redacts string, E-escape, non-ASCII dollar-quoted, hex/numeric, and non-simple quoted literals without lexer divergence', () => {
+  it('redacts string, E-escape, non-ASCII dollar-quoted, hex/numeric, and non-simple quoted literals without lexer divergence', async () => {
     const preview = redactSqlPreview(
       `-- lookup user\nSELECT id, email FROM kilocode_users WHERE email = 'alice@example.com' AND id = $1 AND score > 42.5 /* note */ AND tag = $$secret$$`
     );
@@ -101,15 +101,15 @@ describe('sql-sanitize', () => {
     expect(redactSqlPreview(tableStmt)).not.toContain('direct_table_read');
     expect(redactSqlPreview(tableStmt).length).toBeLessThanOrEqual(512);
     // Deeply nested opening parens before a joined relation must complete in O(N), not O(N^2).
-    const parenSql = (depth: number) =>
-      `SELECT 1 FROM ${'('.repeat(depth)}nested_target${')'.repeat(depth)}`;
+    const parenSql = (depth: number, tail: number) =>
+      `SELECT 1 FROM ${'('.repeat(depth)}nested_target${')'.repeat(depth)}${', x'.repeat(tail)}`;
     const measureParens = (sql: string) => {
       const started = performance.now();
       const preview = redactSqlPreview(sql);
       return { elapsed: performance.now() - started, preview };
     };
-    const smallParens = parenSql(2_000);
-    const largeParens = parenSql(16_000);
+    const smallParens = parenSql(2_000, 120_000);
+    const largeParens = parenSql(16_000, 960_000);
     measureParens(smallParens);
     measureParens(largeParens);
     let parenBaseline = Number.POSITIVE_INFINITY;
@@ -117,16 +117,17 @@ describe('sql-sanitize', () => {
     for (let attempt = 0; attempt < 12; attempt += 1) {
       parenBaseline = Math.min(parenBaseline, measureParens(smallParens).elapsed);
       parenScaled = Math.min(parenScaled, measureParens(largeParens).elapsed);
+      // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout
       await setImmediate();
     }
     // Linear tokenization/relation extraction grows 8x for an 8x input; a rescan per paren
     // grows ~64x.
-    const parenBound = parenBaseline * 24;
+    const parenBound = parenBaseline * 16;
     const parenRatio = parenBaseline > 0 ? parenScaled / parenBaseline : Number.POSITIVE_INFINITY;
     console.info(
       `growth sql-preview-nested-parens: small=${parenBaseline.toFixed(3)} large=${parenScaled.toFixed(3)} ratio=${parenRatio.toFixed(3)} bound=${parenBound.toFixed(3)}`
     );
-    if (parenBaseline < 0.5) {
+    if (parenBaseline < 2) {
       throw new Error('baseline too small to compare: raise the input sizes');
     }
     expect(parenScaled).toBeLessThan(parenBound);

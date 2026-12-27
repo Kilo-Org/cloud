@@ -498,18 +498,18 @@ describe('Pylon HTML-to-text projection', () => {
     type TagEntityInputs = { html: string[]; scrub: string };
     const makeInputs = (scale: number): TagEntityInputs => ({
       html: [
-        '<'.repeat(6_250 * scale),
+        '<'.repeat(31_250 * scale),
         '<script'.repeat(200 * scale),
-        '&#'.repeat(3_125 * scale),
-        '<style>x</style>'.repeat(1_000 * scale),
-        `${'\u0130'.repeat(300 * scale)}${'<script>x</script>'.repeat(625 * scale)}`,
-        `<a ${"'".repeat(3_125 * scale)}`,
-        `<a title=${'"'.repeat(3_125 * scale)}`,
-        `<a b=${'x'.repeat(3_125 * scale)}`,
+        '&#'.repeat(15_625 * scale),
+        '<style>x</style>'.repeat(5_000 * scale),
+        `${'\u0130'.repeat(1_500 * scale)}${'<script>x</script>'.repeat(3_125 * scale)}`,
+        `<a ${"'".repeat(15_625 * scale)}`,
+        `<a title=${'"'.repeat(15_625 * scale)}`,
+        `<a b=${'x'.repeat(15_625 * scale)}`,
       ],
       scrub:
-        `${'1-'.repeat(1_000 * scale)}${'usepylon.com '.repeat(150 * scale)}` +
-        `${'in_'.repeat(625 * scale)}`,
+        `${'1-'.repeat(5_000 * scale)}${'usepylon.com '.repeat(750 * scale)}` +
+        `${'in_'.repeat(3_125 * scale)}`,
     });
     const measureOnce = async (inputs: TagEntityInputs) => {
       const started = performance.now();
@@ -526,7 +526,9 @@ describe('Pylon HTML-to-text projection', () => {
     let baseline = Number.POSITIVE_INFINITY;
     let scaled = Number.POSITIVE_INFINITY;
     for (let attempt = 0; attempt < 12; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
       baseline = Math.min(baseline, await measureOnce(small));
+      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
       scaled = Math.min(scaled, await measureOnce(large));
     }
     // Linear scanning grows 8x for an 8x input; a rescan per tag or entity grows ~64x.
@@ -535,7 +537,7 @@ describe('Pylon HTML-to-text projection', () => {
     console.info(
       `growth pylon-html-tag-entity: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
     );
-    if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+    if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
     expect(scaled).toBeLessThan(bound);
   });
 });

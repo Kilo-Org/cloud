@@ -775,14 +775,16 @@ describe('Sentry internal read proxy', () => {
       await scheduler.wait(1);
       return performance.now() - started;
     };
-    const small = { pairs: 200, tail: 125_000 };
-    const large = { pairs: 1_600, tail: 1_000_000 };
+    const small = { pairs: 50, tail: 4_000_000 };
+    const large = { pairs: 400, tail: 32_000_000 };
     await measureOnce(small);
     await measureOnce(large);
     let baseline = Number.POSITIVE_INFINITY;
     let scaled = Number.POSITIVE_INFINITY;
     for (let attempt = 0; attempt < 12; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
       baseline = Math.min(baseline, await measureOnce(small));
+      // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
       scaled = Math.min(scaled, await measureOnce(large));
     }
     // Linear scanning grows 8x for an 8x input; a rescan per quoted element grows ~64x.
@@ -791,7 +793,7 @@ describe('Sentry internal read proxy', () => {
     console.info(
       `growth sentry-quoted-array: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
     );
-    if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+    if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
     expect(scaled).toBeLessThan(bound);
     expect(Event.parse({ eventID: EVENT_ID, message: message(small) }).message).toBe(
       '"[redacted-header]":"[secret]"'

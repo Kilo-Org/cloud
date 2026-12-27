@@ -203,14 +203,15 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     'redacts previews in linear time on long non-ASCII whitespace runs',
     { timeout: 10_000 },
     async () => {
-      const input = (spaces: number) => `SELECT ${'\u3000'.repeat(spaces)} FROM items`;
       const measureOnce = (sql: string) => {
         const started = performance.now();
         const preview = redactSqlPreview(sql);
         return { elapsed: performance.now() - started, preview };
       };
-      const small = input(4_000);
-      const large = input(32_000);
+      const makeSql = (scale: number) =>
+        `SELECT ${'\u3000'.repeat(50 * scale)}${'x,'.repeat(120_000 * scale)} FROM items`;
+      const small = makeSql(1);
+      const large = makeSql(8);
       measureOnce(small);
       measureOnce(large);
       let baseline = Number.POSITIVE_INFINITY;
@@ -218,7 +219,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       for (let attempt = 0; attempt < 12; attempt += 1) {
         baseline = Math.min(baseline, measureOnce(small).elapsed);
         scaled = Math.min(scaled, measureOnce(large).elapsed);
-        // Yield so a quadratic regression trips the per-test timeout between samples.
+        // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout
         await setImmediate();
       }
       // Linear lexing grows 8x for an 8x input; a rescan per whitespace run grows ~64x.
@@ -227,7 +228,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       console.info(
         `growth sql-preview-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
-      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+      if (baseline < 2) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       expect(measureOnce(large).preview.length).toBeGreaterThan(0);
     }

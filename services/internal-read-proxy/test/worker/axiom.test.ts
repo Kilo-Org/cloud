@@ -340,8 +340,8 @@ describe('Axiom APL query route', () => {
       type CommentInput = { openers: number; tail: number };
       const craftedApl = (input: CommentInput) =>
         `['vercel'] /*${' /*'.repeat(input.openers)}${'x'.repeat(input.tail)}`;
-      const smallInput = craftedApl({ openers: 20, tail: 1_000_000 });
-      const largeInput = craftedApl({ openers: 160, tail: 8_000_000 });
+      const smallInput = craftedApl({ openers: 2, tail: 4_500_000 });
+      const largeInput = craftedApl({ openers: 16, tail: 36_000_000 });
       const measureOnce = async (input: string) => {
         const started = performance.now();
         const guarded = guardApl(input, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
@@ -356,7 +356,9 @@ describe('Axiom APL query route', () => {
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
       for (let attempt = 0; attempt < 12; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(smallInput));
+        // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         scaled = Math.min(scaled, await measureOnce(largeInput));
       }
       // Linear lexing grows 8x for an 8x input; a lazy regex that rescans to end per opener
@@ -366,7 +368,7 @@ describe('Axiom APL query route', () => {
       console.info(
         `growth axiom-apl-unterminated-comment: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
-      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
+      if (baseline < 10) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
       const { result } = await postApl(

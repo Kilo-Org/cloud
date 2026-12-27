@@ -5189,6 +5189,7 @@ describe('User', () => {
             organization_id: organization.id,
             github_repo: 'owner/repo',
             profile_id: deletedProfile.id,
+            execution_user_id: user.id,
           },
           {
             trigger_id: 'other-creator-profile',
@@ -5218,14 +5219,15 @@ describe('User', () => {
           .select({
             id: cloud_agent_webhook_triggers.id,
             profileId: cloud_agent_webhook_triggers.profile_id,
+            executionUserId: cloud_agent_webhook_triggers.execution_user_id,
           })
           .from(cloud_agent_webhook_triggers)
           .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
       ).toEqual(
         expect.arrayContaining([
-          { id: creatorTrigger.id, profileId: null },
-          { id: otherCreatorTrigger.id, profileId: otherProfile.id },
-          { id: botTrigger.id, profileId: organizationProfile.id },
+          { id: creatorTrigger.id, profileId: null, executionUserId: user.id },
+          { id: otherCreatorTrigger.id, profileId: otherProfile.id, executionUserId: null },
+          { id: botTrigger.id, profileId: organizationProfile.id, executionUserId: null },
         ])
       );
       expect(
@@ -5246,6 +5248,71 @@ describe('User', () => {
           .from(agent_environment_profiles)
           .where(inArray(agent_environment_profiles.id, [otherProfile.id, organizationProfile.id]))
       ).toEqual(expect.arrayContaining([{ id: otherProfile.id }, { id: organizationProfile.id }]));
+    });
+
+    it('clears deleted environment references while retaining organization webhooks', async () => {
+      const user = await insertTestUser({
+        google_user_email: `webhook-environment-delete-${randomUUID()}@example.com`,
+      });
+      const owner = await insertTestUser({
+        google_user_email: `webhook-environment-owner-${randomUUID()}@example.com`,
+      });
+      const organization = await createTestOrganization(
+        `Webhook environment cleanup ${randomUUID()}`,
+        owner.id,
+        0
+      );
+      const [deletedEnvironment, keptEnvironment] = await db
+        .insert(cloud_agent_environments)
+        .values([
+          {
+            owned_by_user_id: user.id,
+            name: 'Deleted personal environment',
+            platform: 'github',
+            repo_full_name: 'acme/deleted-environment',
+          },
+          {
+            owned_by_user_id: owner.id,
+            name: 'Other personal environment',
+            platform: 'github',
+            repo_full_name: 'acme/kept-environment',
+          },
+        ])
+        .returning();
+      const [detachedTrigger, keptTrigger] = await db
+        .insert(cloud_agent_webhook_triggers)
+        .values([
+          {
+            trigger_id: 'deleted-environment-trigger',
+            organization_id: organization.id,
+            github_repo: 'owner/repo',
+            environment_id: deletedEnvironment.id,
+          },
+          {
+            trigger_id: 'kept-environment-trigger',
+            organization_id: organization.id,
+            github_repo: 'owner/repo',
+            environment_id: keptEnvironment.id,
+          },
+        ])
+        .returning();
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      expect(
+        await db
+          .select({
+            id: cloud_agent_webhook_triggers.id,
+            environmentId: cloud_agent_webhook_triggers.environment_id,
+          })
+          .from(cloud_agent_webhook_triggers)
+          .where(inArray(cloud_agent_webhook_triggers.id, [detachedTrigger.id, keptTrigger.id]))
+      ).toEqual(
+        expect.arrayContaining([
+          { id: detachedTrigger.id, environmentId: null },
+          { id: keptTrigger.id, environmentId: keptEnvironment.id },
+        ])
+      );
     });
 
     it('removes personal sandbox allocation settings while keeping the organization rows', async () => {

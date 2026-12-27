@@ -2991,10 +2991,31 @@ describe('webhook trigger list editability', () => {
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
+  it('uses canonical PostgreSQL execution identities without a worker lookup', async () => {
+    mockSelectWhere.mockResolvedValue([
+      { ...listRow, hasCanonicalConfig: true, executionUserId: 'another-user' },
+    ]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: false, canEditReason: 'creator_run' }),
+    ]);
+  });
+
   it('reports unknown editability when the caller does not ask for it', async () => {
+    mockSelectWhere.mockResolvedValue([
+      { ...listRow, hasCanonicalConfig: true, executionUserId: 'another-user' },
+    ]);
+
     const rows = await createCaller({ user }).list({ organizationId });
 
     expect(rows).toEqual([expect.objectContaining({ canEdit: null, canEditReason: null })]);
+    expect(rows[0]).not.toHaveProperty('executionUserId');
+    expect(rows[0]).not.toHaveProperty('hasCanonicalConfig');
+    expect(rows[0]).not.toHaveProperty('promptTemplate');
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
@@ -3528,14 +3549,14 @@ describe('canonical webhook trigger configuration', () => {
       {
         ...listRow,
         executionUserId: 'another-user',
-        promptTemplate: 'Canonical prompt',
+        hasCanonicalConfig: true,
       },
       {
         ...listRow,
         id: '00000000-0000-4000-8000-000000000004',
         triggerId: 'legacy-trigger',
         executionUserId: null,
-        promptTemplate: null,
+        hasCanonicalConfig: false,
       },
     ]);
     mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({

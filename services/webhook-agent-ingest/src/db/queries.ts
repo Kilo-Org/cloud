@@ -181,6 +181,8 @@ export type WebhookTriggerConfigRecord = Pick<
   | 'skip_if_running'
 >;
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function webhookTriggerOwnerCondition(namespace: string) {
   if (namespace.startsWith('org/')) {
     return and(
@@ -204,6 +206,11 @@ export async function findWebhookTriggerConfig(
   namespace: string,
   triggerId: string
 ): Promise<WebhookTriggerConfigRecord | null> {
+  // A malformed organization namespace cannot match a uuid column and would
+  // otherwise fail the query with invalid input syntax instead of returning no row.
+  if (namespace.startsWith('org/') && !UUID_PATTERN.test(namespace.slice(4))) {
+    return null;
+  }
   const rows = await db
     .select({
       trigger_id: cloud_agent_webhook_triggers.trigger_id,

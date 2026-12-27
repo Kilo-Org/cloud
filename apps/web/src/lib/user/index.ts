@@ -2388,7 +2388,12 @@ function normalizedEmailCondition(address: SQLWrapper, targets: readonly string[
  *   the person's own openai_chatgpt_connections rows, their Claude billing
  *   grants, agent_configs, webhook_events_v2,
  *   code_indexing_*, source_embeddings,
- *   cloud_agent_webhook_triggers, agent_environment_profiles, cloud_agent_environments,
+ *   cloud_agent_webhook_triggers (personal triggers are deleted; organization
+ *   triggers are retained with creator profile and deleted environment
+ *   references cleared, while `execution_user_id` intentionally keeps the
+ *   anonymized creator's account reference so run-as-creator configuration
+ *   survives),
+ *   agent_environment_profiles, cloud_agent_environments,
  *   cloud_agent_environment_setup_runs (user-owned runs are deleted; runs the
  *   deleted user created for an organization are retained with `requirements`
  *   cleared and `created_by_user_id` kept),
@@ -2854,6 +2859,9 @@ export async function anonymizeCloudUserData(
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
   // Organization triggers can retain a creator's personal profile reference.
   // Keep those triggers while releasing the profile FK before profile deletion.
+  // Their `execution_user_id` is intentionally retained: it preserves the
+  // run-as-creator configuration already kept in TriggerDO and references the
+  // anonymized account row.
   await tx
     .update(cloud_agent_webhook_triggers)
     .set({ profile_id: null })
@@ -2881,6 +2889,20 @@ export async function anonymizeCloudUserData(
       data: sql`jsonb_set(${cloud_agent_environment_setup_runs.data}, '{requirements}', '""'::jsonb)`,
     })
     .where(eq(cloud_agent_environment_setup_runs.created_by_user_id, userId));
+  // Surviving organization triggers must release deleted environment selections
+  // before the user's environments are removed.
+  await tx
+    .update(cloud_agent_webhook_triggers)
+    .set({ environment_id: null })
+    .where(
+      inArray(
+        cloud_agent_webhook_triggers.environment_id,
+        tx
+          .select({ id: cloud_agent_environments.id })
+          .from(cloud_agent_environments)
+          .where(eq(cloud_agent_environments.owned_by_user_id, userId))
+      )
+    );
   await tx
     .delete(cloud_agent_environments)
     .where(eq(cloud_agent_environments.owned_by_user_id, userId));

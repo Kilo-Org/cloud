@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { WebhookTriggerConfigRecord } from '../db/queries';
 import type { TriggerConfig, TriggerDO } from '../dos/TriggerDO';
 import { logger } from './logger';
-import { readTriggerConfig, toTriggerConfigResponse } from './trigger-config';
+import {
+  readTriggerConfig,
+  readTriggerConfigSnapshot,
+  toTriggerConfigResponse,
+} from './trigger-config';
 
 const ENVIRONMENT_ID = '00000000-0000-4000-8000-000000000011';
 const PROFILE_ID = '00000000-0000-4000-8000-000000000012';
@@ -158,6 +162,24 @@ describe('readTriggerConfig canonical PostgreSQL overlay', () => {
 
     expect(source).toHaveBeenCalledTimes(1);
     expect(result).toEqual(doConfig);
+  });
+
+  it('reports whether the read used canonical PostgreSQL fields', async () => {
+    const doConfig = makeDoConfig();
+
+    await expect(
+      readTriggerConfigSnapshot(
+        makeStub(doConfig).stub,
+        vi.fn(async () => makePgRow())
+      )
+    ).resolves.toMatchObject({ canonical: true });
+
+    await expect(
+      readTriggerConfigSnapshot(
+        makeStub(doConfig).stub,
+        vi.fn(async () => makePgRow({ prompt_template: null }))
+      )
+    ).resolves.toEqual({ config: doConfig, canonical: false });
   });
 
   it('returns null without reading PostgreSQL when the trigger DO is missing', async () => {

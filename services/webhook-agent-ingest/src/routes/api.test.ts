@@ -12,6 +12,15 @@ import type {
 } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
+const mockFindWebhookTriggerConfig = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<Record<string, unknown> | null>>(async () => null)
+);
+vi.mock('../db/queries', () => ({
+  findWebhookTriggerConfig: (db: unknown, namespace: string, triggerId: string) =>
+    mockFindWebhookTriggerConfig(db, namespace, triggerId),
+  getWorkerDb: () => ({}),
+}));
+
 describe('trigger variant validation', () => {
   const createInput = {
     githubRepo: 'owner/repo',
@@ -173,11 +182,18 @@ const NAMESPACE = 'user/user-1';
 const TRIGGER_ID = 'trigger-1';
 
 type StoredConfig = {
+  triggerId?: string;
+  namespace?: string;
+  userId?: string | null;
+  orgId?: string | null;
+  createdAt?: string;
   targetType: 'cloud_agent' | 'kiloclaw_chat' | 'cloud_agent_chat';
   activationMode: string;
   sandboxAllocation?: SandboxAllocation;
   isActive?: boolean;
   executionUserId?: string | null;
+  promptTemplate?: string;
+  profileId?: string | null;
   cronExpression?: string | null;
   cronTimezone?: string | null;
   webhookAuthHeader?: string;
@@ -224,16 +240,29 @@ function createRouteHarness(
   );
   const getRequest = vi.fn(async (_requestId: string): Promise<CapturedRequest | null> => null);
   const deleteTrigger = vi.fn(async () => ({ success: true }));
-  const updateConfig = vi.fn(async (updates: { sandboxAllocation?: SandboxAllocation | null }) => {
-    if (config && updates.sandboxAllocation !== undefined) {
-      if (updates.sandboxAllocation === null) {
-        delete config.sandboxAllocation;
-      } else {
-        config.sandboxAllocation = updates.sandboxAllocation;
+  const updateConfig = vi.fn(
+    async (
+      updates: { sandboxAllocation?: SandboxAllocation | null; isActive?: boolean },
+      baseConfig?: StoredConfig
+    ) => {
+      if (config) {
+        if (baseConfig) {
+          Object.assign(config, baseConfig);
+        }
+        if (updates.sandboxAllocation !== undefined) {
+          if (updates.sandboxAllocation === null) {
+            delete config.sandboxAllocation;
+          } else {
+            config.sandboxAllocation = updates.sandboxAllocation;
+          }
+        }
+        if (updates.isActive !== undefined) {
+          config.isActive = updates.isActive;
+        }
       }
+      return { success: true };
     }
-    return { success: true };
-  });
+  );
   const getConfigForResponse = vi.fn(async () => config);
   const getExecutionUserId = vi.fn(async (): Promise<string | null> => null);
   const idFromName = vi.fn((name: string) => name);
@@ -277,6 +306,7 @@ function createRouteHarness(
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
+    HYPERDRIVE: { connectionString: 'unused' },
     TRIGGER_DO: {
       idFromName,
       get,
@@ -782,6 +812,64 @@ describe('trigger configuration validation parity', () => {
 describe('trigger configuration response enrichment', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('applies an update on top of canonical PostgreSQL config and converges the DO response', async () => {
+    const staleProfileId = '00000000-0000-4000-8000-000000000021';
+    const harness = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      triggerId: TRIGGER_ID,
+      namespace: NAMESPACE,
+      userId: 'user-1',
+      orgId: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      promptTemplate: 'Stale DO prompt {{body}}',
+      profileId: staleProfileId,
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hash',
+    });
+    mockFindWebhookTriggerConfig.mockResolvedValueOnce({
+      trigger_id: TRIGGER_ID,
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      execution_user_id: null,
+      mode: 'code',
+      model: 'model-1',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical prompt {{body}}',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+    });
+
+    const response = await requestTrigger(harness.env, 'PUT', { isActive: false });
+
+    expect(response.status).toBe(200);
+    expect(harness.updateConfig).toHaveBeenCalledWith(
+      { isActive: false },
+      expect.objectContaining({
+        profileId: null,
+        promptTemplate: 'Canonical prompt {{body}}',
+      })
+    );
+    const body = (await response.json()) as { data: Record<string, unknown> };
+    expect(body.data).toMatchObject({
+      profileId: null,
+      promptTemplate: 'Canonical prompt {{body}}',
+      isActive: false,
+    });
   });
 
   it.each(['POST', 'PUT'] as const)(

@@ -4,6 +4,7 @@ import type { WorkerDb } from '@kilocode/db';
 import {
   cloud_agent_environments,
   cloud_agent_environment_vars,
+  cloud_agent_webhook_triggers,
   organizations,
   type CloudAgentEnvironment,
 } from '@kilocode/db/schema';
@@ -12,6 +13,7 @@ import type { SQL } from 'drizzle-orm';
 import {
   createEnvironment,
   createEnvironmentWithLockedOwner,
+  deleteEnvironment,
   getEnvironment,
   getEnvironmentNames,
   getEnvironments,
@@ -334,6 +336,42 @@ describe('environment service statement work', () => {
           statement.forStrength === 'update'
       )
     ).toEqual([]);
+  });
+
+  test('deleteEnvironment clears webhook trigger selections for the deleted environment', async () => {
+    const fake = createFakeDatabase({
+      delete: ({ table }) => (table === cloud_agent_environments ? [{ id: ENV_ID }] : []),
+    });
+
+    await deleteEnvironment(fake.db, ENV_ID, USER_OWNER);
+
+    const statements = fake.state.statements;
+    const deleteIndex = statements.findIndex(
+      statement => statement.kind === 'delete' && statement.table === cloud_agent_environments
+    );
+    const clearIndex = statements.findIndex(
+      statement =>
+        statement.kind === 'update' &&
+        statement.table === cloud_agent_webhook_triggers &&
+        statement.values.environment_id === null
+    );
+    expect(deleteIndex).toBeGreaterThanOrEqual(0);
+    expect(clearIndex).toBeGreaterThan(deleteIndex);
+  });
+
+  test('deleteEnvironment does not clear trigger selections when the environment is not owned', async () => {
+    const fake = createFakeDatabase({
+      delete: () => [],
+    });
+
+    await expect(deleteEnvironment(fake.db, ENV_ID, USER_OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(
+      fake.state.statements.some(
+        statement => statement.kind === 'update' && statement.table === cloud_agent_webhook_triggers
+      )
+    ).toBe(false);
   });
 
   test('public updateEnvironment locks the organization and environment exactly once', async () => {

@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ensureBotUserForOrg,
   findCreatorExecutionAuthorization,
+  findWebhookTriggerConfig,
   generateBotUserEmail,
   generateBotUserId,
   isDirectOrgMember,
@@ -130,6 +131,46 @@ describe('isDirectOrgMember', () => {
     expect(chain.innerJoin).toHaveBeenCalledTimes(1);
     expect(renderSql(chain.innerJoin.mock.calls[0]?.[1])).toContain(LIVE_ORGANIZATION_SQL);
     expectActiveServiceAccountExclusion(renderSql(chain.where.mock.calls[0]?.[0]));
+  });
+});
+
+describe('findWebhookTriggerConfig', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+
+  it('returns no match without querying for a malformed organization namespace', async () => {
+    const { db, chain } = fakeDb<Record<string, unknown>>([]);
+
+    await expect(findWebhookTriggerConfig(db, 'org/not-a-uuid', 'trigger-1')).resolves.toBeNull();
+
+    expect(chain.select).not.toHaveBeenCalled();
+    expect(chain.from).not.toHaveBeenCalled();
+    expect(chain.where).not.toHaveBeenCalled();
+  });
+
+  it('queries a well-formed organization namespace by its UUID', async () => {
+    const { db, chain } = fakeDb<Record<string, unknown>>([{ trigger_id: 'trigger-1' }]);
+
+    await expect(
+      findWebhookTriggerConfig(db, `org/${organizationId}`, 'trigger-1')
+    ).resolves.toEqual({ trigger_id: 'trigger-1' });
+
+    expect(chain.select).toHaveBeenCalledTimes(1);
+    const where = renderSql(chain.where.mock.calls[0]?.[0]);
+    expect(where).toContain('"cloud_agent_webhook_triggers"."trigger_id"');
+    expect(where).toContain('"cloud_agent_webhook_triggers"."organization_id"');
+  });
+
+  it('keeps accepting non-UUID user namespaces', async () => {
+    const { db, chain } = fakeDb<Record<string, unknown>>([{ trigger_id: 'trigger-1' }]);
+
+    await expect(
+      findWebhookTriggerConfig(db, 'user/oauth/google:123', 'trigger-1')
+    ).resolves.toEqual({ trigger_id: 'trigger-1' });
+
+    expect(chain.select).toHaveBeenCalledTimes(1);
+    expect(renderSql(chain.where.mock.calls[0]?.[0])).toContain(
+      '"cloud_agent_webhook_triggers"."user_id"'
+    );
   });
 });
 

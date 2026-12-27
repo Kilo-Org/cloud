@@ -71,6 +71,12 @@ export function mergeCanonicalTriggerConfig(
   };
 }
 
+export type TriggerConfigSnapshot = {
+  config: TriggerConfig | null;
+  /** Whether the returned config carries canonical PostgreSQL fields. */
+  canonical: boolean;
+};
+
 /**
  * Reads the trigger config through a Durable Object stub with its real type.
  *
@@ -82,13 +88,13 @@ export function mergeCanonicalTriggerConfig(
  * PostgreSQL row. Canonical PostgreSQL rows (prompt_template backfilled) take precedence over the
  * DO copy; legacy rows and transient PostgreSQL read failures fall back to the DO config.
  */
-export async function readTriggerConfig(
+export async function readTriggerConfigSnapshot(
   stub: DurableObjectStub<TriggerDO>,
   source?: CanonicalTriggerConfigSource
-): Promise<TriggerConfig | null> {
+): Promise<TriggerConfigSnapshot> {
   const doConfig = (await stub.getConfig()) as TriggerConfig | null;
-  if (doConfig === null) return null;
-  if (!source) return doConfig;
+  if (doConfig === null) return { config: null, canonical: false };
+  if (!source) return { config: doConfig, canonical: false };
 
   let pgRow: WebhookTriggerConfigRecord | null;
   try {
@@ -99,14 +105,21 @@ export async function readTriggerConfig(
       namespace: doConfig.namespace,
       error: error instanceof Error ? error.message : String(error),
     });
-    return doConfig;
+    return { config: doConfig, canonical: false };
   }
 
   const hasCanonicalConfig =
     pgRow !== null && pgRow.prompt_template !== null && pgRow.prompt_template !== undefined;
-  if (!hasCanonicalConfig) return doConfig;
+  if (!hasCanonicalConfig) return { config: doConfig, canonical: false };
 
-  return mergeCanonicalTriggerConfig(doConfig, pgRow);
+  return { config: mergeCanonicalTriggerConfig(doConfig, pgRow), canonical: true };
+}
+
+export async function readTriggerConfig(
+  stub: DurableObjectStub<TriggerDO>,
+  source?: CanonicalTriggerConfigSource
+): Promise<TriggerConfig | null> {
+  return (await readTriggerConfigSnapshot(stub, source)).config;
 }
 
 /** Strip DO-owned secret material before returning a trigger config to callers. */

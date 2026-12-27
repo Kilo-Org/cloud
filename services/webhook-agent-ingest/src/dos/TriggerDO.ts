@@ -572,14 +572,49 @@ export class TriggerDO extends DurableObject<Env> {
    * - null = explicitly clear the field
    * - value = set to new value
    */
-  async updateConfig(updates: UpdateConfigInput): Promise<{ success: boolean }> {
+  async updateConfig(
+    updates: UpdateConfigInput,
+    canonicalBase?: TriggerConfig
+  ): Promise<{ success: boolean }> {
     if ('executionUserId' in updates) {
       throw new Error('Execution user is immutable after creation');
     }
-    const existingConfig = await this.getConfig();
-    if (!existingConfig) {
+    const storedConfig = await this.getConfig();
+    if (!storedConfig) {
       return { success: false };
     }
+    if (
+      canonicalBase &&
+      (canonicalBase.triggerId !== storedConfig.triggerId ||
+        canonicalBase.namespace !== storedConfig.namespace)
+    ) {
+      throw new Error('Canonical trigger config does not match the stored trigger');
+    }
+    const existingConfig: TriggerConfig = canonicalBase
+      ? {
+          ...storedConfig,
+          executionUserId: canonicalBase.executionUserId,
+          targetType: canonicalBase.targetType,
+          cloudAgentSessionId: canonicalBase.cloudAgentSessionId,
+          kiloclawInstanceId: canonicalBase.kiloclawInstanceId,
+          githubRepo: canonicalBase.githubRepo,
+          mode: canonicalBase.mode,
+          model: canonicalBase.model,
+          variant: canonicalBase.variant,
+          sandboxAllocation: canonicalBase.sandboxAllocation,
+          environmentId: canonicalBase.environmentId,
+          promptTemplate: canonicalBase.promptTemplate,
+          profileId: canonicalBase.profileId,
+          bodySchema: canonicalBase.bodySchema,
+          autoCommit: canonicalBase.autoCommit,
+          condenseOnComplete: canonicalBase.condenseOnComplete,
+          skipIfRunning: canonicalBase.skipIfRunning,
+          isActive: canonicalBase.isActive,
+          activationMode: canonicalBase.activationMode,
+          cronExpression: canonicalBase.cronExpression,
+          cronTimezone: canonicalBase.cronTimezone,
+        }
+      : storedConfig;
     const updateIssues = validateTriggerUpdateCrossFields(updates, existingConfig);
     if (updateIssues.some(issue => issue.message === skipIfRunningUnsupported)) {
       logger.warn(skipIfRunningUnsupported, {
@@ -663,6 +698,16 @@ export class TriggerDO extends DurableObject<Env> {
         webhook_auth_secret_hash: webhookAuth?.secretHash ?? null,
         cron_expression: updatedConfig.cronExpression ?? null,
         cron_timezone: updatedConfig.cronTimezone ?? 'UTC',
+        ...(canonicalBase
+          ? {
+              target_type: updatedConfig.targetType,
+              cloud_agent_session_id: updatedConfig.cloudAgentSessionId ?? null,
+              kiloclaw_instance_id: updatedConfig.kiloclawInstanceId ?? null,
+              github_repo: updatedConfig.githubRepo ?? null,
+              execution_user_id: updatedConfig.executionUserId ?? null,
+              activation_mode: updatedConfig.activationMode,
+            }
+          : {}),
       })
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();

@@ -528,6 +528,44 @@ describe('TriggerDO', () => {
       }
     );
 
+    it('applies updates on top of a canonical config base and converges stored fields', async () => {
+      const triggerId = 'canonical-base-update';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      const staleProfileId = '00000000-0000-4000-8000-000000000031';
+      const environmentId = '00000000-0000-4000-8000-000000000032';
+
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'Stale DO prompt {{body}}',
+        profileId: staleProfileId,
+        environmentId,
+      });
+      const stored = await stub.getConfig();
+      if (!stored) throw new Error('Expected configured trigger');
+
+      await stub.updateConfig(
+        { isActive: false },
+        {
+          ...stored,
+          profileId: null,
+          environmentId: null,
+          promptTemplate: 'Canonical prompt {{body}}',
+        }
+      );
+
+      expect(await stub.getConfig()).toMatchObject({
+        isActive: false,
+        profileId: null,
+        environmentId: null,
+        promptTemplate: 'Canonical prompt {{body}}',
+      });
+      await expectEnvironmentId(stub, null);
+    });
+
     it('hydrates a legacy trigger without an environment selection as null', async () => {
       const triggerId = 'environment-legacy';
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
@@ -1928,7 +1966,7 @@ describe('trigger configuration validation parity', () => {
     await runInDurableObject(stub, async (instance, state) => {
       drizzle(state.storage).update(triggerConfig).set({ cron_timezone: 'Not/AZone' }).run();
       await expect(instance.updateConfig({ cronExpression: '* * * * *' })).rejects.toThrow(
-        'Schedule interval must be at least 1 minute'
+        'Invalid timezone'
       );
     });
     expect((await stub.getConfig())?.cronExpression).toBe('*/5 * * * *');

@@ -12,6 +12,7 @@ import {
   TriggerConfigUpdateInput,
   formatTriggerConfigIssues,
   readTriggerConfig,
+  readTriggerConfigSnapshot,
   toTriggerConfigResponse,
   validateTriggerCreateExecution,
   validateTriggerUpdateCrossFields,
@@ -378,7 +379,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
 
   try {
     const stub = getTriggerDOStub(c.env, doKey);
-    const existingConfig = await readTriggerConfig(stub, () =>
+    const { config: existingConfig, canonical } = await readTriggerConfigSnapshot(stub, () =>
       findWebhookTriggerConfig(getWorkerDb(c.env.HYPERDRIVE.connectionString), namespace, triggerId)
     );
 
@@ -397,7 +398,11 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       return c.json(resError(formatTriggerConfigIssues(updateIssues)), 400);
     }
 
-    const result = await stub.updateConfig(updates);
+    // When canonical PostgreSQL is authoritative, apply the update on top of it
+    // and converge the DO copy so the response cannot return stale DO fields.
+    const result = canonical
+      ? await stub.updateConfig(updates, existingConfig)
+      : await stub.updateConfig(updates);
 
     if (!result.success) {
       return c.json(resError('Failed to update trigger'), 500);

@@ -3,6 +3,7 @@ import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environments,
   cloud_agent_environment_vars,
+  cloud_agent_webhook_triggers,
   organizations,
   type CloudAgentEnvironment,
 } from '@kilocode/db/schema';
@@ -1207,6 +1208,12 @@ export async function deleteEnvironment(
     if (rows.length === 0) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
     }
+    // Triggers that selected this environment fall back to the default
+    // environment resolution instead of keeping a dangling selection.
+    await tx
+      .update(cloud_agent_webhook_triggers)
+      .set({ environment_id: null })
+      .where(eq(cloud_agent_webhook_triggers.environment_id, environmentId));
     // The caller deletes the SSM parameters after commit, once nothing else names them.
     for (const { value } of networkValues) {
       const ref = storedAwsNetworkSecret(value);

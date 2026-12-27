@@ -36,7 +36,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -982,6 +982,8 @@ export const webhookTriggersRouter = createTRPCRouter({
       if (input.activationMode)
         filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
       const whereClause = and(...filters);
+      const organizationId = input.organizationId;
+      const readsEditability = organizationId !== undefined && input.withEditability === true;
 
       const triggers = await db
         .select({
@@ -996,15 +998,24 @@ export const webhookTriggersRouter = createTRPCRouter({
           cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
           createdAt: cloud_agent_webhook_triggers.created_at,
           updatedAt: cloud_agent_webhook_triggers.updated_at,
-          executionUserId: cloud_agent_webhook_triggers.execution_user_id,
-          promptTemplate: cloud_agent_webhook_triggers.prompt_template,
+          // Only editability needs the execution identity; omit it from other lists.
+          executionUserId: readsEditability
+            ? cloud_agent_webhook_triggers.execution_user_id
+            : sql<string | null>`NULL`,
+          // Avoid transferring up to 10k characters of prompt template just to
+          // know whether the row has a canonical configuration projection.
+          hasCanonicalConfig: sql<boolean>`${cloud_agent_webhook_triggers.prompt_template} IS NOT NULL`,
         })
         .from(cloud_agent_webhook_triggers)
         .where(whereClause)
         .orderBy(cloud_agent_webhook_triggers.created_at);
 
       const rows = triggers.map(
-        ({ executionUserId: _executionUserId, promptTemplate: _promptTemplate, ...trigger }) => ({
+        ({
+          executionUserId: _executionUserId,
+          hasCanonicalConfig: _hasCanonicalConfig,
+          ...trigger
+        }) => ({
           ...trigger,
           inboundUrl: buildInboundUrl(
             input.organizationId ? undefined : userId,
@@ -1026,9 +1037,6 @@ export const webhookTriggersRouter = createTRPCRouter({
         canEditReason: WebhookTriggerEditRestriction | null
       ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason });
 
-      const organizationId = input.organizationId;
-      const readsEditability = organizationId !== undefined && input.withEditability === true;
-
       if (organizationId === undefined) {
         return rows.map(row => projectRow(row, true, null));
       }
@@ -1043,7 +1051,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       for (const trigger of triggers) {
         if (trigger.targetType === 'kiloclaw_chat') {
           executionUserIds.set(trigger.triggerId, null);
-        } else if (trigger.promptTemplate !== null && trigger.promptTemplate !== undefined) {
+        } else if (trigger.hasCanonicalConfig) {
           executionUserIds.set(trigger.triggerId, trigger.executionUserId ?? null);
         } else {
           legacyLookupTriggerIds.push(trigger.triggerId);

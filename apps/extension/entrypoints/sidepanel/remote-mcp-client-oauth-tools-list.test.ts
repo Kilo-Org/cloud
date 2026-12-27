@@ -380,7 +380,7 @@ describe('remote MCP OAuth completion on tools/list 401 (real MCP SDK)', () => {
 
   it('forwards Last-Event-ID GET requests when resuming a closed tools/list SSE stream', async () => {
     const server: RemoteMcpServer = { ...oauthServer(), auth: { type: 'none' } };
-    let pendingListId: number | string | undefined = undefined;
+    let pendingListId: number | string | null = null;
     const resumedIds: (string | null)[] = [];
 
     const handleResumable = (init?: RequestInit): Response => {
@@ -428,7 +428,7 @@ describe('remote MCP OAuth completion on tools/list 401 (real MCP SDK)', () => {
         return new Response(null, { status: 202 });
       }
       if (rpc.method === 'tools/list') {
-        pendingListId = rpc.id;
+        pendingListId = rpc.id ?? null;
         return new Response('id: evt-1\nretry: 5\ndata: \n\n', {
           headers: { 'Content-Type': 'text/event-stream' },
           status: 200,

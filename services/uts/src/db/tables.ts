@@ -83,6 +83,7 @@ import {
   THIRD_PARTY_REFRESH_IDLE_LIFETIME_BOUND,
 } from '../third-party/grant-lifetimes';
 import { FIRST_PARTY_REFRESH_LIFETIME_BOUNDS } from '../grants/refresh-lifetimes';
+import { SIGN_IN_RETURN_PATH_MAX_LENGTH } from '../signin/return-path';
 
 function daysIntervalBound(days: number) {
   return sql`'${sql.raw(String(days))} days'::interval`;
@@ -1203,7 +1204,7 @@ END`
     ),
     check(
       'email_codes_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
     ),
     check(
       'email_codes_purpose_shape',
@@ -2110,7 +2111,7 @@ export const signInFlows = uts.table(
     ),
     check(
       'sign_in_flows_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
     ),
     check(
       'sign_in_flows_lifetime',
@@ -2200,7 +2201,7 @@ export const signInPendingSignups = uts.table(
     ),
     check(
       'sign_in_pending_signups_return_to_check',
-      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
+      sql`((length(return_to) <= ${sql.raw(String(SIGN_IN_RETURN_PATH_MAX_LENGTH))}) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
     ),
     check(
       'sign_in_pending_signups_subject_check',

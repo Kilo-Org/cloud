@@ -1037,7 +1037,7 @@ describe('relation privileges', () => {
     ]);
   });
 
-  it('grants uts_import only UPDATE on org_bot_keys flagged_at and status', async () => {
+  it('grants uts_import only UPDATE on org_bot_keys status, flagged_at, and kept columns', async () => {
     const admin = await db.connect();
     const result = await admin.query<{ column_name: string; privilege: string }>(
       `SELECT attribute.attname::text AS column_name, acl.privilege_type::text AS privilege
@@ -1054,6 +1054,8 @@ describe('relation privileges', () => {
     );
     expect(result.rows).toEqual([
       { column_name: 'flagged_at', privilege: 'UPDATE' },
+      { column_name: 'kept_at', privilege: 'UPDATE' },
+      { column_name: 'kept_by', privilege: 'UPDATE' },
       { column_name: 'status', privilege: 'UPDATE' },
     ]);
   });
@@ -1193,6 +1195,67 @@ describe('relation privileges', () => {
     );
     expect(rows).toEqual([{ status: 'flagged', kept_at: null, kept_by: null, fresh: true }]);
   });
+
+  it.each([
+    ['an active bot key', 'active'],
+    ['a kept bot key', 'kept'],
+  ] as const)(
+    're-flags %s with a SET list that clears kept columns as uts_import',
+    async (_name, status) => {
+      const owner = await db.connectAsOwner();
+      const importer = await db.connect('uts_import');
+      const creator = await insertAccount(owner);
+      const key = await insertBotKey(owner, creator);
+      if (status === 'kept') {
+        const keeper = await insertAccount(owner);
+        await owner.query(
+          `UPDATE uts.org_bot_keys
+           SET status = 'kept', flagged_at = now() - interval '2 days',
+               kept_at = now() - interval '1 day', kept_by = $2
+           WHERE id = $1`,
+          [key, keeper]
+        );
+      }
+      await importer.query('BEGIN');
+      try {
+        const eventId = randomUUID();
+        await importer.query(
+          `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+           VALUES ($1, 'ai.kilo.uts.bot_key.flagged', $2, $3)`,
+          [
+            eventId,
+            creator,
+            auditEvent(eventId, {
+              type: 'ai.kilo.uts.bot_key.flagged',
+              data: {
+                classUid: 6003,
+                activityId: 3,
+                outcome: 'success',
+                actor: { kind: 'system', id: 'uts' },
+                attributes: { botKeyId: key },
+              },
+            }),
+          ]
+        );
+        const updated = await importer.query(
+          `UPDATE uts.org_bot_keys
+           SET status = 'flagged', flagged_at = now(), kept_by = NULL, kept_at = NULL
+           WHERE id = $1`,
+          [key]
+        );
+        expect(updated.rowCount).toBe(1);
+        await importer.query('COMMIT');
+      } catch (error) {
+        await importer.query('ROLLBACK');
+        throw error;
+      }
+      const { rows } = await owner.query(
+        `SELECT status::text AS status, kept_at, kept_by FROM uts.org_bot_keys WHERE id = $1`,
+        [key]
+      );
+      expect(rows).toEqual([{ status: 'flagged', kept_at: null, kept_by: null }]);
+    }
+  );
 
   it('grants uts_import minimal column privileges to enqueue backchannel logouts on conservative revokes', async () => {
     const admin = await db.connect();

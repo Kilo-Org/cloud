@@ -1,9 +1,9 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 -- uts_import may flag and revoke bot keys, but only an org admin may keep them. Clear kept_at and
--- kept_by in a trigger when a previously kept key is re-flagged so uts_import need not update them.
-REVOKE UPDATE (kept_at, kept_by) ON uts.org_bot_keys FROM uts_import;
---> statement-breakpoint
+-- kept_by in a trigger when a previously kept key is re-flagged so the import role does not need to
+-- set them. The column UPDATE grant on kept_at and kept_by remains until no deployed Worker sends
+-- them in the SET list; the trigger below rejects keeps from the import role meanwhile.
 CREATE OR REPLACE FUNCTION uts.guard_bot_key_keep_deadline() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN

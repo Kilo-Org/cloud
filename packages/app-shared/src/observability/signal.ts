@@ -69,7 +69,20 @@ export type SignalSeverity = z.infer<typeof SignalSeveritySchema>;
 
 export const MAX_MUTE_MS = 30 * 24 * 60 * 60 * 1000;
 
-const cycleTimestampsMs = z.array(z.number().int().nonnegative()).max(64);
+/** Wire cap for signal `mechanism` values. */
+export const MAX_MECHANISM_CHARS = 200;
+/** Wire cap for evidence routes and each sampled route. */
+export const MAX_EVIDENCE_ROUTE_CHARS = 512;
+/** Wire cap for evidence deployment identifiers. */
+export const MAX_DEPLOYMENT_ID_CHARS = 128;
+/** Wire cap for sampled routes on signal evidence. */
+export const MAX_SAMPLE_ROUTES = 5;
+/** Maximum retained cycle timestamps recorded on an episode. */
+export const MAX_CYCLE_TIMESTAMPS = 64;
+/** Consecutive below observations required before an active episode resolves. */
+export const CONSECUTIVE_BELOW_TO_RESOLVE = 3;
+
+const cycleTimestampsMs = z.array(z.number().int().nonnegative()).max(MAX_CYCLE_TIMESTAMPS);
 const openedAtMs = z.number().int().nonnegative();
 
 /**
@@ -107,7 +120,11 @@ export const EpisodeStateSchema = z
       .object({
         state: z.literal('resolving'),
         openedAtMs,
-        consecutiveBelowCount: z.number().int().min(1).max(2),
+        consecutiveBelowCount: z
+          .number()
+          .int()
+          .min(1)
+          .max(CONSECUTIVE_BELOW_TO_RESOLVE - 1),
         cycleTimestampsMs,
       })
       .strict(),
@@ -115,7 +132,11 @@ export const EpisodeStateSchema = z
       .object({
         state: z.literal('chronic'),
         openedAtMs,
-        consecutiveBelowCount: z.number().int().min(0).max(2),
+        consecutiveBelowCount: z
+          .number()
+          .int()
+          .min(0)
+          .max(CONSECUTIVE_BELOW_TO_RESOLVE - 1),
         cycleTimestampsMs,
       })
       .strict(),
@@ -132,7 +153,12 @@ export const EpisodeStateSchema = z
         // before these fields existed carry only `openedAtMs` and resume as
         // `open` with a zero count.
         activeState: z.enum(['open', 'worsening', 'resolving', 'chronic']).optional(),
-        consecutiveBelowCount: z.number().int().min(0).max(2).optional(),
+        consecutiveBelowCount: z
+          .number()
+          .int()
+          .min(0)
+          .max(CONSECUTIVE_BELOW_TO_RESOLVE - 1)
+          .optional(),
         cycleTimestampsMs,
       })
       .strict(),
@@ -212,9 +238,12 @@ export const SignalEvidenceSchema = z
     okCount: z.number().int().nonnegative(),
     failCount: z.number().int().nonnegative(),
     windowMinutes: z.number().positive(),
-    route: z.string().min(1).max(512).optional(),
-    deploymentId: z.string().min(1).max(128).optional(),
-    sampleRoutes: z.array(z.string().min(1).max(512)).max(5).optional(),
+    route: z.string().min(1).max(MAX_EVIDENCE_ROUTE_CHARS).optional(),
+    deploymentId: z.string().min(1).max(MAX_DEPLOYMENT_ID_CHARS).optional(),
+    sampleRoutes: z
+      .array(z.string().min(1).max(MAX_EVIDENCE_ROUTE_CHARS))
+      .max(MAX_SAMPLE_ROUTES)
+      .optional(),
   })
   .strict();
 export type SignalEvidence = z.infer<typeof SignalEvidenceSchema>;
@@ -233,7 +262,7 @@ export const SignalEpisodeWebhookPayloadSchema = z
     signalClass: SignalClassSchema,
     detectorId: DetectorIdSchema,
     severity: SignalSeveritySchema,
-    mechanism: z.string().min(1).max(200),
+    mechanism: z.string().min(1).max(MAX_MECHANISM_CHARS),
     failure: z.string().min(1).max(200),
     flowId: z.string().min(1).max(64).optional(),
     episode: EpisodeStateSchema,

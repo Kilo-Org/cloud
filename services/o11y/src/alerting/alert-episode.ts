@@ -22,10 +22,11 @@
  * effect. Do not describe this as exactly once.
  */
 
+import { CONSECUTIVE_BELOW_TO_RESOLVE } from '@kilocode/app-shared/observability';
 import { z } from 'zod';
 import { PAGE_COOLDOWN_SECONDS } from './slo-config';
 
-export const CONSECUTIVE_BELOW_TO_RESOLVE = 3;
+export { CONSECUTIVE_BELOW_TO_RESOLVE };
 
 export const InactiveEpisodeStateSchema = z.object({
   active: z.literal(false),

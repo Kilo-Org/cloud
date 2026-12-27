@@ -263,6 +263,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: release-kilo-mcp
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main]
 ${identityExtra}  events: [workflow_run, schedule, workflow_dispatch]
 ${extra}`;
@@ -279,6 +280,17 @@ ${extra}`;
     maxPerHour: 6
     maxPerRun: 4`;
     expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`, callerPin))).toEqual([]);
+    // Missing requireRefProtected is refused.
+    expect(
+      problems(
+        pinnedMcp(`secrets: []\n${exactGrant}`, callerPin).replace(
+          '  requireRefProtected: true\n',
+          ''
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
     expect(
       problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`, callerPin))
     ).toContain(

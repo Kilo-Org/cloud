@@ -6,15 +6,19 @@ import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
 import {
   closePinnedDescriptor,
+  createPinnedDirectoryAt,
   ensureTrustedChildDirectory,
   lstatPinnedChildAt,
   openPinnedDirectory,
   openPinnedDirectoryAtResult,
   openPinnedFileAtResult,
+  openPinnedWriteFileAt,
   openTrustedFileAt,
   pinTrustedHome,
   pinnedDescriptorPath,
+  pinnedDirectoryOpenFlags,
   renameTrustedEntryAt,
+  unlinkPinnedEntryAt,
   unlinkTrustedFileAt,
 } from './control-plane/sandbox-files.js';
 import {
@@ -1815,83 +1819,117 @@ function resolveWorkspaceRelativePath(workspacePath: string, file: string): stri
   return normalizedFile;
 }
 
-type WorkspaceTargetCheck =
-  | { ok: true; root: string; filePath: string; missingDirectories: string[] }
-  | { ok: false };
+function workspaceRelativeSegments(relativeFile: string): string[] | null {
+  const segments = relativeFile.split('/').filter(segment => segment.length > 0);
+  if (segments.length === 0) return null;
+  if (segments.some(segment => segment === '.' || segment === '..' || segment.includes('\0'))) {
+    return null;
+  }
+  return segments;
+}
 
-function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): WorkspaceTargetCheck {
+function openWorkspaceRootPinned(workspacePath: string): number | null {
   let root: string;
   try {
     root = fs.realpathSync(path.resolve(workspacePath));
   } catch {
-    return { ok: false };
+    return null;
   }
-  const segments = relativeFile.split('/').filter(segment => segment.length > 0);
-  if (segments.length === 0) return { ok: false };
-
-  let current = root;
-  for (let index = 0; index < segments.length; index++) {
-    const segment = segments[index];
-    const isLeaf = index === segments.length - 1;
-    const next = path.join(current, segment);
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(next);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false };
-      let realAncestor: string;
-      try {
-        realAncestor = fs.realpathSync(current);
-      } catch {
-        return { ok: false };
-      }
-      if (!isWithinWorkspaceRoot(root, realAncestor)) return { ok: false };
-      const missingDirectories: string[] = [];
-      let dir = current;
-      for (let rest = index; rest < segments.length; rest++) {
-        dir = path.join(dir, segments[rest]);
-        if (rest < segments.length - 1) missingDirectories.push(dir);
-      }
-      return { ok: true, root, filePath: dir, missingDirectories };
-    }
-    if (stat.isSymbolicLink()) return { ok: false };
-    if (!isLeaf && !stat.isDirectory()) return { ok: false };
-    current = next;
-  }
-
-  let realTarget: string;
   try {
-    realTarget = fs.realpathSync(current);
+    return fs.openSync(root, pinnedDirectoryOpenFlags());
   } catch {
-    return { ok: false };
+    return null;
   }
-  if (!isWithinWorkspaceRoot(root, realTarget)) return { ok: false };
-  return { ok: true, root, filePath: current, missingDirectories: [] };
 }
 
-function createWorkspaceDirectories(root: string, directories: string[]): boolean {
-  for (const directory of directories) {
-    try {
-      fs.mkdirSync(directory);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
-      try {
-        const stat = fs.lstatSync(directory);
-        if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
-      } catch {
-        return false;
+function workspaceTargetIsWithinRoot(workspacePath: string, relativeFile: string): boolean {
+  const segments = workspaceRelativeSegments(relativeFile);
+  if (segments === null) return false;
+  const rootFd = openWorkspaceRootPinned(workspacePath);
+  if (rootFd === null) return false;
+  let current = rootFd;
+  try {
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index];
+      if (segment === undefined) return false;
+      const isLeaf = index === segments.length - 1;
+      if (isLeaf) {
+        const stat = lstatPinnedChildAt(current, segment);
+        if (!stat.ok) return stat.code === 'ENOENT';
+        return !stat.stat.isSymbolicLink();
+      }
+      const opened = openPinnedDirectoryAtResult(current, segment);
+      if (!opened.ok) return opened.code === 'ENOENT';
+      closePinnedDescriptor(current);
+      current = opened.fd;
+    }
+    return true;
+  } finally {
+    closePinnedDescriptor(current);
+  }
+}
+
+type WorkspaceParentPin =
+  | { ok: true; parentFd: number; leaf: string }
+  | { ok: false; reason: 'missing' | 'outside_workspace' | 'unavailable' };
+
+function pinWorkspaceParent(
+  workspacePath: string,
+  relativeFile: string,
+  options: { createMissingDirectories: boolean; owner?: { uid: number; gid: number } }
+): WorkspaceParentPin {
+  const segments = workspaceRelativeSegments(relativeFile);
+  if (segments === null) return { ok: false, reason: 'outside_workspace' };
+  const rootFd = openWorkspaceRootPinned(workspacePath);
+  if (rootFd === null) return { ok: false, reason: 'outside_workspace' };
+  let current = rootFd;
+  const fail = (
+    reason: Extract<WorkspaceParentPin, { ok: false }>['reason']
+  ): WorkspaceParentPin => {
+    closePinnedDescriptor(current);
+    return { ok: false, reason };
+  };
+
+  for (let index = 0; index < segments.length - 1; index++) {
+    const segment = segments[index];
+    if (segment === undefined) return fail('outside_workspace');
+    let opened = openPinnedDirectoryAtResult(current, segment);
+    let created = false;
+    if (!opened.ok) {
+      if (opened.code === 'ENOENT') {
+        if (!options.createMissingDirectories) return fail('missing');
+        const made = createPinnedDirectoryAt(current, segment, 0o777);
+        if (!made.ok) {
+          if (made.code === null) return fail('unavailable');
+          if (made.code !== 'EEXIST') return fail('unavailable');
+        } else {
+          created = true;
+        }
+        opened = openPinnedDirectoryAtResult(current, segment);
+      }
+      if (!opened.ok) {
+        return fail(
+          opened.code === 'ELOOP' || opened.code === 'ENOTDIR' ? 'outside_workspace' : 'unavailable'
+        );
       }
     }
-  }
-  if (directories.length > 0) {
-    const deepest = directories[directories.length - 1];
-    try {
-      if (!isWithinWorkspaceRoot(root, fs.realpathSync(deepest))) return false;
-    } catch {
-      return false;
+    if (created && options.owner !== undefined) {
+      try {
+        fs.fchownSync(opened.fd, options.owner.uid, options.owner.gid);
+      } catch {
+        closePinnedDescriptor(opened.fd);
+        unlinkPinnedEntryAt(current, segment, { directory: true });
+        return fail('unavailable');
+      }
     }
+    const previous = current;
+    current = opened.fd;
+    closePinnedDescriptor(previous);
   }
-  return true;
+
+  const leaf = segments[segments.length - 1];
+  if (leaf === undefined) return fail('outside_workspace');
+  return { ok: true, parentFd: current, leaf };
 }
 
 function patchModesAreRegularFiles(patch: string): boolean {
@@ -2032,7 +2070,7 @@ async function applyPatchBatch(
         log(`skipping patch outside workspace file=${diff.file}`);
         return false;
       }
-      if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
+      if (!workspaceTargetIsWithinRoot(workspacePath, normalized.relativeFile)) {
         log(`skipping patch outside workspace file=${diff.file}`);
         return false;
       }
@@ -2084,57 +2122,95 @@ async function applyPatchBatch(
 
 type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSkipReason };
 
-function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchApplyOutcome {
+function applyDiffFallback(
+  workspacePath: string,
+  diff: SnapshotDiff,
+  workload?: WorkloadIdentity
+): PatchApplyOutcome {
   const relativeFile = resolveWorkspaceRelativePath(workspacePath, diff.file);
   if (!relativeFile) return { applied: false, reason: 'outside_workspace' };
-  const target = inspectWorkspaceTarget(workspacePath, relativeFile);
-  if (!target.ok) return { applied: false, reason: 'outside_workspace' };
-  const filePath = target.filePath;
   if (diff.status === 'deleted') {
-    try {
-      fs.unlinkSync(filePath);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        return { applied: false, reason: 'unlink_failed' };
-      }
-    }
-    return { applied: true };
-  }
-  if (diff.after === undefined) return { applied: false, reason: 'missing_content' };
-  if (!createWorkspaceDirectories(target.root, target.missingDirectories)) {
-    return { applied: false, reason: 'write_failed' };
-  }
-  const flags =
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, flags, 0o666);
-    fs.writeFileSync(fd, diff.after);
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+    const pin = pinWorkspaceParent(workspacePath, relativeFile, {
+      createMissingDirectories: false,
+    });
+    if (!pin.ok) {
+      if (pin.reason === 'missing') return { applied: true };
+      if (pin.reason === 'unavailable') return { applied: false, reason: 'unlink_failed' };
       return { applied: false, reason: 'outside_workspace' };
     }
-    return { applied: false, reason: 'write_failed' };
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // best-effort close
+    try {
+      const stat = lstatPinnedChildAt(pin.parentFd, pin.leaf);
+      if (!stat.ok) {
+        if (stat.code === 'ENOENT') return { applied: true };
+        if (stat.code === null) return { applied: false, reason: 'unlink_failed' };
+        return { applied: false, reason: 'outside_workspace' };
       }
+      if (stat.stat.isSymbolicLink()) return { applied: false, reason: 'outside_workspace' };
+      const removed = unlinkPinnedEntryAt(pin.parentFd, pin.leaf);
+      if (removed.ok) return { applied: true };
+      if (removed.code === 'ENOENT') return { applied: true };
+      return { applied: false, reason: 'unlink_failed' };
+    } finally {
+      closePinnedDescriptor(pin.parentFd);
     }
   }
-  return { applied: true };
+  if (diff.after === undefined) {
+    if (!workspaceTargetIsWithinRoot(workspacePath, relativeFile)) {
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    return { applied: false, reason: 'missing_content' };
+  }
+  const owner =
+    workload !== undefined && process.getuid?.() === 0
+      ? { uid: workload.uid, gid: workload.gid }
+      : undefined;
+  const pin = pinWorkspaceParent(workspacePath, relativeFile, {
+    createMissingDirectories: true,
+    ...(owner === undefined ? {} : { owner }),
+  });
+  if (!pin.ok) {
+    if (pin.reason === 'outside_workspace') return { applied: false, reason: 'outside_workspace' };
+    return { applied: false, reason: 'write_failed' };
+  }
+  try {
+    const opened = openPinnedWriteFileAt(pin.parentFd, pin.leaf, 0o644);
+    if (!opened.ok) {
+      if (opened.code === 'ELOOP') return { applied: false, reason: 'outside_workspace' };
+      return { applied: false, reason: 'write_failed' };
+    }
+    const fd = opened.fd;
+    let removeOnFailure = opened.created;
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) return { applied: false, reason: 'write_failed' };
+      if (opened.created) {
+        if (owner !== undefined) fs.fchownSync(fd, owner.uid, owner.gid);
+      } else {
+        fs.ftruncateSync(fd, 0);
+      }
+      fs.writeFileSync(fd, diff.after);
+      removeOnFailure = false;
+      return { applied: true };
+    } catch {
+      return { applied: false, reason: 'write_failed' };
+    } finally {
+      closePinnedDescriptor(fd);
+      if (removeOnFailure) unlinkPinnedEntryAt(pin.parentFd, pin.leaf);
+    }
+  } finally {
+    closePinnedDescriptor(pin.parentFd);
+  }
 }
 
 function applyFallbackAfterPatchFailure(
   workspacePath: string,
-  diff: SnapshotDiff
+  diff: SnapshotDiff,
+  workload?: WorkloadIdentity
 ): PatchApplyOutcome {
   if (diff.status !== 'deleted' && diff.after === undefined) {
     return { applied: false, reason: 'patch_apply_failed' };
   }
-  const fallback = applyDiffFallback(workspacePath, diff);
+  const fallback = applyDiffFallback(workspacePath, diff, workload);
   if (fallback.applied) {
     log(
       diff.status === 'deleted'
@@ -2169,7 +2245,7 @@ async function applyPatch(
   } else {
     const pending = normalizePatchForWorkspace(workspacePath, diff);
     if (!pending.ok) return { applied: false, reason: pending.reason };
-    if (!inspectWorkspaceTarget(workspacePath, pending.relativeFile).ok) {
+    if (!workspaceTargetIsWithinRoot(workspacePath, pending.relativeFile)) {
       log(`skipping patch outside workspace file=${diff.file}`);
       return { applied: false, reason: 'outside_workspace' };
     }
@@ -2190,7 +2266,7 @@ async function applyPatch(
     logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', normalized.patch);
     await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, gitContext, signal);
     signal?.throwIfAborted();
-    return applyFallbackAfterPatchFailure(workspacePath, diff);
+    return applyFallbackAfterPatchFailure(workspacePath, diff, gitContext.workload);
   }
   const patch = normalized.patch;
   signal?.throwIfAborted();
@@ -2260,7 +2336,7 @@ async function applyPatch(
     `git apply fallback failed file=${diff.file} exitCode=${plain.exitCode}${plain.stderr ? ` stderr=${plain.stderr}` : ''}`
   );
 
-  return applyFallbackAfterPatchFailure(workspacePath, diff);
+  return applyFallbackAfterPatchFailure(workspacePath, diff, gitContext.workload);
 }
 
 type SnapshotDownloadOutcome =
@@ -2816,7 +2892,7 @@ export async function restoreSession(
         continue;
       }
 
-      const outcome = applyDiffFallback(workspace, diff);
+      const outcome = applyDiffFallback(workspace, diff, workload);
       if (outcome.applied) {
         applied++;
         continue;

@@ -38,9 +38,9 @@ runs:
         fi
         echo "pnpm-store: warm runner=${KWF_WARM_RUNNER:-unset} job profile=${KWF_JOB_PROFILE:-unset} archive policy=$archive_policy"
         WARM_STORE=""
-        if [ -d /home/runner/actions-runner/_work/.kwf-pnpm-store ] && [ -w /home/runner/actions-runner/_work/.kwf-pnpm-store ]; then
+        if [ -d "/home/runner/actions-runner/_work/.kwf-pnpm-store" ] && [ -w "/home/runner/actions-runner/_work/.kwf-pnpm-store" ]; then
           WARM_STORE="/home/runner/actions-runner/_work/.kwf-pnpm-store"
-        elif [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+        elif [ -d "/run/kwf-warm/pnpm-store" ] && [ -w "/run/kwf-warm/pnpm-store" ]; then
           WARM_STORE="/run/kwf-warm/pnpm-store"
         fi
         if [ -n "$WARM_STORE" ]; then

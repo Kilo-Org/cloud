@@ -71,6 +71,15 @@ const pnpmCleanup = fileURLToPath(
 );
 const runBashStep = (script, env) =>
   spawnSync('bash', ['-euo', 'pipefail', '-c', script], { encoding: 'utf8', env });
+const stubDfPath = (dir, usage) => {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'df'),
+    `#!/bin/sh\nprintf '%s\\n' 'Filesystem Blocks Used Available Capacity Mounted on' 'fake 100 80 20 ${usage}% /fake'\n`,
+    { mode: 0o755 }
+  );
+  return `${dir}:${process.env.PATH ?? ''}`;
+};
 
 const ghaFunctions = {
   startsWith: (value, prefix) => String(value).startsWith(String(prefix)),
@@ -644,6 +653,7 @@ test('warm-spot pnpm store seeding hardlinks on same filesystem and removes work
       IS_WARM_SPOT: 'true',
       WARM_STORE: warmStore,
       MAIN_CACHE_REFRESH: 'false',
+      PATH: stubDfPath(join(root, 'bin'), 10),
     },
   });
 
@@ -778,7 +788,6 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
   const runnerStore = join(root, 'runner-store');
   const systemStore = join(root, 'system-store');
   const fakeBin = join(root, 'bin');
-  mkdirSync(fakeBin, { recursive: true });
   const stepRun = warmStore.run
     .replaceAll('/home/runner/actions-runner/_work/.kwf-pnpm-store', runnerStore)
     .replaceAll('/run/kwf-warm/pnpm-store', systemStore);
@@ -790,15 +799,7 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
     else env.KWF_JOB_PROFILE = profile;
     if (warmRunner === undefined) delete env.KWF_WARM_RUNNER;
     else env.KWF_WARM_RUNNER = warmRunner;
-    if (usage !== undefined) {
-      const df = join(fakeBin, 'df');
-      writeFileSync(
-        df,
-        `#!/bin/sh\nprintf '%s\\n' 'Filesystem Blocks Used Available Capacity Mounted on' "fake 100 80 20 ${usage}% /fake"\n`,
-        { mode: 0o755 }
-      );
-      env.PATH = `${fakeBin}:${process.env.PATH ?? ''}`;
-    }
+    if (usage !== undefined) env.PATH = stubDfPath(fakeBin, usage);
     const result = runBashStep(stepRun, env);
     assert.equal(result.status, 0, result.stderr);
     const output = readFileSync(githubOutput, 'utf8').trim().split('\n');
@@ -888,8 +889,9 @@ test('a skipped restore still marks the filtered host store ready for the next j
     IS_WARM_SPOT: 'true',
     WARM_STORE: warmStore,
     MAIN_CACHE_REFRESH: 'false',
+    PATH: stubDfPath(join(root, 'bin-low'), 10),
   };
-  const runConfigure = () => runBashStep(configure.run, stepEnv);
+  const runConfigure = (env = stepEnv) => runBashStep(configure.run, env);
   const first = runConfigure();
   assert.equal(first.status, 0, first.stderr);
   const firstEnv = readFileSync(githubEnv, 'utf8');
@@ -908,6 +910,26 @@ test('a skipped restore still marks the filtered host store ready for the next j
   assert.equal(existsSync(join(warmStore, 'v11')), false);
   writeFileSync(join(warmStore, 'writable-probe'), 'usable store path');
   rmSync(join(warmStore, 'writable-probe'));
+
+  const limitedWorkspace = join(root, 'limited-workspace');
+  const limitedStore = join(root, 'limited-store');
+  const limitedEnv = join(root, 'limited.env');
+  mkdirSync(limitedWorkspace, { recursive: true });
+  mkdirSync(limitedStore, { recursive: true });
+  writeFileSync(limitedEnv, '');
+  const limited = runConfigure({
+    ...stepEnv,
+    GITHUB_WORKSPACE: limitedWorkspace,
+    GITHUB_ENV: limitedEnv,
+    WARM_STORE: limitedStore,
+    PATH: stubDfPath(join(root, 'bin-high'), 85),
+  });
+  assert.equal(limited.status, 0, limited.stderr);
+  assert.equal(
+    existsSync(join(limitedStore, '.ready')),
+    false,
+    'store at or above usage limit is not marked ready'
+  );
 });
 
 // The apt-get behind `playwright install --with-deps` runs to the job timeout

@@ -1,3 +1,4 @@
+import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   AutoRoutingMode,
   CustomRouterBlockedModelsResponse,
@@ -336,7 +337,7 @@ export function keepStartNotice(
   if (progress === undefined) return true;
   if (progress.status === 'empty') return false;
   if (progress.id !== requestId) return false;
-  return progress.status === 'preparing' || progress.status === 'active';
+  return isPaidBenchmarkActiveRequestStatus(progress.status);
 }
 
 export type ProgressTotals = {

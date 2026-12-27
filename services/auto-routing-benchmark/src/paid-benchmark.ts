@@ -23,6 +23,7 @@ import {
   BenchmarkUsageReceiptResponseSchema,
   PaidBenchmarkCaseStatusSchema,
   PaidBenchmarkWorkerRequestSchema,
+  isPaidBenchmarkActiveRequestStatus,
   POLICY_SETTINGS,
   benchmarkProjectId,
   type BenchmarkPayerType,
@@ -107,6 +108,7 @@ import {
 } from './paid-benchmark-plan';
 import { drainPaidBillingOutbox } from './paid-billing';
 import { exactPairKey } from './db';
+import { PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import {
   ACTIVE_MEASUREMENT_REVISION,
@@ -234,7 +236,7 @@ async function readLiveRequest(
     .prepare(
       `SELECT * FROM paid_benchmark_requests
       WHERE owner_type = ? AND owner_id = ? AND router_id = ?
-        AND status IN ('preparing', 'active')
+        AND status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL}
       ORDER BY created_at DESC LIMIT 1`
     )
     .bind(owner.ownerType, owner.ownerId, routerId)
@@ -1273,7 +1275,7 @@ async function pausePaidBenchmark(
   if (!request || !requestOwnedBy(request, owner, input.routerId)) return { status: 'empty' };
   // Nothing live to pause: the caller's fence is satisfied ("pause either paused it or
   // there was nothing active") and no D1 plan or case row is touched.
-  if (request.status !== 'preparing' && request.status !== 'active') return { status: 'empty' };
+  if (!isPaidBenchmarkActiveRequestStatus(request.status)) return { status: 'empty' };
   await env.BENCH_DB.batch(
     pausePaidBenchmarkRequestStatements(env.BENCH_DB, {
       requestId: request.id,

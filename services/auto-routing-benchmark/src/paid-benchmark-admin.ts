@@ -1,5 +1,7 @@
 import {
   PaidBenchmarkCaseStatusSchema,
+  isPaidBenchmarkActiveRequestStatus,
+  isPaidBenchmarkLiveRequestStatus,
   type AutoRouter,
   type PaidBenchmarkAdminListResponse,
   type PaidBenchmarkAdminPayer,
@@ -354,8 +356,7 @@ export async function listPaidBenchmarkAdminRequests(
   const liveRequestIds: string[] = [];
   const closedRequestIds: string[] = [];
   for (const row of rows) {
-    if (row.status === 'preparing' || row.status === 'active' || row.status === 'paused')
-      liveRequestIds.push(row.id);
+    if (isPaidBenchmarkLiveRequestStatus(row.status)) liveRequestIds.push(row.id);
     else closedRequestIds.push(row.id);
   }
   const countFilter = (ids: readonly string[]) =>
@@ -538,7 +539,7 @@ export async function pausePaidBenchmarkAdminRequest(
   const before = await readPaidBenchmarkRequest(db, requestId);
   if (!before) return 'not_found';
   if (before.status === 'paused') return 'already_paused';
-  if (before.status !== 'preparing' && before.status !== 'active') return 'not_active';
+  if (!isPaidBenchmarkActiveRequestStatus(before.status)) return 'not_active';
   const [closed] = await db.batch(
     pausePaidBenchmarkRequestStatements(db, { requestId, reason: 'owner' })
   );

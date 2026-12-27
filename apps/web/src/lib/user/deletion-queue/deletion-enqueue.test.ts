@@ -25,6 +25,12 @@ import {
 import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+async function flushMicrotaskQueue(): Promise<void> {
+  for (let turn = 0; turn < 20; turn++) {
+    await Promise.resolve();
+  }
+}
+
 describe('enqueueUserDeletionTargets', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
@@ -457,9 +463,9 @@ describe('enqueueUserDeletionTargets', () => {
       email: `batch-fail-${index}@example.com`,
     }));
     let invocations = 0;
-    let markStarted!: () => void;
-    const started = new Promise<void>(resolve => {
-      markStarted = resolve;
+    let markInFlightScheduled!: () => void;
+    const inFlightScheduled = new Promise<void>(resolve => {
+      markInFlightScheduled = resolve;
     });
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
@@ -468,8 +474,10 @@ describe('enqueueUserDeletionTargets', () => {
     const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async () => {
       invocations++;
       if (invocations === 1) {
-        markStarted();
         throw new Error('enqueue failed');
+      }
+      if (invocations === 5) {
+        markInFlightScheduled();
       }
       await gate;
       return {
@@ -486,11 +494,16 @@ describe('enqueueUserDeletionTargets', () => {
         results => ({ ok: true as const, results }),
         error => ({ ok: false as const, error })
       );
-      await started;
-      await new Promise(resolve => setTimeout(resolve, 0));
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      await inFlightScheduled;
+      await flushMicrotaskQueue();
+      expect(settled).toBe(false);
       release();
       const outcome = await pending;
-      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(settled).toBe(true);
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) {
         expect(outcome.error).toBeInstanceOf(Error);
@@ -499,6 +512,62 @@ describe('enqueueUserDeletionTargets', () => {
       expect(invocations).toBeLessThan(targets.length);
     } finally {
       release();
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('serializes distinct email targets that share a normalized support reference in input order', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    let invocations = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>(resolve => {
+      markFirstStarted = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const realTransaction = db.transaction.bind(db);
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
+      invocations++;
+      const invocation = invocations;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        if (invocation === 1) {
+          markFirstStarted();
+          await firstGate;
+        }
+        return await realTransaction(run, config);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    try {
+      const pending = enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id },
+        targets: [
+          { email: 'ticket-race-first@example.com', pylonTicket: '#iss-race' },
+          { email: 'ticket-race-second@example.com', pylonTicket: 'iss-race' },
+        ],
+      });
+      await firstStarted;
+      await flushMicrotaskQueue();
+      expect(maxInFlight).toBe(1);
+      releaseFirst();
+      const results = await pending;
+      expect(invocations).toBe(2);
+      expect(results[0]?.status).toBe('enqueued');
+      if (results[0]?.status !== 'enqueued') return;
+      expect(results[1]).toEqual({
+        status: 'already_active',
+        requestId: results[0].requestId,
+      });
+    } finally {
+      releaseFirst();
       transactionSpy.mockRestore();
     }
   });

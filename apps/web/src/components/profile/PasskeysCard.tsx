@@ -3,6 +3,7 @@
 import { KeyRound, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
+import { DEFAULT_PASSKEY_NAME } from '@kilocode/uts-contracts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 
@@ -46,7 +47,7 @@ export function formatPasskeyDate(value: string): string {
 
 /** The user's own name, else the authenticator's, else the generic default. */
 function passkeyLabel(passkey: PasskeySummary): string {
-  return passkey.name?.trim() || passkey.authenticator_name || 'Passkey';
+  return passkey.name?.trim() || passkey.authenticator_name || DEFAULT_PASSKEY_NAME;
 }
 
 const STORAGE_LABELS = { synced: 'Synced', device_bound: 'Device-bound', unknown: null };

@@ -19,6 +19,7 @@ import {
 } from '@kilocode/db/user-soft-delete';
 import {
   AccountImportRequestSchema,
+  DEFAULT_PASSKEY_NAME,
   OrgRoleSchema,
   UTS_LEGACY_IMPORT_METHOD_LIMIT,
   UTS_LEGACY_IMPORT_PASSKEY_LIMIT,
@@ -1140,7 +1141,7 @@ function buildSnapshot(
       // Web stores this metadata as text. Only an RFC 9562 UUID travels until every UTS receiver
       // takes any canonical AAGUID (`rfc9562AaguidOrNull`).
       aaguid: rfc9562AaguidOrNull(credential.aaguid),
-      name: credential.name ?? 'Passkey',
+      name: credential.name ?? DEFAULT_PASSKEY_NAME,
       user_handle: userHandle,
       created_at: new Date(credential.created_at).toISOString(),
     });

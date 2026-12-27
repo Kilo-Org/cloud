@@ -5,6 +5,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { PasskeysCard as PasskeysCardComponent } from './PasskeysCard';
 import { button, installDom } from './profile-test-helpers';
 
+let mockDefaultPasskeyName = 'Passkey';
+
+jest.mock('@kilocode/uts-contracts', () => ({
+  ...(jest.requireActual('@kilocode/uts-contracts') as Record<string, unknown>),
+  get DEFAULT_PASSKEY_NAME() {
+    return mockDefaultPasskeyName;
+  },
+}));
+
 const mockDeletePasskey = jest.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
   success: true,
 }));
@@ -311,6 +320,19 @@ describe('PasskeysCard', () => {
     mounted = mountCard();
 
     expect(mounted.container.textContent).toContain('Passkey');
+  });
+
+  it('uses the shared default passkey name contract when the passkey has no name', () => {
+    mockDefaultPasskeyName = 'x-drift-check-passkey';
+    try {
+      mockQueryResult.data = { passkeys: [{ ...ROW, name: null }] };
+      mounted = mountCard();
+      const row = mounted.container.querySelector('[role="listitem"]');
+      expect(row?.textContent).toContain('x-drift-check-passkey');
+      expect(row?.textContent).not.toContain('Passkey');
+    } finally {
+      mockDefaultPasskeyName = 'Passkey';
+    }
   });
 
   it('shows the authenticator and where the passkey lives without replacing a chosen name', () => {

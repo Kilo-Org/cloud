@@ -97,6 +97,7 @@ type ExportRow = {
 };
 
 type DetailRow = ExportRow & {
+  as_of: string;
   has_other_usable_export: boolean;
   part_count: number | string;
   checkpoint_size_bytes: number | string;
@@ -480,62 +481,64 @@ export const adminUserDataExportsRouter = createTRPCRouter({
   }),
 
   detail: adminProcedure.input(DetailInputSchema).query(async ({ input }) => {
-    const asOfResult = await readDb.execute<{ as_of: string }>(sql`SELECT now() AS as_of`);
-    const asOf = iso(asOfResult.rows[0]?.as_of ?? new Date().toISOString());
-    const detailResult = await readDb.execute<DetailRow>(sql`
-      WITH part_stats AS (
-        SELECT export_id, count(*)::text AS part_count,
-          COALESCE(sum(size_bytes), 0)::text AS checkpoint_size_bytes,
-          min(part_number) AS first_part_number, max(part_number) AS last_part_number
-        FROM user_data_export_parts WHERE export_id = ${input.exportId}
-        GROUP BY export_id
-      ), outbox_stats AS (
-        SELECT export_id, count(*)::text AS outbox_generations,
-          count(*) FILTER (WHERE sent_at IS NULL)::text AS pending_generations
-        FROM user_data_export_outbox WHERE export_id = ${input.exportId}
-        GROUP BY export_id
-      )
-      SELECT base.*,
-        COALESCE(ps.part_count, '0')::bigint > 0 AS has_persisted_parts,
-        EXISTS (
-          SELECT 1 FROM user_data_exports other
-          WHERE other.id <> base.id
-            AND other.subject_type = base.subject_type
-            AND (
-              (base.subject_type = 'user' AND other.kilo_user_id = base.kilo_user_id)
-              OR (
-                base.subject_type = 'organization'
-                AND other.organization_id = base.organization_id
+    const [detailResult, outboxResult] = await Promise.all([
+      readDb.execute<DetailRow>(sql`
+        WITH part_stats AS (
+          SELECT export_id, count(*)::text AS part_count,
+            COALESCE(sum(size_bytes), 0)::text AS checkpoint_size_bytes,
+            min(part_number) AS first_part_number, max(part_number) AS last_part_number
+          FROM user_data_export_parts WHERE export_id = ${input.exportId}
+          GROUP BY export_id
+        ), outbox_stats AS (
+          SELECT export_id, count(*)::text AS outbox_generations,
+            count(*) FILTER (WHERE sent_at IS NULL)::text AS pending_generations
+          FROM user_data_export_outbox WHERE export_id = ${input.exportId}
+          GROUP BY export_id
+        )
+        SELECT base.*,
+          now() AS as_of,
+          COALESCE(ps.part_count, '0')::bigint > 0 AS has_persisted_parts,
+          EXISTS (
+            SELECT 1 FROM user_data_exports other
+            WHERE other.id <> base.id
+              AND other.subject_type = base.subject_type
+              AND (
+                (base.subject_type = 'user' AND other.kilo_user_id = base.kilo_user_id)
+                OR (
+                  base.subject_type = 'organization'
+                  AND other.organization_id = base.organization_id
+                )
               )
-            )
-            AND (
-              other.status IN (${activeStatusesSql})
-              OR (other.status = 'ready' AND other.expires_at > now())
-            )
-        ) AS has_other_usable_export,
-        COALESCE(ps.part_count, '0') AS part_count,
-        COALESCE(ps.checkpoint_size_bytes, '0') AS checkpoint_size_bytes,
-        ps.first_part_number, ps.last_part_number,
-        COALESCE(os.outbox_generations, '0') AS outbox_generations,
-        COALESCE(os.pending_generations, '0') AS pending_generations
-      FROM (
-        SELECT ${baseSelectColumns}
-        ${baseFrom}
-        WHERE e.id = ${input.exportId}
-      ) base
-      LEFT JOIN part_stats ps ON ps.export_id = base.id
-      LEFT JOIN outbox_stats os ON os.export_id = base.id
-      LIMIT 1
-    `);
+              AND (
+                other.status IN (${activeStatusesSql})
+                OR (other.status = 'ready' AND other.expires_at > now())
+              )
+          ) AS has_other_usable_export,
+          COALESCE(ps.part_count, '0') AS part_count,
+          COALESCE(ps.checkpoint_size_bytes, '0') AS checkpoint_size_bytes,
+          ps.first_part_number, ps.last_part_number,
+          COALESCE(os.outbox_generations, '0') AS outbox_generations,
+          COALESCE(os.pending_generations, '0') AS pending_generations
+        FROM (
+          SELECT ${baseSelectColumns}
+          ${baseFrom}
+          WHERE e.id = ${input.exportId}
+        ) base
+        LEFT JOIN part_stats ps ON ps.export_id = base.id
+        LEFT JOIN outbox_stats os ON os.export_id = base.id
+        LIMIT 1
+      `),
+      readDb.execute<OutboxRow>(sql`
+        SELECT id, generation, operation, available_at, attempt_count, sent_at, created_at, updated_at
+        FROM user_data_export_outbox
+        WHERE export_id = ${input.exportId}
+        ORDER BY generation DESC
+        LIMIT 50
+      `),
+    ]);
     const row = detailResult.rows[0];
     if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Data export not found' });
-    const outboxResult = await readDb.execute<OutboxRow>(sql`
-      SELECT id, generation, operation, available_at, attempt_count, sent_at, created_at, updated_at
-      FROM user_data_export_outbox
-      WHERE export_id = ${input.exportId}
-      ORDER BY generation DESC
-      LIMIT 50
-    `);
+    const asOf = iso(row.as_of);
     const serialized = serialize(row, asOf);
     const partCount = number(row.part_count) ?? 0;
     const integrityWarnings: string[] = [];

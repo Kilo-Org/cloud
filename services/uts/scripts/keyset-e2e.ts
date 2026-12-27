@@ -53,6 +53,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { URL as NodeUrl, fileURLToPath } from 'node:url';
 import { serialize } from 'node:v8';
 import { DatabaseSync } from 'node:sqlite';
+import { ACCESS_TOKEN_ALGORITHMS, ACCESS_TOKEN_TYPE } from '@kilocode/sts-contracts';
 import {
   SignerKeysAnswerSchema,
   UTS_ENDPOINTS,
@@ -517,14 +518,14 @@ async function verifiedKid(token: string): Promise<string> {
   const { protectedHeader } = await jwtVerify(token, remoteKeys(), {
     issuer,
     audience: 'gateway',
-    typ: 'at+jwt',
-    algorithms: ['ML-DSA-87', 'EdDSA'],
+    typ: ACCESS_TOKEN_TYPE,
+    algorithms: [...ACCESS_TOKEN_ALGORITHMS],
   });
   return protectedHeader.kid ?? 'none';
 }
 
 async function refused(token: string): Promise<string> {
-  return await jwtVerify(token, remoteKeys(), { algorithms: ['ML-DSA-87', 'EdDSA'] }).then(
+  return await jwtVerify(token, remoteKeys(), { algorithms: [...ACCESS_TOKEN_ALGORITHMS] }).then(
     () => 'accepted',
     error => errorCode(error)
   );

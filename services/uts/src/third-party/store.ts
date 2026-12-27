@@ -658,12 +658,13 @@ function identityStoreThirdPartyWithRunner(
               eq(thirdPartyConsents.accountId, accountId),
               eq(thirdPartyConsents.clientId, clientId),
               // The statement's own test (`consent-store.ts`): the same scope and resource sets,
-              // the same status, and no selected SSO activation, so a picker offers exactly what
-              // it reuses.
+              // the same status, no selected SSO activation, and not review-bound, so a picker
+              // offers exactly what it reuses.
               sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
               sameResources(resources),
               isNull(thirdPartyConsents.selectedSsoActivation),
               isNull(thirdPartyConsents.serviceAccountId),
+              eq(thirdPartyConsents.requiresReview, false),
               eq(thirdPartyConsents.status, 'active')
             )
           );
@@ -737,6 +738,7 @@ function identityStoreThirdPartyWithRunner(
             AND ${sameResources(input.resources)}
             AND ${thirdPartyConsents.selectedSsoActivation} IS NULL
             AND ${thirdPartyConsents.serviceAccountId} IS NULL
+            AND ${thirdPartyConsents.requiresReview} = false
             AND ${thirdPartyConsents.status} = 'active'
         ) END AS exact_consented_organizations`);
       }

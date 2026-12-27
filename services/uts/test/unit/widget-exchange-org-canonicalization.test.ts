@@ -1,4 +1,9 @@
-import { KILO_API_HOME_WIDGET_SCOPE, UTS_ENDPOINTS, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_ENDPOINTS,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
@@ -301,6 +306,59 @@ describe('home-widget exchange organization canonicalization', () => {
       appOrganizationId: ORG_ID,
     });
     expect(sso).not.toHaveBeenCalled();
+  });
+
+  it('requires live SSO authority when the parent grant carries the proof-carrying scope', async () => {
+    const { db: exchangeDb } = fakeExchangeDatabase({ locatedOrgId: null });
+    const connectionDb = {
+      select() {
+        const builder = {
+          from() {
+            return builder;
+          },
+          innerJoin() {
+            return builder;
+          },
+          where() {
+            return Promise.resolve([
+              {
+                accountId: ACCOUNT_ID,
+                orgId: null,
+                scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE],
+                ssoConnectionId: null,
+                primaryEmail: null,
+              },
+            ]);
+          },
+        };
+        return builder;
+      },
+    };
+    const store = {
+      drizzle: async (work: (db: unknown) => unknown) => work(connectionDb),
+      transaction: async (work: (db: UtsDb) => Promise<unknown>) => work(exchangeDb),
+    } as unknown as GrantStoreConnection;
+    const orgs = vi.fn(async () => ({
+      outcome: 'ok' as const,
+      organizations: [
+        {
+          id: ORG_ID,
+          name: 'Example Org',
+          role: 'member' as const,
+          ssoEnforcement: 'off' as const,
+        },
+      ],
+    }));
+    const sso = vi.fn(async () => ({ outcome: 'not_found' as const }));
+    const grants = identityStoreGrants(store, { orgs, sso } as unknown as AuthorityPorts);
+
+    const result = await grants.exchangeHomeWidget(input({ orgId: ORG_ID }));
+
+    expect(result).toEqual({ outcome: 'org_denied' });
+    expect(sso).toHaveBeenCalledWith({
+      kind: 'organization',
+      appOrganizationId: ORG_ID,
+    });
   });
 
   it('lowercases the parsed HTTP organization before the grant exchange and token claims', async () => {

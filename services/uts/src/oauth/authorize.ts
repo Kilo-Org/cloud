@@ -504,7 +504,11 @@ function directError(
   status = 400,
   headers: Record<string, string> = {}
 ): Response {
-  if (!prefersHtml(request)) return withVary(oauthError(error, status, description, headers));
+  if (!prefersHtml(request)) {
+    const response = withVary(oauthError(error, status, description, headers));
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    return response;
+  }
   const explanation =
     status === 405
       ? 'This sign-in request uses a method Kilo does not accept. Open it from the app that started sign-in, or return to Kilo and start again.'
@@ -1290,10 +1294,10 @@ async function authorize(
     }
   }
   /**
-   * OIDC Core 3.1.2.6: a `prompt=none` error goes back to the client, except that a discovered
-   * third-party client's redirect gets it only on HTTPS at the origin of its own `client_id`;
-   * any other redirect sees the error here, so `/authorize` never redirects for an unvetted page
-   * (RFC 9700 section 4.11.2). Dependency failures keep their 503/500 status when answered directly.
+   * OIDC Core prompt=none error handling: a `prompt=none` error goes back to the client, except
+   * that an unvetted third-party client's redirect (discovered CIMD or dynamic registration) sees
+   * the error here: a self-asserted origin match does not make the client vetted, so `/authorize`
+   * never redirects for it. Dependency failures keep their 503/500 status when answered directly.
    */
   const promptNoneFail = (
     error:
@@ -1313,26 +1317,7 @@ async function authorize(
     if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
       return fail(error, description);
     }
-    let sameOrigin = false;
-    try {
-      const target = new URL(redirectUri);
-      sameOrigin =
-        target.protocol === 'https:' && target.origin === new URL(client.clientId).origin;
-    } catch {
-      sameOrigin = false;
-    }
-    if (sameOrigin) return fail(error, description);
-    const status = error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
-    const headers: Record<string, string> =
-      error === 'temporarily_unavailable' ? { 'Retry-After': String(RETRY_AFTER_SECONDS) } : {};
-    return directError(
-      effectiveRequest,
-      appOriginOf(deps.config.environment),
-      error,
-      description,
-      status,
-      headers
-    );
+    return refuse(error, description);
   };
 
   // OIDC Core 3.1.2.1 `id_token_hint`: the ID Token this request issues must name the hinted user

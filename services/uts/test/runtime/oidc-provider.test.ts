@@ -10,10 +10,12 @@ import {
   TokenResponseSchema,
   UTS_ACR_AAL1,
   UTS_ACR_AAL2,
+  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
   UTS_GRANT_TYPES,
   UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   type TokenResponse,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
@@ -61,6 +63,10 @@ const CLIENT_ID = 'https://client.example.com/oauth/client.json';
 const REDIRECT = 'https://client.example.com/callback';
 const OTHER_ORIGIN_REDIRECT = 'https://elsewhere.example.net/callback';
 const LOOPBACK_REDIRECT = 'http://127.0.0.1/callback';
+const PRIVATE_USE_REDIRECT = 'com.example.app:/callback';
+const [PREREGISTERED_CLIENT_ID] = UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS;
+const PREREGISTERED_REDIRECT = 'http://127.0.0.1:49152/callback';
+const DYNAMIC_CLIENT_ID = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}00000000-0000-4000-8000-000000000001`;
 const VERIFIER = 'verifier-of-at-least-43-unreserved-characters-for-pkce';
 const ACCOUNT = 'oauth/oidc-runtime-user';
 const EMAIL = 'ada@example.com';
@@ -82,13 +88,27 @@ const locationOf = (response: Response): URL => {
   return new URL(response.headers.get('Location') ?? '');
 };
 
-/** A discovered (CIMD) client whose document lists an own-origin, a foreign and a loopback URI. */
+/**
+ * A discovered (CIMD) client whose document lists an own-origin, a foreign, a loopback and a
+ * private-use redirect URI.
+ */
 const cimdClients: ThirdPartyClients = async clientId => ({
   kind: 'client',
   client: {
     clientId,
     name: 'OIDC client',
-    redirectUris: [REDIRECT, OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT],
+    redirectUris: [REDIRECT, OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT, PRIVATE_USE_REDIRECT],
+    authorizationCode: true,
+    deviceGrant: false,
+  },
+});
+
+const preregisteredClients: ThirdPartyClients = async clientId => ({
+  kind: 'client',
+  client: {
+    clientId,
+    name: 'oh-my-pi',
+    redirectUris: [PREREGISTERED_REDIRECT],
     authorizationCode: true,
     deviceGrant: false,
   },
@@ -123,7 +143,7 @@ function approving(
 
 /** A hand-off that refuses as the sign-in pages do for `prompt=none` without a usable session. */
 function refusing(
-  error: 'login_required' | 'consent_required',
+  error: 'login_required' | 'consent_required' | 'interaction_required',
   seen: PendingAuthorization[]
 ): AuthorizationHandoff {
   return async (_request, pending) => {
@@ -595,41 +615,129 @@ describe('OIDC authorization code flow', () => {
     expect((await claimsWith({})).auth_time).toBe(Math.floor(authTime.getTime() / 1000));
   });
 
-  it('sends a prompt=none error back only to an HTTPS redirect on the client id origin', async () => {
-    for (const error of ['login_required', 'consent_required'] as const) {
-      const seen: PendingAuthorization[] = [];
-      const grants = fakeGrants();
-      const response = await call(
-        new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
-        oauthDeps(grants.access, { clients: cimdClients, handoff: refusing(error, seen) })
-      );
-      const location = locationOf(response);
-      expect(`${location.origin}${location.pathname}`, error).toBe(REDIRECT);
-      expect(location.searchParams.get('error'), error).toBe(error);
-      expect(location.searchParams.get('state'), error).toBe('oidc-state');
-      expect(location.searchParams.get('iss'), error).toBe(ISSUER);
-      expect(location.searchParams.get('code'), error).toBeNull();
-      expect(seen.map(pending => pending.oidc?.promptNone)).toEqual([true]);
-      expect(grants.calls).toEqual([]);
+  it('returns prompt=none errors directly for third-party clients and redirects pre-registered ones', async () => {
+    const redirects = [REDIRECT, OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT, PRIVATE_USE_REDIRECT];
+    for (const error of ['login_required', 'consent_required', 'interaction_required'] as const) {
+      for (const redirectUri of redirects) {
+        const seen: PendingAuthorization[] = [];
+        const grants = fakeGrants();
+        const response = await call(
+          new Request(
+            await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
+          ),
+          oauthDeps(grants.access, { clients: cimdClients, handoff: refusing(error, seen) })
+        );
+        const label = `${error} ${redirectUri}`;
+        expect(response.status, label).toBe(400);
+        expect(response.headers.get('Location'), label).toBeNull();
+        expect(response.headers.get('Referrer-Policy'), label).toBe('no-referrer');
+        expect(response.headers.get('Vary'), label).toBe('Accept, Sec-Fetch-Mode');
+        expect(response.headers.get('Access-Control-Allow-Origin'), label).toBeNull();
+        expect(response.headers.get('Set-Cookie'), label).toBeNull();
+        expect(await errorOf(response), label).toBe(error);
+        expect(
+          seen.map(pending => pending.oidc?.promptNone),
+          label
+        ).toEqual([true]);
+        expect(grants.calls, label).toEqual([]);
+      }
     }
 
-    // RFC 9700 section 4.11.2: another origin or a loopback URI sees the error here instead.
-    for (const redirectUri of [OTHER_ORIGIN_REDIRECT, 'http://127.0.0.1:54321/callback']) {
-      const grants = fakeGrants();
-      const response = await call(
-        new Request(
-          await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
-        ),
-        oauthDeps(grants.access, {
-          clients: cimdClients,
-          handoff: refusing('login_required', []),
+    const approvedGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const approved = await call(
+      new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
+      oauthDeps(approvedGrants.access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    const approvedLocation = locationOf(approved);
+    expect(approvedLocation.searchParams.get('code')).not.toBeNull();
+    expect(approvedLocation.searchParams.get('state')).toBe('oidc-state');
+    expect(approvedLocation.searchParams.get('iss')).toBe(ISSUER);
+    expect(approvedLocation.searchParams.get('error')).toBeNull();
+
+    const dynamicResponse = await call(
+      new Request(
+        await authorizeUrl({
+          client_id: DYNAMIC_CLIENT_ID,
+          scope: 'openid',
+          prompt: 'none',
+          redirect_uri: LOOPBACK_REDIRECT,
         })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: refusing('login_required', []),
+      })
+    );
+    expect(dynamicResponse.status).toBe(400);
+    expect(dynamicResponse.headers.get('Location')).toBeNull();
+    expect(await errorOf(dynamicResponse)).toBe('login_required');
+
+    const grants = fakeGrants();
+    const registered = await call(
+      new Request(
+        await authorizeUrl({
+          client_id: PREREGISTERED_CLIENT_ID,
+          redirect_uri: PREREGISTERED_REDIRECT,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          prompt: 'none',
+        })
+      ),
+      oauthDeps(grants.access, {
+        clients: preregisteredClients,
+        handoff: refusing('login_required', []),
+      })
+    );
+    const location = locationOf(registered);
+    expect(`${location.origin}${location.pathname}`).toBe(PREREGISTERED_REDIRECT);
+    expect(location.searchParams.get('error')).toBe('login_required');
+    expect(location.searchParams.get('state')).toBe('oidc-state');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(location.searchParams.get('code')).toBeNull();
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('answers prompt=none login_required and consent_required with the same HTML page for browser navigations', async () => {
+    const render = async (
+      error: 'login_required' | 'consent_required',
+      headers: Record<string, string>
+    ): Promise<Response> =>
+      await call(
+        new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' }), { headers }),
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: refusing(error, []) })
       );
-      expect(response.status, redirectUri).toBe(400);
-      expect(response.headers.get('Location'), redirectUri).toBeNull();
-      expect(await errorOf(response), redirectUri).toBe('login_required');
-      expect(grants.calls).toEqual([]);
+    const navigations: Record<string, string>[] = [
+      { Accept: 'text/html' },
+      { 'Sec-Fetch-Mode': 'navigate' },
+    ];
+    for (const headers of navigations) {
+      const login = await render('login_required', headers);
+      const consent = await render('consent_required', headers);
+      for (const response of [login, consent]) {
+        expect(response.status).toBe(400);
+        expect(response.headers.get('Location')).toBeNull();
+        expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+        expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
+        expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
+        expect(response.headers.get('Content-Type')).toContain('text/html');
+      }
+      const html = await login.text();
+      expect(await consent.text()).toBe(html);
+      expect(html).not.toContain('login_required');
+      expect(html).not.toContain('consent_required');
     }
+
+    const fetched = await render('login_required', {
+      Accept: 'application/json',
+      Origin: 'https://elsewhere.example.net',
+    });
+    expect(fetched.status).toBe(400);
+    expect(fetched.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(await errorOf(fetched)).toBe('login_required');
   });
 
   it('stamps a sealed HttpOnly re-auth cookie for prompt=login and max_age=0 and ignores client-supplied fresh_after', async () => {
@@ -701,7 +809,10 @@ describe('OIDC authorization code flow', () => {
         handoff: approving(new Date(Date.now() - 120_000)),
       })
     );
-    expect(locationOf(forgedNone).searchParams.get('error')).toBe('login_required');
+    expect(forgedNone.status).toBe(400);
+    expect(forgedNone.headers.get('Location')).toBeNull();
+    expect(forgedNone.headers.get('Set-Cookie')).toBeNull();
+    expect(await errorOf(forgedNone)).toBe('login_required');
 
     // Returning with the sealed cookie still rejects a session older than the stamp.
     const seenStale: PendingAuthorization[] = [];
@@ -946,50 +1057,46 @@ describe('OIDC authorization code flow', () => {
     }
   });
 
-  it('routes prompt=none dependency failures to same-origin redirects and 503/500 direct errors for cross-origin redirects', async () => {
-    const sameOriginRetry = await call(
-      new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
-      })
-    );
-    expect(sameOriginRetry.status).toBe(302);
-    expect(locationOf(sameOriginRetry).searchParams.get('error')).toBe('temporarily_unavailable');
-    expect(locationOf(sameOriginRetry).searchParams.get('state')).toBe('oidc-state');
-
-    const crossOriginRetry = await call(
-      new Request(
-        await authorizeUrl({
-          scope: 'openid',
-          prompt: 'none',
-          redirect_uri: OTHER_ORIGIN_REDIRECT,
+  it('answers prompt=none dependency failures directly with their status codes for third-party clients', async () => {
+    for (const redirectUri of [
+      REDIRECT,
+      OTHER_ORIGIN_REDIRECT,
+      LOOPBACK_REDIRECT,
+      PRIVATE_USE_REDIRECT,
+    ]) {
+      const retry = await call(
+        new Request(
+          await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
+        ),
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
         })
-      ),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
-      })
-    );
-    expect(crossOriginRetry.status).toBe(503);
-    expect(crossOriginRetry.headers.get('Retry-After')).toBe('2');
-    expect(await crossOriginRetry.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      );
+      const retryLabel = `temporarily_unavailable ${redirectUri}`;
+      expect(retry.status, retryLabel).toBe(503);
+      expect(retry.headers.get('Retry-After'), retryLabel).toBe('2');
+      expect(retry.headers.get('Location'), retryLabel).toBeNull();
+      expect(retry.headers.get('Referrer-Policy'), retryLabel).toBe('no-referrer');
+      expect(retry.headers.get('Vary'), retryLabel).toBe('Accept, Sec-Fetch-Mode');
+      expect(await retry.json(), retryLabel).toMatchObject({ error: 'temporarily_unavailable' });
 
-    const crossOriginFatal = await call(
-      new Request(
-        await authorizeUrl({
-          scope: 'openid',
-          prompt: 'none',
-          redirect_uri: OTHER_ORIGIN_REDIRECT,
+      const fatal = await call(
+        new Request(
+          await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
+        ),
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async () => ({ status: 'refused', error: 'server_error' }),
         })
-      ),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async () => ({ status: 'refused', error: 'server_error' }),
-      })
-    );
-    expect(crossOriginFatal.status).toBe(500);
-    expect(await crossOriginFatal.json()).toMatchObject({ error: 'server_error' });
+      );
+      const fatalLabel = `server_error ${redirectUri}`;
+      expect(fatal.status, fatalLabel).toBe(500);
+      expect(fatal.headers.get('Location'), fatalLabel).toBeNull();
+      expect(fatal.headers.get('Referrer-Policy'), fatalLabel).toBe('no-referrer');
+      expect(fatal.headers.get('Vary'), fatalLabel).toBe('Accept, Sec-Fetch-Mode');
+      expect(await fatal.json(), fatalLabel).toMatchObject({ error: 'server_error' });
+    }
   });
 
   it('refuses a sign-in older than max_age and approves a recent one', async () => {
@@ -1363,7 +1470,13 @@ describe('id_token_hint at /authorize', () => {
       expect(matching.issued, prompt).toEqual(['issueCode']);
 
       const mismatched = await authorizeAs({ id_token_hint: other, prompt }, approving(new Date()));
-      expect(locationOf(mismatched.response).searchParams.get('error'), prompt).toBe(error);
+      if (prompt === 'none') {
+        expect(mismatched.response.status, prompt).toBe(400);
+        expect(mismatched.response.headers.get('Location'), prompt).toBeNull();
+        expect(await errorOf(mismatched.response), prompt).toBe(error);
+      } else {
+        expect(locationOf(mismatched.response).searchParams.get('error'), prompt).toBe(error);
+      }
       expect(mismatched.issued, prompt).toEqual([]);
     }
   });
@@ -1457,7 +1570,9 @@ describe('id_token_hint at /authorize', () => {
     const approve = approving(new Date());
     const retired: Partial<OAuthDeps> = { signerKeys: async () => ({ status: 'unknown' }) };
     const silent = await authorizeAs({ id_token_hint: hint, prompt: 'none' }, approve, retired);
-    expect(locationOf(silent.response).searchParams.get('error')).toBe('login_required');
+    expect(silent.response.status).toBe(400);
+    expect(silent.response.headers.get('Location')).toBeNull();
+    expect(await errorOf(silent.response)).toBe('login_required');
     const interactive = await authorizeAs({ id_token_hint: hint }, approve, retired);
     expect(interactive.response.status).toBe(400);
     expect(await errorOf(interactive.response)).toBe('invalid_request');
@@ -1643,29 +1758,22 @@ describe('RFC 9470 acr_values at /authorize', () => {
         handoff: refusing('login_required', seen),
       })
     );
-    expect(locationOf(response).searchParams.get('error')).toBe('login_required');
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(await errorOf(response)).toBe('login_required');
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(seen[0]?.stepUp?.acr).toBe(UTS_ACR_AAL2);
     expect(seen[0]?.stepUp?.afterMs).toBeGreaterThanOrEqual(before);
   });
 
-  it('vets a prompt=none unmet_authentication_requirements redirect like any prompt=none error', async () => {
+  it('returns prompt=none unmet_authentication_requirements directly for third-party clients', async () => {
     const future = new Date(Date.now() + 60_000);
-    const sameOrigin = await call(
-      new Request(
-        await authorizeUrl({ scope: 'openid', prompt: 'none', acr_values: UTS_ACR_AAL2 })
-      ),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: approving(future, [], ['oauth']),
-      })
-    );
-    const location = locationOf(sameOrigin);
-    expect(`${location.origin}${location.pathname}`).toBe(REDIRECT);
-    expect(location.searchParams.get('error')).toBe('unmet_authentication_requirements');
-
-    // RFC 9700 section 4.11.2: another origin sees the error here, never a redirect.
-    for (const redirectUri of [OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT]) {
+    for (const redirectUri of [
+      REDIRECT,
+      OTHER_ORIGIN_REDIRECT,
+      LOOPBACK_REDIRECT,
+      PRIVATE_USE_REDIRECT,
+    ]) {
       const grants = fakeGrants();
       const response = await call(
         new Request(
@@ -1683,6 +1791,8 @@ describe('RFC 9470 acr_values at /authorize', () => {
       );
       expect(response.status, redirectUri).toBe(400);
       expect(response.headers.get('Location'), redirectUri).toBeNull();
+      expect(response.headers.get('Referrer-Policy'), redirectUri).toBe('no-referrer');
+      expect(response.headers.get('Vary'), redirectUri).toBe('Accept, Sec-Fetch-Mode');
       expect(await errorOf(response), redirectUri).toBe('unmet_authentication_requirements');
       expect(grants.calls).toEqual([]);
     }

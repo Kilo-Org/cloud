@@ -20,6 +20,7 @@ import {
   BALANCE_REQUIRED_MUTATIONS,
 } from './balance-validation.js';
 import type { Env } from './types.js';
+import { TRPC_MAX_BODY_BYTES } from './constants.js';
 
 vi.mock('@kilocode/worker-utils/runtime-proxy-attestation', async importOriginal => {
   const actual = await importOriginal<typeof RuntimeProxyAttestationModule>();
@@ -426,10 +427,7 @@ describe('balance-validation', () => {
 
     describe('balance validation', () => {
       it('returns 402 when balance is depleted', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 0.5, isDepleted: true }),
-        } as Response);
+        fetchMock.mockResolvedValue(Response.json({ balance: 0.5, isDepleted: true }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -441,10 +439,8 @@ describe('balance-validation', () => {
       });
 
       it('returns 402 when balance is below $1', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 0.99, isDepleted: false }), // Just under $1
-        } as Response);
+        // Just under $1
+        fetchMock.mockResolvedValue(Response.json({ balance: 0.99, isDepleted: false }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -456,10 +452,7 @@ describe('balance-validation', () => {
       });
 
       it('returns 402 when balance is zero', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 0, isDepleted: false }),
-        } as Response);
+        fetchMock.mockResolvedValue(Response.json({ balance: 0, isDepleted: false }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -471,10 +464,7 @@ describe('balance-validation', () => {
       });
 
       it('returns 402 when balance is negative', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: -5, isDepleted: true }),
-        } as Response);
+        fetchMock.mockResolvedValue(Response.json({ balance: -5, isDepleted: true }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -515,13 +505,7 @@ describe('balance-validation', () => {
       });
 
       it('returns 500 when response JSON is invalid', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          status: 200,
-          json: async () => {
-            throw new Error('Invalid JSON');
-          },
-        } as unknown as Response);
+        fetchMock.mockResolvedValue(new Response('not-json', { status: 200 }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -532,11 +516,52 @@ describe('balance-validation', () => {
         });
       });
 
+      it('returns 500 when the balance response body is missing', async () => {
+        fetchMock.mockResolvedValue(new Response(null, { status: 200 }));
+
+        await expect(validateBalanceOnly('valid-token', undefined, mockEnv)).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Invalid balance response',
+        });
+      });
+
+      it('returns 500 when the balance response is not an object', async () => {
+        fetchMock.mockResolvedValue(new Response('null', { status: 200 }));
+
+        await expect(validateBalanceOnly('valid-token', undefined, mockEnv)).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Invalid balance response',
+        });
+      });
+
+      it('returns 500 when the balance response exceeds the bounded body limit', async () => {
+        const cancel = vi.fn(async () => {});
+        const oversized = JSON.stringify({
+          balance: 5,
+          isDepleted: false,
+          padding: 'x'.repeat(64 * 1024),
+        });
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(oversized));
+          },
+          cancel,
+        });
+        fetchMock.mockResolvedValue(new Response(stream, { status: 200 }));
+
+        await expect(validateBalanceOnly('valid-token', undefined, mockEnv)).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Invalid balance response',
+        });
+        await Promise.resolve();
+        expect(cancel).toHaveBeenCalledTimes(1);
+      });
+
       it('returns 402 when balance is not a number', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 'not-a-number', isDepleted: false }),
-        } as Response);
+        fetchMock.mockResolvedValue(Response.json({ balance: 'not-a-number', isDepleted: false }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -550,10 +575,8 @@ describe('balance-validation', () => {
 
     describe('successful validation', () => {
       it('returns success when balance is sufficient', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 5, isDepleted: false }), // $5
-        } as Response);
+        // $5
+        fetchMock.mockResolvedValue(Response.json({ balance: 5, isDepleted: false }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -561,10 +584,8 @@ describe('balance-validation', () => {
       });
 
       it('returns success with exactly $1 balance', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 1, isDepleted: false }), // Exactly $1
-        } as Response);
+        // Exactly $1
+        fetchMock.mockResolvedValue(Response.json({ balance: 1, isDepleted: false }));
 
         const result = await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -572,10 +593,7 @@ describe('balance-validation', () => {
       });
 
       it('uses default API URL when KILOCODE_BACKEND_BASE_URL not configured', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 5, isDepleted: false }),
-        } as Response);
+        fetchMock.mockResolvedValue(Response.json({ balance: 5, isDepleted: false }));
         const envWithoutBackendUrl = { ...mockEnv, KILOCODE_BACKEND_BASE_URL: undefined };
 
         const result = await validateBalanceOnly(
@@ -837,13 +855,27 @@ describe('balance-validation', () => {
 
       it('finalizes an unread OK response body when JSON parsing fails', async () => {
         const cancel = vi.fn(async () => {});
+        let released = false;
+        let getReaderCalls = 0;
         const response = {
           ok: true,
           status: 200,
           statusText: 'OK',
-          body: { cancel },
-          json: async () => {
-            throw new SyntaxError('Unexpected end of JSON input');
+          body: {
+            getReader: () => {
+              getReaderCalls += 1;
+              // Fail fetchWithTimeout's wrapping read so the original body stays observable.
+              if (getReaderCalls === 1) throw new TypeError('no wrapper');
+              return {
+                read: async () => {
+                  if (released) return { done: true, value: undefined };
+                  released = true;
+                  return { done: false, value: new TextEncoder().encode('{') };
+                },
+                releaseLock: () => {},
+              };
+            },
+            cancel,
           },
         } as unknown as Response;
         vi.stubGlobal(
@@ -1238,10 +1270,7 @@ describe('balance-validation', () => {
 
     describe('organization header', () => {
       it('includes X-KiloCode-OrganizationId header when orgId provided', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 5, isDepleted: false }),
-        } as Response);
+        fetchMock.mockResolvedValue(Response.json({ balance: 5, isDepleted: false }));
 
         const orgId = '11111111-2222-3333-4444-555555555555';
         await validateBalanceOnly('valid-token', orgId, mockEnv);
@@ -1261,10 +1290,7 @@ describe('balance-validation', () => {
       });
 
       it('does not include X-KiloCode-OrganizationId header when orgId not provided', async () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          json: async () => ({ balance: 5, isDepleted: false }),
-        } as Response);
+        fetchMock.mockResolvedValue(Response.json({ balance: 5, isDepleted: false }));
 
         await validateBalanceOnly('valid-token', undefined, mockEnv);
 
@@ -1429,6 +1455,60 @@ describe('balance-validation', () => {
         success: false,
         message: 'Invalid request body',
       });
+    });
+
+    it('keeps empty POST bodies as undefined input', async () => {
+      for (const request of [
+        new Request('https://worker.test/trpc/start', { method: 'POST' }),
+        new Request('https://worker.test/trpc/start', { method: 'POST', body: '' }),
+      ]) {
+        await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+          success: true,
+          isBatch: false,
+          calls: [{ procedure: 'start', input: undefined }],
+        });
+      }
+    });
+
+    it('rejects a POST body larger than the tRPC byte limit', async () => {
+      const request = new Request('https://worker.test/trpc/start', {
+        method: 'POST',
+        body: JSON.stringify({ data: 'x'.repeat(TRPC_MAX_BODY_BYTES) }),
+      });
+
+      await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+        success: false,
+        message: 'Invalid request body',
+      });
+    });
+
+    it('rejects a disturbed POST body instead of throwing', async () => {
+      const request = new Request('https://worker.test/trpc/start', {
+        method: 'POST',
+        body: '{}',
+      });
+      await request.text();
+
+      await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+        success: false,
+        message: 'Invalid request body',
+      });
+    });
+
+    it('rejects a locked POST body instead of throwing', async () => {
+      const request = new Request('https://worker.test/trpc/start', {
+        method: 'POST',
+        body: '{}',
+      });
+      const reader = request.body!.getReader();
+      try {
+        await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+          success: false,
+          message: 'Invalid request body',
+        });
+      } finally {
+        reader.releaseLock();
+      }
     });
   });
 

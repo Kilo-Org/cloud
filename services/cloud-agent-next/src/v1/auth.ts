@@ -16,7 +16,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
-import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { readBoundedStream, withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
 import { readOrganizationCredentialAccess } from '@kilocode/worker-utils/organization-sso';
@@ -181,6 +181,9 @@ type PatLookupFailureReason =
   | 'http_rate_limited'
   | 'http_error'
   | 'body_cancel_failed'
+  | 'response_body_missing'
+  | 'response_body_too_large'
+  | 'response_body_invalid_utf8'
   | 'invalid_json'
   | 'invalid_response_schema'
   | 'timeout'
@@ -214,7 +217,7 @@ function abortReason(signal: AbortSignal): 'timeout' | 'aborted' {
 
 async function cancelLookupResponseBody(response: Response): Promise<void> {
   const body = response.body;
-  if (body === null) return;
+  if (body === null || response.bodyUsed || body.locked) return;
   try {
     await body.cancel();
   } catch (error) {
@@ -303,8 +306,25 @@ async function lookupPatAtUts(
           return { status: 'unavailable', retryAfterSeconds: 2 };
         }
         let body: unknown;
+        let bodyFailure: PatLookupFailureReason | undefined;
         try {
-          body = await response.json();
+          if (response.body === null) {
+            bodyFailure = 'response_body_missing';
+            throw new SyntaxError('Response body is missing');
+          }
+          const read = await readBoundedStream(response.body, 64 * 1024);
+          if (!read.ok) {
+            bodyFailure = 'response_body_too_large';
+            throw new SyntaxError('Response body is too large');
+          }
+          let text: string;
+          try {
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+          } catch {
+            bodyFailure = 'response_body_invalid_utf8';
+            throw new SyntaxError('Response body is not valid UTF-8');
+          }
+          body = JSON.parse(text);
         } catch (error) {
           if (combined.aborted) {
             lookupState.aborted = true;
@@ -314,15 +334,16 @@ async function lookupPatAtUts(
           if (errorNamed(error, 'AbortError') || errorNamed(error, 'TimeoutError')) {
             throw error;
           }
-          logPatLookupFailure(
-            errorNamed(error, 'SyntaxError') ? 'invalid_json' : 'transport_error',
-            {
-              httpStatus: response.status,
-              errorName: diagnosticErrorName(error),
-              aborted: false,
-            }
-          );
+          const reason =
+            bodyFailure ?? (errorNamed(error, 'SyntaxError') ? 'invalid_json' : 'transport_error');
+          logPatLookupFailure(reason, {
+            httpStatus: response.status,
+            errorName: diagnosticErrorName(error),
+            aborted: false,
+          });
           return { status: 'unavailable', retryAfterSeconds: 2 };
+        } finally {
+          await cancelLookupResponseBody(response);
         }
         const parsed = UtsPatLookupResultSchema.safeParse(body);
         if (!parsed.success) {

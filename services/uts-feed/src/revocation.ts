@@ -1,3 +1,4 @@
+import { FEED_INLINE_LIST_MAX_BYTES } from '@kilocode/sts-contracts';
 import {
   FEED_LISTS_MAX_TOTAL_BYTES,
   FEED_MAX_FUTURE_MS,
@@ -187,8 +188,7 @@ export function feedCacheKey(config: FeedConfig, path: string): Request {
 const ZONE_CACHE_PROBE_MARGIN_MS = 100;
 const HTTPS_RESULT_MS = 1_000;
 const HTTPS_LIST_SLOTS = 96;
-/** The most list bytes this isolate holds or answers inline, in bytes (512 KiB). */
-export const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
+export const HTTPS_MAX_HELD_LIST_BYTES = FEED_INLINE_LIST_MAX_BYTES; // canonical contract cap
 const HTTPS_POLL_MS = 5;
 /**
  * Isolate list cache bounds: enough entries for multiple 16-shard heads plus whole lists so
@@ -337,7 +337,6 @@ function listL1Put(key: string, bytes: Uint8Array<ArrayBuffer>): void {
  * instead of re-encoding the whole list on every response. */
 const encodedListL1 = new Map<string, string>();
 const ENCODED_LIST_MAX_ENTRIES = 4;
-const ENCODED_LIST_MAX_BYTES = HTTPS_MAX_HELD_LIST_BYTES;
 let encodedListL1Bytes = 0;
 
 export function encodedListForHash(hash: string, bytes: Uint8Array<ArrayBuffer>): string {
@@ -348,10 +347,10 @@ export function encodedListForHash(hash: string, bytes: Uint8Array<ArrayBuffer>)
     return held;
   }
   const encoded = encodeBase64Url(bytes);
-  if (encoded.length > ENCODED_LIST_MAX_BYTES) return encoded;
+  if (encoded.length > HTTPS_MAX_HELD_LIST_BYTES) return encoded;
   while (
     encodedListL1.size >= ENCODED_LIST_MAX_ENTRIES ||
-    encodedListL1Bytes + encoded.length > ENCODED_LIST_MAX_BYTES
+    encodedListL1Bytes + encoded.length > HTTPS_MAX_HELD_LIST_BYTES
   ) {
     const [oldest] = encodedListL1.keys();
     if (oldest === undefined) break;

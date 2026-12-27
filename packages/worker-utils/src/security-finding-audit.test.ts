@@ -510,6 +510,79 @@ describe('security finding audit owner helpers', () => {
     expect(() => securityFindingAuditOwnerKeyPart({})).toThrow(
       SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE
     );
+    expect(() =>
+      toSecurityFindingAuditOwner({
+        organizationId: '',
+        userId: '',
+        owned_by_organization_id: '',
+        owned_by_user_id: '',
+      })
+    ).toThrow(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+    expect(() =>
+      toSecurityFindingAuditOwner({
+        organizationId: '   ',
+        userId: '\t\n',
+        owned_by_organization_id: ' ',
+        owned_by_user_id: '\n ',
+      })
+    ).toThrow(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+    expect(() =>
+      securityFindingAuditOwnerKeyPart({
+        organizationId: '   ',
+        owned_by_organization_id: ' ',
+        userId: '\t\n',
+        owned_by_user_id: '',
+      })
+    ).toThrow(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+  });
+
+  it('falls back past empty and whitespace-only owner identifiers', () => {
+    expect(
+      toSecurityFindingAuditOwner({
+        organizationId: '',
+        owned_by_organization_id: organizationId,
+      })
+    ).toEqual({ type: 'organization', organizationId });
+    expect(
+      toSecurityFindingAuditOwner({
+        organizationId: '   ',
+        userId: '',
+        owned_by_user_id: 'user_123',
+      })
+    ).toEqual({ type: 'user', userId: 'user_123' });
+    expect(
+      securityFindingAuditOwnerKeyPart({
+        organizationId: '\t\n',
+        owned_by_organization_id: organizationId,
+      })
+    ).toBe(`organization:${organizationId}`);
+    expect(
+      securityFindingAuditOwnerKeyPart({
+        organizationId: '',
+        owned_by_organization_id: ' ',
+        userId: '  ',
+        owned_by_user_id: 'user_123',
+      })
+    ).toBe('user:user_123');
+  });
+
+  it('trims valid owner identifiers', () => {
+    expect(
+      toSecurityFindingAuditOwner({
+        organizationId: `  ${organizationId}\n`,
+      })
+    ).toEqual({ type: 'organization', organizationId });
+    expect(
+      toSecurityFindingAuditOwner({
+        userId: '  user_123  ',
+      })
+    ).toEqual({ type: 'user', userId: 'user_123' });
+    expect(securityFindingAuditOwnerKeyPart({ organizationId: ` ${organizationId} ` })).toBe(
+      `organization:${organizationId}`
+    );
+    expect(securityFindingAuditOwnerKeyPart({ owned_by_user_id: ' user_123 ' })).toBe(
+      'user:user_123'
+    );
   });
 
   it('formats the canonical audit key prefix for both owner kinds', () => {

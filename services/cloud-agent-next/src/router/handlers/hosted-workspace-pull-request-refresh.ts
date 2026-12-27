@@ -9,7 +9,7 @@ import {
   hostedWorkspacePullRequestRefreshResultSchema,
   hostedWorkspacePullRequestRefreshStatusSchema,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -31,6 +31,7 @@ import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
 const REFRESH_TIMEOUT_MS = 110_000;
+const REFRESH_RESPONSE_MAX_BYTES = 256 * 1024;
 
 type RefreshResult = z.infer<typeof hostedWorkspacePullRequestRefreshResultSchema>;
 
@@ -153,7 +154,27 @@ async function requestWorkspacePullRequestRefresh(
       return { status: 'failed', retryAt: null };
     }
 
-    const parsed = hostedWorkspacePullRequestRefreshResultSchema.safeParse(await response.json());
+    if (response.body === null) {
+      logger.error('hosted workspace PR refresh returned an unreadable result');
+      return { status: 'failed', retryAt: null };
+    }
+    const read = await readBoundedBody(response.body, REFRESH_RESPONSE_MAX_BYTES, {
+      deadlineMs: REFRESH_TIMEOUT_MS,
+    });
+    if (!read.ok) {
+      logger.error('hosted workspace PR refresh returned an unreadable result');
+      return { status: 'failed', retryAt: null };
+    }
+    let responseBody: unknown;
+    try {
+      responseBody = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
+      );
+    } catch {
+      logger.error('hosted workspace PR refresh returned an invalid result');
+      return { status: 'failed', retryAt: null };
+    }
+    const parsed = hostedWorkspacePullRequestRefreshResultSchema.safeParse(responseBody);
     if (!parsed.success) {
       logger.error('hosted workspace PR refresh returned an invalid result');
       return { status: 'failed', retryAt: null };

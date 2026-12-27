@@ -118,8 +118,14 @@ describe('sql-sanitize', () => {
       parenScaled = Math.min(parenScaled, measureParens(largeParens).elapsed);
     }
     // Linear tokenization/relation extraction grows 8x for an 8x input; a rescan per paren
-    // grows ~64x. The bound sits between the two, with a small constant for timer resolution.
-    expect(parenScaled).toBeLessThan(parenBaseline * 24 + 25);
+    // grows ~64x.
+    const parenBound = parenBaseline * 24;
+    const parenRatio =
+      parenBaseline > 0 ? parenScaled / parenBaseline : Number.POSITIVE_INFINITY;
+    console.info(
+      `growth sql-preview-nested-parens: small=${parenBaseline.toFixed(3)} large=${parenScaled.toFixed(3)} ratio=${parenRatio.toFixed(3)} bound=${parenBound.toFixed(3)}`
+    );
+    expect(parenScaled).toBeLessThan(parenBound);
     const nestedPreview = measureParens(largeParens).preview;
     expect(nestedPreview).not.toContain('nested_target');
     expect(nestedPreview.length).toBeLessThanOrEqual(512);

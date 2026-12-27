@@ -333,31 +333,42 @@ describe('Axiom APL query route', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('rejects crafted unterminated block comments without rescanning', async () => {
-    const craftedApl = (openers: number) => `['vercel'] /*${' /*'.repeat(openers)}`;
-    const measureOnce = (openers: number) => {
-      const started = performance.now();
-      const guarded = guardApl(craftedApl(openers), INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
-      const elapsed = performance.now() - started;
-      if (guarded.status === 'ok') throw new Error('expected guardApl to reject');
-      return elapsed;
-    };
-    measureOnce(1_000);
-    measureOnce(8_000);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(1_000));
-      scaled = Math.min(scaled, measureOnce(8_000));
+  it(
+    'rejects crafted unterminated block comments without rescanning',
+    { timeout: 10_000 },
+    async () => {
+      const craftedApl = (openers: number) => `['vercel'] /*${' /*'.repeat(openers)}`;
+      const measureOnce = async (openers: number) => {
+        const started = performance.now();
+        const guarded = guardApl(craftedApl(openers), INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+        // Workerd updates its clock after yielding.
+        await scheduler.wait(0);
+        const elapsed = performance.now() - started;
+        if (guarded.status === 'ok') throw new Error('expected guardApl to reject');
+        return elapsed;
+      };
+      await measureOnce(1_000);
+      await measureOnce(8_000);
+      let baseline = Number.POSITIVE_INFINITY;
+      let scaled = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        baseline = Math.min(baseline, await measureOnce(1_000));
+        scaled = Math.min(scaled, await measureOnce(8_000));
+      }
+      // Linear lexing grows 8x for an 8x input; a lazy regex that rescans to end per opener
+      // grows ~64x.
+      const bound = baseline * 16;
+      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+      console.info(
+        `growth axiom-apl-unterminated-comment: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      );
+      expect(scaled).toBeLessThan(bound);
+      const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
+      const { result } = await postApl({ ...BODY, apl: craftedApl(4_000) }, fetchImpl);
+      expect(result.status).not.toBe('ok');
+      expect(fetchImpl).not.toHaveBeenCalled();
     }
-    // Linear lexing grows 8x for an 8x input; a lazy regex that rescans to end per opener
-    // grows ~64x. The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
-    const { result } = await postApl({ ...BODY, apl: craftedApl(4_000) }, fetchImpl);
-    expect(result.status).not.toBe('ok');
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
+  );
   it('strips comments, queries allowed datasets, transposes and redacts cells, and audits the result', async () => {
     const apl = [
       '/* audit comment body */ vercel',

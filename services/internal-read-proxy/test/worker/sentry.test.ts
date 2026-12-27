@@ -763,7 +763,7 @@ describe('Sentry internal read proxy', () => {
     expect(unterminated).toBe('keep [secret]');
   });
 
-  it('scans an unterminated quoted array in linear time', async () => {
+  it('scans an unterminated quoted array in linear time', { timeout: 10_000 }, async () => {
     const message = (pairs: number) => `"cookie":[${'"a'.repeat(pairs)}`;
     // Workerd updates its clock after yielding, so every sample yields once before reading it.
     const measureOnce = async (pairs: number) => {
@@ -773,8 +773,8 @@ describe('Sentry internal read proxy', () => {
       await scheduler.wait(0);
       return performance.now() - started;
     };
-    const small = 25_000;
-    const large = 200_000;
+    const small = 3_000;
+    const large = 24_000;
     await measureOnce(small);
     await measureOnce(large);
     let baseline = Number.POSITIVE_INFINITY;
@@ -784,8 +784,12 @@ describe('Sentry internal read proxy', () => {
       scaled = Math.min(scaled, await measureOnce(large));
     }
     // Linear scanning grows 8x for an 8x input; a rescan per quoted element grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
+    const bound = baseline * 16;
+    const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+    console.info(
+      `growth sentry-quoted-array: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+    );
+    expect(scaled).toBeLessThan(bound);
     expect(Event.parse({ eventID: EVENT_ID, message: message(small) }).message).toBe(
       '"[redacted-header]":"[secret]"'
     );

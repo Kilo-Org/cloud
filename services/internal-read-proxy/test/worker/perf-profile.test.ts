@@ -974,39 +974,54 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(parsed.profiles).toHaveLength(PERF_PROFILE_MAX_PROFILES);
   });
 
-  it('cancels sibling pprof captures and preserves the first fatal error', async () => {
-    let started = 0;
-    let siblingAborted = false;
-    const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
-      const call = (started += 1);
-      if (call === 2) {
-        return new Response(null, { status: 403 });
-      }
-      const signal = init?.signal;
-      const { promise, reject } = Promise.withResolvers<void>();
-      const onAbort = () => {
-        siblingAborted = true;
-        reject(new DOMException('Aborted', 'AbortError'));
-      };
-      if (signal?.aborted) {
-        onAbort();
-      } else {
-        signal?.addEventListener('abort', onAbort, { once: true });
-      }
-      await promise;
-      return new Response(null, { status: 500 });
-    });
-    const proxy = await setup(fetchUpstream, stsVerifier());
-    const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
-    expect(result.status).toBe(400);
-    expect(result.body).toEqual({
-      status: 'query_error',
-      code: 'upstream_denied',
-      message: 'upstream refused the read credential',
-    });
-    expect(siblingAborted).toBe(true);
-    expect(started).toBe(4);
-  });
+  // A sibling that is not aborted only settles through its 15 s capture timeout; the test
+  // timeout turns that missing abort into a fast failure instead of waiting it out.
+  it(
+    'cancels sibling pprof captures and preserves the first fatal error',
+    { timeout: 10_000 },
+    async () => {
+      let started = 0;
+      let siblingAborted = false;
+      const siblingSignals: Array<AbortSignal | null | undefined> = [];
+      const siblingAbortReasons: string[] = [];
+      const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
+        const call = (started += 1);
+        if (call === 2) {
+          return new Response(null, { status: 403 });
+        }
+        const signal = init?.signal;
+        siblingSignals.push(signal);
+        const { promise, reject } = Promise.withResolvers<void>();
+        const onAbort = () => {
+          siblingAborted = true;
+          siblingAbortReasons.push(signal?.reason?.name ?? 'unknown');
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal?.aborted) {
+          onAbort();
+        } else {
+          signal?.addEventListener('abort', onAbort, { once: true });
+        }
+        await promise;
+        return new Response(null, { status: 500 });
+      });
+      const proxy = await setup(fetchUpstream, stsVerifier());
+      const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+      expect(result.status).toBe(400);
+      expect(result.body).toEqual({
+        status: 'query_error',
+        code: 'upstream_denied',
+        message: 'upstream refused the read credential',
+      });
+      expect(started).toBe(4);
+      expect(siblingAborted).toBe(true);
+      expect(siblingSignals).toHaveLength(3);
+      expect(siblingSignals.every(signal => signal?.aborted === true)).toBe(true);
+      // Pool aborts are AbortError; the per-capture timer would abort with TimeoutError.
+      expect(siblingAbortReasons).toHaveLength(3);
+      expect(siblingAbortReasons.every(name => name === 'AbortError')).toBe(true);
+    }
+  );
 });
 
 describe('SentryProjectIdCache', () => {

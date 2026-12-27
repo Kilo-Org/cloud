@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../src/db/sql-sanitize';
@@ -196,26 +197,38 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     );
     expect(normalizeSingleStatementSql("SELECT * FROM pgsodium.get_named_keys('')").ok).toBe(false);
   });
-  it('redacts previews in linear time on long non-ASCII whitespace runs', () => {
-    const input = (spaces: number) => `SELECT ${'\u3000'.repeat(spaces)} FROM items`;
-    const measureOnce = (sql: string) => {
-      const started = performance.now();
-      const preview = redactSqlPreview(sql);
-      return { elapsed: performance.now() - started, preview };
-    };
-    const small = input(1_000);
-    const large = input(8_000);
-    measureOnce(small);
-    measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(small).elapsed);
-      scaled = Math.min(scaled, measureOnce(large).elapsed);
+  // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
+  // hang; linear samples complete well below it.
+  it(
+    'redacts previews in linear time on long non-ASCII whitespace runs',
+    { timeout: 10_000 },
+    async () => {
+      const input = (spaces: number) => `SELECT ${'\u3000'.repeat(spaces)} FROM items`;
+      const measureOnce = (sql: string) => {
+        const started = performance.now();
+        const preview = redactSqlPreview(sql);
+        return { elapsed: performance.now() - started, preview };
+      };
+      const small = input(4_000);
+      const large = input(32_000);
+      measureOnce(small);
+      measureOnce(large);
+      let baseline = Number.POSITIVE_INFINITY;
+      let scaled = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        baseline = Math.min(baseline, measureOnce(small).elapsed);
+        scaled = Math.min(scaled, measureOnce(large).elapsed);
+        // Yield so a quadratic regression trips the per-test timeout between samples.
+        await setImmediate();
+      }
+      // Linear lexing grows 8x for an 8x input; a rescan per whitespace run grows ~64x.
+      const bound = baseline * 16;
+      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+      console.info(
+        `growth sql-preview-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      );
+      expect(scaled).toBeLessThan(bound);
+      expect(measureOnce(large).preview.length).toBeGreaterThan(0);
     }
-    // Linear lexing grows 8x for an 8x input; a rescan per whitespace run grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-    expect(measureOnce(large).preview.length).toBeGreaterThan(0);
-  });
+  );
 });

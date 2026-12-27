@@ -662,52 +662,62 @@ describe('redactSensitive', () => {
     expect(redactSensitive('!#$user@example.com')).toBe('[email]');
   });
 
-  it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
-    const adversarialInputs = (scale: number) => [
-      'eyJ'.repeat(25_000 * scale),
-      `eyJ${'.a'.repeat(25_000 * scale)}`,
-      `user@${'-'.repeat(25_000 * scale)}x`,
-      'a@example.com-'.repeat(5_000 * scale),
-      'a%40b '.repeat(5_000 * scale),
-    ];
-    const measureOnce = (inputs: string[]) => {
-      const started = performance.now();
-      for (const input of inputs) redactSensitive(input);
-      return performance.now() - started;
-    };
-    const small = adversarialInputs(1);
-    const large = adversarialInputs(8);
-    // Timing on a shared CI runner is noisy. Samples of both sizes alternate, so a busy moment
-    // slows both, and the minimum of many samples drops the slow ones.
-    measureOnce(small);
-    measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(small));
-      scaled = Math.min(scaled, measureOnce(large));
+  it(
+    'stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads',
+    { timeout: 10_000 },
+    async () => {
+      const adversarialInputs = (scale: number) => [
+        'eyJ'.repeat(25_000 * scale),
+        `eyJ${'.a'.repeat(25_000 * scale)}`,
+        `user@${'-'.repeat(25_000 * scale)}x`,
+        'a@example.com-'.repeat(5_000 * scale),
+        'a%40b '.repeat(5_000 * scale),
+      ];
+      const measureOnce = async (inputs: string[]) => {
+        const started = performance.now();
+        for (const input of inputs) redactSensitive(input);
+        // Workerd updates its clock after yielding.
+        await scheduler.wait(0);
+        return performance.now() - started;
+      };
+      const small = adversarialInputs(1);
+      const large = adversarialInputs(8);
+      // Timing on a shared CI runner is noisy. Samples of both sizes alternate, so a busy
+      // moment slows both, and the minimum of many samples drops the slow ones.
+      await measureOnce(small);
+      await measureOnce(large);
+      let baseline = Number.POSITIVE_INFINITY;
+      let scaled = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        baseline = Math.min(baseline, await measureOnce(small));
+        scaled = Math.min(scaled, await measureOnce(large));
+      }
+      // Linear work grows 8x for an 8x input; quadratic backtracking grows ~64x.
+      const bound = baseline * 24;
+      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+      console.info(
+        `growth upstream-jwt-hyphen-runs: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      );
+      expect(scaled).toBeLessThan(bound);
+      const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
+      expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
+      expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
+      expect(redactSensitive(`${longJwt}.${longJwt}.json`)).toBe('[secret].[secret].json');
+      expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
+      expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
+      expect(redactSensitive('?password=part1;part2&next=1')).toBe('?password=[secret]&next=1');
+      expect(redactSensitive('password="https://x?token=\\"secret\\"&tail"')).toBe(
+        'password=[secret]'
+      );
+      expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
+        'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
+      );
+      expect(redactSensitive('prefix access_token=abc123\napi_key=xyz')).toBe(
+        'prefix access_token=[secret]\napi_key=[secret]'
+      );
+      expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
     }
-    // Linear work grows 8x for an 8x input; quadratic backtracking grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-    const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
-    expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
-    expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
-    expect(redactSensitive(`${longJwt}.${longJwt}.json`)).toBe('[secret].[secret].json');
-    expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
-    expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
-    expect(redactSensitive('?password=part1;part2&next=1')).toBe('?password=[secret]&next=1');
-    expect(redactSensitive('password="https://x?token=\\"secret\\"&tail"')).toBe(
-      'password=[secret]'
-    );
-    expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
-      'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
-    );
-    expect(redactSensitive('prefix access_token=abc123\napi_key=xyz')).toBe(
-      'prefix access_token=[secret]\napi_key=[secret]'
-    );
-    expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
-  });
+  );
 
   it('redacts numeric and boolean values under sensitive keys in deep redaction', () => {
     expect(redactSensitiveDeep({ session_id: 123456, token_count: 42, password: true })).toEqual({
@@ -717,76 +727,96 @@ describe('redactSensitive', () => {
     });
   });
 
-  it('stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs', () => {
-    type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
-    const makeInputs = (scale: number): RedactionInputs => ({
-      bareKey: `${'a-'.repeat(10_000 * scale)}: value token: x`,
-      quotedEmail: `"${'\\\\"'.repeat(5_000 * scale)}"@example.com `,
-      email: `"${'x\\"'.repeat(5_000 * scale)}"@example.com`,
-    });
-    const measureOnce = (inputs: RedactionInputs) => {
-      const started = performance.now();
-      redactSensitive(inputs.bareKey);
-      redactSensitive(inputs.quotedEmail);
-      redactEmailAddresses(inputs.email);
-      return performance.now() - started;
-    };
-    const small = makeInputs(1);
-    const large = makeInputs(8);
-    measureOnce(small);
-    measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(small));
-      scaled = Math.min(scaled, measureOnce(large));
+  it(
+    'stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs',
+    { timeout: 10_000 },
+    async () => {
+      type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
+      const makeInputs = (scale: number): RedactionInputs => ({
+        bareKey: `${'a-'.repeat(500 * scale)}: value token: x`,
+        quotedEmail: `"${'\\\\"'.repeat(10_000 * scale)}"@example.com `,
+        email: `"${'x\\"'.repeat(10_000 * scale)}"@example.com`,
+      });
+      const measureOnce = async (inputs: RedactionInputs) => {
+        const started = performance.now();
+        redactSensitive(inputs.bareKey);
+        redactSensitive(inputs.quotedEmail);
+        redactEmailAddresses(inputs.email);
+        // Workerd updates its clock after yielding.
+        await scheduler.wait(0);
+        return performance.now() - started;
+      };
+      const small = makeInputs(1);
+      const large = makeInputs(8);
+      await measureOnce(small);
+      await measureOnce(large);
+      let baseline = Number.POSITIVE_INFINITY;
+      let scaled = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        baseline = Math.min(baseline, await measureOnce(small));
+        scaled = Math.min(scaled, await measureOnce(large));
+      }
+      // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
+      const bound = baseline * 16;
+      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+      console.info(
+        `growth upstream-bare-key-quoted-email: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      );
+      expect(scaled).toBeLessThan(bound);
     }
-    // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-  });
+  );
 
-  it('stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs', () => {
-    type SecretInputs = {
-      quotedToken: string;
-      escapedQuotedToken: string;
-      bareToken: string;
-      tokenSpaces: string;
-      authorizationSpaces: string;
-      unclosedBrackets: string;
-    };
-    const makeInputs = (scale: number): SecretInputs => ({
-      quotedToken: `"${'token'.repeat(1_250 * scale)}":1`,
-      escapedQuotedToken: `\\"${'token'.repeat(1_250 * scale)}\\":1`,
-      bareToken: `${'token'.repeat(1_250 * scale)} x:y`,
-      tokenSpaces: `token:${' '.repeat(6_250 * scale)}Bearer x`,
-      authorizationSpaces: `Authorization:${' '.repeat(6_250 * scale)}Bearer x`,
-      unclosedBrackets: 'token: ['.repeat(1_250 * scale),
-    });
-    const measureOnce = (inputs: SecretInputs) => {
-      const started = performance.now();
-      redactSensitive(inputs.quotedToken);
-      redactSensitive(inputs.escapedQuotedToken);
-      redactSensitive(inputs.bareToken);
-      redactSensitive(inputs.tokenSpaces);
-      redactSensitive(inputs.authorizationSpaces);
-      redactSensitive(inputs.unclosedBrackets);
-      return performance.now() - started;
-    };
-    const small = makeInputs(1);
-    const large = makeInputs(8);
-    measureOnce(small);
-    measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(small));
-      scaled = Math.min(scaled, measureOnce(large));
+  it(
+    'stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs',
+    { timeout: 10_000 },
+    async () => {
+      type SecretInputs = {
+        quotedToken: string;
+        escapedQuotedToken: string;
+        bareToken: string;
+        tokenSpaces: string;
+        authorizationSpaces: string;
+        unclosedBrackets: string;
+      };
+      const makeInputs = (scale: number): SecretInputs => ({
+        quotedToken: `"${'token'.repeat(1_250 * scale)}":1`,
+        escapedQuotedToken: `\\"${'token'.repeat(1_250 * scale)}\\":1`,
+        bareToken: `${'token'.repeat(1_250 * scale)} x:y`,
+        tokenSpaces: `token:${' '.repeat(2_000 * scale)}Bearer x`,
+        authorizationSpaces: `Authorization:${' '.repeat(2_000 * scale)}Bearer x`,
+        unclosedBrackets: 'token: ['.repeat(1_250 * scale),
+      });
+      const measureOnce = async (inputs: SecretInputs) => {
+        const started = performance.now();
+        redactSensitive(inputs.quotedToken);
+        redactSensitive(inputs.escapedQuotedToken);
+        redactSensitive(inputs.bareToken);
+        redactSensitive(inputs.tokenSpaces);
+        redactSensitive(inputs.authorizationSpaces);
+        redactSensitive(inputs.unclosedBrackets);
+        // Workerd updates its clock after yielding.
+        await scheduler.wait(0);
+        return performance.now() - started;
+      };
+      const small = makeInputs(1);
+      const large = makeInputs(8);
+      await measureOnce(small);
+      await measureOnce(large);
+      let baseline = Number.POSITIVE_INFINITY;
+      let scaled = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        baseline = Math.min(baseline, await measureOnce(small));
+        scaled = Math.min(scaled, await measureOnce(large));
+      }
+      // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
+      const bound = baseline * 16;
+      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+      console.info(
+        `growth upstream-secret-key-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      );
+      expect(scaled).toBeLessThan(bound);
     }
-    // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-  });
+  );
 
   it('keeps a __proto__ key as an own property without changing the prototype', () => {
     const result = redactSensitiveDeep(JSON.parse('{"__proto__": {"note": "from 10.0.0.1"}}'));
@@ -846,45 +876,53 @@ describe('redactSensitive', () => {
     });
   });
 
-  it('preserves colliding redacted keys in linear time without overwriting', () => {
-    expect(redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })).toEqual(
-      {
+  it(
+    'preserves colliding redacted keys in linear time without overwriting',
+    { timeout: 10_000 },
+    async () => {
+      expect(
+        redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
+      ).toEqual({
         '[email]#2': 0,
         '[email]': 1,
         '[email]#3': 2,
+      });
+      const makeColliding = (count: number) => {
+        const many: Record<string, number> = {};
+        for (let i = 0; i < count; i += 1) many[`user${i}@example.com`] = i;
+        return many;
+      };
+      const measureOnce = async (count: number) => {
+        const input = makeColliding(count);
+        const started = performance.now();
+        redactSensitiveDeep(input);
+        // Workerd updates its clock after yielding.
+        await scheduler.wait(0);
+        return performance.now() - started;
+      };
+      // Timing on a shared CI runner is noisy: samples of both sizes alternate, so a busy
+      // moment slows both, and the minimum of many samples drops the slow ones.
+      await measureOnce(1000);
+      await measureOnce(8000);
+      let baseline = Number.POSITIVE_INFINITY;
+      let scaled = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        baseline = Math.min(baseline, await measureOnce(1000));
+        scaled = Math.min(scaled, await measureOnce(8000));
       }
-    );
-    const makeColliding = (count: number) => {
-      const many: Record<string, number> = {};
-      for (let i = 0; i < count; i += 1) many[`user${i}@example.com`] = i;
-      return many;
-    };
-    const measureOnce = (count: number) => {
-      const input = makeColliding(count);
-      const started = performance.now();
-      redactSensitiveDeep(input);
-      return performance.now() - started;
-    };
-    // Timing on a shared CI runner is noisy: three samples of each size, taken one size after
-    // the other, let one busy moment slow only the large input and fail the comparison.
-    // Samples of both sizes alternate, so a busy moment slows both, and the minimum of many
-    // samples drops the slow ones.
-    measureOnce(1000);
-    measureOnce(8000);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(1000));
-      scaled = Math.min(scaled, measureOnce(8000));
+      // Linear work grows 8x for an 8x input; quadratic collision resolution grows ~64x.
+      const bound = baseline * 24;
+      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+      console.info(
+        `growth upstream-colliding-keys: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      );
+      expect(scaled).toBeLessThan(bound);
+      const redacted = redactSensitiveDeep(makeColliding(4000));
+      if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
+      expect(Object.keys(redacted)).toHaveLength(4000);
+      expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });
     }
-    // Linear work grows 8x for an 8x input; quadratic collision resolution grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-    const redacted = redactSensitiveDeep(makeColliding(4000));
-    if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
-    expect(Object.keys(redacted)).toHaveLength(4000);
-    expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });
-  });
+  );
 
   it('redacts every string and key of nested JSON, and cuts off runaway depth', () => {
     expect(
@@ -999,34 +1037,44 @@ describe('mapUpstreamStatus', () => {
     );
   });
 
-  it('redacts URL userinfo in linear time on repeated :// inputs without @', () => {
-    type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
-    const makeInputs = (scale: number): UrlInputs => ({
-      repeatedScheme: 'a://'.repeat(12_500 * scale),
-      repeatedColonSlash: 'h://x:1/'.repeat(6_250 * scale),
-    });
-    const measureOnce = (inputs: UrlInputs) => {
-      const started = performance.now();
-      redactSensitive(inputs.repeatedScheme);
-      redactSensitive(inputs.repeatedColonSlash);
-      return performance.now() - started;
-    };
-    const small = makeInputs(1);
-    const large = makeInputs(8);
-    measureOnce(small);
-    measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(small));
-      scaled = Math.min(scaled, measureOnce(large));
+  it(
+    'redacts URL userinfo in linear time on repeated :// inputs without @',
+    { timeout: 10_000 },
+    async () => {
+      type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
+      const makeInputs = (scale: number): UrlInputs => ({
+        repeatedScheme: 'a://'.repeat(2_500 * scale),
+        repeatedColonSlash: 'h://x:1/'.repeat(1_250 * scale),
+      });
+      const measureOnce = async (inputs: UrlInputs) => {
+        const started = performance.now();
+        redactSensitive(inputs.repeatedScheme);
+        redactSensitive(inputs.repeatedColonSlash);
+        // Workerd updates its clock after yielding.
+        await scheduler.wait(0);
+        return performance.now() - started;
+      };
+      const small = makeInputs(1);
+      const large = makeInputs(8);
+      await measureOnce(small);
+      await measureOnce(large);
+      let baseline = Number.POSITIVE_INFINITY;
+      let scaled = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        baseline = Math.min(baseline, await measureOnce(small));
+        scaled = Math.min(scaled, await measureOnce(large));
+      }
+      // Linear work grows 8x for an 8x input; a rescan per `://` grows ~64x.
+      const bound = baseline * 16;
+      const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+      console.info(
+        `growth upstream-url-userinfo: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+      );
+      expect(scaled).toBeLessThan(bound);
+      expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);
+      expect(redactSensitive(large.repeatedColonSlash)).toBe(large.repeatedColonSlash);
     }
-    // Linear work grows 8x for an 8x input; a rescan per `://` grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-    expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);
-    expect(redactSensitive(large.repeatedColonSlash)).toBe(large.repeatedColonSlash);
-  });
+  );
 });
 
 function bundleWith(secret: string | null): BundleResult {

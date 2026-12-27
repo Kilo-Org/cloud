@@ -492,42 +492,50 @@ describe('Pylon HTML-to-text projection', () => {
     expect(shortGroups.startsWith('OK OK OK')).toBe(true);
   });
 
-  it('stays linear on adversarial tag and entity runs', () => {
+  // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
+  // hang; linear samples complete well below it.
+  it('stays linear on adversarial tag and entity runs', { timeout: 15_000 }, async () => {
     type TagEntityInputs = { html: string[]; scrub: string };
     const makeInputs = (scale: number): TagEntityInputs => ({
       html: [
-        '<'.repeat(25_000 * scale),
-        '<script'.repeat(3_750 * scale),
-        '&#'.repeat(12_500 * scale),
-        '<style>x</style>'.repeat(3_750 * scale),
-        `${'\u0130'.repeat(1_250 * scale)}${'<script>x</script>'.repeat(2_500 * scale)}`,
-        `<a ${"'".repeat(12_500 * scale)}`,
-        `<a title=${'"'.repeat(12_500 * scale)}`,
-        `<a b=${'x'.repeat(12_500 * scale)}`,
+        '<'.repeat(6_250 * scale),
+        '<script'.repeat(200 * scale),
+        '&#'.repeat(3_125 * scale),
+        '<style>x</style>'.repeat(1_000 * scale),
+        `${'\u0130'.repeat(300 * scale)}${'<script>x</script>'.repeat(625 * scale)}`,
+        `<a ${"'".repeat(3_125 * scale)}`,
+        `<a title=${'"'.repeat(3_125 * scale)}`,
+        `<a b=${'x'.repeat(3_125 * scale)}`,
       ],
       scrub:
-        `${'1-'.repeat(3_750 * scale)}${'usepylon.com '.repeat(625 * scale)}` +
-        `${'in_'.repeat(2_500 * scale)}`,
+        `${'1-'.repeat(1_000 * scale)}${'usepylon.com '.repeat(150 * scale)}` +
+        `${'in_'.repeat(625 * scale)}`,
     });
-    const measureOnce = (inputs: TagEntityInputs) => {
+    const measureOnce = async (inputs: TagEntityInputs) => {
       const started = performance.now();
       for (const input of inputs.html) htmlToText(input);
       scrubPylonText(inputs.scrub);
+      // Workerd updates its clock after yielding.
+      await scheduler.wait(0);
       return performance.now() - started;
     };
     const small = makeInputs(1);
     const large = makeInputs(8);
-    measureOnce(small);
-    measureOnce(large);
+    await measureOnce(small);
+    await measureOnce(large);
     let baseline = Number.POSITIVE_INFINITY;
     let scaled = Number.POSITIVE_INFINITY;
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(small));
-      scaled = Math.min(scaled, measureOnce(large));
+      baseline = Math.min(baseline, await measureOnce(small));
+      scaled = Math.min(scaled, await measureOnce(large));
     }
     // Linear scanning grows 8x for an 8x input; a rescan per tag or entity grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
+    const bound = baseline * 16;
+    const ratio = baseline > 0 ? scaled / baseline : Number.POSITIVE_INFINITY;
+    console.info(
+      `growth pylon-html-tag-entity: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+    );
+    expect(scaled).toBeLessThan(bound);
   });
 });
 

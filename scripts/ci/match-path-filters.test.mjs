@@ -156,6 +156,13 @@ test('web-test from test_only files requires a Jest test under apps/web', () => 
     }),
     'true'
   );
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/cleanup-stale-membership-removals.test.ts'],
+    }),
+    'true'
+  );
 });
 
 test('scoped PR and merge_group web source changes select related web test mode while push selects full 36 shards', () => {

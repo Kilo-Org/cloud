@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-mutation-callback-invalidation", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-mutation-callback-invalidation/no-awaited-invalidation": "error"
+  }
+}

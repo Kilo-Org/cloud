@@ -72,6 +72,10 @@
       "specifier": "../../tools/oxlint/mobile-mutation-error-toast/index.ts"
     },
     {
+      "name": "mobile-mutation-callback-invalidation",
+      "specifier": "../../tools/oxlint/mobile-mutation-callback-invalidation/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     }
@@ -979,6 +983,19 @@
       ],
       "rules": {
         "mobile-reduced-motion/require-reduced-motion-gate": "off"
+      }
+    },
+    {
+      // PR review mutation hooks settle their terminal callbacks without
+      // waiting for cache refreshes, which pause while offline.
+      "files": [
+        "src/lib/pr-review/use-pr-review-mutations.ts",
+        "src/lib/pr-review/merge/use-pr-merge-mutations.ts",
+        "src/lib/pr-review/discussion/use-pr-comment-crud-mutations.ts",
+        "src/lib/pr-review/discussion/use-review-discussion-mutations.ts"
+      ],
+      "rules": {
+        "mobile-mutation-callback-invalidation/no-awaited-invalidation": "error"
       }
     },
     {

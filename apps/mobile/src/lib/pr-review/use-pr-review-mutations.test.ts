@@ -351,6 +351,21 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
       queryKey: [['githubPrReview', 'listReviewThreads']],
     });
   });
+
+  it('onSuccess settles synchronously while cache refreshes run in the background', () => {
+    useCreateReviewCommentMutation(REF);
+
+    const returned = lastCapturedOptions?.onSuccess?.();
+
+    expect(returned).toBeUndefined();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+  });
 });
 
 describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
@@ -682,6 +697,21 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
       queryKey: [['githubPrReview', 'listReviewThreads']],
     });
   });
+
+  it('onSuccess settles synchronously while cache refreshes run in the background', () => {
+    useSubmitReviewMutation(REF);
+
+    const returned = lastCapturedOptions?.onSuccess?.();
+
+    expect(returned).toBeUndefined();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+  });
 });
 
 describe('useSubmitReviewMutation (s6 provider arms)', () => {
@@ -846,7 +876,7 @@ describe('review cache refresh work count (real QueryClient)', () => {
     gate.active = true;
 
     useCreateReviewCommentMutation(REF);
-    const settled = lastCapturedOptions?.onSuccess?.();
+    void lastCapturedOptions?.onSuccess?.();
     await vi.waitFor(() => {
       expect(gate.release).toBeTypeOf('function');
     });
@@ -856,13 +886,14 @@ describe('review cache refresh work count (real QueryClient)', () => {
 
     gate.active = false;
     gate.release?.();
-    await settled;
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
+    });
 
     expect(calls).toEqual([0]);
-    expect(active.observer.getCurrentResult().data).toEqual({
-      pages: [{ items: ['p0'] }],
-      pageParams: [0],
-    });
     active.unsubscribe();
   });
 

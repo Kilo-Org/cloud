@@ -29,7 +29,9 @@ export const BACKCHANNEL_LOGOUT_CLAIM_LEASE_SECONDS = 120;
 export const BACKCHANNEL_LOGOUT_SWEEP_BATCH = 20;
 export const BACKCHANNEL_LOGOUT_SWEEP_ROUNDS = 3;
 export const BACKCHANNEL_LOGOUT_SWEEP_DEADLINE_MS = 25_000;
-export const BACKCHANNEL_LOGOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const BACKCHANNEL_LOGOUT_MAX_AGE_HOURS = 24;
+export const BACKCHANNEL_LOGOUT_RETENTION_DAYS = 7;
+export const BACKCHANNEL_LOGOUT_MAX_AGE_MS = BACKCHANNEL_LOGOUT_MAX_AGE_HOURS * 60 * 60 * 1000;
 export const BACKCHANNEL_LOGOUT_RETENTION_BATCH = 500;
 const OUTBOX_CONCURRENCY = 4;
 
@@ -447,8 +449,14 @@ export async function pruneBackchannelLogoutOutbox(
     WITH stale AS (
       SELECT id
       FROM ${backchannelLogoutOutbox}
-      WHERE (status IN ('sent', 'failed') AND created_at < now() - interval '7 days')
-         OR (status = 'pending' AND created_at < now() - interval '24 hours')
+      WHERE (
+        status IN ('sent', 'failed')
+        AND created_at < now() - make_interval(days => ${BACKCHANNEL_LOGOUT_RETENTION_DAYS})
+      )
+         OR (
+           status = 'pending'
+           AND created_at < now() - make_interval(hours => ${BACKCHANNEL_LOGOUT_MAX_AGE_HOURS})
+         )
       LIMIT ${batch}
       FOR UPDATE SKIP LOCKED
     )

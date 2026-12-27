@@ -1,14 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { URL, fileURLToPath } from 'node:url';
 import { UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { SignJWT, generateKeyPair } from 'jose';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { createUtsDb } from '../../src/db/client';
 import {
+  BACKCHANNEL_LOGOUT_MAX_AGE_HOURS,
+  BACKCHANNEL_LOGOUT_MAX_AGE_MS,
   BACKCHANNEL_LOGOUT_MAX_ATTEMPTS,
+  BACKCHANNEL_LOGOUT_RETENTION_DAYS,
   type BackchannelLogoutOutboxAccess,
   type ClaimedBackchannelLogout,
   backchannelLogoutBackoffSeconds,
   isRetryableBackchannelLogoutFailure,
+  pruneBackchannelLogoutOutbox,
   settleBackchannelLogout,
   sweepBackchannelLogouts,
 } from '../../src/oauth/backchannel-logout-outbox';
@@ -23,6 +29,44 @@ const config = {
 } as never;
 
 describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
+  it('derives delivery and retention windows from exported constants matching the delete guard', async () => {
+    expect(BACKCHANNEL_LOGOUT_MAX_AGE_HOURS).toBe(24);
+    expect(BACKCHANNEL_LOGOUT_RETENTION_DAYS).toBe(7);
+    expect(BACKCHANNEL_LOGOUT_MAX_AGE_MS).toBe(BACKCHANNEL_LOGOUT_MAX_AGE_HOURS * 60 * 60 * 1000);
+
+    const queries: Array<{ text: string; values: unknown[] }> = [];
+    const client = {
+      query: async (
+        input: string | { text: string; values?: unknown[] },
+        maybeValues?: unknown[]
+      ) => {
+        const text = typeof input === 'string' ? input : input.text;
+        const values = maybeValues ?? (typeof input === 'string' ? [] : [...(input.values ?? [])]);
+        queries.push({ text, values });
+        return { rows: [], fields: [], rowCount: 0, command: 'DELETE' };
+      },
+    };
+    const db = createUtsDb(client as unknown as pg.Client);
+    await pruneBackchannelLogoutOutbox(db);
+
+    expect(queries).toHaveLength(1);
+    const { text, values } = queries[0];
+    expect(text).toMatch(/make_interval\(days => \$\d+\)/);
+    expect(text).toMatch(/make_interval\(hours => \$\d+\)/);
+    expect(text).not.toMatch(/interval\s+'/);
+    expect(values).toContain(BACKCHANNEL_LOGOUT_RETENTION_DAYS);
+    expect(values).toContain(BACKCHANNEL_LOGOUT_MAX_AGE_HOURS);
+
+    const guardSql = readFileSync(
+      fileURLToPath(
+        new URL('../../drizzle/0159_backchannel_logout_outbox_access.sql', import.meta.url)
+      ),
+      'utf8'
+    );
+    expect(guardSql).toContain(`interval '${BACKCHANNEL_LOGOUT_RETENTION_DAYS} days'`);
+    expect(guardSql).toContain(`interval '${BACKCHANNEL_LOGOUT_MAX_AGE_HOURS} hours'`);
+  });
+
   it('classifies retryable vs permanent failures and computes exponential backoff', () => {
     expect(
       isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'sent', httpStatus: 200 })

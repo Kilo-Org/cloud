@@ -1,3 +1,4 @@
+import { BENCHMARK_PROBE_RESPONSE_MAX_BYTES } from '@kilocode/auto-routing-contracts';
 import type { ProbeCase } from '../datasets/probe-cases';
 import {
   DECIDER_CLI_TIMEOUT_MS,
@@ -154,8 +155,8 @@ function toolsOf(reply: ProbeReply) {
 
 type StreamRead = { body: string; failure: unknown };
 
-/** Far above any probe reply; a longer upstream body ends the read instead of the Worker. */
-export const PROBE_STREAM_MAX_BYTES = 16 * 1024 * 1024;
+/** Shared with the container runner; a longer upstream body ends the read instead of the Worker. */
+export const PROBE_STREAM_MAX_BYTES = BENCHMARK_PROBE_RESPONSE_MAX_BYTES;
 const PROBE_ERROR_BODY_MAX_BYTES = 4 * 1024;
 
 /** Reads a body up to `maxBytes`; past it the body is cancelled and what arrived is returned. */

@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  sessionIdSchema,
+  storedCloudAgentSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 
 /**
  * Internal contract for reading a scoped security-analysis result from session-ingest.
@@ -14,8 +18,8 @@ export const SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES = 256 * 1024;
 export const SecurityAnalysisResultRequestSchema = z.strictObject({
   findingId: z.uuid(),
   claim: z.uuidv4(),
-  cloudAgentSessionId: z.string().min(1).max(256),
-  kiloSessionId: z.string().startsWith('ses_').length(30),
+  cloudAgentSessionId: storedCloudAgentSessionIdSchema,
+  kiloSessionId: sessionIdSchema,
 });
 export type SecurityAnalysisResultRequest = z.infer<typeof SecurityAnalysisResultRequestSchema>;
 

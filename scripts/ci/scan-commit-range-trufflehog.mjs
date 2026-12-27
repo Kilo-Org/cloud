@@ -65,6 +65,53 @@ function readBaseBlob(repoDir, baseSha, relPath) {
   return result.stdout;
 }
 
+const GENERATED_SNAPSHOT_NAME = /^(\d+)_snapshot\.json$/u;
+
+/**
+ * Finds the closest numbered Drizzle migration snapshot predecessor in the same
+ * `meta` directory at base, such as `0591_snapshot.json` for a newly added
+ * `0592_snapshot.json`. Generated snapshots copy the whole schema from the
+ * previous snapshot, so an unverified finding inherited unchanged from the
+ * predecessor already existed in the base tree. Restricting the lookup to
+ * `meta/<digits>_snapshot.json` keeps arbitrary digit-bearing files from
+ * inheriting suppression.
+ */
+function findBaseSequencePredecessor(repoDir, baseSha, relPath) {
+  const slash = relPath.lastIndexOf('/');
+  if (slash === -1) return null;
+  const dir = relPath.slice(0, slash);
+  if (dir.split('/').at(-1) !== 'meta') return null;
+  const name = relPath.slice(slash + 1);
+  const match = GENERATED_SNAPSHOT_NAME.exec(name);
+  if (!match) return null;
+  const current = Number(match[1]);
+  if (!Number.isSafeInteger(current)) return null;
+  const tree = `${baseSha}:${dir}`;
+  const result = spawnSync('git', ['-C', repoDir, 'ls-tree', '-z', tree], {
+    encoding: 'utf8',
+  });
+  if (result.error || result.status !== 0) return null;
+  let best = null;
+  let bestValue = -1;
+  for (const record of result.stdout.split('\0')) {
+    if (record.length === 0) continue;
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const [, type] = record.slice(0, tab).split(' ');
+    if (type !== 'blob') continue;
+    const entry = record.slice(tab + 1);
+    const candidate = GENERATED_SNAPSHOT_NAME.exec(entry);
+    if (candidate === null) continue;
+    const value = Number(candidate[1]);
+    if (!Number.isSafeInteger(value) || value >= current || value < bestValue) continue;
+    if (value === bestValue && best !== null && entry >= best) continue;
+    bestValue = value;
+    best = entry;
+  }
+  if (best === null) return null;
+  return `${dir}/${best}`;
+}
+
 function normalizeFindingPath(finding) {
   const relPath = finding?.SourceMetadata?.Data?.Filesystem?.file;
   if (typeof relPath !== 'string') return null;
@@ -116,18 +163,28 @@ function loadBaseFindings(args, baseSha, relPaths, cache) {
   const baseDir = mkdtempSync(join(tmpdir(), 'th-base-'));
   try {
     const resolvedBase = resolve(baseDir);
-    const stagedPaths = new Set();
+    const stagedOwners = new Map();
     for (const relPath of pending) {
-      const target = join(baseDir, relPath);
-      if (!resolve(target).startsWith(`${resolvedBase}${sep}`)) continue;
-      if (hasPathCollision(baseDir, relPath)) continue;
-      const content = readBaseBlob(args.repoDir, baseSha, relPath);
+      let basePath = relPath;
+      let content = readBaseBlob(args.repoDir, baseSha, relPath);
+      if (content === null) {
+        const predecessor = findBaseSequencePredecessor(args.repoDir, baseSha, relPath);
+        if (predecessor === null) continue;
+        basePath = predecessor;
+        content = readBaseBlob(args.repoDir, baseSha, predecessor);
+      }
       if (content === null) continue;
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, content);
-      stagedPaths.add(relPath);
+      const target = join(baseDir, basePath);
+      if (!resolve(target).startsWith(`${resolvedBase}${sep}`)) continue;
+      if (hasPathCollision(baseDir, basePath)) continue;
+      if (!stagedOwners.has(basePath)) {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, content);
+        stagedOwners.set(basePath, []);
+      }
+      stagedOwners.get(basePath).push(relPath);
     }
-    if (stagedPaths.size === 0) return;
+    if (stagedOwners.size === 0) return;
 
     const thArgs = ['filesystem', '.', '--no-update', '--no-verification', '--json'];
     if (args.excludePaths) {
@@ -148,10 +205,12 @@ function loadBaseFindings(args, baseSha, relPaths, cache) {
       } catch {
         continue;
       }
-      const relPath = normalizeFindingPath(parsed);
-      if (relPath === null || !stagedPaths.has(relPath)) continue;
+      const stagedPath = normalizeFindingPath(parsed);
+      const owners = stagedPath === null ? undefined : stagedOwners.get(stagedPath);
+      if (owners === undefined) continue;
       const key = findingKey(parsed);
-      if (key !== null) cache.get(relPath).add(key);
+      if (key === null) continue;
+      for (const owner of owners) cache.get(owner).add(key);
     }
   } finally {
     rmSync(baseDir, { recursive: true, force: true });

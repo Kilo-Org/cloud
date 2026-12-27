@@ -811,6 +811,154 @@ test('scanCommitRange stages all base paths for a single base scan', t => {
   assert.deepEqual(baseScans[0].files.toSorted(), ['src/one.ts', 'src/two.ts']);
 });
 
+test('scanCommitRange suppresses findings inherited by a new numbered sequence file', t => {
+  const repo = makeRepo(t);
+  const inherited = `provider=${GL_KEYWORD} table=${SAMPLE_IDENT}\n`;
+  const predecessor = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0001_snapshot.json',
+    inherited,
+    'add previous generated snapshot'
+  );
+  const successor = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0002_snapshot.json',
+    `${inherited}version=2\n`,
+    'add next generated snapshot'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: predecessor,
+      head: successor,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'an unchanged finding from the base predecessor is not introduced by the range'
+  );
+
+  const added = `${SAMPLE_IDENT}_new`;
+  const successorWithNewFinding = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0003_snapshot.json',
+    `${inherited}version=2\nextra=${added}\n`,
+    'add snapshot with new finding'
+  );
+  const scannerWithNewFinding = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+      {
+        require: [added],
+        raw: added,
+        rawV2: `${added}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: successor,
+      head: successorWithNewFinding,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: scannerWithNewFinding,
+    }),
+    183,
+    'a finding introduced by the new sequence file must still fail the scan'
+  );
+});
+
+test('scanCommitRange does not suppress findings in arbitrary digit-bearing files', t => {
+  const repo = makeRepo(t);
+  const inherited = `provider=${GL_KEYWORD} table=${SAMPLE_IDENT}\n`;
+  const base = commitFile(repo, 'src/config1.ts', inherited, 'add config1');
+  const head = commitFile(repo, 'src/config2.ts', inherited, 'add config2');
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a digit-bearing non-snapshot file must not inherit suppression from a sibling'
+  );
+});
+
+test('scanCommitRange skips directories when finding a snapshot predecessor', t => {
+  const repo = makeRepo(t);
+  const inherited = `provider=${GL_KEYWORD} table=${SAMPLE_IDENT}\n`;
+  commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0001_snapshot.json',
+    inherited,
+    'add generated snapshot'
+  );
+  const base = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0002_snapshot.json/placeholder.txt',
+    'directory named like a snapshot\n',
+    'add directory named like a snapshot'
+  );
+  const head = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0003_snapshot.json',
+    `${inherited}version=3\n`,
+    'add next generated snapshot'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'the closest blob predecessor must be selected past a higher-numbered directory'
+  );
+});
+
 test('scanCommitRange keeps unverified findings absent from the base file', t => {
   const repo = makeRepo(t);
   const base = commitFile(repo, 'src/app.ts', 'export const current = 1;\n', 'init');
@@ -1199,5 +1347,47 @@ test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM,
     }),
     183,
     'multi-part AWS finding with a new RawV2 value must still fail the scan'
+  );
+
+  // 7. A new generated Drizzle schema snapshot repeats a GitLab detector match
+  // inherited unchanged from the previous snapshot in the base tree.
+  const snapshotBody = `{\n  "where": "\\"${SAMPLE_IDENT}\\".\\"platform\\" = '${GL_KEYWORD}' AND \\"${SAMPLE_IDENT}\\".\\"metadata\\" IS NOT NULL"\n}\n`;
+  const snapshotBase = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0591_snapshot.json',
+    snapshotBody,
+    'add previous generated schema snapshot'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: awsHead,
+      head: snapshotBase,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    183,
+    'the generated snapshot identifier must still reproduce the GitLab detector finding'
+  );
+  const snapshotHead = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0592_snapshot.json',
+    snapshotBody,
+    'add generated schema snapshot'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: snapshotBase,
+      head: snapshotHead,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    0,
+    'the unchanged finding inherited from the previous snapshot must be suppressed'
   );
 });

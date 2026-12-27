@@ -236,14 +236,51 @@ it('treats a gone group as gone when the proc root cannot be listed', async () =
   }
 });
 
-it('treats an unreadable proc entry as alive', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'process-group-bad-proc-'));
+it('treats a malformed proc entry with a gone group as gone', async () => {
+  const procRoot = mkdtempSync(join(tmpdir(), 'process-group-bad-proc-'));
+  mkdirSync(join(procRoot, '12345'), { recursive: true });
+  writeFileSync(join(procRoot, '12345', 'stat'), 'not a valid proc stat');
+  const child = spawn('bash', ['-c', 'exit 0'], { detached: true, stdio: 'ignore' });
   try {
-    mkdirSync(join(dir, '12345'), { recursive: true });
-    writeFileSync(join(dir, '12345', 'stat'), 'not a valid proc stat');
-    assert.equal(processGroupAlive(12345, dir), true);
+    await new Promise<void>(resolve => child.once('exit', () => resolve()));
+    assert.ok(child.pid !== undefined && child.pid > 0);
+    assert.equal(processGroupAlive(child.pid, procRoot), false);
+    await stopProcessGroup(child.pid, Promise.resolve(), {
+      procRoot,
+      termTimeoutMs: 50,
+      killTimeoutMs: 50,
+    });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // The group already exited.
+    }
+    rmSync(procRoot, { recursive: true, force: true });
+  }
+});
+
+it('treats a malformed proc entry with a live group as alive and stops it', async () => {
+  const procRoot = mkdtempSync(join(tmpdir(), 'process-group-bad-proc-live-'));
+  mkdirSync(join(procRoot, '12345'), { recursive: true });
+  writeFileSync(join(procRoot, '12345', 'stat'), 'not a valid proc stat');
+  const marker = join(procRoot, 'term');
+  const script = `trap 'printf term > ${JSON.stringify(marker)}; exit 0' TERM; sleep 60 & printf "%s\\n" $!; while :; do sleep 0.05; done`;
+  let groupPid;
+  try {
+    const { pid, exited } = await spawnGroup(script);
+    groupPid = pid;
+    assert.equal(processGroupAlive(pid, procRoot), true);
+    await stopProcessGroup(pid, exited, {
+      procRoot,
+      termTimeoutMs: 2_000,
+      killTimeoutMs: 2_000,
+    });
+    assert.equal(existsSync(marker), true, 'the child recorded the SIGTERM');
+    assert.equal(processGroupAlive(pid, procRoot), false, 'the stopped group is gone');
+  } finally {
+    killGroup(groupPid);
+    rmSync(procRoot, { recursive: true, force: true });
   }
 });
 

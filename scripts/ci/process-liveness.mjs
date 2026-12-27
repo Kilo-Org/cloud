@@ -47,11 +47,19 @@ export function processGroupHasLiveMember(pgid, procRoot = '/proc') {
   } catch {
     return signalAlive(-pgid);
   }
+  let sawUnreadable = false;
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const info = readProcStat(Number(entry), procRoot);
-    if (info.kind === 'unreadable') return true;
+    if (info.kind === 'unreadable') {
+      sawUnreadable = true;
+      continue;
+    }
     if (info.kind === 'live' && info.pgrp === pgid) return true;
   }
-  return false;
+  return sawUnreadable ? signalAlive(-pgid) : false;
+}
+
+export function processEntryUnreadable(pid, procRoot = '/proc') {
+  return readProcStat(pid, procRoot).kind === 'unreadable';
 }

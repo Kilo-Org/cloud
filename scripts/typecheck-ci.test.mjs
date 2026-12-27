@@ -3943,6 +3943,62 @@ test('stopPrivatePostgres keeps the directory when the proc root is unreadable a
   }
 });
 
+test('stopPrivatePostgres follows the postmaster pid check when a proc entry is unreadable', async t => {
+  const { root, data } = privateDirs(t);
+  const binDir = join(root, 'native', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, 'pg_ctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  chmodSync(join(binDir, 'pg_ctl'), 0o755);
+  const procRoot = join(root, 'bad-proc');
+  mkdirSync(join(procRoot, '12345'), { recursive: true });
+  writeFileSync(join(procRoot, '12345', 'stat'), 'not a valid proc stat');
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'process.on("SIGTERM", () => {}); process.on("SIGQUIT", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  try {
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    writeFileSync(join(data, 'postmaster.pid'), `${child.pid}\n`);
+    await assert.rejects(
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir,
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 50, quitTimeoutMs: 50, procRoot }
+      ),
+      /processes still running.*keeping/
+    );
+    assert.equal(
+      existsSync(root),
+      true,
+      'an unreadable proc entry follows the postmaster pid check and keeps the live directory'
+    );
+  } finally {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(child.pid, 'SIGKILL');
+      } catch {
+        // The stand-in postmaster already exited.
+      }
+    }
+    child.stdout?.destroy();
+  }
+});
+
 test('the archive redirect guard rejects a non-https redirect', async t => {
   const server = http.createServer((request, response) => {
     response.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/again` });

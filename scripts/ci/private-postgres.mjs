@@ -11,7 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import { isLiveProcess } from './process-liveness.mjs';
+import { isLiveProcess, processEntryUnreadable } from './process-liveness.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -353,46 +353,53 @@ function isWithin(target, dir) {
 // that times out can leave a postmaster with no postmaster.pid, so confirmation never relies on
 // that file. Zombies have no command line and no readable working directory, so they do not
 // match and cannot block teardown.
+function isGoneProcError(error) {
+  return error?.code === 'ENOENT' || error?.code === 'ESRCH';
+}
+
 function processesUsingDirectory(dir, procRoot = '/proc') {
   let entries;
   try {
     entries = fs.readdirSync(procRoot);
   } catch {
-    return null;
+    return { processes: [], unreadable: true };
   }
   const found = [];
+  let unreadable = false;
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
+    if (processEntryUnreadable(pid, procRoot)) unreadable = true;
     if (pid === process.pid || !isLiveProcess(pid, procRoot)) continue;
+    const procDir = path.join(procRoot, String(pid));
     let matched = false;
     try {
-      const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+      const args = fs.readFileSync(path.join(procDir, 'cmdline'), 'utf8').split('\0');
       matched = args.some(arg => arg !== '' && isWithin(arg, dir));
-    } catch {
-      // The process exited or is a zombie.
+    } catch (error) {
+      if (!isGoneProcError(error)) unreadable = true;
     }
     if (!matched) {
       try {
-        const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+        const cwd = fs.readlinkSync(path.join(procDir, 'cwd'));
         matched = isWithin(cwd, dir);
-      } catch {
-        // The process exited or is a zombie.
+      } catch (error) {
+        if (!isGoneProcError(error)) unreadable = true;
       }
     }
     if (!matched) {
       try {
-        const env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+        const env = fs.readFileSync(path.join(procDir, 'environ'), 'utf8').split('\0');
         matched = env.some(
           entry => entry.startsWith('LD_LIBRARY_PATH=') && isWithin(entry.slice(16), dir)
         );
-      } catch {
-        // The process exited or is a zombie.
+      } catch (error) {
+        if (!isGoneProcError(error)) unreadable = true;
       }
     }
     if (matched) found.push(pid);
   }
-  return found;
+  return { processes: found, unreadable };
 }
 
 function postmasterPid(dataDir) {
@@ -409,8 +416,8 @@ function postmasterPid(dataDir) {
 }
 
 function remainingProcessesUsingDirectory(session, procRoot) {
-  const found = processesUsingDirectory(session.dir, procRoot);
-  if (found !== null) return found;
+  const scan = processesUsingDirectory(session.dir, procRoot);
+  if (scan.processes.length > 0 || !scan.unreadable) return scan.processes;
   const pid = postmasterPid(session.dataDir);
   return pid !== undefined && isLiveProcess(pid, procRoot) ? [pid] : [];
 }

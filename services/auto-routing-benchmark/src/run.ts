@@ -213,11 +213,13 @@ import { pickClassifierWinner } from './winner';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { fetchBenchmarkUserToken, type BenchmarkTokenAudience } from './benchmark-token';
 import {
+  classifyPlatformPublishHold,
   PLATFORM_SUBSCRIPTION_OWNER,
   readPlatformSubscriptionPublishHold,
   servingSubscriptionSnapshot,
   snapshotPairs,
   syncSubscriptionSnapshot,
+  type PlatformPublishHoldClassification,
 } from './subscriptions';
 import {
   acquireDispatchLease,
@@ -738,31 +740,10 @@ export async function publishPlatformRoutingTable(
   // A serving pair the current target set no longer contains means the alias moved and
   // its replacement is not ready yet (or resolution failed). The table keeps the pair
   // that is still serving, so the rebuild would drop a live model: hold, and say why.
-  type StaleServing = {
-    model: string;
-    reason: 'resolution_error' | 'replacement_pending';
-    error?: string;
-    held?: { model: string; variant: string | null }[];
-  };
-  const staleServing: StaleServing[] = [];
+  const staleServing: NonNullable<PlatformPublishHoldClassification>[] = [];
   for (const entry of snapshot) {
-    if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) continue;
-    if (entry.resolutionError) {
-      staleServing.push({
-        model: entry.model,
-        reason: 'resolution_error',
-        error: entry.resolutionError,
-      });
-      continue;
-    }
-    const movedAway = entry.servingPairs.filter(
-      serving =>
-        !entry.pairs.some(
-          target => target.model === serving.model && target.variant === serving.variant
-        )
-    );
-    if (movedAway.length > 0)
-      staleServing.push({ model: entry.model, reason: 'replacement_pending', held: movedAway });
+    const hold = classifyPlatformPublishHold(entry);
+    if (hold) staleServing.push(hold);
   }
   if (staleServing.length > 0) {
     console.log(

@@ -35,6 +35,14 @@ import type * as EligibilityModule from './probe/eligibility';
 
 vi.mock('./subscriptions', () => ({
   PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
+  classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
+    if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
+    if (entry.resolutionError !== null)
+      return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
+    const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
+    const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
+    return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
+  },
   snapshotPairs: (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
     ...new Map(
       snapshot

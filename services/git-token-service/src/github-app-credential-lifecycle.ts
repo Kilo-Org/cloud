@@ -19,7 +19,11 @@ import {
   lockGitHubIdentityWrites,
 } from '@kilocode/db/github-identity';
 import { getWorkerDb } from '@kilocode/db/client';
-import { github_signing_key_cleanups, user_github_app_tokens } from '@kilocode/db/schema';
+import {
+  github_signing_key_cleanups,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -1041,6 +1045,15 @@ export class GitHubAppCredentialLifecycle {
       if (remaining) throw new Error('GitHub authorization changed during disconnect');
       return;
     }
+    await db
+      .update(user_github_forge_grants)
+      .set({ next_retire_attempt_at: sql`now()` })
+      .where(
+        and(
+          eq(user_github_forge_grants.authorization_id, authorization.id),
+          eq(user_github_forge_grants.next_retire_attempt_at, sql`'infinity'::timestamptz`)
+        )
+      );
     if (current?.kmsKeyArn) {
       await db
         .insert(github_signing_key_cleanups)
@@ -1081,6 +1094,17 @@ export class GitHubAppCredentialLifecycle {
           )
         )
         .returning({ id: user_github_app_tokens.id });
+      if (revoked.length > 0) {
+        await tx
+          .update(user_github_forge_grants)
+          .set({ next_retire_attempt_at: sql`now()` })
+          .where(
+            and(
+              eq(user_github_forge_grants.authorization_id, authorization.id),
+              eq(user_github_forge_grants.next_retire_attempt_at, sql`'infinity'::timestamptz`)
+            )
+          );
+      }
       if (revoked.length > 0 && current?.kmsKeyArn) {
         await tx
           .insert(github_signing_key_cleanups)

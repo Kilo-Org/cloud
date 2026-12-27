@@ -57,6 +57,9 @@ export const IMPORT_HYPERDRIVE_CONFIG_IDS = {
   production: '2aae2941dad84879ba75a7a03057c718',
 } as const;
 
+/** The operator Hyperdrive config (`IDENTITY_STORE_OPERATOR`), without login rotation. */
+export const OPERATOR_HYPERDRIVE_CONFIG_ID = '124aebc4100a4237a10ecdb44ff70264';
+
 /**
  * The origin each pool's config must hold before the job sends it a password: the primary's direct
  * endpoint for app and pat, the replica's for reader. The job refuses to `ALTER` through, or `PATCH`,

@@ -32,6 +32,7 @@ import {
   FEED_CONFIG,
   FEED_MAX_LOG_SAMPLING_RATE,
   FEED_TEST_CONFIG,
+  IDENTITY_STORE_HYPERDRIVE,
   JOSE_UNHANDLED_REJECTION_DATE,
   JOSE_UNHANDLED_REJECTION_FLAG,
   MINT_CONFIG,
@@ -48,7 +49,11 @@ import {
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { workflowTokenPolicies, workflowTokenPoliciesFor } from '../../src/workflow-grants/policy';
-import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import {
+  CLOUDFLARE_ACCOUNT_ID,
+  HYPERDRIVE_CONFIG_IDS,
+  IMPORT_HYPERDRIVE_CONFIG_IDS,
+} from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
@@ -658,6 +663,21 @@ describe('the UTS configs themselves', () => {
     ]);
   });
 
+  it('fails a mint config whose account_id drifts from CLOUDFLARE_ACCOUNT_ID', () => {
+    const drift = '00000000-0000-4000-8000-000000000000';
+    expect(utsConfigProblems(mintWith(raw => ({ ...raw, account_id: drift })))).toEqual([
+      expect.stringContaining(`${MINT_CONFIG}: account_id is ${drift}`),
+    ]);
+  });
+
+  it('keeps infra/cloudflare_hyperdrive.tf aligned with the account and production Hyperdrive IDs', () => {
+    const terraform = readFileSync(join(repoRoot, 'infra/cloudflare_hyperdrive.tf'), 'utf8');
+    expect(terraform).toContain(CLOUDFLARE_ACCOUNT_ID);
+    for (const id of Object.values(IDENTITY_STORE_HYPERDRIVE.production)) {
+      expect(terraform).toContain(`id                      = "${id}"`);
+    }
+  });
+
   it('fail a mint config whose deployments drift from the deployment list', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
@@ -746,6 +766,19 @@ describe('the UTS configs themselves', () => {
   it('fail a development config that could deploy, route, or run another entry', () => {
     const devWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
       utsConfigProblems(configWith(MINT_DEV_CONFIG, edit));
+    expect(
+      devWith(raw => ({
+        ...raw,
+        hyperdrive: z
+          .array(z.object({ binding: z.string(), id: z.string() }).loose())
+          .parse(raw.hyperdrive)
+          .map(binding =>
+            binding.binding === 'IDENTITY_STORE'
+              ? { ...binding, id: HYPERDRIVE_CONFIG_IDS.development.pat }
+              : binding
+          ),
+      }))
+    ).toEqual([expect.stringContaining('IDENTITY_STORE binds')]);
     expect(devWith(({ build: _build, ...raw }) => raw)).toEqual([
       expect.stringContaining('build.command must be the command that fails'),
     ]);
@@ -1073,7 +1106,7 @@ describe('the UTS configs themselves', () => {
       IDENTITY_STORE_PAT: configs.pat,
       IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
       IDENTITY_STORE_REPLICA: configs.reader,
-      IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264',
+      IDENTITY_STORE_OPERATOR: IDENTITY_STORE_HYPERDRIVE.production.IDENTITY_STORE_OPERATOR,
     });
   });
 

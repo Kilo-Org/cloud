@@ -4159,6 +4159,13 @@
       "when": 1798249000000,
       "tag": "0593_user_github_forge_grants_retirement_partial_index",
       "breakpoints": true
+    },
+    {
+      "idx": 594,
+      "version": "7",
+      "when": 1798250000000,
+      "tag": "0594_kilocode_users_internal_bot_id_index",
+      "breakpoints": true
     }
   ]
 }

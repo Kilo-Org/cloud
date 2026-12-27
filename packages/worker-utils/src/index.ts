@@ -224,6 +224,8 @@ export {
   MAX_SESSION_MODEL_ID_LENGTH,
   SessionMetricsParamsSchema,
   TerminationReasons,
+  UNKNOWN_SESSION_PLATFORM,
+  normalizeSessionMetricsPlatform,
 } from './session-metrics-schema.js';
 export type { SessionMetricsParams, SessionMetricsParamsInput } from './session-metrics-schema.js';
 

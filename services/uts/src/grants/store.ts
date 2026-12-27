@@ -71,6 +71,8 @@ export type DeviceContext = {
 
 export type IssueCodeInput = {
   environment: UtsEnvironment;
+  /** The local opt-in extension callbacks enrolled for a development run, when configured. */
+  extensionRedirectUris?: readonly string[];
   codeHash: Uint8Array;
   client:
     | { kind: 'first_party'; clientId: string; dpopJkt: Uint8Array }

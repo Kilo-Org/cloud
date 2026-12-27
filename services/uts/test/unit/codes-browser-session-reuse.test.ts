@@ -4,6 +4,7 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   KILO_MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
@@ -49,6 +50,7 @@ const CONNECTION = 'conn_acme';
 const WORKOS_ORG = 'org_acme';
 const ACTIVATION = '77777777-7777-4777-8777-777777777777';
 const REDIRECT_URI = 'http://127.0.0.1:4100/callback';
+const EXTENSION_REDIRECT_URI = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
 const CLIENT_ID = 'https://client.example.com/oauth/metadata.json';
 const CHALLENGE = 'code-challenge';
 const AUTH_TIME = new Date('2026-01-01T00:00:00.000Z');
@@ -305,6 +307,22 @@ function issueInput(): IssueCodeInput {
   };
 }
 
+function extensionIssueInput(overrides: Partial<IssueCodeInput> = {}): IssueCodeInput {
+  return {
+    ...issueInput(),
+    browserSessionId: null,
+    client: {
+      kind: 'first_party',
+      clientId: KILO_EXTENSION_CLIENT_ID,
+      dpopJkt: new Uint8Array(32).fill(2),
+    },
+    redirectUri: EXTENSION_REDIRECT_URI,
+    audiences: [KILO_API_AUDIENCE],
+    scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+    ...overrides,
+  };
+}
+
 function firstPartyExchangeInput(): ExchangeCodeInput {
   return {
     environment: 'development',
@@ -403,7 +421,8 @@ describe('codes browser session query reuse', () => {
           clientId: KILO_EXTENSION_CLIENT_ID,
           dpopJkt: new Uint8Array(32).fill(2),
         },
-        redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+        redirectUri: EXTENSION_REDIRECT_URI,
+        extensionRedirectUris: [EXTENSION_REDIRECT_URI],
         audiences: [KILO_API_AUDIENCE],
         scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
       },
@@ -425,7 +444,8 @@ describe('codes browser session query reuse', () => {
           clientId: KILO_EXTENSION_CLIENT_ID,
           dpopJkt: new Uint8Array(32).fill(2),
         },
-        redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+        redirectUri: EXTENSION_REDIRECT_URI,
+        extensionRedirectUris: [EXTENSION_REDIRECT_URI],
         audiences: [KILO_API_AUDIENCE],
         scopes: [...KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES],
       },
@@ -447,7 +467,8 @@ describe('codes browser session query reuse', () => {
           clientId: KILO_EXTENSION_CLIENT_ID,
           dpopJkt: new Uint8Array(32).fill(2),
         },
-        redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+        redirectUri: EXTENSION_REDIRECT_URI,
+        extensionRedirectUris: [EXTENSION_REDIRECT_URI],
         audiences: [KILO_API_AUDIENCE],
         scopes: ['kilo-api:cloud-agent.sessions.read', 'kilo-api:profile.read'],
       },
@@ -456,6 +477,76 @@ describe('codes browser session query reuse', () => {
     );
 
     expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode refuses an extension callback that is not enrolled in development', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      extensionIssueInput({
+        extensionRedirectUris: [EXTENSION_REDIRECT_URI],
+        redirectUri: `https://${'b'.repeat(32)}.chromiumapp.org/kilo-account`,
+      }),
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode refuses a development extension callback without an enrollment list', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      extensionIssueInput({
+        redirectUri: `https://${'b'.repeat(32)}.chromiumapp.org/kilo-account`,
+      }),
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode refuses a released extension callback even when development enrolls it', async () => {
+    const releaseRedirect = KILO_EXTENSION_RELEASE_REDIRECT_URIS[0];
+    const result = await issueCode(
+      fakeTx(),
+      extensionIssueInput({
+        redirectUri: releaseRedirect,
+        extensionRedirectUris: [releaseRedirect],
+      }),
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode refuses a non-release extension callback even when production enrolls it', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      extensionIssueInput({
+        environment: 'production',
+        extensionRedirectUris: [EXTENSION_REDIRECT_URI],
+      }),
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode accepts a released extension callback in production without an enrollment list', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      extensionIssueInput({
+        environment: 'production',
+        redirectUri: KILO_EXTENSION_RELEASE_REDIRECT_URIS[0],
+      }),
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
   });
 
   it('issueCode follows the canonical mobile audience contract value', async () => {

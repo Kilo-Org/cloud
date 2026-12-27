@@ -1243,6 +1243,7 @@ describe('authorization endpoint', () => {
           scopes: ['kilo-api:profile.read'],
           audiences: ['kilo-api'],
           orgId: null,
+          extensionRedirectUris: [redirect],
         },
       },
     ]);

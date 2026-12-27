@@ -1545,6 +1545,9 @@ async function authorize(
     outcome = await deps.grants(async grants =>
       grants.issueCode({
         environment: deps.config.environment,
+        ...(deps.config.extensionRedirectUris === undefined
+          ? {}
+          : { extensionRedirectUris: deps.config.extensionRedirectUris }),
         codeHash: await sha256(code),
         client: codeClient,
         accountId: approval.accountId,

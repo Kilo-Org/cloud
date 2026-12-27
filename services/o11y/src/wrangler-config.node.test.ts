@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { O11Y_API_METRICS_DATASET, O11Y_SESSION_METRICS_DATASET } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 
@@ -14,6 +15,20 @@ describe('o11y wrangler.jsonc', () => {
     expect(production.preview_urls).toBe(false);
     expect(production.routes).toEqual([
       { pattern: 'o11y.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
+    ]);
+  });
+
+  it('binds analytics engine datasets to the shared o11y dataset names', () => {
+    const production = unstable_readConfig({ config });
+    const local = unstable_readConfig({ config, env: 'local' });
+
+    expect(production.analytics_engine_datasets).toEqual([
+      { binding: 'O11Y_API_METRICS', dataset: O11Y_API_METRICS_DATASET },
+      { binding: 'O11Y_SESSION_METRICS', dataset: O11Y_SESSION_METRICS_DATASET },
+    ]);
+    expect(local.analytics_engine_datasets).toEqual([
+      { binding: 'O11Y_API_METRICS', dataset: `${O11Y_API_METRICS_DATASET}_local` },
+      { binding: 'O11Y_SESSION_METRICS', dataset: `${O11Y_SESSION_METRICS_DATASET}_local` },
     ]);
   });
 });

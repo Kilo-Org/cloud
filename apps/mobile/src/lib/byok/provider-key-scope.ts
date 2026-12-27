@@ -1,4 +1,5 @@
 import {
+  canManageOrganization,
   canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
@@ -44,6 +45,12 @@ export type ProviderKeyPermissions = Readonly<{
    * the caller's own.
    */
   canEdit: boolean;
+  /**
+   * Reordering keys and changing a key's Kilo catalog model ID mode take
+   * `ORGANIZATION_MANAGE_ROLES` on the server; a personal key is always the
+   * caller's own.
+   */
+  canManage: boolean;
 }>;
 
 /**
@@ -56,9 +63,12 @@ export function providerKeyPermissions(
   role: OrganizationRole | undefined
 ): ProviderKeyPermissions {
   if (scope.kind === 'personal') {
-    return { canEdit: true };
+    return { canEdit: true, canManage: true };
   }
-  return { canEdit: canManageOrganizationBilling(role) };
+  return {
+    canEdit: canManageOrganizationBilling(role),
+    canManage: canManageOrganization(role),
+  };
 }
 
 /** The rows-and-definitions screen for this scope. */

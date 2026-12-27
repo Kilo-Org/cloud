@@ -112,9 +112,8 @@ export function redirectSystemPath({
     if (loginFixture) return loginFixture;
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
-    if (chatFixture) {
-      return `/(app)/chat-fixture?state=${chatFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (chatFixture) return `/(app)/chat-fixture?state=${chatFixture[1]}`;
     // Dev-only: open a Security Agent screen as its group's only route
     // (`kiloapp:///dev/security-agent-single-route-fixture/<scope>/<route…>`).
     const singleRouteFixture = securityAgentSingleRouteFixtureRoute(path);
@@ -398,6 +397,11 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only Provider Keys management and read-only states
+    // (`kiloapp:///dev/provider-keys-fixture?state=manage|readonly`).
+    const providerKeys = /provider-keys-fixture\/?\?state=(manage|readonly)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (providerKeys) return `/(auth)/provider-keys-fixture?state=${providerKeys[1]}`;
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

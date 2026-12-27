@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- provider key screen keeps optimistic toggle tracking, key testing, and removal flows in one component */
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import {
   hashKey,
   type QueryClient,
@@ -24,6 +25,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { KeyRound, Plus } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
@@ -57,6 +59,12 @@ import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
 
 const SKELETON_ROWS = [0, 1];
+
+/** A key's place in a reorder payload; unlisted keys sort after the listed ones. */
+function priorityRank(keyIds: readonly string[], id: string) {
+  const index = keyIds.indexOf(id);
+  return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+}
 
 /**
  * The height the pending band already occupies: two key cards and the gap
@@ -569,6 +577,108 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     },
   });
 
+  const reorderOptions = trpc.byok.reorder.mutationOptions({
+    onMutate: async input => {
+      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
+      operationEpochs.set(input, authEpoch);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      await queryClient.cancelQueries({ queryKey: listKey });
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      const previousKeys = queryClient.getQueryData<ProviderKey[]>(listKey);
+      const generation = nextMutationGeneration(`${listHash}:reorder`);
+      queryClient.setQueryData<ProviderKey[]>(listKey, rows => {
+        if (!rows) {
+          return rows;
+        }
+        // Hermes does not implement Array.prototype.toSorted; the spread
+        // already copies, so the sort does not mutate cached rows.
+        // eslint-disable-next-line unicorn/no-array-sort
+        return [...rows].sort(
+          (a, b) => priorityRank(input.keyIds, a.id) - priorityRank(input.keyIds, b.id)
+        );
+      });
+      return { previousKeys, authEpoch, generation };
+    },
+    onError: (error, input, context) => {
+      if (
+        context &&
+        isCurrentMutationEpoch(context.authEpoch) &&
+        isLatestMutationGeneration(`${listHash}:reorder`, context.generation)
+      ) {
+        queryClient.setQueryData<ProviderKey[]>(listKey, context.previousKeys);
+        toast.error(error.message);
+        return;
+      }
+      if (isCurrentMutationEpoch(operationEpochs.get(input))) {
+        toast.error(error.message);
+      }
+    },
+    onSettled: (_result, _error, input) => {
+      if (isCurrentMutationEpoch(operationEpochs.get(input))) {
+        void queryClient.invalidateQueries({ queryKey: listKey });
+      }
+    },
+  });
+
+  const reorder = useMutation({
+    ...reorderOptions,
+    mutationFn: async (input, context) => {
+      const epoch = operationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!reorderOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(epoch, reorderOptions.mutationFn(input, context));
+      return result;
+    },
+  });
+
+  const setCatalogModeOptions = trpc.byok.setCatalogMode.mutationOptions({
+    onMutate: input => {
+      operationEpochs.set(input, operationEpochs.get(input) ?? currentAuthEpoch());
+    },
+    onSuccess: (updated, input) => {
+      if (!isCurrentMutationEpoch(operationEpochs.get(input))) {
+        return;
+      }
+      queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+        rows?.map(row => (row.id === updated.id ? updated : row))
+      );
+      announcingToast.success(
+        t(
+          updated.serve_catalog_models
+            ? 'profile.providerKeys.catalogModeEnabled'
+            : 'profile.providerKeys.catalogModeDisabled'
+        )
+      );
+    },
+    onError: (error, input) => {
+      if (isCurrentMutationEpoch(operationEpochs.get(input))) {
+        toast.error(error.message);
+      }
+    },
+  });
+
+  const setCatalogMode = useMutation({
+    ...setCatalogModeOptions,
+    mutationFn: async (input, context) => {
+      const epoch = operationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!setCatalogModeOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(
+        epoch,
+        setCatalogModeOptions.mutationFn(input, context)
+      );
+      return result;
+    },
+  });
+
   const confirmRemove = (providerKey: ProviderKey) => {
     confirm({
       title: t('profile.providerKeys.removeTitle', {
@@ -581,6 +691,73 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         const input = { ...scopeInput, id: providerKey.id };
         operationEpochs.set(input, currentAuthEpoch());
         remove.mutate(input);
+      },
+    });
+  };
+
+  const moveKey = (providerKey: ProviderKey, direction: 'up' | 'down') => {
+    const rows = keys.data;
+    if (!rows) {
+      return;
+    }
+    // The ChatGPT connection keeps its own step and is not a listed key in the
+    // reorder payload, so it stays out of both the numbering and keyIds.
+    const reorderable = rows.filter(row => row.provider_id !== OPENAI_CHATGPT_PROVIDER_ID);
+    const index = reorderable.findIndex(row => row.id === providerKey.id);
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    const target = reorderable[targetIndex];
+    if (index === -1 || !target) {
+      return;
+    }
+    const keyIds = reorderable.map(row => row.id);
+    keyIds[index] = target.id;
+    keyIds[targetIndex] = providerKey.id;
+    // Ordinal position only: neither number inflects, so the sentence needs no
+    // plural family.
+    const priorityValues = {
+      provider: providerKeyName(providerKey.provider_id, providerKey.provider_name),
+      position: targetIndex + 1,
+      count: reorderable.length,
+    };
+    announceForA11y(t('profile.providerKeys.priorityMoved', priorityValues));
+    const input = { ...scopeInput, keyIds };
+    operationEpochs.set(input, currentAuthEpoch());
+    reorder.mutate(input);
+  };
+
+  const confirmCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
+    const name = providerKeyName(providerKey.provider_id, providerKey.provider_name);
+    const organization = scope.kind === 'organization';
+    const prefix = `${providerKey.provider_id}/`;
+    let messageKey = organization
+      ? 'profile.providerKeys.catalogModeDisableMessageOrg'
+      : 'profile.providerKeys.catalogModeDisableMessage';
+    if (serveCatalogModels) {
+      messageKey = organization
+        ? 'profile.providerKeys.catalogModeEnableMessageOrg'
+        : 'profile.providerKeys.catalogModeEnableMessage';
+    }
+    confirm({
+      title: t(
+        serveCatalogModels
+          ? 'profile.providerKeys.catalogModeEnableTitle'
+          : 'profile.providerKeys.catalogModeDisableTitle',
+        { provider: name }
+      ),
+      message: t(messageKey, { provider: name, prefix }),
+      confirmLabel: t(
+        serveCatalogModels
+          ? 'profile.providerKeys.catalogModeEnableConfirm'
+          : 'profile.providerKeys.catalogModeDisableConfirm'
+      ),
+      onConfirm: () => {
+        const input = {
+          ...scopeInput,
+          id: providerKey.id,
+          serve_catalog_models: serveCatalogModels,
+        };
+        operationEpochs.set(input, currentAuthEpoch());
+        setCatalogMode.mutate(input);
       },
     });
   };
@@ -635,33 +812,58 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       />
     );
   } else {
+    const reorderableKeys = keys.data.filter(row => row.provider_id !== OPENAI_CHATGPT_PROVIDER_ID);
+    const canReorder = permissions.canManage && reorderableKeys.length > 1;
     body = (
       <>
-        {keys.data.map(providerKey => (
-          <ProviderKeyRow
-            key={providerKey.id}
-            providerKey={providerKey}
-            testing={testingId === providerKey.id}
-            toggling={setEnabled.isPending && setEnabled.variables.id === providerKey.id}
-            deleting={deletingId === providerKey.id}
-            canEdit={permissions.canEdit}
-            onTest={() => {
-              setTestingId(providerKey.id);
-              test.mutate({ ...scopeInput, id: providerKey.id });
-            }}
-            onToggle={enabled => {
-              const input = { ...scopeInput, id: providerKey.id, is_enabled: enabled };
-              operationEpochs.set(input, currentAuthEpoch());
-              setEnabled.mutate(input);
-            }}
-            onEdit={() => {
-              router.push(providerKeyNewHref(scope, providerKey.provider_id, providerKey.id));
-            }}
-            onDelete={() => {
-              confirmRemove(providerKey);
-            }}
-          />
-        ))}
+        {keys.data.map(providerKey => {
+          const reorderableIndex = reorderableKeys.findIndex(row => row.id === providerKey.id);
+          const priorityPosition =
+            canReorder && reorderableIndex !== -1 ? reorderableIndex + 1 : undefined;
+          return (
+            <ProviderKeyRow
+              key={providerKey.id}
+              providerKey={providerKey}
+              testing={testingId === providerKey.id}
+              toggling={setEnabled.isPending && setEnabled.variables.id === providerKey.id}
+              deleting={deletingId === providerKey.id}
+              catalogModeBusy={
+                setCatalogMode.isPending && setCatalogMode.variables.id === providerKey.id
+              }
+              reordering={reorder.isPending}
+              canEdit={permissions.canEdit}
+              canManage={permissions.canManage}
+              isOrganizationKey={scope.kind === 'organization'}
+              priorityPosition={priorityPosition}
+              priorityCount={reorderableKeys.length}
+              onMove={
+                priorityPosition === undefined
+                  ? undefined
+                  : direction => {
+                      moveKey(providerKey, direction);
+                    }
+              }
+              onToggleCatalogMode={enabled => {
+                confirmCatalogMode(providerKey, enabled);
+              }}
+              onTest={() => {
+                setTestingId(providerKey.id);
+                test.mutate({ ...scopeInput, id: providerKey.id });
+              }}
+              onToggle={enabled => {
+                const input = { ...scopeInput, id: providerKey.id, is_enabled: enabled };
+                operationEpochs.set(input, currentAuthEpoch());
+                setEnabled.mutate(input);
+              }}
+              onEdit={() => {
+                router.push(providerKeyNewHref(scope, providerKey.provider_id, providerKey.id));
+              }}
+              onDelete={() => {
+                confirmRemove(providerKey);
+              }}
+            />
+          );
+        })}
       </>
     );
   }

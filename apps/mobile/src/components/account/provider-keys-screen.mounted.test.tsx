@@ -3,6 +3,7 @@ import { createElement, type ElementType, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -18,9 +19,18 @@ type Key = {
   provider_name: string;
   is_enabled: boolean;
   management_source: string;
+  serve_catalog_models?: boolean;
+  supports_catalog_mode?: boolean;
+  can_change_catalog_mode?: boolean;
 };
 
-type KeyMutationInput = { id: string; is_enabled?: boolean };
+type KeyMutationInput = {
+  id?: string;
+  is_enabled?: boolean;
+  keyIds?: string[];
+  serve_catalog_models?: boolean;
+  organizationId?: string;
+};
 type KeyMutationResult = Partial<Key> & {
   outcome?: string;
   provider?: string;
@@ -30,6 +40,7 @@ type KeyMutationResult = Partial<Key> & {
 };
 type MutationContext = {
   previousRow?: Key;
+  previousKeys?: Key[];
   generation?: number;
   authEpoch?: number;
   stale?: boolean;
@@ -89,6 +100,8 @@ const state = vi.hoisted(() => {
       setEnabled: vi.fn(),
       test: vi.fn(),
       delete: vi.fn(),
+      reorder: vi.fn(),
+      setCatalogMode: vi.fn(),
     },
     mutate: vi.fn(),
     push: vi.fn(),
@@ -132,6 +145,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: vi.fn() }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
@@ -163,10 +177,29 @@ vi.mock('@/lib/trpc', () => ({
           ...options,
         }),
       },
+      reorder: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'reorder',
+          mutationFn: state.dispatch.reorder,
+          ...options,
+        }),
+      },
+      setCatalogMode: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'setCatalogMode',
+          mutationFn: state.dispatch.setCatalogMode,
+          ...options,
+        }),
+      },
     },
   }),
 }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Plus: 'Plus' }));
+vi.mock('@/components/ui/icons', () => ({
+  ArrowDown: 'ArrowDown',
+  ArrowUp: 'ArrowUp',
+  KeyRound: 'KeyRound',
+  Plus: 'Plus',
+}));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/icon-button', () => ({
@@ -211,11 +244,27 @@ async function mount(organizationId?: string) {
 
 function switchFor(root: ReactTestRenderer['root'], provider: string) {
   const found = root.findAll(
-    node => Object.is(node.type, SWITCH) && String(node.props.accessibilityLabel).includes(provider)
+    node =>
+      Object.is(node.type, SWITCH) &&
+      String(node.props.accessibilityLabel).startsWith('Enable the ') &&
+      String(node.props.accessibilityLabel).includes(provider)
   );
   const [only] = found;
   if (!only || found.length !== 1) {
-    throw new Error(`expected one switch for ${provider}, found ${found.length}`);
+    throw new Error(`expected one enable switch for ${provider}, found ${found.length}`);
+  }
+  return only;
+}
+
+function catalogSwitchFor(root: ReactTestRenderer['root'], provider: string) {
+  const found = root.findAll(
+    node =>
+      Object.is(node.type, SWITCH) &&
+      node.props.accessibilityLabel === `Use Kilo catalog model IDs for the ${provider} key`
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one catalog switch for ${provider}, found ${found.length}`);
   }
   return only;
 }
@@ -248,7 +297,7 @@ function button(root: ReactTestRenderer['root'], label: string) {
 
 function lastConfirm() {
   const call = state.confirm.mock.calls.at(-1)?.[0] as
-    | { title: string; onConfirm: () => void }
+    | { title: string; message: string; confirmLabel: string; onConfirm: () => void }
     | undefined;
   if (!call) {
     throw new Error('confirm was never asked');
@@ -375,6 +424,9 @@ beforeEach(() => {
   state.dispatch.setEnabled.mockReset();
   state.dispatch.test.mockReset();
   state.dispatch.delete.mockReset();
+  state.dispatch.reorder.mockReset();
+  state.dispatch.setCatalogMode.mockReset();
+  vi.mocked(announceForA11y).mockClear();
   vi.mocked(announcingToast.success).mockClear();
   vi.mocked(announcingToast.error).mockClear();
 });
@@ -1444,5 +1496,268 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.queryData.find(row => row.id === 'key-1')).toEqual(refreshed);
+  });
+});
+
+describe('ProviderKeysScreen priority and catalog mode', () => {
+  function catalogKey(overrides: Partial<Key> & Pick<Key, 'id' | 'provider_id' | 'provider_name'>) {
+    return {
+      is_enabled: true,
+      management_source: 'user',
+      serve_catalog_models: false,
+      supports_catalog_mode: true,
+      can_change_catalog_mode: true,
+      ...overrides,
+    } satisfies Key;
+  }
+
+  function priorityLabels(root: ReactTestRenderer['root']) {
+    return root
+      .findAll(
+        node =>
+          Object.is(node.type, 'Text') &&
+          typeof node.props.children === 'string' &&
+          node.props.children.startsWith('Priority ')
+      )
+      .map(node => node.props.children);
+  }
+
+  it('numbers reorderable keys and moves one with an accessible announcement', async () => {
+    const root = await mount();
+
+    expect(priorityLabels(root)).toEqual(['Priority 1', 'Priority 2']);
+    expect(button(root, 'Move Anthropic key up').props.disabled).toBe(true);
+    expect(button(root, 'Move Groq key down').props.disabled).toBe(true);
+
+    act(() => {
+      (button(root, 'Move Anthropic key down').props.onPress as () => void)();
+    });
+
+    expect(announceForA11y).toHaveBeenCalledWith('Anthropic key moved to priority 2 of 2.');
+    expect(state.mutate).toHaveBeenCalledWith({ keyIds: ['key-2b', 'key-1'] });
+  });
+
+  it('keeps the ChatGPT connection out of priority numbering and the reorder payload', async () => {
+    state.keys = [
+      {
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'key-chat',
+        provider_id: 'openai-chatgpt',
+        provider_name: 'OpenAI (Sign in with ChatGPT)',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        is_enabled: false,
+        management_source: 'user',
+      },
+    ];
+    const root = await mount();
+
+    expect(priorityLabels(root)).toEqual(['Priority 1', 'Priority 2']);
+    expect(() => button(root, 'Move OpenAI (Sign in with ChatGPT) key up')).toThrow();
+
+    act(() => {
+      (button(root, 'Move Groq key up').props.onPress as () => void)();
+    });
+
+    expect(state.mutate).toHaveBeenCalledWith({ keyIds: ['key-2b', 'key-1'] });
+  });
+
+  it('shows reorder and catalog controls only to organization managers', async () => {
+    state.role = 'billing_manager';
+    state.keys = [
+      catalogKey({
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+      }),
+      catalogKey({
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+      }),
+    ];
+    const root = await mount('org_1');
+
+    expect(priorityLabels(root)).toEqual([]);
+    expect(() => button(root, 'Move Anthropic key up')).toThrow();
+    expect(catalogSwitchFor(root, 'Anthropic').props.disabled).toBe(true);
+    expect(
+      root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
+    ).toContain('Only organization owners and admins can change this setting.');
+  });
+
+  it('updates the order optimistically, rolls back on error, and invalidates on settle', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = mutationFor('reorder');
+    const input = { keyIds: ['key-2b', 'key-1'] };
+
+    const context = await reorder.onMutate?.(input);
+    expect(state.queryData.map(row => row.id)).toEqual(['key-2b', 'key-1']);
+
+    await act(async () => {
+      await reorder.onError?.(new Error('reorder failed'), input, context);
+    });
+    expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b']);
+
+    act(() => {
+      reorder.onSettled?.(undefined, new Error('reorder failed'), input, context);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('fences a reorder whose auth epoch changes while cancellation is pending', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = mutationFor('reorder');
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { keyIds: ['key-2b', 'key-1'] };
+    const pending = reorder.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b']);
+  });
+
+  it('shows the catalog switch for a key leaving catalog mode and confirms before mutating', async () => {
+    state.keys = [
+      catalogKey({
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+      }),
+      catalogKey({
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        serve_catalog_models: true,
+        supports_catalog_mode: false,
+      }),
+    ];
+    const root = await mount();
+
+    const anthropicSwitch = catalogSwitchFor(root, 'Anthropic');
+    expect(anthropicSwitch.props.value).toBe(false);
+    expect(anthropicSwitch.props.disabled).toBe(false);
+    const groqSwitch = catalogSwitchFor(root, 'Groq');
+    expect(groqSwitch.props.value).toBe(true);
+
+    act(() => {
+      (anthropicSwitch.props.onValueChange as (value: boolean) => void)(true);
+    });
+    expect(lastConfirm().title).toBe('Use Kilo catalog model IDs for the Anthropic key?');
+    expect(lastConfirm().message).toContain('anthropic/');
+    expect(state.mutate).not.toHaveBeenCalled();
+
+    act(() => {
+      lastConfirm().onConfirm();
+    });
+    expect(state.mutate).toHaveBeenCalledWith({ id: 'key-1', serve_catalog_models: true });
+
+    state.mutate.mockClear();
+    act(() => {
+      (groqSwitch.props.onValueChange as (value: boolean) => void)(false);
+    });
+    expect(lastConfirm().title).toBe('Use provider model IDs for the Groq key?');
+    act(() => {
+      lastConfirm().onConfirm();
+    });
+    expect(state.mutate).toHaveBeenCalledWith({ id: 'key-2b', serve_catalog_models: false });
+  });
+
+  it('includes organization restrictions in the catalog mode confirmation copy', async () => {
+    state.role = 'owner';
+    state.keys = [
+      catalogKey({
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+      }),
+      catalogKey({
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+      }),
+    ];
+    const root = await mount('org_1');
+
+    expect(button(root, 'Move Anthropic key up').props.disabled).toBe(true);
+    expect(catalogSwitchFor(root, 'Anthropic').props.disabled).toBe(false);
+
+    act(() => {
+      (catalogSwitchFor(root, 'Anthropic').props.onValueChange as (value: boolean) => void)(true);
+    });
+
+    expect(lastConfirm().title).toBe('Use Kilo catalog model IDs for the Anthropic key?');
+    expect(lastConfirm().message).toContain(
+      'Organization model and provider restrictions apply to every request through this key.'
+    );
+  });
+
+  it('disables the catalog switch on a key managed by the coding plan', async () => {
+    state.keys = [
+      catalogKey({
+        id: 'key-managed',
+        provider_id: 'openai',
+        provider_name: 'OpenAI API',
+        management_source: 'coding_plan',
+      }),
+      catalogKey({
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+      }),
+    ];
+    const root = await mount();
+
+    expect(catalogSwitchFor(root, 'OpenAI API').props.disabled).toBe(true);
+  });
+
+  it('updates the cached key after a catalog mode change and announces the outcome', async () => {
+    state.queryData = state.keys.map(row => ({
+      ...row,
+      supports_catalog_mode: true,
+      serve_catalog_models: false,
+    }));
+    await mount();
+    const catalog = mutationFor('setCatalogMode');
+    const input = { id: 'key-1', serve_catalog_models: true };
+    const [firstKey] = state.keys;
+    if (!firstKey) {
+      throw new Error('missing seeded key');
+    }
+    const updated: Key = {
+      ...firstKey,
+      supports_catalog_mode: true,
+      serve_catalog_models: true,
+    };
+
+    await catalog.onMutate?.(input);
+    await act(async () => {
+      await catalog.onSuccess?.(updated, input, undefined);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(true);
+    expect(announcingToast.success).toHaveBeenCalledWith('Key now serves Kilo catalog model IDs');
   });
 });

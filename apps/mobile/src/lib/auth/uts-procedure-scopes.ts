@@ -135,6 +135,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:byok.write
   'byok.create': KILO_API_UTS_SCOPES.byokWrite,
   'byok.delete': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.reorder': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.setCatalogMode': KILO_API_UTS_SCOPES.byokWrite,
   'byok.setEnabled': KILO_API_UTS_SCOPES.byokWrite,
   'byok.testApiKey': KILO_API_UTS_SCOPES.byokWrite,
   'byok.update': KILO_API_UTS_SCOPES.byokWrite,

@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -44,6 +54,11 @@ const PINNED_TRUFFLEHOG_ASSETS = {
   },
 };
 
+function downloadVerified(url, archive, sha256) {
+  execFileSync('curl', ['-fsSL', '--retry', '3', '--retry-all-errors', url, '-o', archive]);
+  assert.equal(createHash('sha256').update(readFileSync(archive)).digest('hex'), sha256);
+}
+
 function provisionPinnedTrufflehog(t) {
   if (process.platform !== 'linux') return null;
   const entry = PINNED_TRUFFLEHOG_ASSETS[process.arch];
@@ -52,20 +67,7 @@ function provisionPinnedTrufflehog(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const archive = join(dir, entry.asset);
   const url = `https://github.com/trufflesecurity/trufflehog/releases/download/v${PINNED_TRUFFLEHOG_VERSION}/${entry.asset}`;
-  const download = spawnSync(
-    'curl',
-    ['-fsSL', '--retry', '3', '--retry-all-errors', url, '-o', archive],
-    { encoding: 'utf8' }
-  );
-  if (download.error || download.status !== 0) {
-    assert.fail(
-      `failed to download trufflehog ${PINNED_TRUFFLEHOG_VERSION}: ${download.error?.message ?? download.stderr}`
-    );
-  }
-  const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
-  if (digest !== entry.sha256) {
-    assert.fail(`trufflehog archive digest mismatch: ${digest}`);
-  }
+  downloadVerified(url, archive, entry.sha256);
   const extract = spawnSync('tar', ['-xzf', archive, '-C', dir, 'trufflehog'], {
     encoding: 'utf8',
   });
@@ -136,6 +138,23 @@ function runScheduledScan(repo, bin, env = {}) {
   });
 }
 
+const gitParseFailures = [
+  'failed to parse Git input. Recovering at the latest commit or diff...',
+  'Failed to parse BinaryFileLine',
+  'Failed to parse ToFileLine',
+  'failed to write to diff',
+  'failed to finalize diff',
+];
+const binaryReadFailures = [
+  'exit status ',
+  'signal:',
+  'error running git cat-file:',
+  'error starting git cat-file:',
+  'git cat-file timeout',
+  'context deadline exceeded',
+  'context canceled',
+];
+
 test('scheduled history scan distinguishes verified findings from unknowns and errors', t => {
   const repo = makeRepo(t);
   const head = commitFile(repo, 'hello.txt', 'hello\n', 'init');
@@ -176,12 +195,10 @@ exit "$RESULT"
       unverified_secrets: unknown,
     }) + '\n';
   const noise = `${sentinel}: not JSON\n`;
+  const malformedOutput = '::error::the scanner emitted malformed diagnostics\n';
   const diagnostic = (level, msg, error = sentinel) => JSON.stringify({ level, msg, error }) + '\n';
   const binary = error => diagnostic('error', 'error handling binary file', error);
-  const parse = diagnostic(
-    'error',
-    'failed to parse Git input. Recovering at the latest commit or diff...'
-  );
+  const parse = diagnostic('error', gitParseFailures[0]);
   const wait = diagnostic('info-2', 'Error waiting for git command to complete.');
   const error = diagnostic('error', sentinel);
   const source = diagnostic('error', 'encountered errors during scan');
@@ -205,10 +222,30 @@ exit "$RESULT"
     ['mixed', summary(1, 3), 183, 'Unknown results: 3\n', { found: true }],
     ['git wait failure', wait + summary(), 1, partial, { waits: 1 }],
     ['late git failures', summary() + wait + wait, 1, partial, { waits: 2 }],
-    ['binary exit', binary('exit status 2') + summary(), 1, binaryFailure, binaryCounts],
-    ['binary signal', binary('signal: killed') + summary(), 1, binaryFailure, binaryCounts],
+    ...binaryReadFailures.map(kind => [
+      kind,
+      binary(`${kind} ${sentinel}`) + summary(),
+      1,
+      binaryFailure,
+      binaryCounts,
+    ]),
+    [
+      'binary broken pipe',
+      binary('signal: broken pipe') + summary(),
+      1,
+      binaryFailure,
+      binaryCounts,
+    ],
     ['binary diagnostic', binary('warning') + summary(), 0, clean, { errors: 1 }],
-    ['git parse', parse + summary(), 1, parseFailure, parseCounts],
+    ['verified before git wait', wait + summary(1), 1, partial, { waits: 1, found: true }],
+    [
+      'verified before binary failure',
+      binary('exit status 2') + summary(1),
+      1,
+      binaryFailure,
+      { ...binaryCounts, found: true },
+    ],
+    ['verified before scanner exit', summary(1), 1, crashed, { result: '255', found: true }],
     [
       'verified before parse failure',
       summary(1) + parse,
@@ -230,13 +267,20 @@ exit "$RESULT"
       '::error::repeated completion record\n',
       { found: true },
     ],
-    ...[
-      'failed to parse commit date',
-      'Failed to parse BinaryFileLine',
-      'Failed to parse ToFileLine',
-      'failed to write to diff',
-      'failed to finalize diff',
-    ].map(msg => [msg, diagnostic('error', msg) + summary(), 1, parseFailure, parseCounts]),
+    ...gitParseFailures.map(msg => [
+      msg,
+      diagnostic('error', msg) + summary(),
+      1,
+      parseFailure,
+      parseCounts,
+    ]),
+    [
+      'date metadata',
+      diagnostic('error', 'failed to parse commit date') + summary(),
+      0,
+      clean,
+      { errors: 1 },
+    ],
     ['nonfatal errors', error + summary() + error, 0, clean, { errors: 2 }],
     ['verification transport', transport + summary(0, 1), 0, 'Unknown results: 1\n', { errors: 1 }],
     ['source scan error', source, 1, scanError, { result: '1', errors: 1 }],
@@ -251,8 +295,22 @@ exit "$RESULT"
     ['negative verified', summary(-1), 1, invalid],
     ['string unknown', summary(0, '3'), 1, invalid],
     ['missing counts', '{"msg":"finished scanning","chunks":1}\n', 1, invalid],
-    ['noise before summary', noise + summary(), 0, clean],
-    ['noise alone', noise, 1, missing],
+    ['noise before summary', noise + summary(), 1, malformedOutput, { malformed: 1 }],
+    ['noise alone', noise, 1, malformedOutput, { malformed: 1 }],
+    [
+      'invalid diagnostic types',
+      'false\n[]\n{}\n' + summary(),
+      1,
+      malformedOutput,
+      { malformed: 3 },
+    ],
+    [
+      'verified before noise',
+      summary(1) + noise,
+      1,
+      malformedOutput,
+      { malformed: 1, found: true },
+    ],
     ['parser failure', noise, 1, '::error::could not parse scanner diagnostics\n'],
     ['shallow', summary(), 1, '::error::Incomplete history checkout\n'],
   ]) {
@@ -262,6 +320,7 @@ exit "$RESULT"
       errors = 0,
       binaries = 0,
       parses = 0,
+      malformed = 0,
       found = false,
     } = options;
     const shallow = name === 'shallow';
@@ -285,7 +344,8 @@ exit "$RESULT"
         ? ''
         : `scanner exit status: ${scannerStatus}\n` +
           `git wait failures: ${waits}\nscanner error records: ${errors}\n` +
-          `git binary read failures: ${binaries}\ngit parse failures: ${parses}\n`;
+          `git binary read failures: ${binaries}\ngit parse failures: ${parses}\n` +
+          `malformed scanner diagnostics: ${malformed}\n`;
     assert.equal(scan.stdout, (found ? verified : '') + counts + output, name);
     assert.equal(scan.stderr, '', name);
     assert.equal(readFileSync(log, 'utf8'), shallow ? '' : `${expectedArgs.join('\n')}\n`, name);
@@ -305,13 +365,126 @@ test('scheduled history scan with pinned TruffleHog', async t => {
   commitFile(repo, 'hello.txt', 'hello from clean history\n', 'add greeting');
   commitFile(repo, 'binary.dat', Buffer.from([1, 0, 2, 3]), 'add binary');
 
+  await t.test('recognises the diagnostic literals in the pinned Linux executable', () => {
+    // The Linux release is UPX-packed. Inspect a separate copy, not the scanner under test.
+    const upx = {
+      x64: ['amd64', 'ddc2654063fe4dc80d95b420788494e4db078ebb01a650692d623b5a9906e61e'],
+      arm64: ['arm64', '100310f74eb6f67694d1d0377f1c729b6a49238ce8c4de21ea2e7d3406186f8b'],
+    };
+    const [arch, sha256] = upx[process.arch];
+    const release = `upx-5.0.2-${arch}_linux`;
+    const archive = join(bin, `${release}.tar.xz`);
+    downloadVerified(
+      `https://github.com/upx/upx/releases/download/v5.0.2/${release}.tar.xz`,
+      archive,
+      sha256
+    );
+    execFileSync('tar', ['-xf', archive, '-C', bin, `${release}/upx`]);
+    const unpacked = join(bin, 'unpacked');
+    execFileSync(join(bin, release, 'upx'), ['-d', '-o', unpacked, binary]);
+    const executable = readFileSync(unpacked);
+    for (const literal of [
+      ...gitParseFailures,
+      ...binaryReadFailures,
+      'error handling binary file',
+      'Error waiting for git command to complete.',
+      'encountered errors during scan',
+      'finished scanning',
+    ]) {
+      assert.ok(executable.includes(literal), `missing diagnostic: ${literal}`);
+    }
+  });
+
+  await t.test('shared installer rejects tampered executables before first use', () => {
+    const installer = workflow.jobs.trufflehog.steps.find(
+      step => step.name === 'Install native TruffleHog binary'
+    );
+    const temp = join(bin, 'runner');
+    const tools = join(temp, 'tools');
+    const cache = join(temp, 'trufflehog-bin');
+    const cached = join(cache, 'trufflehog');
+    const installed = join(tools, 'trufflehog');
+    const pathFile = join(temp, 'path');
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(cache);
+    const tampered = '#!/bin/sh\ntouch "$RUNNER_TEMP/executed"\necho "trufflehog 3.93.0"\n';
+    writeFileSync(installed, tampered, { mode: 0o755 });
+    writeFileSync(cached, tampered, { mode: 0o755 });
+    writeFileSync(join(tools, 'curl'), '#!/bin/bash\ncp "$ARCHIVE" "${@: -1}"\n', { mode: 0o755 });
+    const install = (archive = '') => {
+      writeFileSync(pathFile, '');
+      const result = spawnSync('bash', ['-c', installer.run], {
+        encoding: 'utf8',
+        env: {
+          PATH: `${tools}:/usr/bin:/bin`,
+          RUNNER_TEMP: temp,
+          GITHUB_PATH: pathFile,
+          ARCHIVE: archive,
+        },
+      });
+      assert.equal(existsSync(join(temp, 'executed')), false);
+      return result.status;
+    };
+    const archive = join(bin, PINNED_TRUFFLEHOG_ASSETS[process.arch].asset);
+    assert.equal(install(archive), 0);
+    assert.equal(readFileSync(pathFile, 'utf8'), `${cache}\n`);
+    assert.equal(spawnSync('cmp', ['-s', cached, binary]).status, 0);
+    assert.equal(install(), 0, 'a verified cache hit must not download');
+    assert.equal(readFileSync(pathFile, 'utf8'), `${cache}\n`);
+
+    writeFileSync(cached, tampered);
+    copyFileSync(binary, installed);
+    assert.equal(install(), 0, 'a verified preinstall must not download');
+    assert.equal(existsSync(cached), false);
+    assert.equal(readFileSync(pathFile, 'utf8'), '');
+
+    writeFileSync(installed, tampered);
+    const changedArchive = join(temp, 'changed.tar.gz');
+    copyFileSync(archive, changedArchive);
+    appendFileSync(changedArchive, Buffer.alloc(1));
+    assert.equal(install(changedArchive), 1, 'reject a changed archive even if it still extracts');
+    assert.equal(existsSync(cached), false);
+    assert.equal(readFileSync(pathFile, 'utf8'), '');
+
+    writeFileSync(cached, tampered, { mode: 0o755 });
+    writeFileSync(
+      join(tools, 'tar'),
+      '#!/bin/bash\n/usr/bin/tar "$@" && echo changed >> "$RUNNER_TEMP/trufflehog-bin/trufflehog"\n',
+      { mode: 0o755 }
+    );
+    assert.equal(install(archive), 1, 'a mismatched extracted executable must fail');
+    assert.equal(existsSync(cached), false);
+    assert.equal(readFileSync(pathFile, 'utf8'), '');
+  });
+
+  await t.test('counts an out-of-range author date without failing the scan', t => {
+    const dated = makeRepo(t);
+    const exclusions = '.github/trufflehog-exclude-paths.txt';
+    mkdirSync(join(dated, '.github'));
+    writeFileSync(join(dated, exclusions), '^ignored/\n');
+    writeFileSync(join(dated, 'file.txt'), 'hello\n');
+    execFileSync('git', ['add', '.'], { cwd: dated });
+    execFileSync('git', ['commit', '-qm', 'unusual date'], {
+      cwd: dated,
+      env: { ...process.env, GIT_AUTHOR_DATE: '@999999999999 +0000' },
+    });
+    execFileSync('git', ['fsck', '--strict'], { cwd: dated });
+    const scan = runScheduledScan(dated, bin);
+    assert.equal(scan.status, 0);
+    assert.match(scan.stdout, /scanner error records: 1\n/);
+    assert.match(scan.stdout, /git parse failures: 0\n/);
+    assert.match(scan.stdout, /Unknown results: 0\n$/);
+    assert.equal(scan.stderr, '');
+  });
+
   await t.test('accepts a complete scan', () => {
     const scan = runScheduledScan(repo, bin);
     assert.equal(scan.status, 0);
     assert.equal(
       scan.stdout,
       'scanner exit status: 0\ngit wait failures: 0\nscanner error records: 0\n' +
-        'git binary read failures: 0\ngit parse failures: 0\nUnknown results: 0\n'
+        'git binary read failures: 0\ngit parse failures: 0\n' +
+        'malformed scanner diagnostics: 0\nUnknown results: 0\n'
     );
     assert.equal(scan.stderr, '');
   });

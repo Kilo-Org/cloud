@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { load } from 'js-yaml';
@@ -121,10 +121,143 @@ test('scanCommitRange exits 0 without invoking trufflehog when base equals head'
   assert.equal(rc, 0);
 });
 
-function runTrufflehogScanStep(t, { repo, resolvedBase, resolverExit = 0, eventBase, eventHead }) {
-  const workflow = load(
-    readFileSync(new URL('../../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
+const workflow = load(
+  readFileSync(new URL('../../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
+);
+
+function runScheduledScan(repo, bin, env = {}) {
+  const step = workflow.jobs.trufflehog.steps.find(
+    item => item.name === 'Secret Scanning (full history schedule)'
   );
+  return spawnSync('bash', ['-c', step.run], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...process.env, ...step.env, ...env, PATH: `${bin}:${process.env.PATH}` },
+  });
+}
+
+test('scheduled history scan distinguishes verified findings from unknowns and errors', t => {
+  const repo = makeRepo(t);
+  const head = commitFile(repo, 'hello.txt', 'hello\n', 'init');
+  const bin = mkdtempSync(join(tmpdir(), 'th-scheduled-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const log = join(bin, 'calls');
+  const sentinel = 'synthetic-finding-sentinel';
+  writeFileSync(
+    join(bin, 'trufflehog'),
+    `#!/bin/bash
+printf '%s\\n' "$@" >> "$LOG"
+if [[ ! /dev/fd/1 -ef /dev/null ]]; then echo stdout-not-discarded >> "$LOG"; fi
+if [[ "$FINDINGS" == yes ]]; then
+  echo '{"Raw":"${sentinel}"}'
+  if [[ " $* " == *" --fail "* ]]; then exit 183; fi
+fi
+printf '%s' "$DIAGNOSTICS" >&2
+if [[ "$RESULT" == signal ]]; then kill -TERM "$$"; fi
+exit "$RESULT"
+`,
+    { mode: 0o755 }
+  );
+  const expectedArgs = [
+    'git',
+    'file://.',
+    '--no-update',
+    '--json',
+    '--log-level=2',
+    '--results=verified,unknown',
+    '--fail-on-scan-errors',
+    '--exclude-paths=.github/trufflehog-exclude-paths.txt',
+  ];
+  const summary = (verified = 0, unknown = 0, chunks = 1) =>
+    JSON.stringify({
+      msg: 'finished scanning',
+      chunks,
+      verified_secrets: verified,
+      unverified_secrets: unknown,
+    }) + '\n';
+  const noise = `${sentinel}: not JSON\n`;
+  const diagnostic = (level, msg) => JSON.stringify({ level, msg, error: sentinel }) + '\n';
+  const wait = diagnostic('info-2', 'Error waiting for git command to complete.');
+  const error = diagnostic('error', sentinel);
+  const source = diagnostic('error', 'encountered errors during scan');
+  const verified = '::error::Verified secret found in repository history\n';
+  const crashed = '::error::the scanner exited unsuccessfully\n';
+  const interrupted = '::error::the scanner exited with a signal status\n';
+  const partial = '::error::the git history read did not complete\n';
+  const scanError = '::error::the scanner reported scan errors\n';
+  const missing = '::error::missing completion record\n';
+  const invalid = '::error::invalid completion counts\n';
+  const clean = 'Unknown results: 0\n';
+  for (const [name, diagnostics, status, output, result = '0', waits = 0, errors = 0] of [
+    ['unknown only', summary(0, 305), 0, 'Unknown results: 305\n'],
+    ['clean', summary(), 0, clean],
+    ['verified', summary(1), 183, clean + verified],
+    ['mixed', summary(1, 3), 183, `Unknown results: 3\n${verified}`],
+    ['git wait failure', wait + summary(), 1, partial, '0', 1],
+    ['late git failures', summary() + wait + wait, 1, partial, '0', 2],
+    ['nonfatal errors', error + summary() + error, 0, clean, '0', 0, 2],
+    ['source scan error', source, 1, scanError, '1', 0, 1],
+    ['scanner error', summary(), 1, crashed, '2'],
+    ['scanner exit 183', summary(), 1, crashed, '183'],
+    ['signal', summary(), 1, interrupted, 'signal'],
+    ['missing', '', 1, missing],
+    ['duplicate', summary() + summary(), 1, '::error::repeated completion record\n'],
+    ['zero chunks', summary(0, 0, 0), 1, '::error::zero chunks scanned\n'],
+    ['fractional chunks', summary(0, 0, 1.5), 1, invalid],
+    ['negative verified', summary(-1), 1, invalid],
+    ['string unknown', summary(0, '3'), 1, invalid],
+    ['missing counts', '{"msg":"finished scanning","chunks":1}\n', 1, invalid],
+    ['noise before summary', noise + summary(), 0, clean],
+    ['noise alone', noise, 1, missing],
+    ['parser failure', noise, 1, '::error::could not parse scanner diagnostics\n'],
+    ['shallow', summary(), 1, '::error::Incomplete history checkout\n'],
+  ]) {
+    const shallow = name === 'shallow';
+    const parserFailure = name === 'parser failure';
+    if (shallow) writeFileSync(join(repo, '.git/shallow'), `${head}\n`);
+    if (parserFailure) {
+      writeFileSync(join(bin, 'jq'), '#!/bin/sh\ncat >&2\nexit 2\n', { mode: 0o755 });
+    }
+    writeFileSync(log, '');
+    const scan = runScheduledScan(repo, bin, {
+      LOG: log,
+      FINDINGS: name === 'clean' ? 'no' : 'yes',
+      DIAGNOSTICS: diagnostics,
+      RESULT: result,
+    });
+    assert.equal(scan.status, status, name);
+    assert.ok(!scan.stdout.includes(sentinel) && !scan.stderr.includes(sentinel), name);
+    const scannerStatus = result === 'signal' ? 143 : result;
+    const counts =
+      shallow || parserFailure
+        ? ''
+        : `scanner exit status: ${scannerStatus}\n` +
+          `git wait failures: ${waits}\nscanner error records: ${errors}\n`;
+    assert.equal(scan.stdout, counts + output, name);
+    assert.equal(scan.stderr, '', name);
+    assert.equal(readFileSync(log, 'utf8'), shallow ? '' : `${expectedArgs.join('\n')}\n`, name);
+    if (parserFailure) rmSync(join(bin, 'jq'));
+    if (shallow) rmSync(join(repo, '.git/shallow'));
+  }
+});
+
+test('scheduled history scan accepts the pinned TruffleHog completion record', t => {
+  if (process.env.GITHUB_ACTIONS !== 'true') return t.skip('requires pinned Linux binary in CI');
+  const binary = provisionPinnedTrufflehog(t);
+  assert.ok(binary, 'expected a supported Linux architecture');
+  const repo = makeRepo(t);
+  commitFile(repo, '.github/trufflehog-exclude-paths.txt', '^ignored/\n', 'exclusions');
+  commitFile(repo, 'hello.txt', 'hello from clean history\n', 'add greeting');
+  const scan = runScheduledScan(repo, dirname(binary));
+  assert.equal(scan.status, 0);
+  assert.equal(
+    scan.stdout,
+    'scanner exit status: 0\ngit wait failures: 0\nscanner error records: 0\nUnknown results: 0\n'
+  );
+  assert.equal(scan.stderr, '');
+});
+
+function runTrufflehogScanStep(t, { repo, resolvedBase, resolverExit = 0, eventBase, eventHead }) {
   const step = workflow.jobs.trufflehog.steps.find(
     item => item.name === 'Secret Scanning (commit range diff)'
   );

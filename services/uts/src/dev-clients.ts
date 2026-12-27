@@ -1,4 +1,10 @@
-import { ACCESS_TOKEN_ALGORITHMS, StsEnvironmentSchema } from '@kilocode/sts-contracts';
+import {
+  ACCESS_TOKEN_ALGORITHMS,
+  ACCESS_TOKEN_TYPE,
+  LOCAL_STS_ISSUER,
+  ServiceTokenClaimsSchema,
+  TOKEN_CLOCK_SKEW_SECONDS,
+} from '@kilocode/sts-contracts';
 import { UTS_ACCOUNT_AUDIENCE } from '@kilocode/uts-contracts';
 import { type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
@@ -27,23 +33,7 @@ const DevVarsSchema = z.looseObject({
   DEV_STS_JWKS_URL: z.url().optional(),
 });
 
-/** The loopback issuer of the local end-to-end run's fake STS (`scripts/clients-e2e.ts`). */
-const DEV_STS_ISSUER = 'http://localhost:8825';
-const SERVICE_TOKEN_MAX_SECONDS = 300;
 const TEST_DOMAIN = /(^|\.)example(\.com)?$/;
-
-const ServiceClaimsSchema = z.looseObject({
-  iss: z.literal(DEV_STS_ISSUER),
-  aud: z.literal(UTS_ACCOUNT_AUDIENCE),
-  sub: z.string().regex(/^service:[a-z0-9-]+$/),
-  client_id: z.string().regex(/^[a-z0-9-]+$/),
-  req: z.string(),
-  scope: z.string().regex(/^[a-z0-9-]+:[a-z0-9_.-]+$/),
-  iat: z.number().int().positive(),
-  exp: z.number().int().positive(),
-  jti: z.string().min(1),
-  env: StsEnvironmentSchema,
-});
 
 export function devMetadataFetcher(env: Env): MetadataFetcher | null {
   const origin = DevVarsSchema.parse(env).DEV_CLIENT_METADATA_ORIGIN;
@@ -73,10 +63,10 @@ export function devStsCallers(env: Env): StsCallerVerifier | null {
       payload = (
         await jwtVerify(token, keys, {
           algorithms: [...ACCESS_TOKEN_ALGORITHMS],
-          typ: 'at+jwt',
-          issuer: DEV_STS_ISSUER,
+          typ: ACCESS_TOKEN_TYPE,
+          issuer: LOCAL_STS_ISSUER,
           audience: UTS_ACCOUNT_AUDIENCE,
-          clockTolerance: 60,
+          clockTolerance: TOKEN_CLOCK_SKEW_SECONDS,
         })
       ).payload;
     } catch (error) {
@@ -84,13 +74,8 @@ export function devStsCallers(env: Env): StsCallerVerifier | null {
         ? { status: 'unavailable' }
         : { status: 'invalid' };
     }
-    const claims = ServiceClaimsSchema.safeParse(payload);
-    if (
-      !claims.success ||
-      claims.data.sub !== `service:${claims.data.client_id}` ||
-      claims.data.req !== claims.data.client_id ||
-      claims.data.exp - claims.data.iat > SERVICE_TOKEN_MAX_SECONDS
-    ) {
+    const claims = ServiceTokenClaimsSchema.safeParse(payload);
+    if (!claims.success) {
       return { status: 'invalid' };
     }
     return {

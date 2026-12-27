@@ -799,7 +799,25 @@ const EXCEPTIONS = {
     reason:
       'UTS development entry only (src/dev.ts): stand-in check of STS caller tokens from the local fake STS signer for the local end-to-end run',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ["const DEV_STS_ISSUER = 'http://localhost:8825';", 'DEV_STS_JWKS_URL'],
+    pins: [
+      'DEV_STS_JWKS_URL: z.url().optional(),',
+      'const jwksUrl = DevVarsSchema.parse(env).DEV_STS_JWKS_URL;',
+      'keySet = createRemoteJWKSet(new URL(jwksUrl), { timeoutDuration: 2_000 });',
+      'issuer: LOCAL_STS_ISSUER,',
+      'ServiceTokenClaimsSchema.safeParse(payload)',
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains: "const LOCAL_STS_HOST = 'localhost';",
+      },
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains: 'export const LOCAL_STS_ISSUER = `http://${LOCAL_SERVICE_HOST}:8825`;',
+      },
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains: 'export const LOCAL_SERVICE_HOST = LOCAL_STS_HOST;',
+      },
+    ],
   },
   'services/uts/src/sts-callers.ts': {
     reason:

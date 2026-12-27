@@ -633,7 +633,7 @@ export const INFRA_PLAN_POLICIES = [
     repositoryId: '1395255492',
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
-    environment: 'production',
+    environment: 'production-infra-apply',
     events: ['workflow_dispatch'],
     secrets: [
       'BOUNCER_INFRA_AXIOM_TOKEN',

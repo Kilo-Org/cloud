@@ -1880,7 +1880,7 @@
       "repository": "Kilo-Org/bouncer",
       "repositoryId": "1395255492",
       "repositoryOwnerId": "201822503",
-      "environment": "production",
+      "environment": "production-infra-apply",
       "refs": [
         "refs/heads/main"
       ],

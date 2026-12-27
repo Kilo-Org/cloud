@@ -45,8 +45,8 @@ These callers are outside this repository:
   `BOUNCER_INFRA_INFISICAL_TOKEN` (`infra/infisical`); the bouncer apply and drift callers will
   request it in a later change. STS delivers all available keys in the bundle; the
   action masks them and sets only the requested one as an output. The policy
-  `ci-infra-bouncer-apply` pins `refs/heads/main`, the GitHub environment `production` and the
-  `workflow_dispatch` event. The values live only in `/ci/ci-infra-bouncer-apply`.
+  `ci-infra-bouncer-apply` pins `refs/heads/main`, the GitHub environment `production-infra-apply`
+  and the `workflow_dispatch` event. The values live only in `/ci/ci-infra-bouncer-apply`.
 - `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
   `main` SHA in its `notify` job and requests `KWF_SLACK_ALERT_WEBHOOK_URL`. Its policy
   `ci-infra-byok-apply` pins `refs/heads/main`, the GitHub environment `production` and the

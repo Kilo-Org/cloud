@@ -846,7 +846,8 @@ describe('review cache refresh work count (real QueryClient)', () => {
     gate.active = true;
 
     useCreateReviewCommentMutation(REF);
-    const settled = lastCapturedOptions?.onSuccess?.();
+    const result = lastCapturedOptions?.onSuccess?.();
+    expect(result).toBeUndefined();
     await vi.waitFor(() => {
       expect(gate.release).toBeTypeOf('function');
     });
@@ -856,13 +857,14 @@ describe('review cache refresh work count (real QueryClient)', () => {
 
     gate.active = false;
     gate.release?.();
-    await settled;
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
+    });
 
     expect(calls).toEqual([0]);
-    expect(active.observer.getCurrentResult().data).toEqual({
-      pages: [{ items: ['p0'] }],
-      pageParams: [0],
-    });
     active.unsubscribe();
   });
 
@@ -916,11 +918,37 @@ describe('review cache refresh work count (real QueryClient)', () => {
     numberOfFetches.length = 0;
 
     useSubmitReviewMutation(GITLAB_REF);
-    await lastCapturedOptions?.onSuccess?.();
+    const result = lastCapturedOptions?.onSuccess?.();
+    expect(result).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
+    });
 
     expect(numberOfFetches).toEqual([]);
     expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
-    expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
+  });
+
+  it('settles both review mutation callbacks without waiting on a pending refresh', () => {
+    const hooks = [() => useCreateReviewCommentMutation(REF), () => useSubmitReviewMutation(REF)];
+    for (const setup of hooks) {
+      resetMocks();
+      currentQueryClient.invalidateQueries = ((
+        ...args: Parameters<QueryClient['invalidateQueries']>
+      ) => {
+        invalidateQueriesMock(...args);
+        return new Promise<void>(() => undefined);
+      }) as QueryClient['invalidateQueries'];
+      setup();
+
+      expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+        refetchType: 'none',
+      });
+    }
   });
 });
 

@@ -52,6 +52,10 @@
       "specifier": "../../tools/oxlint/mobile-mutation-network-mode/index.ts"
     },
     {
+      "name": "mobile-mutation-terminal-invalidation",
+      "specifier": "../../tools/oxlint/mobile-mutation-terminal-invalidation/index.ts"
+    },
+    {
       "name": "sheet-safe-area",
       "specifier": "../../tools/oxlint/sheet-safe-area/index.ts"
     },
@@ -415,6 +419,7 @@
     "mobile-selectable-text/no-raw-selectable-text": "error",
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
     "mobile-trpc-error-envelope/require-envelope-helper": "error",
+    "mobile-mutation-terminal-invalidation/no-awaited-invalidation": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
@@ -940,6 +945,23 @@
       ],
       "rules": {
         "mobile-reduced-motion/require-reduced-motion-gate": "off"
+      }
+    },
+    {
+      // These mutation modules still await or return query invalidation work in
+      // onSuccess/onError/onSettled callbacks, so an offline-paused refetch can
+      // pin the mutation until connectivity returns. They are grandfathered
+      // here; new terminal callbacks start refreshes fire-and-forget.
+      "files": [
+        "src/components/organization/spend-alerts-screen.tsx",
+        "src/lib/hooks/use-integrations.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/hooks/use-organization-mutations.ts",
+        "src/lib/hooks/use-review-memory.ts",
+        "src/lib/hooks/use-security-orphaned-findings.ts"
+      ],
+      "rules": {
+        "mobile-mutation-terminal-invalidation/no-awaited-invalidation": "off"
       }
     },
     {

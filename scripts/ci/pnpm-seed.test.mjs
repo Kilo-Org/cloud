@@ -437,14 +437,29 @@ test('seed publish prepare has no cloud permission, secret, cache, or mirror', (
   assert.doesNotMatch(JSON.stringify([WORKFLOW.env, prepare]), /\bsecrets\s*(?:\.|\[)/i);
   for (const [name, job] of Object.entries(WORKFLOW.jobs)) {
     const uses = (job.steps ?? []).map(step => String(step.uses ?? ''));
-    assert.equal(uses.some(item => item.includes('/checkout@') && item.includes('actions/checkout')),
-      false, `${name} uses Blacksmith checkout`);
-    assert.equal(uses.some(item => item.startsWith('actions/cache')), false, `${name} restores no cache`);
-    assert.equal(uses.some(item => item.includes('stickydisk')), false, `${name} mounts no sticky disk`);
+    assert.equal(
+      uses.some(item => item.includes('/checkout@') && item.includes('actions/checkout')),
+      false,
+      `${name} uses Blacksmith checkout`
+    );
+    assert.equal(
+      uses.some(item => item.startsWith('actions/cache')),
+      false,
+      `${name} restores no cache`
+    );
+    assert.equal(
+      uses.some(item => item.includes('stickydisk')),
+      false,
+      `${name} mounts no sticky disk`
+    );
     for (const step of job.steps ?? []) {
       if (String(step.uses ?? '').includes('/checkout@')) {
         assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${name} disables checkout mirror`);
-        assert.equal(step.with?.['persist-credentials'], false, `${name} drops checkout credentials`);
+        assert.equal(
+          step.with?.['persist-credentials'],
+          false,
+          `${name} drops checkout credentials`
+        );
       }
     }
   }
@@ -455,10 +470,21 @@ test('seed publish publishes only through the checkout publisher script with fix
   const runs = publish.steps
     .map(step => step.run)
     .filter(Boolean)
-    .map(script => script.replace(/\\\n\s*/g, ' ').replace(/\s+/g, ' ').trim());
+    .map(script =>
+      script
+        .replace(/\\\n\s*/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
   const commands = runs.map(script => script.replaceAll('publish-pnpm-seed.mjs', 'publisher.mjs'));
-  assert.equal(commands.some(script => /\b(?:pnpm|npm|npx|yarn|corepack)\b/.test(script)), false);
-  assert.equal(commands.some(script => /\binstall\b/.test(script)), false);
+  assert.equal(
+    commands.some(script => /\b(?:pnpm|npm|npx|yarn|corepack)\b/.test(script)),
+    false
+  );
+  assert.equal(
+    commands.some(script => /\binstall\b/.test(script)),
+    false
+  );
   const nodeCommands = commands.flatMap(script => script.match(/\bnode\b/g) ?? []);
   assert.equal(nodeCommands.length, 1);
   const command = runs.find(script => script.includes('publish-pnpm-seed.mjs'));

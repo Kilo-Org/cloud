@@ -291,10 +291,7 @@ function runChecked(command, args, options) {
       if (code === 0) return resolveExit(stdout);
       const detail = stderr.trim().slice(0, 500);
       rejectExit(
-        seedError(
-          'completeness_failed',
-          `${command} exited ${code}${detail ? `: ${detail}` : ''}`
-        )
+        seedError('completeness_failed', `${command} exited ${code}${detail ? `: ${detail}` : ''}`)
       );
     });
   });
@@ -599,12 +596,11 @@ async function runValidateCli(values) {
 }
 
 async function runPublishCli(values) {
-  requireFlags(values, ['manifest', 'archive', 'bucket'], [
-    'manifest',
-    'archive',
-    'bucket',
-    'api-base',
-  ]);
+  requireFlags(
+    values,
+    ['manifest', 'archive', 'bucket'],
+    ['manifest', 'archive', 'bucket', 'api-base']
+  );
   const manifest = validatePnpmSeedManifest(
     JSON.parse(readFileSync(resolve(values.manifest), 'utf8'))
   );

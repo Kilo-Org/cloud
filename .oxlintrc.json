@@ -85,6 +85,10 @@
       "specifier": "./tools/oxlint/pagination-int/index.ts"
     },
     {
+      "name": "git-url-normalization",
+      "specifier": "./tools/oxlint/git-url-normalization/index.ts"
+    },
+    {
       "name": "guarded-request-json",
       "specifier": "./tools/oxlint/guarded-request-json/index.ts"
     }
@@ -789,6 +793,21 @@
       ],
       "rules": {
         "trpc-error-envelope/require-shape-aware-reader": "error"
+      }
+    },
+    {
+      // Git URL helpers parse clone URLs whose host and `.git` suffix may appear
+      // in any case. Keep suffix handling case-insensitive and lowercase hosts
+      // before comparing them with known git platform hosts.
+      "files": [
+        "packages/worker-utils/src/git-url.ts",
+        "packages/worker-utils/src/gitlab-url.ts",
+        "packages/worker-utils/src/normalize-git-url.ts",
+        "apps/web/src/components/cloud-agent-next/utils/git-utils.ts"
+      ],
+      "rules": {
+        "git-url-normalization/require-case-insensitive-git-suffix": "error",
+        "git-url-normalization/require-lowercase-git-host": "error"
       }
     },
     {

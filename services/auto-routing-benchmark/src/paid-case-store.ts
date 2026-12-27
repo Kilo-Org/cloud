@@ -4135,7 +4135,7 @@ function promoteCopiedRunResultStatement(
           SELECT 1 FROM case_results AS res
           WHERE res.run_id = ? AND res.model = rc.model AND res.variant = rc.variant
             AND res.case_id = rc.case_id AND res.rep = rc.rep
-            AND res.error IS NULL AND res.timed_out = 0 AND res.exit_code = 0
+            AND ${usableGradedResultSql('res')}
         )`
     )
     .bind(iso(input.now ?? Date.now()), input.requestId, input.runId);

@@ -273,17 +273,49 @@ export async function ensureClientProfile(
   return row;
 }
 
-/** One success rule for client cases: zero exit code, no timeout, and non-empty output. */
-export function clientCaseRan(row: {
+type ClientCaseSuccessInput = {
   exit_code: number | null;
   timed_out: boolean | number;
   output: string;
-}): boolean {
-  return row.exit_code === 0 && !row.timed_out && row.output.length > 0;
+};
+
+// One success rule for client cases: zero exit code, no timeout, and non-empty output.
+// Each field declares its value and SQL column once; both predicates are derived from the
+// same list so grading, upload guards, and read queries cannot drift apart.
+const CLIENT_CASE_SUCCESS_FIELDS = [
+  {
+    column: clientCaseResults.exit_code,
+    value: (row: ClientCaseSuccessInput) => row.exit_code,
+    expected: 0,
+    equals: true,
+  },
+  {
+    column: clientCaseResults.timed_out,
+    value: (row: ClientCaseSuccessInput) => Number(row.timed_out),
+    expected: 0,
+    equals: true,
+  },
+  {
+    column: clientCaseResults.output,
+    value: (row: ClientCaseSuccessInput) => row.output,
+    expected: '',
+    equals: false,
+  },
+] as const;
+
+export function clientCaseRan(row: ClientCaseSuccessInput): boolean {
+  return CLIENT_CASE_SUCCESS_FIELDS.every(field =>
+    field.equals ? field.value(row) === field.expected : field.value(row) !== field.expected
+  );
 }
 
-// SQL mirror of `clientCaseRan`, used by upload guards and read queries.
-const ranSuccessfully = sql`(${clientCaseResults.exit_code} IS NOT NULL AND ${clientCaseResults.exit_code} = 0 AND ${clientCaseResults.timed_out} = 0 AND ${clientCaseResults.output} <> '')`;
+export const clientCaseRanSql = sql`(${sql.join(
+  CLIENT_CASE_SUCCESS_FIELDS.map(
+    field =>
+      sql`(${field.column} IS NOT NULL AND ${field.column} ${field.equals ? sql`= ${field.expected}` : sql`<> ${field.expected}`})`
+  ),
+  sql` AND `
+)})`;
 
 export async function getClientCase(
   db: D1Database,
@@ -297,7 +329,7 @@ export async function getClientCase(
   const [row] = await drizzle(db)
     .select({
       score: clientCaseResults.score,
-      ran: sql`${ranSuccessfully}`.mapWith(Boolean),
+      ran: sql`${clientCaseRanSql}`.mapWith(Boolean),
       revision: clientCaseResults.revision,
       pendingGraderUsage: clientCaseResults.pending_grader_usage,
     })
@@ -359,7 +391,7 @@ export async function saveClientCaseResult(
           uploaded_at: row.uploaded_at,
           revision: sql`excluded.revision`,
         },
-        setWhere: not(ranSuccessfully),
+        setWhere: not(clientCaseRanSql),
       })
       .returning({ revision: clientCaseResults.revision }),
   ]);
@@ -557,7 +589,7 @@ export async function listClientCaseKeys(
       .where(
         and(
           inArray(clientCaseResults.profile_id, profileIds.slice(offset, offset + ID_BATCH_SIZE)),
-          ranSuccessfully
+          clientCaseRanSql
         )
       );
     for (const row of rows) {
@@ -595,7 +627,7 @@ async function listGradedClientCases(
           duration_ms: clientCaseResults.duration_ms,
           exit_code: clientCaseResults.exit_code,
           timed_out: clientCaseResults.timed_out,
-          ran: sql`${ranSuccessfully}`.mapWith(Boolean),
+          ran: sql`${clientCaseRanSql}`.mapWith(Boolean),
           score: clientCaseResults.score,
           grader_cost_usd: clientCaseResults.grader_cost_usd,
           uploaded_at: clientCaseResults.uploaded_at,

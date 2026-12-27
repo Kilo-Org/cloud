@@ -7,12 +7,13 @@ import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import { benchmarkProfiles, type caseResults, profileAttemptHistory } from './db-schema';
+import { isUsableGradedResult, usableGradedResultSql } from './case-reuse-predicates';
+import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   profileFailureAssignments,
   profileFailureResetAssignments,
   type ProfileFailure,
 } from './profile-failure';
-import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import { variantToStorage } from './reasoning-effort';
 
 /**
@@ -76,7 +77,7 @@ export type CaseResultRow = typeof caseResults.$inferSelect;
 export function isValidNewCaseResult(
   row: Pick<CaseResultRow, 'error' | 'timed_out' | 'exit_code'>
 ) {
-  return row.error === null && row.timed_out === 0 && row.exit_code === 0;
+  return isUsableGradedResult(row);
 }
 
 /** `case_results` identity beyond `run_id`: one measured slot of one pair. */
@@ -108,7 +109,7 @@ const COPIED_COLUMNS_MATCH_SQL = COPIED_CASE_RESULT_COLUMNS.map(
 export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MATERIALIZED (
     SELECT DISTINCT model, variant
     FROM case_results
-    WHERE run_id = ? AND error IS NULL AND timed_out = 0 AND exit_code = 0
+    WHERE case_results.run_id = ? AND ${usableGradedResultSql('case_results')}
   )
   SELECT DISTINCT curr.model, curr.variant, curr.case_id, curr.rep
   FROM benchmark_runs AS prev_run
@@ -125,17 +126,13 @@ export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MA
     AND prev.run_id = prev_run.id
     AND prev.model = pair.model
     AND prev.variant = pair.variant
-    AND prev.error IS NULL
-    AND prev.timed_out = 0
-    AND prev.exit_code = 0
+    AND ${usableGradedResultSql('prev')}
     AND curr.run_id = ?
     AND curr.model = prev.model
     AND curr.variant = prev.variant
     AND curr.case_id = prev.case_id
     AND curr.rep = prev.rep
-    AND curr.error IS NULL
-    AND curr.timed_out = 0
-    AND curr.exit_code = 0
+    AND ${usableGradedResultSql('curr')}
     AND ${COPIED_COLUMNS_MATCH_SQL}`;
 
 /** Dedup key of one measured slot; matches the projection of the slots statement. */

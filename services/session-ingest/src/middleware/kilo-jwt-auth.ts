@@ -2,10 +2,7 @@ import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-a
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
-import {
-  NON_INTERACTIVE_LEGACY_TOKEN_SOURCES,
-  readVerifiedControlTokenSsoOrganizationId,
-} from '@kilocode/worker-utils/kilo-token-policy';
+import { readVerifiedControlTokenSsoOrganizationId } from '@kilocode/worker-utils/kilo-token-policy';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   SESSION_INGEST_AUDIENCE,
@@ -31,6 +28,7 @@ import {
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
+  isInteractiveLegacyCredential,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -303,34 +301,6 @@ function readLegacyRuntimeAdmissionSource(value: unknown): 'user' | 'automation'
   if (typeof value !== 'object' || value === null || !('source' in value)) return undefined;
   const { source } = value as { source?: unknown };
   return source === 'user' || source === 'automation' ? source : undefined;
-}
-
-/**
- * Whether a verified legacy Kilo credential represents an interactive user rather than a
- * service, automation or delegated workload. Only those credentials follow the organization's
- * live SSO policy; every other credential carries its own admission.
- */
-function isInteractiveLegacyCredential(params: {
-  deletionAudience: boolean;
-  botId: unknown;
-  cloudAgentAuthority: unknown;
-  claims: JWTPayload;
-}): boolean {
-  if (params.deletionAudience) return false;
-  if (params.botId !== undefined || params.cloudAgentAuthority !== undefined) return false;
-  if (params.claims.internalApiUse === true) return false;
-  if (typeof params.claims.tokenPurpose === 'string') {
-    return (
-      params.claims.tokenPurpose === 'human-api' || params.claims.tokenPurpose === 'device-access'
-    );
-  }
-  const runtimeAdmissionSource = readLegacyRuntimeAdmissionSource(params.claims.runtimeAdmission);
-  if (runtimeAdmissionSource === 'automation') return false;
-  if (runtimeAdmissionSource === 'user') return true;
-  if (typeof params.claims.tokenSource === 'string') {
-    return !NON_INTERACTIVE_LEGACY_TOKEN_SOURCES.has(params.claims.tokenSource);
-  }
-  return true;
 }
 
 export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
@@ -850,7 +820,10 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     deletionAudience,
     botId: auth.botId,
     cloudAgentAuthority: auth.cloudAgentAuthority,
-    claims,
+    internalApiUse: claims.internalApiUse,
+    tokenPurpose: typeof claims.tokenPurpose === 'string' ? claims.tokenPurpose : undefined,
+    runtimeAdmissionSource: readLegacyRuntimeAdmissionSource(claims.runtimeAdmission),
+    tokenSource: typeof claims.tokenSource === 'string' ? claims.tokenSource : undefined,
   });
   const legacySsoOrganizationId = readVerifiedControlTokenSsoOrganizationId(
     claims,

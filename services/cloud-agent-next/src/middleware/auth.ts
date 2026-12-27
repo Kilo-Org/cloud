@@ -6,7 +6,6 @@ import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { NON_INTERACTIVE_LEGACY_TOKEN_SOURCES } from '@kilocode/worker-utils/kilo-token-policy';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
@@ -15,6 +14,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   ORGANIZATION_ID_HEADER,
   UTS_AUTOMATION_REQUEST_HEADER,
+  isInteractiveLegacyCredential,
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
@@ -398,27 +398,6 @@ function interactiveSessionSso(
     ...interactiveOrganizationSsoProof(claims),
     ...(admittedOrganizationId !== null && { admittedOrganizationId }),
   };
-}
-
-/**
- * Whether a verified legacy Kilo credential represents an interactive user rather than a
- * service, automation or delegated workload. Only those credentials follow the organization's
- * live SSO policy; every other credential carries its own admission.
- */
-function isInteractiveLegacyCredential(
-  result: Extract<Awaited<ReturnType<typeof validateKiloToken>>, { success: true }>
-): boolean {
-  if (result.botId !== undefined || result.cloudAgentAuthority !== undefined) return false;
-  if (result.internalApiUse === true) return false;
-  if (result.tokenPurpose !== undefined) {
-    return result.tokenPurpose === 'human-api' || result.tokenPurpose === 'device-access';
-  }
-  if (result.runtimeAdmissionSource === 'automation') return false;
-  if (result.runtimeAdmissionSource === 'user') return true;
-  if (result.tokenSource !== undefined) {
-    return !NON_INTERACTIVE_LEGACY_TOKEN_SOURCES.has(result.tokenSource);
-  }
-  return true;
 }
 
 type CloudAgentGateRoute = Parameters<typeof cloudAgentGate.decide>[2];

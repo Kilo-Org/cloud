@@ -282,3 +282,26 @@ describe('findAllGitPlatformUrls', () => {
     ]);
   });
 });
+
+describe('mixed-case git URLs', () => {
+  test('extractRepoFromGitUrl parses mixed-case hosts and .GIT suffixes', () => {
+    expect(extractRepoFromGitUrl('https://GitHub.com/Org/Repo.GIT')).toBe('Org/Repo');
+    expect(extractRepoFromGitUrl('git@GitHub.com:Org/Repo.GIT')).toBe('Org/Repo');
+    expect(extractRepoFromGitUrl('ssh://git@GitHub.com/Org/Repo.GIT')).toBe('Org/Repo');
+    expect(extractRepoFromGitUrl('https://GitLab.com/Group/Project.GIT')).toBe('Group/Project');
+  });
+
+  test('buildRepoBrowseUrl normalizes mixed-case hosts and .GIT suffixes', () => {
+    expect(buildRepoBrowseUrl('https://GitHub.com/Org/Repo.GIT')).toBe(
+      'https://github.com/Org/Repo'
+    );
+    expect(buildRepoBrowseUrl('git@GitHub.com:Org/Repo.GIT')).toBe('https://github.com/Org/Repo');
+  });
+
+  test('detectGitPlatform detects mixed-case hosts', () => {
+    expect(detectGitPlatform('git@GitHub.com:Org/Repo.GIT')).toBe('github');
+    expect(detectGitPlatform('https://GitHub.com/Org/Repo.GIT')).toBe('github');
+    expect(detectGitPlatform('https://GitLab.com/Group/Project.GIT')).toBe('gitlab');
+    expect(detectGitPlatform('https://BitBucket.org/Workspace/Repo.GIT')).toBe('bitbucket');
+  });
+});

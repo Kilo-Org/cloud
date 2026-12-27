@@ -397,16 +397,50 @@ export type BrokerProofEnv = {
   STS_BROKER_CALLER_HMAC_KEY?: string;
 };
 
+export const BROKER_PROOF_CONFIG_ERROR_CODES = [
+  'BROKER_PROOF_KEY_MISSING',
+  'BROKER_PROOF_KEY_MALFORMED',
+  'BROKER_PROOF_CALLER_INVALID',
+  'BROKER_PROOF_ENVIRONMENT_INVALID',
+] as const;
+export type BrokerProofConfigErrorCode = (typeof BROKER_PROOF_CONFIG_ERROR_CODES)[number];
+
+export const BROKER_PROOF_CONFIG_ERROR_MESSAGES: Readonly<
+  Record<BrokerProofConfigErrorCode, string>
+> = {
+  BROKER_PROOF_KEY_MISSING: `${BROKER_CALLER_KEY_ENV} is missing`,
+  BROKER_PROOF_KEY_MALFORMED: `${BROKER_CALLER_KEY_ENV} is malformed`,
+  BROKER_PROOF_CALLER_INVALID: 'broker proof caller is not a workload name',
+  BROKER_PROOF_ENVIRONMENT_INVALID: 'broker proof environment is not an STS environment',
+};
+
+const BROKER_PROOF_CONFIG_ERROR_BRAND = Symbol.for('kilocode.sts.BrokerProofConfigError');
+
+export class BrokerProofConfigError extends Error {
+  readonly [BROKER_PROOF_CONFIG_ERROR_BRAND] = true;
+  readonly code: BrokerProofConfigErrorCode;
+
+  constructor(code: BrokerProofConfigErrorCode) {
+    super(BROKER_PROOF_CONFIG_ERROR_MESSAGES[code]);
+    this.name = 'BrokerProofConfigError';
+    this.code = code;
+  }
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return typeof value === 'object' && value !== null && BROKER_PROOF_CONFIG_ERROR_BRAND in value;
+  }
+}
+
 /** Validates caller-side proof settings at client construction; throws without naming the key. */
 export function validateBrokerProofOptions(options: BrokerProofOptions): BrokerProofOptions {
   if (!BrokerCallerKeySchema.safeParse(options.key).success) {
-    throw new Error(`${BROKER_CALLER_KEY_ENV} is malformed`);
+    throw new BrokerProofConfigError('BROKER_PROOF_KEY_MALFORMED');
   }
   if (!WorkloadNameSchema.safeParse(options.caller).success) {
-    throw new Error('broker proof caller is not a workload name');
+    throw new BrokerProofConfigError('BROKER_PROOF_CALLER_INVALID');
   }
   if (!StsEnvironmentSchema.safeParse(options.environment).success) {
-    throw new Error('broker proof environment is not an STS environment');
+    throw new BrokerProofConfigError('BROKER_PROOF_ENVIRONMENT_INVALID');
   }
   return options;
 }
@@ -421,7 +455,7 @@ export function brokerProofFromEnv(
   environment: StsEnvironment
 ): BrokerProofOptions {
   const key = env.STS_BROKER_CALLER_HMAC_KEY;
-  if (key === undefined || key === '') throw new Error(`${BROKER_CALLER_KEY_ENV} is missing`);
+  if (key === undefined || key === '') throw new BrokerProofConfigError('BROKER_PROOF_KEY_MISSING');
   return validateBrokerProofOptions({ key, caller, environment });
 }
 

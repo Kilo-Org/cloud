@@ -1,4 +1,5 @@
 import type { AutoRouter } from '@kilocode/auto-routing-contracts';
+import { usableGradedResultSql } from './case-reuse-predicates';
 import { COPIED_CASE_RESULT_COLUMNS } from './profile-failure-history';
 import { PROFILE_FAILURE_BUDGET } from './profile-failure';
 
@@ -75,7 +76,7 @@ FROM (
            SELECT COUNT(*) FROM case_results AS cur
            WHERE cur.run_id = run.id AND cur.model = run_model.model
              AND cur.variant = run_model.variant
-             AND cur.error IS NULL AND cur.timed_out = 0 AND cur.exit_code = 0
+             AND ${usableGradedResultSql('cur')}
              AND NOT EXISTS (
                SELECT 1 FROM case_results AS prior
                JOIN benchmark_runs AS prior_run ON prior_run.id = prior.run_id

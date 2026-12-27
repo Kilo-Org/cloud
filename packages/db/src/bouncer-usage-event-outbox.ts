@@ -193,6 +193,7 @@ export async function markBouncerUsageEventRetry(
       outboxRetrySet(
         bouncer_usage_event_outbox,
         {
+          maxAttempts: BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS,
           initialBackoffMs: BOUNCER_USAGE_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
           maxBackoffMs: BOUNCER_USAGE_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS,
         },

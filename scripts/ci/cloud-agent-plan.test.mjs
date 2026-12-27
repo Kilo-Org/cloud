@@ -317,6 +317,43 @@ function cliEnv(overrides = {}) {
   return env;
 }
 
+test('Cloud Agent planner command line rejects unknown event and missing next-changed flag', () => {
+  for (const eventName of [undefined, '', 'schedule', 'PULL_REQUEST']) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv({ GITHUB_EVENT_NAME: eventName }),
+    });
+    assert.notEqual(result.status, 0, `event ${String(eventName)}`);
+    assert.match(result.stderr, /GITHUB_EVENT_NAME/, `event ${String(eventName)}`);
+  }
+  for (const eventName of ['pull_request', 'merge_group', 'push']) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv({ GITHUB_EVENT_NAME: eventName }),
+    });
+    assert.equal(result.status, 0, eventName);
+  }
+  for (const value of [undefined, '', 'yes', 'TRUE']) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv({ CLOUD_AGENT_NEXT_CHANGED: value }),
+    });
+    assert.notEqual(result.status, 0, `next changed ${String(value)}`);
+    assert.match(result.stderr, /CLOUD_AGENT_NEXT_CHANGED/, `next changed ${String(value)}`);
+  }
+  for (const value of ['true', 'false']) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv({ CLOUD_AGENT_NEXT_CHANGED: value }),
+    });
+    assert.equal(result.status, 0, `next changed ${value}`);
+  }
+});
+
 test('Cloud Agent planner command line fails closed on invalid own flag and affected JSON', () => {
   for (const value of [undefined, '', 'TRUE', 'yes', '1', ' true ']) {
     const result = spawnSync(process.execPath, [plannerScript], {
@@ -360,6 +397,7 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
   );
   const plannerStep = workflow.jobs.changes.steps.find(step => step.id === 'cloud_agent');
   assert.ok(plannerStep, 'planner step exists');
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
   const resolveExpression = (expression, { filters, affected, labels }) => {
     const filterMatch = /^\$\{\{\s*steps\.filters\.outputs\.([a-z0-9_]+)\s*\}\}$/.exec(expression);
     if (filterMatch) {
@@ -435,50 +473,61 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
       expectedFromTestOnly: true,
     },
   ];
-  for (const {
-    eventName,
-    changedFiles,
-    affected,
-    labels = [],
-    expectedParts,
-    expectedFiles,
-    expectedFromTestOnly = false,
-  } of cases) {
-    const filters = evaluateFilters({ changedFiles, baseValid: true, eventName });
-    const env = { ...process.env };
-    for (const key of [
-      'CLOUD_AGENT_OWN',
-      'CLOUD_AGENT_NEXT_CHANGED',
-      'CLOUD_AGENT_TARGETED_PARTS',
-      'CLOUD_AGENT_TARGETED_FILES',
-      'CLOUD_AGENT_LABELS',
-      'AFFECTED',
-    ]) {
-      delete env[key];
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-planner-'));
+  try {
+    let run = 0;
+    for (const {
+      eventName,
+      changedFiles,
+      affected,
+      labels = [],
+      expectedParts,
+      expectedFiles,
+      expectedFromTestOnly = false,
+    } of cases) {
+      const filters = evaluateFilters({ changedFiles, baseValid: true, eventName });
+      const env = { ...process.env };
+      for (const key of [
+        'CLOUD_AGENT_OWN',
+        'CLOUD_AGENT_NEXT_CHANGED',
+        'CLOUD_AGENT_TARGETED_PARTS',
+        'CLOUD_AGENT_TARGETED_FILES',
+        'CLOUD_AGENT_LABELS',
+        'AFFECTED',
+      ]) {
+        delete env[key];
+      }
+      for (const [key, expression] of Object.entries(plannerStep.env)) {
+        env[key] = resolveExpression(expression, { filters, affected, labels });
+      }
+      env.GITHUB_EVENT_NAME = eventName;
+      run += 1;
+      const outputFile = join(root, `output-${run}`);
+      writeFileSync(outputFile, '');
+      env.GITHUB_OUTPUT = outputFile;
+      const result = spawnSync('bash', ['-c', plannerStep.run], {
+        cwd: repoRoot,
+        input: '',
+        encoding: 'utf8',
+        env,
+      });
+      const label = `${eventName} ${changedFiles[0]}`;
+      assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+      const outputs = Object.fromEntries(
+        readFileSync(outputFile, 'utf8')
+          .trim()
+          .split('\n')
+          .map(line => {
+            const index = line.indexOf('=');
+            return [line.slice(0, index), line.slice(index + 1)];
+          })
+      );
+      assert.deepEqual(JSON.parse(outputs.parts), expectedParts, label);
+      assert.deepEqual(JSON.parse(outputs.targeted_files), expectedFiles ?? [], label);
+      assert.equal(outputs.targeted_from_test_only, String(expectedFromTestOnly), label);
     }
-    for (const [key, expression] of Object.entries(plannerStep.env)) {
-      env[key] = resolveExpression(expression, { filters, affected, labels });
-    }
-    env.GITHUB_EVENT_NAME = eventName;
-    const result = spawnSync(process.execPath, [plannerScript], {
-      input: JSON.stringify(affected),
-      encoding: 'utf8',
-      env,
-    });
-    const label = `${eventName} ${changedFiles[0]}`;
-    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
-    const outputs = Object.fromEntries(
-      result.stdout
-        .trim()
-        .split('\n')
-        .map(line => {
-          const index = line.indexOf('=');
-          return [line.slice(0, index), line.slice(index + 1)];
-        })
-    );
-    assert.deepEqual(JSON.parse(outputs.parts), expectedParts, label);
-    assert.deepEqual(JSON.parse(outputs.targeted_files), expectedFiles ?? [], label);
-    assert.equal(outputs.targeted_from_test_only, String(expectedFromTestOnly), label);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -534,7 +583,6 @@ test('ci:full label falls back to event labels when the lookup fails', () => {
   const step = workflow.jobs.changes.steps.find(candidate => candidate.id === 'pr_labels');
   assert.ok(step, 'pull request label step exists');
   assert.equal(step.if, "github.event_name == 'pull_request'");
-  assert.equal(workflow.jobs.changes.permissions.issues, 'read');
   assert.ok(!String(workflow.on.pull_request?.types ?? '').includes('labeled'));
 
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-labels-'));
@@ -546,13 +594,23 @@ test('ci:full label falls back to event labels when the lookup fails', () => {
       join(bin, 'curl'),
       `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> ${JSON.stringify(calls)}
-printf '%s' "$FAKE_CURL_BODY"
-exit "\${FAKE_CURL_STATUS:-0}"
+out=""
+want=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2;;
+    -w) want="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+if [ -n "$out" ]; then printf '%s' "$FAKE_CURL_BODY" > "$out"; fi
+if [ -n "$want" ]; then printf '%s' "\${FAKE_CURL_HTTP_STATUS:-000}"; fi
+exit "\${FAKE_CURL_EXIT:-0}"
 `
     );
     chmodSync(join(bin, 'curl'), 0o755);
     let run = 0;
-    const runStep = ({ body = '[]', status = 0, eventLabels = [] }) => {
+    const runStep = ({ body = '[]', httpStatus = 200, exitCode = 0, eventLabels = [] }) => {
       run += 1;
       writeFileSync(calls, '');
       const outputFile = join(root, `output-${run}`);
@@ -568,7 +626,8 @@ exit "\${FAKE_CURL_STATUS:-0}"
           EVENT_LABELS: JSON.stringify(eventLabels),
           GITHUB_OUTPUT: outputFile,
           FAKE_CURL_BODY: body,
-          FAKE_CURL_STATUS: String(status),
+          FAKE_CURL_HTTP_STATUS: String(httpStatus),
+          FAKE_CURL_EXIT: String(exitCode),
         },
       });
       const output = readFileSync(outputFile, 'utf8');
@@ -576,49 +635,73 @@ exit "\${FAKE_CURL_STATUS:-0}"
       const callLines = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean);
       return {
         status: result.status,
+        stdout: result.stdout,
         stderr: result.stderr,
         labels: match ? JSON.parse(match[1]) : null,
         calls: callLines,
       };
     };
 
+    const assertOneSourceLine = (result, expected) => {
+      const lines = result.stdout.trim().split('\n');
+      assert.equal(lines.length, 1, result.stdout);
+      assert.equal(lines[0], expected);
+      assert.ok(!result.stdout.includes('test-token'));
+      assert.ok(!result.stderr.includes('test-token'));
+    };
+
     const live = runStep({
       body: JSON.stringify([{ name: 'ci:full' }, { name: 'bug' }]),
+      httpStatus: 200,
       eventLabels: [{ name: 'other' }],
     });
     assert.equal(live.status, 0);
     assert.deepEqual(live.labels, ['ci:full', 'bug']);
     assert.equal(live.calls.length, 1);
     assert.match(live.calls[0], /\/repos\/Kilo-Org\/cloud\/issues\/42\/labels/);
+    assertOneSourceLine(live, 'labels: api');
+    assert.ok(!live.stdout.includes('bug'));
 
     const failed = runStep({
-      status: 22,
+      httpStatus: 403,
       eventLabels: [{ name: 'ci:full' }],
     });
     assert.equal(failed.status, 0);
     assert.deepEqual(failed.labels, ['ci:full']);
+    assertOneSourceLine(failed, 'labels: event payload (api status 403)');
 
     const malformed = runStep({
       body: 'not-json',
+      httpStatus: 200,
       eventLabels: [{ name: 'other' }],
     });
     assert.equal(malformed.status, 0);
     assert.deepEqual(malformed.labels, ['other']);
+    assertOneSourceLine(malformed, 'labels: event payload (api status 200 invalid response)');
 
     const wrongShape = runStep({
       body: JSON.stringify({ message: 'forbidden' }),
+      httpStatus: 200,
       eventLabels: [{ name: 'ci:full' }],
     });
     assert.equal(wrongShape.status, 0);
     assert.deepEqual(wrongShape.labels, ['ci:full']);
+    assertOneSourceLine(wrongShape, 'labels: event payload (api status 200 invalid response)');
+    assert.ok(!wrongShape.stdout.includes('forbidden'));
 
-    const empty = runStep({ status: 22, eventLabels: [] });
+    const empty = runStep({ httpStatus: '000', exitCode: 7, eventLabels: [] });
     assert.equal(empty.status, 0);
     assert.deepEqual(empty.labels, []);
+    assertOneSourceLine(empty, 'labels: event payload (api status 000)');
 
-    const authoritativeEmpty = runStep({ body: '[]', eventLabels: [{ name: 'ci:full' }] });
+    const authoritativeEmpty = runStep({
+      body: '[]',
+      httpStatus: 200,
+      eventLabels: [{ name: 'ci:full' }],
+    });
     assert.equal(authoritativeEmpty.status, 0);
     assert.deepEqual(authoritativeEmpty.labels, []);
+    assertOneSourceLine(authoritativeEmpty, 'labels: api');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

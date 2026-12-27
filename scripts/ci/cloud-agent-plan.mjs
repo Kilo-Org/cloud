@@ -158,20 +158,38 @@ function parseLabels(value) {
   return parseArray(value).filter(label => typeof label === 'string');
 }
 
+const SUPPORTED_EVENTS = new Set(['pull_request', 'merge_group', 'push']);
+
+function requireLiteralBoolean(name, value) {
+  if (value !== 'true' && value !== 'false') {
+    throw new Error(
+      `${name} must be "true" or "false"; got ${
+        value === undefined ? 'absent' : JSON.stringify(value)
+      }`
+    );
+  }
+  return value === 'true';
+}
+
 if (import.meta.main) {
   try {
-    const ownValue = process.env.CLOUD_AGENT_OWN;
-    if (ownValue !== 'true' && ownValue !== 'false') {
+    const own = requireLiteralBoolean('CLOUD_AGENT_OWN', process.env.CLOUD_AGENT_OWN);
+    const changed = requireLiteralBoolean(
+      'CLOUD_AGENT_NEXT_CHANGED',
+      process.env.CLOUD_AGENT_NEXT_CHANGED
+    );
+    const eventName = process.env.GITHUB_EVENT_NAME;
+    if (typeof eventName !== 'string' || !SUPPORTED_EVENTS.has(eventName)) {
       throw new Error(
-        `CLOUD_AGENT_OWN must be "true" or "false"; got ${
-          ownValue === undefined ? 'absent' : JSON.stringify(ownValue)
+        `GITHUB_EVENT_NAME must be one of "pull_request", "merge_group", or "push"; got ${
+          eventName === undefined ? 'absent' : JSON.stringify(eventName)
         }`
       );
     }
     const plan = planCloudAgentParts({
-      eventName: process.env.GITHUB_EVENT_NAME ?? '',
-      own: ownValue === 'true',
-      changed: process.env.CLOUD_AGENT_NEXT_CHANGED === 'true',
+      eventName,
+      own,
+      changed,
       targetedParts: parseArray(process.env.CLOUD_AGENT_TARGETED_PARTS),
       targetedFiles: parseArray(process.env.CLOUD_AGENT_TARGETED_FILES),
       affected: readStdinJson(),

@@ -27,7 +27,6 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-      issues: read
     outputs:
       main_reused: ${{ steps.main_reuse.outputs.reused }}
       browser_acl: ${{ steps.filters.outputs.browser_acl }}
@@ -374,15 +373,24 @@ jobs:
           EVENT_LABELS: ${{ toJSON(github.event.pull_request.labels) }}
         run: |
           set -uo pipefail
-          labels='[]'
-          if response=$(curl -fsSL --max-time 10 -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -H "User-Agent: kilo-ci" "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/labels?per_page=100" 2>/dev/null); then
-            labels=$(jq -ce 'if type != "array" then error("not-array") else [.[] | .name | select(type == "string")] end' <<< "$response" 2>/dev/null) || labels=''
-          else
-            labels=''
+          body_file=$(mktemp)
+          status=$(curl -sS -L --max-time 10 -o "$body_file" -w '%{http_code}' -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -H "User-Agent: kilo-ci" "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/labels?per_page=100" 2>/dev/null || true)
+          status="${status:-000}"
+          labels=''
+          source="event payload (api status ${status})"
+          if [ "$status" = "200" ]; then
+            labels=$(jq -ce 'if type != "array" then error("not-array") else [.[] | .name | select(type == "string")] end' "$body_file" 2>/dev/null) || labels=''
+            if [ -n "$labels" ]; then
+              source='api'
+            else
+              source='event payload (api status 200 invalid response)'
+            fi
           fi
+          rm -f "$body_file"
           if [ -z "$labels" ]; then
             labels=$(jq -ce 'if type != "array" then error("not-array") else [.[] | .name | select(type == "string")] end' <<< "${EVENT_LABELS:-[]}" 2>/dev/null) || labels='[]'
           fi
+          echo "labels: ${source}"
           echo "labels=${labels}" >> "$GITHUB_OUTPUT"
 
       # Pull requests select Cloud Agent only for own-file changes unless the

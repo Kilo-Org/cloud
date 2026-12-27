@@ -167,7 +167,6 @@ function validate(root, mobile) {
     contents: 'read',
     actions: 'read',
     'pull-requests': 'read',
-    issues: 'read',
   });
   assert.deepEqual(mobile.permissions, { contents: 'read' });
   assert.ok('workflow_call' in mobile.on, 'mobile release caller must remain enabled');

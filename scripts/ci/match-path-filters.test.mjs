@@ -122,6 +122,13 @@ test('web-test from test_only files requires a Jest test under apps/web', () => 
   assert.equal(
     webTestFromTestOnly({
       test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/ai-attribution/test-admin-attributions.test.ts'],
+    }),
+    'true'
+  );
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
       test_only_files: ['apps/web/src/scripts/managed-indexing/smoke.test.ts'],
     }),
     'true'

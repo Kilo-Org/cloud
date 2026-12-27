@@ -508,6 +508,12 @@ describe('embed-catalog bare-checkout runtime', () => {
       const here = dirname(fileURLToPath(import.meta.url));
       cpSync(join(here, '../scripts/embed-catalog.ts'), scriptPath);
       cpSync(join(here, '../src/embedding.ts'), join(srcDir, 'embedding.ts'));
+      const contractsDir = join(root, 'packages', 'uts-contracts', 'src');
+      mkdirSync(contractsDir, { recursive: true });
+      cpSync(
+        join(here, '../../../packages/uts-contracts/src/mcp-catalog-row.ts'),
+        join(contractsDir, 'mcp-catalog-row.ts')
+      );
 
       const output = execFileSync(
         process.execPath,

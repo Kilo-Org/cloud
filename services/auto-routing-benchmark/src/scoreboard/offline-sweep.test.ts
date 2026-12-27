@@ -5,10 +5,25 @@ import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { taxonomyRouteKey } from '@kilocode/auto-routing-contracts';
-import { DECIDER_CASES } from '../datasets/decider-cases';
+import { DECIDER_CLI_TIMEOUT_MS } from '../cli-runner';
+import { DECIDER_CASES, type DeciderCase } from '../datasets/decider-cases';
+import type * as SweepModule from './sweep';
 import { runOfflineSweep } from './offline-sweep';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { caseSplitForId, selectSweepCases, summarizeSweep } from './sweep';
+
+const sweepCasesOverride = vi.hoisted(() => ({
+  cases: null as ReadonlyArray<DeciderCase> | null,
+}));
+
+vi.mock('./sweep', async importOriginal => {
+  const actual = await importOriginal<typeof SweepModule>();
+  return {
+    ...actual,
+    selectSweepCases: (...args: Parameters<typeof actual.selectSweepCases>) =>
+      sweepCasesOverride.cases ?? actual.selectSweepCases(...args),
+  };
+});
 
 function requestUrl(input: unknown): string {
   if (typeof input === 'string') return input;
@@ -224,7 +239,9 @@ it('sends the configured control token on agentic container runs', async () => {
     );
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [] }));
+      .mockResolvedValue(
+        Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+      );
     try {
       await runOfflineSweep(
         [
@@ -248,6 +265,7 @@ it('sends the configured control token on agentic container runs', async () => {
           OPENROUTER_API_KEY: 'fixture-key',
           KILO_TOKEN: 'fixture-token',
           KILO_CLI_API_URL: 'https://api.example.test',
+          KILO_ORG_ID: 'fixture-org',
           KILO_BENCHMARK_CONTROL_TOKEN: 'fixture-control-token',
         }
       );
@@ -261,6 +279,12 @@ it('sends the configured control token on agentic container runs', async () => {
       expect(init.headers).toMatchObject({
         'Content-Type': 'application/json',
         'x-kilo-benchmark-control-token': 'fixture-control-token',
+      });
+      expect(JSON.parse(init.body as string)).toMatchObject({
+        model: pair.model,
+        orgId: 'fixture-org',
+        timeoutMs: DECIDER_CLI_TIMEOUT_MS,
+        variant: pair.variant,
       });
     } finally {
       fetchSpy.mockRestore();
@@ -613,6 +637,71 @@ it('loads live catalogs through the shared platform catalog fetcher', async () =
       );
       expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     } finally {
+      fetchSpy.mockRestore();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('materializes long-context snapshots in agentic sweep requests', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sweep-long-context-'));
+  const benchCase: DeciderCase = {
+    id: 'long-agentic-snapshot',
+    taskType: 'agentic_execution',
+    subtaskType: 'tool_usage',
+    systemPrompt: 'Fixture system prompt.',
+    userPrompt: 'Answer with the fixture value.',
+    longContext: { generator: 'repo-v1', seed: 7, targetTokens: 1000 },
+    check: { kind: 'exact', value: '42' },
+  };
+  sweepCasesOverride.cases = [benchCase];
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+      );
+    try {
+      await runOfflineSweep(
+        [
+          '--pairs',
+          join(directory, 'pairs.json'),
+          '--catalog',
+          join(directory, 'catalog.json'),
+          '--container-url',
+          'https://container.example.test',
+          '--reps',
+          '1',
+          '--max-usd',
+          '100',
+          '--out',
+          join(directory, 'out.json'),
+        ],
+        {
+          ...process.env,
+          OPENROUTER_API_KEY: 'fixture-key',
+          KILO_TOKEN: 'fixture-token',
+          KILO_CLI_API_URL: 'https://api.example.test',
+          KILO_BENCHMARK_CONTROL_TOKEN: 'fixture-control-token',
+        }
+      );
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      const [, init] = fetchSpy.mock.calls[0];
+      if (!init) throw new Error('expected container request options');
+      const body = JSON.parse(init.body as string);
+      expect(body.prompt).toContain('BEGIN WORKSPACE SNAPSHOT');
+      expect(body.prompt).toContain('END WORKSPACE SNAPSHOT');
+      expect(body.prompt).toContain('Answer with the fixture value.');
+      expect(body.prompt.length).toBeGreaterThan(benchCase.userPrompt.length * 10);
+    } finally {
+      sweepCasesOverride.cases = null;
       fetchSpy.mockRestore();
     }
   } finally {

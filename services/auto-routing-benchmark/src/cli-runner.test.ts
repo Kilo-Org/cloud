@@ -268,6 +268,33 @@ describe('runDeciderCaseViaCli', () => {
     await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
   });
 
+  it('preserves response fields through the shared /run contract', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({
+        exitCode: 0,
+        durationMs: 10,
+        stdoutLines: [],
+        stderrTail: '',
+        inferenceAttempted: true,
+        stop: { reason: 'infra_unavailable', status: 503 },
+      })
+    );
+    const { env } = createEnv(fetch);
+
+    const result = await runDeciderCaseViaCli(env, {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.test',
+    });
+
+    expect(result).toMatchObject({
+      inferenceAttempted: true,
+      stop: { reason: 'infra_unavailable', status: 503 },
+    });
+  });
+
   it('containerRunBody resolves legacy reasoningEffort when variant is absent', () => {
     expect(
       containerRunBody({

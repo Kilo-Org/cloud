@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { isPublicJwk } from '@kilocode/sts-contracts';
 import {
   googleEmailIsAuthoritative,
   preferredProfileDisplayName,
@@ -438,7 +439,6 @@ function cacheDerivedKeySet(
   derivedKeySets.set(key, { generation, fetchedAt, keySet });
 }
 
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
 const ProviderJwkSchema = z
   .looseObject({
     kty: z.string().min(1),
@@ -452,10 +452,7 @@ const ProviderJwkSchema = z
     x: z.string().min(1).optional(),
     y: z.string().min(1).optional(),
   })
-  .refine(
-    key => PRIVATE_JWK_MEMBERS.every(member => !(member in key)),
-    'JWKS must not contain private or symmetric key material'
-  );
+  .refine(key => isPublicJwk(key), 'JWKS must not contain private or symmetric key material');
 
 function signingAlgorithmOf(
   key: z.infer<typeof ProviderJwkSchema>,

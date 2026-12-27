@@ -6,6 +6,10 @@
  */
 
 export {
+  BASE64URL_32_PATTERN,
+  BASE64URL_48_PATTERN,
+  Base64Url32Schema,
+  Base64Url48Schema,
   BotKeyLookupResultSchema,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
@@ -15,7 +19,9 @@ export {
   FeedListHashSchema,
   KeySetAgesSchema,
   PatLookupResultSchema,
+  PRIVATE_JWK_MEMBERS,
   RevocationListWireShape,
+  isPublicJwk,
   orgMembershipRevocationKey,
   parseIncompleteSignersHeader,
   patRecordScopes,

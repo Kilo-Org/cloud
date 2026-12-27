@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPublicJwk } from '@kilocode/sts-contracts';
 import { UTS_GRANT_TYPES, clientIdMetadataUrlProblem } from '@kilocode/uts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 import { UTS_CLIENT_ID_TOKEN_ALGS, type ClientIdTokenAlg } from '../keys/ed25519';
@@ -290,12 +291,6 @@ const SHARED_SECRET_AUTH_METHODS = new Set([
   'client_secret_jwt',
 ]);
 
-/**
- * JWK members that carry private or symmetric key material (RFC 7518 sections 6.2.2, 6.3.2 and
- * 6.4.1); a published key set holds public keys only.
- */
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
-
 /** The redirect URIs a document registers, for the authorization response or after a logout. */
 const RegisteredRedirectUrisSchema = z
   .array(
@@ -348,10 +343,7 @@ export const ClientMetadataSchema = z
         keys: z.array(
           z
             .looseObject({})
-            .refine(
-              key => !PRIVATE_JWK_MEMBERS.some(member => member in key),
-              'a published key carries no private key material'
-            )
+            .refine(key => isPublicJwk(key), 'a published key carries no private key material')
         ),
       })
       .optional(),

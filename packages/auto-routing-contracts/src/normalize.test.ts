@@ -282,6 +282,31 @@ describe('classifier input normalization', () => {
     });
   });
 
+  it('does not fall back to non-user Responses input array text', () => {
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        input: [
+          { role: 'assistant', content: 'Assistant-only text must not classify the task.' },
+          { role: 'system', content: 'System text must not classify the task.' },
+        ],
+      })
+    ).toMatchObject({
+      userPromptPrefix: null,
+      latestUserPromptPrefix: null,
+    });
+
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        input: [{ role: 'user', content: '<thinking></thinking>' }],
+      })
+    ).toMatchObject({
+      userPromptPrefix: null,
+      latestUserPromptPrefix: null,
+    });
+  });
+
   it('keeps a single-turn prefix and reads a string Responses input', () => {
     expect(
       normalizeClassifierInput('chat_completions', {

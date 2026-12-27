@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { workspaceDirs } from '../affected-workspaces.mjs';
 import { configuredPnpmfilePaths } from './check-cache-key.mjs';
 
@@ -144,7 +145,7 @@ export function computePnpmSeedKey(options = {}) {
   }
 }
 
-if (import.meta.main) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = {};
   for (let index = 2; index < process.argv.length; index += 2) {
     const key = process.argv[index]

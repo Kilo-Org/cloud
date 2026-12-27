@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Prepare and publish an immutable pnpm seed using GNU tar and zstd for the
 // deterministic archive; a missing tool fails with a named error.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
 
 const REPO = 'Kilo-Org/cloud',
@@ -18,13 +19,21 @@ export const MAX_COMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_UNPACKED_BYTES = 16 * 1024 * 1024 * 1024;
 export const MAX_FILE_COUNT = 1_000_000;
 export const CURRENT_POINTER_PATH = 'v1/current.json';
+export const COMPLETENESS_GRAPHS = [
+  { name: 'full', filters: [] },
+  {
+    name: 'wiring',
+    filters: ['cloudflare-usage-ingest', '@kilocode/env-config', 'kilocode-monorepo'],
+  },
+  { name: 'web', filters: ['web...', 'ai-gateway...', 'kilocode-monorepo'] },
+];
 const MANIFEST_FIELDS = (
   'version repository sourceSha key platform arch libc nodeVersion pnpmVersion ' +
   'storeVersion archiveSha256 generation compressedBytes unpackedBytes fileCount'
 ).split(' ');
 const HEX64 = /^[0-9a-f]{64}$/;
-const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const DECIMAL = /^(?:0|[1-9][0-9]{0,31})$/;
+const SOURCE_SHA = /^[0-9a-f]{40}$/;
+const GENERATION = /^[1-9][0-9]{0,18}$/;
 const TAR_ARGS =
   '--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=posix ' +
   '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime';
@@ -180,7 +189,7 @@ export function validatePnpmSeedManifest(manifest) {
   const check = (ok, field) => ok || badManifest(`invalid ${field}`);
   check(m.version === 1, 'version');
   check(m.repository === REPO, 'repository');
-  check(isText(m.sourceSha, SHA), 'sourceSha');
+  check(isText(m.sourceSha, SOURCE_SHA), 'sourceSha');
   check(isText(m.key, HEX64), 'key');
   check(m.platform === PLATFORM, 'platform');
   check(m.arch === ARCH, 'arch');
@@ -189,7 +198,7 @@ export function validatePnpmSeedManifest(manifest) {
   check(m.pnpmVersion === PNPM_VERSION, 'pnpmVersion');
   check(m.storeVersion === STORE_VERSION, 'storeVersion');
   check(isText(m.archiveSha256, HEX64), 'archiveSha256');
-  check(isText(m.generation, DECIMAL), 'generation');
+  check(isText(m.generation, GENERATION), 'generation');
   const bounded = (value, max) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= max;
   check(bounded(m.compressedBytes, MAX_COMPRESSED_BYTES), 'compressedBytes');
@@ -220,8 +229,10 @@ export async function preparePnpmSeed(options) {
   const libc = options.libc ?? LIBC;
   const nodeVersion = options.nodeVersion ?? process.versions.node;
   const pnpmVersion = options.pnpmVersion;
-  if (!isText(sourceSha, SHA)) throw seedError('invalid_source_sha', 'invalid sourceSha');
-  if (!isText(generation, DECIMAL)) throw seedError('invalid_generation', 'invalid generation');
+  if (!isText(sourceSha, SOURCE_SHA)) throw seedError('invalid_source_sha', 'invalid sourceSha');
+  if (!isText(generation, GENERATION)) {
+    throw seedError('invalid_generation', 'invalid generation');
+  }
   const root = resolve(repositoryRoot);
   const key = computePnpmSeedKey({
     root,
@@ -251,6 +262,86 @@ export async function preparePnpmSeed(options) {
 
 const isConflict = error => error?.code === 'precondition_failed';
 
+function runChecked(command, args, options) {
+  return new Promise((resolveExit, rejectExit) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: options.inherit ? ['ignore', 'inherit', 'inherit'] : ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    let stdout = '';
+    if (!options.inherit) {
+      child.stdout?.on('data', chunk => {
+        stdout += chunk;
+      });
+      child.stderr?.on('data', chunk => {
+        stderr += chunk;
+      });
+    }
+    child.on('error', error => {
+      rejectExit(
+        seedError(
+          'completeness_failed',
+          `${command} unavailable: ${error?.code ?? error?.message ?? 'error'}`
+        )
+      );
+    });
+    child.on('close', code => {
+      if (code === 0) return resolveExit(stdout);
+      const detail = stderr.trim().slice(0, 500);
+      rejectExit(
+        seedError(
+          'completeness_failed',
+          `${command} exited ${code}${detail ? `: ${detail}` : ''}`
+        )
+      );
+    });
+  });
+}
+
+/** Validate the archive with clean frozen offline installs of full and filtered graphs. */
+export async function validatePnpmSeedCompleteness(options) {
+  const { archivePath, repoRoot, scratchDir } = options;
+  const archive = resolve(archivePath);
+  const root = resolve(repoRoot);
+  const scratch = resolve(scratchDir);
+  const repoArchive = join(scratch, 'repo.tar');
+  rmSync(scratch, { recursive: true, force: true });
+  mkdirSync(scratch, { recursive: true });
+  execFileSync('git', ['archive', '--format=tar', '-o', repoArchive, 'HEAD'], { cwd: root });
+  const validated = [];
+  for (const graph of COMPLETENESS_GRAPHS) {
+    const graphDir = join(scratch, graph.name);
+    const storeDir = join(graphDir, 'store');
+    const treeDir = join(graphDir, 'tree');
+    mkdirSync(storeDir, { recursive: true });
+    mkdirSync(treeDir, { recursive: true });
+    await runChecked('tar', ['--zstd', '-xf', archive, '-C', storeDir], {});
+    await verifyPnpmStore(storeDir);
+    await runChecked('tar', ['-xf', repoArchive, '-C', treeDir], {});
+    const args = [
+      'install',
+      '--frozen-lockfile',
+      '--offline',
+      '--ignore-scripts',
+      '--ignore-pnpmfile',
+      ...graph.filters.flatMap(filter => ['--filter', filter]),
+    ];
+    await runChecked('pnpm', args, {
+      cwd: treeDir,
+      env: {
+        ...process.env,
+        pnpm_config_store_dir: storeDir,
+        pnpm_config_side_effects_cache: 'false',
+      },
+      inherit: true,
+    });
+    validated.push(graph.name);
+  }
+  return { validated };
+}
+
 function validatePointer(body) {
   let parsed;
   try {
@@ -263,11 +354,10 @@ function validatePointer(body) {
       ? Object.keys(parsed).sort().join(' ')
       : '';
   const valid =
-    keys === 'archiveSha256 generation key version' &&
+    keys === 'generation key version' &&
     parsed.version === 1 &&
     isText(parsed.key, HEX64) &&
-    isText(parsed.archiveSha256, HEX64) &&
-    isText(parsed.generation, DECIMAL);
+    isText(parsed.generation, GENERATION);
   if (!valid) throw seedError('invalid_current_pointer', 'invalid pointer');
   return parsed;
 }
@@ -294,14 +384,14 @@ async function updateCurrent(storage, manifest) {
       if (next < existing)
         return { published: false, reason: 'stale_generation', pointer: current };
       if (next === existing) {
-        const same =
-          current.key === manifest.key && current.archiveSha256 === manifest.archiveSha256;
-        if (same) return { published: false, reason: 'already_current', pointer: current };
+        if (current.key === manifest.key) {
+          return { published: false, reason: 'already_current', pointer: current };
+        }
         throw seedError('generation_conflict', 'pointer generation conflict');
       }
     }
-    const { key, archiveSha256, generation } = manifest;
-    const pointer = { version: 1, key, archiveSha256, generation };
+    const { key, generation } = manifest;
+    const pointer = { version: 1, key, generation };
     try {
       await storage.putObject(CURRENT_POINTER_PATH, Buffer.from(`${JSON.stringify(pointer)}\n`), {
         contentType: 'application/json',
@@ -433,4 +523,117 @@ export function createGcsSeedStorage(options) {
       return { generation: gen(json?.generation) };
     },
   };
+}
+
+function parseCliArgs(argv) {
+  const [command, ...rest] = argv;
+  if (!command) throw seedError('invalid_arguments', 'command required');
+  const values = {};
+  for (let index = 0; index < rest.length; index += 2) {
+    const flag = rest[index];
+    const value = rest[index + 1];
+    if (!flag?.startsWith('--') || value === undefined) {
+      throw seedError('invalid_arguments', 'expected --flag value');
+    }
+    const name = flag.slice(2);
+    if (name === 'bucket') {
+      values.bucket = [...(values.bucket ?? []), value];
+    } else {
+      if (values[name] !== undefined) {
+        throw seedError('invalid_arguments', `duplicate --${name}`);
+      }
+      values[name] = value;
+    }
+  }
+  return { command, values };
+}
+
+function requireFlags(values, required, allowed = required) {
+  const extra = Object.keys(values).find(name => !allowed.includes(name));
+  if (extra) throw seedError('invalid_arguments', `unexpected --${extra}`);
+  for (const name of required) {
+    if (name === 'bucket') {
+      if (!values.bucket?.length) throw seedError('invalid_arguments', 'bucket required');
+    } else if (typeof values[name] !== 'string' || !values[name]) {
+      throw seedError('invalid_arguments', `--${name} required`);
+    }
+  }
+}
+
+async function runPrepareCli(values) {
+  requireFlags(values, [
+    'store',
+    'repo-root',
+    'source-sha',
+    'generation',
+    'archive-out',
+    'manifest-out',
+  ]);
+  const prepared = await preparePnpmSeed({
+    storeDir: values.store,
+    repositoryRoot: values['repo-root'],
+    sourceSha: values['source-sha'],
+    generation: values.generation,
+  });
+  const archiveOut = resolve(values['archive-out']);
+  const manifestOut = resolve(values['manifest-out']);
+  mkdirSync(dirname(archiveOut), { recursive: true });
+  mkdirSync(dirname(manifestOut), { recursive: true });
+  writeFileSync(archiveOut, prepared.archive);
+  writeFileSync(manifestOut, serializePnpmSeedManifest(prepared.manifest));
+  const { key, archiveSha256, generation, compressedBytes, unpackedBytes, fileCount } =
+    prepared.manifest;
+  process.stdout.write(
+    `${JSON.stringify({ key, archiveSha256, generation, compressedBytes, unpackedBytes, fileCount })}\n`
+  );
+}
+
+async function runValidateCli(values) {
+  requireFlags(values, ['archive', 'repo-root', 'scratch']);
+  const result = await validatePnpmSeedCompleteness({
+    archivePath: values.archive,
+    repoRoot: values['repo-root'],
+    scratchDir: values.scratch,
+  });
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+async function runPublishCli(values) {
+  requireFlags(values, ['manifest', 'archive', 'bucket'], [
+    'manifest',
+    'archive',
+    'bucket',
+    'api-base',
+  ]);
+  const manifest = validatePnpmSeedManifest(
+    JSON.parse(readFileSync(resolve(values.manifest), 'utf8'))
+  );
+  const archive = readFileSync(resolve(values.archive));
+  const accessToken = process.env.SEED_ACCESS_TOKEN;
+  if (!accessToken) throw seedError('invalid_options', 'SEED_ACCESS_TOKEN required');
+  const buckets = [...new Set(values.bucket ?? [])];
+  for (const bucket of buckets) {
+    const storage = createGcsSeedStorage({
+      bucket,
+      accessToken,
+      apiBase: values['api-base'],
+    });
+    const result = await publishPnpmSeed({ storage, manifest, archive });
+    process.stdout.write(`${JSON.stringify({ bucket, ...result })}\n`);
+  }
+}
+
+async function main(argv) {
+  const { command, values } = parseCliArgs(argv);
+  if (command === 'prepare') return runPrepareCli(values);
+  if (command === 'validate') return runValidateCli(values);
+  if (command === 'publish') return runPublishCli(values);
+  throw seedError('invalid_arguments', `unknown command: ${command}`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main(process.argv.slice(2)).catch(error => {
+    process.stderr.write(`${error?.message ?? String(error)}\n`);
+    process.exitCode = 1;
+  });
 }

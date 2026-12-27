@@ -1219,6 +1219,13 @@
       "when": 1800007600000,
       "tag": "0173_authority_hold_recovery_required",
       "breakpoints": true
+    },
+    {
+      "idx": 174,
+      "version": "7",
+      "when": 1800008000000,
+      "tag": "0174_validate_authority_hold_recovery_required",
+      "breakpoints": true
     }
   ]
 }

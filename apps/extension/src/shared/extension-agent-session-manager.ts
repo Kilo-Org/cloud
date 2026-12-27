@@ -65,6 +65,15 @@ const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
  * page.
  */
 const ACTIVE_HISTORY_END_GRACE_READS = 5;
+/**
+ * Bound for the not-yet-listed liveness probe. A running session can miss
+ * its own row in `activeSessions.list` while the row registers or while the
+ * active-sessions read model refreshes. A one-shot miss would latch an empty
+ * page for a session that is actually running, so the gate re-checks liveness
+ * for this many reads before treating the session as inactive.
+ */
+const ACTIVE_HISTORY_LIVENESS_GRACE_READS = 3;
+
 const skipBatchOptions = { context: { skipBatch: true } } as const;
 
 type TrpcClient = ReturnType<typeof createTRPCClient<MobileRouter>>;
@@ -314,6 +323,70 @@ async function readPageInEndGraceWindow(
 }
 
 /**
+ * Re-read liveness briefly when the initial page is empty and the session is
+ * not confirmed working.
+ *
+ * A reopened running session can be listed idle or miss its active row while
+ * the active-sessions read model refreshes or while the CLI batches
+ * session-ingest until the turn completes. A one-shot idle or missing read
+ * would latch an empty transcript that later persistence can never fill. This
+ * bounded probe re-checks `activeSessions.list` for a fixed number of reads:
+ * the session becomes busy → run the full active-history retry; the session
+ * stays stably idle (or stays absent) for the whole window → resolve the empty
+ * page. A rejected liveness read leaves the working state unknown, so the
+ * empty page resolves without the probe. It re-reads liveness only; the
+ * history page is not re-read here, so an inactive session still resolves its
+ * empty page without a page retry.
+ */
+async function readActiveHistoryWithLivenessGrace(
+  initialResult: SessionMessagesPageResult,
+  {
+    fetchActiveSessions,
+    isSessionWorking,
+    queryPage,
+    signal,
+  }: {
+    fetchActiveSessions: (forceRefresh: boolean) => Promise<ActiveSessionsLiveness>;
+    isSessionWorking: (active: ActiveSessionsLiveness) => boolean;
+    queryPage: () => Promise<SessionMessagesPageResult>;
+    signal?: AbortSignal | undefined;
+  }
+): Promise<SessionMessagesPageResult> {
+  for (let attempt = 0; attempt < ACTIVE_HISTORY_LIVENESS_GRACE_READS; attempt += 1) {
+    signal?.throwIfAborted();
+    // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
+    await defaultFetchSessionSleep(snapshotRetryDelayMs(attempt), signal);
+    signal?.throwIfAborted();
+    /*
+     * A rejected grace liveness read leaves the session's working state
+     * unknown. Resolve the original empty page without the probe, matching
+     * the rejected initial probe behavior, instead of letting the probe
+     * rejection block the transcript.
+     */
+    // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
+    const current = await fetchActiveSessions(true).catch((error: unknown) => {
+      if (signal?.aborted === true) {
+        throw error;
+      }
+      return null;
+    });
+    signal?.throwIfAborted();
+    if (current === null) {
+      return initialResult;
+    }
+    if (isSessionWorking(current)) {
+      return readActiveHistoryWithRetry(initialResult, {
+        fetchActiveSessions,
+        isSessionWorking,
+        queryPage,
+        signal,
+      });
+    }
+  }
+  return initialResult;
+}
+
+/**
  * Adapt `cliSessionsV2.getSessionMessagesPage` result to the SDK's
  * `SessionSnapshotPageOutcome` union through the shared mapper, pinning the
  * replayed page to the requested `kiloSessionId` so the manager's root
@@ -329,9 +402,11 @@ async function readPageInEndGraceWindow(
  * whole turn. Without a watermark there is no transport replay path, so the
  * bounded history recovery keeps reading until the page carries the persisted
  * messages or the session stops running. The gate liveness check is a single
- * non-forced read: an idle, missing, or rejected session resolves the empty
- * page immediately so the live transport can connect without multi-round
- * waits, while a confirmed-working session keeps the bounded history retry.
+ * forced read: a confirmed-working session keeps the bounded history retry,
+ * while a session that is not yet confirmed working gets the bounded
+ * liveness-grace probe and runs that retry if it turns busy within the window.
+ * A rejected liveness read leaves the working state unknown and resolves the
+ * empty page without the probe.
  *
  * Both page outcomes forward the tRPC result's `watermarkEventId` (when the
  * server returned one) so the transport seeds its first WebSocket connect
@@ -424,17 +499,30 @@ async function fetchExtensionSessionSnapshotPage(
      * An empty first page can mean a freshly created idle session (empty by
      * definition, whose first prompt is sent immediately after this page
      * resolves and rendered via the live CLI echo) or a reopened running
-     * session whose persisted page has not been materialized yet.
+     * session whose persisted page has not been materialized yet. The CLI
+     * batches session-ingest until the turn completes and the active-sessions
+     * read model can briefly list a starting session as idle or omit it, so a
+     * single idle or missing liveness read must not latch the empty
+     * transcript.
      *
-     * A single forced liveness read determines whether the session is
-     * confirmed working. Forcing the read bypasses the short-TTL and
+     * A confirmed-working session resolves its empty page immediately only
+     * when the page carries a usable event-log watermark: the transport
+     * seeds its first WebSocket connect with `fromId=0`, so every stored
+     * event replays from the start and the persisted transcript renders
+     * without the page retry. Without a watermark there is no replay path —
+     * the already persisted messages would stay invisible — so the bounded
+     * history recovery keeps reading until the page carries them or the
+     * session stops running.
+     *
+     * The gate liveness read is forced, bypassing the short-TTL and
      * host-supplied active-sessions snapshots so a running session that is
      * briefly listed idle or missing in a stale roster still starts the
-     * bounded history recovery. Idle, missing, and rejected reads resolve the
-     * empty page immediately so the WebSocket transport can connect and replay
-     * live events without blocking on multi-round probes. A confirmed-working
-     * session keeps the bounded history recovery so persisted messages are not
-     * hidden when persistence lags the live turn.
+     * bounded recovery. A session that is not confirmed working gets the
+     * bounded liveness-grace probe: it re-checks liveness for a fixed number
+     * of reads and runs the bounded history recovery when the session becomes
+     * busy; a stably idle or absent session resolves the empty page when the
+     * window expires. A rejected liveness read leaves the working state
+     * unknown, so the empty page is resolved without the probe.
      */
     let active: ActiveSessionsLiveness | null = null;
     try {
@@ -453,7 +541,15 @@ async function fetchExtensionSessionSnapshotPage(
        */
     }
     signal?.throwIfAborted();
-    if (active !== null && isSessionWorking(active)) {
+    if (active !== null && !isSessionWorking(active)) {
+      result = await readActiveHistoryWithLivenessGrace(result, {
+        fetchActiveSessions,
+        isSessionWorking,
+        queryPage,
+        signal,
+      });
+      signal?.throwIfAborted();
+    } else if (active !== null && isSessionWorking(active)) {
       result = await readActiveHistoryWithRetry(result, {
         fetchActiveSessions,
         isSessionWorking,

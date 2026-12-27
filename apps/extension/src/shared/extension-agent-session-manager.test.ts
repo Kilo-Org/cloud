@@ -923,7 +923,7 @@ describe('createExtensionAgentSessionManager', () => {
   });
 
   describe('fetchSnapshotPage', () => {
-    it('returns empty success immediately when history is null and the session is missing from active sessions', async () => {
+    it('returns empty success when history is null and the session stays missing from active sessions', async () => {
       vi.useFakeTimers();
       try {
         const trpc = makeTrpcMock();
@@ -932,8 +932,8 @@ describe('createExtensionAgentSessionManager', () => {
         const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
         createExtensionAgentSessionManager(opts);
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        await flushMicrotasks();
-        expect(vi.getTimerCount()).toBe(0);
+        // Let the bounded liveness grace probe expire without a page retry.
+        await vi.advanceTimersByTimeAsync(10_000);
         const result = await resultPromise;
         expect(result).toStrictEqual({
           info: { id: SESSION_ID },
@@ -942,9 +942,10 @@ describe('createExtensionAgentSessionManager', () => {
           nextCursor: null,
           omittedItemCount: 0,
         });
-        // A missing active row resolves immediately without a delayed-page retry.
+        // A stably missing active row resolves without a delayed-page retry.
         expect(pageQuery).toHaveBeenCalledTimes(1);
-        expect(trpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+        // Gate read plus three bounded liveness probe reads.
+        expect(trpc.activeSessions.list.query).toHaveBeenCalledTimes(4);
       } finally {
         vi.useRealTimers();
       }
@@ -974,35 +975,62 @@ describe('createExtensionAgentSessionManager', () => {
       expect(trpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
     });
 
+    it('returns the original empty snapshot when the grace liveness probe rejects after a missing active row', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        /*
+         * Regression state: the gate's first active-sessions read misses the
+         * running session's row (registration or read-model refresh race), so
+         * the grace liveness probe runs — and that probe rejects. The old
+         * code propagated the probe rejection and rejected the snapshot,
+         * blocking the WebSocket replay. The rejected grace probe must
+         * resolve the original empty page instead.
+         */
+        const listQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ sessions: [] })
+          .mockRejectedValueOnce(new Error('active sessions unavailable'));
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = mockQuery({ history: null, kiloSessionId: SESSION_ID });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        // The single grace probe sleep elapses; the probe then rejects.
+        await vi.advanceTimersByTimeAsync(1000);
+
+        const result = await resultPromise;
+        expect(result).toStrictEqual({
+          info: { id: SESSION_ID },
+          kind: 'success',
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+        });
+        // The rejected grace probe must not trigger a page retry.
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        // Gate read plus the one rejected grace probe read.
+        expect(listQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('bypasses a cached idle active-sessions snapshot on the empty-page liveness gate', async () => {
       vi.useFakeTimers();
       try {
         const trpc = makeTrpcMock();
+        trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+          cloud_agent_session_id: null,
+          session_id: SESSION_ID,
+        });
         const listQuery = vi
           .fn()
           .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'idle' }] })
           .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
         trpc.activeSessions.list.query = listQuery;
-        trpc.cliSessionsV2.getSessionMessagesPage.query = mockQuery({
-          history: null,
-          kiloSessionId: SESSION_ID,
-        });
-        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
-        createExtensionAgentSessionManager(opts);
-
-        /*
-         * First open warms the 5s active-sessions cache with an idle row and
-         * resolves the empty page immediately.
-         */
-        const firstResult = await capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        expect(firstResult).toMatchObject({ kind: 'success', messages: [] });
-        expect(listQuery).toHaveBeenCalledTimes(1);
-
-        /*
-         * Second open within the cache TTL must not reuse the stale idle
-         * roster: the forced gate read observes busy and runs the bounded
-         * history recovery until the persisted page arrives.
-         */
         const pageQuery = vi
           .fn()
           .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
@@ -1020,15 +1048,28 @@ describe('createExtensionAgentSessionManager', () => {
             kiloSessionId: SESSION_ID,
           });
         trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+
+        /*
+         * ResolveSession warms the 5s active-sessions cache with an idle row.
+         * The empty-page gate must still force a live read rather than reuse
+         * that cached roster.
+         */
+        await capturedConfig!.resolveSession(SESSION_ID);
+        expect(listQuery).toHaveBeenCalledTimes(1);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        await vi.advanceTimersByTimeAsync(1000);
+        await vi.advanceTimersByTimeAsync(0);
+        // The forced gate read observes busy immediately without a grace wait.
+        expect(listQuery).toHaveBeenCalledTimes(2);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
 
+        await vi.advanceTimersByTimeAsync(1000);
         await expect(resultPromise).resolves.toMatchObject({
           kind: 'success',
           messages: [{ info: { sessionID: SESSION_ID } }],
         });
-        expect(listQuery).toHaveBeenCalledTimes(2);
         expect(pageQuery).toHaveBeenCalledTimes(2);
       } finally {
         vi.useRealTimers();
@@ -1337,7 +1378,43 @@ describe('createExtensionAgentSessionManager', () => {
       expect(trpc.activeSessions.list.query).not.toHaveBeenCalled();
     });
 
-    it('forwards the abort signal to the single liveness lookup on an idle empty page', async () => {
+    it('forwards the abort signal and cancels the pending sleep in the liveness grace probe', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        const pageQuery = mockQuery({ history: null, kiloSessionId: SESSION_ID });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const listQuery = mockQuery({ sessions: [] });
+        trpc.activeSessions.list.query = listQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+        const controller = new AbortController();
+        const reason = new Error('snapshot cancelled');
+        const { signal } = controller;
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, { signal });
+        // Flush the initial page and liveness reads so the grace probe is sleeping.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pageQuery).toHaveBeenCalledWith({ session_id: SESSION_ID }, { signal });
+        expect(listQuery).toHaveBeenCalledWith({ organizationId: null }, { signal });
+
+        const rejectionExpectation = (async () => {
+          await expect(resultPromise).rejects.toBe(reason);
+        })();
+        controller.abort(reason);
+        // The abort must reject immediately without advancing the pending timer.
+        await vi.advanceTimersByTimeAsync(0);
+        await rejectionExpectation;
+        // The cancelled timer must not fire further grace probe reads.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(pageQuery).toHaveBeenCalledTimes(1);
+        expect(listQuery).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('forwards the abort signal on grace liveness rechecks', async () => {
       vi.useFakeTimers();
       try {
         const trpc = makeTrpcMock();
@@ -1351,14 +1428,15 @@ describe('createExtensionAgentSessionManager', () => {
         const { signal } = controller;
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, { signal });
-        await flushMicrotasks();
-        expect(vi.getTimerCount()).toBe(0);
+        // Initial gate read plus exponential grace sleeps (1s + 2s + 4s).
+        await vi.advanceTimersByTimeAsync(10_000);
         await resultPromise;
 
         expect(pageQuery).toHaveBeenCalledTimes(1);
-        expect(listQuery).toHaveBeenCalledTimes(1);
-        expect(pageQuery).toHaveBeenCalledWith({ session_id: SESSION_ID }, { signal });
-        expect(listQuery).toHaveBeenCalledWith({ organizationId: null }, { signal });
+        expect(listQuery).toHaveBeenCalledTimes(4);
+        for (const call of listQuery.mock.calls) {
+          expect(call).toStrictEqual([{ organizationId: null }, { signal }]);
+        }
       } finally {
         vi.useRealTimers();
       }
@@ -1508,6 +1586,64 @@ describe('createExtensionAgentSessionManager', () => {
       }
     });
 
+    it('keeps retrying through the liveness probe until a late-persisted page arrives', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        /*
+         * The session is not confirmed working on the gate's first read (a
+         * starting session can miss its active row while registration or the
+         * read model refreshes), then turns busy on the liveness probe read,
+         * which is the only path that runs the bounded history recovery.
+         */
+        const listQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ sessions: [] })
+          .mockResolvedValue({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        const pageQuery = vi.fn();
+        /*
+         * The persisted page can lag the whole running turn: only the
+         * eleventh read carries messages while the first ten stay empty.
+         */
+        for (let index = 0; index < 10; index += 1) {
+          pageQuery.mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID });
+        }
+        pageQuery.mockResolvedValueOnce({
+          history: {
+            messages: [
+              {
+                info: { role: 'user', sessionID: SESSION_ID, time: {} },
+                parts: [],
+              },
+            ],
+            nextCursor: null,
+            omittedItemCount: 0,
+          },
+          kiloSessionId: SESSION_ID,
+        });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        // Liveness probe sleep plus the ten exponential retry sleeps.
+        await vi.advanceTimersByTimeAsync(70_000);
+
+        const result = await resultPromise;
+        expect(result).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        // Initial read plus ten retry reads.
+        expect(pageQuery).toHaveBeenCalledTimes(11);
+        // Gate read, probe read, and one retry liveness recheck.
+        expect(listQuery).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('returns the empty snapshot promptly when the running session page carries zero messages and a watermark', async () => {
       const trpc = makeTrpcMock();
       const listQuery = mockQuery({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
@@ -1540,7 +1676,118 @@ describe('createExtensionAgentSessionManager', () => {
       expect(listQuery).not.toHaveBeenCalled();
     });
 
-    it('returns the empty page immediately when the session stays idle', async () => {
+    it('keeps checking liveness when the first lookup misses the active row', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        /*
+         * The active row is missing on the gate's first read (registration
+         * or refresh race), then appears as busy on the liveness grace read.
+         */
+        const listQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ sessions: [] })
+          .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        /*
+         * The initial page is empty and stays empty through the first retry
+         * read, then the persisted messages arrive on the third read.
+         */
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({
+            history: {
+              messages: [
+                {
+                  info: { role: 'user', sessionID: SESSION_ID, time: {} },
+                  parts: [],
+                },
+              ],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        // Liveness grace sleep + retry sleeps of 1s + 2s.
+        await vi.advanceTimersByTimeAsync(4000);
+
+        const result = await resultPromise;
+        expect(result).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+        expect(listQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('probes a listed-idle session that becomes busy and returns the persisted user message', async () => {
+      vi.useFakeTimers();
+      try {
+        const trpc = makeTrpcMock();
+        /*
+         * Round-9 regression state: the reopened CLI session lists idle on
+         * the gate's first read (session-ingest persistence has not caught up
+         * yet), then turns busy on the bounded liveness probe read. The old
+         * code latched the empty page after that single idle read, so the
+         * batched nonce-bearing user message never reached the reopened UI.
+         */
+        const listQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'idle' }] })
+          .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+        trpc.activeSessions.list.query = listQuery;
+        /*
+         * The persisted page lags the turn: the initial read and the first
+         * retry read are empty, then the persisted user message arrives.
+         */
+        const pageQuery = vi
+          .fn()
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({ history: null, kiloSessionId: SESSION_ID })
+          .mockResolvedValueOnce({
+            history: {
+              messages: [
+                {
+                  info: { role: 'user', sessionID: SESSION_ID, time: {} },
+                  parts: [],
+                },
+              ],
+              nextCursor: null,
+              omittedItemCount: 0,
+            },
+            kiloSessionId: SESSION_ID,
+          });
+        trpc.cliSessionsV2.getSessionMessagesPage.query = pageQuery;
+        const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+        createExtensionAgentSessionManager(opts);
+
+        const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
+        // Liveness probe sleep + retry sleeps of 1s + 2s.
+        await vi.advanceTimersByTimeAsync(4000);
+
+        const result = await resultPromise;
+        expect(result).toMatchObject({
+          kind: 'success',
+          messages: [{ info: { sessionID: SESSION_ID } }],
+        });
+        expect(pageQuery).toHaveBeenCalledTimes(3);
+        expect(listQuery).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('returns the empty page within the bound when the session stays stably idle', async () => {
       vi.useFakeTimers();
       try {
         const trpc = makeTrpcMock();
@@ -1552,8 +1799,8 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        await flushMicrotasks();
-        expect(vi.getTimerCount()).toBe(0);
+        // The bounded liveness probe: one gate read plus three probe reads.
+        await vi.advanceTimersByTimeAsync(10_000);
 
         const result = await resultPromise;
         expect(result).toStrictEqual({
@@ -1564,12 +1811,16 @@ describe('createExtensionAgentSessionManager', () => {
           omittedItemCount: 0,
         });
         /*
-         * No page retry or liveness re-probe runs for an idle session: the
-         * page resolves on the first read, so the fresh session's own first
-         * send is not held behind a liveness window.
+         * No page retry runs for a stably idle session: the page resolves on
+         * the first read, so the fresh session's own first send is not held
+         * beyond the liveness bound.
          */
         expect(pageQuery).toHaveBeenCalledTimes(1);
-        expect(listQuery).toHaveBeenCalledTimes(1);
+        /*
+         * The bounded probe rechecks activeSessions.list for the whole window
+         * before latching the empty page.
+         */
+        expect(listQuery).toHaveBeenCalledTimes(4);
       } finally {
         vi.useRealTimers();
       }
@@ -1580,12 +1831,13 @@ describe('createExtensionAgentSessionManager', () => {
       try {
         const trpc = makeTrpcMock();
         /*
-         * The session is busy on the gate read (starting the bounded history
-         * recovery), then turns idle on the retry's liveness recheck, which
-         * ends the retry and runs the fixed 1s end-grace reads.
+         * The session misses the gate's first read, turns busy on the
+         * liveness probe read (starting the bounded history recovery), then
+         * turns idle on the retry's liveness recheck, which ends the retry.
          */
         const listQuery = vi
           .fn()
+          .mockResolvedValueOnce({ sessions: [] })
           .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'busy' }] })
           .mockResolvedValueOnce({ sessions: [{ id: SESSION_ID, status: 'idle' }] });
         trpc.activeSessions.list.query = listQuery;
@@ -1595,7 +1847,9 @@ describe('createExtensionAgentSessionManager', () => {
         createExtensionAgentSessionManager(opts);
 
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        // Five retry sleeps (1+2+4+8+8s) and five fixed 1s grace-window sleeps.
+        // Liveness probe sleep, five retry sleeps, and five fixed 1s grace-window sleeps.
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(pageQuery).toHaveBeenCalledTimes(11);
         await vi.advanceTimersByTimeAsync(30_000);
 
         const result = await resultPromise;
@@ -1606,8 +1860,8 @@ describe('createExtensionAgentSessionManager', () => {
          * reads; the idle re-check is an active-sessions call.
          */
         expect(pageQuery).toHaveBeenCalledTimes(11);
-        // Gate read and the retry liveness recheck.
-        expect(listQuery).toHaveBeenCalledTimes(2);
+        // Gate read, probe read, and the retry liveness recheck.
+        expect(listQuery).toHaveBeenCalledTimes(3);
       } finally {
         vi.useRealTimers();
       }
@@ -1662,10 +1916,8 @@ describe('createExtensionAgentSessionManager', () => {
         };
         createExtensionAgentSessionManager(opts);
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        await flushMicrotasks();
-        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(10_000);
         await resultPromise;
-        expect(listQuery).toHaveBeenCalledTimes(1);
         expect(listQuery).toHaveBeenCalledWith({
           organizationId: '550e8400-e29b-41d4-a716-446655440000',
         });
@@ -1795,13 +2047,12 @@ describe('createExtensionAgentSessionManager', () => {
 
         await capturedConfig!.resolveSession(SESSION_ID);
         const resultPromise = capturedConfig!.fetchSnapshotPage!(SESSION_ID, {});
-        await flushMicrotasks();
-        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(10_000);
         const result = await resultPromise;
 
         expect(result).toMatchObject({ kind: 'success', messages: [] });
-        // A terminated latest run resolves immediately after the single liveness lookup.
-        expect(getQuery).toHaveBeenCalledTimes(1);
+        // Initial liveness probe plus three liveness grace rechecks only.
+        expect(getQuery).toHaveBeenCalledTimes(4);
         expect(pageQuery).toHaveBeenCalledTimes(1);
         expect(listQuery).not.toHaveBeenCalled();
       } finally {

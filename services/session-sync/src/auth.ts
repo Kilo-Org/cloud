@@ -65,6 +65,7 @@ import {
 import { getSessionSyncDb } from './postgres';
 import { readRequestBytes, type RequestBodyFailure } from './request-body';
 import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
+import { RETRY_AFTER } from './http-error';
 import grantContract from './session-grant-contract.json';
 
 export type { Principal };
@@ -229,7 +230,7 @@ function localWritePolicyDecision(policy: unknown): Response | undefined {
     'organization_session_sync_policy_unavailable',
     'The organization session sync policy is temporarily unavailable'
   );
-  response.headers.set('Retry-After', '3');
+  response.headers.set('Retry-After', RETRY_AFTER.service_overloaded);
   return response;
 }
 

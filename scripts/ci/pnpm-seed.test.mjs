@@ -60,7 +60,11 @@ for (const [name, file, content, extra] of [
   ],
   ['key changes when a patch changes', 'patches/fix.patch', 'x'],
   ['key changes when a workspace manifest changes', 'packages/a/package.json', '{}'],
-  ['key changes when the root manifest changes', 'package.json', '{"name":"root","packageManager":"pnpm@11.1.2","description":"x"}'],
+  [
+    'key changes when the root manifest changes',
+    'package.json',
+    '{"name":"root","packageManager":"pnpm@11.1.2","description":"x"}',
+  ],
   ['key changes when the Node version file changes', '.nvmrc', '24.24.1\n'],
   ['key changes when the hook file changes', '.pnpmfile.cjs', 'x'],
   ['key changes when the Node version changes', null, null, { nodeVersion: '24.24.1' }],

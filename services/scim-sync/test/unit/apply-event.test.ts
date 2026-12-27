@@ -1,7 +1,7 @@
 import type { Event } from '@workos-inc/node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { AppCallContext } from '../../src/dispatch/app-client';
+import { CREDENTIAL_UNAVAILABLE_CODE, type AppCallContext } from '../../src/dispatch/app-client';
 import { applyEvent, directoryIdOf } from '../../src/dispatch/apply-event';
 import {
   DSYNC_EVENT_TAXONOMY,
@@ -462,5 +462,75 @@ describe('SCIM contract NUL and C0/DEL control-character rejection (X-16be66ada2
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('applyEvent credential failures', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns credential_unavailable instead of conflict when the credential read rejects', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const failingCtx: AppCallContext = {
+      origin: 'https://app.test',
+      credential: () => Promise.reject(new Error('INTERNAL_API_SECRET is not configured')),
+    };
+
+    const outcome = await applyEvent(failingCtx, membershipAddEvent());
+
+    expect(outcome).toEqual({
+      class: 'unavailable',
+      status: null,
+      code: CREDENTIAL_UNAVAILABLE_CODE,
+      reason:
+        'PUT /api/internal/scim/sub-organizations/dir_grp_01 has no app credential: INTERNAL_API_SECRET is not configured',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns a concurrent credential rejection ahead of a sibling group conflict and never adds the membership', async () => {
+    const paths: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathOf(input);
+        paths.push(path);
+        if (path.endsWith('/sub-organizations/dir_grp_01')) {
+          return Promise.resolve(
+            Response.json({ code: 'directory_not_found', error: 'group failed' }, { status: 409 })
+          );
+        }
+        return Promise.resolve(Response.json(MEMBERSHIP_OK));
+      })
+    );
+    let calls = 0;
+    const partiallyFailingCtx: AppCallContext = {
+      origin: 'https://app.test',
+      credential: () => {
+        calls += 1;
+        return calls === 1
+          ? Promise.resolve({ kind: 'ready', header: 'authorization', value: 'Bearer test' })
+          : Promise.reject(new Error('secret read rejected'));
+      },
+    };
+
+    const outcome = await applyEvent(partiallyFailingCtx, membershipAddEvent());
+
+    expect(outcome).toEqual({
+      class: 'unavailable',
+      status: null,
+      code: CREDENTIAL_UNAVAILABLE_CODE,
+      reason: 'PUT /api/internal/scim/users/dir_usr_01 has no app credential: secret read rejected',
+    });
+    expect(paths).not.toContain('/api/internal/scim/memberships');
+  });
+
+  it('keeps a malformed payload classified as a conflict after a valid credential read', async () => {
+    const outcome = await applyEvent(ctx, membershipAddEvent({ user: null }));
+
+    expect(outcome.class).toBe('conflict');
+    expect(outcome.code).toBeNull();
   });
 });

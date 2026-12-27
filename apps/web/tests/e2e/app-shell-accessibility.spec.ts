@@ -1,4 +1,5 @@
 import { test, expect } from '@chromatic-com/playwright';
+import type { Page } from '@playwright/test';
 import { createDrizzleClient } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
 import { randomUUID } from 'node:crypto';
@@ -38,7 +39,7 @@ async function seedFakeUser({ isAdmin }: { isAdmin: boolean }) {
   return testEmail;
 }
 
-async function expectShellBasics(page: import('@playwright/test').Page) {
+async function expectShellBasics(page: Page) {
   const skipLink = page.getByRole('link', { name: 'Skip to main content' });
   const main = page.getByRole('main');
 

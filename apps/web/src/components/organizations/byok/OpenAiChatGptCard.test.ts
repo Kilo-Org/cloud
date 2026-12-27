@@ -289,6 +289,20 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
 
+  it.each(['SIGNUP-UNAVAILABLE', 'USER-NOT-FOUND', 'signup-unavailable', 'user-not-found'])(
+    'uses the connection failure copy instead of signup or account recovery copy for %s',
+    authErrorCode => {
+      const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
+      expect(html).not.toContain('complete your signup');
+      expect(html).not.toContain('could not find an account');
+      expect(html).toContain('Needs reconnect');
+      expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
+      expect(html.match(/>Disconnect</g)).toHaveLength(1);
+    }
+  );
+
   it('shows specific guidance for a shared auth error with the stored status', () => {
     const html = render({
       status: STORED_RECONNECT_STATUS,

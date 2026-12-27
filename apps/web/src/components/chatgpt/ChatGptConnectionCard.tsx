@@ -136,6 +136,12 @@ function canonicalAuthErrorMessage(code: string): string | undefined {
   if (canonicalCode === 'BLOCKED') {
     return 'This account is blocked. Contact support if you believe this is a mistake.';
   }
+  // Signup/account-recovery errors can come back from the linking step, but
+  // their shared sign-in copy is wrong for a connection failure: fall back to
+  // the card's connection-specific message instead.
+  if (canonicalCode === 'SIGNUP-UNAVAILABLE' || canonicalCode === 'USER-NOT-FOUND') {
+    return undefined;
+  }
   if (Object.hasOwn(SHARED_AUTH_ERRORS, canonicalCode)) {
     return authErrorBodyMessage(
       SHARED_AUTH_ERRORS[canonicalCode as keyof typeof SHARED_AUTH_ERRORS].body

@@ -26,6 +26,7 @@ import {
   passkeyRef,
   remainingAuthorityUnavailable,
   remainingMethods,
+  workosConnectionQualifies,
   type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
@@ -444,17 +445,14 @@ export async function removeMirroredCredentials(
   // The per-removal audit and receipt state the replaced syncCredentialRemoval loop recorded is
   // reconstructed from the post-batch snapshot plus the rows each removal deleted: sources still
   // present after a removal are the post-batch rows plus those a later removal will delete.
-  const workosSso = (row: DeletedMethod) => {
-    if (row.provider !== 'workos' || row.workosConnectionId === null) return false;
-    const domain = mailboxDomain(row.verifiedEmail ?? email);
-    const authority = unmirrored.get(row.workosConnectionId);
-    return (
-      authority?.kind === 'ok' &&
-      domain !== '' &&
-      authority.verifiedDomains.has(domain) &&
-      (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
+  const workosSso = (row: DeletedMethod) =>
+    row.provider === 'workos' &&
+    row.workosConnectionId !== null &&
+    workosConnectionQualifies(
+      unmirrored.get(row.workosConnectionId),
+      row.verifiedEmail ?? email,
+      required
     );
-  };
   const remainingAfter = (counts: readonly number[]) => {
     const after = new Array<number>(counts.length).fill(0);
     let running = 0;

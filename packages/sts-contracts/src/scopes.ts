@@ -962,6 +962,21 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = stsScope(
 );
 
 /**
+ * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
+ * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
+ * other workload is refused, and a receiver checks the same list as defense in depth.
+ */
+export const STS_SCOPE_WORKLOADS = {
+  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
+  [STS_O11Y_ALERTING_READ.scope]: ['web'],
+  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_CLASSIFY.scope]: ['ai-gateway'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
@@ -989,21 +1004,6 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = stsScope(
  * and procedures, one scope per action.
  * STS mints each one only where a policy grants it (default deny).
  */
-/**
- * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
- * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
- * other workload is refused, and a receiver checks the same list as defense in depth.
- */
-export const STS_SCOPE_WORKLOADS = {
-  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
-  [STS_O11Y_ALERTING_READ.scope]: ['web'],
-  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
-  [STS_AUTO_ROUTING_ADMIN_READ.scope]: ['web'],
-  [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
-  [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],
-  [STS_AUTO_ROUTING_CLASSIFY.scope]: ['ai-gateway'],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
-
 /**
  * Every registered scope, listed once: the named `STS_*` pairs above, plus the scopes with no
  * named export as audience/scope literals. Adding a scope is one entry here (and its named

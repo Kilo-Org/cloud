@@ -206,6 +206,19 @@ describe('shipped infra plan policies', () => {
     }
   );
 
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+    '%s rejects a pinned github-app-token grant whose maxPerRun is omitted',
+    workload => {
+      const source = SOURCES[workload];
+      if (source === undefined) throw new Error(`missing bouncer source`);
+      const changed = source.replace(/\n {4}maxPerRun: 1/, '');
+      expect(changed).not.toBe(source);
+      expect(() => loadPolicies({ [`${workload}.yaml`]: changed })).toThrow(
+        /infra plan policy must match/
+      );
+    }
+  );
+
   it('refuses the inventory installation on other GitHub workflows', () => {
     const source = ciInfraBouncerApply
       .replace('workload: ci-infra-bouncer-apply', 'workload: ci-other')

@@ -378,7 +378,7 @@ async function eligibleUpstreamModelForOwner(
   );
   if (!upstreamModel) return null;
 
-  if (!(await isOpenAiModelServed(upstreamModel))) {
+  if (!(await isOpenAiModelServed(upstreamModel, { partnerKeyVerified: true }))) {
     return null;
   }
 
@@ -439,7 +439,8 @@ function servedModelIdsForCandidates(candidateModelIds: readonly string[]): Prom
     candidateModelIds.map(async modelId => {
       const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
       if (!upstreamModel) return null;
-      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
+      const served = await isOpenAiModelServed(upstreamModel, { partnerKeyVerified: true });
+      return served ? modelId : null;
     })
   ).then(tagged => new Set(tagged.filter((id): id is string => id !== null)));
 }
@@ -795,7 +796,7 @@ export async function checkOpenAiChatGptByok(
     if (state === 'disabled') return { kind: 'unservable', reason: 'disabled' };
 
     // Only a confirmed miss permits ordinary billing. An outage must not bypass fallback-off.
-    const served = await lookupOpenAiModelSupport(model);
+    const served = await lookupOpenAiModelSupport(model, { partnerKeyVerified: true });
     if (served === false) return null;
     return {
       kind: 'unservable',

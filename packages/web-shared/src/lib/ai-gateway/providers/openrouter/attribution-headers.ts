@@ -6,7 +6,4 @@
  * Important: these values must match what the Kilo Code extension sends so
  * the extension and the cloud proxy are attributed as the same app.
  */
-export const ATTRIBUTION_HEADERS = {
-  'HTTP-Referer': 'https://kilocode.ai',
-  'X-Title': 'Kilo Code',
-} as const;
+export { OPENROUTER_ATTRIBUTION_HEADERS as ATTRIBUTION_HEADERS } from '@kilocode/auto-routing-contracts/classifier';

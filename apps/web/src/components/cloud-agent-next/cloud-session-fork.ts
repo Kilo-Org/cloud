@@ -322,13 +322,31 @@ function cloneUrlPath(url: string): string | null {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
     return null;
   }
-  // Read the raw path so URL normalization cannot hide `.`/`..` segments.
-  const authorityEnd = trimmed.indexOf('://') + 3;
-  const pathStart = trimmed.indexOf('/', authorityEnd);
-  if (pathStart === -1) {
-    return '';
+  // Read the raw path from the URL's own authority so URL normalization cannot
+  // hide `.`/`..` segments, while malformed inputs the parser silently rewrites
+  // (missing slashes, backslash separators) are rejected instead of remapped.
+  if (/[\s\\]/.test(trimmed)) {
+    return null;
   }
-  const rawPath = trimmed.slice(pathStart).split(/[?#]/, 1)[0];
+  const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(trimmed);
+  if (!scheme) {
+    return null;
+  }
+  const rest = trimmed.slice(scheme[0].length);
+  const authorityEndMatch = /[/?#]/.exec(rest);
+  const authorityLength = authorityEndMatch ? authorityEndMatch.index : rest.length;
+  if (authorityLength === 0) {
+    return null;
+  }
+  const rawAuthority = rest.slice(0, authorityLength);
+  try {
+    if (new URL(`${parsed.protocol}//${rawAuthority}`).host !== parsed.host) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  const rawPath = rest.slice(authorityLength).split(/[?#]/, 1)[0];
   return rawPath.replace(/^\/+/, '');
 }
 

@@ -1701,4 +1701,15 @@ describe('repository path schemas', () => {
       expect(gitlabProjectPathSchema.safeParse(path).success).toBe(false);
     }
   );
+
+  it('reports the forbidden dot-segment rule instead of a format mismatch', () => {
+    const result = gitlabProjectPathSchema.safeParse('group/../project');
+    expect(result.success).toBe(false);
+    if (result.success) {
+      return;
+    }
+    expect(result.error.issues.map(issue => issue.message)).toContain(
+      'Repository path segments must not be . or ..'
+    );
+  });
 });

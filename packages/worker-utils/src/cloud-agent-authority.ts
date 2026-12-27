@@ -158,7 +158,7 @@ function repositoryPathSchema(pattern: RegExp, message: string) {
     .regex(pattern, message)
     .refine(
       value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
-      message
+      'Repository path segments must not be . or ..'
     );
 }
 

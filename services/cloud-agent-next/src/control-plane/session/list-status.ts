@@ -4,6 +4,7 @@ import {
   isDefaultSessionTitle,
   kilo2ConversationSourceSchema,
   publishCloudAgentSessionStatusSchema,
+  sessionLiveSummaryChanged,
   sessionTitleSchema,
   type PublishCloudAgentSessionStatusParams,
   type SessionLiveSummary,
@@ -149,7 +150,8 @@ export function createSessionListStatusOutbox(input: {
     const recordedSummary = previous?.update.liveSummary;
     const summaryChanged =
       observed.transcript !== undefined &&
-      JSON.stringify(observed.transcript.liveSummary) !== JSON.stringify(recordedSummary);
+      (recordedSummary === undefined ||
+        sessionLiveSummaryChanged(recordedSummary, observed.transcript.liveSummary));
     // Refresh on observed activity, not a timer that would keep a silent or
     // disconnected runtime looking fresh indefinitely. Busy and retry refresh on
     // any event; other statuses on newer transcript activity, so a wait on input

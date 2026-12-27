@@ -8,6 +8,7 @@ import {
 import { deliverGlanceableSnapshot } from '../../../notifications/src/lib/glanceable-delivery';
 import type { ExpoPushMessage } from '../../../notifications/src/lib/expo-push';
 import type { RefreshGlanceableSessionsParams } from '@kilocode/notifications';
+import type { SessionLiveSummary } from '@kilocode/session-ingest-contracts';
 import type { SessionEventDbRow } from '../session-events';
 
 vi.mock('cloudflare:workers', () => ({
@@ -824,6 +825,50 @@ describe('applyMetadataChanges', () => {
       expect.objectContaining({ type: 'session.status.updated' }),
       undefined
     );
+  });
+
+  it('skips rewriting an unchanged liveSummary regardless of key order and writes a changed one', async () => {
+    const stored: SessionLiveSummary = {
+      step: { verb: 'editing', target: 'a.ts' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 1, added: 2, removed: 3 },
+      failure: null,
+    };
+    const reordered: SessionLiveSummary = {
+      failure: null,
+      changes: { removed: 3, added: 2, files: 1 },
+      plan: { current: 'b', total: 2, done: 1 },
+      step: { target: 'a.ts', verb: 'editing' },
+    };
+    const db = createApplyMetadataDb({ initialLiveSummary: stored });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'idle']]),
+      undefined,
+      undefined,
+      { liveSummary: reordered }
+    );
+    expect(db.updateSets).toEqual([]);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+
+    const changed: SessionLiveSummary = {
+      ...stored,
+      step: { verb: 'reading', target: 'a.ts' },
+    };
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'idle']]),
+      undefined,
+      undefined,
+      { liveSummary: changed }
+    );
+    expect(db.updateSets).toEqual([{ live_summary: changed }]);
   });
 
   it("records a Cloud Agent workspace chat's reported branch on its workspace", async () => {

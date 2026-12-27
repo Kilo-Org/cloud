@@ -207,4 +207,65 @@ describe('native live summary', () => {
       failure: null,
     });
   });
+
+  it('treats failed as settling and running-like statuses as busy', () => {
+    const values = new Map<string, unknown>();
+    const storage = {
+      kv: {
+        get: (key: string) => values.get(key),
+        put: (key: string, value: unknown) => {
+          values.set(key, structuredClone(value));
+        },
+        delete: (key: string) => values.delete(key),
+      },
+    } as Pick<DurableObjectStorage, 'kv'>;
+    const summary = createNativeLiveSummary(storage);
+    const root = 'ses_root';
+    const status = (type: string) => ({
+      type: 'session.status',
+      properties: { sessionID: root, status: { type } },
+    });
+    summary.observe(
+      {
+        type: 'conversation.message.updated',
+        properties: {
+          sessionID: root,
+          source: {
+            version: 'v2',
+            session: {
+              id: root,
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+          },
+          message: assistant([tool('edit', 'running', { filePath: 'a.ts' })], {
+            error: { type: 'aborted', message: 'stopped' },
+          }),
+        },
+      },
+      root
+    );
+    // A failed snapshot hides step/plan without clearing the stored failure.
+    expect(summary.settled('failed')).toEqual({
+      step: null,
+      plan: null,
+      changes: null,
+      failure: { kind: 'cancelled' },
+    });
+    summary.observe(status('failed'), root);
+    expect(summary.settled('busy')).toEqual({
+      step: null,
+      plan: null,
+      changes: null,
+      failure: { kind: 'cancelled' },
+    });
+    // A running-like status starts a new turn and clears the prior failure.
+    summary.observe(status('running'), root);
+    expect(summary.settled('busy')).toEqual({
+      step: null,
+      plan: null,
+      changes: null,
+      failure: null,
+    });
+  });
 });

@@ -4821,11 +4821,26 @@ describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
       status: 'failed',
       changes: notCapturedChanges,
     });
+    mockGetHostedWorkspaceChangeFile.mockReset().mockResolvedValue({
+      status: 'not_captured',
+      file: null,
+      capturedAt: null,
+      comparison: null,
+      currentRevision: null,
+    });
     mockGetHostedWorkspacePullRequest.mockReset().mockResolvedValue(notGithubPullRequest);
     mockRefreshHostedWorkspacePullRequest.mockReset().mockResolvedValue({
       workspaceId,
       pullRequest: null,
       refresh: { status: 'no_pr', retryAt: null },
+    });
+    mockGetHostedWorkspacePullRequestFile.mockReset().mockResolvedValue({
+      status: 'not_linked',
+      path: 'src/index.ts',
+      reason: null,
+      omissionReason: null,
+      headSha: null,
+      patch: null,
     });
     mockListHostedSessions.mockReset().mockResolvedValue({ items: [], nextCursor: null });
   });
@@ -4897,6 +4912,56 @@ describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
     });
     expect(mockGetHostedWorkspacePullRequest).toHaveBeenCalledWith({
       workspaceId,
+      kilocodeOrganizationId: ORGANIZATION_ID,
+    });
+  });
+
+  it('forwards organization scope to change-file and pull-request-file reads', async () => {
+    const caller = createCaller({ user });
+    const headSha = 'a'.repeat(40);
+
+    await expect(
+      caller.getHostedWorkspaceChangeFile({
+        organizationId: ORGANIZATION_ID,
+        workspaceId,
+        path: 'src/index.ts',
+        scope: 'uncommitted',
+        expectedRevision: 7,
+      })
+    ).resolves.toEqual({
+      status: 'not_captured',
+      file: null,
+      capturedAt: null,
+      comparison: null,
+      currentRevision: null,
+    });
+    expect(mockGetHostedWorkspaceChangeFile).toHaveBeenCalledWith({
+      workspaceId,
+      path: 'src/index.ts',
+      scope: 'uncommitted',
+      expectedRevision: 7,
+      kilocodeOrganizationId: ORGANIZATION_ID,
+    });
+
+    await expect(
+      caller.getHostedWorkspacePullRequestFile({
+        organizationId: ORGANIZATION_ID,
+        workspaceId,
+        path: 'src/index.ts',
+        expectedHeadSha: headSha,
+      })
+    ).resolves.toEqual({
+      status: 'not_linked',
+      path: 'src/index.ts',
+      reason: null,
+      omissionReason: null,
+      headSha: null,
+      patch: null,
+    });
+    expect(mockGetHostedWorkspacePullRequestFile).toHaveBeenCalledWith({
+      workspaceId,
+      path: 'src/index.ts',
+      expectedHeadSha: headSha,
       kilocodeOrganizationId: ORGANIZATION_ID,
     });
   });

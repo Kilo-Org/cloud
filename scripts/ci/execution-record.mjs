@@ -979,7 +979,6 @@ export function createExecutionRecordEmitter({
   let truncated = false;
   let stopped = false;
   let warned = false;
-  let pendingFailure = null;
   const reportFailure = error => {
     if (warned) return;
     warned = true;
@@ -989,31 +988,30 @@ export function createExecutionRecordEmitter({
       // A recorder warning must never escape the recorder.
     }
   };
-  const onStreamError = error => {
-    stopped = true;
-    reportFailure(error);
-    if (pendingFailure !== null) {
-      const fail = pendingFailure;
-      pendingFailure = null;
-      fail(error);
-    }
-  };
-  if (stream && typeof stream.on === 'function') stream.on('error', onStreamError);
   const writeOnce = text =>
     new Promise(resolve => {
       let settled = false;
       let timer = null;
       let drainHandler = null;
+      let onError = null;
       const deadline = now() + writeLimit;
       const timeoutError = () => new Error(`record write exceeded ${writeLimit} ms`);
-      const finishFailure = error => {
+      const detachError = () => {
+        if (onError === null) return;
+        if (typeof stream?.off === 'function') stream.off('error', onError);
+        else if (typeof stream?.removeListener === 'function')
+          stream.removeListener('error', onError);
+        onError = null;
+      };
+      const finishFailure = (error, deferDetach = false) => {
         if (settled) return;
         settled = true;
         if (timer !== null) clearTimer(timer);
         if (drainHandler !== null && typeof stream.off === 'function') {
           stream.off('drain', drainHandler);
         }
-        pendingFailure = null;
+        if (deferDetach) queueMicrotask(detachError);
+        else detachError();
         stopped = true;
         reportFailure(error);
         resolve(false);
@@ -1041,14 +1039,21 @@ export function createExecutionRecordEmitter({
         if (drainHandler !== null && typeof stream.off === 'function') {
           stream.off('drain', drainHandler);
         }
-        pendingFailure = null;
+        detachError();
         resolve(true);
       };
-      pendingFailure = finishFailure;
+      onError = error => {
+        if (settled) {
+          detachError();
+          return;
+        }
+        finishFailure(error);
+      };
+      if (stream && typeof stream.on === 'function') stream.on('error', onError);
       arm();
       try {
         const returned = stream.write(text, error => {
-          if (error) finishFailure(error);
+          if (error) finishFailure(error, true);
           else finishSuccess();
         });
         if (!settled && returned === false && typeof stream.once === 'function') {
@@ -1089,63 +1094,101 @@ export function createExecutionRecordEmitter({
       keptRecords,
     };
   };
-  return {
-    async emit(records) {
-      if (!Array.isArray(records)) return { emitted: 0, dropped: 0, truncated };
-      const ordered = records
-        .map((record, index) => ({ record, index }))
-        .filter(({ record }) => record !== null && typeof record === 'object')
-        .sort(
-          (left, right) =>
-            recordPriority(left.record) - recordPriority(right.record) || left.index - right.index
-        );
-      if (stopped) {
-        let skipped = 0;
-        for (const { record } of ordered) {
-          if (!seen.has(executionRecordKey(record))) skipped += 1;
-        }
-        droppedRecords += skipped;
-        if (skipped > 0) truncated = true;
-        return { emitted: 0, dropped: skipped, truncated: skipped > 0 };
-      }
-      const groups = new Map();
+  const runEmit = async records => {
+    if (!Array.isArray(records)) return { emitted: 0, dropped: 0, truncated };
+    const ordered = records
+      .map((record, index) => ({ record, index }))
+      .filter(({ record }) => record !== null && typeof record === 'object')
+      .sort(
+        (left, right) =>
+          recordPriority(left.record) - recordPriority(right.record) || left.index - right.index
+      );
+    const callKeys = new Set();
+    if (stopped) {
+      let skipped = 0;
       for (const { record } of ordered) {
-        if (seen.has(executionRecordKey(record))) continue;
-        const header = batchHeaderFor(record);
-        const key = JSON.stringify(header);
-        let group = groups.get(key);
-        if (group === undefined) {
-          group = { header, records: [] };
-          groups.set(key, group);
-        }
-        group.records.push(record);
+        const key = executionRecordKey(record);
+        if (seen.has(key) || callKeys.has(key)) continue;
+        callKeys.add(key);
+        skipped += 1;
       }
-      let payload = '';
-      let payloadBytes = 0;
-      let emitted = 0;
-      let dropped = 0;
-      let truncatedThisCall = false;
-      for (const group of groups.values()) {
-        const command = nextCommandId();
-        const budget = Math.max(
-          0,
-          Math.min(batchLimit - payloadBytes, processLimit - bytesUsed - payloadBytes)
-        );
-        const built = buildBatch(group, command, budget);
-        payload += built.text;
-        payloadBytes += Buffer.byteLength(built.text, 'utf8');
-        emitted += built.kept;
-        dropped += built.dropped;
-        if (built.dropped > 0) truncatedThisCall = true;
-        for (const record of built.keptRecords) seen.add(executionRecordKey(record));
+      droppedRecords += skipped;
+      if (skipped > 0) truncated = true;
+      return { emitted: 0, dropped: skipped, truncated: skipped > 0 };
+    }
+    const groups = new Map();
+    for (const { record } of ordered) {
+      const rowKey = executionRecordKey(record);
+      if (seen.has(rowKey) || callKeys.has(rowKey)) continue;
+      callKeys.add(rowKey);
+      const header = batchHeaderFor(record);
+      const key = JSON.stringify(header);
+      let group = groups.get(key);
+      if (group === undefined) {
+        group = { header, records: [] };
+        groups.set(key, group);
       }
-      if (groups.size === 0) return { emitted: 0, dropped: 0, truncated };
-      bytesUsed += payloadBytes;
-      emittedRecords += emitted;
-      droppedRecords += dropped;
-      if (truncatedThisCall) truncated = true;
-      await writeOnce(payload);
-      return { emitted, dropped, truncated: truncatedThisCall };
+      group.records.push(record);
+    }
+    let payload = '';
+    let payloadBytes = 0;
+    let emitted = 0;
+    let dropped = 0;
+    let truncatedThisCall = false;
+    for (const group of groups.values()) {
+      const command = nextCommandId();
+      const budget = Math.max(
+        0,
+        Math.min(batchLimit - payloadBytes, processLimit - bytesUsed - payloadBytes)
+      );
+      const built = buildBatch(group, command, budget);
+      payload += built.text;
+      payloadBytes += Buffer.byteLength(built.text, 'utf8');
+      emitted += built.kept;
+      dropped += built.dropped;
+      if (built.dropped > 0) truncatedThisCall = true;
+      for (const record of built.keptRecords) seen.add(executionRecordKey(record));
+    }
+    if (groups.size === 0) return { emitted: 0, dropped: 0, truncated };
+    bytesUsed += payloadBytes;
+    emittedRecords += emitted;
+    droppedRecords += dropped;
+    if (truncatedThisCall) truncated = true;
+    await writeOnce(payload);
+    return { emitted, dropped, truncated: truncatedThisCall };
+  };
+  let active = false;
+  const queue = [];
+  const startNext = () => {
+    const item = queue.shift();
+    if (item === undefined) {
+      active = false;
+      return;
+    }
+    active = true;
+    let promise;
+    try {
+      promise = Promise.resolve(item.run());
+    } catch (error) {
+      promise = Promise.reject(error);
+    }
+    const settle = (value, failed) => {
+      if (queue.length === 0) active = false;
+      if (failed) item.reject(value);
+      else item.resolve(value);
+      if (queue.length > 0) startNext();
+    };
+    promise.then(
+      value => settle(value, false),
+      error => settle(error, true)
+    );
+  };
+  return {
+    emit(records) {
+      return new Promise((resolve, reject) => {
+        queue.push({ run: () => runEmit(records), resolve, reject });
+        if (!active) startNext();
+      });
     },
     stats() {
       return { emittedRecords, droppedRecords, truncated, bytesUsed };

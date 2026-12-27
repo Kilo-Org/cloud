@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -2080,7 +2081,7 @@ test('decoder reads prefixed downloaded job logs with two processes and foreign 
   );
 });
 
-test('batch trailers keep rows attributable when a header is damaged and count orphans', () => {
+test('batch trailers keep rows attributable when a header is damaged and count orphans', async () => {
   const report = jsonReport([
     reportEntry('/repo/apps/web/src/a.test.ts', 'passed', [passedAssertion('a')], {
       startTime: 1_000,
@@ -2157,8 +2158,8 @@ test('batch trailers keep rows attributable when a header is damaged and count o
       elapsedMs: 100,
       context: { ...BASE_CONTEXT, commandId },
     })[0];
-  multiEmitter.emit([buildRecord('a.test.ts', 'command-a')]);
-  multiEmitter.emit([buildRecord('b.test.ts', 'command-b')]);
+  await multiEmitter.emit([buildRecord('a.test.ts', 'command-a')]);
+  await multiEmitter.emit([buildRecord('b.test.ts', 'command-b')]);
   const multiWire = parseWireLines(multiStream.text());
   assert.equal(
     multiWire.filter(message => message.schema === EXECUTION_RECORD_TRAILER_SCHEMA).length,
@@ -2515,6 +2516,110 @@ test('emitter stops after a stream error and keeps exit status', () => {
   assert.equal(summary.firstResult.emitted, 1);
   assert.equal(summary.secondResult.emitted, 0);
   assert.equal(summary.secondResult.dropped, 1);
+});
+
+test('emitter attaches its stream error listener only for one in-flight write', async () => {
+  const timers = fakeTimers();
+  const stream = new EventEmitter();
+  stream.write = () => true;
+  const baseline = stream.listenerCount('error');
+  assert.throws(
+    () => stream.emit('error', new Error('baseline stream error')),
+    /baseline stream error/
+  );
+  const emitter = createExecutionRecordEmitter({
+    stream,
+    now: timers.now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    onError: () => {},
+  });
+  assert.equal(stream.listenerCount('error'), baseline);
+  assert.throws(() => stream.emit('error', new Error('idle stream error')), /idle stream error/);
+  let callback = null;
+  stream.write = (text, done) => {
+    callback = done;
+    return true;
+  };
+  const success = emitter.emit(decoderRecordsFor(1, { job: 'success-job' }));
+  assert.equal(stream.listenerCount('error'), baseline + 1);
+  callback();
+  await success;
+  assert.equal(stream.listenerCount('error'), baseline);
+  const failed = emitter.emit(decoderRecordsFor(1, { job: 'error-job' }));
+  assert.equal(stream.listenerCount('error'), baseline + 1);
+  stream.emit('error', new Error('broken pipe'));
+  await failed;
+  assert.equal(stream.listenerCount('error'), baseline);
+  const timeoutEmitter = createExecutionRecordEmitter({
+    stream,
+    now: timers.now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    onError: () => {},
+  });
+  stream.write = () => true;
+  const timedOut = timeoutEmitter.emit(decoderRecordsFor(1, { job: 'timeout-job' }));
+  assert.equal(stream.listenerCount('error'), baseline + 1);
+  timers.advance(2_000);
+  await timedOut;
+  assert.equal(stream.listenerCount('error'), baseline);
+});
+
+test('emitter serializes emits and stops queued emits after a write error', async () => {
+  const writes = [];
+  const callbacks = [];
+  const stream = {
+    write(text, callback) {
+      writes.push(text);
+      callbacks.push(callback);
+      return true;
+    },
+  };
+  const warnings = [];
+  const emitter = createExecutionRecordEmitter({
+    stream,
+    onError: error => warnings.push(error),
+  });
+  const first = emitter.emit(decoderRecordsFor(1, { job: 'serial-one' }));
+  const second = emitter.emit(decoderRecordsFor(1, { job: 'serial-two' }));
+  const third = emitter.emit(decoderRecordsFor(1, { job: 'serial-three' }));
+  assert.equal(writes.length, 1);
+  callbacks[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 2);
+  callbacks[1](new Error('second write failed'));
+  const results = await Promise.all([first, second, third]);
+  assert.equal(results.length, 3);
+  assert.equal(writes.length, 2);
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0]), /second write failed/);
+  assert.ok(writes[0].includes('serial-one'));
+  assert.ok(writes[1].includes('serial-two'));
+  assert.equal(
+    writes.some(text => text.includes('serial-three')),
+    false
+  );
+});
+
+test('emitter deduplicates repeated rows within one emit', async () => {
+  const records = decoderRecordsFor(2);
+  const stream = captureStream();
+  const emitter = createExecutionRecordEmitter({ stream });
+  const result = await emitter.emit([records[0], records[0], records[1], records[0]]);
+  assert.equal(result.emitted, 2);
+  assert.equal(result.dropped, 0);
+  const decoded = decodeExecutionRecordLines(stream.text());
+  assert.equal(decoded.records.length, 2);
+  assert.equal(decoded.complete, true);
+  const [batch] = decoded.batches;
+  assert.equal(batch.expectedRows, 2);
+  assert.equal(batch.decodedRows, 2);
+  assert.equal(batch.droppedRows, 0);
+  const trailer = parseWireLines(stream.text()).find(
+    message => message.schema === EXECUTION_RECORD_TRAILER_SCHEMA
+  );
+  assert.equal(trailer.rows, 2);
 });
 
 test('tree resolution times out after 5s and is cached once per root', () => {

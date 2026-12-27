@@ -2475,6 +2475,31 @@ describe('a question a later send took the slot from', () => {
 });
 
 describe('a chat that moved', () => {
+  it('clears a pending composer selection when the chat moves onto another session', async () => {
+    change(opened, { selection: { model: 'kilo/stale', effort: 'high' } });
+
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: 'low' });
+    await settled();
+
+    const moved = snapshotOf(opened);
+    expect(moved.sessionId).toBe('s2');
+    expect(moved.selection).toBeNull();
+    expect(moved).toMatchObject({ model: 'kilo/two', effort: 'low' });
+    finish?.();
+    await settled();
+  });
+
+  it('keeps a pending composer selection when the move fails', async () => {
+    change(opened, { selection: { model: 'kilo/stale', effort: 'high' } });
+    failCloneFor = 's1';
+
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: 'low' });
+    await settled();
+
+    expect(snapshotOf(opened).sessionId).toBe('s1');
+    expect(snapshotOf(opened).selection).toEqual({ model: 'kilo/stale', effort: 'high' });
+  });
+
   it('leaves the chat it moved off pointing at the one it became', async () => {
     await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
     await settled();

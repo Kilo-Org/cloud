@@ -114,7 +114,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   const router = useRouter();
   const { organizationId } = useOrganization();
   const place = useChatPlace();
-  const { state, send, stop, retry } = useChat(place, opened);
+  const { state, send, stop, retry, selectTarget } = useChat(place, opened);
   const { chats, rename } = useChatList(place);
   const chatsById = useMemo(() => new Map(chats.map(chat => [chat.sessionId, chat])), [chats]);
   // A chat is listed once its session is written. Until then it has no row to name.
@@ -163,22 +163,21 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   );
   const modelsById = useMemo(() => new Map(models.map(option => [option.id, option])), [models]);
 
-  // The model the next message goes to. It starts as the one the conversation
-  // is on and changes the moment the person picks another, which is what makes
-  // the switch apply to the next message and not to what was already said. The
-  // effort works the same way: a reopened chat shows the one it was opened with.
-  const [picked, setPicked] = useState<string | null>(null);
-  const [pickedVariant, setPickedVariant] = useState<string | null>(null);
-  const model = picked ?? state.model;
+  // The model the next message goes to. A pending selection is canonical chat
+  // state, and otherwise the conversation's own target is used. That keeps the
+  // composer aligned with a session move, which clears the selection.
+  const selection = state.selection;
+  const model = selection === null ? state.model : selection.model;
   const pickedOption = availableOptionsById.get(model);
   const choices: EffortChoices = {
     variants: pickedOption?.variants ?? [],
     efforts: modelsById.get(model)?.variantEfforts,
   };
-  const variant = pickedVariant ?? variantOfEffort(choices, state.effort);
+  const selectedEffort = selection === null ? state.effort : selection.effort;
+  const variant = variantOfEffort(choices, selectedEffort);
   // Until the list loads, the chat keeps the effort it was opened with rather
   // than dropping it for a model the screen cannot see yet.
-  const effort = pickedOption === undefined ? state.effort : effortOfVariant(choices, variant);
+  const effort = pickedOption === undefined ? selectedEffort : effortOfVariant(choices, variant);
   const webSearch = useWebSearchSetting(place, state.sessionId, model);
   const imagesSupported = useTargetSupportsImages(model, organizationId ?? undefined);
 
@@ -189,8 +188,18 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       nextModelName: availableOptionsById.get(modelId)?.name ?? modelId,
       t,
       accept: () => {
-        setPicked(modelId);
-        setPickedVariant(variantId);
+        const option = availableOptionsById.get(modelId);
+        const nextChoices: EffortChoices = {
+          variants: option?.variants ?? [],
+          efforts: modelsById.get(modelId)?.variantEfforts,
+        };
+        // A provider pick names no variant, so the chat keeps the effort it is
+        // stored with only when the chosen model offers it. Until the list
+        // loads, the stored effort is kept rather than guessed away.
+        const readVariant = variantId ?? variantOfEffort(nextChoices, state.effort);
+        const nextEffort =
+          option === undefined ? state.effort : effortOfVariant(nextChoices, readVariant);
+        selectTarget({ model: modelId, effort: nextEffort });
       },
     });
   };

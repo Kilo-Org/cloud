@@ -1747,6 +1747,9 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
     sessionId: handle.id,
     model,
     effort,
+    // The composer selection was chosen for the session the chat left; the
+    // moved session shows and sends its own resolved target.
+    selection: null,
     turns,
     record: { ...held.record, effort },
   });

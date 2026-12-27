@@ -62,6 +62,12 @@ export type ChatState = {
   readonly model: string;
   /** The effort the session asks with. Null asks with the model's own default. */
   readonly effort: Effort | null;
+  /**
+   * The composer's pending target for the next question, when it differs from
+   * the session's own model and effort. Kept here so a screen can subscribe to
+   * it, and cleared whenever a move changes the session it was chosen for.
+   */
+  readonly selection: ChatTarget | null;
   /** Every turn the store holds, oldest first. */
   readonly turns: readonly Turn[];
   /** The answer arriving right now, empty when none is. */
@@ -262,6 +268,7 @@ export const CHAT_UNAVAILABLE_KEY = 'queryError.notFoundDescription';
 
 /** A chat with nothing in it, which is what every chat starts as. */
 export const NOTHING = {
+  selection: null as ChatTarget | null,
   turns: [] as readonly Turn[],
   answering: [] as readonly Part[],
   asked: null,

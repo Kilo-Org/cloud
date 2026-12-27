@@ -25,6 +25,8 @@ import { type AddCreditsDestination } from '@/lib/credits/add-credits-destinatio
  * belongs to a chat that has finished opening and really has nothing in it.
  */
 
+type Selection = { readonly model: string; readonly effort: 'low' | 'medium' | 'high' | null };
+
 const state = vi.hoisted(() => ({
   status: 'opening' as 'opening' | 'idle' | 'working',
   messages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
@@ -47,6 +49,10 @@ const state = vi.hoisted(() => ({
   send: vi.fn(),
   model: 'm1',
   effort: null as 'low' | 'medium' | 'high' | null,
+  selection: null as Selection | null,
+  version: 0,
+  listeners: new Set<() => void>(),
+  selectTarget: (_selection: Selection | null): undefined => undefined,
   images: false,
   record: {
     createdAt: 1,
@@ -136,31 +142,45 @@ vi.mock('@/lib/billing/external-purchase-link', () => ({
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: externalLink.open }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://example.com' }));
 
-vi.mock('@/lib/chat/use-chat', () => ({
-  useChatPlace: () => chatPlace.value,
-  useChat: () => ({
-    state: {
-      sessionId: 's1',
-      model: state.model,
-      effort: state.effort,
-      turns: [],
-      answering: [],
-      status: state.status,
-      asked: state.asked,
-      askedFrom: state.askedFrom,
-      askedAnswer: state.askedAnswer,
-      displaced: state.displaced,
-      waiting: [],
-      failed: state.failed,
-      failureKey: state.failureKey,
-      record: state.record,
+vi.mock('@/lib/chat/use-chat', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    state.listeners.add(listener);
+    return () => {
+      state.listeners.delete(listener);
+    };
+  };
+  return {
+    useChatPlace: () => chatPlace.value,
+    useChat: () => {
+      useSyncExternalStore(subscribe, () => state.version);
+      return {
+        state: {
+          sessionId: 's1',
+          model: state.model,
+          effort: state.effort,
+          selection: state.selection,
+          turns: [],
+          answering: [],
+          status: state.status,
+          asked: state.asked,
+          askedFrom: state.askedFrom,
+          askedAnswer: state.askedAnswer,
+          displaced: state.displaced,
+          waiting: [],
+          failed: state.failed,
+          failureKey: state.failureKey,
+          record: state.record,
+        },
+        send: state.send,
+        stop: vi.fn(),
+        retry: state.retry,
+        selectTarget: state.selectTarget,
+      };
     },
-    send: state.send,
-    stop: vi.fn(),
-    retry: state.retry,
-  }),
-  useChatList: () => ({ chats: [], rename: vi.fn() }),
-}));
+    useChatList: () => ({ chats: [], rename: vi.fn() }),
+  };
+});
 vi.mock('@/lib/chat/turns', () => ({
   asMessages: () => state.messages,
   askedMessageId: (sessionId: string) => `${sessionId}:asked`,
@@ -317,6 +337,16 @@ beforeEach(() => {
   backendUi.loaded = true;
   state.model = 'm1';
   state.effort = null;
+  state.selection = null;
+  state.version = 0;
+  state.listeners.clear();
+  state.selectTarget = selection => {
+    state.selection = selection;
+    state.version += 1;
+    for (const listener of state.listeners) {
+      listener();
+    }
+  };
   state.images = false;
   keyboard.progress = 0;
   device.fontScale = 1;
@@ -783,6 +813,7 @@ describe('images in a chat', () => {
 
 const composerOf = (tree: ReactTestRenderer) =>
   tree.root.find(node => (node.type as string) === 'ChatComposer').props as {
+    model: string;
     variant: string;
     onModelSelect: (model: string, variant: string) => void;
     onSend: (text: string) => void;
@@ -844,6 +875,66 @@ describe('the thinking effort of a chat', () => {
     });
 
     expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('clears the effort when the picked variant is cleared', async () => {
+    state.status = 'idle';
+    state.model = target;
+    state.effort = 'high';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, '');
+    });
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: null });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('resolves an effort the chosen model does not offer to null', async () => {
+    state.status = 'idle';
+    state.model = target;
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'extreme');
+    });
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: null });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('follows canonical state when a move clears the pending selection', async () => {
+    state.status = 'idle';
+    state.model = target;
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    expect(composerOf(tree).variant).toBe('high');
+
+    act(() => {
+      state.model = 'm1';
+      state.effort = null;
+      state.selectTarget(null);
+    });
+    expect(composerOf(tree).model).toBe('m1');
+    expect(composerOf(tree).variant).toBe('');
+
+    act(() => {
+      composerOf(tree).onSend('After move');
+    });
+    expect(state.send).toHaveBeenCalledWith('After move', { model: 'm1', effort: null }, []);
   });
 });
 

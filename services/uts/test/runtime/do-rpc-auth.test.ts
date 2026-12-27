@@ -749,7 +749,15 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
       verifyDoRpcAuth(fakeEnv, authConfig, undefined, prodTarget, undefined, now, now - 1)
     ).resolves.toEqual({ mode: 'refused' });
     await expect(
-      verifyDoRpcAuth(fakeEnv, authConfig, undefined, prodTarget, 'not-a-token', now, now + 5000)
+      verifyDoRpcAuth(
+        fakeEnv,
+        authConfig,
+        undefined,
+        prodTarget,
+        'not-a-token',
+        now,
+        Date.now() + 5000
+      )
     ).resolves.toEqual({ mode: 'refused' });
     await expect(
       verifyDoRpcAuth(

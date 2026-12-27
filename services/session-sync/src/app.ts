@@ -25,10 +25,8 @@ import {
   overloaded,
 } from './overload';
 import {
-  ERROR_STATUS,
   LIMITS,
   decodeCursor,
-  errorBody,
   fail,
   hashSchema,
   ok,
@@ -39,10 +37,11 @@ import {
   type Result,
   type SyncError,
 } from './protocol';
-import { RATE_LIMIT_RETRY_AFTER, rateLimit } from './rate-limit';
+import { rateLimit } from './rate-limit';
 import { declaredLength, readRequestJson, readRequestText } from './request-body';
 import {
   diagnostic,
+  failureResponse,
   metricsEnabled,
   jsonResponse,
   requestMetrics,
@@ -65,16 +64,8 @@ function json(body: unknown, status: number): Response {
   return jsonResponse(body, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-function failure(error: SyncError): Response {
-  const response = json(errorBody(error), ERROR_STATUS[error.code]);
-  if (error.code === 'tenant_unavailable') response.headers.set('Retry-After', '60');
-  if (error.code === 'rate_limited') response.headers.set('Retry-After', RATE_LIMIT_RETRY_AFTER);
-  if (error.code === 'service_overloaded') response.headers.set('Retry-After', '3');
-  return response;
-}
-
 function respond<T>(result: Result<T>): Response {
-  return result.ok ? json(result.value, 200) : failure(result.error);
+  return result.ok ? json(result.value, 200) : failureResponse(result.error);
 }
 
 function invalid(error: z.ZodError): SyncError {
@@ -286,18 +277,18 @@ const sessionWrite = sessionAccess(true);
 
 app.get('/v1/sessions/:id', sessionRead, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
   return respond(await call(c, input.sessionID, async s => await s.getState(input), 'getState'));
 });
 
 app.put('/v1/sessions/:id', sessionWrite, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   const body = await readRequestJson(c.req.raw, LIMITS.controlBytes);
-  if (!body.ok) return failure(body.error);
+  if (!body.ok) return failureResponse(body.error);
   const request = registerRequestSchema.safeParse(body.value);
-  if (!request.success) return failure(invalid(request.error));
+  if (!request.success) return failureResponse(invalid(request.error));
   const input = {
     principal: c.get('principal'),
     sessionID: sessionID.value,
@@ -309,13 +300,13 @@ app.put('/v1/sessions/:id', sessionWrite, async c => {
     async s => await s.register(input, c.get('hostedProducer')),
     'register'
   );
-  if (!result.ok) return failure(result.error);
+  if (!result.ok) return failureResponse(result.error);
   return json(result.value.state, result.value.created ? 201 : 200);
 });
 
 app.delete('/v1/sessions/:id', sessionRead, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
   return respond(
     await call(c, input.sessionID, async s => await s.deleteSession(input), 'deleteSession')
@@ -324,10 +315,10 @@ app.delete('/v1/sessions/:id', sessionRead, async c => {
 
 app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   // The DO validates and hashes the exact body, so a retry must repeat it verbatim.
   const body = await readRequestText(c.req.raw, LIMITS.batchBytes);
-  if (!body.ok) return failure(body.error);
+  if (!body.ok) return failureResponse(body.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value, body: body.value };
   return respond(
     await call(
@@ -342,11 +333,11 @@ app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
 
 app.put('/v1/sessions/:id/status', sessionWrite, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   const body = await readRequestJson(c.req.raw, 2048);
-  if (!body.ok) return failure(body.error);
+  if (!body.ok) return failureResponse(body.error);
   const request = statusRequestSchema.safeParse(body.value);
-  if (!request.success) return failure(invalid(request.error));
+  if (!request.success) return failureResponse(invalid(request.error));
   const input = {
     principal: c.get('principal'),
     sessionID: sessionID.value,
@@ -364,12 +355,12 @@ app.put('/v1/sessions/:id/status', sessionWrite, async c => {
 
 app.get('/v1/sessions/:id/entities', sessionRead, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   const query = pageQuerySchema.safeParse(c.req.query());
-  if (!query.success) return failure(invalid(query.error));
+  if (!query.success) return failureResponse(invalid(query.error));
   const cursor = query.data.cursor === undefined ? undefined : decodeCursor(query.data.cursor);
   if (query.data.cursor !== undefined && cursor === undefined) {
-    return failure({ code: 'invalid_request', message: 'Invalid page cursor' });
+    return failureResponse({ code: 'invalid_request', message: 'Invalid page cursor' });
   }
   const input = {
     principal: c.get('principal'),
@@ -384,7 +375,7 @@ app.get('/v1/sessions/:id/entities', sessionRead, async c => {
     async s => await s.readEntities(input),
     'readEntities'
   );
-  if (!result.ok) return failure(result.error);
+  if (!result.ok) return failureResponse(result.error);
   return new Response(result.value, {
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   });
@@ -392,15 +383,17 @@ app.get('/v1/sessions/:id/entities', sessionRead, async c => {
 
 app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   const hash = hashSchema.safeParse(c.req.param('hash'));
-  if (!hash.success) return failure({ code: 'invalid_request', message: 'Invalid blob hash' });
+  if (!hash.success) {
+    return failureResponse({ code: 'invalid_request', message: 'Invalid blob hash' });
+  }
   const bytes = declaredLength(c.req.raw);
   if (bytes === undefined) {
-    return failure({ code: 'length_required', message: 'Content-Length is required' });
+    return failureResponse({ code: 'length_required', message: 'Content-Length is required' });
   }
   if (bytes > LIMITS.blobBytes) {
-    return failure({
+    return failureResponse({
       code: 'request_too_large',
       message: `The blob exceeds ${LIMITS.blobBytes} bytes`,
     });
@@ -417,11 +410,11 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
     async s => await s.beginBlob(input, c.get('hostedProducer')),
     'beginBlob'
   );
-  if (!begun.ok) return failure(begun.error);
+  if (!begun.ok) return failureResponse(begun.error);
   const body = (c.req.raw.body ?? new Blob([]).stream()) as ReadableStream<Uint8Array>;
   if (begun.value.status === 'ready') {
     const consumed = await discard(body, bytes);
-    if (!consumed.ok) return failure(consumed.error);
+    if (!consumed.ok) return failureResponse(consumed.error);
     return json({ version: 1, hash: hash.data, bytes, created: false }, 200);
   }
   const upload = begun.value;
@@ -456,7 +449,7 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
       async s => await s.abortBlob(attemptInput, c.get('hostedProducer')),
       'abortBlob'
     );
-    return failure(uploaded.error);
+    return failureResponse(uploaded.error);
   }
 
   const committed = await call(
@@ -465,15 +458,17 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
     async s => await s.commitBlob(attemptInput, c.get('hostedProducer')),
     'commitBlob'
   );
-  if (!committed.ok) return failure(committed.error);
+  if (!committed.ok) return failureResponse(committed.error);
   return json(committed.value, committed.value.created ? 201 : 200);
 });
 
 app.get('/v1/sessions/:id/blobs/:hash', sessionRead, async c => {
   const sessionID = sessionParam(c);
-  if (!sessionID.ok) return failure(sessionID.error);
+  if (!sessionID.ok) return failureResponse(sessionID.error);
   const hash = hashSchema.safeParse(c.req.param('hash'));
-  if (!hash.success) return failure({ code: 'invalid_request', message: 'Invalid blob hash' });
+  if (!hash.success) {
+    return failureResponse({ code: 'invalid_request', message: 'Invalid blob hash' });
+  }
   const input = { principal: c.get('principal'), sessionID: sessionID.value, hash: hash.data };
   const located = await call(
     c,
@@ -481,10 +476,13 @@ app.get('/v1/sessions/:id/blobs/:hash', sessionRead, async c => {
     async s => await s.locateBlob(input),
     'locateBlob'
   );
-  if (!located.ok) return failure(located.error);
+  if (!located.ok) return failureResponse(located.error);
   const object = await timed(c.req.raw, 'r2Ms', () => c.env.SESSION_SYNC_R2.get(located.value.key));
   if (!object) {
-    return failure({ code: 'blob_not_found', message: 'The blob is not stored for this session' });
+    return failureResponse({
+      code: 'blob_not_found',
+      message: 'The blob is not stored for this session',
+    });
   }
   return new Response(object.body, {
     headers: {
@@ -497,7 +495,7 @@ app.get('/v1/sessions/:id/blobs/:hash', sessionRead, async c => {
 });
 
 app.use('/v1/sessions/*', sessionRead);
-app.notFound(() => failure({ code: 'not_found', message: 'Route not found' }));
+app.notFound(() => failureResponse({ code: 'not_found', message: 'Route not found' }));
 
 app.onError((error, c) => {
   const trace = parseTraceContext(c.req.raw.headers);
@@ -508,7 +506,7 @@ app.onError((error, c) => {
       outcome: durableObjectFailureOutcome(error),
       ...traceLogFields(trace),
     });
-    return failure(overloaded().error);
+    return failureResponse(overloaded().error);
   }
   if (error instanceof LiveTicketError) {
     return json({ error: { code: error.code, message: error.message } }, error.status);
@@ -518,5 +516,5 @@ app.onError((error, c) => {
     error: error.name,
     ...traceLogFields(trace),
   });
-  return failure({ code: 'internal_error', message: 'Internal error' });
+  return failureResponse({ code: 'internal_error', message: 'Internal error' });
 });

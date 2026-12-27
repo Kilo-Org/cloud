@@ -13,7 +13,7 @@ import {
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { clientGeoContext, networkIdentity } from '@kilocode/worker-utils/client-geo';
 import { withTimeout } from '@kilocode/worker-utils';
-import type { Principal } from './protocol';
+import { RETRY_AFTER, type Principal } from './protocol';
 import { jsonResponse } from './metrics';
 import { clientGeoHashKey, type SessionSyncSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -85,7 +85,7 @@ function failure(status: number, code: string, message: string): Response {
       status,
       headers: {
         'Cache-Control': 'no-store',
-        ...(status === 503 ? { 'Retry-After': '3' } : {}),
+        ...(status === 503 ? { 'Retry-After': RETRY_AFTER.transient } : {}),
       },
     }
   );

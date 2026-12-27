@@ -48,6 +48,7 @@ async function expectDenied(response: Response | undefined): Promise<void> {
       code: 'rate_limited',
       message: RATE_LIMIT_MESSAGE,
       retryAt: Date.now() + RATE_LIMIT_PERIOD_MS,
+      details: { retryAt: Date.now() + RATE_LIMIT_PERIOD_MS },
     },
   });
 }

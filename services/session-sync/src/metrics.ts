@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 
 import type { Env } from './env';
 import { failureCause, type FailureCause } from './overload';
-import type { SyncError } from './protocol';
+import { ERROR_RETRY_AFTER, ERROR_STATUS, errorBody, type SyncError } from './protocol';
 
 export type Metrics = {
   tenant: string;
@@ -39,6 +39,18 @@ function declaredBytes(headers: Headers): number | undefined {
   if (value === null || !/^\d+$/.test(value)) return undefined;
   const bytes = Number(value);
   return Number.isSafeInteger(bytes) ? bytes : undefined;
+}
+
+/** Single formatter for typed SyncError HTTP failures across session-sync routes. */
+export function failureResponse(error: SyncError): Response {
+  const retryAfter = ERROR_RETRY_AFTER[error.code];
+  return jsonResponse(errorBody(error), {
+    status: ERROR_STATUS[error.code],
+    headers: {
+      'cache-control': 'no-store',
+      ...(retryAfter === undefined ? {} : { 'Retry-After': retryAfter }),
+    },
+  });
 }
 
 export function requestMetrics(request: Request): Metrics | undefined {

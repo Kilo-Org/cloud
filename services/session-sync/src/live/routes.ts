@@ -17,7 +17,7 @@ import { getPresenceStub } from '../dos/SessionPresenceDO';
 import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
 import { failureCause, isRetryableDurableObjectFailure } from '../overload';
-import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
+import { sessionIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
 import { readRequestJson } from '../request-body';
 import { LIVE_LIMITS } from './protocol';
@@ -27,7 +27,7 @@ import {
   mintCloudAgentRunnerTicket,
   mintTicket,
 } from './ticket';
-import { phase } from '../metrics';
+import { failureResponse, phase } from '../metrics';
 import { parseTraceContext, sanitizeTraceRequest, traceLogFields } from '../trace';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
@@ -50,7 +50,7 @@ async function body(c: C, max: number): Promise<unknown> {
   if (read.ok) return read.value;
   if (read.error.code === 'request_too_large')
     return error('request_too_large', 'The request body is too large', 413);
-  return json(errorBody(read.error), ERROR_STATUS[read.error.code]);
+  return failureResponse(read.error);
 }
 async function authorizeSession(
   env: Env,
@@ -68,7 +68,7 @@ async function authorizeSession(
       }),
     auth.tenant.type
   );
-  if (!allowed.ok) return json(errorBody(allowed.error), ERROR_STATUS[allowed.error.code]);
+  if (!allowed.ok) return failureResponse(allowed.error);
   return undefined;
 }
 async function sessionAuth(c: C) {
@@ -351,7 +351,7 @@ live.get('/sessions', async c => {
   ]);
   if (listed.status === 'rejected') throw listed.reason;
   const result = listed.value;
-  if (!result.ok) return json(errorBody(result.error), ERROR_STATUS[result.error.code]);
+  if (!result.ok) return failureResponse(result.error);
   if (presence.status === 'rejected') throw presence.reason;
   const instances = presence.value;
   return json({

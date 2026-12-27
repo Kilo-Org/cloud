@@ -48,6 +48,7 @@ import {
 } from '@kilocode/worker-uts-auth';
 
 import {
+  RETRY_AFTER,
   exchangeRequestSchema,
   principalSchema,
   sessionIDSchema,
@@ -229,7 +230,7 @@ function localWritePolicyDecision(policy: unknown): Response | undefined {
     'organization_session_sync_policy_unavailable',
     'The organization session sync policy is temporarily unavailable'
   );
-  response.headers.set('Retry-After', '3');
+  response.headers.set('Retry-After', RETRY_AFTER.transient);
   return response;
 }
 

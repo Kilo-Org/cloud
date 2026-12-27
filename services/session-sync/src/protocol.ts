@@ -8,6 +8,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { z } from 'zod';
+import rateLimitPolicyTable from './rate-limit-policies.json';
 
 /** Request and storage bounds. Oversized data fails explicitly; nothing is skipped. */
 export const LIMITS = {
@@ -469,6 +470,20 @@ export type SyncError = {
   message: string;
   /** Machine-readable context, such as the committed position after a conflict. */
   details?: Record<string, string | number>;
+};
+
+/** Canonical Retry-After header values shared by every typed HTTP failure path. */
+export const RETRY_AFTER = {
+  rateLimited: String(rateLimitPolicyTable.periodSeconds),
+  tenantUnavailable: '60',
+  transient: '3',
+} as const;
+
+/** Typed failure codes that advertise a retry delay. */
+export const ERROR_RETRY_AFTER: Partial<Record<ErrorCode, string>> = {
+  rate_limited: RETRY_AFTER.rateLimited,
+  tenant_unavailable: RETRY_AFTER.tenantUnavailable,
+  service_overloaded: RETRY_AFTER.transient,
 };
 
 export const errorBodySchema = z.strictObject({

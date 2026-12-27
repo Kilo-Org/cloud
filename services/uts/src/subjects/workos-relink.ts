@@ -22,6 +22,7 @@ import {
   settleCredentialResult,
   settleSyncResult,
 } from './sync-operation';
+import { SUBJECT_REVOCATION_KEEP_MINUTES } from './revocation-cutoff';
 import { revokeEverything } from './revoke-store';
 import type { SyncRow, WorkosRelinkInput } from './store';
 
@@ -190,7 +191,7 @@ export async function syncWorkosRelink(
       tx,
       subject,
       'workos_relink',
-      70,
+      SUBJECT_REVOCATION_KEEP_MINUTES,
       { environment, auditPats: true },
       'credential'
     );

@@ -1,8 +1,18 @@
+import { UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, revocations } from '../db/schema';
 
 const now = sql`now()`;
+
+const SUBJECT_REVOCATION_MARGIN_MINUTES = 10;
+
+/** Standard subject revocation retention, derived from the bot-token max lifetime. */
+export const SUBJECT_REVOCATION_KEEP_MINUTES =
+  Math.ceil(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS / 60) + SUBJECT_REVOCATION_MARGIN_MINUTES;
+
+/** Retention for deleted-account revocations and blocks: 24 hours. */
+export const DELETED_ACCOUNT_REVOCATION_KEEP_MINUTES = 24 * 60;
 
 /**
  * Advances a subject's revocation cutoff, keeps its feed entry alive for the given retention

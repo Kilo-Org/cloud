@@ -19,6 +19,7 @@ import {
   settleCredentialResult,
   settleSyncResult,
 } from './sync-operation';
+import { SUBJECT_REVOCATION_KEEP_MINUTES } from './revocation-cutoff';
 import { revokeEverything } from './revoke-store';
 import type { CredentialResetInput, SyncRow } from './store';
 
@@ -121,7 +122,7 @@ export async function syncCredentialReset(
     tx,
     subject,
     'account_recovery',
-    70,
+    SUBJECT_REVOCATION_KEEP_MINUTES,
     { environment, auditPats: true },
     'credential'
   );

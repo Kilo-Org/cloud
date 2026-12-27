@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
-import { RevocationListWireSchema } from '@kilocode/uts-contracts';
+import {
+  RevocationListWireSchema,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+} from '@kilocode/uts-contracts';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  credentialFeedExpiry,
+  credentialFeedGrace,
   FeedEntriesSchema,
   FeedEntrySchema,
   mergeEntry,
@@ -10,9 +16,29 @@ import {
   type FeedEntries,
   type FeedEntry,
 } from '../../src/revocation/entries';
+import {
+  DELETED_ACCOUNT_REVOCATION_KEEP_MINUTES,
+  SUBJECT_REVOCATION_KEEP_MINUTES,
+} from '../../src/subjects/revocation-cutoff';
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;
+const dialect = new PgDialect();
+
+describe('revocation feed retention constants', () => {
+  it('renders the credential feed grace and expiry as the exact 15-minute interval', () => {
+    expect(dialect.sqlToQuery(credentialFeedGrace).sql).toBe("interval '15 minutes'");
+    expect(dialect.sqlToQuery(credentialFeedExpiry).sql).toBe("now() + interval '15 minutes'");
+  });
+
+  it('derives subject retention from the bot-token max lifetime and keeps deletions for 24 hours', () => {
+    expect(SUBJECT_REVOCATION_KEEP_MINUTES).toBe(
+      Math.ceil(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS / 60) + 10
+    );
+    expect(SUBJECT_REVOCATION_KEEP_MINUTES).toBe(70);
+    expect(DELETED_ACCOUNT_REVOCATION_KEEP_MINUTES).toBe(24 * 60);
+  });
+});
 
 function entry(overrides: Partial<FeedEntry> & Pick<FeedEntry, 'kind' | 'id'>): FeedEntry {
   const base = { revokedAt: T0, expiresAt: T0 + 20 * MINUTE };

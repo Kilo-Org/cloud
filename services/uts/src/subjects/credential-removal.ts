@@ -32,6 +32,7 @@ import {
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
 import { beginCredentialOperation, settleCredentialResult } from './sync-operation';
+import { SUBJECT_REVOCATION_KEEP_MINUTES } from './revocation-cutoff';
 import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
@@ -201,7 +202,7 @@ export async function syncCredentialRemoval(
       tx,
       subject,
       'credential_change',
-      70,
+      SUBJECT_REVOCATION_KEEP_MINUTES,
       { environment, auditPats: true },
       feedMode
     );
@@ -436,7 +437,7 @@ export async function removeMirroredCredentials(
       tx,
       subject,
       'credential_change',
-      70,
+      SUBJECT_REVOCATION_KEEP_MINUTES,
       { environment, auditPats: true },
       feedMode
     );

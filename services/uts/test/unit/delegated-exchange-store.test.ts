@@ -1,3 +1,4 @@
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
@@ -5,7 +6,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsOrgsListItem,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { familyOrgAuthorityIsCurrent } from '../../src/grants/third-party-refresh';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
@@ -420,6 +421,57 @@ describe('delegated exchange statements', () => {
     expect(select).not.toContain('uts.subject_operations');
     expect(select).not.toContain('from "uts"."revocations"');
     expect(isRevocations(queries[2])).toBe(true);
+  });
+});
+
+describe('delegated exchange contract bindings', () => {
+  it('derives the broker actor and lifetime cap from the canonical contracts', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UtsContracts>();
+      return {
+        ...actual,
+        UTS_TOKEN_EXCHANGE_ACTOR: 'mock-broker',
+        UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS: 7,
+      };
+    });
+    try {
+      const contractsModule = await import('@kilocode/uts-contracts');
+      const storeModule = await import('../../src/token/delegated-store');
+      expect(contractsModule.UTS_TOKEN_EXCHANGE_ACTOR).toBe('mock-broker');
+      expect(contractsModule.UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS).toBe(7);
+
+      const oldActor = database(query => (isClaim(query) ? [[input.grantId]] : undefined));
+      await expect(
+        storeModule.exchangeDelegated(oldActor.db, mcpInput, authority)
+      ).resolves.toEqual({ outcome: 'invalid_grant' });
+
+      const canonicalActor = database(query => {
+        if (isMcpGateFamilySelect(query)) return mcpGateRows();
+        if (isBrowserSession(query)) return [['conn-1', 'workos-org-1', 'activation-1']];
+        return undefined;
+      });
+      await expect(
+        storeModule.exchangeDelegated(
+          canonicalActor.db,
+          { ...mcpInput, actor: 'mock-broker', lifetimeSeconds: 7 },
+          authority
+        )
+      ).resolves.toMatchObject({ outcome: 'issued' });
+
+      const overCap = database(query => (isGrantSelect(query) ? grantRows(liveGrant) : undefined));
+      await expect(
+        storeModule.exchangeDelegated(overCap.db, { ...input, lifetimeSeconds: 8 }, authority)
+      ).rejects.toMatchObject({ failure: 'permanent', sqlState: '22023' });
+
+      const atCap = database(query => (isGrantSelect(query) ? grantRows(liveGrant) : undefined));
+      await expect(
+        storeModule.exchangeDelegated(atCap.db, { ...input, lifetimeSeconds: 7 }, authority)
+      ).resolves.toMatchObject({ outcome: 'issued' });
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 });
 

@@ -4,6 +4,8 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   orgMembershipRevocationKey,
   utsScopeEntry,
+  UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_TOKEN_EXCHANGE_ACTOR,
 } from '@kilocode/uts-contracts';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -208,7 +210,7 @@ export async function exchangeDelegated(
   if (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE) {
     if (
       clientKind !== 'third_party' ||
-      actor !== 'kilo-mcp' ||
+      actor !== UTS_TOKEN_EXCHANGE_ACTOR ||
       subjectScope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
     ) {
       mcpGateRefused = true;
@@ -231,7 +233,7 @@ export async function exchangeDelegated(
     if (
       !Number.isInteger(input.lifetimeSeconds) ||
       input.lifetimeSeconds < 1 ||
-      input.lifetimeSeconds > 300
+      input.lifetimeSeconds > UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS
     ) {
       throw new IdentityStoreError('permanent', {
         sqlState: '22023',

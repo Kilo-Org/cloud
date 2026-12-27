@@ -1,5 +1,6 @@
 import {
   KILO_MCP_CATALOG_READ_SCOPE,
+  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
   UTS_ID_JAG_JWT_TYPE,
   UTS_ID_TOKEN_TYPE_URN,
@@ -7,6 +8,7 @@ import {
   UTS_OIDC_MIN_TTL_SECONDS,
   audienceOfScope,
   isServiceAccountUserId,
+  utsScopeEntry,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
@@ -53,7 +55,6 @@ export {
   isWorkloadExtAuthScope,
   policyAllowsWorkloadScope,
 };
-export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
 
 /** RFC 8707: whether `resources` name the exact target for `scope` in `environment`. */
 export function namesWorkloadTarget(
@@ -505,8 +506,10 @@ export async function mintForTrustPolicies(
     typeof params.expiresIn === 'number' && Number.isFinite(params.expiresIn)
       ? Math.floor(params.expiresIn)
       : matchedPolicy.maxTtlSeconds;
+  const maxLifetimeSeconds =
+    utsScopeEntry(targetScope)?.maxLifetimeSeconds ?? UTS_ACCESS_TOKEN_LIFETIME_SECONDS;
   const ttl = Math.min(
-    WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS,
+    maxLifetimeSeconds,
     matchedPolicy.maxTtlSeconds,
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );

@@ -414,6 +414,26 @@ describe('shipped infra plan policies', () => {
     }
   });
 
+  it('accepts a manual bouncer apply only in the dedicated GitHub environment', async () => {
+    const apply = INFRA_PLAN_POLICIES.find(pin => pin.workload === 'ci-infra-bouncer-apply');
+    if (!apply) throw new Error('missing bouncer apply policy');
+    const { verify } = await fixture();
+    const dispatch = (environment: string) =>
+      verify(
+        claims(apply, { event: 'workflow_dispatch', workflow: 'infra-apply.yml', environment })
+      );
+    for (const environment of ['production', 'infra-drift']) {
+      expect(await dispatch(environment), environment).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+    expect(await dispatch('production-infra-apply')).toMatchObject({
+      status: 'verified',
+      workload: 'ci-infra-bouncer-apply',
+    });
+  });
+
   it.each(INFRA_PLAN_POLICIES)('$workload accepts its pinned events on main', async workload => {
     const { verify } = await fixture();
     for (const event of workload.events) {

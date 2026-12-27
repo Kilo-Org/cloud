@@ -32,7 +32,20 @@ other_pooler=aws-1-eu-west-1.pooler.supabase.com
 pooler_user="postgres.$project"
 password=$(openssl rand -hex 24)
 
+holder=
+holder_backend=
+holder_fifo=
 cleanup() {
+  if [[ -n $holder_backend ]] && [[ $holder_backend =~ ^[0-9]+$ ]]; then
+    query "SELECT pg_terminate_backend($holder_backend)" >/dev/null 2>&1 || true
+  fi
+  if [[ -n $holder_fifo ]]; then
+    exec 9>&-
+  fi
+  if [[ -n $holder ]]; then
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+  fi
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker rm -f "$local_name" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
@@ -258,19 +271,62 @@ prefix_ledger_unchanged() {
   diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 }
 # The launcher takes several seconds to start under the fixture's namespace, so the holder keeps
-# the lock well past a deadline that is itself past that start-up time.
-docker exec "$name" psql -XAtq -U postgres -d postgres \
-  -c 'SELECT pg_advisory_lock(7420310551), pg_sleep(40)' >/dev/null &
+# the lock well past a deadline that is itself past that start-up time. The test owns the holder
+# session: it proves the advisory lock is held from a second session, then closes the pipe feeding
+# the holder as soon as the refusal is checked instead of waiting out a fixed sleep.
+holder_lock() {
+  query "SELECT CASE WHEN count(*) = 1 THEN min(pid)::text END FROM pg_locks
+    WHERE locktype = 'advisory' AND granted AND objsubid = 1
+      AND ((classid::bigint << 32) | objid::bigint) = 7420310551"
+}
+holder_fifo="$fixture/holder.fifo"
+mkfifo "$holder_fifo"
+exec 9<>"$holder_fifo"
+docker exec --interactive "$name" psql -XAtq -U postgres -d postgres \
+  <"$holder_fifo" >/dev/null 2>&1 9>&- &
 holder=$!
+printf 'SELECT pg_advisory_lock(7420310551);\n' >&9
 for ((attempt = 0; attempt < 50; attempt++)); do
-  [[ $(query "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted") == 1 ]] && break
+  holder_backend=$(holder_lock)
+  [[ -n $holder_backend ]] && break
   sleep 0.1
 done
-((attempt < 50))
-refuses 'migration lock held past the deadline' \
-  'The migration lock was not free before the deadline; nothing was applied.' /dev/null \
-  gate "--expect=$suffix" --apply "--deadline=$(utc_in 20)"
-wait "$holder"
+if [[ -z $holder_backend ]]; then
+  echo 'The migration lock holder did not take the advisory lock' >&2
+  exit 1
+fi
+refusal_status=0
+gate "--expect=$suffix" --apply "--deadline=$(utc_in 20)" \
+  >"$fixture/stdout" 2>"$fixture/stderr" || refusal_status=$?
+if [[ $(holder_lock) != "$holder_backend" ]]; then
+  echo 'The migration lock was not held when the launcher gave up' >&2
+  exit 1
+fi
+if ((refusal_status == 0)); then
+  echo 'Expected refusal: migration lock held past the deadline' >&2
+  exit 1
+fi
+diff -u /dev/null "$fixture/stdout"
+diff -u <(printf '%s\n' 'The migration lock was not free before the deadline; nothing was applied.') \
+  "$fixture/stderr"
+printf 'PASS %s\n' 'migration lock held past the deadline'
+exec 9>&-
+holder_fifo=
+for ((attempt = 0; attempt < 100; attempt++)); do
+  if ! kill -0 "$holder" 2>/dev/null && [[ -z $(holder_lock) ]]; then break; fi
+  sleep 0.05
+done
+if kill -0 "$holder" 2>/dev/null; then
+  echo 'The migration lock holder did not exit after release' >&2
+  exit 1
+fi
+if [[ -n $(holder_lock) ]]; then
+  echo 'The migration lock was still held after release' >&2
+  exit 1
+fi
+wait "$holder" 2>/dev/null || true
+holder=
+holder_backend=
 prefix_ledger_unchanged
 refuses 'deadline passed before the write' 'The migration window has ended; nothing was applied.' \
   "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--deadline=$(utc_in -1)"

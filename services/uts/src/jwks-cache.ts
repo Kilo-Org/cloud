@@ -239,6 +239,10 @@ function commitFailure(
   entry.epoch += 1;
   entry.latestAppliedSeq = Math.max(entry.latestAppliedSeq, token.seq);
   if (failure.kind === 'refused') {
+    entry.generation = ++generationSeq;
+    entry.keys = null;
+    entry.expiresAt = 0;
+    entry.fetchedAt = 0;
     entry.refusedUntil = now + JWKS_NEGATIVE_CACHE_TTL_MS;
     entry.lastRefusalReason = failure.reason;
     entry.backoffUntil = 0;

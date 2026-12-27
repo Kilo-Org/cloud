@@ -20,12 +20,26 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => (
   loadEffectiveMembershipRows: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...(jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ) as object),
   resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
   resolveSsoAuthorityForDomain: jest.fn(async () => ({ status: 'not_required' })),
 }));
 jest.mock('./email-signin-eligibility', () => ({
   checkDomainSignInEligibility: (...args: unknown[]) => mockEligibility(...args),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
+  const actual = jest.requireActual<{
+    ssoAuthorityForUser: (...args: unknown[]) => unknown;
+  }>('@kilocode/web-shared/lib/uts-bff/user-sso-authority');
+  return {
+    ...actual,
+    ssoClaimsLateral: () => ({ claims: 'sso_claims' }),
+    ssoClaimsJoinCondition: 'sso_claims_join_condition',
+    userEmailDomain: 'user_email_domain',
+  };
+});
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -53,6 +67,14 @@ type WidgetPrincipalRow = {
   blocked_reason: string | null;
   api_token_pepper: string | null;
   google_user_email: string;
+  ssoClaims: Array<{
+    id: string;
+    domain: string;
+    matchedDomain: string;
+    parentOrganizationId: string | null;
+    workosOrganizationId: string | null;
+  }> | null;
+  ssoDomain: string | null;
 };
 
 const principalRow: WidgetPrincipalRow = {
@@ -61,11 +83,14 @@ const principalRow: WidgetPrincipalRow = {
   blocked_reason: null,
   api_token_pepper: 'current-pepper',
   google_user_email: user.google_user_email,
+  ssoClaims: [],
+  ssoDomain: 'example.com',
 };
 let principalRows: WidgetPrincipalRow[] = [];
 let joinedTables: unknown[] = [];
 let joinedSql: string[] = [];
 let joinedParams: unknown[][] = [];
+let leftJoined: Array<{ lateral: unknown; condition: unknown }> = [];
 
 function createSelectChain() {
   const chain: Record<string, jest.Mock> = {};
@@ -75,6 +100,10 @@ function createSelectChain() {
     const query = new PgDialect().sqlToQuery(condition as never);
     joinedSql.push(query.sql);
     joinedParams.push(query.params);
+    return chain;
+  });
+  chain.leftJoinLateral = jest.fn((lateral: unknown, condition: unknown) => {
+    leftJoined.push({ lateral, condition });
     return chain;
   });
   chain.where = jest.fn(() => chain);
@@ -93,6 +122,7 @@ beforeEach(() => {
   joinedTables = [];
   joinedSql = [];
   joinedParams = [];
+  leftJoined = [];
   selectPrincipal.mockImplementation(() => createSelectChain() as never);
   effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
@@ -198,6 +228,7 @@ describe('dedicated Home widget credential', () => {
     joinedTables = [];
     joinedSql = [];
     joinedParams = [];
+    leftJoined = [];
     selectPrincipal.mockClear();
     await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
       userId: user.id,
@@ -216,6 +247,35 @@ describe('dedicated Home widget credential', () => {
     expect(joinedSql[1]).toMatch(/consumed_at.+is null/);
     expect(joinedSql[1]).toMatch(/expires_at.+>/);
     expect(joinedSql[1]).toMatch(/device_refresh_tokens.+device_session_id.+device_sessions/);
+    expect(leftJoined).toEqual([
+      { lateral: { claims: 'sso_claims' }, condition: 'sso_claims_join_condition' },
+    ]);
+  });
+
+  it('passes folded domain SSO authority to sign-in eligibility', async () => {
+    const issued = await issueHomeWidgetCredential(user, null);
+    mockEligibility.mockClear();
+    await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
+      userId: user.id,
+      organizationId: null,
+    });
+    expect(mockEligibility).toHaveBeenCalledWith('widget@example.com', {
+      knownExistingUser: { google_user_email: 'widget@example.com' },
+      preloadedSsoAuthority: { status: 'not_required', domain: 'example.com' },
+    });
+  });
+
+  it('omits preloaded authority when the folded SQL read cannot prove the domain', async () => {
+    const issued = await issueHomeWidgetCredential(user, null);
+    principalRows = [{ ...principalRow, ssoClaims: null, ssoDomain: 'other.example' }];
+    mockEligibility.mockClear();
+    await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
+      userId: user.id,
+      organizationId: null,
+    });
+    expect(mockEligibility).toHaveBeenCalledWith('widget@example.com', {
+      knownExistingUser: { google_user_email: 'widget@example.com' },
+    });
   });
 
   it('overlaps the joined principal read with the organization policy reads', async () => {

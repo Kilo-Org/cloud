@@ -24,6 +24,9 @@ export type AgentProfileKiloCommandRow = RouterOutputs['agentProfiles']['kiloCom
 export type AgentProfileSkillRow = RouterOutputs['agentProfiles']['skills'][number];
 /** One instruction row, as the section read returns it. */
 export type AgentProfileInstructionRow = RouterOutputs['agentProfiles']['instructions'][number];
+/** One instruction list row, as the metadata read returns it (without content). */
+export type AgentProfileInstructionMetadataRow =
+  RouterOutputs['agentProfiles']['instructionsMetadata'][number];
 /** One profile's metadata and collection counts, as the Overview renders them. */
 export type AgentProfileOverview = RouterOutputs['agentProfiles']['overview'];
 

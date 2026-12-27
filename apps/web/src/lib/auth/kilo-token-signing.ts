@@ -106,6 +106,10 @@ export async function generateBoundedInternalServiceToken(
      * records the grant on the ticket so redemption and the open socket recheck its revocation.
      */
     relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+    /** Whether that grant's interactive sign-in satisfied organization SSO. */
+    relayGrantSsoAuthenticated?: boolean;
+    /** Verified WorkOS SSO organization provenance of that interactive sign-in. */
+    relayGrantSsoOrganizationId?: string;
     deviceSessionId?: string;
   }
 ): Promise<string> {
@@ -122,10 +126,21 @@ export async function generateBoundedInternalServiceToken(
   if (relay && options.audience !== SESSION_INGEST_AUDIENCE) {
     throw new Error('Only Session Ingest receives a relay grant');
   }
+  if (
+    options.relayGrantSsoOrganizationId !== undefined &&
+    options.relayGrantSsoAuthenticated !== true
+  ) {
+    throw new Error('Relay grant SSO organization requires SSO authentication');
+  }
   // Keep the nested claim unchanged so an older Session Ingest deployment still accepts it.
   const relayClaims = relay && {
     relayGrant: { sid: relay.sid, issuedAt: relay.issuedAt, expiresAt: relay.expiresAt },
     ...(relay.kid !== undefined && { relayGrantKid: relay.kid }),
+    ...(options.relayGrantSsoAuthenticated === true && { relayGrantSsoAuthenticated: true }),
+    ...(options.relayGrantSsoAuthenticated === true &&
+      options.relayGrantSsoOrganizationId !== undefined && {
+        relayGrantSsoOrganizationId: options.relayGrantSsoOrganizationId,
+      }),
   };
   const payload = buildModernKiloTokenPayload({
     userId,

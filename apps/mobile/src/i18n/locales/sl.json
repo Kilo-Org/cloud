@@ -5433,7 +5433,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funkcija za podjetja",
-    "enterpriseOnly": "Ponudniki in modeli so na voljo v paketu Enterprise.",
     "readOnly": "Samo lastniki in skrbniki organizacije lahko spremenijo te nastavitve.",
     "loadError": "Ponudnikov in modelov ni bilo mogoče naložiti",
     "tabModels": "Modeli",
@@ -5467,7 +5466,15 @@
       "eu": "Evropska unija",
       "au": "Avstralija",
       "jp": "Japonska"
-    }
+    },
+    "autoRouting": "Samodejno usmerjanje",
+    "autoRoutingDescription": "Izberite, kako Kilo izbira modele za Efficient in Frontier, ter upravljajte usmerjevalnike po meri za to organizacijo.",
+    "autoRoutingReadOnly": "Samo lastniki, skrbniki in upravljavci obračunov organizacije lahko spremenijo nastavitve samodejnega usmerjanja. Tukaj si jih lahko ogledate.",
+    "autoRoutingModeTitle": "Način usmerjanja platforme",
+    "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
+    "customRoutersTitle": "Usmerjevalniki po meri",
+    "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
+    "openAutoRouting": "Odpri samodejno usmerjanje"
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

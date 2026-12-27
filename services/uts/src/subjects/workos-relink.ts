@@ -12,6 +12,7 @@ import {
   mailboxConflicts,
   mailboxDomain,
   remainingAuthorityUnavailable,
+  type SsoRequirement,
   type WorkosAnswer,
 } from './credential-authority';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
@@ -45,14 +46,17 @@ type RelinkAttributes = {
  * Applies Web's relink of an account to one verified WorkOS identity: every other sign-in method
  * goes, and every passkey when Web deleted them too. The WorkOS method stays or is added only where
  * its connection serves the domain of the address it verified, that address is the account's own
- * and no other account holds the identity; otherwise the account is quarantined. Sessions end only
- * when something was removed. `connection` is the live answer for the named connection the caller
- * read before its transaction; it is consulted only where it decides the outcome.
+ * and no other account holds the identity, and the domain's required SSO policy, when any, names
+ * the connection's organization; otherwise the account is quarantined. Sessions end only when
+ * something was removed. `connection` is the live answer for the named connection the caller read
+ * before its transaction; `required` is the live policy of the verified address's domain (null:
+ * that read failed). Both are consulted only where they decide the outcome.
  */
 export async function syncWorkosRelink(
   tx: UtsDb,
   input: WorkosRelinkInput,
-  connection: WorkosAnswer
+  connection: WorkosAnswer,
+  required: SsoRequirement | null
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const {
@@ -148,8 +152,14 @@ export async function syncWorkosRelink(
     (holder === undefined || holder.accountId === subject);
   const settled = stale || account.recovery;
   if (!stale && connection.kind === 'retry') throw remainingAuthorityUnavailable();
-  const workosKept =
+  const connectionServesEmail =
     eligible && connection.kind === 'ok' && connection.verifiedDomains.has(mailboxDomain(email));
+  if (!stale && connectionServesEmail && required === null) throw remainingAuthorityUnavailable();
+  const workosKept =
+    connectionServesEmail &&
+    connection.kind === 'ok' &&
+    required !== null &&
+    (required.kind !== 'required' || connection.appOrganizationId === required.orgId);
   const retainWorkos = workosKept && holder?.connectionId === connectionId;
   const quarantine = !settled && !workosKept;
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);

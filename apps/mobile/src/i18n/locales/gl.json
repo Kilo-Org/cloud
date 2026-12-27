@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Función empresarial",
-    "enterpriseOnly": "Os provedores e os modelos están dispoñibles no plan Enterprise.",
     "readOnly": "Só os propietarios e administradores da organización poden cambiar estes axustes.",
     "loadError": "Non se puideron cargar os provedores e os modelos",
     "tabModels": "Modelos",
@@ -5279,7 +5278,15 @@
       "eu": "Unión Europea",
       "au": "Australia",
       "jp": "Xapón"
-    }
+    },
+    "autoRouting": "Encamiñamento automático",
+    "autoRoutingDescription": "Escolle como selecciona Kilo os modelos para Efficient e Frontier e xestiona os encamiñadores personalizados desta organización.",
+    "autoRoutingReadOnly": "Só os propietarios, administradores e xestores de facturación da organización poden cambiar os axustes de encamiñamento automático. Aquí podes velos.",
+    "autoRoutingModeTitle": "Modo de encamiñamento da plataforma",
+    "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
+    "customRoutersTitle": "Encamiñadores personalizados",
+    "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
+    "openAutoRouting": "Abrir encamiñamento automático"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

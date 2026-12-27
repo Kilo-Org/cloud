@@ -88,13 +88,12 @@ async function cancelResponseBody(response: Response): Promise<void> {
   await response.body.cancel().catch(() => undefined);
 }
 
-/** Turns a non-OK upstream reply into a caller-safe error without reading its body. */
-async function upstreamStatusError(response: Response): Promise<AIAttributionServiceError> {
-  await cancelResponseBody(response);
+/** Turns a non-OK upstream status into a caller-safe error. */
+function upstreamStatusError(status: number): AIAttributionServiceError {
   return new AIAttributionServiceError(
     'upstream_error',
-    response.status,
-    `AI Attribution service error (${response.status})`
+    status,
+    `AI Attribution service error (${status})`
   );
 }
 
@@ -129,6 +128,34 @@ const DeleteAttributionResponse = z.discriminatedUnion('success', [
 ]);
 
 export type DeleteAttributionResult = z.infer<typeof DeleteAttributionResponse>;
+
+/** Runs one admin request and parses its schema-validated JSON payload. */
+async function fetchAttributionAdminJson<T>(input: {
+  path: string;
+  method: 'GET' | 'DELETE' | 'POST';
+  scope: AttributionAdminScope;
+  query?: Record<string, string | number | undefined>;
+  body?: unknown;
+  schema: { parse(input: unknown): T };
+  failure: (status: number) => AIAttributionServiceError;
+}): Promise<{ payload: T; status: number }> {
+  const url = new URL(input.path, AI_ATTRIBUTION_SERVICE_URL);
+  for (const [key, value] of Object.entries(input.query ?? {})) {
+    if (value !== undefined) url.searchParams.set(key, String(value));
+  }
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(input.scope, input.method, input.body)
+  );
+  if (!response.ok) {
+    await cancelResponseBody(response);
+    throw input.failure(response.status);
+  }
+  return {
+    payload: await parseAttributionResponse(response, input.schema),
+    status: response.status,
+  };
+}
 
 /**
  * Compute a SHA-1 hash of a line's content for AI attribution matching.
@@ -170,34 +197,27 @@ const GetAttributionEventsResponse = z.discriminatedUnion('success', [
 export async function getFileAttributionEvents(
   params: AdminAttributionsQueryParams
 ): Promise<AttributionEventResponse[]> {
-  const url = new URL('/admin/attribution-events', AI_ATTRIBUTION_SERVICE_URL);
-  url.searchParams.set('organization_id', params.organization_id);
-  url.searchParams.set('project_id', params.project_id);
-  url.searchParams.set('file_path', params.file_path);
-  if (params.branch) {
-    url.searchParams.set('branch', params.branch);
-  }
-
-  const response = await fetch(
-    url.toString(),
-    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_READ, 'GET')
-  );
-
-  if (!response.ok) {
-    throw await upstreamStatusError(response);
-  }
-
-  const json = await parseAttributionResponse(response, GetAttributionEventsResponse);
-
-  if (!json.success) {
+  const { payload, status } = await fetchAttributionAdminJson({
+    path: '/admin/attribution-events',
+    method: 'GET',
+    scope: STS_AI_ATTRIBUTION_ADMIN_READ,
+    query: {
+      organization_id: params.organization_id,
+      project_id: params.project_id,
+      file_path: params.file_path,
+      branch: params.branch || undefined,
+    },
+    schema: GetAttributionEventsResponse,
+    failure: upstreamStatusError,
+  });
+  if (!payload.success) {
     throw new AIAttributionServiceError(
       'upstream_error',
-      response.status,
+      status,
       'AI Attribution service returned an error response'
     );
   }
-
-  return json.data.events;
+  return payload.data.events;
 }
 
 /**
@@ -400,30 +420,22 @@ export async function getAIAttributionDebugData(
     cursor?: AdminDebugDataCursor | null;
   }
 ): Promise<AIAttributionDebugData> {
-  const url = new URL('/admin/debug-data', AI_ATTRIBUTION_SERVICE_URL);
-  url.searchParams.set('organization_id', params.organization_id);
-  url.searchParams.set('project_id', params.project_id);
-  url.searchParams.set('file_path', params.file_path);
-  if (params.branch) {
-    url.searchParams.set('branch', params.branch);
-  }
-  if (params.limit !== undefined) {
-    url.searchParams.set('limit', String(params.limit));
-  }
-  if (params.cursor) {
-    url.searchParams.set('cursor', JSON.stringify(params.cursor));
-  }
-
-  const response = await fetch(
-    url.toString(),
-    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_READ, 'GET')
-  );
-
-  if (!response.ok) {
-    throw await upstreamStatusError(response);
-  }
-
-  return parseAttributionResponse(response, AdminDebugDataResponse);
+  const { payload } = await fetchAttributionAdminJson({
+    path: '/admin/debug-data',
+    method: 'GET',
+    scope: STS_AI_ATTRIBUTION_ADMIN_READ,
+    query: {
+      organization_id: params.organization_id,
+      project_id: params.project_id,
+      file_path: params.file_path,
+      branch: params.branch || undefined,
+      limit: params.limit,
+      cursor: params.cursor ? JSON.stringify(params.cursor) : undefined,
+    },
+    schema: AdminDebugDataResponse,
+    failure: upstreamStatusError,
+  });
+  return payload;
 }
 
 /** The failure classes of one `POST /admin/attributions/track` request that callers translate. */
@@ -481,29 +493,22 @@ function trackResponseFailure(status: number): AIAttributionServiceError {
 export async function trackAIAttribution(
   params: AdminTrackAttributionRequest
 ): Promise<AttributionTrackResult> {
-  const url = new URL('/admin/attributions/track', AI_ATTRIBUTION_SERVICE_URL);
-
-  const response = await fetch(
-    url.toString(),
-    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_WRITE, 'POST', params)
-  );
-
-  if (!response.ok) {
-    // Cancel the body rather than reading it: upstream error text must never surface to callers.
-    await cancelResponseBody(response);
-    throw trackResponseFailure(response.status);
-  }
-
-  const json = await parseAttributionResponse(response, AttributionTrackResponse);
-  if (!json.success) {
+  const { payload, status } = await fetchAttributionAdminJson({
+    path: '/admin/attributions/track',
+    method: 'POST',
+    scope: STS_AI_ATTRIBUTION_ADMIN_WRITE,
+    body: params,
+    schema: AttributionTrackResponse,
+    failure: trackResponseFailure,
+  });
+  if (!payload.success) {
     throw new AIAttributionServiceError(
       'upstream_error',
-      response.status,
+      status,
       'AI Attribution service rejected the tracking request'
     );
   }
-
-  return json.data;
+  return payload.data;
 }
 
 /**
@@ -517,19 +522,17 @@ export async function trackAIAttribution(
 export async function deleteAIAttribution(
   params: AdminDeleteAttributionInput
 ): Promise<DeleteAttributionResult> {
-  const url = new URL(`/admin/attribution/${params.attribution_id}`, AI_ATTRIBUTION_SERVICE_URL);
-  url.searchParams.set('organization_id', params.organization_id);
-  url.searchParams.set('project_id', params.project_id);
-  url.searchParams.set('file_path', params.file_path);
-
-  const response = await fetch(
-    url.toString(),
-    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_WRITE, 'DELETE')
-  );
-
-  if (!response.ok) {
-    throw await upstreamStatusError(response);
-  }
-
-  return parseAttributionResponse(response, DeleteAttributionResponse);
+  const { payload } = await fetchAttributionAdminJson({
+    path: `/admin/attribution/${params.attribution_id}`,
+    method: 'DELETE',
+    scope: STS_AI_ATTRIBUTION_ADMIN_WRITE,
+    query: {
+      organization_id: params.organization_id,
+      project_id: params.project_id,
+      file_path: params.file_path,
+    },
+    schema: DeleteAttributionResponse,
+    failure: upstreamStatusError,
+  });
+  return payload;
 }

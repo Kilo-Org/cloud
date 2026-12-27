@@ -161,6 +161,11 @@ export type SsoDomainAuthoritySnapshot =
       organizationAuthorityVersion: number;
     };
 
+export type OrganizationSsoSnapshotOptions = {
+  /** Defaults to true; false omits the authority-version joins and leaves the version at 0. */
+  includeAuthorityVersion?: boolean;
+};
+
 /**
  * The domain authority decision together with the source organization's live name and
  * organization-stream authority version, read in ONE primary statement. A single SQL statement
@@ -169,7 +174,8 @@ export type SsoDomainAuthoritySnapshot =
  */
 export async function resolveSsoAuthoritySnapshotForDomain(
   domain: string,
-  dbOrTx: DrizzleConnection = db
+  dbOrTx: DrizzleConnection = db,
+  options: OrganizationSsoSnapshotOptions = {}
 ): Promise<SsoDomainAuthoritySnapshot> {
   const normalizedDomain = normalizeSsoDomain(domain);
   if (!normalizedDomain) {
@@ -179,20 +185,26 @@ export async function resolveSsoAuthoritySnapshotForDomain(
       reason: 'invalid_domain',
     };
   }
+  const includeAuthorityVersion = options.includeAuthorityVersion ?? true;
 
-  const rows = await dbOrTx
+  const baseQuery = dbOrTx
     .select({
       ...ssoDomainClaimProjection(),
       orgName: organizations.name,
-      sourceVersion: uts_web_authority_versions.source_version,
+      sourceVersion: includeAuthorityVersion
+        ? uts_web_authority_versions.source_version
+        : sql<number | null>`null`,
     })
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .leftJoin(
-      uts_web_authority_versions,
-      organizationStreamVersionJoin(uts_web_authority_versions, organizations.id)
-    )
-    .where(liveSsoDomainClaimPredicate([normalizedDomain]));
+    .$dynamic();
+  const query = includeAuthorityVersion
+    ? baseQuery.leftJoin(
+        uts_web_authority_versions,
+        organizationStreamVersionJoin(uts_web_authority_versions, organizations.id)
+      )
+    : baseQuery;
+  const rows = await query.where(liveSsoDomainClaimPredicate([normalizedDomain]));
 
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
@@ -265,6 +277,37 @@ export async function resolveSsoAuthoritiesForDomains(
   return authorities;
 }
 
+export type OrganizationSsoPreloadedRow = OrganizationSsoRow & {
+  authorityRows?: readonly SsoAuthorityRow[];
+};
+
+async function buildOrganizationSsoInput(
+  rawOrganizationRows: readonly OrganizationSsoPreloadedRow[],
+  dbOrTx: DrizzleConnection
+): Promise<OrganizationSsoInput> {
+  const preloadedAuthorities = rawOrganizationRows.every(
+    organization => organization.authorityRows !== undefined
+  );
+  const { normalizedDomains, edgeNormalizedDomains } =
+    collectOrganizationSsoDomains(rawOrganizationRows);
+  const fallbackDomains = preloadedAuthorities ? edgeNormalizedDomains : normalizedDomains;
+  const fallbackRows =
+    fallbackDomains.size > 0 ? await loadLiveDomainAuthorities(dbOrTx, [...fallbackDomains]) : [];
+  const authoritiesByDomain = buildSsoAuthoritiesByDomain(
+    preloadedAuthorities ? rawOrganizationRows : [],
+    normalizedDomains,
+    fallbackRows
+  );
+  const organizationRows: OrganizationSsoRow[] = [...rawOrganizationRows];
+
+  return {
+    organizationsById: new Map(
+      organizationRows.map(organization => [organization.id, organization])
+    ),
+    authoritiesByDomain,
+  };
+}
+
 async function loadOrganizationSsoInput(
   organizationIds: readonly string[],
   dbOrTx: DrizzleConnection
@@ -287,26 +330,7 @@ async function loadOrganizationSsoInput(
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
     .where(inArray(organizations.id, [...organizationIds]));
 
-  const { normalizedDomains, edgeNormalizedDomains } =
-    collectOrganizationSsoDomains(rawOrganizationRows);
-  const fallbackRows =
-    edgeNormalizedDomains.size > 0
-      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains])
-      : [];
-  const authoritiesByDomain = buildSsoAuthoritiesByDomain(
-    rawOrganizationRows,
-    normalizedDomains,
-    fallbackRows
-  );
-
-  const organizationRows: OrganizationSsoRow[] = rawOrganizationRows;
-
-  return {
-    organizationsById: new Map(
-      organizationRows.map(organization => [organization.id, organization])
-    ),
-    authoritiesByDomain,
-  };
+  return buildOrganizationSsoInput(rawOrganizationRows, dbOrTx);
 }
 
 type OrganizationSsoSnapshotRow = OrganizationSsoRow & {
@@ -330,9 +354,10 @@ function isDrizzleTransaction(client: DrizzleConnection): client is DrizzleTrans
 
 async function loadOrganizationSsoSnapshotRow(
   whereClause: SQL | undefined,
-  dbOrTx: DrizzleConnection
+  dbOrTx: DrizzleConnection,
+  includeAuthorityVersion: boolean
 ): Promise<OrganizationSsoSnapshotRow | null> {
-  const [row] = await dbOrTx
+  const baseQuery = dbOrTx
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
@@ -347,21 +372,28 @@ async function loadOrganizationSsoSnapshotRow(
       authorityRows: organizationSsoAuthorityRowsSql(organizations.id),
       name: organizations.name,
       parentName: parentOrganizations.name,
-      sourceVersion: uts_web_authority_versions.source_version,
-      parentSourceVersion: parentAuthorityVersions.source_version,
+      sourceVersion: includeAuthorityVersion
+        ? uts_web_authority_versions.source_version
+        : sql<number | null>`null`,
+      parentSourceVersion: includeAuthorityVersion
+        ? parentAuthorityVersions.source_version
+        : sql<number | null>`null`,
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
-    .leftJoin(
-      uts_web_authority_versions,
-      organizationStreamVersionJoin(uts_web_authority_versions, organizations.id)
-    )
-    .leftJoin(
-      parentAuthorityVersions,
-      organizationStreamVersionJoin(parentAuthorityVersions, parentOrganizations.id)
-    )
-    .where(whereClause)
-    .limit(1);
+    .$dynamic();
+  const query = includeAuthorityVersion
+    ? baseQuery
+        .leftJoin(
+          uts_web_authority_versions,
+          organizationStreamVersionJoin(uts_web_authority_versions, organizations.id)
+        )
+        .leftJoin(
+          parentAuthorityVersions,
+          organizationStreamVersionJoin(parentAuthorityVersions, parentOrganizations.id)
+        )
+    : baseQuery;
+  const [row] = await query.where(whereClause).limit(1);
   return row ?? null;
 }
 
@@ -442,15 +474,17 @@ async function snapshotFromRow(
  */
 export async function resolveOrganizationSsoSnapshot(
   organizationId: string,
-  dbOrTx: DrizzleConnection = db
+  dbOrTx: DrizzleConnection = db,
+  options: OrganizationSsoSnapshotOptions = {}
 ): Promise<OrganizationSsoAuthoritySnapshot> {
   const requestedId = organizationId.toLowerCase();
   const whereClause = eq(organizations.id, requestedId);
+  const includeAuthorityVersion = options.includeAuthorityVersion ?? true;
   const read = async (
     client: DrizzleConnection,
     insideTransaction: boolean
   ): Promise<OrganizationSsoAuthoritySnapshot | typeof RETRY_ORGANIZATION_SSO_SNAPSHOT> => {
-    const row = await loadOrganizationSsoSnapshotRow(whereClause, client);
+    const row = await loadOrganizationSsoSnapshotRow(whereClause, client, includeAuthorityVersion);
     return snapshotFromRow(row, requestedId, client, insideTransaction);
   };
   const snapshot = await read(dbOrTx, isDrizzleTransaction(dbOrTx));
@@ -476,12 +510,14 @@ export async function resolveOrganizationSsoSnapshot(
  */
 export async function resolveOrganizationSsoSnapshotByWorkosOrganizationId(
   workosOrganizationId: string,
-  dbOrTx: DrizzleConnection = db
+  dbOrTx: DrizzleConnection = db,
+  options: OrganizationSsoSnapshotOptions = {}
 ): Promise<{ organizationId: string; snapshot: OrganizationSsoAuthoritySnapshot } | null> {
   const whereClause = and(
     eq(organizations.external_org_id, workosOrganizationId),
     isNull(organizations.deleted_at)
   );
+  const includeAuthorityVersion = options.includeAuthorityVersion ?? true;
   const read = async (
     client: DrizzleConnection,
     insideTransaction: boolean
@@ -490,7 +526,7 @@ export async function resolveOrganizationSsoSnapshotByWorkosOrganizationId(
     | null
     | typeof RETRY_ORGANIZATION_SSO_SNAPSHOT
   > => {
-    const row = await loadOrganizationSsoSnapshotRow(whereClause, client);
+    const row = await loadOrganizationSsoSnapshotRow(whereClause, client, includeAuthorityVersion);
     if (row === null) return null;
     const snapshot = await snapshotFromRow(row, row.id, client, insideTransaction);
     if (snapshot === RETRY_ORGANIZATION_SSO_SNAPSHOT) return RETRY_ORGANIZATION_SSO_SNAPSHOT;
@@ -528,6 +564,31 @@ export async function resolveEffectiveOrganizationSsoPolicies(
   }
 
   const input = await loadOrganizationSsoInput(uniqueOrganizationIds, fromDb);
+  return new Map(
+    uniqueOrganizationIds.map(organizationId => [
+      organizationId,
+      decideOrganizationSsoPolicy(input, organizationId),
+    ])
+  );
+}
+
+/**
+ * The effective SSO policies of `organizationIds`, decided from organization and parent rows the
+ * caller already loaded with their inline `authorityRows`. The organization and parent tables are
+ * not read again; a stored domain whose JavaScript normalization changes it, or a caller that
+ * omits `authorityRows`, falls back to `loadLiveDomainAuthorities` for a consistent authority read.
+ */
+export async function resolveEffectiveOrganizationSsoPoliciesFromRows(
+  organizationRows: readonly OrganizationSsoPreloadedRow[],
+  organizationIds: readonly string[],
+  fromDb: DrizzleConnection = db
+): Promise<Map<string, EffectiveOrganizationSsoPolicy>> {
+  const uniqueOrganizationIds = [...new Set(organizationIds)];
+  if (uniqueOrganizationIds.length === 0) {
+    return new Map();
+  }
+
+  const input = await buildOrganizationSsoInput(organizationRows, fromDb);
   return new Map(
     uniqueOrganizationIds.map(organizationId => [
       organizationId,

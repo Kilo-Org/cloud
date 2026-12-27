@@ -181,15 +181,18 @@ function record(value: unknown) {
 const reason = (error: unknown) =>
   error instanceof Error ? error['message'] : 'Native connection failed';
 /**
- * Authorization failures and deleted sessions cannot recover by reconnecting. A 404 stays
- * retryable: a just-created session is briefly unknown until its runner registers it.
- * `snapshot_unavailable` is the latched transcript failure: only an explicit refresh retries.
+ * Authorization failures and deleted sessions cannot recover by reconnecting. A missing-session
+ * 404 stays retryable within its per-session registration budget: a just-created session is
+ * briefly unknown until its runner registers it. `snapshot_unavailable` is the latched failure:
+ * only an explicit refresh retries.
  */
 const isPermanent = (error: unknown) =>
   (error instanceof NativeSyncError && (error.status === 401 || error.status === 403)) ||
   (error instanceof Error &&
     'code' in error &&
     (error.code === 'session_deleted' || error.code === 'snapshot_unavailable'));
+const isMissingSession = (error: unknown) =>
+  error instanceof NativeSyncError && error.status === 404 && error.code === 'session_not_found';
 
 /**
  * Settles with `operation` unless the signal aborts first, then rejects with `failure()`.
@@ -281,6 +284,9 @@ async function readAssetBytes(response: Response, advertisedBytes: number): Prom
 // Count UTF-16 storage conservatively for raw frames and retained parsed replay.
 const liveFrameBytes = 512 * 1024;
 const SNAPSHOT_FAILURE_LIMIT = 3;
+// Registration tolerance: a just-created session is briefly unknown, so a hello or a
+// successful ticket mint proves nothing until an authoritative snapshot succeeds.
+const MISSING_SESSION_FAILURE_LIMIT = 6;
 // Bounds for a connect that never reaches hello: a failing ticket mint, an offline fetch, or an
 // immediate close.
 const connectBackoffFloorMs = LIVE_RECONNECT_BOUNDS_MS.min;
@@ -733,8 +739,10 @@ export class NativeSyncClient {
       epoch: SocketEpoch,
       bytes: number
     ) => Promise<void> | void,
-    onConnection: (state: NativeConnection, error?: string) => void
+    onConnection: (state: NativeConnection, error?: string) => void,
+    onFailure?: (error: unknown) => unknown
   ) {
+    const failure = (error: unknown) => onFailure?.(error) ?? error;
     let stopped = false;
     let socket: NativeSocket | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -802,7 +810,7 @@ export class NativeSyncClient {
                 send({ type: 'reauth', ticket: ticket.ticket });
             })
             .catch((error: unknown) => {
-              if (current === generation && !stopped) reconnect(error);
+              if (current === generation && !stopped) reconnect(failure(error));
             });
         },
         Math.max(0, deadline - Date.now())
@@ -817,11 +825,11 @@ export class NativeSyncClient {
       socket?.close();
       socket = undefined;
       onConnection('disconnected', error ? reason(error) : undefined);
+      clearTimeout(reconnectTimer);
       if (isPermanent(error)) {
         stopped = true;
         return;
       }
-      clearTimeout(reconnectTimer);
       const retry = error instanceof NativeSyncError ? error['retryAfterMs'] : 0;
       const delay = Math.max(retry, reconnectAfterMs, connectBackoffMs);
       // Without hello there is no server retry budget to honour, so each miss doubles the wait.
@@ -898,7 +906,7 @@ export class NativeSyncClient {
             .then(
               value => sendCurrent({ type: 'reauth', ticket: value.ticket }),
               (error: unknown) => {
-                if (epoch.current()) reconnect(error);
+                if (epoch.current()) reconnect(failure(error));
               }
             )
             .finally(() => {
@@ -956,7 +964,7 @@ export class NativeSyncClient {
           void drain();
         };
       } catch (error) {
-        epoch.fail(error);
+        if (epoch.current()) epoch.fail(failure(error));
       }
     };
     void connect();
@@ -1129,6 +1137,7 @@ export class NativeSyncClient {
     let failureError: string | undefined;
     let snapshotFailures = 0;
     let snapshotFailure: string | undefined;
+    let missingSessionFailures = 0;
     let integrityGap = false;
     let quarantined: { seq: number; position: number }[] = [];
     let remoteState: NativeEvent | undefined;
@@ -1270,6 +1279,7 @@ export class NativeSyncClient {
     const snapshot = async (epoch: SocketEpoch) => {
       const next = await readSnapshot(epoch);
       if (!epoch.current() || next.position < snapshotPosition) return;
+      missingSessionFailures = 0;
       snapshotPosition = next.position;
       pruneQuarantined(next.position);
       integrityError =
@@ -1315,6 +1325,17 @@ export class NativeSyncClient {
       if (snapshotFailures < SNAPSHOT_FAILURE_LIMIT) return undefined;
       const cause = reason(error);
       const message = `Native transcript is unavailable: ${/[.!?]$/.test(cause) ? cause : `${cause}.`} Open the session again to retry.`;
+      snapshotFailure = message;
+      integrityError = undefined;
+      publish({ snapshotFailure: { error: message }, error: message });
+      return Object.assign(new Error(message), { code: 'snapshot_unavailable' });
+    };
+    const noteMissingSession = (error: unknown) => {
+      if (!isMissingSession(error)) return undefined;
+      missingSessionFailures += 1;
+      if (missingSessionFailures < MISSING_SESSION_FAILURE_LIMIT) return undefined;
+      const cause = reason(error);
+      const message = `Native session is unavailable: ${/[.!?]$/.test(cause) ? cause : `${cause}.`} Open the session again to retry.`;
       snapshotFailure = message;
       integrityError = undefined;
       publish({ snapshotFailure: { error: message }, error: message });
@@ -1395,6 +1416,11 @@ export class NativeSyncClient {
               epoch.fail(error);
               return;
             }
+            const missing = noteMissingSession(error);
+            if (missing) {
+              epoch.fail(missing);
+              return;
+            }
             if (current.attempt >= 4) {
               const stop = noteSnapshotFailure(error);
               if (stop) {
@@ -1408,6 +1434,7 @@ export class NativeSyncClient {
             continue;
           }
           if (!epoch.current() || recovery !== current) return;
+          missingSessionFailures = 0;
           const stale = next.position < snapshotPosition;
           let messages = next.messages;
           let session = next.session;
@@ -1531,7 +1558,7 @@ export class NativeSyncClient {
               } catch (error) {
                 // A read the retiring socket canceled never described the transcript.
                 if (!epoch.current()) throw error;
-                throw noteSnapshotFailure(error) ?? error;
+                throw noteMissingSession(error) ?? noteSnapshotFailure(error) ?? error;
               }
               if (!epoch.current()) return;
               if (transcriptSettled()) settleSnapshotStreak();
@@ -1547,7 +1574,7 @@ export class NativeSyncClient {
               await snapshot(epoch);
             } catch (error) {
               if (!epoch.current()) throw error;
-              throw noteSnapshotFailure(error) ?? error;
+              throw noteMissingSession(error) ?? noteSnapshotFailure(error) ?? error;
             }
             if (!epoch.current()) return;
             if (transcriptSettled()) settleSnapshotStreak();
@@ -1743,7 +1770,8 @@ export class NativeSyncClient {
           error: backlog ? undefined : error,
           ...(connection !== 'connected' ? { runnerConnected: false } : {}),
         });
-      }
+      },
+      noteMissingSession
     );
     const command = async (
       type: string,
@@ -1867,6 +1895,7 @@ export class NativeSyncClient {
         recovery?.cancel();
         snapshotFailures = 0;
         snapshotFailure = undefined;
+        missingSessionFailures = 0;
         lastSeq = undefined;
         snapshotPosition = -1;
         integrityGap = false;

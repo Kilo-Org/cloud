@@ -578,7 +578,8 @@ export async function completeFlow(
           eq(browserSessions.tokenHash, bytes(input.currentSessionTokenHash)),
           eq(browserSessions.status, 'active'),
           gt(browserSessions.idleExpiresAt, now),
-          gt(browserSessions.expiresAt, now)
+          gt(browserSessions.expiresAt, now),
+          subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
         )
       )
       .for('update');

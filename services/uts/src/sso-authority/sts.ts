@@ -164,6 +164,11 @@ export function stsSsoAuthority(
     );
     const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { outcome: 'retry' };
+    // The version header asks Web for `organization_authority_version`, and the post-lock
+    // authority fence compares it. An ok answer without one cannot be fenced, so it is no answer.
+    if (parsed.data.outcome === 'ok' && parsed.data.organization_authority_version === undefined) {
+      return { outcome: 'retry' };
+    }
     if (parsed.data.outcome === 'misconfigured')
       console.warn(
         JSON.stringify({ event: 'uts.sso_authority.misconfigured', reason: parsed.data.reason })
@@ -280,6 +285,11 @@ export function stsSignInOrgAdmission(
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { kind: 'unavailable' };
+    // The version header asks Web for `authority_version`, and the membership authority fence
+    // compares it. An ok answer without one cannot be fenced, so it is no admission.
+    if (parsed.data.outcome === 'ok' && parsed.data.authority_version === undefined) {
+      return { kind: 'unavailable' };
+    }
     const kind = signInAdmissionOf(
       parsed.data,
       input.appOrganizationId,

@@ -465,6 +465,15 @@ export async function revokeStoredGitHubUserAuthorization(
           signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
         })
         .where(eq(user_github_app_tokens.id, row.id));
+      await tx
+        .update(user_github_forge_grants)
+        .set({ next_retire_attempt_at: sql`now()` })
+        .where(
+          and(
+            eq(user_github_forge_grants.authorization_id, row.id),
+            eq(user_github_forge_grants.next_retire_attempt_at, sql`'infinity'::timestamptz`)
+          )
+        );
       if (row.kmsKeyArn) {
         await enqueueGitHubSigningKeyCleanup(tx, row.kmsKeyArn, 'revoked');
       }

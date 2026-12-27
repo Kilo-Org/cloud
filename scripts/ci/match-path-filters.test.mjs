@@ -717,6 +717,39 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
+test('cloud_agent_own follows the service prefix while cloud_agent_next keeps workflow changes', () => {
+  for (const file of [
+    'services/cloud-agent-next/src/index.ts',
+    '.github/workflows/ci.yml',
+    'scripts/ci/cloud-agent-plan.mjs',
+    'scripts/ci/ci-path-filters.json',
+    'scripts/ci/match-path-filters.mjs',
+    '.github/actions/pnpm-store/action.yml',
+  ]) {
+    const own = evaluateFilters({
+      changedFiles: [file],
+      baseValid: true,
+      eventName: 'pull_request',
+    });
+    assert.equal(own.cloud_agent_own, 'true', file);
+    if (
+      file === 'services/cloud-agent-next/src/index.ts' ||
+      file === '.github/workflows/ci.yml' ||
+      file === 'scripts/ci/cloud-agent-plan.mjs'
+    ) {
+      assert.equal(own.cloud_agent_next, 'true', file);
+    }
+  }
+
+  const dependency = evaluateFilters({
+    changedFiles: ['packages/db/src/schema.ts'],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(dependency.cloud_agent_own, 'false');
+  assert.equal(dependency.cloud_agent_next, 'false');
+});
+
 test('test-only cloud-agent-next PR and merge_group edits target only matching suites while push fails closed', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const workers = evaluateFilters({

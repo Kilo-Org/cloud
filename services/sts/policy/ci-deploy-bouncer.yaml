@@ -32,4 +32,4 @@ dynamic:
     ttlSeconds: 900
     maxActive: 2
     maxPerHour: 12
-    maxPerRun: 2
+    maxPerRun: 4

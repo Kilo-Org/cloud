@@ -18,6 +18,10 @@ import { parseSessionMetadata } from '../../src/persistence/session-metadata.js'
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
 import worker from '../../src/server.js';
+import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
+  CONTROL_PLANE_TIMERS,
+} from '../../src/shared/control-plane-timers.js';
 import type { Env } from '../../src/types.js';
 import { verifyFactoryGrant } from '../../src/v1/factory-workflow.js';
 import { requestHash } from '../../src/v1/idempotency.js';
@@ -1048,6 +1052,96 @@ it('leaves ordinary session credentials and alarm scheduling alone', async () =>
   expect(peer.deliverCalls).toHaveLength(1);
   expect(await check(stub)).toBeUndefined();
   expect(verify).not.toHaveBeenCalled();
+});
+
+it('bounds a non-factory sandbox-v1 delivery by the base RPC deadline plus compute admission', async () => {
+  const { stub, register, peer } = await setup(false);
+  await register();
+  const baseDeadlineMs = CONTROL_PLANE_TIMERS.session.sandboxRpcDeadlineMs;
+  await runInDurableObject(stub, async instance => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const delivery = Promise.withResolvers<Awaited<ReturnType<FakeSandboxPeer['deliver']>>>();
+      peer.deliver = async payload => {
+        peer.deliverCalls.push(payload);
+        return delivery.promise;
+      };
+      const sending = instance.send(message);
+      for (let index = 0; index < 50 && peer.deliverCalls.length === 0; index += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(peer.deliverCalls).toHaveLength(1);
+      let settled = false;
+      void sending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(baseDeadlineMs - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(sending).resolves.toEqual({ type: 'ok' });
+      expect(settled).toBe(true);
+      expect(peer.deliverCalls).toHaveLength(1);
+      delivery.resolve('sent');
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+});
+
+it('processes a retryable not_ready returned after the admission budget', async () => {
+  const { stub, register, peer } = await setup(false);
+  await register();
+  const baseDeadlineMs = CONTROL_PLANE_TIMERS.session.sandboxRpcDeadlineMs;
+  await runInDurableObject(stub, async instance => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const delivery = Promise.withResolvers<Awaited<ReturnType<FakeSandboxPeer['deliver']>>>();
+      peer.deliver = async payload => {
+        peer.deliverCalls.push(payload);
+        return delivery.promise;
+      };
+      const sending = instance.send(message);
+      for (let index = 0; index < 50 && peer.deliverCalls.length === 0; index += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(peer.deliverCalls).toHaveLength(1);
+      const preparesBefore = peer.prepareCalls.length;
+      let settled = false;
+      void sending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(baseDeadlineMs);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS - baseDeadlineMs);
+      delivery.resolve('not_ready');
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(sending).resolves.toEqual({ type: 'ok' });
+      expect(settled).toBe(true);
+      expect(peer.deliverCalls).toHaveLength(1);
+      expect(peer.prepareCalls).toHaveLength(preparesBefore + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
 });
 
 it.each([false, true])('bounds Sandbox-only delivery outages (expires=%s)', async expires => {

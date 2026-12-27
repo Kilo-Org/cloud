@@ -38,6 +38,10 @@
       "specifier": "./tools/oxlint/service-response-body/index.ts"
     },
     {
+      "name": "service-request-body",
+      "specifier": "./tools/oxlint/service-request-body/index.ts"
+    },
+    {
       "name": "fetch-response-body",
       "specifier": "./tools/oxlint/fetch-response-body/index.ts"
     },
@@ -746,6 +750,29 @@
       }
     },
     {
+      // Incoming HTTP request bodies in cloud-agent-next must be read through
+      // bounded stream helpers so a large or slow request cannot buffer
+      // unbounded bytes. Pre-existing production sites below are deferred for
+      // separate bounded-body migration review.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "services/cloud-agent-next/src/balance-validation.ts",
+        "services/cloud-agent-next/src/server.ts",
+        "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-request-body/no-unbounded-request-body-read": "error"
+      }
+    },
+    {
       // Hono route handlers that parse JSON request bodies must register
       // hono/body-limit bodyLimit middleware so a request cannot buffer an
       // unbounded body. Tests and fixtures exercise invalid shapes and stay
@@ -798,12 +825,13 @@
       }
     },
     {
-      // Fetch response bodies in cloud-agent-next, encryption, and UTS must be
-      // canceled, consumed, or returned before an early exit so unread response
-      // streams do not leak.
+      // Fetch response bodies in cloud-agent-next, encryption, git-token-service,
+      // and UTS must be canceled, consumed, or returned before an early exit so
+      // unread response streams do not leak.
       "files": [
         "packages/encryption/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
         "services/uts/src/**/*.ts"
       ],
       "excludeFiles": [

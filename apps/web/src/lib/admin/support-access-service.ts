@@ -205,14 +205,16 @@ async function expireStaleGrants(
       organizationId: support_access_grants.organization_id,
       actionClass: support_access_grants.action_class,
     });
-  for (const grant of expired) {
-    await tx.insert(support_access_grant_events).values({
-      grant_id: grant.id,
-      event_type: 'expired',
-      organization_id: grant.organizationId,
-      action_class: grant.actionClass,
-      metadata: { cause: 'time_elapsed' },
-    });
+  if (expired.length > 0) {
+    await tx.insert(support_access_grant_events).values(
+      expired.map(grant => ({
+        grant_id: grant.id,
+        event_type: 'expired' as const,
+        organization_id: grant.organizationId,
+        action_class: grant.actionClass,
+        metadata: { cause: 'time_elapsed' },
+      }))
+    );
   }
 }
 

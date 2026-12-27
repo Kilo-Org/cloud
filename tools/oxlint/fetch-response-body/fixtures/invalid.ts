@@ -2,6 +2,8 @@ import { fetchWithTimeout } from '@kilocode/worker-utils';
 
 declare const url: string;
 declare const flag: boolean;
+declare const otherStream: ReadableStream;
+declare const otherResponse: Response;
 declare function risky(): Promise<void>;
 
 export async function returnsBeforeUsingResponse() {
@@ -150,4 +152,48 @@ export async function retryContinueWithoutCancel(fetcher: typeof fetch) {
     return response;
   }
   return new Response('unavailable', { status: 503 });
+}
+
+export async function unconsumedBodyAliasEarlyReturn() {
+  const response = await fetch(url);
+  const stream = response.body;
+  if (!stream) return { ok: true };
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function shadowedBodyAliasCancelDoesNotProtectResponse() {
+  const response = await fetch(url);
+  const stream = response.body;
+  if (flag) {
+    const stream = otherStream;
+    await stream.cancel();
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+export async function blockScopedBodyAliasDoesNotProtectLaterCancel() {
+  const response = await fetch(url);
+  {
+    const stream = response.body;
+    if (stream) console.log(stream);
+  }
+  {
+    const stream = otherStream;
+    await stream.cancel();
+  }
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function shadowedResponseOwnerDoesNotAliasOuterResponse() {
+  const response = await fetch(url);
+  {
+    const response = otherResponse;
+    const stream = response.body;
+    await stream?.cancel();
+  }
+  if (flag) return { ok: false }; // reported
+  return response;
 }

@@ -64,8 +64,8 @@ catalogs:
       specifier: 0.8.8
       version: 0.8.8
     '@vercel/oidc':
-      specifier: 4.0.9
-      version: 4.0.9
+      specifier: 6.0.0
+      version: 6.0.0
     '@vitest/coverage-v8':
       specifier: 4.1.12
       version: 4.1.12
@@ -112,8 +112,8 @@ catalogs:
       specifier: 4.1.12
       version: 4.1.12
     workers-tagged-logger:
-      specifier: 1.0.0
-      version: 1.0.0
+      specifier: 2.0.0
+      version: 2.0.0
     wrangler:
       specifier: 4.173.1
       version: 4.173.1
@@ -1309,7 +1309,7 @@ importers:
         version: 3.4.6(@aws-sdk/credential-provider-web-identity@3.972.20)
       '@vercel/oidc':
         specifier: 'catalog:'
-        version: 4.0.9
+        version: 6.0.0
       '@vercel/otel':
         specifier: 2.1.2
         version: 2.1.2(@opentelemetry/api-logs@0.219.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.8.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.219.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.6.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.2.0(@opentelemetry/api@1.9.1))
@@ -2147,7 +2147,7 @@ importers:
         version: 7.0.0-dev.20260707.2
       '@vercel/oidc':
         specifier: 'catalog:'
-        version: 4.0.9
+        version: 6.0.0
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -2426,7 +2426,7 @@ importers:
         version: 3.4.6(@aws-sdk/credential-provider-web-identity@3.972.20)
       '@vercel/oidc':
         specifier: 'catalog:'
-        version: 4.0.9
+        version: 6.0.0
       '@vercel/otel':
         specifier: 2.1.2
         version: 2.1.2(@opentelemetry/api-logs@0.219.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.8.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.219.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.6.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.2.0(@opentelemetry/api@1.9.1))
@@ -2666,7 +2666,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2958,7 +2958,7 @@ importers:
         version: 3.0.2
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3172,7 +3172,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3475,7 +3475,7 @@ importers:
         version: 3.0.2
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3661,7 +3661,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3932,7 +3932,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4079,7 +4079,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4149,7 +4149,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4723,7 +4723,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -13348,12 +13348,16 @@ packages:
   '@vercel/cli-config@0.3.1':
     resolution: {integrity: sha512-sISbygqlFXYb8qfPu/+2Cf/A8IjrlAuZePdag3EDQr2PRA455s7UZtl9Ro674CWsB/saBRmz3jEkw0YsQs8OoQ==}
 
-  '@vercel/cli-config@0.4.0':
-    resolution: {integrity: sha512-7+DnWjfcHA/u2FjiPMknhlqZFmJZZq1qS5ziIxNH+3zNBo2U4NQjkJABKDGMZlLBlBLK94RXuA2dceC4SCFumA==}
+  '@vercel/cli-config@0.5.1':
+    resolution: {integrity: sha512-vysmbQNNeR01xcp9DMZlKJusTHAQ7H6nwTKgOgIy5u6Q8gmjkRa/cW16wYOCABnMCqtgv1p8no9bDFUphsr6hA==}
 
   '@vercel/cli-exec@1.0.1':
     resolution: {integrity: sha512-g9XerViJ/paZujufXYcu5XYI2vU2rtB4sgdpjUHde5RnOkdmpu0ngH46LCFGHoPXO/C+qDPSczIHIRN+8Q2YKQ==}
     engines: {node: '>= 18'}
+
+  '@vercel/cli-exec@2.0.0':
+    resolution: {integrity: sha512-qB5O22IFMCOV5AC783P0SSIzn6+MNM8WJYkxDZP8TkAtn/sH03aJovyhRHMPk578kD8A/3RTJmCG4iSyB3JrPg==}
+    engines: {node: '>= 22'}
 
   '@vercel/detect-agent@1.2.3':
     resolution: {integrity: sha512-VYNCgUc0nOmC4WJmWw9GkrKdfr8Zl4/rxhC5SvgacBgxiW9W/9NRttUoHHXV8xdII3MaRgkZZVX8Ikzc/Jmjag==}
@@ -13435,9 +13439,9 @@ packages:
     resolution: {integrity: sha512-sPw1kIfQEA6/2dB+zlAJHnhhNBRJ8t/t4HfFvKO+g0EPBA7NbCKyGovuhgAV6Mnl865ka7HqCEguIy596czdAw==}
     engines: {node: '>= 20'}
 
-  '@vercel/oidc@4.0.9':
-    resolution: {integrity: sha512-LBNEPlKHv3ZAhOX2Dcj1hrxdmqYrdzxukGltouKbyjU8IeJvAFSuOHn5X0ZWg0qG2huANcgrHAb03giWeUyubQ==}
-    engines: {node: '>= 20'}
+  '@vercel/oidc@6.0.0':
+    resolution: {integrity: sha512-xO3ya5a7JiX5YxKbt36U1l5tEEvAEqTLjz6xwpugo17EBEU3lStln3BUG1+RYVIbGWgpS96nGLM+XGdAfcnDLw==}
+    engines: {node: '>= 22'}
 
   '@vercel/otel@2.1.2':
     resolution: {integrity: sha512-PbGyq1lLwWbnftylNcQ6KFxc7DLc8LJdnaU3snM43bgXiWkWsHrgaU/LdUD8sHaSgG8UKuydX/aymNt3J+hzuA==}
@@ -21907,8 +21911,8 @@ packages:
     engines: {node: '>=16'}
     hasBin: true
 
-  workers-tagged-logger@1.0.0:
-    resolution: {integrity: sha512-tp5PAs48hSpF2GIbH0S186MBXuMe8u9uuHZR0Jmw/I8+NIiQblor5EpYJ5lOaE8u9s84mVme6Iv+ueC1C/beog==}
+  workers-tagged-logger@2.0.0:
+    resolution: {integrity: sha512-i3ONYMc//EHBGK1urIY4KX+c8FhI6l1PLMOa26aKT3P7+CK2ClDjw+UPSc3Ug3E8O9iDXuCDyWvbRgDaTrwL4A==}
 
   wrangler@4.173.1:
     resolution: {integrity: sha512-WwpS4hocm3HRYjjDPGlJ7ZXy5yot+jbcZ+9KFMpCORPEdWo/0ptqdcDaHffHn3kxewMA80NAq1tqCBbhN2w1/A==}
@@ -31832,12 +31836,16 @@ snapshots:
       xdg-app-paths: 5.5.1
       zod: 4.6.7
 
-  '@vercel/cli-config@0.4.0':
+  '@vercel/cli-config@0.5.1':
     dependencies:
       xdg-app-paths: 5.1.0
       zod: 4.6.7
 
   '@vercel/cli-exec@1.0.1':
+    dependencies:
+      execa: 5.1.1
+
+  '@vercel/cli-exec@2.0.0':
     dependencies:
       execa: 5.1.1
 
@@ -32038,11 +32046,10 @@ snapshots:
       '@vercel/cli-exec': 1.0.1
       jose: 5.10.0
 
-  '@vercel/oidc@4.0.9':
+  '@vercel/oidc@6.0.0':
     dependencies:
-      '@vercel/cli-config': 0.4.0
-      '@vercel/cli-exec': 1.0.1
-      jose: 5.10.0
+      '@vercel/cli-config': 0.5.1
+      '@vercel/cli-exec': 2.0.0
 
   '@vercel/otel@2.1.2(@opentelemetry/api-logs@0.219.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.8.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.219.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.6.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.2.0(@opentelemetry/api@1.9.1))':
     dependencies:
@@ -43171,9 +43178,7 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261208.1
       '@cloudflare/workerd-windows-64': 1.20261208.1
 
-  workers-tagged-logger@1.0.0:
-    dependencies:
-      zod: 4.6.7
+  workers-tagged-logger@2.0.0:
     optionalDependencies:
       hono: 4.13.16
 

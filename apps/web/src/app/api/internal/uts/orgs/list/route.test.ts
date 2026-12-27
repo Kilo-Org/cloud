@@ -21,8 +21,8 @@ import {
   serviceAccountUserId,
 } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
-import type { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import type { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { loadEffectiveMembershipSsoRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import type { resolveEffectiveOrganizationSsoPoliciesFromRows } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -33,7 +33,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/organizations/effective-membership');
   return {
     ...actual,
-    loadEffectiveMembershipNames: (...args: unknown[]) => mockEffectiveMemberships(...args),
+    loadEffectiveMembershipSsoRows: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
 const mockSsoPolicies = jest.fn();
@@ -43,13 +43,14 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   );
   return {
     ...actual,
-    resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) => mockSsoPolicies(...args),
+    resolveEffectiveOrganizationSsoPoliciesFromRows: (...args: unknown[]) =>
+      mockSsoPolicies(...args),
   };
 });
 
-type MembershipLoader = { loadEffectiveMembershipNames: typeof loadEffectiveMembershipNames };
+type MembershipLoader = { loadEffectiveMembershipSsoRows: typeof loadEffectiveMembershipSsoRows };
 type SsoPolicyLoader = {
-  resolveEffectiveOrganizationSsoPolicies: typeof resolveEffectiveOrganizationSsoPolicies;
+  resolveEffectiveOrganizationSsoPoliciesFromRows: typeof resolveEffectiveOrganizationSsoPoliciesFromRows;
 };
 
 const userIds: string[] = [];
@@ -93,8 +94,8 @@ beforeEach(() => {
   );
   mockEffectiveMemberships
     .mockReset()
-    .mockImplementation((...args: Parameters<typeof actual.loadEffectiveMembershipNames>) =>
-      actual.loadEffectiveMembershipNames(...args)
+    .mockImplementation((...args: Parameters<typeof actual.loadEffectiveMembershipSsoRows>) =>
+      actual.loadEffectiveMembershipSsoRows(...args)
     );
   const actualSso = jest.requireActual<SsoPolicyLoader>(
     '@kilocode/web-shared/lib/organizations/organization-sso-policy'
@@ -102,8 +103,8 @@ beforeEach(() => {
   mockSsoPolicies
     .mockReset()
     .mockImplementation(
-      (...args: Parameters<typeof actualSso.resolveEffectiveOrganizationSsoPolicies>) =>
-        actualSso.resolveEffectiveOrganizationSsoPolicies(...args)
+      (...args: Parameters<typeof actualSso.resolveEffectiveOrganizationSsoPoliciesFromRows>) =>
+        actualSso.resolveEffectiveOrganizationSsoPoliciesFromRows(...args)
     );
 });
 
@@ -734,36 +735,58 @@ describe('service accounts on owner and admin organizations', () => {
     expect(returnedNames).toEqual(names.slice(0, 500));
   });
 
-  it('reads the user, authority version and service-account status in one snapshot query and bounds service accounts in SQL', async () => {
+  it('reads the user, combined membership/SSO row, and bounded service accounts in 3 statements', async () => {
     const userId = await seedUser();
     const organizationId = await seedOrganization({ name: 'Structural' });
+    await seedMembership(organizationId, userId, 'admin');
     await seedServiceAccount({ organizationId, name: 'Bot' });
-    mockEffectiveMemberships.mockResolvedValueOnce([
-      { organizationId, name: 'Structural', role: 'admin' },
-    ]);
-    mockSsoPolicies.mockResolvedValueOnce(
-      new Map([[organizationId, { status: 'not_required' as const }]])
-    );
 
     let response: Response | undefined;
     const statements = await captureStatements(async () => {
-      response = await call({ appUserId: userId }, { [UTS_SERVICE_ACCOUNTS_HEADER]: '1' });
+      response = await call({ appUserId: userId }, { [UTS_SERVICE_ACCOUNTS_HEADER]: '1' }, false);
     });
 
     expect(response?.status).toBe(200);
     const dataStatements = statements
       .map(statement => statement.trim().toLowerCase())
       .filter(statement => !/^(begin|commit|rollback|set)\b/.test(statement));
-    expect(dataStatements).toHaveLength(2);
-    const [userStatement, serviceAccountStatement] = dataStatements;
+    expect(dataStatements).toHaveLength(3);
+    const [userStatement, membershipStatement, serviceAccountStatement] = dataStatements;
     expect(userStatement).toContain('from "kilocode_users"');
-    expect(userStatement.match(/left join/g)).toHaveLength(2);
+    expect(userStatement.match(/left join/g)).toHaveLength(1);
     expect(userStatement).toContain('organization_service_accounts');
-    expect(userStatement).toContain('uts_web_authority_versions');
+    expect(userStatement).not.toContain('uts_web_authority_versions');
+    expect(membershipStatement).toContain('union all');
+    expect(membershipStatement).toContain('organization_memberships');
+    expect(membershipStatement).toContain('organization_sso_domains');
+    expect(membershipStatement).toContain('effective_membership_sso_parent_organizations');
+    expect(membershipStatement).not.toContain('sso_policy_parent_organizations');
     expect(serviceAccountStatement).toContain('row_number()');
     expect(serviceAccountStatement).toMatch(/partition by/i);
     expect(serviceAccountStatement).toMatch(/"org_rank"\s*<=\s*\$\d+/);
     expect(serviceAccountStatement).toMatch(/limit \$\d+/);
+  });
+
+  it('joins the user authority version only when the caller opts in', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Opt-in Structural' });
+    await seedMembership(organizationId, userId, 'member');
+
+    const statements = await captureStatements(async () => {
+      await call({ appUserId: userId });
+    });
+
+    const dataStatements = statements
+      .map(statement => statement.trim().toLowerCase())
+      .filter(statement => !/^(begin|commit|rollback|set)\b/.test(statement));
+    expect(dataStatements).toHaveLength(2);
+    const [userStatement, membershipStatement] = dataStatements;
+    expect(userStatement).toContain('from "kilocode_users"');
+    expect(userStatement.match(/left join/g)).toHaveLength(2);
+    expect(userStatement).toContain('organization_service_accounts');
+    expect(userStatement).toContain('uts_web_authority_versions');
+    expect(membershipStatement).toContain('union all');
+    expect(membershipStatement).toContain('organization_sso_domains');
   });
 });
 

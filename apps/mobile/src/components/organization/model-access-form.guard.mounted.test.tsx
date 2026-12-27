@@ -114,6 +114,9 @@ vi.mock('@/components/organization/model-access-lists', async () => {
 vi.mock('@/components/organization/providers-gateways-section', () => ({
   GatewaySettingsSection: 'GatewaySettingsSection',
 }));
+vi.mock('@/components/organization/auto-routing-handoff-section', () => ({
+  AutoRoutingHandoffSection: 'AutoRoutingHandoffSection',
+}));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 // The real Button renders the actions the suite presses; its spinner's motion

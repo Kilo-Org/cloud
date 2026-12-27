@@ -170,6 +170,11 @@ vars:
     production: kwf-ss-warm-16vcpu
     targets:
       - github:repo
+  KILO_MOBILE_SKIP_NATIVE_ASSETS:
+    description: Skip llama.rn and react-native-enriched-markdown native asset downloads in Linux mobile check jobs ('0' disables).
+    production: '1'
+    targets:
+      - github:repo
   PROXY_BASELINE_ORIGIN:
     description: S3 origin for BYOC proxy baseline release artifacts.
     production: https://kilo-byoc-release-442116982024.s3.us-east-1.amazonaws.com

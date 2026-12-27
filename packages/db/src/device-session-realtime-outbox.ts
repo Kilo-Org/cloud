@@ -24,9 +24,24 @@
  * closes) insert no second pending row, while a close can still be enqueued
  * behind an in-flight `sending` row.
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
+import {
+  DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_MAX_ATTEMPTS,
+  DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_PURGE_LIMIT,
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
+  outboxClaimFence,
+  outboxDeliveredSet,
+  outboxFailedSet,
+  outboxRetryOutcome,
+  outboxRetrySet,
+  purgeTerminalOutboxPair,
+  staleSendingClaimSql,
+  type OutboxRetryOutcome,
+} from './outbox-retention';
 import {
   DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
   device_session_realtime_closes,
@@ -39,10 +54,11 @@ export { DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS, type DeviceSessionRealtimeClos
 // ----- constants -----------------------------------------------------------
 
 /** A row fails terminally after this many send attempts. */
-export const DEVICE_SESSION_REALTIME_CLOSE_MAX_ATTEMPTS = 8;
+export const DEVICE_SESSION_REALTIME_CLOSE_MAX_ATTEMPTS = DEFAULT_OUTBOX_MAX_ATTEMPTS;
 
 /** A `sending` claim older than this is stale and gets reclaimed. */
-export const DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS = 5 * 60 * 1000;
+export const DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS =
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
 
 const DEVICE_SESSION_REALTIME_CLOSE_CONFLICT_RETRIES = 5;
 
@@ -61,8 +77,10 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 /** Retry backoff constants (same shape as the analytics outbox drainer). */
-export const DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
-export const DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
+export const DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS =
+  DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS;
+export const DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS =
+  DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS;
 
 /**
  * Retention windows for terminal rows, enforced by the cron drainer purge.
@@ -72,7 +90,7 @@ export const DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000
  */
 export const DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS = 30;
 export const DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS = 30;
-export const DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT = 5_000;
+export const DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
 
 /**
  * Fixed reason enum stored in `last_error`. Never add free-form text: every
@@ -108,8 +126,7 @@ export function boundRealtimeCloseReason(reason: string | null | undefined): Rea
 // ----- result types -----------------------------------------------------------
 
 export type DeviceSessionRealtimeCloseRetryResult =
-  | { outcome: 'retried'; row: DeviceSessionRealtimeCloseRow }
-  | { outcome: 'failed'; row: DeviceSessionRealtimeCloseRow };
+  OutboxRetryOutcome<DeviceSessionRealtimeCloseRow>;
 
 export type DeviceSessionRealtimeCloseEnqueueInput = {
   kiloUserId: string;
@@ -199,19 +216,8 @@ export async function markDeviceSessionRealtimeCloseDelivered(
 ): Promise<DeviceSessionRealtimeCloseRow | null> {
   const [updated] = await database
     .update(device_session_realtime_closes)
-    .set({
-      status: 'delivered',
-      delivered_at: sql`now()`,
-      next_attempt_at: null,
-      claimed_at: null,
-    })
-    .where(
-      and(
-        eq(device_session_realtime_closes.id, input.id),
-        eq(device_session_realtime_closes.status, 'sending'),
-        eq(device_session_realtime_closes.claimed_at, input.claimedAt)
-      )
-    )
+    .set(outboxDeliveredSet())
+    .where(outboxClaimFence(device_session_realtime_closes, input))
     .returning();
   return updated ?? null;
 }
@@ -230,42 +236,29 @@ export async function markDeviceSessionRealtimeCloseRetryOrFailed(
   try {
     const [row] = await database
       .update(device_session_realtime_closes)
-      .set({
-        attempts: sql`${device_session_realtime_closes.attempts} + 1`,
-        status: sql`case when ${device_session_realtime_closes.attempts} + 1 >= ${DEVICE_SESSION_REALTIME_CLOSE_MAX_ATTEMPTS} then 'failed' else 'pending' end`,
-        next_attempt_at: sql`case
-            when ${device_session_realtime_closes.attempts} + 1 >= ${DEVICE_SESSION_REALTIME_CLOSE_MAX_ATTEMPTS} then null
-            else now() + (least(${DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${device_session_realtime_closes.attempts}::float8), ${DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
-          end`,
-        claimed_at: null,
-        last_error: boundRealtimeCloseReason(input.reason),
-      })
-      .where(
-        and(
-          eq(device_session_realtime_closes.id, input.id),
-          eq(device_session_realtime_closes.status, 'sending'),
-          eq(device_session_realtime_closes.claimed_at, input.claimedAt)
+      .set(
+        outboxRetrySet(
+          device_session_realtime_closes,
+          {
+            maxAttempts: DEVICE_SESSION_REALTIME_CLOSE_MAX_ATTEMPTS,
+            initialBackoffMs: DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS,
+            maxBackoffMs: DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS,
+          },
+          boundRealtimeCloseReason(input.reason)
         )
       )
+      .where(outboxClaimFence(device_session_realtime_closes, input))
       .returning();
 
     if (!row) return null;
-    return row.attempts >= DEVICE_SESSION_REALTIME_CLOSE_MAX_ATTEMPTS
-      ? { outcome: 'failed', row }
-      : { outcome: 'retried', row };
+    return outboxRetryOutcome(row);
   } catch (error) {
     if (!isUniqueViolation(error)) throw error;
     // A newer pending close already owns the tuple. The fenced claim is
     // superseded, so remove it instead of failing the whole dispatch pass.
     const [superseded] = await database
       .delete(device_session_realtime_closes)
-      .where(
-        and(
-          eq(device_session_realtime_closes.id, input.id),
-          eq(device_session_realtime_closes.status, 'sending'),
-          eq(device_session_realtime_closes.claimed_at, input.claimedAt)
-        )
-      )
+      .where(outboxClaimFence(device_session_realtime_closes, input))
       .returning();
     if (superseded) return { outcome: 'retried', row: superseded };
     return null;
@@ -283,20 +276,8 @@ export async function markDeviceSessionRealtimeCloseFailed(
 ): Promise<DeviceSessionRealtimeCloseRow | null> {
   const [updated] = await database
     .update(device_session_realtime_closes)
-    .set({
-      status: 'failed',
-      attempts: sql`${device_session_realtime_closes.attempts} + 1`,
-      next_attempt_at: null,
-      claimed_at: null,
-      last_error: boundRealtimeCloseReason(input.reason),
-    })
-    .where(
-      and(
-        eq(device_session_realtime_closes.id, input.id),
-        eq(device_session_realtime_closes.status, 'sending'),
-        eq(device_session_realtime_closes.claimed_at, input.claimedAt)
-      )
-    )
+    .set(outboxFailedSet(device_session_realtime_closes, boundRealtimeCloseReason(input.reason)))
+    .where(outboxClaimFence(device_session_realtime_closes, input))
     .returning();
   return updated ?? null;
 }
@@ -317,31 +298,13 @@ export async function purgeTerminalDeviceSessionRealtimeCloses(
   const safeLimit = Math.max(1, Math.min(limit, DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT));
   // Delete failed rows before delivered rows so an older superseded failed row
   // cannot transiently become the latest tuple row between statements.
-  const failed = await database
-    .delete(device_session_realtime_closes)
-    .where(
-      sql`${device_session_realtime_closes.id} IN (
-        SELECT id FROM ${device_session_realtime_closes}
-        WHERE ${device_session_realtime_closes.status} = 'failed'
-          AND ${device_session_realtime_closes.created_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})
-        ORDER BY ${device_session_realtime_closes.created_at} ASC
-        LIMIT ${safeLimit}
-      )`
-    )
-    .returning({ id: device_session_realtime_closes.id });
-  const delivered = await database
-    .delete(device_session_realtime_closes)
-    .where(
-      sql`${device_session_realtime_closes.id} IN (
-        SELECT id FROM ${device_session_realtime_closes}
-        WHERE ${device_session_realtime_closes.status} = 'delivered'
-          AND ${device_session_realtime_closes.delivered_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})
-        ORDER BY ${device_session_realtime_closes.delivered_at} ASC
-        LIMIT ${safeLimit}
-      )`
-    )
-    .returning({ id: device_session_realtime_closes.id });
-  return { deliveredPurged: delivered.length, failedPurged: failed.length };
+  return purgeTerminalOutboxPair(database, {
+    table: device_session_realtime_closes,
+    deliveredRetentionDays: DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS,
+    failedRetentionDays: DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS,
+    limit: safeLimit,
+    failedFirst: true,
+  });
 }
 
 // ----- reclaim -----------------------------------------------------------------
@@ -356,9 +319,7 @@ export async function purgeTerminalDeviceSessionRealtimeCloses(
 export async function reclaimStaleDeviceSessionRealtimeCloses(
   database: LedgerDatabase
 ): Promise<DeviceSessionRealtimeCloseRow[]> {
-  const staleBefore = new Date(
-    Date.now() - DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS
-  ).toISOString();
+  const staleWindowMs = DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS;
   const zeroUuid = sql.raw(`'00000000-0000-0000-0000-000000000000'::uuid`);
   for (let attempt = 0; attempt < DEVICE_SESSION_REALTIME_CLOSE_CONFLICT_RETRIES; attempt++) {
     try {
@@ -379,7 +340,7 @@ export async function reclaimStaleDeviceSessionRealtimeCloses(
                 ) AS rn
               FROM ${device_session_realtime_closes}
               WHERE ${device_session_realtime_closes.status} = 'sending'
-                AND ${device_session_realtime_closes.claimed_at} <= ${staleBefore}::timestamptz
+                AND ${staleSendingClaimSql(device_session_realtime_closes.claimed_at, staleWindowMs)}
             ) winner
             WHERE winner.rn = 1
               AND NOT EXISTS (
@@ -393,7 +354,7 @@ export async function reclaimStaleDeviceSessionRealtimeCloses(
               )
           )
           AND ${device_session_realtime_closes.status} = 'sending'
-          AND ${device_session_realtime_closes.claimed_at} <= ${staleBefore}::timestamptz`
+          AND ${staleSendingClaimSql(device_session_realtime_closes.claimed_at, staleWindowMs)}`
         )
         .returning();
 
@@ -403,7 +364,7 @@ export async function reclaimStaleDeviceSessionRealtimeCloses(
         .delete(device_session_realtime_closes)
         .where(
           sql`${device_session_realtime_closes.status} = 'sending'
-            AND ${device_session_realtime_closes.claimed_at} <= ${staleBefore}::timestamptz
+            AND ${staleSendingClaimSql(device_session_realtime_closes.claimed_at, staleWindowMs)}
             AND EXISTS (
               SELECT 1
               FROM ${device_session_realtime_closes} pending

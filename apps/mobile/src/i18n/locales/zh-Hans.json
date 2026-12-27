@@ -5157,7 +5157,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "企业版功能",
-    "enterpriseOnly": "提供商和模型仅在企业版套餐中可用。",
     "readOnly": "只有组织所有者和管理员可以更改这些设置。",
     "loadError": "提供商和模型加载失败",
     "tabModels": "模型",
@@ -5191,7 +5190,15 @@
       "eu": "欧盟",
       "au": "澳大利亚",
       "jp": "日本"
-    }
+    },
+    "autoRouting": "自动路由",
+    "autoRoutingDescription": "选择 Kilo 如何为高效和前沿模式选择模型，并管理此组织的自定义路由器。",
+    "autoRoutingReadOnly": "只有组织所有者、管理员和账单管理员可以更改自动路由设置。你可以在此查看。",
+    "autoRoutingModeTitle": "平台路由模式",
+    "autoRoutingModeDescription": "选择每美元最佳准确度、最佳准确度或最便宜，或继承每个成员的模式。",
+    "customRoutersTitle": "自定义路由器",
+    "customRoutersDescription": "在你选择的模型池中路由请求，并显示条目状态和基准测试进度。",
+    "openAutoRouting": "打开自动路由"
   },
   "settingsSearch": {
     "placeholder": "搜索偏好设置",

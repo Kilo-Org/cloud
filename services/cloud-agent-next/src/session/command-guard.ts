@@ -236,6 +236,18 @@ const OBFUSCATED_FLAG_PREFIXES = [
   '--$*',
 ] as const;
 
+// Shared split and obfuscated option denials for git read subcommands, covering
+// backslash-escaped, quote-split, and shell-expanded spellings of each option.
+function gitObfuscatedFlagDeniedPatterns(options: readonly string[]): string[] {
+  return [
+    ...embeddedExpansionDenies('git'),
+    ...[' ', '\t'].flatMap(sep => [
+      ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git*${sep}${prefix}`),
+      ...optionSplitPrefixes(options).map(prefix => `git*${sep}${prefix}`),
+    ]),
+  ];
+}
+
 // `rg --pre` executes an arbitrary preprocessor command for every searched file.
 // Ripgrep requires the exact `--pre` / `--pre-glob` spelling (no prefix
 // abbreviation), so `--pretty`, `--prefix`, regex `$` anchors (`rg --pcre2
@@ -623,13 +635,7 @@ const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
   // obfuscated-flag, and split-option denials. The `git` head already denies
   // any command outside these read subcommands, so naming the shared forms
   // once covers each read subcommand without duplicating them per subcommand.
-  ...embeddedExpansionDenies('git'),
-  ...[' ', '\t'].flatMap(sep => [
-    ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git*${sep}${prefix}`),
-    ...optionSplitPrefixes(['--ext-diff', '--output', '--text', '--upload-pack']).map(
-      prefix => `git*${sep}${prefix}`
-    ),
-  ]),
+  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--output', '--text', '--upload-pack']),
   ...['fetch', 'pull'].flatMap(subcommand => [
     `git ${subcommand} *--upl*`,
     `git ${subcommand} *ext::*`,
@@ -770,6 +776,92 @@ const CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS = [
 const CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS = CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(
   subcommand => `git ${subcommand} *>*`
 );
+
+const SECURITY_AGENT_ALLOWED_COMMANDS = [
+  'ls',
+  'pwd',
+  'cd',
+  'echo',
+  'git status',
+  'git log',
+  'git diff',
+  'git show',
+  'git ls-files',
+];
+
+// Commands that open arbitrary file contents are left out of the allowlist,
+// because the matcher cannot distinguish a literal glob character from
+// arbitrary text, so a shell glob can expand an allowed argument to a hidden
+// or `.env` file before the command runs. The remaining commands inspect
+// repository metadata, list paths, or read files only through git objects.
+// The matcher sees the command text before the shell expands globs or removes
+// backslashes, and it normalizes every backslash to a slash, so path protection
+// is stated over the normalized text. Deny every argument that starts with a
+// dot or contains a hidden path component: this covers literal names, relative
+// dot paths (`src/.env`), and escaped leading dots (`.\env.txt` normalizes to
+// `./env.txt`), all of which can resolve to a hidden file. Also deny absolute,
+// home-relative, and `=`-attached option paths, which keeps reads inside the
+// repository and away from paths such as `/proc/self/environ`.
+const SECURITY_AGENT_PATH_DENIED_PATTERNS = [
+  '* .*',
+  '*\t.*',
+  '* ./*',
+  '*\t./*',
+  '*/.*',
+  '*:.*',
+  '* /*',
+  '*\t/*',
+  '* ~*',
+  '*\t~*',
+  '*=/*',
+  '*=.*',
+  '*=~*',
+];
+
+// The read tool refuses `.env` paths. Allowed shell commands name the same
+// files directly, and the matcher normalizes a backslash to a slash, so deny
+// the plain name and every split spelling anywhere in the command text,
+// including suffixes a glob can expand to a secret file name.
+const SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS = (() => {
+  const name = '.env';
+  const spellings = new Set<string>([name]);
+  for (let mask = 1; mask < 1 << (name.length - 1); mask += 1) {
+    let spelling = '';
+    for (let index = 0; index < name.length; index += 1) {
+      spelling += name.charAt(index);
+      if (index < name.length - 1 && (mask & (1 << index)) !== 0) spelling += '/';
+    }
+    spellings.add(spelling);
+  }
+  return [...spellings].map(spelling => `*${spelling}*`);
+})();
+
+const SECURITY_AGENT_DENIED_COMMAND_PATTERNS = [
+  'git*--output*',
+  'git*--ext-diff*',
+  'git*--text*',
+  'git*--no-index*',
+  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--no-index', '--output', '--text']),
+  ...SECURITY_AGENT_PATH_DENIED_PATTERNS,
+  ...SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS,
+];
+
+const SECURITY_AGENT_SHELL_SYNTAX_DENIES = [
+  '*$*',
+  '*`*',
+  '*;*',
+  '*|*',
+  '*&*',
+  '*&&*',
+  '*||*',
+  '*>*',
+  '*<*',
+  '*\n*',
+  "*'*",
+  '*"*',
+  '*{*..*}*',
+  '*{*,*}*',
+];
 
 const SECURITY_REMEDIATION_ALLOWED_COMMANDS = [
   'ls',
@@ -1209,6 +1301,16 @@ export function getCommandGuardPolicy(
   bitbucketReviewId?: string,
   githubPullRequest?: GitHubPullRequestReadTarget
 ): CommandGuardPolicy | null {
+  if (createdOnPlatform === 'security-agent') {
+    return {
+      policyName: 'security-agent-read-only',
+      allowed: SECURITY_AGENT_ALLOWED_COMMANDS,
+      denied: [...DEFAULT_DENIED_COMMAND_PATTERNS, ...SECURITY_AGENT_DENIED_COMMAND_PATTERNS],
+      terminalDenied: SECURITY_AGENT_SHELL_SYNTAX_DENIES,
+      defaultDeny: true,
+    };
+  }
+
   if (createdOnPlatform === 'security-remediation') {
     return {
       policyName: 'security-remediation-pr',
@@ -1325,6 +1427,7 @@ export function getCommandGuardPermissions(
 ): Record<string, CommandGuardPermission> {
   const bitbucketReviewPolicy = policy.policyName === 'bitbucket-code-review-read-only';
   const securityRemediationPolicy = policy.policyName === 'security-remediation-pr';
+  const securityAgentPolicy = policy.policyName === 'security-agent-read-only';
   return {
     edit: securityRemediationPolicy
       ? // The edit tool writes any path without a shell command, and git reads
@@ -1364,6 +1467,7 @@ export function getCommandGuardPermissions(
         : 'deny',
     bash: buildCommandGuardBashPermissions(policy),
     ...(bitbucketReviewPolicy ? { task: 'deny', lsp: 'deny' } : {}),
+    ...(securityAgentPolicy ? { read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' } } : {}),
     webfetch: 'deny',
     websearch: 'deny',
     codesearch: 'deny',

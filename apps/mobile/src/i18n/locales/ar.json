@@ -5621,7 +5621,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "ميزة خطة الشركات",
-    "enterpriseOnly": "المزوّدون والنماذج متاحون في خطة Enterprise.",
     "readOnly": "يمكن لمالكي المؤسسة ومشرفيها فقط تغيير هذه الإعدادات.",
     "loadError": "تعذّر تحميل المزوّدين والنماذج",
     "tabModels": "النماذج",
@@ -5655,7 +5654,15 @@
       "eu": "الاتحاد الأوروبي",
       "au": "أستراليا",
       "jp": "اليابان"
-    }
+    },
+    "autoRouting": "التوجيه التلقائي",
+    "autoRoutingDescription": "اختر كيفية اختيار Kilo للنماذج لوضعي Efficient وFrontier، وأدر الموجّهات المخصصة لهذه المؤسسة.",
+    "autoRoutingReadOnly": "يمكن لمالكي المؤسسة ومشرفيها ومديري الفوترة فقط تغيير إعدادات التوجيه التلقائي. يمكنك عرضها هنا.",
+    "autoRoutingModeTitle": "وضع توجيه المنصة",
+    "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
+    "customRoutersTitle": "الموجّهات المخصصة",
+    "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
+    "openAutoRouting": "فتح التوجيه التلقائي"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

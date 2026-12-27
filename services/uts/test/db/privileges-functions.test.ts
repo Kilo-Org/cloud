@@ -37,7 +37,6 @@ describe('functions', () => {
     );
     expect(result.rows).toEqual([
       { routine: 'anonymous_writer', grantee: 'uts_app' },
-      { routine: 'bind_org_bot_keys_service_account', grantee: 'uts_app' },
       { routine: 'clear_credential_recovery', grantee: 'uts_kid_revoker' },
       { routine: 'email_start_play_budget_day_valid', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
@@ -79,7 +78,6 @@ describe('functions', () => {
       'uts.audit_partition_maintenance_at(timestamp with time zone,integer)',
       'uts.audit_partition_unrelayed_query(text)',
       'uts.authority_effect_digest(text,jsonb)',
-      'uts.bind_org_bot_keys_service_account(uuid,text)',
       'uts.check_credential_lifecycle_evidence()',
       'uts.check_sandbox_end_transition()',
       'uts.check_sandbox_issue_not_retired()',
@@ -96,6 +94,7 @@ describe('functions', () => {
       'uts.check_worktree_retirement_binding()',
       'uts.clear_credential_recovery(text,text,uuid,bigint,text,text)',
       'uts.clear_deleted_pending_mailbox_move()',
+      'uts.clear_kept_bot_key_on_reflag()',
       'uts.deny_bot_runtime_reopening()',
       'uts.deny_live_bot_runtime_delete()',
       'uts.deny_live_workspace_grant_delete()',

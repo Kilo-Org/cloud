@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign as nodeSign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   buildGitCommitSshSigPreimage,
   encryptKeyedEnvelope,
@@ -885,6 +886,8 @@ describe('terminal revocation', () => {
       signing_public_key: 'ssh-ed25519 AAAA',
     });
     const updates: Array<Record<string, unknown>> = [];
+    const grantUpdates: Array<Record<string, unknown>> = [];
+    const grantUpdateConditions: unknown[] = [];
     const inserts: Array<Record<string, unknown>> = [];
     const tx = {
       select: () => ({
@@ -894,16 +897,26 @@ describe('terminal revocation', () => {
           }),
         }),
       }),
-      update: () => ({
-        set: (values: Record<string, unknown>) => {
-          updates.push(values);
-          return {
-            where: () => ({
-              returning: async () => [{ id: AUTHORIZATION_ID }],
-            }),
-          };
-        },
-      }),
+      update: (table?: unknown) => {
+        const isGrantTable =
+          table !== undefined &&
+          typeof table === 'object' &&
+          (table as Record<symbol, unknown>)[TABLE_NAME] === 'user_github_forge_grants';
+        return {
+          set: (values: Record<string, unknown>) => {
+            if (isGrantTable) grantUpdates.push(values);
+            else updates.push(values);
+            return {
+              where: (condition?: unknown) => {
+                if (isGrantTable) grantUpdateConditions.push(condition);
+                return {
+                  returning: async () => [{ id: AUTHORIZATION_ID }],
+                };
+              },
+            };
+          },
+        };
+      },
       insert: () => ({
         values: (values: Record<string, unknown>) => {
           inserts.push(values);
@@ -923,6 +936,13 @@ describe('terminal revocation', () => {
       { transaction: async (run: (value: typeof tx) => Promise<void>) => run(tx) },
       row,
       'github_token_rejected'
+    );
+    expect(updates).toHaveLength(1);
+    expect(grantUpdates).toEqual([{ next_retire_attempt_at: expect.anything() }]);
+    expect(grantUpdateConditions).toHaveLength(1);
+    const grantCondition = new PgDialect().sqlToQuery(grantUpdateConditions[0] as never);
+    expect(grantCondition.sql).toContain(
+      `"user_github_forge_grants"."next_retire_attempt_at" = 'infinity'::timestamptz`
     );
     expect(updates.at(-1)).toMatchObject({
       revoked_at: expect.any(String),

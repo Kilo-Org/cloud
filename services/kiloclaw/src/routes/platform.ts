@@ -1069,15 +1069,19 @@ function classifyProvisionFailure(err: unknown, status: number): string {
 
 /**
  * DO lifecycle methods throw `Object.assign(new Error('Instance not provisioned'), { status: 404 })`
- * but `.status` is lost crossing the DO RPC boundary, so `statusCodeFromError`
- * defaults to 500. Correct it here for this specific message only.
+ * or `new Error('Instance is not provisioned')`, but `.status` is lost crossing the DO RPC
+ * boundary, so `statusCodeFromError` defaults to 500. Correct both forms here.
  *
  * Note: `requireGatewayControllerContext()` in gateway.ts throws the same message
  * with status 409 (conflict). We only correct when status === 500 (i.e. lost),
  * so a preserved 409 passes through unchanged.
  */
 function correctLostStatus(message: string, status: number): number {
-  if (status === 500 && message === 'Instance not provisioned') return 404;
+  if (
+    status === 500 &&
+    (message === 'Instance not provisioned' || message === 'Instance is not provisioned')
+  )
+    return 404;
   if (status === 500 && message === LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE) return 400;
   if (
     status === 500 &&

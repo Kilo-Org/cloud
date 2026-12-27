@@ -3,12 +3,11 @@ import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
 import { ModelAccessForm } from '@/components/organization/model-access-form';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
-import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
-import { Lock } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SEGMENTED_FRAME_HEIGHT_CLASS } from '@/components/ui/segmented-control';
@@ -28,6 +27,7 @@ import {
 } from '@/lib/hooks/use-organization-queries';
 
 const TITLE_KEY = 'organization.settingsOnWeb.providersAndModels';
+const AUTO_ROUTING_TITLE_KEY = 'organizationModelAccess.autoRouting';
 
 /**
  * The form's own loading frame: the segmented control's reserved height, the
@@ -59,8 +59,10 @@ function ModelAccessSkeleton() {
 /**
  * The organization's providers and models, natively: the model allow/deny
  * policy the web page's Models and Providers tabs edit, plus the gateway
- * settings its Gateways tab owns. The web page's Auto routing tab is not here:
- * its editor reads HTTP endpoints outside the organization router.
+ * settings its Gateways tab owns. Auto routing is a hand-off to the app shell
+ * for every plan: on non-enterprise organizations it replaces the old
+ * enterprise-only empty state, and on enterprise organizations it sits beside
+ * the existing tabs.
  */
 export function OrganizationProvidersAndModelsScreen() {
   const { t } = useTranslation();
@@ -97,15 +99,15 @@ export function OrganizationProvidersAndModelsScreen() {
     return <OrganizationBoundary title={t(TITLE_KEY)} />;
   }
 
+  const titleKey = enterprise ? TITLE_KEY : AUTO_ROUTING_TITLE_KEY;
+
   if (!enterprise) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
-        <EmptyState
-          className="bg-background"
-          icon={Lock}
-          title={t('organizationModelAccess.enterpriseOnlyTitle')}
-          description={t('organizationModelAccess.enterpriseOnly')}
+        <ScreenHeader title={t(titleKey)} />
+        <AutoRoutingHandoffSection
+          organizationId={organizationId}
+          canEditBilling={isMoneyRole(role)}
         />
       </View>
     );
@@ -114,7 +116,7 @@ export function OrganizationProvidersAndModelsScreen() {
   if (membership.data == null) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
+        <ScreenHeader title={t(titleKey)} />
         {membership.isError ? (
           <QueryError
             className="bg-background"
@@ -138,7 +140,7 @@ export function OrganizationProvidersAndModelsScreen() {
   if (models.isPending || providerNameRows.isPending) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
+        <ScreenHeader title={t(titleKey)} />
         <ModelAccessSkeleton />
       </View>
     );
@@ -155,7 +157,7 @@ export function OrganizationProvidersAndModelsScreen() {
   if (models.isError && models.data == null) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
+        <ScreenHeader title={t(titleKey)} />
         <QueryError
           className="bg-background"
           message={t('organizationModelAccess.loadError')}
@@ -172,7 +174,7 @@ export function OrganizationProvidersAndModelsScreen() {
   // opens on what the phone already has and offers a retry for the rest.
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t(TITLE_KEY)} />
+      <ScreenHeader title={t(titleKey)} />
       <ModelAccessForm
         key={organizationId}
         organizationId={organizationId}

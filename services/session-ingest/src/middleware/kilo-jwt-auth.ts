@@ -19,7 +19,11 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { decodeJwt, decodeProtectedHeader, type JWTPayload } from 'jose';
-import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
+import {
+  kiloTokenPayload,
+  RelayGrantClaimSchema,
+  ssoOrganizationIdSchema,
+} from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
@@ -28,7 +32,9 @@ import {
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
+  amrSatisfiesSso,
   isInteractiveLegacyCredential,
+  isInteractiveUserUtsGrant,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -78,6 +84,10 @@ export type KiloJwtAuthVariables = {
   webSubscriptionOnly?: true;
   /** The verified browser grant behind a relay or scoped command ticket (UTC seconds). */
   utsSession?: Omit<TicketSession, 'sub'>;
+  /** Whether a verified UTS grant carries an interactive SSO sign-in (`amr` includes `sso`). */
+  grantSsoAuthenticated?: boolean;
+  /** Verified WorkOS SSO organization provenance of a UTS grant ticket. */
+  grantSsoOrganizationId?: string;
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
   utsUploadOrganizationId?: string | null;
@@ -423,6 +433,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       c.set('ticketSession', { ...consumed.session, confirmedAt: check.feedHeadAt });
+      if (consumed.grantSsoAuthenticated === true) {
+        c.set('grantSsoAuthenticated', true);
+        if (consumed.grantSsoOrganizationId !== undefined) {
+          c.set('grantSsoOrganizationId', consumed.grantSsoOrganizationId);
+        }
+      }
     }
 
     if (deviceActive) {
@@ -568,6 +584,21 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           expiresAt: decision.claims.exp,
           ...(decision.kid !== undefined && { kid: decision.kid }),
         });
+        if (isInteractiveUserUtsGrant(decision.claims) && amrSatisfiesSso(decision.claims.amr)) {
+          const ssoOrganizationId =
+            decision.claims.sso_org === undefined
+              ? undefined
+              : ssoOrganizationIdSchema.safeParse(decision.claims.sso_org);
+          if (ssoOrganizationId !== undefined && !ssoOrganizationId.success) {
+            return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+              'cache-control': 'no-store',
+            });
+          }
+          c.set('grantSsoAuthenticated', true);
+          if (ssoOrganizationId?.success) {
+            c.set('grantSsoOrganizationId', ssoOrganizationId.data);
+          }
+        }
       }
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
       if (route === 'active-sessions' || route === 'live-command') {
@@ -918,10 +949,38 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   ) {
     const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
     const kid = kiloTokenPayload.shape.relayGrantKid.safeParse(claims.relayGrantKid);
+    const relayGrantSsoAuthenticated =
+      claims.relayGrantSsoAuthenticated === undefined
+        ? { success: true as const, data: undefined }
+        : z.boolean().safeParse(claims.relayGrantSsoAuthenticated);
+    const relayGrantSsoOrganizationId =
+      claims.relayGrantSsoOrganizationId === undefined
+        ? { success: true as const, data: undefined }
+        : ssoOrganizationIdSchema.safeParse(claims.relayGrantSsoOrganizationId);
+    const hasRelayGrantSsoClaims =
+      claims.relayGrantSsoAuthenticated !== undefined ||
+      claims.relayGrantSsoOrganizationId !== undefined;
     if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {
-      if (!kid.success) return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      if (
+        !kid.success ||
+        !relayGrantSsoAuthenticated.success ||
+        !relayGrantSsoOrganizationId.success ||
+        (relayGrantSsoOrganizationId.data !== undefined && relayGrantSsoAuthenticated.data !== true)
+      ) {
+        return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      }
       c.set('utsSession', { ...relayGrant.data, ...(kid.data !== undefined && { kid: kid.data }) });
-    } else if (claims.relayGrant !== undefined || claims.relayGrantKid !== undefined) {
+      if (relayGrantSsoAuthenticated.data === true) {
+        c.set('grantSsoAuthenticated', true);
+        if (relayGrantSsoOrganizationId.data !== undefined) {
+          c.set('grantSsoOrganizationId', relayGrantSsoOrganizationId.data);
+        }
+      }
+    } else if (
+      claims.relayGrant !== undefined ||
+      claims.relayGrantKid !== undefined ||
+      hasRelayGrantSsoClaims
+    ) {
       return c.json({ success: false, error: 'Invalid or expired token' }, 401);
     }
   }

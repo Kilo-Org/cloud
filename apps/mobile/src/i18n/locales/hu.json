@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Vállalati funkció",
-    "enterpriseOnly": "A szolgáltatók és modellek az Enterprise csomagban érhetők el.",
     "readOnly": "Csak a szervezet tulajdonosai és adminisztrátorai módosíthatják ezeket a beállításokat.",
     "loadError": "A szolgáltatókat és modelleket nem sikerült betölteni",
     "tabModels": "Modellek",
@@ -5279,7 +5278,15 @@
       "eu": "Európai Unió",
       "au": "Ausztrália",
       "jp": "Japán"
-    }
+    },
+    "autoRouting": "Automatikus útvonalválasztás",
+    "autoRoutingDescription": "Válassza ki, hogyan válasszon modelleket a Kilo az Efficient és Frontier módhoz, és kezelje a szervezet egyéni útválasztóit.",
+    "autoRoutingReadOnly": "Csak a szervezet tulajdonosai, adminisztrátorai és számlázási kezelői módosíthatják az automatikus útvonalválasztás beállításait. Ezeket itt tekintheti meg.",
+    "autoRoutingModeTitle": "Platform útvonalválasztási mód",
+    "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
+    "customRoutersTitle": "Egyéni útválasztók",
+    "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

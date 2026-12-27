@@ -6351,6 +6351,10 @@ export const user_github_forge_grants = pgTable(
       table.next_retire_attempt_at,
       table.grant_id
     ),
+    index('idx_user_github_forge_grants_retirement_queued')
+      .on(table.environment, table.next_retire_attempt_at, table.grant_id)
+      .where(sql`${table.next_retire_attempt_at} < 'infinity'::timestamptz`)
+      .concurrently(),
     index('idx_user_github_forge_grants_authorization').on(table.authorization_id),
   ]
 );
@@ -8368,6 +8372,9 @@ export const cliSessions = pgTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_cli_sessions_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Mirror of `IDX_cli_sessions_v2_user_created` for bounded list/top-N
+    // lookups ordered by `created_at`. Built concurrently — `cli_sessions` is large.
+    index('IDX_cli_sessions_user_created').on(table.kilo_user_id, table.created_at).concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]
@@ -13752,6 +13759,18 @@ export const user_notification_history = pgTable(
     // The retention prune reads the expired prefix across every account, so it
     // needs a `created_at`-first index; the user-prefixed ones cannot serve it.
     index('IDX_user_notification_history_created_at').on(table.created_at),
+    // Tie-breaker indexes added concurrently; the prefix-only indexes above
+    // stay in place during the expand rollout so no query loses its index while
+    // these build.
+    index('IDX_user_notification_history_user_created_id')
+      .on(table.user_id, table.created_at, table.id)
+      .concurrently(),
+    index('IDX_user_notification_history_user_category_created_id')
+      .on(table.user_id, table.category, table.created_at, table.id)
+      .concurrently(),
+    index('IDX_user_notification_history_created_at_id')
+      .on(table.created_at, table.id)
+      .concurrently(),
   ]
 );
 

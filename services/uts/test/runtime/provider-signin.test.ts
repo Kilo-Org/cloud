@@ -127,6 +127,16 @@ it('takes the same browser account through target WorkOS before binding CLI orga
         amr: ['oauth'] as const,
       },
     }),
+    ssoAuthorityOf: async () => ({
+      kind: 'ok',
+      appOrganizationId: orgId,
+      orgName: 'Example',
+      workosOrganizationId: 'org_target',
+      workosConnectionIds: ['conn_target'],
+      workosConnectionId: 'conn_target',
+      verifiedDomains: ['example.org'],
+      enforcement: 'required',
+    }),
   });
   const resolve = vi.fn();
   const handoff = signInHandoff({ ...signIn.deps, methods: { ...methods, resolve } }, null);
@@ -1253,6 +1263,19 @@ describe('provider routes', () => {
       const connection = provider === 'workos' ? 'conn_test' : null;
       const organization = provider === 'workos' ? 'org_test' : null;
       const appOrganizationId = provider === 'workos' ? crypto.randomUUID() : null;
+      const authority: OrgAuthority | null =
+        connection !== null && organization !== null && appOrganizationId !== null
+          ? {
+              kind: 'ok',
+              appOrganizationId,
+              orgName: 'Example',
+              workosOrganizationId: organization,
+              workosConnectionIds: [connection],
+              workosConnectionId: connection,
+              verifiedDomains: ['example.test'],
+              enforcement: 'required',
+            }
+          : null;
       const { methods, calls } = methodsWith({
         readFlow: async () => ({
           intent: 'sign_in',
@@ -1261,6 +1284,7 @@ describe('provider routes', () => {
           organization,
           appOrganizationId,
         }),
+        ssoAuthorityOf: async () => authority,
         localSignInOwner: async () => undefined,
       });
       const resolve = vi.fn(async () => ({ outcome: 'email_in_use' as const }));
@@ -1407,13 +1431,24 @@ describe('provider routes', () => {
   it('keeps 403 refusal when WorkOS callback itself returns sso_required', async () => {
     const state = 'U'.repeat(43);
     const flowCookie = flowCookieName(await sha256(state));
+    const appOrganizationId = crypto.randomUUID();
     const { methods } = methodsWith({
       readFlow: async () => ({
         intent: 'sign_in',
         returnTo: '/authorize?client_id=kilo-web',
         connection: 'conn_expected',
         organization: 'org_expected',
-        appOrganizationId: null,
+        appOrganizationId,
+      }),
+      ssoAuthorityOf: async () => ({
+        kind: 'ok',
+        appOrganizationId,
+        orgName: 'Example',
+        workosOrganizationId: 'org_expected',
+        workosConnectionIds: ['conn_expected'],
+        workosConnectionId: 'conn_expected',
+        verifiedDomains: ['sso.example.test'],
+        enforcement: 'required',
       }),
       localSignInOwner: async () => 'existing-account-id',
       completeFlow: async () => ({
@@ -1703,6 +1738,293 @@ describe('provider routes', () => {
     expect(exchange).not.toHaveBeenCalled();
   });
 
+  describe('WorkOS callback authority checks', () => {
+    const state = 'S'.repeat(43);
+    const binder = 'B'.repeat(43);
+    const okAuthority = (
+      appOrganizationId: string,
+      overrides: Partial<Extract<OrgAuthority, { kind: 'ok' }>> = {}
+    ): OrgAuthority => ({
+      kind: 'ok',
+      appOrganizationId,
+      orgName: 'Example',
+      workosOrganizationId: 'org_test',
+      workosConnectionIds: ['conn_test'],
+      workosConnectionId: 'conn_test',
+      verifiedDomains: ['example.test'],
+      enforcement: 'required',
+      ...overrides,
+    });
+    const flowOf = (
+      appOrganizationId: string,
+      overrides: { connection?: string | null; organization?: string | null } = {}
+    ) => ({
+      intent: 'sign_in' as const,
+      returnTo: webReturnTo(),
+      connection: 'conn_test',
+      organization: 'org_test',
+      appOrganizationId,
+      ...overrides,
+    });
+    const callback = async (cookie: string) =>
+      new Request(`${ISSUER}/signin/oauth/workos/callback?code=c&state=${state}`, {
+        headers: { Cookie: cookie },
+      });
+    const binderCookie = async () => `${flowCookieName(await sha256(state))}=${binder}`;
+    const identityOf = async () => ({
+      status: 'ok' as const,
+      identity: {
+        subject: 'workos-member',
+        email: 'member@example.test',
+        emailProven: true,
+        workosConnectionId: 'conn_test',
+        workosOrganizationId: 'org_test',
+      },
+    });
+
+    const refusedAuthorities: [string, (appOrganizationId: string) => OrgAuthority][] = [
+      ['is absent', () => ({ kind: 'absent' })],
+      [
+        'is misconfigured',
+        () => ({ kind: 'misconfigured', reason: 'workos_organization_missing' }),
+      ],
+      [
+        'names another app organization',
+        appOrganizationId =>
+          okAuthority(appOrganizationId, { appOrganizationId: crypto.randomUUID() }),
+      ],
+      [
+        'names another WorkOS organization',
+        appOrganizationId => okAuthority(appOrganizationId, { workosOrganizationId: 'org_other' }),
+      ],
+      [
+        'serves another connection id',
+        appOrganizationId =>
+          okAuthority(appOrganizationId, { workosConnectionIds: ['conn_other'] }),
+      ],
+    ];
+
+    it.each(refusedAuthorities)(
+      'refuses a WorkOS callback whose live authority %s before spending the code',
+      async (_label, authorityOf) => {
+        const appOrganizationId = crypto.randomUUID();
+        const reserveExchangeAttempt = vi.fn(async () => true);
+        const { methods } = methodsWith({
+          readFlow: async () => flowOf(appOrganizationId),
+          ssoAuthorityOf: async () => authorityOf(appOrganizationId),
+          reserveExchangeAttempt,
+          completeFlow: async () => {
+            throw new Error('completeFlow must not run');
+          },
+        });
+        const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+        const exchange = vi.fn(identityOf);
+        const response = await finishFlow(
+          await callback(await binderCookie()),
+          { ...methods, resolve },
+          'workos',
+          state,
+          exchange
+        );
+        expect(response.status).toBe(403);
+        expect(await response.text()).toContain(
+          'Single sign-on is not set up for this email address.'
+        );
+        expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+        expect(response.headers.get('Set-Cookie')).toContain(
+          `${flowCookieName(await sha256(state))}=`
+        );
+        expect(reserveExchangeAttempt).not.toHaveBeenCalled();
+        expect(exchange).not.toHaveBeenCalled();
+        expect(resolve).not.toHaveBeenCalled();
+      }
+    );
+
+    it('refuses a CLI organization SSO callback with a refusal redirect and clears the binder', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const sessionToken = 'C'.repeat(43);
+      const sessionId = crypto.randomUUID();
+      const orgId = crypto.randomUUID();
+      const activation = crypto.randomUUID();
+      const cliBinder = `${binder}.${sessionId}.${orgId}.${activation}`;
+      const reserveExchangeAttempt = vi.fn(async () => true);
+      const { methods } = methodsWith({
+        readFlow: async () => ({
+          ...flowOf(appOrganizationId),
+          returnTo: CLI_RETURN_TO,
+        }),
+        ssoAuthorityOf: async () =>
+          okAuthority(appOrganizationId, { workosOrganizationId: 'org_other' }),
+        reserveExchangeAttempt,
+        completeFlow: async () => {
+          throw new Error('completeFlow must not run');
+        },
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const exchange = vi.fn(identityOf);
+      const response = await finishFlow(
+        await callback(
+          `${flowCookieName(await sha256(state))}=${cliBinder}; ${SESSION_COOKIE}=${sessionToken}`
+        ),
+        { ...methods, resolve },
+        'workos',
+        state,
+        exchange
+      );
+      expect(response.status).toBe(303);
+      expect(response.headers.get('Location')).toContain('uts_org_sso=refused.');
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(reserveExchangeAttempt).not.toHaveBeenCalled();
+      expect(exchange).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('refuses a WorkOS identity whose email domain is not verified before resolving', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const reserveExchangeAttempt = vi.fn(async () => true);
+      const completeFlow = vi.fn(async () => {
+        throw new Error('completeFlow must not run');
+      });
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId),
+        localSignInOwner: async () => undefined,
+        reserveExchangeAttempt,
+        completeFlow,
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-member',
+            email: 'member@other.test',
+            emailProven: true,
+            workosConnectionId: 'conn_test',
+            workosOrganizationId: 'org_test',
+          },
+        })
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain(
+        'Single sign-on is not set up for this email address.'
+      );
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(reserveExchangeAttempt).toHaveBeenCalledOnce();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(completeFlow).not.toHaveBeenCalled();
+    });
+
+    it('refuses a WorkOS identity with no proved email before resolving', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId),
+        localSignInOwner: async () => undefined,
+        completeFlow: async () => {
+          throw new Error('completeFlow must not run');
+        },
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-member',
+            email: null,
+            emailProven: false,
+            workosConnectionId: 'conn_test',
+            workosOrganizationId: 'org_test',
+          },
+        })
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('refuses a WorkOS callback whose flow names no connection before resolving', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId, { connection: null }),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId),
+        localSignInOwner: async () => undefined,
+        completeFlow: async () => {
+          throw new Error('completeFlow must not run');
+        },
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        identityOf
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('lowercases a mixed-case WorkOS email domain and allows optional enforcement', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId, { enforcement: 'optional' }),
+        localSignInOwner: async () => undefined,
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo: webReturnTo(),
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: 'acct_1',
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        }),
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-member',
+            email: 'Member@Example.TEST',
+            emailProven: true,
+            workosConnectionId: 'conn_test',
+            workosOrganizationId: 'org_test',
+          },
+        })
+      );
+      expect(response.status).toBe(303);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: 'workos',
+          subject: 'workos-member',
+          connection: 'conn_test',
+          organization: 'org_test',
+          domain: 'example.test',
+          email: 'Member@Example.TEST',
+          appOrganizationId,
+        })
+      );
+    });
+  });
+
   describe('the exchange attempts of a flow (B3-31)', () => {
     const state = 'S'.repeat(43);
     const binder = 'B'.repeat(43);
@@ -1869,13 +2191,24 @@ describe('provider routes', () => {
   it('ends the binder when the authority read fails after the provider code was spent', async () => {
     const state = 'S'.repeat(43);
     const flowCookie = flowCookieName(await sha256(state));
+    const appOrganizationId = crypto.randomUUID();
     const { methods } = methodsWith({
       readFlow: async () => ({
         intent: 'sign_in',
         returnTo: webReturnTo(),
         connection: 'conn_test',
         organization: 'org_test',
-        appOrganizationId: crypto.randomUUID(),
+        appOrganizationId,
+      }),
+      ssoAuthorityOf: async () => ({
+        kind: 'ok',
+        appOrganizationId,
+        orgName: 'Example',
+        workosOrganizationId: 'org_test',
+        workosConnectionIds: ['conn_test'],
+        workosConnectionId: 'conn_test',
+        verifiedDomains: ['example.test'],
+        enforcement: 'required',
       }),
       completeFlow: async () => ({ outcome: 'authority_unavailable' }),
     });

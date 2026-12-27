@@ -44,6 +44,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'notify-production-deploy-failure.yml',
   'prod-operator-script.yml',
   'promote-vercel-deployment.yml',
+  'publish-ci-pnpm-seed.yml',
   'reconcile-env-vars.yml',
   'redeploy-web.yml',
   'sbom.yml',

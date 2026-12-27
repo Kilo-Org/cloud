@@ -7,12 +7,15 @@ import { IdentityStore } from '../../src/db/client';
 import { thirdPartyGrantFamilies } from '../../src/db/schema';
 import { revokeThirdPartyFamilies } from '../../src/grants/end';
 import {
+  assertMigrationSeededAuditRunway,
+  fillAuditPartitions,
   insertAccount,
   insertAudit,
   insertGatePass,
   loginPassword,
   randomHash,
   sqlStateOf,
+  withUtcDayTransaction,
 } from './harness';
 import {
   APP_SELECT_TABLES,
@@ -30,17 +33,17 @@ import {
 
 usePrivilegesDatabase();
 
-/** Covers today and tomorrow's partition runway so maintenance has no CREATE to make. */
-async function ensureAuditPartitions(): Promise<void> {
+/** Inserts an audit row and runs maintenance on a complete runway of one pinned UTC day. */
+async function appOnCompleteRunway(login: 'uts_app_a' | 'uts_app_b'): Promise<void> {
+  await assertMigrationSeededAuditRunway(await db.connect());
   const owner = await db.connectAsOwner();
-  const at = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
-  for (;;) {
-    const step = await owner.query(
-      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 8) WHERE action = 'created'`,
-      [at]
-    );
-    if (step.rowCount !== 1) return;
-  }
+  const app = await db.connect(login);
+  await withUtcDayTransaction(app, async day => {
+    await fillAuditPartitions(owner, day, 7);
+    await insertAudit(app);
+    const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
+    expect(maintenance.rows).toEqual([]);
+  });
 }
 
 describe('role attributes', () => {
@@ -180,11 +183,7 @@ describe('app login uts_app_a', () => {
   });
 
   it('inserts audit rows and runs partition maintenance', async () => {
-    await ensureAuditPartitions();
-    const app = await db.connect(login);
-    await insertAudit(app);
-    const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
-    expect(maintenance.rows).toEqual([]);
+    await appOnCompleteRunway(login);
   });
 
   it.each([
@@ -332,11 +331,7 @@ describe('app login uts_app_b', () => {
   });
 
   it('inserts audit rows and runs partition maintenance', async () => {
-    await ensureAuditPartitions();
-    const app = await db.connect(login);
-    await insertAudit(app);
-    const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
-    expect(maintenance.rows).toEqual([]);
+    await appOnCompleteRunway(login);
   });
 
   it('changes its own password, which the rotation job needs', async () => {

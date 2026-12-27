@@ -3,7 +3,7 @@ import { type AuditEvent, OCSF_API_ACTIVITY, OCSF_CLASS } from '@kilocode/sts-co
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { expect, inject, vi } from 'vitest';
-import { IdentityStore, identityStoreTypes } from '../../src/db/client';
+import { IdentityStore, identityStoreTypes, type UtsDb } from '../../src/db/client';
 import type { DpopProof } from '../../src/oauth/dpop';
 import { renewReadiness } from '../../src/subjects/readiness-store';
 import {
@@ -125,6 +125,143 @@ export async function sqlStateOf(work: () => Promise<unknown>): Promise<string> 
     throw error;
   }
   throw new Error('expected the statement to fail');
+}
+
+/**
+ * Runs the SQLSTATE of a statement that may fail inside an open transaction, rolling back a
+ * savepoint so the transaction can continue.
+ */
+export async function sqlStateInSavepoint(
+  client: pg.Client,
+  work: () => Promise<unknown>
+): Promise<string> {
+  await client.query('SAVEPOINT test_statement');
+  try {
+    await work();
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT test_statement');
+    await client.query('RELEASE SAVEPOINT test_statement');
+    if (error instanceof pg.DatabaseError && error.code !== undefined) return error.code;
+    throw error;
+  }
+  await client.query('RELEASE SAVEPOINT test_statement');
+  throw new Error('expected the statement to fail');
+}
+
+/** Asserts migration 0002 seeded the UTC days of its own instant and the next seven. */
+export async function assertMigrationSeededAuditRunway(ledger: pg.Client): Promise<void> {
+  const expected = await ledger.query<{ partition: string }>(
+    `SELECT 'audit_events_' ||
+            to_char((applied_at AT TIME ZONE 'UTC')::date + ahead, 'YYYYMMDD') AS partition
+     FROM uts_migrations.applied, generate_series(0, 7) AS ahead
+     WHERE name = '0002_audit_outbox.sql'
+     ORDER BY ahead`
+  );
+  expect(expected.rows).toHaveLength(8);
+  const actual = await ledger.query<{ relname: string }>(
+    `SELECT child.relname FROM pg_inherits
+     JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
+     JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
+     JOIN pg_namespace AS namespace ON namespace.oid = parent.relnamespace
+     WHERE namespace.nspname = 'uts' AND parent.relname = 'audit_events'
+     ORDER BY child.relname`
+  );
+  const names = actual.rows.map(row => row.relname);
+  for (const { partition } of expected.rows) expect(names).toContain(partition);
+}
+
+async function withDayTransaction<Result>(
+  client: pg.Client,
+  timeZone: string,
+  work: (day: string) => Promise<Result>
+): Promise<Result> {
+  await client.query(`BEGIN; SET LOCAL transaction_timeout = 0`);
+  try {
+    const { rows } = await client.query<{ day: string }>(
+      `SELECT (now() AT TIME ZONE $1::text)::date::text AS day`,
+      [timeZone]
+    );
+    const day = rows[0]?.day;
+    if (day === undefined) throw new Error(`expected the ${timeZone} day`);
+    const result = await work(day);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing the Pacific day
+ * of that instant. Statements and production transactions on `client` use that same day.
+ */
+export function withPacificDayTransaction<Result>(
+  client: pg.Client,
+  work: (day: string) => Promise<Result>
+): Promise<Result> {
+  return withDayTransaction(client, 'America/Los_Angeles', work);
+}
+
+/**
+ * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing its UTC day.
+ * Statements and production transactions on `client` use that same day.
+ */
+export function withUtcDayTransaction<Result>(
+  client: pg.Client,
+  work: (day: string) => Promise<Result>
+): Promise<Result> {
+  return withDayTransaction(client, 'UTC', work);
+}
+
+/** Creates `day` and the next `daysAhead` audit partitions through the explicit-day function. */
+export async function fillAuditPartitions(
+  client: pg.Client,
+  day: string,
+  daysAhead: number
+): Promise<void> {
+  for (;;) {
+    const step = await client.query(
+      `SELECT 1 FROM uts.audit_partition_maintenance_at(
+         ($1::date + time '12:00') AT TIME ZONE 'UTC', $2)
+       WHERE action = 'created'`,
+      [day, daysAhead]
+    );
+    if (step.rowCount !== 1) return;
+  }
+}
+
+/**
+ * An identity-store façade for an already open transaction: each production transaction becomes
+ * a savepoint, keeping its rollback semantics while PostgreSQL `now()` stays at the outer
+ * transaction's instant.
+ */
+export function pinnedIdentityStore(client: pg.Client): IdentityStore {
+  const store = new IdentityStore(client);
+  return new Proxy(store, {
+    get(target, property, receiver) {
+      if (property === 'transaction') {
+        return async <Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> => {
+          await client.query('SAVEPOINT pinned_identity_store');
+          try {
+            const result = await target.drizzle(work);
+            await client.query('RELEASE SAVEPOINT pinned_identity_store');
+            return result;
+          } catch (error) {
+            await client
+              .query('ROLLBACK TO SAVEPOINT pinned_identity_store')
+              .catch(() => undefined);
+            await client
+              .query('RELEASE SAVEPOINT pinned_identity_store')
+              .catch(() => undefined);
+            throw error;
+          }
+        };
+      }
+      const value: unknown = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 export function randomHash(): Buffer {

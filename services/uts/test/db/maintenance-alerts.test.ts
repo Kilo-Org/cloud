@@ -3,7 +3,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { rowMaintenance, runMaintenance } from '../../src/audit/maintenance';
 import { maintainRows } from '../../src/audit/outbox';
 import { type IdentityStore, withIdentityStore } from '../../src/db/client';
-import { TestDatabase, auditEvent } from './harness';
+import {
+  TestDatabase,
+  assertMigrationSeededAuditRunway,
+  auditEvent,
+  fillAuditPartitions,
+  withUtcDayTransaction,
+} from './harness';
 
 /**
  * The cron's identity-store work and its alert log lines (`src/audit/maintenance.ts`). A lock that
@@ -17,6 +23,18 @@ let owner: pg.Client;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
+  const ledger = await db.connect();
+  await assertMigrationSeededAuditRunway(ledger);
+  const app = await db.connect('uts_app_b');
+  try {
+    await withUtcDayTransaction(app, async day => {
+      await fillAuditPartitions(owner, day, 7);
+      const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
+      expect(maintenance.rows).toEqual([]);
+    });
+  } finally {
+    await app.end();
+  }
 });
 afterAll(() => db.drop());
 afterEach(() => vi.restoreAllMocks());

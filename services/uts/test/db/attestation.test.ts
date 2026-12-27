@@ -10,7 +10,15 @@ import {
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { maintainAttestationRows, reservePlayDecode } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
-import { TestDatabase, insertAccount, proofOf, sqlStateOf, waitForLockWaiters } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  pinnedIdentityStore,
+  proofOf,
+  sqlStateOf,
+  waitForLockWaiters,
+  withPacificDayTransaction,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -639,8 +647,11 @@ describe('an attested code', () => {
 describe('the Play decode budget of the code exchange (B3-29)', () => {
   type BudgetRow = { scope: string; key: string; decodes: number; today: boolean };
 
-  async function budgetRows(accountId: string): Promise<BudgetRow[]> {
-    const result = await owner.query<BudgetRow>(
+  async function budgetRows(
+    accountId: string,
+    client: pg.Client = owner
+  ): Promise<BudgetRow[]> {
+    const result = await client.query<BudgetRow>(
       `SELECT scope, key, decodes,
          day = (now() AT TIME ZONE 'America/Los_Angeles')::date AS today
        FROM uts.play_decode_budget
@@ -651,76 +662,88 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     return result.rows;
   }
 
-  async function setDecodes(scope: 'account' | 'project', budgetKey: string, decodes: number) {
+  async function setDecodes(
+    scope: 'account' | 'project',
+    budgetKey: string,
+    decodes: number,
+    day: string
+  ) {
     await owner.query(
       `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
-       VALUES ($1, $2, (now() AT TIME ZONE 'America/Los_Angeles')::date, $3)
+       VALUES ($1, $2, $3::date, $4)
        ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO UPDATE SET decodes = excluded.decodes`,
-      [scope, budgetKey, decodes]
+      [scope, budgetKey, day, decodes]
     );
   }
 
   it('B3-29: reserves one decode of the account and of the exchange on the Pacific day, up to 5 for the account', async () => {
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const accountId = await insertAccount(owner);
-    expect(await reserve(accountId)).toBe(true);
-    expect(await budgetRows(accountId)).toEqual([
-      { scope: 'account', key: accountId, decodes: 1, today: true },
-      { scope: 'project', key: 'exchange', decodes: 1, today: true },
-    ]);
-    expect(await reserve(accountId)).toBe(true);
-    await setDecodes('account', accountId, 5);
-    expect(await reserve(accountId)).toBe(false);
-    expect(await budgetRows(accountId)).toEqual([
-      { scope: 'account', key: accountId, decodes: 5, today: true },
-      { scope: 'project', key: 'exchange', decodes: 2, today: true },
-    ]);
+    await withPacificDayTransaction(app, async () => {
+      expect(await reserve(accountId)).toBe(true);
+      expect(await budgetRows(accountId, app)).toEqual([
+        { scope: 'account', key: accountId, decodes: 1, today: true },
+        { scope: 'project', key: 'exchange', decodes: 1, today: true },
+      ]);
+      expect(await reserve(accountId)).toBe(true);
+      for (let step = 0; step < 3; step += 1) {
+        await app.query(
+          `UPDATE uts.play_decode_budget SET decodes = decodes + 1
+           WHERE scope = 'account' AND key = $1`,
+          [accountId]
+        );
+      }
+      expect(await reserve(accountId)).toBe(false);
+      expect(await budgetRows(accountId, app)).toEqual([
+        { scope: 'account', key: accountId, decodes: 5, today: true },
+        { scope: 'project', key: 'exchange', decodes: 2, today: true },
+      ]);
+    });
   });
 
   it('claims and reserves one Play exchange decode in one transaction, rolling the claim back when spent', async () => {
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const fixture = await mobileCode();
-    const input = (): ClaimInput => ({
-      codeHash: fixture.codeHash,
+    const inputFor = (code: MobileCode): ClaimInput => ({
+      codeHash: code.codeHash,
       clientId: 'kilo-mobile',
       redirectUri: REDIRECT,
-      codeChallenge: fixture.challenge,
-      dpopJkt: fixture.jkt,
+      codeChallenge: code.challenge,
+      dpopJkt: code.jkt,
       claimId: randomUUID(),
       proof: { type: 'play_integrity', keyId: null },
     });
-    expect(await attestations.claimPlayAttestation(input())).toEqual({
-      outcome: 'claimed',
-      accountId: fixture.accountId,
-      storedKey: null,
-    });
-    expect(await budgetRows(fixture.accountId)).toEqual([
-      { scope: 'account', key: fixture.accountId, decodes: 1, today: true },
-      { scope: 'project', key: 'exchange', decodes: 1, today: true },
-    ]);
-
-    const second = await mobileCode();
-    await setDecodes('project', 'exchange', 5000);
-    try {
-      expect(
-        await attestations.claimPlayAttestation({
-          codeHash: second.codeHash,
-          clientId: 'kilo-mobile',
-          redirectUri: REDIRECT,
-          codeChallenge: second.challenge,
-          dpopJkt: second.jkt,
-          claimId: randomUUID(),
-          proof: { type: 'play_integrity', keyId: null },
-        })
-      ).toEqual({ outcome: 'budget_exhausted' });
-      expect(await claim(second, { type: 'play_integrity', keyId: null })).toEqual({
+    await withPacificDayTransaction(app, async () => {
+      const pinned = identityStoreAttestations(pinnedIdentityStore(app));
+      expect(await pinned.claimPlayAttestation(inputFor(fixture))).toEqual({
         outcome: 'claimed',
-        accountId: second.accountId,
+        accountId: fixture.accountId,
         storedKey: null,
       });
-      expect(await budgetRows(second.accountId)).toEqual([
-        { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+      expect(await budgetRows(fixture.accountId, app)).toEqual([
+        { scope: 'account', key: fixture.accountId, decodes: 1, today: true },
+        { scope: 'project', key: 'exchange', decodes: 1, today: true },
       ]);
+    });
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+
+    const second = await mobileCode();
+    try {
+      await withPacificDayTransaction(app, async day => {
+        await setDecodes('project', 'exchange', 5000, day);
+        const pinned = identityStoreAttestations(pinnedIdentityStore(app));
+        expect(await pinned.claimPlayAttestation(inputFor(second))).toEqual({
+          outcome: 'budget_exhausted',
+        });
+        expect(await pinned.claim(inputFor(second))).toEqual({
+          outcome: 'claimed',
+          accountId: second.accountId,
+          storedKey: null,
+        });
+        expect(await budgetRows(second.accountId, app)).toEqual([
+          { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+        ]);
+      });
     } finally {
       await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     }
@@ -729,22 +752,24 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
   it('B3-C3: caps one network at 20 exchange decodes a day across accounts, rolling back the account count', async () => {
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const network = '198.51.100.9';
-    for (let round = 0; round < 20; round += 1) {
-      const accountId = await insertAccount(owner);
-      expect(await reserve(accountId, network)).toBe(true);
-    }
-    const refusedAccount = await insertAccount(owner);
-    expect(await reserve(refusedAccount, network)).toBe(false);
-    expect(await budgetRows(refusedAccount)).toEqual([
-      { scope: 'project', key: 'exchange', decodes: 20, today: true },
-    ]);
-    const [row] = (
-      await owner.query<{ decodes: number }>(
-        `SELECT decodes FROM uts.play_decode_budget
-         WHERE scope = 'account' AND key = 'network:198.51.100.0/24'`
-      )
-    ).rows;
-    expect(row?.decodes).toBe(20);
+    await withPacificDayTransaction(app, async () => {
+      for (let round = 0; round < 20; round += 1) {
+        const accountId = await insertAccount(owner);
+        expect(await reserve(accountId, network)).toBe(true);
+      }
+      const refusedAccount = await insertAccount(owner);
+      expect(await reserve(refusedAccount, network)).toBe(false);
+      expect(await budgetRows(refusedAccount, app)).toEqual([
+        { scope: 'project', key: 'exchange', decodes: 20, today: true },
+      ]);
+      const [row] = (
+        await app.query<{ decodes: number }>(
+          `SELECT decodes FROM uts.play_decode_budget
+           WHERE scope = 'account' AND key = 'network:198.51.100.0/24'`
+        )
+      ).rows;
+      expect(row?.decodes).toBe(20);
+    });
   });
 
   it('counts a decode without a connecting address against the unknown-network budget', async () => {
@@ -764,13 +789,16 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
   });
 
   it('B3-29: rolls the account decode back when the exchange budget of 5000 is spent', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const accountId = await insertAccount(owner);
-    await setDecodes('project', 'exchange', 5000);
     try {
-      expect(await reserve(accountId)).toBe(false);
-      expect(await budgetRows(accountId)).toEqual([
-        { scope: 'project', key: 'exchange', decodes: 5000, today: true },
-      ]);
+      await withPacificDayTransaction(app, async day => {
+        await setDecodes('project', 'exchange', 5000, day);
+        expect(await reserve(accountId)).toBe(false);
+        expect(await budgetRows(accountId, app)).toEqual([
+          { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+        ]);
+      });
     } finally {
       await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     }
@@ -812,32 +840,48 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     const {
       rows: [{ pid }],
     } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-    await blocker.query('BEGIN');
-    await blocker.query(
-      `SELECT 1 FROM uts.play_decode_budget
-       WHERE scope = 'project' AND key = 'exchange'
-         AND day = (now() AT TIME ZONE 'America/Los_Angeles')::date
-       FOR UPDATE`
-    );
-    const pending = reserve(accountId, network);
     try {
-      await waitForLockWaiters(owner, pid, 1);
-      const aside = await db.connectAsOwner();
-      await expect(
-        aside.query(
-          `SELECT 1 FROM uts.play_decode_budget
-           WHERE scope = 'account' AND key = $1
-             AND day = (now() AT TIME ZONE 'America/Los_Angeles')::date
-           FOR UPDATE NOWAIT`,
-          [accountId]
-        )
-      ).resolves.toBeDefined();
-      await aside.end();
+      await withPacificDayTransaction(app, async day => {
+        await owner.query(
+          `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+           VALUES ('project', 'exchange', $1::date, 1),
+                  ('account', $2, $1::date, 1),
+                  ('account', 'network:203.0.113.0/24', $1::date, 1)
+           ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO NOTHING`,
+          [day, accountId]
+        );
+        await blocker.query('BEGIN');
+        let pending: Promise<boolean> | undefined;
+        try {
+          await blocker.query(
+            `SELECT 1 FROM uts.play_decode_budget
+             WHERE scope = 'project' AND key = 'exchange' AND day = $1::date
+             FOR UPDATE`,
+            [day]
+          );
+          pending = reserve(accountId, network);
+          await waitForLockWaiters(owner, pid, 1);
+          const aside = await db.connectAsOwner();
+          try {
+            await expect(
+              aside.query(
+                `SELECT 1 FROM uts.play_decode_budget
+                 WHERE scope = 'account' AND key = $1 AND day = $2::date
+                 FOR UPDATE NOWAIT`,
+                [accountId, day]
+              )
+            ).resolves.toBeDefined();
+          } finally {
+            await aside.end();
+          }
+        } finally {
+          await blocker.query('ROLLBACK');
+        }
+        expect(await pending).toBe(true);
+      });
     } finally {
-      await blocker.query('ROLLBACK');
       await blocker.end();
     }
-    expect(await pending).toBe(true);
   });
 });
 

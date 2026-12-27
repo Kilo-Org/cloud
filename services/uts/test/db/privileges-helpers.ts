@@ -365,8 +365,6 @@ export const AUTHORITY_COLUMN_GRANTS = {
   },
 };
 
-export const PACIFIC_DAY = `(now() AT TIME ZONE 'America/Los_Angeles')::date`;
-
 export let db: TestDatabase;
 export let todayPartition: string;
 

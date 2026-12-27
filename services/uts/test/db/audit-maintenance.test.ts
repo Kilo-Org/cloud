@@ -4,7 +4,14 @@ import { IdentityStore } from '../../src/db/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { UNRELAYED_AGE, maintainRows } from '../../src/audit/outbox';
-import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
+import {
+  RELAY_READ,
+  TestDatabase,
+  assertMigrationSeededAuditRunway,
+  auditEvent,
+  insertAudit,
+  sqlStateOf,
+} from './harness';
 
 /**
  * Partition maintenance and the relay read at volume (design section 8.1). The database holds an
@@ -109,6 +116,8 @@ function milliseconds(values: number[]): string {
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
+  const ledger = await db.connect();
+  await assertMigrationSeededAuditRunway(ledger);
   now = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
   OLD_PARTITION = partitionFor(-9);
   TODAY_PARTITION = partitionFor(0);

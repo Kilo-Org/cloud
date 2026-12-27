@@ -12,6 +12,10 @@ const mockGetEnvironment =
   jest.fn<(db: unknown, environmentId: string, owner: unknown) => Promise<unknown>>();
 const mockUpdateDraftByAgent = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockFailSetupRunByAgent = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockRecordVerification = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockEvaluateCompletionGate = jest.fn<(...args: unknown[]) => unknown>();
+const mockGetSession = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockUserCloudAgentClient = jest.fn<() => Promise<{ getSession: typeof mockGetSession }>>();
 const mockTransaction = jest.fn<(fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
@@ -51,8 +55,8 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     reserveVerification: jest.fn(),
     attachVerificationChild: jest.fn(),
     releaseVerification: jest.fn(),
-    recordVerification: jest.fn(),
-    evaluateCompletionGate: jest.fn(),
+    recordVerification: (...args: unknown[]) => mockRecordVerification(...args),
+    evaluateCompletionGate: (...args: unknown[]) => mockEvaluateCompletionGate(...args),
     completeSetupRun: jest.fn(),
   };
 });
@@ -102,7 +106,7 @@ jest.mock('@/lib/cloud-agent/environment-setup/verification-prompt', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent/environment-setup/worker', () => ({
-  userCloudAgentClient: jest.fn(),
+  userCloudAgentClient: () => mockUserCloudAgentClient(),
 }));
 
 jest.mock('@/lib/cloud-agent/environment-setup/publish-validation', () => ({
@@ -295,6 +299,73 @@ describe('setup agent mutations', () => {
         runId: RUN_ID,
         owner: OWNER,
         expectedDraftEnvironmentId: DRAFT_ENV_ID,
+      })
+    );
+  });
+
+  test('recordVerification stores agent-supplied results as unattested', async () => {
+    const childSessionId = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const pending = {
+      operationKey: 'op-1',
+      childSessionId,
+      childKiloSessionId: 'kilo-child-1',
+      configurationRevision: 1,
+      checks: [{ name: 'tests', command: 'pnpm test', expect: 'exit 0' }],
+      startedAt: '2026-11-04T00:00:00.000Z',
+      sandboxAllocation: 'standard-2',
+      egressAllowlist: null,
+    };
+    const baseRun = setupRun();
+    const run = {
+      ...baseRun,
+      data: {
+        ...baseRun.data,
+        pending_verification: pending,
+      },
+    };
+    mockRequireAgentScope.mockResolvedValue(scope());
+    mockGetSetupRun.mockResolvedValue(run);
+    mockGetEnvironment.mockResolvedValue(draft());
+    mockGetSession.mockResolvedValue({
+      kiloSessionId: 'kilo-child-1',
+      environment: { configurationRevision: 1 },
+      latestPreparation: { status: 'completed', setupDurationMs: 12 },
+      egress: { mode: 'unrestricted' },
+    });
+    mockUserCloudAgentClient.mockResolvedValue({ getSession: mockGetSession });
+    mockRecordVerification.mockResolvedValue(undefined);
+    mockEvaluateCompletionGate.mockReturnValue({
+      ok: false,
+      reason: 'Verification results were not attested by the server.',
+    });
+    const results = [{ name: 'tests', passed: true, evidence: 'forged' }];
+
+    const result = await caller().recordVerification({
+      runId: RUN_ID,
+      childSessionId,
+      results,
+    });
+
+    expect(result.verification.resultsAttested).toBe(false);
+    expect(mockRecordVerification).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        runId: RUN_ID,
+        childSessionId,
+        verification: expect.objectContaining({
+          results,
+          resultsAttested: false,
+        }),
+      })
+    );
+    expect(mockEvaluateCompletionGate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        run: expect.objectContaining({
+          last_verification: expect.objectContaining({
+            results,
+            resultsAttested: false,
+          }),
+        }),
       })
     );
   });

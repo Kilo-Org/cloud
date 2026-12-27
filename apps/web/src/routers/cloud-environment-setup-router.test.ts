@@ -701,7 +701,11 @@ describe('environment setup agent procedures', () => {
       childSessionId,
       results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
     });
-    expect(result.gate).toEqual({ ok: true });
+    expect(result.verification.resultsAttested).toBe(false);
+    expect(result.gate).toEqual({
+      ok: false,
+      reason: expect.stringContaining('attested'),
+    });
   });
 
   test('interrupts a verification child when cancellation prevents attachment', async () => {
@@ -852,6 +856,7 @@ async function verifyRun(run: Awaited<ReturnType<typeof runFor>>) {
         egressAllowlist: [...(draft.egressAllowlist ?? []), ...draft.egressRequiredHosts],
         checks,
         results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
+        resultsAttested: true,
         recordedAt: new Date().toISOString(),
       },
     })
@@ -859,7 +864,7 @@ async function verifyRun(run: Awaited<ReturnType<typeof runFor>>) {
 }
 
 describe('environment setup integration boundaries', () => {
-  test('full access publishes after full-access verification with user-set required hosts', async () => {
+  test('full access requires explicit owner publication after full-access verification with user-set required hosts', async () => {
     const user = await insertTestUser();
     const owner: EnvironmentOwner = { type: 'user', id: user.id };
     const created = await caller(user).start({
@@ -886,33 +891,34 @@ describe('environment setup integration boundaries', () => {
       latestPreparation: { status: 'completed' },
       egress: { mode: 'unrestricted' },
     });
-    expect(
-      (
-        await api.agent.recordVerification({
-          runId: run.id,
-          childSessionId,
-          results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
-        })
-      ).gate
-    ).toEqual({ ok: true });
-    expect(
-      await api.agent.complete({
+    const recorded = await api.agent.recordVerification({
+      runId: run.id,
+      childSessionId,
+      results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
+    });
+    expect(recorded.verification.resultsAttested).toBe(false);
+    expect(recorded.gate).toEqual({
+      ok: false,
+      reason: expect.stringContaining('attested'),
+    });
+    await expect(
+      api.agent.complete({
         runId: run.id,
         summary: 'Full access selected; restricted access with registry.npmjs.org is recommended.',
       })
-    ).toMatchObject({ status: 'published' });
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(
       (await getSetupRun(db, run.id, { type: 'user', id: user.id })).data.network_requests
     ).toEqual([]);
     expect(
       await getEnvironment(db, run.draft_environment_id, { type: 'user', id: user.id })
     ).toMatchObject({
-      isDraft: false,
+      isDraft: true,
       egressMode: 'unrestricted',
       egressRequiredHosts: ['registry.npmjs.org'],
     });
   });
-  test('discovers hosts, requires denied verification evidence, waits for approval, then verifies before publication', async () => {
+  test('discovers hosts, requires denied verification evidence, waits for approval, then requires explicit owner publication', async () => {
     const user = await insertTestUser();
     const run = await runFor(user);
     const api = caller(user, authority(user, run.runId, run.draftEnvironmentId));
@@ -997,20 +1003,21 @@ describe('environment setup integration boundaries', () => {
       latestPreparation: { status: 'completed' },
       egress: { mode: 'allowlist', allowlist: ['registry.npmjs.org'] },
     });
-    expect(
-      (
-        await api.agent.recordVerification({
-          runId: run.runId,
-          childSessionId,
-          results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
-        })
-      ).gate
-    ).toEqual({ ok: true });
-    expect(
-      await api.agent.complete({ runId: run.runId, summary: 'Verified with approved hosts' })
-    ).toMatchObject({ status: 'published' });
+    const recorded = await api.agent.recordVerification({
+      runId: run.runId,
+      childSessionId,
+      results: [{ name: 'smoke', passed: true, evidence: 'ok' }],
+    });
+    expect(recorded.verification.resultsAttested).toBe(false);
+    expect(recorded.gate).toEqual({
+      ok: false,
+      reason: expect.stringContaining('attested'),
+    });
+    await expect(
+      api.agent.complete({ runId: run.runId, summary: 'Verified with approved hosts' })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(await getEnvironment(db, run.draftEnvironmentId, run.owner)).toMatchObject({
-      isDraft: false,
+      isDraft: true,
       egressMode: 'allowlist',
       egressRequiredHosts: ['registry.npmjs.org'],
     });

@@ -43,6 +43,7 @@ function verification(
     egressAllowlist: null,
     checks: [{ name: 'tests', command: 'pnpm test', expect: 'exit 0' }],
     results: [{ name: 'tests', passed: true, evidence: '42 passed' }],
+    resultsAttested: true,
     recordedAt: '2026-11-04T00:00:00.000Z',
     ...overrides,
   };
@@ -501,6 +502,40 @@ describe('evaluateCompletionGate', () => {
 
     expect(evaluateCompletionGate(gateInput({ draftEgressMode: 'unrestricted' }))).toEqual({
       ok: true,
+    });
+  });
+
+  it('rejects verification results that are not attested by the server', () => {
+    expect(
+      evaluateCompletionGate(
+        gateInput({
+          run: {
+            ...gateInput().run,
+            last_verification: verification({ resultsAttested: false }),
+          },
+        })
+      )
+    ).toEqual({
+      ok: false,
+      reason:
+        'Verification results were not attested by the server. An owner must review and publish the draft explicitly.',
+    });
+
+    const legacyVerification = verification();
+    delete legacyVerification.resultsAttested;
+    expect(
+      evaluateCompletionGate(
+        gateInput({
+          run: {
+            ...gateInput().run,
+            last_verification: legacyVerification,
+          },
+        })
+      )
+    ).toEqual({
+      ok: false,
+      reason:
+        'Verification results were not attested by the server. An owner must review and publish the draft explicitly.',
     });
   });
 });

@@ -23,17 +23,16 @@ function makeDeps() {
     rememberRefreshToken: async (hash, parts, _expiresAt, presentedHash) => {
       for (const token of tokens.values()) {
         if (token.userId === parts.userId && token.grantId === parts.grantId) {
-          token.current = false;
-          token.previous = false;
+          token.role = 'superseded';
         }
       }
       if (presentedHash !== null) {
         const presented = tokens.get(presentedHash);
         if (presented?.userId === parts.userId && presented.grantId === parts.grantId) {
-          presented.previous = true;
+          presented.role = 'previous';
         }
       }
-      tokens.set(hash, { ...parts, current: true, previous: false });
+      tokens.set(hash, { ...parts, role: 'current' });
     },
     forgetRefreshTokens: async parts => {
       for (const [hash, token] of tokens) {
@@ -59,25 +58,23 @@ function makeTtlDeps() {
       return {
         userId: row.userId,
         grantId: row.grantId,
-        current: row.current,
-        previous: row.previous,
+        role: row.role,
       };
     },
     rememberRefreshToken: async (hash, parts, expiresAt, presentedHash) => {
       for (const row of rows.values()) {
         if (row.userId === parts.userId && row.grantId === parts.grantId) {
-          row.current = false;
-          row.previous = false;
+          row.role = 'superseded';
         }
       }
       if (presentedHash !== null) {
         const presented = rows.get(presentedHash);
         if (presented?.userId === parts.userId && presented.grantId === parts.grantId) {
-          presented.previous = true;
+          presented.role = 'previous';
           presented.expiresAt = expiresAt;
         }
       }
-      rows.set(hash, { ...parts, current: true, previous: false, expiresAt });
+      rows.set(hash, { ...parts, role: 'current', expiresAt });
     },
     forgetRefreshTokens: async parts => {
       for (const [hash, row] of rows) {
@@ -210,10 +207,9 @@ describe('detectRefreshTokenReuse', () => {
       ).status
     ).toBe(200);
     expect(deps.revokeGrant).not.toHaveBeenCalled();
-    expect(deps.tokens.get(await hashRefreshToken('u:g:third'))?.current).toBe(true);
-    expect(deps.tokens.get(await hashRefreshToken('u:g:first'))?.previous).toBe(true);
-    expect(deps.tokens.get(await hashRefreshToken('u:g:second'))?.current).toBe(false);
-    expect(deps.tokens.get(await hashRefreshToken('u:g:second'))?.previous).toBe(false);
+    expect(deps.tokens.get(await hashRefreshToken('u:g:third'))?.role).toBe('current');
+    expect(deps.tokens.get(await hashRefreshToken('u:g:first'))?.role).toBe('previous');
+    expect(deps.tokens.get(await hashRefreshToken('u:g:second'))?.role).toBe('superseded');
   });
 
   it('revokes a token older than the previous one and answers with the reuse error', async () => {
@@ -303,8 +299,7 @@ describe('detectRefreshTokenReuse', () => {
     deps.tokens.set(await hashRefreshToken('not:trusted:parts'), {
       userId: 'stored-user',
       grantId: 'stored-grant',
-      current: false,
-      previous: false,
+      role: 'superseded',
     });
     await guard(refreshRequest('not:trusted:parts'), deps);
     expect(deps.revokeGrant).toHaveBeenCalledExactlyOnceWith('stored-grant', 'stored-user');
@@ -418,9 +413,9 @@ describe('rememberIssuedRefreshToken', () => {
       await rememberIssuedRefreshToken(Response.json({ refresh_token: token }), deps);
       expect(deps.tokens.has(token)).toBe(false);
     }
-    expect(deps.tokens.get(await hashRefreshToken('u:g:first'))?.current).toBe(false);
+    expect(deps.tokens.get(await hashRefreshToken('u:g:first'))?.role).toBe('superseded');
     for (const token of ['u:other:secret', 'other:g:secret', 'u:g:second']) {
-      expect(deps.tokens.get(await hashRefreshToken(token))?.current).toBe(true);
+      expect(deps.tokens.get(await hashRefreshToken(token))?.role).toBe('current');
     }
   });
 
@@ -454,10 +449,9 @@ describe('createRefreshReuseHandler (one per named DO)', () => {
     expect(responses.map(response => response.status)).toEqual([200, 200]);
     expect(forward).toHaveBeenCalledTimes(2);
     expect(deps.revokeGrant).not.toHaveBeenCalled();
-    expect(deps.tokens.get(await hashRefreshToken('u:g:next-2'))?.current).toBe(true);
-    expect(deps.tokens.get(await hashRefreshToken('u:g:next-1'))?.current).toBe(false);
-    expect(deps.tokens.get(await hashRefreshToken('u:g:next-1'))?.previous).toBe(false);
-    expect(deps.tokens.get(await hashRefreshToken('u:g:current'))?.previous).toBe(true);
+    expect(deps.tokens.get(await hashRefreshToken('u:g:next-2'))?.role).toBe('current');
+    expect(deps.tokens.get(await hashRefreshToken('u:g:next-1'))?.role).toBe('superseded');
+    expect(deps.tokens.get(await hashRefreshToken('u:g:current'))?.role).toBe('previous');
   });
 
   it('attributes only a stored hash to an account and marks the rest unverified', async () => {
@@ -467,8 +461,7 @@ describe('createRefreshReuseHandler (one per named DO)', () => {
     deps.tokens.set(await hashRefreshToken('claimed:g:secret'), {
       userId: 'stored-user',
       grantId: 'g',
-      current: true,
-      previous: false,
+      role: 'current',
     });
     const seen: TokenRequestContext[] = [];
     const forward = vi.fn(async (_request: Request, context: TokenRequestContext) => {

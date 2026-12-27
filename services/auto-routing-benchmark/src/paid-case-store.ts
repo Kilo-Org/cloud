@@ -46,6 +46,8 @@ import {
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import { formatError } from './error-log';
 import { liveBenchmarkRunSql, readyProfileSql } from './profile-readiness';
+import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
+import { permanentProfileFailureMatchSql, permanentProfileFailureSql } from './profile-failure';
 import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
@@ -1997,17 +1999,18 @@ export function admitPaidModelRequestStatements(
     FROM benchmark_case_runs AS run
     JOIN benchmark_runs AS executor ON executor.id = run.executor_run_id
     JOIN benchmark_profiles AS profile
-      ON profile.router = executor.router
-      AND profile.model = run.model
-      AND profile.variant = run.variant
-      AND profile.engine_identity = run.engine_identity
+      ON ${permanentProfileFailureMatchSql('profile', {
+        router: 'executor.router',
+        model: 'run.model',
+        variant: 'run.variant',
+        engineIdentity: 'run.engine_identity',
+      })}
     WHERE run.engine_identity = paid_model_requests.engine_identity
       AND run.model = paid_model_requests.model
       AND run.variant = paid_model_requests.variant
       AND run.rep = paid_model_requests.rep
       AND run.case_id = paid_model_requests.case_id
       AND run.generation = paid_model_requests.generation
-      AND profile.status = 'unavailable'
   )`;
   const notDetached = `NOT EXISTS (
     SELECT 1 FROM benchmark_case_payers AS detached
@@ -4132,7 +4135,7 @@ function promoteCopiedRunResultStatement(
           SELECT 1 FROM case_results AS res
           WHERE res.run_id = ? AND res.model = rc.model AND res.variant = rc.variant
             AND res.case_id = rc.case_id AND res.rep = rc.rep
-            AND res.error IS NULL AND res.timed_out = 0 AND res.exit_code = 0
+            AND ${usableGradedResultSql('res')}
         )`
     )
     .bind(iso(input.now ?? Date.now()), input.requestId, input.runId);
@@ -4226,7 +4229,7 @@ export function closeTerminalIncompletePaidRequestStatements(
               AND chunk_run.engine_identity = pending_run.engine_identity
               AND live_chunk.model = pending_run.model
               AND live_chunk.variant = pending_run.variant
-              AND live_chunk.status IN ('queued', 'active')
+              AND live_chunk.status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}
           )
         )
       )
@@ -4326,8 +4329,7 @@ export function failUnavailablePaidRequestStatements(
       AND EXISTS (
         SELECT 1 FROM benchmark_profiles AS unavailable_pair
         WHERE unavailable_pair.router = ? AND unavailable_pair.engine_identity = ?
-          AND unavailable_pair.repetitions = ?
-          AND unavailable_pair.status = 'unavailable'
+          AND ${permanentProfileFailureSql('unavailable_pair')}
           AND (unavailable_pair.model || char(31) || unavailable_pair.variant)
             IN (SELECT value FROM json_each(?))
       )`,
@@ -4335,7 +4337,6 @@ export function failUnavailablePaidRequestStatements(
       input.runId,
       input.router,
       input.engineIdentity,
-      input.repetitions,
       JSON.stringify(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
     ],
     now: input.now,

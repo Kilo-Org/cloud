@@ -3,7 +3,11 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
-import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import {
+  WORKER_SECRET_CONTRACTS,
+  type BundleRequest,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryContainerAllocations } from '../src/alerting/container-allocations';
 import { sendAlertNotification, type SloAlertPayload } from '../src/alerting/notify';
@@ -14,13 +18,10 @@ import { readO11yAnalyticsToken, readO11ySecret, type O11ySecretName } from '../
 
 const ETAG = '"0123456789abcdef"';
 const CONTAINERS_TOKEN = 'O11Y_CF_CONTAINERS_API_TOKEN';
+const QUEUE_ID = 'b'.repeat(32);
 const SECRET_NAMES: readonly O11ySecretName[] = [
-  'CF_ANALYTICS_ENGINE_TOKEN',
-  'O11Y_SLACK_WEBHOOK_PAGE',
-  'O11Y_SLACK_WEBHOOK_TICKET',
-  'O11Y_CF_CONTAINERS_API_TOKEN',
-  'O11Y_AXIOM_QUERY_TOKEN',
-  'KWF_O11Y_INTAKE_TOKEN',
+  ...WORKER_SECRET_CONTRACTS.o11y.baseSecrets,
+  ...WORKER_SECRET_CONTRACTS.o11y.productionSecrets,
 ];
 
 function storeSecret(value: string, reads: string[], name: string): SecretsStoreSecret {
@@ -270,7 +271,10 @@ describe('every o11y secret read site over the STS source', () => {
       'container allocations',
       (env: Env, fetchFn: typeof fetch) => queryContainerAllocations(env, fetchFn),
     ],
-    ['queue backlog', (env: Env, fetchFn: typeof fetch) => queryQueueBacklog(env, fetchFn)],
+    [
+      'queue backlog',
+      (env: Env, fetchFn: typeof fetch) => queryQueueBacklog(env, fetchFn, QUEUE_ID),
+    ],
     [
       'queue lookup',
       (env: Env, fetchFn: typeof fetch) => resolveQueueId(env, fetchFn, 'kilo-alerts'),
@@ -293,7 +297,7 @@ describe('every o11y secret read site over the STS source', () => {
     [
       'queue backlog',
       (env: Env, fetchFn: typeof fetch, ctx: SecretsExecutionContext) =>
-        queryQueueBacklog(env, fetchFn, undefined, ctx),
+        queryQueueBacklog(env, fetchFn, QUEUE_ID, ctx),
     ],
     [
       'queue lookup',

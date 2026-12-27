@@ -4974,7 +4974,8 @@
       "unassignedMember": "Chưa được gán",
       "page": "Trang {{page}} · Tối đa 100 dòng",
       "previous": "Trước",
-      "next": "Tiếp"
+      "next": "Tiếp",
+      "selectOneOrg": "Chọn một tổ chức để xem chi phí tính toán của tổ chức đó."
     },
     "filters": {
       "title": "Lọc mức sử dụng",
@@ -5013,6 +5014,15 @@
       "csvCost": "Chi phí (USD)",
       "rowSummary": "{{requests}} yêu cầu · {{tokens}}",
       "emptyTitle": "Không có dữ liệu mức sử dụng"
+    },
+    "scope": {
+      "title": "Phạm vi",
+      "allUsage": "Toàn bộ mức sử dụng",
+      "myUsage": "Mức sử dụng của tôi",
+      "allOrganizations": "Tất cả tổ chức",
+      "myUsageNotice": "Bạn đang xem Mức sử dụng của tôi trong {{organization}}.",
+      "thisOrganization": "tổ chức này",
+      "viewOrgWide": "Xem mức sử dụng toàn tổ chức"
     }
   },
   "integrations": {

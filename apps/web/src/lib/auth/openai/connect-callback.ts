@@ -60,10 +60,9 @@ import {
 } from './connect';
 import {
   clearStandaloneOpenAiConnectCookie,
-  constantTimeStringEqual,
   exchangeOpenAiConnectCode,
+  findStandaloneOpenAiConnectCookie,
   openAiConnectCorrelationKey,
-  readStandaloneOpenAiConnectCookie,
   standaloneOpenAiConnectFactsSchema,
   type OpenAiConnectExchangeResult,
 } from './connect-oauth';
@@ -78,7 +77,8 @@ function redirectWithClearedCookie(
   destinationPath: string,
   secure: boolean,
   errorCode?: string,
-  scope?: OpenAiChatGptErrorScope
+  scope?: OpenAiChatGptErrorScope,
+  clearedCookieName?: string | null
 ): Response {
   const safeCode =
     errorCode === undefined
@@ -98,7 +98,9 @@ function redirectWithClearedCookie(
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
   });
-  headers.append('Set-Cookie', clearStandaloneOpenAiConnectCookie(secure));
+  if (clearedCookieName) {
+    headers.append('Set-Cookie', clearStandaloneOpenAiConnectCookie(secure, clearedCookieName));
+  }
   return new Response(null, { status: 302, headers });
 }
 
@@ -132,6 +134,7 @@ export async function handleStandaloneOpenAiConnectCallback(
 ): Promise<Response> {
   let returnPath = openAiChatGptByokPath(undefined);
   let scope: OpenAiChatGptErrorScope | undefined;
+  let clearedCookieName: string | null = null;
   try {
     return await handleStandaloneOpenAiConnectCallbackInner(
       request,
@@ -139,36 +142,52 @@ export async function handleStandaloneOpenAiConnectCallback(
       (resolved, resolvedScope) => {
         returnPath = resolved;
         if (resolvedScope) scope = resolvedScope;
+      },
+      cookieName => {
+        clearedCookieName = cookieName;
       }
     );
   } catch {
     warnInSentry('Scoped ChatGPT callback failed');
     await auditConnectFailure(request, 'unexpected_error');
-    return redirectWithClearedCookie(request, returnPath, secure, DEFAULT_ERROR_CODE, scope);
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      DEFAULT_ERROR_CODE,
+      scope,
+      clearedCookieName
+    );
   }
 }
 
 async function handleStandaloneOpenAiConnectCallbackInner(
   request: NextRequest,
   secure: boolean,
-  setReturnPath: (path: string, scope?: OpenAiChatGptErrorScope) => void
+  setReturnPath: (path: string, scope?: OpenAiChatGptErrorScope) => void,
+  setClearedCookieName: (cookieName: string) => void
 ): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
-  const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
   const queryState = request.nextUrl.searchParams.get('state');
+  const matchedCookie = findStandaloneOpenAiConnectCookie(cookieHeader, secure, queryState);
   const fallbackReturnPath = openAiChatGptByokPath(undefined);
   const LINKING_FAILED = PENDING_LINK_FAILURES.linkingFailed;
   const linkingFailedResponse = (path: string, errorScope?: OpenAiChatGptErrorScope) =>
-    redirectWithClearedCookie(request, path, secure, LINKING_FAILED, errorScope);
+    redirectWithClearedCookie(
+      request,
+      path,
+      secure,
+      LINKING_FAILED,
+      errorScope,
+      matchedCookie?.cookieName
+    );
 
-  if (
-    cookieState === null ||
-    queryState === null ||
-    !constantTimeStringEqual(cookieState, queryState)
-  ) {
+  if (matchedCookie === null) {
     await auditConnectFailure(request, 'invalid_state');
     return redirectWithClearedCookie(request, fallbackReturnPath, secure, DEFAULT_ERROR_CODE);
   }
+  setClearedCookieName(matchedCookie.cookieName);
+  const cookieState = matchedCookie.state;
 
   const selected = await readBrowserAuthority(cookieHeader, secure);
   if (selected.kind !== 'initial' && selected.kind !== 'current') {
@@ -187,7 +206,14 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     !parsedFacts.success
   ) {
     await auditConnectFailure(request, 'invalid_state');
-    return redirectWithClearedCookie(request, fallbackReturnPath, secure, DEFAULT_ERROR_CODE);
+    return redirectWithClearedCookie(
+      request,
+      fallbackReturnPath,
+      secure,
+      DEFAULT_ERROR_CODE,
+      undefined,
+      matchedCookie.cookieName
+    );
   }
 
   const { codeVerifier, nonce, redirectUri, returnPath, openAiLink } = parsedFacts.data;
@@ -211,19 +237,40 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   };
   const blockedFailure = async (userId: string, email: string) => {
     await auditConnectFailure(request, 'BLOCKED', userId, email);
-    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED', scope);
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      'BLOCKED',
+      scope,
+      matchedCookie.cookieName
+    );
   };
 
   const providerError = request.nextUrl.searchParams.get('error');
   if (providerError !== null) {
     await auditConnectFailure(request, 'provider_error', continuation.user_id);
-    return redirectWithClearedCookie(request, returnPath, secure, providerError, scope);
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      providerError,
+      scope,
+      matchedCookie.cookieName
+    );
   }
 
   const code = request.nextUrl.searchParams.get('code');
   if (!code) {
     await auditConnectFailure(request, 'oauth_callback_error', continuation.user_id);
-    return redirectWithClearedCookie(request, returnPath, secure, DEFAULT_ERROR_CODE, scope);
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      DEFAULT_ERROR_CODE,
+      scope,
+      matchedCookie.cookieName
+    );
   }
 
   if (verifiedPending === null) {
@@ -252,7 +299,8 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       returnPath,
       secure,
       SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
-      scope
+      scope,
+      matchedCookie.cookieName
     );
   }
 
@@ -298,7 +346,14 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       session.existingUserId,
       linkTarget.google_user_email
     );
-    return redirectWithClearedCookie(request, returnPath, secure, DEFAULT_ERROR_CODE, scope);
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      DEFAULT_ERROR_CODE,
+      scope,
+      matchedCookie.cookieName
+    );
   }
 
   const { grant, profile, rawClaims } = exchanged;
@@ -421,7 +476,14 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       session.existingUserId,
       linkTarget.google_user_email
     );
-    return redirectWithClearedCookie(request, returnPath, secure, errorCode, scope);
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      errorCode,
+      scope,
+      matchedCookie.cookieName
+    );
   }
 
   if (isBlockedAccount(result.user)) {
@@ -472,5 +534,12 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     )
   );
 
-  return redirectWithClearedCookie(request, returnPath, secure);
+  return redirectWithClearedCookie(
+    request,
+    returnPath,
+    secure,
+    undefined,
+    undefined,
+    matchedCookie.cookieName
+  );
 }

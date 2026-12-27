@@ -13,6 +13,7 @@
  *   Durable Object (`verifyOtpAndClaim` atomically flips `status = 'used'`).
  */
 import { z } from 'zod';
+import { buildFormElicitationInputRequest, type FormElicitationInputRequests } from './elicitation';
 
 export const OTP_ELICITATION_KEY = 'otp_approval';
 
@@ -39,21 +40,7 @@ export type OtpElicitationResponse = z.infer<typeof ElicitFormResponseSchema>;
 
 export type InputRequiredResult = {
   resultType: 'input_required';
-  inputRequests: Record<
-    string,
-    {
-      method: 'elicitation/create';
-      params: {
-        mode: 'form';
-        message: string;
-        requestedSchema: {
-          type: 'object';
-          properties: Record<string, unknown>;
-          required: string[];
-        };
-      };
-    }
-  >;
+  inputRequests: FormElicitationInputRequests;
   requestState: string;
 };
 
@@ -223,26 +210,19 @@ export function buildOtpElicitationResult(options: {
   return {
     resultType: 'input_required',
     inputRequests: {
-      [OTP_ELICITATION_KEY]: {
-        method: 'elicitation/create',
-        params: {
-          mode: 'form',
-          message,
-          requestedSchema: {
-            type: 'object',
-            properties: {
-              otp: {
-                type: 'string',
-                title: 'Authenticator Code',
-                description: 'Current one-time code from your authenticator app.',
-                minLength: 6,
-                maxLength: 16,
-              },
-            },
-            required: ['otp'],
+      [OTP_ELICITATION_KEY]: buildFormElicitationInputRequest({
+        message,
+        properties: {
+          otp: {
+            type: 'string',
+            title: 'Authenticator Code',
+            description: 'Current one-time code from your authenticator app.',
+            minLength: 6,
+            maxLength: 16,
           },
         },
-      },
+        required: ['otp'],
+      }),
     },
     requestState: options.requestState,
   };

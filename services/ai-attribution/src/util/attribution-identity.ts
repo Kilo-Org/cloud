@@ -5,10 +5,16 @@ import {
   admitsInteractiveOrganizationCredentialFromRow,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
-import { parentOrganizationsTable } from '@kilocode/worker-utils/organization-membership';
+import {
+  organizationMembershipJoinCondition,
+  parentOrganizationMembershipJoinCondition,
+  parentOrganizationMembershipsTable,
+  parentOrganizationsTable,
+  resolveEffectiveOrganizationRole,
+} from '@kilocode/worker-utils/organization-membership';
 import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 
 // Account rules for a signed organization claim: the claim names an identity and an
 // organization, and both must still hold before the claim authorizes a write.
@@ -65,6 +71,7 @@ type AttributionIdentityRow = {
   blockedReason: string | null;
   apiTokenPepper: string | null;
   organizationRole: OrganizationRole | null;
+  inheritedOrganizationRole: OrganizationRole | null;
   organizationDeletedAt: string | null;
 };
 
@@ -90,15 +97,27 @@ async function loadIdentityRow(
       blockedReason: kilocode_users.blocked_reason,
       apiTokenPepper: kilocode_users.api_token_pepper,
       organizationRole: organization_memberships.role,
+      inheritedOrganizationRole: parentOrganizationMembershipsTable.role,
       organizationDeletedAt: organizations.deleted_at,
     })
     .from(kilocode_users)
     .leftJoin(organizations, eq(organizations.id, claims.organizationId))
     .leftJoin(
       organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: kilocode_users.id,
+        organizationIdColumn: organizations.id,
+      })
+    )
+    .leftJoin(
+      parentOrganizationsTable,
+      eq(parentOrganizationsTable.id, organizations.parent_organization_id)
+    )
+    .leftJoin(
+      parentOrganizationMembershipsTable,
       and(
-        eq(organization_memberships.organization_id, organizations.id),
-        eq(organization_memberships.kilo_user_id, kilocode_users.id)
+        parentOrganizationMembershipJoinCondition(kilocode_users.id),
+        isNull(parentOrganizationsTable.deleted_at)
       )
     )
     .where(eq(kilocode_users.id, claims.kiloUserId))
@@ -116,6 +135,7 @@ async function loadIdentityWithSsoRow(
       blockedReason: kilocode_users.blocked_reason,
       apiTokenPepper: kilocode_users.api_token_pepper,
       organizationRole: organization_memberships.role,
+      inheritedOrganizationRole: parentOrganizationMembershipsTable.role,
       organizationDeletedAt: organizations.deleted_at,
       id: organizations.id,
       domains: organizationSsoDomainsSql(organizations.id),
@@ -131,14 +151,21 @@ async function loadIdentityWithSsoRow(
     .leftJoin(organizations, eq(organizations.id, claims.organizationId))
     .leftJoin(
       organization_memberships,
-      and(
-        eq(organization_memberships.organization_id, organizations.id),
-        eq(organization_memberships.kilo_user_id, kilocode_users.id)
-      )
+      organizationMembershipJoinCondition({
+        kiloUserId: kilocode_users.id,
+        organizationIdColumn: organizations.id,
+      })
     )
     .leftJoin(
       parentOrganizationsTable,
       eq(organizations.parent_organization_id, parentOrganizationsTable.id)
+    )
+    .leftJoin(
+      parentOrganizationMembershipsTable,
+      and(
+        parentOrganizationMembershipJoinCondition(kilocode_users.id),
+        isNull(parentOrganizationsTable.deleted_at)
+      )
     )
     .where(eq(kilocode_users.id, claims.kiloUserId))
     .limit(1);
@@ -158,10 +185,14 @@ function evaluateIdentityRow(
   ) {
     return { refusal: 'credential_stale' };
   }
-  if (row.organizationRole === null || row.organizationDeletedAt !== null) {
+  const organizationRole = resolveEffectiveOrganizationRole(
+    row.organizationRole,
+    row.inheritedOrganizationRole
+  );
+  if (organizationRole === null || row.organizationDeletedAt !== null) {
     return { refusal: 'membership_missing' };
   }
-  return { organizationRole: row.organizationRole };
+  return { organizationRole };
 }
 
 /**

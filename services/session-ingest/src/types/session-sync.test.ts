@@ -32,6 +32,15 @@ describe('SessionItemSchema agent_notification validation', () => {
     expect(result.success).toBe(false);
   });
 
+  it('accepts a message exactly 500 characters', () => {
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'agent_notification',
+        data: { id: 'note_max', message: 'x'.repeat(500) },
+      }).success
+    ).toBe(true);
+  });
+
   it('rejects an empty message', () => {
     expect(
       SessionItemSchema.safeParse({

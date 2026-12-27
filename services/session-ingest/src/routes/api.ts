@@ -13,6 +13,7 @@ import {
   user_deletion_requests,
   user_deletion_steps,
 } from '@kilocode/db/schema';
+import type { HostedDeleteBinding } from '@kilocode/db/operation-ledger';
 import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
@@ -79,6 +80,11 @@ import {
   checkLegacyOrganizationSso,
   type LegacyOrganizationSsoOutcome,
 } from '../services/legacy-organization-sso';
+import {
+  enforceLegacyOrganizationSso,
+  legacyOrganizationSsoRefusal,
+  readLegacyOrganizationSsoRequest,
+} from './legacy-organization-sso';
 import { describeDbFailure, reportDbFailureOnce } from '../util/db-failure';
 import { findHostedShareIdentity } from '../services/worktree-session-manifest';
 import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
@@ -128,7 +134,6 @@ import {
   logHostedDeletePending,
   recordHostedDeleteBindings,
   tombstoneHostedDeleteRecord,
-  type HostedDeleteBinding,
 } from '../services/hosted-delete-ledger';
 import {
   commitPersonalSessionErase,
@@ -178,54 +183,8 @@ export const api = new Hono<ApiContext>();
 
 type SessionEvent = Parameters<typeof notifyUserSessionEvent>[2];
 
-type LegacyOrganizationSsoRequest = {
-  legacyInteractive?: boolean;
-  legacyOrganizationId?: string;
-  legacySsoOrganizationId?: string;
-};
-
 function normalizeOrganizationId(value: string | null | undefined): string | null | undefined {
   return typeof value === 'string' ? value.toLowerCase() : value;
-}
-
-function readLegacyOrganizationSsoRequest(c: Context<ApiContext>): LegacyOrganizationSsoRequest {
-  const legacyInteractive = c.get('legacyInteractive');
-  const legacyOrganizationId = c.get('legacyOrganizationId');
-  const legacySsoOrganizationId = c.get('legacySsoOrganizationId');
-  return {
-    ...(legacyInteractive !== undefined && { legacyInteractive }),
-    ...(legacyOrganizationId !== undefined && { legacyOrganizationId }),
-    ...(legacySsoOrganizationId !== undefined && { legacySsoOrganizationId }),
-  };
-}
-
-function legacyOrganizationSsoRefusal(
-  c: Context<ApiContext>,
-  outcome: LegacyOrganizationSsoOutcome
-): Response | null {
-  if (outcome === 'admitted') return null;
-  if (outcome === 'sso_required') {
-    return c.json({ success: false, error: 'sso_required' }, 403, {
-      'cache-control': 'no-store',
-    });
-  }
-  return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-    'cache-control': 'no-store',
-    'retry-after': '5',
-  });
-}
-
-async function enforceLegacyOrganizationSso(
-  c: Context<ApiContext>,
-  organizationId: string | null | undefined
-): Promise<Response | null> {
-  const outcome = await checkLegacyOrganizationSso({
-    connectionString: c.env.HYPERDRIVE.connectionString,
-    kiloUserId: c.get('user_id'),
-    organizationId,
-    ...readLegacyOrganizationSsoRequest(c),
-  });
-  return legacyOrganizationSsoRefusal(c, outcome);
 }
 
 class SessionDeleteScopeRefusal extends Error {}
@@ -1532,7 +1491,7 @@ api.delete('/session/:sessionId', async c => {
       });
       // Only a tree root can carry its own hosted binding; a child's scope id names the root and
       // is never a binding of its own.
-      const hostedBindings = deletedRows.flatMap(row =>
+      const hostedBindings: HostedDeleteBinding[] = deletedRows.flatMap(row =>
         row.parent_session_id === null && row.cloud_agent_session_id != null
           ? [
               {

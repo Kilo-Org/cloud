@@ -51,7 +51,15 @@ const orgState = vi.hoisted(() => {
   const state: {
     role: string;
     organizationId: string | null;
-    org: { organizationId: string } | null;
+    org: {
+      organizationId: string;
+      organizationName?: string;
+      inheritedChildren?: {
+        organizationId: string;
+        organizationName: string;
+        role: string;
+      }[];
+    } | null;
   } = {
     role: 'owner',
     organizationId: 'org-1',
@@ -60,7 +68,25 @@ const orgState = vi.hoisted(() => {
   return state;
 });
 
+const personalOrganizations = vi.hoisted(() => ({
+  data: [] as { organizationId: string; organizationName: string }[] | undefined,
+  isLoading: false,
+  isError: false,
+  isFetching: false,
+  refetch: vi.fn<() => void>(),
+}));
+
 const orgWithMembersCalls = vi.hoisted(() => [] as (string | null)[]);
+
+vi.mock('@/lib/hooks/use-organizations-list', () => ({
+  useOrganizationsList: () => ({
+    data: personalOrganizations.data,
+    isLoading: personalOrganizations.isLoading,
+    isError: personalOrganizations.isError,
+    isFetching: personalOrganizations.isFetching,
+    refetch: personalOrganizations.refetch,
+  }),
+}));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isMoneyRole: (role?: string) => role === 'owner' || role === 'billing_manager',
@@ -87,6 +113,7 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 }));
 vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'DetailScreenScrollView' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
@@ -259,6 +286,11 @@ beforeEach(() => {
   orgState.role = 'owner';
   orgState.organizationId = 'org-1';
   orgState.org = { organizationId: 'org-1' };
+  personalOrganizations.data = [];
+  personalOrganizations.isLoading = false;
+  personalOrganizations.isError = false;
+  personalOrganizations.isFetching = false;
+  personalOrganizations.refetch.mockReset();
   orgWithMembersCalls.length = 0;
   exportState.exportUsageTableCsv.mockReset();
   exportState.exportUsageTableCsv.mockResolvedValue(undefined);
@@ -507,6 +539,230 @@ describe('UsageBreakdownView sorting and grouping', () => {
 });
 
 describe('UsageBreakdownScreen connected export and scope', () => {
+  it('preserves personal membership, all-usage and removed selections', async () => {
+    personalOrganizations.data = [{ organizationId: 'org-1', organizationName: 'Acme' }];
+    const initial: UsageBreakdownParams = {
+      range: '30d',
+      dimension: 'model',
+      filters: clearUsageFilters(),
+      scope: 'org-1',
+    };
+    const membership = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'personal',
+      includeOrgs: true,
+      organizationId: 'org-1',
+    });
+    membership.unmount();
+
+    tableState.calls = [];
+    const allUsage = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, {
+        initial: { ...initial, scope: 'all-usage' },
+      })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({ kind: 'personal', includeOrgs: true });
+    allUsage.unmount();
+
+    tableState.calls = [];
+    const removed = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, {
+        initial: { ...initial, scope: 'org-removed' },
+      })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({ kind: 'personal' });
+    removed.unmount();
+  });
+
+  it('gates deep-linked organization scopes on the membership list settling', async () => {
+    const initial: UsageBreakdownParams = {
+      range: '30d',
+      dimension: 'model',
+      filters: clearUsageFilters(),
+      scope: 'org-1',
+    };
+    personalOrganizations.data = undefined;
+    personalOrganizations.isLoading = true;
+    const pending = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls).toHaveLength(0);
+    expect(pending.renderer.root.findAll(type('ActivityIndicator'))).toHaveLength(1);
+    expect(pending.renderer.root.findAll(type('QueryError'))).toHaveLength(0);
+    pending.unmount();
+
+    personalOrganizations.isLoading = false;
+    personalOrganizations.isError = true;
+    personalOrganizations.isFetching = true;
+    const failed = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls).toHaveLength(0);
+    const error = failed.renderer.root.find(type('QueryError'));
+    expect(error.props.title).toBe(i18n.t('organization.boundary.loadErrorTitle'));
+    expect(error.props.message).toBe(i18n.t('organization.boundary.loadErrorMessage'));
+    expect(error.props.isRetrying).toBe(true);
+    act(() => {
+      (error.props.onRetry as () => void)();
+    });
+    expect(personalOrganizations.refetch).toHaveBeenCalledTimes(1);
+    failed.unmount();
+
+    personalOrganizations.isError = false;
+    personalOrganizations.isFetching = false;
+    personalOrganizations.data = [{ organizationId: 'org-1', organizationName: 'Acme' }];
+    const loaded = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'personal',
+      includeOrgs: true,
+      organizationId: 'org-1',
+    });
+    loaded.unmount();
+  });
+
+  it('prefers cached memberships when a background membership refetch fails', async () => {
+    const initial: UsageBreakdownParams = {
+      range: '30d',
+      dimension: 'model',
+      filters: clearUsageFilters(),
+      scope: 'org-1',
+    };
+    personalOrganizations.data = [{ organizationId: 'org-1', organizationName: 'Acme' }];
+    personalOrganizations.isError = true;
+    personalOrganizations.isFetching = true;
+    const cached = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(cached.renderer.root.findAll(type('QueryError'))).toHaveLength(0);
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'personal',
+      includeOrgs: true,
+      organizationId: 'org-1',
+    });
+    cached.unmount();
+  });
+
+  it('resolves admin organization, child and all-organizations breakdown scopes', async () => {
+    tableState.rows = ROWS;
+    orgState.role = 'owner';
+    orgState.organizationId = 'org-1';
+    orgState.org = {
+      organizationId: 'org-1',
+      organizationName: 'Acme',
+      inheritedChildren: [
+        { organizationId: 'org-child', organizationName: 'Acme Child', role: 'owner' },
+      ],
+    };
+    const base: UsageBreakdownParams = {
+      range: '30d',
+      dimension: 'model',
+      filters: clearUsageFilters(),
+    };
+
+    const self = await renderWithProviders(
+      createElement(OrganizationUsageBreakdownScreen, { initial: { ...base, scope: 'self' } })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'organization',
+      organizationId: 'org-1',
+      orgWide: false,
+    });
+    self.unmount();
+
+    tableState.calls = [];
+    const child = await renderWithProviders(
+      createElement(OrganizationUsageBreakdownScreen, {
+        initial: { ...base, scope: 'org-child' },
+      })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'organization',
+      organizationId: 'org-child',
+      orgWide: true,
+    });
+    child.unmount();
+
+    tableState.calls = [];
+    const unknown = await renderWithProviders(
+      createElement(OrganizationUsageBreakdownScreen, {
+        initial: { ...base, scope: 'org-unknown' },
+      })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'organization',
+      organizationId: 'org-1',
+      orgWide: true,
+    });
+    unknown.unmount();
+
+    tableState.calls = [];
+    orgWithMembersCalls.length = 0;
+    const userFilters = addUsageFilter(clearUsageFilters(), 'user', 'include', 'user-a');
+    const allOrganizations = await renderWithProviders(
+      createElement(OrganizationUsageBreakdownScreen, {
+        initial: {
+          range: '30d',
+          dimension: 'user',
+          filters: userFilters,
+          scope: 'all-orgs',
+        },
+      })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'all-organizations',
+      organizationIds: ['org-1', 'org-child'],
+    });
+    expect(tableState.calls.at(-1)?.[2]).toBe('none');
+    expect(tableState.calls.at(-1)?.[3]).toEqual(clearUsageUserFilters(userFilters));
+    expect(orgWithMembersCalls.every(id => id === null)).toBe(true);
+    expect(
+      allOrganizations.renderer.root.findAll(
+        node =>
+          Object.is(node.type, 'FilterChip') && node.props.testID === 'usage-breakdown-group-user'
+      )
+    ).toHaveLength(0);
+    allOrganizations.unmount();
+  });
+
+  it('clamps non-admin all-organizations and child requests to self in the page organization', async () => {
+    tableState.rows = ROWS;
+    orgState.role = 'member';
+    orgState.organizationId = 'org-1';
+    orgState.org = {
+      organizationId: 'org-1',
+      organizationName: 'Acme',
+      inheritedChildren: [
+        { organizationId: 'org-child', organizationName: 'Acme Child', role: 'owner' },
+      ],
+    };
+    const filters = addUsageFilter(clearUsageFilters(), 'user', 'include', 'user-a');
+    const assertClampedScope = async (scope: string) => {
+      tableState.calls = [];
+      orgWithMembersCalls.length = 0;
+      const ui = await renderWithProviders(
+        createElement(OrganizationUsageBreakdownScreen, {
+          initial: { range: '30d', dimension: 'user', filters, scope },
+        })
+      );
+      expect(tableState.calls.at(-1)?.[0]).toEqual({
+        kind: 'organization',
+        organizationId: 'org-1',
+        orgWide: false,
+      });
+      expect(tableState.calls.at(-1)?.[2]).toBe('none');
+      const lastFilters = tableState.calls.at(-1)?.[3] as { userIds: string[] } | undefined;
+      expect(lastFilters?.userIds).toEqual([]);
+      expect(orgWithMembersCalls.every(id => id === null)).toBe(true);
+      ui.unmount();
+    };
+    await assertClampedScope('all-orgs');
+    await assertClampedScope('org-child');
+  });
+
   it('forwards the preserved range and dimension filters to the query and range control', async () => {
     const filters = addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model');
     const initial: UsageBreakdownParams = { range: '7d', dimension: 'none', filters };

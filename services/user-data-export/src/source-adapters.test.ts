@@ -12,10 +12,14 @@ import {
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
   IDENTITY_FIELDS,
+  LEGACY_SOURCE_FIELDS,
+  SOURCE_MANIFEST,
+  USER_ONLY_SOURCES,
   WAREHOUSE_SOURCE_COLUMNS,
   warehouseQueries,
   type ReplicaQuery,
   type SourceAdapter,
+  type SourceQueryDefinition,
 } from './source-adapters';
 import { TerminalExportError } from './errors';
 
@@ -183,6 +187,91 @@ describe('warehouse scoping guard', () => {
       )
     );
     expect(warehouseQueries).not.toHaveProperty('warehouseProfileQuery');
+  });
+
+  // The per-source manifest is the single place a source declares its table and query
+  // pairs. Adapter identity, the query registries and applicability are all read from
+  // it, so the two sides must agree exactly rather than merely happen to match today.
+  it('derives adapter identity and query registries from the source manifest', () => {
+    const { adapters } = harness();
+    expect(Object.keys(SOURCE_MANIFEST)).toEqual(adapters.map(adapter => adapter.name));
+
+    const queryPairs: (readonly [string, SourceQueryDefinition])[] = [];
+    for (const entry of Object.values(SOURCE_MANIFEST)) {
+      for (const pair of entry.queries) queryPairs.push(pair);
+    }
+    const manifestQueriesByName = Object.fromEntries(queryPairs);
+    expect(new Set(Object.keys(manifestQueriesByName))).toEqual(
+      new Set(Object.keys(sourceQueryDefinitions))
+    );
+    for (const [name, definition] of Object.entries(manifestQueriesByName)) {
+      expect(sourceQueryDefinitions[name as keyof typeof sourceQueryDefinitions]).toBe(definition);
+    }
+
+    for (const adapter of adapters) {
+      const entry = SOURCE_MANIFEST[adapter.name as keyof typeof SOURCE_MANIFEST];
+      expect(entry.warehouseTable).toBe(adapter.warehouseTable);
+      const hasOrganizationQuery = entry.queries.some(([name]) => name.endsWith('OrgQuery'));
+      expect(USER_ONLY_SOURCES.has(adapter.name)).toBe(!hasOrganizationQuery);
+    }
+  });
+
+  // Each legacy reader map is the one definition of that source's exported fields. Pin
+  // the names and order so a field dropped from a map cannot silently disappear from
+  // the SELECT list, row parsing and emitted records together.
+  const LEGACY_FIELD_NAMES = {
+    cli_sessions: ['session_id', 'title', 'git_url', 'git_branch'],
+    cloud_agent_code_reviews: [
+      'payload_id',
+      'repo_full_name',
+      'pr_url',
+      'pr_title',
+      'base_ref',
+      'previous_summary_body',
+    ],
+    code_indexing_manifest: ['project_id', 'git_branch', 'file_path'],
+    code_indexing_search: ['project_id', 'query', 'metadata'],
+    deployment_events: ['build_id', 'deployment_id', 'payload'],
+    source_embeddings: ['project_id', 'file_path', 'git_branch'],
+    platform_integrations: ['platform', 'platform_account_login', 'repositories'],
+    microdollar_usage_journal: ['payload_id', 'project_id'],
+    enrichment_data: ['github_enrichment_data', 'clay_enrichment_data'],
+    user_auth_provider: ['email', 'display_name', 'avatar_url', 'hosted_domain'],
+  } as const;
+  it('derives each legacy adapter SELECT list from its single reader map', () => {
+    expect(Object.keys(LEGACY_SOURCE_FIELDS).sort()).toEqual(
+      Object.keys(LEGACY_FIELD_NAMES).sort()
+    );
+    for (const [name, expectedFields] of Object.entries(LEGACY_FIELD_NAMES)) {
+      const fields = LEGACY_SOURCE_FIELDS[name as keyof typeof LEGACY_SOURCE_FIELDS];
+      expect(Object.keys(fields)).toEqual([...expectedFields]);
+      const table = SOURCE_MANIFEST[name as keyof typeof SOURCE_MANIFEST].warehouseTable;
+      const definitions = Object.values(sourceQueryDefinitions).filter(
+        definition => definition.table === table
+      );
+      expect(definitions.length).toBeGreaterThan(0);
+      for (const definition of definitions) {
+        for (const field of expectedFields) {
+          expect(definition.query).toMatch(new RegExp(`\\b${field}\\b`));
+        }
+      }
+    }
+  });
+
+  // Applicability is derived from the manifest's query pairs rather than maintained by
+  // hand, so a source with an organization reading can never be dropped from organization
+  // exports, and a user-only source can never be wired into them.
+  it('keeps USER_ONLY_SOURCES aligned with the registered query scopes', () => {
+    const { adapters } = harness();
+    for (const adapter of adapters) {
+      const definitions = Object.values(sourceQueryDefinitions).filter(
+        definition => definition.table === adapter.warehouseTable
+      );
+      const hasOrganizationQuery = definitions.some(
+        definition => definition.scope === 'organization_id = $1'
+      );
+      expect(USER_ONLY_SOURCES.has(adapter.name)).toBe(!hasOrganizationQuery);
+    }
   });
 
   // Both subjects are covered for every warehouse source. A source reachable by only one
@@ -2933,6 +3022,25 @@ describe('contributor champion sources', () => {
       }))
     );
     expect(page?.records.map(record => record.field)).not.toContain('linked_kilo_user_id');
+  });
+
+  it('uses the same email-association predicate in every contributor-champion scope', () => {
+    const emailLookup = '(SELECT lower(email) FROM users WHERE user_id = $1)';
+    const manualEmailMatch = `lower(manual_email) = ${emailLookup}`;
+    const eventEmailMatch = `lower(github_author_email) = ${emailLookup}`;
+    for (const scope of [
+      CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+      CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+    ]) {
+      expect(scope).toContain(manualEmailMatch);
+    }
+    for (const scope of [
+      CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+      CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+      CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+    ]) {
+      expect(scope).toContain(eventEmailMatch);
+    }
   });
 
   it('scopes membership reads by linked user or email association and pages by id', async () => {

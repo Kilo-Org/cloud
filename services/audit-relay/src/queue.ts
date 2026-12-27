@@ -1,5 +1,6 @@
 import {
   AUDIT_BATCH_MAX_EVENTS,
+  AUDIT_RELAY_SIGNAL_EVENTS,
   AuditBatchSchema,
   decodeAuditBatchJson,
   isAuditDeadLetterQueue,
@@ -198,7 +199,7 @@ function settleAxiomFailure(target: FailureTarget, error: AxiomDeliveryError): v
     // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
     console.error(
       JSON.stringify({
-        event: 'audit_relay.dead_letter_axiom_owed',
+        event: AUDIT_RELAY_SIGNAL_EVENTS.deadLetterAxiomOwed,
         queue: target.queue,
         stream: target.identity.stream,
         fromSeq: target.identity.fromSeq,
@@ -389,7 +390,7 @@ async function preserveFinalDeadLetter(
       if (stored.kind === 'written' || stored.kind === 'existing') {
         console.error(
           JSON.stringify({
-            event: 'audit_relay.dead_letter_archived',
+            event: AUDIT_RELAY_SIGNAL_EVENTS.deadLetterArchived,
             queue,
             stream: auditBatch.stream,
             fromSeq: auditBatch.fromSeq,
@@ -415,7 +416,7 @@ async function preserveFinalDeadLetter(
   }
   console.error(
     JSON.stringify({
-      event: 'audit_relay.batch_delivery_lost',
+      event: AUDIT_RELAY_SIGNAL_EVENTS.batchDeliveryLost,
       queue,
       stream: auditBatch.stream,
       fromSeq: auditBatch.fromSeq,
@@ -568,7 +569,7 @@ async function quarantine(
     if (backup !== 'held') {
       console.error(
         JSON.stringify({
-          event: 'audit_relay.batch_delivery_lost',
+          event: AUDIT_RELAY_SIGNAL_EVENTS.batchDeliveryLost,
           ...log,
           toSeq: metadataOnly ? null : (auditBatch?.toSeq ?? null),
           attempts: message.attempts,

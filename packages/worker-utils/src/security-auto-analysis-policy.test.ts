@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
   MANUAL_ANALYSIS_START_ROUTE_PATH,
+  SecurityReviewOwnerSchema,
   decideAutoAnalysisEligibility,
+  isOrgSecurityOwner,
+  isUserSecurityOwner,
+  toSecurityAgentCommandOwner,
 } from './security-auto-analysis-policy.js';
 
 describe('manual analysis start wire contract', () => {
@@ -11,6 +15,66 @@ describe('manual analysis start wire contract', () => {
     expect(MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR).toBe(
       'Manual analysis Worker routing is disabled'
     );
+  });
+});
+
+describe('SecurityReviewOwnerSchema', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+
+  it('accepts a single organization owner', () => {
+    expect(SecurityReviewOwnerSchema.parse({ organizationId })).toEqual({ organizationId });
+  });
+
+  it('accepts a single user owner', () => {
+    expect(SecurityReviewOwnerSchema.parse({ userId: 'user-1' })).toEqual({ userId: 'user-1' });
+  });
+
+  it('rejects owners with both organizationId and userId', () => {
+    expect(SecurityReviewOwnerSchema.safeParse({ organizationId, userId: 'user-1' }).success).toBe(
+      false
+    );
+  });
+
+  it('rejects owners with neither organizationId nor userId', () => {
+    expect(SecurityReviewOwnerSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('rejects non-UUID organizationId values', () => {
+    expect(SecurityReviewOwnerSchema.safeParse({ organizationId: 'not-a-uuid' }).success).toBe(
+      false
+    );
+  });
+
+  it('rejects empty userId values', () => {
+    expect(SecurityReviewOwnerSchema.safeParse({ userId: '' }).success).toBe(false);
+  });
+});
+
+describe('security owner predicates and command owner conversion', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+
+  it('narrows organization and user owners', () => {
+    const org = { organizationId };
+    const user = { userId: 'user-1' };
+    expect(isOrgSecurityOwner(org)).toBe(true);
+    expect(isUserSecurityOwner(org)).toBe(false);
+    expect(isOrgSecurityOwner(user)).toBe(false);
+    expect(isUserSecurityOwner(user)).toBe(true);
+  });
+
+  it('converts each owner into a command owner', () => {
+    expect(toSecurityAgentCommandOwner({ organizationId })).toEqual({
+      type: 'org',
+      id: organizationId,
+    });
+    expect(toSecurityAgentCommandOwner({ userId: 'user-1' })).toEqual({
+      type: 'user',
+      id: 'user-1',
+    });
+  });
+
+  it('throws when no owner identifier is present', () => {
+    expect(() => toSecurityAgentCommandOwner({})).toThrow('Invalid Security Agent owner');
   });
 });
 

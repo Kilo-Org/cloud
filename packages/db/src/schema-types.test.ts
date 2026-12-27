@@ -12,7 +12,10 @@ import {
   SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
   securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
 } from '@kilocode/app-shared/security-agent';
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  OpenCodePromptSchema as APP_SHARED_OPEN_CODE_PROMPT_SCHEMA,
+  REASONING_EFFORTS,
+} from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
@@ -41,6 +44,7 @@ import { z } from 'zod';
 import * as schema from './schema';
 import {
   AUTO_ANALYSIS_FAILURE_CODES,
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
   AgentConfigSchema,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
@@ -82,6 +86,7 @@ import {
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
+  OpenCodePromptSchema,
   OpenRouterPricing,
   OpenRouterProvider,
   NormalizedProvider,
@@ -156,6 +161,30 @@ describe('security analysis queue failure code constraint', () => {
 describe('security audit log action contract', () => {
   it('re-exports the canonical action object by reference', () => {
     expect(SecurityAuditLogAction).toBe(APP_SHARED_SECURITY_AUDIT_LOG_ACTION);
+  });
+});
+
+describe('security analysis queue status contract', () => {
+  it('pins the lifecycle status values and their constraint ordering', () => {
+    expect(SECURITY_ANALYSIS_QUEUE_STATUSES).toEqual([
+      'queued',
+      'pending',
+      'running',
+      'failed',
+      'completed',
+    ]);
+  });
+
+  it('renders the database check from the canonical status tuple', () => {
+    const config = getTableConfig(schema.security_analysis_queue);
+    const constraint = config.checks.find(
+      check => check.name === 'security_analysis_queue_status_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expected = `"security_analysis_queue"."queue_status" IN (${SECURITY_ANALYSIS_QUEUE_STATUSES.map(status => `'${status}'`).join(', ')})`;
+    expect(rendered).toBe(expected);
   });
 });
 
@@ -1944,6 +1973,22 @@ describe('ReasoningEffortSchema', () => {
     expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
     expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
     expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
+  });
+});
+
+describe('OpenCodePromptSchema', () => {
+  it('re-exports the canonical app-shared prompt schema by reference with stable order', () => {
+    expect(OpenCodePromptSchema).toBe(APP_SHARED_OPEN_CODE_PROMPT_SCHEMA);
+    expect(OpenCodePromptSchema.options).toEqual([
+      'codex',
+      'gemini',
+      'beast',
+      'anthropic',
+      'trinity',
+      'anthropic_without_todo',
+      'ling',
+      'gpt55',
+    ]);
   });
 });
 

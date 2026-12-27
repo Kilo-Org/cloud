@@ -4974,7 +4974,8 @@
       "unassignedMember": "Недоделено",
       "page": "Страница {{page}} · До 100 редови",
       "previous": "Претходно",
-      "next": "Следно"
+      "next": "Следно",
+      "selectOneOrg": "Изберете една организација за да ги прегледате нејзините трошоци за пресметување."
     },
     "filters": {
       "title": "Филтрирај го користењето",
@@ -5013,6 +5014,15 @@
       "csvCost": "Трошок (USD)",
       "rowSummary": "{{requests}} барања · {{tokens}}",
       "emptyTitle": "Нема податоци за користење"
+    },
+    "scope": {
+      "title": "Опсег",
+      "allUsage": "Целото користење",
+      "myUsage": "Моето користење",
+      "allOrganizations": "Сите организации",
+      "myUsageNotice": "Го гледате моето користење во {{organization}}.",
+      "thisOrganization": "оваа организација",
+      "viewOrgWide": "Прикажи го користењето на целата организација"
     }
   },
   "integrations": {

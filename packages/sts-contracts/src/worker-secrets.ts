@@ -77,12 +77,45 @@ export const WORKER_SECRET_CONTRACTS = {
     localOnlySecrets: [],
     localOnlyReaderNames: ['INTERNAL_API_SECRET'],
   },
+  o11y: {
+    baseSecrets: [
+      'KWF_O11Y_INTAKE_TOKEN',
+      'O11Y_AXIOM_QUERY_TOKEN',
+      'O11Y_CF_CONTAINERS_API_TOKEN',
+      'O11Y_SLACK_WEBHOOK_PAGE',
+      'O11Y_SLACK_WEBHOOK_TICKET',
+    ],
+    productionSecrets: ['CF_ANALYTICS_ENGINE_TOKEN'],
+    aliases: {},
+    bindings: {
+      CF_ANALYTICS_ENGINE_TOKEN: 'CF_ANALYTICS_ENGINE_TOKEN',
+      KWF_O11Y_INTAKE_TOKEN: 'KWF_O11Y_INTAKE_TOKEN',
+      O11Y_AXIOM_QUERY_TOKEN: 'O11Y_AXIOM_QUERY_TOKEN',
+      O11Y_CF_AE_API_TOKEN: 'O11Y_CF_AE_API_TOKEN',
+      O11Y_CF_CONTAINERS_API_TOKEN: 'O11Y_CF_CONTAINERS_API_TOKEN',
+      O11Y_SLACK_WEBHOOK_PAGE: 'O11Y_SLACK_WEBHOOK_PAGE',
+      O11Y_SLACK_WEBHOOK_TICKET: 'O11Y_SLACK_WEBHOOK_TICKET',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: ['O11Y_CF_AE_API_TOKEN'],
+  },
   uts: {
     baseSecrets: UTS_BASE_SECRETS,
     productionSecrets: UTS_PRODUCTION_SECRETS,
     aliases: UTS_PRODUCTION_ALIASES,
     localOnlySecrets: [],
     localOnlyReaderNames: [],
+  },
+  'kilo-ai-attribution': {
+    baseSecrets: ['NEXTAUTH_SECRET'],
+    productionSecrets: [],
+    aliases: {},
+    bindings: {
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+      AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: ['AI_ATTRIBUTION_ADMIN_SECRET'],
   },
   'security-auto-analysis': {
     baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
@@ -97,6 +130,21 @@ export const WORKER_SECRET_CONTRACTS = {
     },
     localOnlySecrets: [],
     localOnlyReaderNames: [],
+  },
+  'cloudflare-webhook-agent-ingest': {
+    baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
+    productionSecrets: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
+    aliases: {},
+    bindings: {
+      INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
+      CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+    },
+    canonicalStsNames: {
+      CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: ['INTERNAL_API_SECRET'],
   },
   'session-ingest': {
     baseSecrets: ['NEXTAUTH_SECRET', 'SESSION_SHARE_JWT_SECRET'],

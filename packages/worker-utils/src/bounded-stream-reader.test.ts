@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  NonByteStreamChunkError,
   readBoundedBody,
   readBoundedStream,
   type BoundedBodyReadResult,
@@ -103,7 +104,10 @@ describe('readBoundedStream', () => {
       },
       cancel,
     });
-    await expect(readBoundedStream(stream, 2)).rejects.toThrow('Expected a byte stream');
+    const failure = await readBoundedStream(stream, 2).catch(error => error);
+    expect(failure).toBeInstanceOf(NonByteStreamChunkError);
+    expect(failure).toBeInstanceOf(TypeError);
+    expect(failure).toHaveProperty('message', 'Expected a byte stream');
     expect(cancel).toHaveBeenCalledExactlyOnceWith('stream yielded non-byte chunk');
     expect(stream.locked).toBe(false);
   });

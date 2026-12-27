@@ -3,6 +3,7 @@ import {
   KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ACCESS_TOKEN_TYPE,
   UTS_SCOPE_REGISTRY,
   WORKLOAD_OIDC_CLIENT_ID,
@@ -261,5 +262,45 @@ describe('UTS reader workload-oidc service account admission', () => {
       );
       expect(malformedClient).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
     }
+
+    const pendingClaims = {
+      sub: 'user-human-123',
+      client_id: cimdClientId,
+      scope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      org: orgId,
+    };
+    const pendingDisabled = await signedReader.read(
+      mint(pendingClaims),
+      new Request(signedDeployment.resource, { method: 'POST' }),
+      signedDeployment,
+      () => {}
+    );
+    expect(pendingDisabled).toMatchObject({ kind: 'refused', reason: 'scope_unregistered' });
+
+    const pendingDeployment: KiloMcpUtsDeployment = {
+      ...signedDeployment,
+      orgPendingInteractionsEnabled: true,
+    };
+    const pendingAccepted = await signedReader.read(
+      mint(pendingClaims),
+      new Request(pendingDeployment.resource, { method: 'POST' }),
+      pendingDeployment,
+      () => {}
+    );
+    expect(pendingAccepted.kind).toBe('accepted');
+    if (pendingAccepted.kind === 'accepted') {
+      expect(pendingAccepted.props.catalogScope).toBe(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
+    }
+
+    const pendingWithoutOrg = await signedReader.read(
+      mint({ ...pendingClaims, org: undefined }),
+      new Request(pendingDeployment.resource, { method: 'POST' }),
+      pendingDeployment,
+      () => {}
+    );
+    expect(pendingWithoutOrg).toMatchObject({
+      kind: 'refused',
+      reason: 'organization_required',
+    });
   });
 });

@@ -6,6 +6,7 @@ import {
 import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
+  cloudAgentRepositoryListInputSchema,
   cloudAgentScopedProcedure,
   cloudAgentScopedProcedureNames,
   isCloudAgentFolderProcedure,
@@ -207,6 +208,11 @@ const modelSchema = z.object({
   alias_target: z.string().optional(),
 });
 
+const searchModelsOutputSchema = z.object({
+  models: z.array(modelSchema),
+  hasMore: z.boolean(),
+});
+
 const generateMessageIdArgs = z.object({}).strict();
 
 export const CHILD_SESSION_TOOL_NAMES = [
@@ -323,7 +329,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
       name: 'list_repositories',
       title: 'List Connected Repositories',
       description: 'List repositories available from a connected provider in this account scope.',
-      inputSchema: z.toJSONSchema(repositoryListArgs(authority), { io: 'input' }),
+      inputSchema: z.toJSONSchema(cloudAgentRepositoryListInputSchema(authority), { io: 'input' }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -337,28 +343,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
       description:
         'Find model IDs and supported variants. Copy the exact ID into model and pass any variant separately; do not invent IDs or variants.',
       inputSchema: z.toJSONSchema(searchModelsArgs, { io: 'input' }),
-      outputSchema: {
-        type: 'object',
-        properties: {
-          models: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'string' },
-                name: { type: 'string' },
-                supportsVision: { type: 'boolean' },
-                isPreferred: { type: 'boolean' },
-                variants: { type: 'array', items: { type: 'string' } },
-                alias_target: { type: 'string' },
-              },
-              required: ['id', 'name', 'supportsVision', 'isPreferred', 'variants'],
-            },
-          },
-          hasMore: { type: 'boolean' },
-        },
-        required: ['models', 'hasMore'],
-      },
+      outputSchema: z.toJSONSchema(searchModelsOutputSchema, { io: 'output' }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -608,18 +593,6 @@ export function clearModelCatalogCache(): void {
   modelCatalogCache.clear();
 }
 
-function repositoryListArgs(authority: CloudAgentAuthority) {
-  return z
-    .object({
-      platform:
-        authority.organizationId === null
-          ? z.enum(['github', 'gitlab'])
-          : z.enum(['github', 'gitlab', 'bitbucket']),
-      forceRefresh: z.boolean().optional(),
-    })
-    .strict();
-}
-
 export async function runChildSessionTool(options: {
   name: string;
   args: Record<string, unknown>;
@@ -654,7 +627,7 @@ export async function runChildSessionTool(options: {
     return { text: JSON.stringify(payload), truncated: false, structuredContent: payload };
   }
   if (name === 'list_repositories') {
-    const parsed = repositoryListArgs(authority).safeParse(args);
+    const parsed = cloudAgentRepositoryListInputSchema(authority).safeParse(args);
     if (!parsed.success)
       throw new JsonRpcFailure(
         JSON_RPC_ERROR_CODES.INVALID_PARAMS,
@@ -679,7 +652,7 @@ export async function runChildSessionTool(options: {
         JSON_RPC_ERROR_CODES.INVALID_PARAMS,
         'Invalid search_models arguments: use an optional query and a limit from 1 to 20.'
       );
-    const row = catalog['models.list'];
+    const row = catalog[cloudAgentScopedProcedureNames.modelsList];
     if (!row || row.kind !== 'query' || row.admin || row.debug) {
       throw new JsonRpcFailure(
         JSON_RPC_ERROR_CODES.INTERNAL_ERROR,

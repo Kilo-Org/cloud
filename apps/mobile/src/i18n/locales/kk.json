@@ -4974,7 +4974,8 @@
       "unassignedMember": "Тағайындалмаған",
       "page": "Бет {{page}} · 100 жолға дейін",
       "previous": "Алдыңғы",
-      "next": "Келесі"
+      "next": "Келесі",
+      "selectOneOrg": "Есептеу шығындарын қарау үшін бір ұйымды таңдаңыз."
     },
     "filters": {
       "title": "Пайдалануды сүзу",
@@ -5013,6 +5014,15 @@
       "csvCost": "Құны (USD)",
       "rowSummary": "{{requests}} сұрау · {{tokens}}",
       "emptyTitle": "Пайдалану деректері жоқ"
+    },
+    "scope": {
+      "title": "Ауқым",
+      "allUsage": "Барлық пайдалану",
+      "myUsage": "Менің пайдалануым",
+      "allOrganizations": "Барлық ұйымдар",
+      "myUsageNotice": "Сіз {{organization}} ішіндегі «Менің пайдалануымды» көріп отырсыз.",
+      "thisOrganization": "осы ұйым",
+      "viewOrgWide": "Ұйым бойынша пайдалануды көру"
     }
   },
   "integrations": {

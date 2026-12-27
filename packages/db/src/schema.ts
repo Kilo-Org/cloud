@@ -165,6 +165,7 @@ import {
   CodingPlanSubscriptionStatus,
   CodingPlanTermKind,
   AUTO_ANALYSIS_FAILURE_CODES,
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
   CODE_REVIEW_ANALYTICS_SCHEMA_VERSION,
   CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION,
   CodeReviewAnalyticsCaptureStatus,
@@ -1136,6 +1137,9 @@ export const user_data_exports = pgTable(
     index('IDX_user_data_exports_email_lease_expiry')
       .on(table.email_lease_expires_at, table.id)
       .where(sql`${table.email_status} = 'sending'`),
+    index('IDX_user_data_exports_created_desc_id_desc')
+      .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .concurrently(),
     check(
       'user_data_exports_status_check',
       sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_STATUS_SQL)})`
@@ -1343,6 +1347,17 @@ export const user_deletion_requests = pgTable(
     index('IDX_user_deletion_requests_fairness')
       .on(table.last_progress_at, table.created_at, table.id)
       .where(sql`${table.status} IN ('pending', 'in_progress', 'finalizing')`),
+    index('IDX_user_deletion_requests_active_created_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} IN ('pending', 'in_progress', 'finalizing')`)
+      .concurrently(),
+    index('IDX_user_deletion_requests_status_created_id')
+      .on(table.status, table.created_at, table.id)
+      .concurrently(),
+    index('IDX_user_deletion_requests_completed_at')
+      .on(table.completed_at)
+      .where(sql`${table.status} = 'completed'`)
+      .concurrently(),
     index('IDX_user_deletion_requests_email_hmac').on(table.target_email_hmac),
     index('IDX_user_deletion_requests_user_id').on(table.user_id),
     enumCheck('user_deletion_requests_status_check', table.status, UserDeletionRequestStatus),
@@ -1406,6 +1421,18 @@ export const user_deletion_steps = pgTable(
       .on(table.status, table.available_at, table.id)
       .where(sql`${table.status} IN ('pending', 'retry_wait', 'running')`),
     index('IDX_user_deletion_steps_request_id').on(table.request_id),
+    index('IDX_user_deletion_steps_attention_request_id')
+      .on(table.request_id, table.step_key)
+      .where(
+        sql`${table.status} IN ('needs_attention', 'manual_action_required') AND ${table.step_key} <> 'csa_support_db'`
+      )
+      .concurrently(),
+    index('IDX_user_deletion_steps_rate_limited_request_id')
+      .on(table.request_id)
+      .where(
+        sql`${table.step_key} <> 'csa_support_db' AND (${table.rate_limited_since} IS NOT NULL OR (${table.status} = 'retry_wait' AND ${table.last_error_code} = 'rate_limited'))`
+      )
+      .concurrently(),
     enumCheck('user_deletion_steps_step_key_check', table.step_key, UserDeletionStepKey),
     enumCheck('user_deletion_steps_status_check', table.status, UserDeletionStepStatus),
     check(
@@ -10444,7 +10471,10 @@ export const security_analysis_queue = pgTable(
     ),
     check(
       'security_analysis_queue_status_check',
-      sql`${table.queue_status} IN ('queued', 'pending', 'running', 'failed', 'completed')`
+      sql`${table.queue_status} IN (${sql.join(
+        SECURITY_ANALYSIS_QUEUE_STATUSES.map(status => sql.raw(`'${status}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'security_analysis_queue_claim_token_required_check',

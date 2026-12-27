@@ -441,6 +441,24 @@ describe('probe activation migration (real SQLite)', () => {
     expect(report).toEqual({ queued: 1, readmitted: 6 });
   });
 
+  it('queues no ready pair whose provenance run_id is empty', async () => {
+    const [emptyRun, ready] = PROBE_ACTIVATION_REMEASURE_PAIRS;
+    insertProfile(emptyRun.model, emptyRun.variant, { runId: '' });
+    seedReadyPair(ready);
+
+    const report = await applyProbeActivations(db);
+
+    expect(queuedPairs()).toEqual([
+      {
+        model: ready.model,
+        variant: ready.variant,
+        run_id: null,
+        requested_at: PROBE_ACTIVATION_REQUESTED_AT,
+      },
+    ]);
+    expect(report).toEqual({ queued: 1, readmitted: 0 });
+  });
+
   it('leaves a revision-2 probe result queued, since the case wants revision 3', async () => {
     const [pair] = PROBE_ACTIVATION_REMEASURE_PAIRS;
     seedReadyPair(pair);

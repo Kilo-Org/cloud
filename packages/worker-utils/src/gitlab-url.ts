@@ -75,7 +75,7 @@ function normalizeProjectPath(value: string): string | null {
   const parts = decodedPath.split('/');
   const terminal = parts.at(-1);
   if (!terminal) return null;
-  if (terminal.endsWith('.git')) parts[parts.length - 1] = terminal.slice(0, -4);
+  if (/\.git$/i.test(terminal)) parts[parts.length - 1] = terminal.slice(0, -4);
   const projectPath = parts.join('/');
   return GitLabProjectPathSchema.safeParse(projectPath).success ? projectPath : null;
 }

@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
 import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
 import {
+  AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH,
+  AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH,
+} from '@kilocode/notifications/schemas';
+import {
   fitsKiloSdkMessagesCursorId,
   gitBranchValueSchema,
   gitUrlValueSchema,
@@ -13,6 +17,8 @@ import {
   prUrlSchema,
   sessionStatusValueSchema,
 } from '@kilocode/session-ingest-contracts';
+
+import { isReservedItemIdRoot } from '../util/compaction';
 
 // Session ingest payload.
 // Intentionally minimal validation: enforce only identity fields needed for compaction.
@@ -32,17 +38,11 @@ const storageKeySegmentSchema = z
 const SESSION_STATUS_TIMESTAMP_MAX_CHARS = 64;
 
 /**
- * Item-type roots that start an item id (`message/<id>`, `part/<messageId>/<id>`,
- * `agent_notification/<id>`). An identity segment equal to one of these roots is refused.
+ * Item-type roots (`message`, `part`, `agent_notification`) are defined once in
+ * `util/compaction.ts`. An identity segment equal to one of these roots is refused.
  */
-const RESERVED_IDENTITY_SEGMENTS: Record<string, true> = {
-  message: true,
-  part: true,
-  agent_notification: true,
-};
-
 function isNotReservedIdentitySegment(segment: string): boolean {
-  return !Object.hasOwn(RESERVED_IDENTITY_SEGMENTS, segment);
+  return !isReservedItemIdRoot(segment);
 }
 
 const identitySegmentSchema = storageKeySegmentSchema.refine(isNotReservedIdentitySegment, {
@@ -183,8 +183,8 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       // `id` participates in storage identities, so it shares the storage-key-segment
       // restrictions (no `/`, no U+0000) but keeps this service's tighter notification
       // contract. The RPC pair (notificationId) is the same string.
-      id: storageKeySegmentSchema.max(64),
-      message: z.string().trim().min(1).max(500),
+      id: storageKeySegmentSchema.max(AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH),
+      message: z.string().trim().min(1).max(AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH),
     }),
   }),
   z.object({

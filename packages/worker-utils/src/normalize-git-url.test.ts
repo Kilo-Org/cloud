@@ -20,6 +20,24 @@ describe('normalizeGitUrl', () => {
     );
   });
 
+  it('strips an uppercase .GIT suffix and mixed-case host', () => {
+    expect(normalizeGitUrl('https://GitHub.com/ACME/Widgets.GIT')).toBe(
+      'https://github.com/acme/widgets'
+    );
+    expect(normalizeGitUrl('git@GitHub.com:ACME/Widgets.GIT')).toBe(
+      'https://github.com/acme/widgets'
+    );
+  });
+
+  it('strips a trailing .git suffix before a trailing slash case-insensitively', () => {
+    expect(normalizeGitUrl('https://GitHub.com/ACME/Widgets.GIT/')).toBe(
+      'https://github.com/acme/widgets'
+    );
+    expect(normalizeGitUrl('git@GitHub.com:ACME/Widgets.GIT/')).toBe(
+      'https://github.com/acme/widgets'
+    );
+  });
+
   it('converts scp-style ssh URLs to https', () => {
     expect(normalizeGitUrl('git@github.com:acme/widgets.git')).toBe(
       'https://github.com/acme/widgets'
@@ -42,6 +60,18 @@ describe('normalizeGitUrl', () => {
 
   it('strips trailing slash', () => {
     expect(normalizeGitUrl('https://github.com/acme/widgets/')).toBe(
+      'https://github.com/acme/widgets'
+    );
+  });
+
+  it('strips multiple trailing slashes before trimming .git', () => {
+    expect(normalizeGitUrl('https://github.com/acme/widgets//')).toBe(
+      'https://github.com/acme/widgets'
+    );
+    expect(normalizeGitUrl('https://github.com/acme/Widgets.GIT//')).toBe(
+      'https://github.com/acme/widgets'
+    );
+    expect(normalizeGitUrl('git@github.com:acme/Widgets.GIT//')).toBe(
       'https://github.com/acme/widgets'
     );
   });

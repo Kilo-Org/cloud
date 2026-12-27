@@ -1,11 +1,58 @@
 import type { SessionDataItem } from '../types/session-sync';
 
 /**
- * Item-id root of a `part`: parts key their rows under `part/<messageId>/<partId>`.
+ * Item-id roots. Message rows key under `message/<id>`, parts under
+ * `part/<messageId>/<partId>`, and notifications under `agent_notification/<id>`.
  */
-const PART_ITEM_ID_ROOT = 'part';
+export const MESSAGE_ITEM_ID_ROOT = 'message';
+export const PART_ITEM_ID_ROOT = 'part';
+export const AGENT_NOTIFICATION_ITEM_ID_ROOT = 'agent_notification';
+
+/** The slash-terminated prefix each root contributes to an item id. */
+export const MESSAGE_ITEM_ID_PREFIX = `${MESSAGE_ITEM_ID_ROOT}/`;
+const AGENT_NOTIFICATION_ITEM_ID_PREFIX = `${AGENT_NOTIFICATION_ITEM_ID_ROOT}/`;
+
+/**
+ * Item-type roots that start an item id. An identity segment equal to one of
+ * these roots is refused, so a root can never be mistaken for a stored id.
+ */
+export const RESERVED_ITEM_ID_ROOTS = [
+  MESSAGE_ITEM_ID_ROOT,
+  PART_ITEM_ID_ROOT,
+  AGENT_NOTIFICATION_ITEM_ID_ROOT,
+] as const;
+
+const RESERVED_ITEM_ID_ROOT_SET = new Set<string>(RESERVED_ITEM_ID_ROOTS);
+
+export function isReservedItemIdRoot(segment: string): boolean {
+  return RESERVED_ITEM_ID_ROOT_SET.has(segment);
+}
 
 export type PartItemIdentityRange = { start: string; end: string };
+
+export function getMessageItemIdentity(messageId: string): string {
+  return `${MESSAGE_ITEM_ID_PREFIX}${messageId}`;
+}
+
+export function getAgentNotificationItemIdentity(notificationId: string): string {
+  return `${AGENT_NOTIFICATION_ITEM_ID_PREFIX}${notificationId}`;
+}
+
+export function parseMessageItemIdentity(itemId: string): string | null {
+  if (!itemId.startsWith(MESSAGE_ITEM_ID_PREFIX)) return null;
+  const messageId = itemId.slice(MESSAGE_ITEM_ID_PREFIX.length);
+  return messageId.length > 0 && !messageId.includes('/') ? messageId : null;
+}
+
+/** Range covering every message row (`message/<id>`). */
+export function getMessageItemIdentityRange(): PartItemIdentityRange {
+  return prefixRange(MESSAGE_ITEM_ID_ROOT);
+}
+
+/** Range covering every notification row (`agent_notification/<id>`). */
+export function getAgentNotificationItemIdentityRange(): PartItemIdentityRange {
+  return prefixRange(AGENT_NOTIFICATION_ITEM_ID_ROOT);
+}
 
 export type PartItemIdentity = {
   messageId: string;
@@ -160,7 +207,7 @@ export function getItemIdentity(item: SessionDataItem): {
     case 'session':
       return { item_id: 'session', item_type: 'session' };
     case 'message':
-      return { item_id: `message/${item.data.id}`, item_type: 'message' };
+      return { item_id: getMessageItemIdentity(item.data.id), item_type: 'message' };
     case 'part':
       return {
         item_id: getPartItemIdentity(item.data.messageID, item.data.id),
@@ -180,7 +227,7 @@ export function getItemIdentity(item: SessionDataItem): {
       return { item_id: 'session_status', item_type: 'session_status' };
     case 'agent_notification':
       return {
-        item_id: `agent_notification/${item.data.id}`,
+        item_id: getAgentNotificationItemIdentity(item.data.id),
         item_type: 'agent_notification',
       };
     case 'session_pr_link':

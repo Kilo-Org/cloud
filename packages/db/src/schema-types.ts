@@ -64,7 +64,7 @@ import {
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import { OpenCodePromptSchema, REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   KiloPassOrgAgreementState,
   KiloPassOrgProcessingCondition,
@@ -112,6 +112,8 @@ export type {
   EnkryptGuardrailDecision,
   EnkryptGuardrailDirection,
 } from '@kilocode/usage-contracts';
+export { OpenCodePromptSchema };
+export type { OpenCodePrompt } from '@kilocode/app-shared/model-variants';
 
 export const watchPrPolicySchema = z
   .object({
@@ -3226,6 +3228,17 @@ export const AUTO_ANALYSIS_FAILURE_CODES = [
 
 export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
 
+/** Canonical lifecycle states for security_analysis_queue.queue_status, in constraint order. */
+export const SECURITY_ANALYSIS_QUEUE_STATUSES = [
+  'queued',
+  'pending',
+  'running',
+  'failed',
+  'completed',
+] as const;
+
+export type SecurityAnalysisQueueStatus = (typeof SECURITY_ANALYSIS_QUEUE_STATUSES)[number];
+
 export const TRIAGE_SUGGESTED_ACTIONS = ['dismiss', 'analyze_codebase', 'manual_review'] as const;
 export const TriageSuggestedActionSchema = z.enum(TRIAGE_SUGGESTED_ACTIONS);
 export type TriageSuggestedAction = z.infer<typeof TriageSuggestedActionSchema>;
@@ -3665,19 +3678,6 @@ export const EnkryptSyncStateSnapshotSchema = z.object({
   last_success_counts: EnkryptSyncCountsSchema.nullable(),
   baseline_matched_count: z.number().int().nonnegative().nullable(),
 });
-
-export const OpenCodePromptSchema = z.enum([
-  'codex',
-  'gemini',
-  'beast',
-  'anthropic',
-  'trinity',
-  'anthropic_without_todo',
-  'ling',
-  'gpt55',
-]);
-
-export type OpenCodePrompt = z.infer<typeof OpenCodePromptSchema>;
 
 export const OpenCodeFamilySchema = z.enum(['claude', 'gpt', 'gemini', 'llama', 'mistral']);
 

@@ -257,9 +257,13 @@ export async function run(...args: string[]): Promise<void> {
   subOrganizations.forEach(child => console.log(`  - ${child.name} (${child.id})`));
 
   if (flags.reset) {
-    await cliConfirm(
-      `--reset will DELETE all microdollar_usage rows for the parent and generated sub-organizations. Continue?`
-    );
+    if (
+      !(await cliConfirm(
+        `--reset will DELETE all microdollar_usage rows for the parent and generated sub-organizations. Continue?`
+      ))
+    ) {
+      return;
+    }
     for (const target of targets) {
       const { deleted } = await deleteOrgUsageFor(target.id);
       console.log(`Deleted ${deleted} existing rows for ${target.name}.`);

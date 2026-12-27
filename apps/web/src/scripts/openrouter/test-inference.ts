@@ -4,6 +4,7 @@ import { getAuthToken } from '@/scripts/lib/auth';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 // Types
 type AuthConfig = {
@@ -178,7 +179,10 @@ function displayResults(response: ChatCompletionResponse): void {
  * @param orgId - Organization ID or user email
  * @param model - Model to use (default: anthropic/claude-sonnet-4.5)
  */
-export async function run(orgId: string, model: string = DEFAULT_MODEL): Promise<void> {
+export async function run(
+  orgId: string,
+  model: string = DEFAULT_MODEL
+): Promise<ScriptOutcome | void> {
   if (!orgId) {
     console.error('❌ Error: Organization ID or user email is required');
     console.log(
@@ -189,7 +193,7 @@ export async function run(orgId: string, model: string = DEFAULT_MODEL): Promise
     console.log(
       '  npx tsx src/scripts/index.ts openrouter test-inference <uuid> anthropic/claude-sonnet-4'
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   try {
@@ -204,6 +208,6 @@ export async function run(orgId: string, model: string = DEFAULT_MODEL): Promise
     console.log('\n✨ Inference test complete!');
   } catch (error) {
     console.error('\n❌ Error:', error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    return { exitCode: 1 };
   }
 }

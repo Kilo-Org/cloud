@@ -4892,7 +4892,8 @@
       "unassignedMember": "Ekenyeghị",
       "page": "Ibe {{page}} · Ruo ahịrị 100",
       "previous": "Nke gara aga",
-      "next": "Nke ọzọ"
+      "next": "Nke ọzọ",
+      "selectOneOrg": "Họrọ otu nzukọ ka ị lelee ụgwọ mgbako ya."
     },
     "filters": {
       "title": "Zacha ojiji",
@@ -4931,6 +4932,15 @@
       "csvCost": "Ọnụ ahịa (USD)",
       "rowSummary": "{{requests}} arịrịọ · {{tokens}}",
       "emptyTitle": "Enweghị data ojiji"
+    },
+    "scope": {
+      "title": "Oke",
+      "allUsage": "Ojiji niile",
+      "myUsage": "Ojiji m",
+      "allOrganizations": "Nzukọ niile",
+      "myUsageNotice": "Ị na-ahụ Ojiji m n'ime {{organization}}.",
+      "thisOrganization": "nzukọ a",
+      "viewOrgWide": "Lee ojiji n'ogo nzukọ"
     }
   },
   "integrations": {

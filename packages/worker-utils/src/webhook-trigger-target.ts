@@ -1,6 +1,8 @@
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
+export { buildDeterministicMessageId } from '@kilocode/session-ingest-contracts/message-id';
+
 export {
   MIN_WEBHOOK_SECRET_LENGTH,
   TRIGGER_ID_MAX_LENGTH,

@@ -4974,7 +4974,8 @@
       "unassignedMember": "Pa asiyen",
       "page": "Paj {{page}} · Jiska 100 liy",
       "previous": "Anvan",
-      "next": "Apre"
+      "next": "Apre",
+      "selectOneOrg": "Chwazi yon òganizasyon pou enspekte depans kalkil li."
     },
     "filters": {
       "title": "Filtè itilizasyon",
@@ -5013,6 +5014,15 @@
       "csvCost": "Depans (USD)",
       "rowSummary": "{{requests}} demann · {{tokens}}",
       "emptyTitle": "Pa gen done itilizasyon"
+    },
+    "scope": {
+      "title": "Pòte",
+      "allUsage": "Tout itilizasyon",
+      "myUsage": "Itilizasyon mwen",
+      "allOrganizations": "Tout òganizasyon",
+      "myUsageNotice": "W ap wè Itilizasyon mwen nan {{organization}}.",
+      "thisOrganization": "òganizasyon sa a",
+      "viewOrgWide": "Wè itilizasyon pou tout òganizasyon an"
     }
   },
   "integrations": {

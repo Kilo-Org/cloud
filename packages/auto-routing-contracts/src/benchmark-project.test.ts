@@ -27,12 +27,16 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS,
   BENCHMARK_CONTROL_TOKEN_HEADER,
   BENCHMARK_DELIVERY_STATE_HEADER,
   BENCHMARK_INFERENCE_APIS,
   BENCHMARK_PAYER_TYPES,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+  BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+  BENCHMARK_RESULT_DELIVERY_HEADROOM_MS,
+  BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
@@ -101,6 +105,10 @@ describe('benchmark inference wire contract', () => {
       bodyMaxBytes: BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
       probeBodyMaxBytes: BENCHMARK_PROBE_BODY_MAX_BYTES,
       probeResponseMaxBytes: BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+      resultDelivery: {
+        retryDelaysMs: [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000],
+        attemptTimeoutMs: 10_000,
+      },
       headers: {
         admission: 'x-kilo-benchmark-admission',
         usageId: 'x-kilo-benchmark-usage-id',
@@ -113,6 +121,17 @@ describe('benchmark inference wire contract', () => {
       },
       stopReasons: [...BENCHMARK_CASE_STOP_REASONS],
     });
+    expect(BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS).toEqual([
+      1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
+    ]);
+    expect(BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS).toBe(10_000);
+    expect(BENCHMARK_RESULT_DELIVERY_HEADROOM_MS).toBe(95_000);
+    expect(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS).toBe(420_000);
+    const retryScheduleMs =
+      (BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.length + 1) *
+        BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS +
+      BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0);
+    expect(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS).toBeGreaterThan(retryScheduleMs);
   });
 
   it('keeps one canonical benchmark payer type vocabulary', () => {

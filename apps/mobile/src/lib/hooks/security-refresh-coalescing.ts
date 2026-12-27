@@ -140,6 +140,7 @@ function organizationPrefixMetadataKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.getDashboardStats.queryKey(),
     agent.getLastSyncTime.queryKey(),
     agent.getRepositories.queryKey(),
+    agent.getRepositoryCount.queryKey(),
     agent.getPermissionStatus.queryKey(),
     agent.getConfig.queryKey(),
     agent.getCommandStatuses.queryKey(),

@@ -4,7 +4,10 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
 import type { Env } from './types.js';
-import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  isKiloResourceAudienceAllowed,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
@@ -94,7 +97,12 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Failed to verify balance' };
   }
   const isControlToken =
-    claims !== null && typeof claims === 'object' && claims.aud === CLOUD_AGENT_NEXT_AUDIENCE;
+    claims !== null &&
+    typeof claims === 'object' &&
+    isKiloResourceAudienceAllowed(claims.aud, {
+      audience: CLOUD_AGENT_NEXT_AUDIENCE,
+      mode: 'required',
+    });
   const balancePath = isControlToken ? '/api/cloud-agent-next/balance' : '/api/profile/balance';
   if (claims !== null && typeof claims === 'object' && claims.runtimeAuthorization !== undefined) {
     const runtimeBalanceFailure = {

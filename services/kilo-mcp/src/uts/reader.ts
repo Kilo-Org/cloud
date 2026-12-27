@@ -12,6 +12,7 @@ import {
   isServiceAccountUserId,
   type UtsEnvironment,
   type UtsScopeEntry,
+  utsGrantScopesForAudience,
   utsVerifierScopeRegistry,
 } from '@kilocode/uts-contracts';
 import {
@@ -165,12 +166,12 @@ export function createKiloMcpUts(): KiloMcpUts {
       // reaches only the two model reads, the invoke token the ordinary catalog. The value is
       // read without its signature only to pick the route scope; the verifier re-checks it.
       const presentedScope = utsTokenScope(token);
+      const grantScopes = utsGrantScopesForAudience(KILO_MCP_AUDIENCE, {
+        mcpOrgPendingInteractions: deployment.orgPendingInteractionsEnabled === true,
+      });
       const catalogScope =
-        presentedScope === KILO_MCP_CATALOG_READ_SCOPE ||
-        presentedScope === KILO_MCP_CATALOG_INVOKE_SCOPE ||
-        (deployment.orgPendingInteractionsEnabled === true &&
-          presentedScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
-          ? presentedScope
+        presentedScope !== null && grantScopes.includes(presentedScope)
+          ? (presentedScope as UtsGrantProps['catalogScope'])
           : null;
       if (catalogScope === null) return challenged(401, 'invalid_token', 'scope_unregistered');
 

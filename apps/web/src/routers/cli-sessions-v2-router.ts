@@ -196,7 +196,15 @@ import {
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
 } from '@kilocode/db';
-import { HOSTED_DELETE_INTENT, hostedDeleteOperationKey } from '@kilocode/db/operation-ledger';
+import {
+  HOSTED_DELETE_INTENT,
+  OPERATION_STATUS_COMPLETED,
+  OPERATION_STATUS_FAILED,
+  SESSION_DELETE_CANONICAL_KEYS,
+  WORKSPACE_SESSION_DELETE_INTENT,
+  canonicalResultKeySql,
+  hostedDeleteOperationKey,
+} from '@kilocode/db/operation-ledger';
 
 import {
   changeWatchPr,
@@ -1291,7 +1299,7 @@ const WorkspaceChatsInputSchema = WorktreeInputSchema.extend({
 });
 const ListSessionsInputSchema = z.object({
   cursor: z.iso.datetime().optional(),
-  limit: z.number().min(1).max(RECENT_DAYS_LIMIT).optional().default(PAGE_SIZE),
+  limit: z.number().int().min(1).max(RECENT_DAYS_LIMIT).optional().default(PAGE_SIZE),
   orderBy: sessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   includeChildren: z.boolean().optional().default(false),
   standaloneOnly: z.boolean().optional().default(false),
@@ -1307,7 +1315,7 @@ const ListSessionsInputSchema = z.object({
 
 const SearchInputSchema = z.object({
   search_string: sessionSearchStringSchema,
-  limit: z.number().min(1).max(SESSION_SEARCH_MAX_LIMIT).optional().default(PAGE_SIZE),
+  limit: z.number().int().min(1).max(SESSION_SEARCH_MAX_LIMIT).optional().default(PAGE_SIZE),
   offset: sessionSearchOffsetSchema,
   /**
    * Row offset for `useInfiniteQuery`. The tRPC TanStack integration injects
@@ -3766,15 +3774,15 @@ export const cliSessionsV2Router = createTRPCRouter({
             and(
               eq(ledger.kilo_user_id, ctx.user.id),
               eq(ledger.domain, 'session'),
-              eq(ledger.intent, 'delete_workspace_session'),
+              eq(ledger.intent, WORKSPACE_SESSION_DELETE_INTENT),
               isNull(ledger.organization_id),
               eq(ledger.operation_key, hostedOperationKey),
-              sql`${ledger.canonical_result}->>'kiloSessionId' = ${session_id}`,
-              sql`${ledger.canonical_result} ? 'generation'`
+              sql`${ledger.canonical_result}->>${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.kiloSessionId)} = ${session_id}`,
+              sql`${ledger.canonical_result} ? ${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.generation)}`
             )
           )
           .limit(1);
-        if (operation?.status === 'failed') {
+        if (operation?.status === OPERATION_STATUS_FAILED) {
           throw new TRPCError({
             code: 'CONFLICT',
             message: operation.outcomeCode ?? 'session_deletion_failed',
@@ -3785,7 +3793,9 @@ export const cliSessionsV2Router = createTRPCRouter({
             success: true,
             session_id,
             cleanup:
-              operation.status === 'completed' ? ('complete' as const) : ('pending' as const),
+              operation.status === OPERATION_STATUS_COMPLETED
+                ? ('complete' as const)
+                : ('pending' as const),
           };
         }
       }
@@ -3980,7 +3990,7 @@ export const cliSessionsV2Router = createTRPCRouter({
               if (ctx.userBearerFamily === 'uts') throw sessionNotFound();
               await ensureOrganizationAccess(ctx, hostedDelete.organizationId);
             }
-            if (hostedDelete.status === 'failed') {
+            if (hostedDelete.status === OPERATION_STATUS_FAILED) {
               throw new TRPCError({
                 code: 'CONFLICT',
                 message: hostedDelete.outcomeCode ?? 'session_deletion_failed',
@@ -3990,7 +4000,9 @@ export const cliSessionsV2Router = createTRPCRouter({
               success: true,
               session_id,
               cleanup:
-                hostedDelete.status === 'completed' ? ('complete' as const) : ('pending' as const),
+                hostedDelete.status === OPERATION_STATUS_COMPLETED
+                  ? ('complete' as const)
+                  : ('pending' as const),
             };
           }
           const [retirement] = await db

@@ -63,14 +63,62 @@ async function thenNullAndCatchOfNonFetchPromise(): Promise<unknown> {
   return { first: first?.json(), second: second?.json() };
 }
 
+const fetchWithTimeout = async (_url: string) => ({
+  json: async () => ({ local: true }),
+});
+
+async function locallyDefinedFetchWithTimeout(): Promise<unknown> {
+  const fetched = await fetchWithTimeout('https://example.invalid/');
+  return fetched.json();
+}
+
+const options = {
+  fetch: async (_key: string) => ({ json: async () => ({ local: true }) }),
+};
+
+async function unrelatedFetchHelper(): Promise<unknown> {
+  return options.fetch('key').then(value => value.json());
+}
+
+async function passthroughProvidedResponse(response: Response): Promise<Response> {
+  return response;
+}
+
+async function readProvidedThroughHelper(response: Response): Promise<unknown> {
+  const returned = await passthroughProvidedResponse(response);
+  return returned.json();
+}
+
+function locallyCreatedResponseHelper(): Response {
+  return Response.json({ ok: true });
+}
+
+async function readsLocallyCreatedHelper(): Promise<unknown> {
+  return (await locallyCreatedResponseHelper()).json();
+}
+
+async function postWeb(_binding: unknown) {
+  return { status: 'sent' as const, response: Response.json({ ok: true }) };
+}
+
+async function locallyDefinedPostWeb(): Promise<unknown> {
+  const posted = await postWeb(undefined);
+  return posted.response.json();
+}
+
 export {
   boundedReads,
   cancellationAndStreams,
   locallyConstructedResponse,
+  locallyDefinedFetchWithTimeout,
+  locallyDefinedPostWeb,
   nonFetchObjects,
   providedResponse,
+  readProvidedThroughHelper,
+  readsLocallyCreatedHelper,
   staticResponse,
   thenCallbackOfNonFetchPromise,
   thenNullAndCatchOfNonFetchPromise,
   thenPassThroughOfNonFetchPromise,
+  unrelatedFetchHelper,
 };

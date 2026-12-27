@@ -18,10 +18,12 @@ import {
   type SecurityFindingAuditEventFinding,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
+import {
+  isOrgSecurityOwner,
+  type SecurityReviewOwner,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 
-export type SecurityFindingSupersessionOwner =
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never };
+export type SecurityFindingSupersessionOwner = SecurityReviewOwner;
 
 const securityFindingStatusSchema = z.enum(SECURITY_FINDING_DB_STATUSES);
 export const securitySeveritySchema = SecuritySeveritySchema;
@@ -67,21 +69,15 @@ export const supersededSecurityFindingResultSchema = upsertSecurityFindingResult
 });
 export type SupersededSecurityFindingResult = z.infer<typeof supersededSecurityFindingResultSchema>;
 
-function isOrgOwner(
-  owner: SecurityFindingSupersessionOwner
-): owner is { organizationId: string; userId?: never } {
-  return 'organizationId' in owner && Boolean(owner.organizationId);
-}
-
 export function findingOwnerPredicate(owner: SecurityFindingSupersessionOwner) {
-  if (isOrgOwner(owner)) {
+  if (isOrgSecurityOwner(owner)) {
     return eq(security_findings.owned_by_organization_id, owner.organizationId);
   }
   return eq(security_findings.owned_by_user_id, owner.userId);
 }
 
 export function findingOwnerPartitionColumn(owner: SecurityFindingSupersessionOwner) {
-  return isOrgOwner(owner)
+  return isOrgSecurityOwner(owner)
     ? security_findings.owned_by_organization_id
     : security_findings.owned_by_user_id;
 }

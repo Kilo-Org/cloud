@@ -121,6 +121,61 @@ export function parsePylonTicket(
   return trimmed;
 }
 
+export type DeletionEnqueueTargetClassification =
+  | { kind: 'invalid'; code: DeletionRefusalCode }
+  | { kind: 'refused'; code: DeletionRefusalCode }
+  | { kind: 'ticket'; canonicalKey: string; ticket: string }
+  | {
+      kind: 'email';
+      canonicalKey: string;
+      email: string;
+      ticket: string | null;
+      pastedEmail: string;
+    };
+
+/**
+ * Pure validation and canonical lock-key classification for one bulk deletion
+ * target. Callers can coalesce targets sharing a canonical key before opening
+ * database transactions.
+ */
+export function classifyDeletionEnqueueTarget(entry: {
+  email?: string;
+  pylonTicket?: string;
+}): DeletionEnqueueTargetClassification {
+  const parsedEmail = parseDeletionEmail(entry.email);
+  if (parsedEmail === DeletionRefusalCode.MalformedEmail) {
+    return { kind: 'invalid', code: parsedEmail };
+  }
+
+  const ticket = parsePylonTicket(entry.pylonTicket);
+  if (ticket === DeletionRefusalCode.MalformedTicket) {
+    return { kind: 'invalid', code: ticket };
+  }
+
+  const pastedEmail = entry.email?.trim() ?? '';
+  const email = parsedEmail ?? '';
+  if (!email && ticket) {
+    return {
+      kind: 'ticket',
+      canonicalKey: `ticket:${ticket.replace(/^#/, '')}`,
+      ticket,
+    };
+  }
+  if (!email) {
+    return { kind: 'invalid', code: DeletionRefusalCode.MalformedEmail };
+  }
+  if (isBlockedDeletionTargetEmail(email)) {
+    return { kind: 'refused', code: DeletionRefusalCode.RelayOrInternalEmail };
+  }
+  return {
+    kind: 'email',
+    canonicalKey: `email:${email}`,
+    email,
+    ticket,
+    pastedEmail,
+  };
+}
+
 export function classifyProtectedIdentity(params: {
   email: string;
   user?: ProtectedIdentityTarget | null;

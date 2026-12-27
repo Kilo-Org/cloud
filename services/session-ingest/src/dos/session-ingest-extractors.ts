@@ -107,6 +107,41 @@ export type SessionPrLinkExtract =
       prHeadSha: null;
     };
 
+/**
+ * The canonical PR-link change-map keys. Metadata invalidation, the repo-match
+ * evidence gate, and Durable Object extraction all derive from this tuple so a
+ * new PR-link field cannot be added to one path and skipped by another.
+ */
+export const PR_LINK_CHANGE_KEYS = [
+  'prPlatform',
+  'prUrl',
+  'prNumber',
+  'prHeadRef',
+  'prHeadSha',
+] as const;
+
+export type PrLinkChangeKey = (typeof PR_LINK_CHANGE_KEYS)[number];
+
+/** Whether any PR-link key is present in a metadata change map. */
+export function hasPrLinkChange(changes: ReadonlyMap<string, string | null>): boolean {
+  return PR_LINK_CHANGE_KEYS.some(key => changes.has(key));
+}
+
+/** An incoming metadata map with every PR-link key left unset. */
+export function emptyPrLinkIncoming(): Record<PrLinkChangeKey, string | null | undefined> {
+  const incoming = {} as Record<PrLinkChangeKey, string | null | undefined>;
+  for (const key of PR_LINK_CHANGE_KEYS) incoming[key] = undefined;
+  return incoming;
+}
+
+/** Copy an extracted PR link into an incoming metadata map. */
+export function assignExtractedPrLink(
+  target: Record<PrLinkChangeKey, string | null | undefined>,
+  prLink: SessionPrLinkExtract
+): void {
+  for (const key of PR_LINK_CHANGE_KEYS) target[key] = prLink[key];
+}
+
 export function extractSessionPrLink(item: IngestBatch[number]): SessionPrLinkExtract | undefined {
   if (item.type !== 'session_pr_link') return undefined;
 

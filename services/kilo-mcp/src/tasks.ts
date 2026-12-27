@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fetchCatalogCall } from './call';
+import { buildFormElicitationInputRequest, type FormElicitationInputRequests } from './elicitation';
 import {
   JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
@@ -60,21 +61,7 @@ export type ModernTaskBase = {
   pollIntervalMs?: number;
 };
 
-export type ModernInputRequests = Record<
-  string,
-  {
-    method: 'elicitation/create';
-    params: {
-      mode: 'form';
-      message: string;
-      requestedSchema: {
-        type: 'object';
-        properties: Record<string, unknown>;
-        required: string[];
-      };
-    };
-  }
->;
+export type ModernInputRequests = FormElicitationInputRequests;
 
 /** Modern SEP-2663 (`2026-07-28`) DetailedTask union returned by `tasks/get`. */
 export type ModernDetailedTask =
@@ -610,18 +597,11 @@ function interactionsToInputRequests(
         required.push(key);
       }
     });
-    requests[interaction.id] = {
-      method: 'elicitation/create',
-      params: {
-        mode: 'form',
-        message: promptLines.join('\n'),
-        requestedSchema: {
-          type: 'object',
-          properties,
-          required,
-        },
-      },
-    };
+    requests[interaction.id] = buildFormElicitationInputRequest({
+      message: promptLines.join('\n'),
+      properties,
+      required,
+    });
   }
   return requests;
 }

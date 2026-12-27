@@ -15,6 +15,10 @@
       "name": "error-narrowing",
       "specifier": "./tools/oxlint/error-narrowing/index.ts"
     },
+    {
+      "name": "unique-constraint-cause-chain",
+      "specifier": "./tools/oxlint/unique-constraint-cause-chain/index.ts"
+    },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
       "name": "new-tab-noopener",
@@ -67,6 +71,26 @@
     {
       "name": "no-request-origin-redirect",
       "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
+    },
+    {
+      "name": "guarded-web-storage",
+      "specifier": "./tools/oxlint/guarded-web-storage/index.ts"
+    },
+    {
+      "name": "no-script-process-exit",
+      "specifier": "./tools/oxlint/no-script-process-exit/index.ts"
+    },
+    {
+      "name": "pagination-int",
+      "specifier": "./tools/oxlint/pagination-int/index.ts"
+    },
+    {
+      "name": "git-url-normalization",
+      "specifier": "./tools/oxlint/git-url-normalization/index.ts"
+    },
+    {
+      "name": "guarded-request-json",
+      "specifier": "./tools/oxlint/guarded-request-json/index.ts"
     }
   ],
   "options": {
@@ -291,6 +315,30 @@
       }
     },
     {
+      // Incoming request bodies are parsed with request.json(), which rejects on
+      // malformed JSON. Every API route handler must handle that rejection via
+      // .catch(...) or await inside try { ... } catch so invalid bodies return a
+      // controlled 4xx response instead of an unhandled error.
+      "files": ["apps/web/src/app/**/route.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-request-json/require-guarded-request-json": "error"
+      }
+    },
+    {
       // Clipboard writes must handle promise rejections so denied clipboard
       // access surfaces instead of becoming an unhandled rejection.
       "files": [
@@ -344,6 +392,32 @@
       }
     },
     {
+      // PostgreSQL unique-constraint errors arrive wrapped in DrizzleQueryError,
+      // so a top-level `.constraint` comparison or unique-index message check
+      // misses the violation. Code must walk the bounded `.cause` chain or
+      // delegate to the shared database-error helpers. Tests and fixtures
+      // exercise both wrapped and unwrapped error shapes and stay outside this
+      // rule.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "unique-constraint-cause-chain/require-cause-chain-inspection": "error"
+      }
+    },
+    {
       // New-tab links and popups must keep noopener and noreferrer so opened
       // pages cannot reach window.opener. Tests and fixtures exercise invalid
       // shapes and stay outside this rule.
@@ -392,6 +466,34 @@
       }
     },
     {
+      // Bounded pagination inputs must reject fractional values so non-integers
+      // cannot reach SQL LIMIT/OFFSET clauses. Tests and fixtures exercise
+      // invalid shapes, and end-of-life Kiloclaw routers are excluded because
+      // repository tooling may not edit them.
+      "files": ["apps/web/src/routers/**/*.ts"],
+      "excludeFiles": [
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "apps/web/src/routers/admin-kiloclaw-instances-router.ts",
+        "apps/web/src/routers/admin-kiloclaw-versions-router.ts",
+        "apps/web/src/routers/organizations/organization-kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "pagination-int/require-int": "error"
+      }
+    },
+    {
       // Icon-only buttons must expose an accessible name so assistive
       // technology can announce their purpose. End-of-life product trees are
       // excluded because repository tooling may not edit them.
@@ -406,6 +508,35 @@
       }
     },
     {
+      // Browser localStorage and sessionStorage calls throw when storage is
+      // blocked, restricted, or full. Require a try/catch guard within the same
+      // function so checkout and page flows degrade instead of throwing.
+      // Tests, fixtures, and end-of-life Claw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-web-storage/require-try-catch": "error"
+      }
+    },
+    {
       // Web query error predicates must inspect both flat `data` and serialized
       // `shape.data` tRPC envelopes, or delegate to getQueryErrorCode().
       // End-of-life product trees are excluded because repository tooling may
@@ -414,6 +545,9 @@
       "excludeFiles": [
         "apps/web/src/app/(app)/claw/**/*.ts",
         "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",
@@ -507,10 +641,10 @@
       }
     },
     {
-      // Outbound fetch responses in the git-token-service must be read through
-      // bounded stream helpers so a large or slow upstream body cannot buffer
-      // unbounded bytes.
-      "files": ["services/git-token-service/src/**/*.ts"],
+      // Outbound fetch and service-binding responses in covered services must be
+      // read through bounded stream helpers so a large or slow upstream body
+      // cannot buffer unbounded bytes.
+      "files": ["services/git-token-service/src/**/*.ts", "services/uts/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -659,6 +793,41 @@
       ],
       "rules": {
         "trpc-error-envelope/require-shape-aware-reader": "error"
+      }
+    },
+    {
+      // Git URL helpers parse clone URLs whose host and `.git` suffix may appear
+      // in any case. Keep suffix handling case-insensitive and lowercase hosts
+      // before comparing them with known git platform hosts.
+      "files": [
+        "packages/worker-utils/src/git-url.ts",
+        "packages/worker-utils/src/gitlab-url.ts",
+        "packages/worker-utils/src/normalize-git-url.ts",
+        "apps/web/src/components/cloud-agent-next/utils/git-utils.ts"
+      ],
+      "rules": {
+        "git-url-normalization/require-case-insensitive-git-suffix": "error",
+        "git-url-normalization/require-lowercase-git-host": "error"
+      }
+    },
+    {
+      // Script modules run through apps/web/src/scripts/index.ts must let the
+      // runner close Drizzle connections and flush piped stdout before exiting
+      // instead of terminating the process directly.
+      "files": ["apps/web/src/scripts/**/*.ts"],
+      "excludeFiles": [
+        "apps/web/src/scripts/index.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-script-process-exit/no-script-process-exit": "error"
       }
     },
     {

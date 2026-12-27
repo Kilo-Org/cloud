@@ -4974,7 +4974,8 @@
       "unassignedMember": "Hajagawiwa",
       "page": "Ukurasa {{page}} · Hadi safu 100",
       "previous": "Iliyotangulia",
-      "next": "Inayofuata"
+      "next": "Inayofuata",
+      "selectOneOrg": "Chagua shirika moja ili kukagua gharama zake za ukokotoaji."
     },
     "filters": {
       "title": "Chuja matumizi",
@@ -5013,6 +5014,15 @@
       "csvCost": "Gharama (USD)",
       "rowSummary": "{{requests}} maombi · {{tokens}}",
       "emptyTitle": "Hakuna data ya matumizi"
+    },
+    "scope": {
+      "title": "Wigo",
+      "allUsage": "Matumizi yote",
+      "myUsage": "Matumizi yangu",
+      "allOrganizations": "Mashirika yote",
+      "myUsageNotice": "Unaona Matumizi yangu katika {{organization}}.",
+      "thisOrganization": "shirika hili",
+      "viewOrgWide": "Angalia matumizi ya shirika lote"
     }
   },
   "integrations": {

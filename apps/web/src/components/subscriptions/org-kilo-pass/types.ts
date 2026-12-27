@@ -2,6 +2,7 @@ import type {
   KiloPassCadence,
   KiloPassOrgAgreementState,
   KiloPassOrgBonusState,
+  KiloPassOrgConditionKind,
   KiloPassTierValue,
 } from '@kilocode/app-shared/commerce';
 
@@ -39,7 +40,7 @@ export type OrgKiloPassAllocation = {
 };
 
 export type OrgKiloPassCondition = {
-  kind: 'manual' | 'blocked' | 'overallocated' | 'failed' | 'payment_review';
+  kind: KiloPassOrgConditionKind;
   title: string;
   description: string;
   actionLabel?: string;

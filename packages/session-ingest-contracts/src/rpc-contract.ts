@@ -1189,13 +1189,13 @@ export function sdkPartIdMatchesMessage(part: Pick<KiloSdkPartBase, 'id' | 'mess
  * `sessionID`. The ingest seam accepts a part on exactly those two fields
  * (`services/session-ingest/src/types/session-sync.ts`), the storage item id is
  * `messageID/id` (`services/session-ingest/src/util/compaction.ts`), and the
- * Durable Object's own part reader checks the same pair
+ * Durable Object's own part reader validates this same schema
  * (`services/session-ingest/src/dos/kilo-sdk-materialization.ts`,
  * `readPartIdentity`). A stored part that omits `sessionID` is therefore
  * well-formed persisted data whose body this contract's union may still not
  * understand.
  */
-const persistedSdkPartIdentitySchema = z
+export const persistedSdkPartIdentitySchema = z
   .object({
     id: sdkPartIdSchema,
     messageID: sdkPartBaseShape.messageID,

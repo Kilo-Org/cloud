@@ -1,5 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
-import { AUDIT_BATCH_MAX_COMPRESSED_BYTES, decodeAuditBatch } from '@kilocode/sts-contracts';
+import {
+  AUDIT_BATCH_MAX_COMPRESSED_BYTES,
+  AUDIT_RELAY_SIGNAL_EVENTS,
+  decodeAuditBatch,
+} from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
@@ -980,7 +984,7 @@ export class StreamDO extends DurableObject<Env> {
     } catch (error) {
       console.error(
         JSON.stringify({
-          event: 'audit_relay.custody_register_failed',
+          event: AUDIT_RELAY_SIGNAL_EVENTS.custodyRegisterFailed,
           stream,
           error: errorName(error),
         })

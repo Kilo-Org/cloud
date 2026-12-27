@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateQueueBacklogAlert } from '../src/alerting/queue-backlog-evaluate';
 import {
-  MONITORED_QUEUE_ID,
   MONITORED_QUEUE_NAME,
   MONITORED_QUEUE_RUNBOOK,
   QUEUE_BACKLOG_THRESHOLDS,
@@ -10,7 +9,8 @@ import {
 import type { AlertPayload } from '../src/alerting/notify';
 import { stsBundle } from './sts-bundle-fixture';
 
-const STATE_KEY = `o11y:queue_backlog:${MONITORED_QUEUE_ID}`;
+const QUEUE_ID = 'b'.repeat(32);
+const STATE_KEY = `o11y:queue_backlog:${QUEUE_ID}`;
 
 function makeKv() {
   const store = new Map<string, string>();
@@ -43,7 +43,7 @@ function makeEnv(kv: KVNamespace) {
 
 function makeMetrics(backlogCount: number): QueueBacklogMetrics {
   return {
-    queueId: MONITORED_QUEUE_ID,
+    queueId: QUEUE_ID,
     backlogCount,
     backlogBytes: 12_345_678,
     oldestMessageTimestamp: new Date('2026-06-04T08:00:00.000Z'),
@@ -74,7 +74,7 @@ describe('evaluateQueueBacklogAlert', () => {
         alertType: 'queue_backlog',
         severity: 'ticket',
         provider: 'cloudflare',
-        model: MONITORED_QUEUE_ID,
+        model: QUEUE_ID,
         clientName: 'queues',
         backlogCount: QUEUE_BACKLOG_THRESHOLDS.ticket,
         backlogBytes: 12_345_678,
@@ -267,7 +267,7 @@ describe('evaluateQueueBacklogAlert', () => {
       alertType: 'queue_backlog',
       severity: 'ticket',
       provider: 'cloudflare',
-      model: MONITORED_QUEUE_ID,
+      model: QUEUE_ID,
       clientName: 'queues',
       backlogCount: QUEUE_BACKLOG_THRESHOLDS.ticket,
       backlogBytes: 12_345_678,

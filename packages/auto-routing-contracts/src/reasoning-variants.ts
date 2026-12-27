@@ -5,9 +5,9 @@ import * as z from 'zod';
 // from the canonical shared vocabulary so the benchmark catalog cannot drift from it.
 export const BenchmarkCatalogVariantsSchema = z.record(
   z.string().trim().min(1),
-  z.object({
+  z.looseObject({
     reasoning: z
-      .object({
+      .looseObject({
         enabled: z.boolean().optional(),
         effort: z.enum(REASONING_EFFORTS).optional(),
       })

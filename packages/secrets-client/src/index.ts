@@ -1,4 +1,9 @@
-export { SecretUnavailableError } from './errors';
+export {
+  isSecretUnavailableReason,
+  SECRET_UNAVAILABLE_REASONS,
+  SECRET_UNAVAILABLE_RETRYABLE,
+  SecretUnavailableError,
+} from './errors';
 export type { SecretUnavailableReason } from './errors';
 export {
   brokerProofFromEnv,
@@ -6,6 +11,7 @@ export {
   createWorkerBrokerProof,
   createWorkerSecretReader,
   createWorkerSecrets,
+  legacyBindingNotConfiguredMessage,
   mapSecretReadFailure,
   parseWorkerEnvironment,
   readLegacyBinding,
@@ -13,6 +19,9 @@ export {
   secretRefusalLabel,
   secretsSource,
   WORKER_ENV_ERROR_MESSAGE,
+  WORKER_SECRETS_CONFIG_ERROR_CODES,
+  WORKER_SECRETS_CONFIG_ERROR_MESSAGES,
+  WorkerSecretsConfigError,
   workerBrokerProofFromEnv,
   workerSecretsFor,
 } from './worker';
@@ -25,6 +34,7 @@ export type {
   SecretsSource,
   StsSourceReadMarker,
   WorkerSecretReaderOptions,
+  WorkerSecretsConfigErrorCode,
   WorkerSecretsOptions,
 } from './worker';
 export { createHttpSecrets } from './http';

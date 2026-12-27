@@ -1,5 +1,25 @@
 import { getFilename } from './tool-card-utils';
 
+export type MarkdownImageKind = 'https' | 'http' | 'data' | null;
+
+/**
+ * Classifies an image URI into the only schemes the markdown surfaces accept.
+ * Every image consumer shares this allowlist so rendering, gating, and HTML
+ * conversion cannot drift.
+ */
+export function classifyMarkdownImageUri(uri: string): MarkdownImageKind {
+  if (uri.startsWith('https://')) {
+    return 'https';
+  }
+  if (uri.startsWith('http://')) {
+    return 'http';
+  }
+  if (uri.startsWith('data:image/')) {
+    return 'data';
+  }
+  return null;
+}
+
 /**
  * Resolves the final source URI for a confirmed markdown image. Today the URI
  * passes through unchanged; a later slice replaces the body with a privacy

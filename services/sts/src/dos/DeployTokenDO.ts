@@ -7,7 +7,7 @@ import {
   type DeployTokenLimitedReason,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -96,7 +96,7 @@ import { doCapabilityRefused } from './capability-auth';
 
 export { deployGrantCoverageSource };
 
-type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
+export type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -347,11 +347,207 @@ export function returnedGrantProblem(
  * handed-over token only after its window check ended.
  */
 const prunable = and(
-  isNull(schema.deployToken.deleteCause),
-  ne(schema.deployToken.state, 'active'),
-  ne(schema.deployToken.state, 'pending'),
-  or(ne(schema.deployToken.state, 'deleted'), isNotNull(schema.deployToken.windowCheck))
+  sql`${schema.deployToken.deleteCause} IS NULL`,
+  or(
+    sql`${schema.deployToken.state} = 'failed'`,
+    and(
+      sql`${schema.deployToken.state} = 'deleted'`,
+      sql`${schema.deployToken.windowCheck} IS NOT NULL`
+    )
+  )
 );
+
+/** Marks handed-over tokens past their expiry owed for deletion. */
+export function expireDeployTokensQuery(db: DeployTokenDatabase, now: number) {
+  return db
+    .update(schema.deployToken)
+    .set({ deleteCause: 'expired' })
+    .where(
+      and(
+        sql`${schema.deployToken.state} = 'active'`,
+        sql`${schema.deployToken.deleteCause} IS NULL`,
+        lte(schema.deployToken.expiresAt, now)
+      )
+    );
+}
+
+/** Loads the active tokens the alarm marks owed when their workload grant was withdrawn. */
+export function activeDeployTokensQuery(db: DeployTokenDatabase) {
+  return db
+    .select({
+      slot: schema.deployToken.slot,
+      workload: schema.deployToken.workload,
+      permissionSet: schema.deployToken.permissionSet,
+      intendedScripts: schema.deployToken.intendedScripts,
+      grantFingerprint: schema.deployToken.grantFingerprint,
+      policyIdentityDigest: schema.deployToken.policyIdentityDigest,
+    })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} = 'active'`,
+        sql`${schema.deployToken.deleteCause} IS NULL`
+      )
+    );
+}
+
+/** Loads pending creations past their budget for interrupted-creation recovery. */
+export function interruptedCreationsQuery(db: DeployTokenDatabase, now: number) {
+  return db
+    .select()
+    .from(schema.deployToken)
+    .where(
+      and(sql`${schema.deployToken.state} = 'pending'`, lt(schema.deployToken.expiresAt, now))
+    );
+}
+
+/** Counts rows that hold a place in the environment's account token share. */
+export function accountLimitQuery(db: DeployTokenDatabase, lostSince: number) {
+  return db
+    .select({ outstanding: sql<number>`count(*)` })
+    .from(schema.deployToken)
+    .where(
+      // Each branch matches one partial index predicate literally. The min-integer bounds hold
+      // for every SQLite integer, and splitting the nullable retry time lets MULTI-INDEX OR seek
+      // each partial index without changing which rows are counted.
+      or(
+        and(
+          sql`${schema.deployToken.state} = 'pending'`,
+          sql`${schema.deployToken.expiresAt} >= -9223372036854775808`
+        ),
+        and(
+          sql`${schema.deployToken.state} = 'active'`,
+          sql`${schema.deployToken.deleteCause} IS NULL`,
+          sql`${schema.deployToken.expiresAt} >= -9223372036854775808`
+        ),
+        and(
+          sql`${schema.deployToken.deleteCause} IS NOT NULL`,
+          sql`${schema.deployToken.deleteRetryAt} IS NULL`
+        ),
+        and(
+          sql`${schema.deployToken.deleteCause} IS NOT NULL`,
+          sql`${schema.deployToken.deleteRetryAt} >= -9223372036854775808`
+        ),
+        and(
+          sql`${schema.deployToken.state} = 'failed'`,
+          sql`${schema.deployToken.tokenId} IS NULL`,
+          sql`${schema.deployToken.outcomeUnknown} = 1`,
+          gt(schema.deployToken.createdAt, lostSince)
+        )
+      )
+    );
+}
+
+/** Loads one workload's unexpired pending and active tokens for its active limit. */
+export function activeWorkloadTokensQuery(db: DeployTokenDatabase, workload: string, now: number) {
+  return db
+    .select({ expiresAt: schema.deployToken.expiresAt })
+    .from(schema.deployToken)
+    .where(
+      and(
+        eq(schema.deployToken.workload, workload),
+        inArray(schema.deployToken.state, ['pending', 'active']),
+        gt(schema.deployToken.expiresAt, now)
+      )
+    );
+}
+
+/** Loads the owed deletions due by `dueBy`, least recently tried first. */
+export function owedDeletionsQuery(db: DeployTokenDatabase, dueBy: number, limit: number) {
+  return db
+    .select()
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.deleteCause} IS NOT NULL`,
+        isNotNull(schema.deployToken.tokenId),
+        inArray(schema.deployToken.state, ['active', 'failed']),
+        or(isNull(schema.deployToken.deleteRetryAt), lte(schema.deployToken.deleteRetryAt, dueBy))
+      )
+    )
+    .orderBy(asc(schema.deployToken.deleteRetryAt), asc(schema.deployToken.slot))
+    .limit(limit);
+}
+
+/** Probes the partial index for a handed-over token whose window check is due. */
+export function dueWindowCheckQuery(db: DeployTokenDatabase, now: number) {
+  const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
+  return db
+    .select({ slot: schema.deployToken.slot })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} IN ('active', 'deleted')`,
+        isNull(schema.deployToken.windowCheck),
+        sql`min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS} <= ${now}`,
+        sql`coalesce(${windowCheckRetryAt}, 0) <= ${now}`
+      )
+    )
+    .limit(1);
+}
+
+/** Loads the earliest next window check time, or null when none is owed. */
+export function nextWindowCheckQuery(db: DeployTokenDatabase) {
+  const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
+  return db
+    .select({
+      at: sql<
+        number | null
+      >`min(max(min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS}, coalesce(${windowCheckRetryAt}, 0)))`,
+    })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} IN ('active', 'deleted')`,
+        isNull(schema.deployToken.windowCheck)
+      )
+    );
+}
+
+/** Loads the earliest end of a prunable row, or null when none is prunable. */
+export function nextRowPruneQuery(db: DeployTokenDatabase) {
+  return db
+    .select({
+      end: sql<
+        number | null
+      >`min(coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt}))`,
+    })
+    .from(schema.deployToken)
+    .where(prunable);
+}
+
+/** Deletes the prunable rows that ended before `cutoff`. */
+export function pruneEndedDeployTokensQuery(db: DeployTokenDatabase, cutoff: number) {
+  return db
+    .delete(schema.deployToken)
+    .where(
+      and(
+        prunable,
+        lt(sql`coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt})`, cutoff)
+      )
+    );
+}
+
+/** Loads the pending rows that may have been interrupted. */
+export function pendingCreationsQuery(db: DeployTokenDatabase) {
+  return db
+    .select({ slot: schema.deployToken.slot, deadline: schema.deployToken.expiresAt })
+    .from(schema.deployToken)
+    .where(sql`${schema.deployToken.state} = 'pending'`);
+}
+
+/** Loads the earliest expiry of a handed-over token not yet owed for deletion. */
+export function nextExpiryQuery(db: DeployTokenDatabase) {
+  return db
+    .select({ at: sql<number | null>`min(${schema.deployToken.expiresAt})` })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} = 'active'`,
+        sql`${schema.deployToken.deleteCause} IS NULL`
+      )
+    );
+}
 
 /** A handed-over token's live window, widened by the clock tolerance on each side. */
 type LiveWindow = {
@@ -1223,17 +1419,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
     }
     let now = Date.now();
-    this.#db
-      .update(schema.deployToken)
-      .set({ deleteCause: 'expired' })
-      .where(
-        and(
-          eq(schema.deployToken.state, 'active'),
-          isNull(schema.deployToken.deleteCause),
-          lte(schema.deployToken.expiresAt, now)
-        )
-      )
-      .run();
+    expireDeployTokensQuery(this.#db, now).run();
     await this.#markWithdrawnGrants();
     await this.#endInterruptedCreations(now);
     await this.#checkWindowsIfDue(now);
@@ -1258,18 +1444,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
     now = Date.now();
     this.#audit.pruneIfDue(now);
-    this.#db
-      .delete(schema.deployToken)
-      .where(
-        and(
-          prunable,
-          lt(
-            sql`coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt})`,
-            now - DEPLOY_TOKEN_ROW_RETENTION_MS
-          )
-        )
-      )
-      .all();
+    pruneEndedDeployTokensQuery(this.#db, now - DEPLOY_TOKEN_ROW_RETENTION_MS).all();
     await this.#scheduleAlarm(Date.now(), failed, true);
   }
 
@@ -1282,18 +1457,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * before fingerprints existed holds none and is judged on the permission-set name alone.
    */
   async #markWithdrawnGrants(): Promise<void> {
-    const rows = this.#db
-      .select({
-        slot: schema.deployToken.slot,
-        workload: schema.deployToken.workload,
-        permissionSet: schema.deployToken.permissionSet,
-        intendedScripts: schema.deployToken.intendedScripts,
-        grantFingerprint: schema.deployToken.grantFingerprint,
-        policyIdentityDigest: schema.deployToken.policyIdentityDigest,
-      })
-      .from(schema.deployToken)
-      .where(and(eq(schema.deployToken.state, 'active'), isNull(schema.deployToken.deleteCause)))
-      .all();
+    const rows = activeDeployTokensQuery(this.#db).all();
     if (rows.length === 0) return;
     const index = (this.constructor as typeof DeployTokenDO).policyIndexOverride ?? policyIndex;
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
@@ -1443,10 +1607,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * after the budget ended, plus Cloudflare's tolerance.
    */
   async #endInterruptedCreations(now: number): Promise<void> {
-    const interrupted = this.#db
-      .select()
-      .from(schema.deployToken)
-      .where(and(eq(schema.deployToken.state, 'pending'), lt(schema.deployToken.expiresAt, now)))
+    const interrupted = interruptedCreationsQuery(this.#db, now)
       .all()
       .filter(row => !this.#creating.has(row.slot));
     for (const row of interrupted) {
@@ -1485,22 +1646,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       DEPLOY_TOKEN_MINT_BUDGET_MS -
       CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS * 1000 -
       2 * DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS;
-    const row = this.#db
-      .select({ outstanding: sql<number>`count(*)` })
-      .from(schema.deployToken)
-      .where(
-        or(
-          inArray(schema.deployToken.state, ['pending', 'active']),
-          isNotNull(schema.deployToken.deleteCause),
-          and(
-            eq(schema.deployToken.state, 'failed'),
-            isNull(schema.deployToken.tokenId),
-            eq(schema.deployToken.outcomeUnknown, true),
-            gt(schema.deployToken.createdAt, lostSince)
-          )
-        )
-      )
-      .get();
+    const row = accountLimitQuery(this.#db, lostSince).get();
     const stuck = this.#db
       .select({ count: sql<number>`count(*)` })
       .from(schema.deployTokenSweepRetry)
@@ -1526,17 +1672,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     grant: CloudflareDeployGrant,
     now: number
   ): DeployTokenMintResult | null {
-    const active = this.#db
-      .select({ expiresAt: schema.deployToken.expiresAt })
-      .from(schema.deployToken)
-      .where(
-        and(
-          eq(schema.deployToken.workload, workload),
-          inArray(schema.deployToken.state, ['pending', 'active']),
-          gt(schema.deployToken.expiresAt, now)
-        )
-      )
-      .all();
+    const active = activeWorkloadTokensQuery(this.#db, workload, now).all();
     if (active.length >= grant.maxActive) {
       const soonest = Math.min(...active.map(row => row.expiresAt));
       return {
@@ -2004,20 +2140,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    */
   #owedDeletions(dueBy: number, limit: number): DeployTokenRow[] {
     if (limit <= 0) return [];
-    return this.#db
-      .select()
-      .from(schema.deployToken)
-      .where(
-        and(
-          isNotNull(schema.deployToken.deleteCause),
-          isNotNull(schema.deployToken.tokenId),
-          inArray(schema.deployToken.state, ['active', 'failed']),
-          or(isNull(schema.deployToken.deleteRetryAt), lte(schema.deployToken.deleteRetryAt, dueBy))
-        )
-      )
-      .orderBy(sql`coalesce(${schema.deployToken.deleteRetryAt}, 0)`, asc(schema.deployToken.slot))
-      .limit(limit)
-      .all();
+    return owedDeletionsQuery(this.#db, dueBy, limit).all();
   }
 
   /** The first mint starts the daily sweep. */
@@ -2190,20 +2313,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     if (accountId === null || now < this.#cloudflareResumeAt()) return;
     // A narrow existence query first: most alarms owe no check, and loading every retained
     // window (with its JSON intents and KV route tuples) for them is pure waste.
-    const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
-    const dueRow = this.#db
-      .select({ slot: schema.deployToken.slot })
-      .from(schema.deployToken)
-      .where(
-        and(
-          inArray(schema.deployToken.state, ['active', 'deleted']),
-          isNull(schema.deployToken.windowCheck),
-          sql`min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS} <= ${now}`,
-          sql`coalesce(${windowCheckRetryAt}, 0) <= ${now}`
-        )
-      )
-      .limit(1)
-      .get();
+    const dueRow = dueWindowCheckQuery(this.#db, now).get();
     if (dueRow === undefined) return;
     const windows = this.#liveWindows();
     const due = windows.filter(
@@ -2964,15 +3074,7 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   /** The earliest time a row is due for deletion, or null for none. */
   #nextRowPruneAt(): number | null {
-    const row = this.#db
-      .select({
-        end: sql<
-          number | null
-        >`min(coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt}))`,
-      })
-      .from(schema.deployToken)
-      .where(prunable)
-      .get();
+    const row = nextRowPruneQuery(this.#db).get();
     if (row === undefined || row.end === null) return null;
     // Coalesce onto the prune cadence: a wave of rows ending seconds apart is pruned by
     // the one alarm at the next cadence boundary instead of a 1 Hz alarm per row. An
@@ -2982,10 +3084,7 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   /** The earliest budget end of a `pending` row no creation of this instance holds, or null. */
   #nextInterruptedCreation(): number | null {
-    const deadlines = this.#db
-      .select({ slot: schema.deployToken.slot, deadline: schema.deployToken.expiresAt })
-      .from(schema.deployToken)
-      .where(eq(schema.deployToken.state, 'pending'))
+    const deadlines = pendingCreationsQuery(this.#db)
       .all()
       .filter(row => !this.#creating.has(row.slot))
       .map(row => row.deadline);
@@ -2994,11 +3093,7 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   /** The earliest expiry of a handed-over token not yet owed for deletion, or null. */
   #nextExpiry(): number | null {
-    const row = this.#db
-      .select({ at: sql<number | null>`min(${schema.deployToken.expiresAt})` })
-      .from(schema.deployToken)
-      .where(and(eq(schema.deployToken.state, 'active'), isNull(schema.deployToken.deleteCause)))
-      .get();
+    const row = nextExpiryQuery(this.#db).get();
     return row?.at ?? null;
   }
 
@@ -3007,21 +3102,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * of a handed-over token whose check has not ended; null for none.
    */
   #nextWindowCheck(): number | null {
-    const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
-    const row = this.#db
-      .select({
-        at: sql<
-          number | null
-        >`min(max(min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS}, coalesce(${windowCheckRetryAt}, 0)))`,
-      })
-      .from(schema.deployToken)
-      .where(
-        and(
-          inArray(schema.deployToken.state, ['active', 'deleted']),
-          isNull(schema.deployToken.windowCheck)
-        )
-      )
-      .get();
+    const row = nextWindowCheckQuery(this.#db).get();
     return row?.at ?? null;
   }
 

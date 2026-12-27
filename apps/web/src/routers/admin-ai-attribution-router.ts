@@ -14,21 +14,21 @@ import {
 const SearchProjectsSchema = z.object({
   organization_id: z.string().uuid(),
   search: z.string().max(100).default(''),
-  limit: z.number().min(1).max(50).default(20),
+  limit: z.number().int().min(1).max(50).default(20),
 });
 
 const SearchFilePathsSchema = z.object({
   organization_id: z.string().uuid(),
   project_id: z.string(),
   search: z.string().max(200).default(''),
-  limit: z.number().min(1).max(50).default(20),
+  limit: z.number().int().min(1).max(50).default(20),
 });
 
 const SearchBranchesSchema = z.object({
   organization_id: z.string().uuid(),
   project_id: z.string(),
   search: z.string().max(100).default(''),
-  limit: z.number().min(1).max(50).default(20),
+  limit: z.number().int().min(1).max(50).default(20),
 });
 
 export const adminAIAttributionRouter = createTRPCRouter({

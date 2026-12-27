@@ -4974,7 +4974,8 @@
       "unassignedMember": "न नियुक्त",
       "page": "पृष्ठ {{page}} · 100 पर्यंत पंक्ती",
       "previous": "मागील",
-      "next": "पुढील"
+      "next": "पुढील",
+      "selectOneOrg": "कॉम्प्युट शुल्क तपासण्यासाठी एक संस्था निवडा."
     },
     "filters": {
       "title": "वापर फिल्टर करा",
@@ -5013,6 +5014,15 @@
       "csvCost": "खर्च (USD)",
       "rowSummary": "{{requests}} विनंत्या · {{tokens}}",
       "emptyTitle": "वापर डेटा नाही"
+    },
+    "scope": {
+      "title": "व्याप्ती",
+      "allUsage": "सर्व वापर",
+      "myUsage": "माझा वापर",
+      "allOrganizations": "सर्व संस्था",
+      "myUsageNotice": "तुम्ही {{organization}} मध्ये माझा वापर पाहत आहात.",
+      "thisOrganization": "ही संस्था",
+      "viewOrgWide": "संस्थाव्यापी वापर पहा"
     }
   },
   "integrations": {

@@ -31,13 +31,17 @@ import {
   type BenchmarkPair,
   type CandidatePricing,
   type CustomRouterBenchmarkContext,
+  type PaidBenchmarkQuoteCounts,
+  PaidBenchmarkQuoteAliasSchema,
+  PaidBenchmarkQuoteCountsSchema,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
 import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
 import { hasMeasuringRun } from './profile-readiness';
-import { activePlatformRequestedProfileSql } from './db-schema';
+import { permanentProfileFailureMatchSql } from './profile-failure';
+import { activePlatformRequestedProfileSql, type PaidCaseRunRowStatus } from './db-schema';
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
@@ -76,7 +80,7 @@ export const ASSUMED_OUTPUT_TOKENS = 512;
 export const ASSUMED_TOOL_OUTPUT_TOKENS = 2_048;
 const CHARS_PER_TOKEN = 4;
 
-export type PaidPlanCaseClass = 'reused' | 'covered' | 'shared' | 'exclusive';
+export type PaidPlanCaseClass = keyof PaidBenchmarkQuoteCounts;
 
 export type PaidPlanPair = {
   model: string;
@@ -134,15 +138,15 @@ export const PaidBenchmarkPlanSchema = z.object({
   repetitions: z.int().positive(),
   caseIds: z.array(z.string().min(1)),
   pairs: z.array(PlanPairSchema),
-  counts: z.object({
-    reused: z.int().nonnegative(),
-    covered: z.int().nonnegative(),
-    shared: z.int().nonnegative(),
-    exclusive: z.int().nonnegative(),
-  }),
+  counts: PaidBenchmarkQuoteCountsSchema,
   estimateMicrodollars: z.int().nonnegative(),
   maximumMicrodollars: z.int().nonnegative(),
-  aliases: z.array(z.object({ model: z.string().min(1), target: z.string().min(1) })),
+  aliases: z.array(
+    PaidBenchmarkQuoteAliasSchema.extend({
+      model: z.string().min(1),
+      target: z.string().min(1),
+    })
+  ),
   projectId: z.string().min(1).max(256),
 });
 
@@ -557,7 +561,7 @@ export async function readPairStoredDraws(
 export type OpenCaseRun = {
   case_id: string;
   rep: number;
-  status: 'queued' | 'running' | 'settled' | 'cancelled' | 'failed';
+  status: PaidCaseRunRowStatus;
   platform_covered: number;
   result_usable: number;
   /** Distinct owner units already paying this case run. */
@@ -867,11 +871,12 @@ export async function readTerminalPairReasons(
       `SELECT profile.model, profile.variant, profile.failure_reason
       FROM json_each(?) AS wanted
       JOIN benchmark_profiles AS profile
-        ON profile.router = ?
-        AND profile.model = wanted.value ->> 0
-        AND profile.variant = wanted.value ->> 1
-        AND profile.engine_identity = ?
-      WHERE profile.status = 'unavailable'`
+        ON ${permanentProfileFailureMatchSql('profile', {
+          router: '?',
+          model: 'wanted.value ->> 0',
+          variant: 'wanted.value ->> 1',
+          engineIdentity: '?',
+        })}`
     )
     .bind(JSON.stringify(pairs), input.router, input.engineIdentity)
     .all<{ model: string; variant: string; failure_reason: string | null }>();

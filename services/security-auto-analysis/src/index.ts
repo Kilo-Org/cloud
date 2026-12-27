@@ -26,19 +26,26 @@ import {
   SecurityAnalysisCallbackPayloadSchema,
 } from './callbacks.js';
 import {
+  APPLY_AUTO_REMEDIATION_ROUTE_PATH,
+  ApplyAutoRemediationCommandSchema,
+  CancelRemediationRequestSchema,
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
   MANUAL_ANALYSIS_START_ROUTE_PATH,
+  MANUAL_REMEDIATION_START_ROUTE_PATH,
   ManualAnalysisStartRequestSchema,
+  ManualRemediationStartRequestSchema,
+  REMEDIATION_CANCEL_ROUTE_PATH,
+  type ApplyAutoRemediationSuccessResponse,
   type ManualAnalysisStartSuccessResponse,
+  type ManualRemediationStartRejectedResponse,
+  type ManualRemediationStartSuccessResponse,
+  type RemediationCancellationResponse,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { consumeManualAnalysisBatch } from './manual-analysis.js';
 import {
-  ApplyAutoRemediationCommandSchema,
-  CancelRemediationRequestSchema,
   consumeApplyAutoRemediationBatch,
   consumeRemediationAttemptBatch,
   consumeRemediationCallbackBatch,
-  ManualRemediationStartRequestSchema,
   SecurityRemediationCallbackPayloadSchema,
   cancelRemediation,
   startManualRemediation,
@@ -264,7 +271,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     );
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/remediation/start') {
+  if (request.method === 'POST' && url.pathname === MANUAL_REMEDIATION_START_ROUTE_PATH) {
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationStart);
     if (refusal !== null) return refusal;
 
@@ -285,7 +292,12 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     const result = await startManualRemediation({ env, request: parsedPayload.data, ctx });
     if (!result.admitted) {
       return Response.json(
-        { success: false, accepted: false, admitted: false, reason: result.reason },
+        {
+          success: false,
+          accepted: false,
+          admitted: false,
+          reason: result.reason,
+        } satisfies ManualRemediationStartRejectedResponse,
         { status: result.reason === 'finding_not_found' ? 404 : 409 }
       );
     }
@@ -297,12 +309,12 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
         remediationId: result.remediationId,
         attemptId: result.attemptId,
         attemptNumber: result.attemptNumber,
-      },
+      } satisfies ManualRemediationStartSuccessResponse,
       { status: 202 }
     );
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/remediation/cancel') {
+  if (request.method === 'POST' && url.pathname === REMEDIATION_CANCEL_ROUTE_PATH) {
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationCancel);
     if (refusal !== null) return refusal;
 
@@ -321,10 +333,10 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     }
 
     const result = await cancelRemediation({ env, request: parsedPayload.data, ctx });
-    return Response.json(result, { status: 202 });
+    return Response.json(result satisfies RemediationCancellationResponse, { status: 202 });
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/apply-auto-remediation') {
+  if (request.method === 'POST' && url.pathname === APPLY_AUTO_REMEDIATION_ROUTE_PATH) {
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.applyAutoRemediation);
     if (refusal !== null) return refusal;
 
@@ -356,7 +368,11 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
       throw error;
     }
     return Response.json(
-      { success: true, accepted: true, commandId: parsedPayload.data.commandId },
+      {
+        success: true,
+        accepted: true,
+        commandId: parsedPayload.data.commandId,
+      } satisfies ApplyAutoRemediationSuccessResponse,
       { status: 202 }
     );
   }

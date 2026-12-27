@@ -654,6 +654,17 @@ describe('repository inventory authorization', () => {
       kiloApiUtsProcedurePolicy(info, KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
   });
+
+  test('organization hosted workspace repository listing declares no UTS scope', () => {
+    const path = 'organizations.cloudAgentNext.listHostedWorkspaceRepositories';
+    // The handler forwards a control token to cloud-agent-next, whose kilo-api gate does not
+    // admit hosted repository reads, so a UTS procedure scope would admit callers it rejects.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', path))).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', path), KILO_API_UTS_SCOPES.hostedRepositoriesRead)
+    ).toBeUndefined();
+  });
 });
 
 describe('published OpenAPI procedures', () => {

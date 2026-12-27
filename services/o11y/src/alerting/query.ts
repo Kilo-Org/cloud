@@ -10,10 +10,15 @@ import { z } from 'zod';
 import {
   ALERTING_MODEL_ID_MAX_LENGTH,
   AlertingModelIdSchema,
+  API_METRICS_BLOB_COLUMNS,
+  API_METRICS_DOUBLE_COLUMNS,
 } from '@kilocode/app-shared/observability';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
 
 export { AlertingModelIdSchema as ModelIdSchema } from '@kilocode/app-shared/observability';
+
+const BLOB = API_METRICS_BLOB_COLUMNS;
+const DOUBLE = API_METRICS_DOUBLE_COLUMNS;
 
 export type AeQueryEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
@@ -161,8 +166,8 @@ function buildModelFilterSql(models?: Iterable<string>): string | null {
     values.push(escapeSqlString(validated));
   }
   if (values.length === 0) return null;
-  if (values.length === 1) return `AND blob2 = '${values[0]}'`;
-  return `AND blob2 IN (${values.map(value => `'${value}'`).join(', ')})`;
+  if (values.length === 1) return `AND ${BLOB.resolvedModel} = '${values[0]}'`;
+  return `AND ${BLOB.resolvedModel} IN (${values.map(value => `'${value}'`).join(', ')})`;
 }
 
 /**
@@ -179,14 +184,14 @@ export async function queryErrorRates(
   if (modelFilter === null) return [];
   const sql = `
 		SELECT
-			blob1 AS provider,
-			blob2 AS model,
-			blob3 AS client_name,
-			SUM(_sample_interval * IF(blob4 = '1', 1, 0)) AS weighted_errors,
+			${BLOB.provider} AS provider,
+			${BLOB.resolvedModel} AS model,
+			${BLOB.clientName} AS client_name,
+			SUM(_sample_interval * IF(${BLOB.isError} = '1', 1, 0)) AS weighted_errors,
 			SUM(_sample_interval) AS weighted_total
 		FROM o11y_api_metrics
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
-			AND blob6 = '0'
+			AND ${BLOB.userByok} = '0'
 			${modelFilter}
 		GROUP BY provider, model, client_name
 		HAVING weighted_total >= ${minRequests}
@@ -221,13 +226,13 @@ export async function queryErrorRateBaseline(
   const sql = `
 		SELECT
 			SUM(IF(timestamp > NOW() - INTERVAL '1' DAY, _sample_interval, 0)) AS weighted_total_1d,
-			SUM(IF(timestamp > NOW() - INTERVAL '1' DAY AND blob4 = '1', _sample_interval, 0)) AS weighted_errors_1d,
+			SUM(IF(timestamp > NOW() - INTERVAL '1' DAY AND ${BLOB.isError} = '1', _sample_interval, 0)) AS weighted_errors_1d,
 			SUM(IF(timestamp > NOW() - INTERVAL '3' DAY, _sample_interval, 0)) AS weighted_total_3d,
-			SUM(IF(timestamp > NOW() - INTERVAL '3' DAY AND blob4 = '1', _sample_interval, 0)) AS weighted_errors_3d,
+			SUM(IF(timestamp > NOW() - INTERVAL '3' DAY AND ${BLOB.isError} = '1', _sample_interval, 0)) AS weighted_errors_3d,
 			SUM(IF(timestamp > NOW() - INTERVAL '7' DAY, _sample_interval, 0)) AS weighted_total_7d,
-			SUM(IF(timestamp > NOW() - INTERVAL '7' DAY AND blob4 = '1', _sample_interval, 0)) AS weighted_errors_7d
+			SUM(IF(timestamp > NOW() - INTERVAL '7' DAY AND ${BLOB.isError} = '1', _sample_interval, 0)) AS weighted_errors_7d
 		FROM o11y_api_metrics
-		WHERE blob2 = '${modelValue}' AND timestamp > NOW() - INTERVAL '7' DAY
+		WHERE ${BLOB.resolvedModel} = '${modelValue}' AND timestamp > NOW() - INTERVAL '7' DAY
 		FORMAT JSON
 	`;
 
@@ -295,23 +300,23 @@ export async function queryTtfbExceedRatesByThresholds(
   const predicates = groups.map(({ thresholdMs, models }) => {
     const modelPredicate =
       models.length === 1
-        ? `blob2 = '${models[0]}'`
-        : `blob2 IN (${models.map(value => `'${value}'`).join(', ')})`;
-    return `(${modelPredicate} AND double1 > ${thresholdMs})`;
+        ? `${BLOB.resolvedModel} = '${models[0]}'`
+        : `${BLOB.resolvedModel} IN (${models.map(value => `'${value}'`).join(', ')})`;
+    return `(${modelPredicate} AND ${DOUBLE.ttfbMs} > ${thresholdMs})`;
   });
   const slowPredicate = predicates.length === 1 ? predicates[0] : `(${predicates.join(' OR ')})`;
 
   const sql = `
 		SELECT
-			blob1 AS provider,
-			blob2 AS model,
-			blob3 AS client_name,
+			${BLOB.provider} AS provider,
+			${BLOB.resolvedModel} AS model,
+			${BLOB.clientName} AS client_name,
 			SUM(_sample_interval * IF(${slowPredicate}, 1, 0)) AS weighted_slow,
 			SUM(_sample_interval) AS weighted_total
 		FROM o11y_api_metrics
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
-			AND blob4 = '0'
-			AND blob6 = '0'
+			AND ${BLOB.isError} = '0'
+			AND ${BLOB.userByok} = '0'
 			${modelFilter}
 		GROUP BY provider, model, client_name
 		HAVING weighted_total >= ${minRequests}
@@ -330,7 +335,7 @@ export type TtfbBaselineRow = {
 /**
  * Query p50/p95/p99 TTFB baselines and request count for a model over the last 3 days.
  * Uses quantileExactWeighted for correct results under AE sampling.
- * Only considers successful requests (blob4 = '0').
+ * Only considers successful requests (isError = '0').
  */
 export async function queryTtfbBaseline(
   model: string,
@@ -340,12 +345,12 @@ export async function queryTtfbBaseline(
   const modelValue = escapeSqlString(parseModelId(model));
   const sql = `
 		SELECT
-			quantileExactWeighted(0.50)(double1, _sample_interval) AS p50_ttfb,
-			quantileExactWeighted(0.95)(double1, _sample_interval) AS p95_ttfb,
-			quantileExactWeighted(0.99)(double1, _sample_interval) AS p99_ttfb,
+			quantileExactWeighted(0.50)(${DOUBLE.ttfbMs}, _sample_interval) AS p50_ttfb,
+			quantileExactWeighted(0.95)(${DOUBLE.ttfbMs}, _sample_interval) AS p95_ttfb,
+			quantileExactWeighted(0.99)(${DOUBLE.ttfbMs}, _sample_interval) AS p99_ttfb,
 			SUM(_sample_interval) AS weighted_total
 		FROM o11y_api_metrics
-		WHERE blob2 = '${modelValue}' AND blob4 = '0'
+		WHERE ${BLOB.resolvedModel} = '${modelValue}' AND ${BLOB.isError} = '0'
 			AND timestamp > NOW() - INTERVAL '3' DAY
 		FORMAT JSON
 	`;

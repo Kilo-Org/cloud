@@ -28,8 +28,11 @@ function hostnameOf(urlStr: string): string | null {
 }
 
 function isGitLabHost(host: string, gitlabInstanceUrl?: string): boolean {
-  if (host === 'gitlab.com') return true;
-  if (gitlabInstanceUrl && hostnameOf(gitlabInstanceUrl) === host) return true;
+  const normalizedHost = host.toLowerCase();
+  if (normalizedHost === 'gitlab.com') return true;
+  if (gitlabInstanceUrl && hostnameOf(gitlabInstanceUrl)?.toLowerCase() === normalizedHost) {
+    return true;
+  }
   return false;
 }
 
@@ -86,8 +89,9 @@ export function sanitizeGitUrl(url: string): string {
  * `repo` set to the final path segment.
  */
 export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoordinates | null {
-  // Normalize: strip trailing .git and embedded credentials (e.g. https://token@github.com/...)
-  const withoutGitSuffix = gitUrl.endsWith('.git') ? gitUrl.slice(0, -4) : gitUrl;
+  // Normalize: strip trailing .git (case-insensitively) and strip embedded
+  // credentials from HTTP(S) URLs.
+  const withoutGitSuffix = /\.git$/i.test(gitUrl) ? gitUrl.slice(0, -4) : gitUrl;
   const url = stripEmbeddedCredentials(withoutGitSuffix);
 
   const httpsMatch = url.match(/^https?:\/\/([^/]+)\/(.+)/);
@@ -112,10 +116,10 @@ export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoo
  */
 export function parseGitHubOwnerRepo(url: string): { owner: string; repo: string } | null {
   const sshMatch = url.match(/^git@([^:]+):(.+)$/);
-  let host: string;
+  let rawHost: string;
   let path: string;
   if (sshMatch) {
-    host = sshMatch[1].toLowerCase();
+    rawHost = sshMatch[1];
     path = sshMatch[2];
   } else {
     let parsed: URL;
@@ -127,9 +131,11 @@ export function parseGitHubOwnerRepo(url: string): { owner: string; repo: string
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
       return null;
     }
-    host = parsed.hostname.toLowerCase();
+    rawHost = parsed.hostname;
     path = parsed.pathname.replace(/^\/+/, '');
   }
+
+  const host = rawHost.toLowerCase();
 
   if (host !== 'github.com' && host !== 'www.github.com') {
     return null;
@@ -179,7 +185,8 @@ function coordinatesFromHostAndPath(
   fullPath: string,
   gitlabInstanceUrl?: string
 ): RepoCoordinates | null {
-  if (host === 'github.com') {
+  const normalizedHost = host.toLowerCase();
+  if (normalizedHost === 'github.com') {
     // GitHub clone URLs always have exactly two segments (owner/repo).
     const parts = fullPath.split('/');
     if (parts.length >= 2) {
@@ -188,7 +195,7 @@ function coordinatesFromHostAndPath(
     return null;
   }
 
-  if (isGitLabHost(host, gitlabInstanceUrl)) {
+  if (isGitLabHost(normalizedHost, gitlabInstanceUrl)) {
     // GitLab supports subgroups; owner is everything except the last segment.
     const lastSlash = fullPath.lastIndexOf('/');
     if (lastSlash > 0) {
@@ -273,6 +280,6 @@ export function canonicalGitLabCloneUrl(url: string): string | null {
   const pathname = parsed.pathname.replace(/\/+$/, '');
   if (pathname === '') return null;
 
-  const path = pathname.endsWith('.git') ? pathname : `${pathname}.git`;
+  const path = `${pathname.replace(/\.git$/i, '')}.git`;
   return `${parsed.protocol}//${parsed.host.toLowerCase()}${path}`;
 }

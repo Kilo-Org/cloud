@@ -4974,7 +4974,8 @@
       "unassignedMember": "دیاری نەکراو",
       "page": "پەڕە {{page}} · تا ١٠٠ ڕیز",
       "previous": "پێشوو",
-      "next": "دواتر"
+      "next": "دواتر",
+      "selectOneOrg": "ڕێکخراوێک هەڵبژێرە بۆ پشکنینی تێچووەکانی ژمارەکردنەکەی."
     },
     "filters": {
       "title": "فلتەرکردنی بەکارهێنان",
@@ -5013,6 +5014,15 @@
       "csvCost": "تێچوو (USD)",
       "rowSummary": "{{requests}} داواکاری · {{tokens}}",
       "emptyTitle": "هیچ داتای بەکارهێنان نییە"
+    },
+    "scope": {
+      "title": "بوار",
+      "allUsage": "هەموو بەکارهێنان",
+      "myUsage": "بەکارهێنانی من",
+      "allOrganizations": "هەموو ڕێکخراوەکان",
+      "myUsageNotice": "تۆ بەکارهێنانی من لە {{organization}} دەبینیت.",
+      "thisOrganization": "ئەم ڕێکخراوە",
+      "viewOrgWide": "بینینی بەکارهێنانی سەرانسەری ڕێکخراو"
     }
   },
   "integrations": {

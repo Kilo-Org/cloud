@@ -4974,7 +4974,8 @@
       "unassignedMember": "અસાઇન ન કરેલ",
       "page": "પૃષ્ઠ {{page}} · વધુમાં વધુ 100 પંક્તિઓ",
       "previous": "પાછલું",
-      "next": "આગલું"
+      "next": "આગલું",
+      "selectOneOrg": "તેના કમ્પ્યુટ શુલ્ક જોવા માટે એક સંસ્થા પસંદ કરો."
     },
     "filters": {
       "title": "વપરાશ ફિલ્ટર કરો",
@@ -5013,6 +5014,15 @@
       "csvCost": "ખર્ચ (USD)",
       "rowSummary": "{{requests}} વિનંતીઓ · {{tokens}}",
       "emptyTitle": "કોઈ વપરાશ ડેટા નથી"
+    },
+    "scope": {
+      "title": "વ્યાપ",
+      "allUsage": "બધો વપરાશ",
+      "myUsage": "મારો વપરાશ",
+      "allOrganizations": "બધી સંસ્થાઓ",
+      "myUsageNotice": "તમે {{organization}} માં મારો વપરાશ જોઈ રહ્યા છો.",
+      "thisOrganization": "આ સંસ્થા",
+      "viewOrgWide": "સંસ્થા-વ્યાપી વપરાશ જુઓ"
     }
   },
   "integrations": {

@@ -13,6 +13,7 @@ import {
   CLASSIFIED_KEYS,
   LOGPUSH_EXCEPTIONS,
   type WorkerConfig,
+  auditRelayOidcProblems,
   deployConfigEntries,
   deployedWorkerConfigPaths,
   internalWorkerProblems,
@@ -151,6 +152,10 @@ describe('repository Worker configs', () => {
 
   it('set every var STS reads in each STS deployment, with the issuer verifiers expect', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
+  });
+
+  it('keeps the audit relay OIDC audience in sync with its Infisical runtime vars', () => {
+    expect(auditRelayOidcProblems(repoConfigs())).toEqual([]);
   });
 
   it('routes production STS GitHub App calls through the GitHub relay and keeps local direct', () => {
@@ -1298,6 +1303,91 @@ describe('worker config rules', () => {
       env: { local: { services: [stsBinding('sts-local')] } },
     });
     expect(problemsOf(withoutCrons)).toEqual([]);
+  });
+});
+
+describe('audit relay OIDC audience', () => {
+  const PATH = 'services/audit-relay/wrangler.jsonc';
+  const URL = 'https://eu.infisical.example';
+  const IDENTITY = '00000000-0000-4000-8000-000000000001';
+  const AUDIENCE = `${URL}/identities/${IDENTITY}`;
+  const vars = {
+    INFISICAL_AUDIT_URL: URL,
+    INFISICAL_AUDIT_IDENTITY_ID: IDENTITY,
+  };
+  const oidc = (audience = AUDIENCE) => [{ binding: 'INFISICAL_AUDIT_OIDC', audience }];
+  const relay = (extra: Record<string, unknown> = {}) =>
+    parseWorkerConfig(PATH, { name: 'audit-relay', vars, oidc_tokens: oidc(), ...extra });
+
+  it('accepts a matching audience and strips trailing slashes from the base URL', () => {
+    expect(auditRelayOidcProblems([relay()])).toEqual([]);
+    expect(
+      auditRelayOidcProblems([relay({ vars: { ...vars, INFISICAL_AUDIT_URL: `${URL}///` } })])
+    ).toEqual([]);
+  });
+
+  it('rejects a stale identity ID or base URL in the OIDC audience', () => {
+    expect(
+      auditRelayOidcProblems([
+        relay({
+          oidc_tokens: oidc(`${URL}/identities/00000000-0000-4000-8000-000000000002`),
+        }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_OIDC audience is ${URL}/identities/00000000-0000-4000-8000-000000000002, expected ${AUDIENCE}`,
+    ]);
+    expect(
+      auditRelayOidcProblems([
+        relay({ oidc_tokens: oidc(`https://old.infisical.example/identities/${IDENTITY}`) }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_OIDC audience is https://old.infisical.example/identities/${IDENTITY}, expected ${AUDIENCE}`,
+    ]);
+  });
+
+  it('requires exactly one INFISICAL_AUDIT_OIDC binding', () => {
+    expect(auditRelayOidcProblems([relay({ oidc_tokens: [] })])).toEqual([
+      `${PATH} (top level): expected exactly one oidc_tokens entry with binding INFISICAL_AUDIT_OIDC, found 0`,
+    ]);
+    expect(
+      auditRelayOidcProblems([
+        relay({
+          oidc_tokens: [...oidc(), { binding: 'INFISICAL_AUDIT_OIDC', audience: AUDIENCE }],
+        }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): expected exactly one oidc_tokens entry with binding INFISICAL_AUDIT_OIDC, found 2`,
+    ]);
+  });
+
+  it('rejects missing, non-string or blank runtime vars', () => {
+    expect(auditRelayOidcProblems([relay({ vars: {} })])).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_URL must be a non-empty string`,
+      `${PATH} (top level): INFISICAL_AUDIT_IDENTITY_ID must be a non-empty string`,
+    ]);
+    expect(
+      auditRelayOidcProblems([
+        relay({ vars: { INFISICAL_AUDIT_URL: '   ', INFISICAL_AUDIT_IDENTITY_ID: 42 } }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_URL must be a non-empty string`,
+      `${PATH} (top level): INFISICAL_AUDIT_IDENTITY_ID must be a non-empty string`,
+    ]);
+  });
+
+  it('checks only the top-level production block', () => {
+    expect(
+      auditRelayOidcProblems([
+        relay({
+          env: {
+            local: {
+              name: 'audit-relay-local',
+              vars: { INFISICAL_AUDIT_URL: 'https://old.infisical.example' },
+            },
+          },
+        }),
+      ])
+    ).toEqual([]);
   });
 });
 

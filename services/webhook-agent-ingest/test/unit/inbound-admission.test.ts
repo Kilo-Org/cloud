@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { inbound } from '../../src/routes/inbound';
+import type { CaptureRequestResult } from '../../src/dos/TriggerDO';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import type { HonoContext } from '../../src/index';
 
@@ -16,10 +17,6 @@ function limiter(limit: number) {
   };
 }
 
-type CaptureResult =
-  | { success: true; requestId: string }
-  | { success: false; error: string; issues?: string[] };
-
 function harness({
   sender = 100,
   trigger = 100,
@@ -27,7 +24,7 @@ function harness({
 }: {
   sender?: number;
   trigger?: number;
-  captureResult?: CaptureResult;
+  captureResult?: CaptureRequestResult;
 } = {}) {
   const idFromName = vi.fn((name: string) => name);
   const getAuthConfig = vi.fn(async () => null);
@@ -75,10 +72,43 @@ describe('inbound webhook admission', () => {
     expect(captureRequest).toHaveBeenCalledTimes(1);
   });
 
-  it('maps Unauthorized from captureRequest to 401', async () => {
-    const { post } = harness({ captureResult: { success: false, error: 'Unauthorized' } });
+  it.each([
+    ['Unauthorized', 401],
+    ['Trigger not configured or inactive', 404],
+    ['Too many in-flight requests', 429],
+    ['Payload too large', 413],
+    ['Failed to queue request for processing', 500],
+    ['Invalid Idempotency-Key header', 400],
+  ] as const)('maps %s from captureRequest to %i', async (error, status) => {
+    const { post } = harness({ captureResult: { success: false, error } });
 
-    expect((await post('user/user-1/trigger-1')).status).toBe(401);
+    expect((await post('user/user-1/trigger-1')).status).toBe(status);
+  });
+
+  it('maps Body validation failed from captureRequest to 400 with issues', async () => {
+    const { post } = harness({
+      captureResult: {
+        success: false,
+        error: 'Body validation failed',
+        issues: [{ path: '/name', message: 'Required' }],
+      },
+    });
+
+    const response = await post('user/user-1/trigger-1');
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'Body validation failed',
+      issues: [{ path: '/name', message: 'Required' }],
+    });
+  });
+
+  it('answers 200 with skipped for RUN_IN_PROGRESS', async () => {
+    const { post } = harness({ captureResult: { success: false, error: 'RUN_IN_PROGRESS' } });
+
+    const response = await post('user/user-1/trigger-1');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true, data: { skipped: true } });
   });
 
   it('accepts UUID and encoded OAuth owners', async () => {

@@ -228,6 +228,7 @@ describe('scheduled sync dispatch', () => {
       expect.objectContaining({
         trigger: 'scheduled',
         owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+        budgetMs: 120_000,
       })
     );
     expect(ack).toHaveBeenCalledTimes(1);
@@ -453,6 +454,7 @@ describe('manual sync dispatch', () => {
         trigger: 'manual',
         actor: { id: 'user-123', email: 'owner@example.com', name: 'Owner Example' },
         repoFullName: 'kilo/repo',
+        budgetMs: undefined,
       })
     );
     expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(

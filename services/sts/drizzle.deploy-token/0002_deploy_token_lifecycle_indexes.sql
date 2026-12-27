@@ -1,0 +1,7 @@
+CREATE INDEX IF NOT EXISTS `deploy_token_workload_state_expires` ON `deploy_token` (`workload`,`state`,`expires_at`);--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `deploy_token_active_expires` ON `deploy_token` (`expires_at`) WHERE "deploy_token"."state" = 'active' AND "deploy_token"."delete_cause" IS NULL;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `deploy_token_pending_expires` ON `deploy_token` (`expires_at`) WHERE "deploy_token"."state" = 'pending';--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `deploy_token_owed_deletion` ON `deploy_token` (`delete_retry_at`,`slot`) WHERE "deploy_token"."delete_cause" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `deploy_token_unchecked_window` ON `deploy_token` (`ended_at`,`expires_at`,`window_check_retry_at`) WHERE "deploy_token"."state" IN ('active', 'deleted') AND "deploy_token"."window_check" IS NULL;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `deploy_token_prunable_end` ON `deploy_token` (coalesce("ended_at", "expires_at")) WHERE "deploy_token"."delete_cause" IS NULL AND ("deploy_token"."state" = 'failed' OR ("deploy_token"."state" = 'deleted' AND "deploy_token"."window_check" IS NOT NULL));--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `deploy_token_outcome_unknown` ON `deploy_token` (`created_at`) WHERE "deploy_token"."state" = 'failed' AND "deploy_token"."token_id" IS NULL AND "deploy_token"."outcome_unknown" = 1;

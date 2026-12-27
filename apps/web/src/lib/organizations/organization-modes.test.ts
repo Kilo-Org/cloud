@@ -174,6 +174,19 @@ describe('updateOrganizationMode', () => {
     });
   });
 
+  test('should return null when a slug update conflicts with another mode', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Test Org', user.id);
+    await createOrganizationMode(organization.id, user.id, 'Code Mode', 'code');
+    const otherMode = await createOrganizationMode(organization.id, user.id, 'Other Mode', 'other');
+
+    const updatedMode = await updateOrganizationMode(organization.id, otherMode!.id, {
+      slug: 'code',
+    });
+
+    expect(updatedMode).toBeNull();
+  });
+
   test('should not update a mode through another organization', async () => {
     const user = await insertTestUser();
     const organization = await createOrganization('Test Org', user.id);

@@ -1,4 +1,9 @@
-import { createGitUrlMatcher } from './session-filters';
+import {
+  PAGE_SIZE,
+  createGitUrlMatcher,
+  sessionListLimitSchema,
+  sessionSearchLimitSchema,
+} from './session-filters';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 
 jest.mock('@/lib/integrations/platforms/github/normalize-git-url', () => ({
@@ -8,6 +13,17 @@ jest.mock('@/lib/integrations/platforms/github/normalize-git-url', () => ({
 }));
 
 const normalizeMock = jest.mocked(normalizeGitUrl);
+
+describe('session limit schemas', () => {
+  it.each([
+    ['list', sessionListLimitSchema],
+    ['search', sessionSearchLimitSchema],
+  ] as const)('rejects fractional %s limits', (_name, schema) => {
+    expect(schema.safeParse(1.5).success).toBe(false);
+    expect(schema.safeParse(10)).toEqual({ success: true, data: 10 });
+    expect(schema.parse(undefined)).toBe(PAGE_SIZE);
+  });
+});
 
 describe('createGitUrlMatcher', () => {
   beforeEach(() => {

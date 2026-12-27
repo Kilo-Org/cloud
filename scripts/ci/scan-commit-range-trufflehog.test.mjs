@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { load } from 'js-yaml';
+
 import {
   extractAddedDiffLines,
   parseNumstatZ,
@@ -117,6 +119,120 @@ test('scanCommitRange exits 0 without invoking trufflehog when base equals head'
     trufflehogBin: '/nonexistent/trufflehog',
   });
   assert.equal(rc, 0);
+});
+
+function runTrufflehogScanStep(t, { repo, resolvedBase, resolverExit = 0, eventBase, eventHead }) {
+  const workflow = load(
+    readFileSync(new URL('../../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
+  );
+  const step = workflow.jobs.trufflehog.steps.find(
+    item => item.name === 'Secret Scanning (commit range diff)'
+  );
+  assert.ok(step, 'trufflehog commit range step must exist');
+  assert.equal(step.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
+  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, '');
+  const root = mkdtempSync(join(tmpdir(), 'th-step-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const scanLog = join(root, 'scan.log');
+  writeFileSync(scanLog, '');
+  const fullLog = join(root, 'full.log');
+  writeFileSync(fullLog, '');
+  writeFileSync(
+    join(bin, 'node'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "scripts/ci/resolve-base-sha.mjs" ]; then',
+      '  printf \'%s\\n\' "$STUB_RESOLVED_BASE"',
+      '  exit "${STUB_RESOLVER_EXIT:-0}"',
+      'fi',
+      'printf \'%s\\n\' "$*" >> "$STUB_SCAN_LOG"',
+      'exit 0',
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, 'trufflehog'),
+    ['#!/bin/sh', 'printf \'%s\\n\' "$*" >> "$STUB_FULL_LOG"', 'exit 0', ''].join('\n'),
+    { mode: 0o755 }
+  );
+  const stepEnv = Object.fromEntries(
+    Object.entries(step.env ?? {}).map(([key, value]) => [
+      key,
+      String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+    ])
+  );
+  execFileSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...stepEnv,
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: eventBase,
+      MERGE_GROUP_HEAD_SHA: eventHead,
+      STUB_RESOLVED_BASE: resolvedBase,
+      STUB_RESOLVER_EXIT: String(resolverExit),
+      STUB_SCAN_LOG: scanLog,
+      STUB_FULL_LOG: fullLog,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+  });
+  return {
+    scan: readFileSync(scanLog, 'utf8').trim(),
+    full: readFileSync(fullLog, 'utf8').trim(),
+  };
+}
+
+test('the trufflehog merge group step scans from the resolved cumulative base', t => {
+  const repo = makeRepo(t);
+  const main = commitFile(repo, 'a.txt', 'base\n', 'main tip');
+  const eventBase = commitFile(repo, 'b.txt', 'entry 1\n', 'entry 1');
+  const eventHead = commitFile(repo, 'c.txt', 'entry 2\n', 'entry 2');
+  const result = runTrufflehogScanStep(t, {
+    repo,
+    resolvedBase: main,
+    eventBase,
+    eventHead,
+  });
+  assert.match(
+    result.scan,
+    new RegExp(`^scripts/ci/scan-commit-range-trufflehog\\.mjs --base ${main} `)
+  );
+  assert.equal(result.full, '');
+});
+
+test('the trufflehog merge group step scans full history when the base is unresolved', t => {
+  const repo = makeRepo(t);
+  commitFile(repo, 'a.txt', 'base\n', 'main tip');
+  const eventBase = commitFile(repo, 'b.txt', 'entry 1\n', 'entry 1');
+  const eventHead = commitFile(repo, 'c.txt', 'entry 2\n', 'entry 2');
+  const result = runTrufflehogScanStep(t, {
+    repo,
+    resolvedBase: '',
+    eventBase,
+    eventHead,
+  });
+  assert.equal(result.scan, '');
+  assert.match(result.full, /^git file:\/\/\. /);
+});
+
+test('the trufflehog merge group step scans full history when the resolver exits nonzero', t => {
+  const repo = makeRepo(t);
+  commitFile(repo, 'a.txt', 'base\n', 'main tip');
+  const eventBase = commitFile(repo, 'b.txt', 'entry 1\n', 'entry 1');
+  const eventHead = commitFile(repo, 'c.txt', 'entry 2\n', 'entry 2');
+  const result = runTrufflehogScanStep(t, {
+    repo,
+    resolvedBase: 'a'.repeat(40),
+    resolverExit: 1,
+    eventBase,
+    eventHead,
+  });
+  assert.equal(result.scan, '');
+  assert.match(result.full, /^git file:\/\/\. /);
 });
 
 /** Main moved on and was merged into the branch, so a depth of 2 cuts off the branch commit. */

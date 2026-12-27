@@ -19,7 +19,6 @@ import {
   transitionSecurityAgentCommandWithCurrentState,
   type CreateSecurityAgentCommandInput,
   type SecurityAgentCommand,
-  type SecurityAgentCommandOwner,
   type SecurityAgentCommandTransitionOutcome,
 } from '@kilocode/db';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
@@ -31,7 +30,13 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { SecurityAgentConfigSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  SecurityAgentConfigSchema,
+  SecurityReviewOwnerSchema,
+  isOrgSecurityOwner,
+  isUserSecurityOwner,
+  toSecurityAgentCommandOwner,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
@@ -47,15 +52,6 @@ import { redactedRepoRef } from './log-redaction.js';
 
 type SecurityCommandLedgerIntent = Extract<SecurityLedgerIntent, 'manual_sync' | 'dismiss_finding'>;
 
-const SecuritySyncOwnerSchema = z
-  .object({
-    organizationId: z.string().uuid().optional(),
-    userId: z.string().min(1).optional(),
-  })
-  .refine(value => Boolean(value.organizationId) !== Boolean(value.userId), {
-    message: 'exactly one of owner.organizationId or owner.userId is required',
-  });
-
 const SecuritySyncActorSchema = z.object({
   id: z.string().min(1),
   email: z.string().email().nullable().optional(),
@@ -69,7 +65,7 @@ const SecuritySyncMessageSchema = z
     runId: z.string().uuid(),
     messageId: z.string().min(1),
     trigger: z.enum(['scheduled', 'manual']),
-    owner: SecuritySyncOwnerSchema,
+    owner: SecurityReviewOwnerSchema,
     ownerKey: z.string().min(1),
     chunkIndex: z.number().int().nonnegative(),
     chunkCount: z.number().int().positive(),
@@ -84,7 +80,7 @@ const SecuritySyncMessageSchema = z
 
 const ManualSecuritySyncCommandSchema = z.object({
   schemaVersion: z.literal(1),
-  owner: SecuritySyncOwnerSchema,
+  owner: SecurityReviewOwnerSchema,
   actor: SecuritySyncActorSchema,
   origin: z.enum(['manual', 'dashboard_refresh', 'enable_initial_sync']).default('manual'),
   repoFullName: z.string().min(1).optional(),
@@ -96,7 +92,7 @@ const DependabotDismissReasonSchema = z.enum(SECURITY_DISMISSAL_REASONS);
 
 const ManualFindingDismissalCommandSchema = z.object({
   schemaVersion: z.literal(1),
-  owner: SecuritySyncOwnerSchema,
+  owner: SecurityReviewOwnerSchema,
   actor: SecuritySyncActorSchema,
   findingId: z.string().uuid(),
   installationId: z.string().min(1),
@@ -195,14 +191,8 @@ const SECURITY_SYNC_RESULT_MESSAGES: Record<string, string> = {
 };
 
 function createOwnerKey(owner: SecuritySyncMessage['owner']): SecurityNotificationOwnerKey {
-  if (owner.organizationId) return organizationNotificationOwnerKey(owner.organizationId);
-  if (owner.userId) return userNotificationOwnerKey(owner.userId);
-  throw new Error('owner.organizationId or owner.userId is required');
-}
-
-function toCommandOwner(owner: SecuritySyncMessage['owner']): SecurityAgentCommandOwner {
-  if (owner.organizationId) return { type: 'org', id: owner.organizationId };
-  if (owner.userId) return { type: 'user', id: owner.userId };
+  if (isOrgSecurityOwner(owner)) return organizationNotificationOwnerKey(owner.organizationId);
+  if (isUserSecurityOwner(owner)) return userNotificationOwnerKey(owner.userId);
   throw new Error('owner.organizationId or owner.userId is required');
 }
 
@@ -330,7 +320,7 @@ async function enqueueManualSyncCommand(
     create: {
       commandType: 'sync',
       origin: command.origin,
-      owner: toCommandOwner(command.owner),
+      owner: toSecurityAgentCommandOwner(command.owner),
       repoFullName: command.repoFullName,
     },
     runId,
@@ -351,7 +341,7 @@ async function enqueueDismissFindingCommand(
     create: {
       commandType: 'dismiss_finding',
       origin: 'manual',
-      owner: toCommandOwner(command.owner),
+      owner: toSecurityAgentCommandOwner(command.owner),
       findingId: command.findingId,
     },
     runId,

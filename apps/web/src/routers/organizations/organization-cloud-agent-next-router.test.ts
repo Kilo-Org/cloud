@@ -157,6 +157,23 @@ const mockDeleteWorkspaceArtifact = jest.fn<CloudAgentNextClient['deleteWorkspac
 const mockCreateTerminal = jest.fn<CloudAgentNextClient['createTerminal']>();
 const mockCloseTerminal = jest.fn<CloudAgentNextClient['closeTerminal']>();
 const mockInterruptSession = jest.fn<CloudAgentNextClient['interruptSession']>();
+const mockListHostedWorkspaces = jest.fn<CloudAgentNextClient['listHostedWorkspaces']>();
+const mockListHostedWorkspaceRepositories =
+  jest.fn<CloudAgentNextClient['listHostedWorkspaceRepositories']>();
+const mockGetHostedWorkspace = jest.fn<CloudAgentNextClient['getHostedWorkspace']>();
+const mockGetHostedWorkspaceStatus = jest.fn<CloudAgentNextClient['getHostedWorkspaceStatus']>();
+const mockGetHostedWorkspaceChanges = jest.fn<CloudAgentNextClient['getHostedWorkspaceChanges']>();
+const mockRefreshHostedWorkspaceChanges =
+  jest.fn<CloudAgentNextClient['refreshHostedWorkspaceChanges']>();
+const mockGetHostedWorkspaceChangeFile =
+  jest.fn<CloudAgentNextClient['getHostedWorkspaceChangeFile']>();
+const mockGetHostedWorkspacePullRequest =
+  jest.fn<CloudAgentNextClient['getHostedWorkspacePullRequest']>();
+const mockRefreshHostedWorkspacePullRequest =
+  jest.fn<CloudAgentNextClient['refreshHostedWorkspacePullRequest']>();
+const mockGetHostedWorkspacePullRequestFile =
+  jest.fn<CloudAgentNextClient['getHostedWorkspacePullRequestFile']>();
+const mockListHostedSessions = jest.fn<CloudAgentNextClient['listHostedSessions']>();
 const mockCreateCloudAgentNextClient = jest.fn((_authToken: string, _options?: unknown) => ({
   interruptSession: mockInterruptSession,
   getSandboxSelectionOptions: mockGetSandboxSelectionOptions,
@@ -184,6 +201,17 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string, _options?: u
   deleteWorkspaceArtifact: mockDeleteWorkspaceArtifact,
   createTerminal: mockCreateTerminal,
   closeTerminal: mockCloseTerminal,
+  listHostedWorkspaces: mockListHostedWorkspaces,
+  listHostedWorkspaceRepositories: mockListHostedWorkspaceRepositories,
+  getHostedWorkspace: mockGetHostedWorkspace,
+  getHostedWorkspaceStatus: mockGetHostedWorkspaceStatus,
+  getHostedWorkspaceChanges: mockGetHostedWorkspaceChanges,
+  refreshHostedWorkspaceChanges: mockRefreshHostedWorkspaceChanges,
+  getHostedWorkspaceChangeFile: mockGetHostedWorkspaceChangeFile,
+  getHostedWorkspacePullRequest: mockGetHostedWorkspacePullRequest,
+  refreshHostedWorkspacePullRequest: mockRefreshHostedWorkspacePullRequest,
+  getHostedWorkspacePullRequestFile: mockGetHostedWorkspacePullRequestFile,
+  listHostedSessions: mockListHostedSessions,
 }));
 
 const mockCreateCloudAgentNextClientForModel = jest.fn(
@@ -621,6 +649,51 @@ let createCaller: (
     cloudAgentSessionId: string;
     ptyId: string;
   }) => Promise<unknown>;
+  listHostedWorkspaces: (
+    input: Parameters<CloudAgentNextClient['listHostedWorkspaces']>[0] & { organizationId: string }
+  ) => ReturnType<CloudAgentNextClient['listHostedWorkspaces']>;
+  listHostedWorkspaceRepositories: CloudAgentNextClient['listHostedWorkspaceRepositories'];
+  getHostedWorkspace: (
+    input: Parameters<CloudAgentNextClient['getHostedWorkspace']>[0] & { organizationId: string }
+  ) => ReturnType<CloudAgentNextClient['getHostedWorkspace']>;
+  getHostedWorkspaceStatus: (
+    input: Parameters<CloudAgentNextClient['getHostedWorkspaceStatus']>[0] & {
+      organizationId: string;
+    }
+  ) => ReturnType<CloudAgentNextClient['getHostedWorkspaceStatus']>;
+  getHostedWorkspaceChanges: (
+    input: Parameters<CloudAgentNextClient['getHostedWorkspaceChanges']>[0] & {
+      organizationId: string;
+    }
+  ) => ReturnType<CloudAgentNextClient['getHostedWorkspaceChanges']>;
+  refreshHostedWorkspaceChanges: (
+    input: Parameters<CloudAgentNextClient['refreshHostedWorkspaceChanges']>[0] & {
+      organizationId: string;
+    }
+  ) => ReturnType<CloudAgentNextClient['refreshHostedWorkspaceChanges']>;
+  getHostedWorkspaceChangeFile: (
+    input: Parameters<CloudAgentNextClient['getHostedWorkspaceChangeFile']>[0] & {
+      organizationId: string;
+    }
+  ) => ReturnType<CloudAgentNextClient['getHostedWorkspaceChangeFile']>;
+  getHostedWorkspacePullRequest: (
+    input: Parameters<CloudAgentNextClient['getHostedWorkspacePullRequest']>[0] & {
+      organizationId: string;
+    }
+  ) => ReturnType<CloudAgentNextClient['getHostedWorkspacePullRequest']>;
+  refreshHostedWorkspacePullRequest: (
+    input: Parameters<CloudAgentNextClient['refreshHostedWorkspacePullRequest']>[0] & {
+      organizationId: string;
+    }
+  ) => ReturnType<CloudAgentNextClient['refreshHostedWorkspacePullRequest']>;
+  getHostedWorkspacePullRequestFile: (
+    input: Parameters<CloudAgentNextClient['getHostedWorkspacePullRequestFile']>[0] & {
+      organizationId: string;
+    }
+  ) => ReturnType<CloudAgentNextClient['getHostedWorkspacePullRequestFile']>;
+  listHostedSessions: (
+    input: Parameters<CloudAgentNextClient['listHostedSessions']>[0] & { organizationId: string }
+  ) => ReturnType<CloudAgentNextClient['listHostedSessions']>;
 };
 
 let createMountedCaller: (ctx: {
@@ -4665,5 +4738,235 @@ describe('organizationCloudAgentNextRouter.deleteWorkspaceArtifact', () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
+  const user = { id: 'oauth/org-hosted-owner', is_admin: false } as User;
+  const workspaceId = 'worktree_00000000-0000-4000-8000-000000000003' as const;
+  const notCapturedChanges = {
+    status: 'not_captured' as const,
+    workspaceId,
+    revision: null,
+    capturedAt: null,
+    truncated: false,
+    comparisons: null,
+  };
+  const notGithubPullRequest = {
+    status: 'not_github' as const,
+    workspaceId,
+    reason: null,
+    pullRequest: null,
+    truncated: false,
+    files: [],
+  };
+  const hostedStatus = {
+    workspaceId,
+    userId: user.id,
+    organizationId: ORGANIZATION_ID,
+    deletionState: 'active' as const,
+    observedAt: 1,
+    compute: {
+      status: 'unknown' as const,
+      detailCode: 'status_unavailable' as const,
+      provider: 'Unknown' as const,
+      observedAt: 1,
+      estimatedSleepAt: null,
+    },
+    activity: { activeSessionCount: 0, hasActiveTurn: false },
+    wakeOnInput: { available: true, blockedReason: null },
+    billing: {
+      payer: null,
+      actor: null,
+      onBehalfOf: null,
+      sku: null,
+      blocked: null,
+      enforcementRequested: false,
+      intervalStartedAt: null,
+      rate: null,
+    },
+    deletion: {
+      started: false,
+      completed: false,
+      startedAt: null,
+      phase: 'not_started' as const,
+      sessionCount: 0,
+      runtimeLocationCount: 0,
+      completedRuntimeLocationCount: 0,
+      remainingRuntimeLocationCount: 0,
+      deletedSessionIds: [],
+    },
+  };
+
+  function workerError(code: string, httpStatus: number, message: string) {
+    return new TRPCClientError(message, {
+      result: { error: { message, code: -32603, data: { code, httpStatus } } },
+    });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
+    mockRequireActiveSubscription.mockReset();
+    mockCreateControlTokenForRequest.mockReset().mockResolvedValue({ token: 'org-token' });
+    mockListHostedWorkspaces.mockReset().mockResolvedValue({ items: [], nextCursor: null });
+    mockListHostedWorkspaceRepositories.mockReset().mockResolvedValue({
+      hostedAdditionalRepositoriesVersion: 1,
+      repositories: [],
+    });
+    mockGetHostedWorkspace.mockReset().mockResolvedValue(null);
+    mockGetHostedWorkspaceStatus.mockReset().mockResolvedValue(hostedStatus);
+    mockGetHostedWorkspaceChanges.mockReset().mockResolvedValue(notCapturedChanges);
+    mockRefreshHostedWorkspaceChanges.mockReset().mockResolvedValue({
+      status: 'failed',
+      changes: notCapturedChanges,
+    });
+    mockGetHostedWorkspacePullRequest.mockReset().mockResolvedValue(notGithubPullRequest);
+    mockRefreshHostedWorkspacePullRequest.mockReset().mockResolvedValue({
+      workspaceId,
+      pullRequest: null,
+      refresh: { status: 'no_pr', retryAt: null },
+    });
+    mockListHostedSessions.mockReset().mockResolvedValue({ items: [], nextCursor: null });
+  });
+
+  it('lists hosted workspaces for the organization with an org-bound control token', async () => {
+    const caller = createCaller({ user });
+
+    await expect(
+      caller.listHostedWorkspaces({ organizationId: ORGANIZATION_ID, limit: 25 })
+    ).resolves.toEqual({ items: [], nextCursor: null });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ organizationId: ORGANIZATION_ID })
+    );
+    expect(mockListHostedWorkspaces).toHaveBeenCalledWith({ limit: 25, sessionLimit: 10 });
+  });
+
+  it('lists organization hosted workspace repositories with organizationId', async () => {
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      integrationId: '00000000-0000-4000-8000-000000000001',
+      primaryRepo: 'Kilo-Org/cloud',
+      page: 2,
+    };
+    mockListHostedWorkspaceRepositories.mockResolvedValue({
+      hostedAdditionalRepositoriesVersion: 1,
+      repositories: [{ id: 1, fullName: 'Kilo-Org/cloud', private: true }],
+      nextPage: 3,
+    });
+
+    await expect(createCaller({ user }).listHostedWorkspaceRepositories(input)).resolves.toEqual({
+      hostedAdditionalRepositoriesVersion: 1,
+      repositories: [{ id: 1, fullName: 'Kilo-Org/cloud', private: true }],
+      nextPage: 3,
+    });
+    expect(mockListHostedWorkspaceRepositories).toHaveBeenCalledWith(input);
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ organizationId: ORGANIZATION_ID })
+    );
+  });
+
+  it('forwards organization scope to status and workspace-change reads', async () => {
+    const caller = createCaller({ user });
+
+    await expect(
+      caller.getHostedWorkspaceStatus({ organizationId: ORGANIZATION_ID, workspaceId })
+    ).resolves.toEqual(hostedStatus);
+    await expect(
+      caller.getHostedWorkspaceChanges({ organizationId: ORGANIZATION_ID, workspaceId })
+    ).resolves.toEqual(notCapturedChanges);
+    await expect(
+      caller.getHostedWorkspacePullRequest({ organizationId: ORGANIZATION_ID, workspaceId })
+    ).resolves.toEqual(notGithubPullRequest);
+
+    expect(mockGetHostedWorkspaceStatus).toHaveBeenCalledWith({
+      workspaceId,
+      kilocodeOrganizationId: ORGANIZATION_ID,
+    });
+    expect(mockGetHostedWorkspaceChanges).toHaveBeenCalledWith({
+      workspaceId,
+      kilocodeOrganizationId: ORGANIZATION_ID,
+    });
+    expect(mockGetHostedWorkspacePullRequest).toHaveBeenCalledWith({
+      workspaceId,
+      kilocodeOrganizationId: ORGANIZATION_ID,
+    });
+  });
+
+  it('uses the query guard for changes refresh and the mutation guard for PR refresh', async () => {
+    const caller = createCaller({ user });
+
+    await expect(
+      caller.refreshHostedWorkspaceChanges({ organizationId: ORGANIZATION_ID, workspaceId })
+    ).resolves.toEqual({ status: 'failed', changes: notCapturedChanges });
+    expect(mockRefreshHostedWorkspaceChanges).toHaveBeenCalledWith({
+      workspaceId,
+      kilocodeOrganizationId: ORGANIZATION_ID,
+    });
+    expect(mockRequireActiveSubscription).not.toHaveBeenCalled();
+
+    await expect(
+      caller.refreshHostedWorkspacePullRequest({ organizationId: ORGANIZATION_ID, workspaceId })
+    ).resolves.toEqual({
+      workspaceId,
+      pullRequest: null,
+      refresh: { status: 'no_pr', retryAt: null },
+    });
+    expect(mockRefreshHostedWorkspacePullRequest).toHaveBeenCalledWith({ workspaceId });
+    expect(mockRequireActiveSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a non-member before minting a token or calling the Worker', async () => {
+    mockEnsureOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization membership required' })
+    );
+
+    await expect(
+      createCaller({ user }).listHostedWorkspaces({ organizationId: ORGANIZATION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockListHostedWorkspaces).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['NOT_FOUND', 404, 'Workspace not found', 'NOT_FOUND', 'Workspace not found'],
+    ['FORBIDDEN', 403, 'Workspace access denied', 'FORBIDDEN', 'Workspace access denied'],
+    [
+      'SERVICE_UNAVAILABLE',
+      503,
+      'Hosted workspace unavailable',
+      'SERVICE_UNAVAILABLE',
+      'Hosted workspace data is temporarily unavailable. Try again.',
+    ],
+  ] as const)(
+    'propagates Worker %s errors from organization hosted reads',
+    async (_workerCode, httpStatus, workerMessage, code, message) => {
+      mockGetHostedWorkspace.mockRejectedValueOnce(
+        workerError(_workerCode, httpStatus, workerMessage)
+      );
+
+      await expect(
+        createCaller({ user }).getHostedWorkspace({ organizationId: ORGANIZATION_ID, workspaceId })
+      ).rejects.toMatchObject({ code, message });
+    }
+  );
+
+  it('keeps getHostedTurnResult personal-only and listHostedWorkspaceRepositories organization-only', async () => {
+    const { organizationCloudAgentNextRouter } =
+      await import('./organization-cloud-agent-next-router');
+    expect(organizationCloudAgentNextRouter._def.procedures).not.toHaveProperty(
+      'getHostedTurnResult'
+    );
+    expect(organizationCloudAgentNextRouter._def.procedures).toHaveProperty(
+      'listHostedWorkspaceRepositories'
+    );
   });
 });

@@ -124,6 +124,8 @@ jobs:
           GIT_LFS_SKIP_SMUDGE: '1'
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          MERGE_GROUP_FETCH_FILTER: ''
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
@@ -135,7 +137,7 @@ jobs:
               echo "Empty merge_group diff; nothing to scan."
               exit 0
             fi
-            base="$MERGE_GROUP_BASE_SHA"
+            base=$(node scripts/ci/resolve-base-sha.mjs) || base=""
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
             # On PR merge commits, scan the PR branch commits from merge-base to
             # HEAD^2 so TruffleHog's timestamp-ordered walker never truncates PR

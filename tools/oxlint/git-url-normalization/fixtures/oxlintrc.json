@@ -1,0 +1,8 @@
+{
+  "jsPlugins": [{ "name": "git-url-normalization", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "git-url-normalization/require-case-insensitive-git-suffix": "error",
+    "git-url-normalization/require-lowercase-git-host": "error"
+  }
+}

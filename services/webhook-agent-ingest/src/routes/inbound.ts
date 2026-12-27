@@ -9,6 +9,11 @@ import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { decodeUserIdFromPath } from '@kilocode/worker-utils/user-id-encoding';
+import { buildTriggerDOKey, getTriggerDOStub } from '../util/trigger-do';
+
+function assertNever(value: never): never {
+  throw new Error(`Unexpected captureRequest error: ${String(value)}`);
+}
 
 const RATE_LIMIT_PERIOD_SECONDS = 60;
 
@@ -21,7 +26,7 @@ inbound.all('/user/:userId/:triggerId', async c => {
   const { triggerId } = c.req.param();
   const userId = decodeUserIdFromPath(c.req.param('userId'));
   const namespace = `user/${userId}`;
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   return handleWebhookCapture(c, doKey, namespace, triggerId);
 });
@@ -29,7 +34,7 @@ inbound.all('/user/:userId/:triggerId', async c => {
 inbound.all('/org/:orgId/:triggerId', async c => {
   const { orgId, triggerId } = c.req.param();
   const namespace = `org/${orgId}`;
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   return handleWebhookCapture(c, doKey, namespace, triggerId);
 });
@@ -85,7 +90,7 @@ async function handleWebhookCapture(
 
   // Address the Durable Object only after the public request has passed every local check,
   // including the body bound. TriggerDO.captureRequest validates trigger state and webhook auth.
-  const stub = c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
+  const stub = getTriggerDOStub(c.env, doKey);
 
   const headers: Record<string, string> = {};
   c.req.raw.headers.forEach((value, key) => {
@@ -106,27 +111,36 @@ async function handleWebhookCapture(
       sourceIp: c.req.header('CF-Connecting-IP') ?? null,
     });
 
-    if (!result.success && result.error === 'RUN_IN_PROGRESS') {
-      // 2xx so senders do not retry a delivery that was deliberately skipped.
-      return c.json(
-        resSuccess({
-          skipped: true,
-          message: 'Webhook skipped because a previous run is still in progress',
-        })
-      );
-    }
-
     if (!result.success) {
-      if (result.error === 'Unauthorized') return c.json(resError('Unauthorized'), 401);
-      if (result.issues)
-        return c.json({ success: false, error: result.error, issues: result.issues }, 400);
-      if (result.error === 'Trigger not configured or inactive') {
-        return c.json(resError('Trigger not found'), 404);
+      switch (result.error) {
+        case 'RUN_IN_PROGRESS':
+          // 2xx so senders do not retry a delivery that was deliberately skipped.
+          return c.json(
+            resSuccess({
+              skipped: true,
+              message: 'Webhook skipped because a previous run is still in progress',
+            })
+          );
+        case 'Unauthorized':
+          return c.json(resError('Unauthorized'), 401);
+        case 'Trigger not configured or inactive':
+          return c.json(resError('Trigger not found'), 404);
+        case 'Too many in-flight requests':
+          return c.json(resError('Too many in-flight requests'), 429);
+        case 'Payload too large':
+          return c.json(resError('Payload too large'), 413);
+        case 'Failed to queue request for processing':
+          return c.json(resError(result.error), 500);
+        case 'Body validation failed':
+          if (result.issues) {
+            return c.json({ success: false, error: result.error, issues: result.issues }, 400);
+          }
+          return c.json(resError(result.error), 400);
+        case 'Invalid Idempotency-Key header':
+          return c.json(resError(result.error), 400);
+        default:
+          return assertNever(result.error);
       }
-      if (result.error === 'Too many in-flight requests') {
-        return c.json(resError('Too many in-flight requests'), 429);
-      }
-      return c.json(resError(result.error ?? 'Failed to capture request'), 400);
     }
 
     logger.info(result.deduplicated ? 'Webhook deduplicated' : 'Webhook captured', {
@@ -163,10 +177,6 @@ async function isRateLimited(env: Env, address: string, doKey: string): Promise<
   if (!sender.success) return true;
   const trigger = await env.INBOUND_TRIGGER_RATE_LIMITER.limit({ key: `${address}|${doKey}` });
   return !trigger.success;
-}
-
-function buildDOKey(namespace: string, triggerId: string): string {
-  return `${namespace}/${triggerId}`;
 }
 
 function isUnsupportedContentType(contentType: string): boolean {

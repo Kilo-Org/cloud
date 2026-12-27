@@ -34,6 +34,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const STATE_COOKIE_MAX_AGE_SECONDS = 15 * 60;
 const BASE_CONNECT_COOKIE_NAME = 'kilo-openai-connect';
+const SCOPED_CONNECT_COOKIE_HASH_LENGTH = 16;
+const CONNECT_STATE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 
 export const STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS = STATE_COOKIE_MAX_AGE_SECONDS;
 
@@ -200,22 +202,59 @@ export function resetOpenAiOidcDiscoveryCacheForTest(): void {
   remoteKeySets.clear();
 }
 
-export function openAiConnectCookieName(secure: boolean): string {
-  return secure ? `__Host-${BASE_CONNECT_COOKIE_NAME}` : BASE_CONNECT_COOKIE_NAME;
+export function openAiConnectCookieName(secure: boolean, state?: string | null): string {
+  const baseName = secure ? `__Host-${BASE_CONNECT_COOKIE_NAME}` : BASE_CONNECT_COOKIE_NAME;
+  if (state === undefined || state === null || state === '') return baseName;
+  const stateHash = createHash('sha256')
+    .update(state)
+    .digest('base64url')
+    .slice(0, SCOPED_CONNECT_COOKIE_HASH_LENGTH);
+  return `${baseName}-${stateHash}`;
 }
 
 export function openAiConnectCorrelationKey(state: string): string {
   return `openai-connect:${state}`;
 }
 
-export function readStandaloneOpenAiConnectCookie(
-  cookieHeader: string | null,
-  secure: boolean
-): string | null {
-  const values = cookieValues(cookieHeader, openAiConnectCookieName(secure));
+export type StandaloneOpenAiConnectCookieMatch = {
+  state: string;
+  cookieName: string;
+};
+
+function readSingleCookieState(cookieHeader: string | null, cookieName: string): string | null {
+  const values = cookieValues(cookieHeader, cookieName);
   if (values.length !== 1) return null;
   const value = values[0];
-  return /^[A-Za-z0-9_-]{32,128}$/.test(value) ? value : null;
+  return CONNECT_STATE_PATTERN.test(value) ? value : null;
+}
+
+export function findStandaloneOpenAiConnectCookie(
+  cookieHeader: string | null,
+  secure: boolean,
+  queryState: string | null
+): StandaloneOpenAiConnectCookieMatch | null {
+  if (queryState === null || queryState === '') return null;
+  const scopedName = openAiConnectCookieName(secure, queryState);
+  if (cookieValues(cookieHeader, scopedName).length > 0) {
+    const state = readSingleCookieState(cookieHeader, scopedName);
+    if (state === null || !constantTimeStringEqual(state, queryState)) return null;
+    return { state, cookieName: scopedName };
+  }
+  const legacyName = openAiConnectCookieName(secure);
+  const legacyState = readSingleCookieState(cookieHeader, legacyName);
+  if (legacyState === null || !constantTimeStringEqual(legacyState, queryState)) return null;
+  return { state: legacyState, cookieName: legacyName };
+}
+
+export function readStandaloneOpenAiConnectCookie(
+  cookieHeader: string | null,
+  secure: boolean,
+  queryState?: string | null
+): string | null {
+  if (queryState !== undefined) {
+    return findStandaloneOpenAiConnectCookie(cookieHeader, secure, queryState)?.state ?? null;
+  }
+  return readSingleCookieState(cookieHeader, openAiConnectCookieName(secure));
 }
 
 export function isMatchingStandaloneOpenAiConnectCallback(
@@ -223,14 +262,12 @@ export function isMatchingStandaloneOpenAiConnectCallback(
   queryState: string | null,
   secure: boolean
 ): boolean {
-  if (queryState === null) return false;
-  const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
-  return cookieState !== null && constantTimeStringEqual(cookieState, queryState);
+  return findStandaloneOpenAiConnectCookie(cookieHeader, secure, queryState) !== null;
 }
 
 export function setStandaloneOpenAiConnectCookie(state: string, secure: boolean): string {
   const parts = [
-    `${openAiConnectCookieName(secure)}=${state}`,
+    `${openAiConnectCookieName(secure, state)}=${state}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -240,9 +277,9 @@ export function setStandaloneOpenAiConnectCookie(state: string, secure: boolean)
   return parts.join('; ');
 }
 
-export function clearStandaloneOpenAiConnectCookie(secure: boolean): string {
+export function clearStandaloneOpenAiConnectCookie(secure: boolean, cookieName?: string): string {
   const parts = [
-    `${openAiConnectCookieName(secure)}=`,
+    `${cookieName ?? openAiConnectCookieName(secure)}=`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',

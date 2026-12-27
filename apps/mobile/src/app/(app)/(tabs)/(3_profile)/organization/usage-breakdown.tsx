@@ -10,12 +10,13 @@ import { useOrganizationScopedRoute } from '@/lib/hooks/use-organization-scoped-
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 
 export default function OrganizationUsageBreakdownRoute() {
-  const { range, dimension, filters } = useLocalSearchParams<{
+  const { range, dimension, filters, scope } = useLocalSearchParams<{
     range?: string | string[];
     dimension?: string | string[];
     filters?: string | string[];
+    scope?: string | string[];
   }>();
-  const parsed = parseUsageBreakdownQuery({ range, dimension, filters });
+  const parsed = parseUsageBreakdownQuery({ range, dimension, filters, scope });
   const { orgIdOverride, stale } = useOrganizationScopedRoute({
     path: ORGANIZATION_USAGE_BREAKDOWN_PATH,
     query: serializeUsageBreakdownQuery(parsed),

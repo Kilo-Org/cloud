@@ -232,6 +232,7 @@ import {
   CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
   cloudAgentEntryTicketScopeAndAudience,
   ticketMappingOfAudience,
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_TICKET_SCOPE_MAPPING,
@@ -3216,6 +3217,7 @@ describe('the native email start', () => {
 
   it('derives the native challenge lifetimes from the shared sign-in contracts', () => {
     expect(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS).toBe(600);
+    expect(UTS_DEVICE_CODE_LIFETIME_SECONDS).toBe(600);
     expect(UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS).toBe(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
     expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(
       UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS

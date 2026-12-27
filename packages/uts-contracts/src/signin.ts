@@ -142,6 +142,9 @@ export const UTS_PASSKEY_STEP_UP_CONTEXT_HEADER = 'X-UTS-Step-Up-Context';
 /** An email sign-in challenge's lifetime: its row, its cookie and its message text. */
 export const UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS = 600;
 
+/** An RFC 8628 device code's lifetime: its row, its check bound and its browser continuation. */
+export const UTS_DEVICE_CODE_LIFETIME_SECONDS = 600;
+
 /** RFC 8628 section 3.2. */
 export const DeviceAuthorizationResponseSchema = z.strictObject({
   device_code: z.string().min(1),

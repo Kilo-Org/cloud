@@ -2,6 +2,7 @@ import {
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
   UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
@@ -18,6 +19,7 @@ import { describe, expect, it } from 'vitest';
 import {
   authorizationCodes,
   browserSessions,
+  deviceCodes,
   emailCodes,
   oidcTrustPolicies,
   orgBotKeys,
@@ -28,9 +30,12 @@ import {
   webauthnChallenges,
 } from '../../src/db/tables';
 import { FIRST_PARTY_REFRESH_LIFETIMES } from '../../src/grants/refresh-lifetimes';
+import { newContinuation } from '../../src/signin/device/continuation';
+import { createDeviceCode } from '../../src/signin/device/store';
 import { flowCookie } from '../../src/signin/flows';
 import { createEmailChallenge } from '../../src/signin/native/email-challenge';
 import { startFlow } from '../../src/signin/providers/flow-store';
+import { signInScript } from '../../src/signin/script';
 
 const dialect = new PgDialect();
 
@@ -146,5 +151,49 @@ describe('lifetime bounds derive from shared contracts', () => {
     expect(statements[0]!.params).toContain(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS);
     expect(statements[1]!.sql).toContain('make_interval(secs => $');
     expect(statements[1]!.params).toContain(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+  });
+
+  it('derives the device-code lifetime bound, cookie, script TTL, and insert from the shared contract', async () => {
+    expect(checkSql(deviceCodes, 'device_codes_lifetime')).toContain(
+      clockBound(UTS_DEVICE_CODE_LIFETIME_SECONDS)
+    );
+    expect(newContinuation('BCDFGHJK').cookie).toContain(
+      `Max-Age=${UTS_DEVICE_CODE_LIFETIME_SECONDS};`
+    );
+    const script = await signInScript(new Request('https://uts.example/signin.js')).text();
+    expect(script).toContain(
+      `const DEVICE_CODE_LIFE_MS = ${UTS_DEVICE_CODE_LIFETIME_SECONDS * 1000};`
+    );
+
+    const statements: { sql: string; params: unknown[] }[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        const compiled = dialect.sqlToQuery(query as SQL);
+        statements.push(compiled);
+        if (compiled.sql.startsWith('insert into')) {
+          return { rows: [{ expires_at: new Date().toISOString(), poll_interval_seconds: 5 }] };
+        }
+        return { rows: [] };
+      },
+      $count: async () => 0,
+    };
+    await createDeviceCode(tx as unknown as Parameters<typeof createDeviceCode>[0], {
+      deviceCodeHash: new Uint8Array([1]),
+      userCodeHash: new Uint8Array([2]),
+      clientId: 'https://example.com/client',
+      scopes: ['openid'],
+      orgId: null,
+      network: {
+        userAgent: null,
+        clientIp: null,
+        asn: null,
+        country: null,
+        city: null,
+      },
+    });
+
+    expect(statements).toHaveLength(2);
+    expect(statements[1]!.sql).toContain('make_interval(secs => $');
+    expect(statements[1]!.params).toContain(UTS_DEVICE_CODE_LIFETIME_SECONDS);
   });
 });

@@ -7,6 +7,11 @@ import {
   type NormalizedClassifierInput,
   type RegionalClassifiers,
 } from '../index';
+import {
+  classifierPromptPrefix,
+  SYSTEM_PROMPT_PREFIX_MAX_LENGTH,
+  USER_PROMPT_PREFIX_MAX_LENGTH,
+} from './prompt-prefix';
 import { classifierTaxonomy } from './taxonomy';
 
 // OpenRouter serves System One models (TypeSafe Jev, Cloudflare Clef) at
@@ -73,9 +78,6 @@ export class ClassifierRunError extends Error {
     this.schemaIssueSummary = metadata.schemaIssueSummary ?? [];
   }
 }
-
-const SYSTEM_PROMPT_PREFIX_MAX_LENGTH = 200;
-const USER_PROMPT_PREFIX_MAX_LENGTH = 800;
 
 const CONTEXT = 'The state is a summary of one request that a user sent to a coding agent.';
 const PRECEDENCE =
@@ -172,16 +174,6 @@ const CLASSIFIER_QUESTIONS = {
     criteria: { true: richCriterion(toolsTrue), false: richCriterion(toolsFalse) },
   },
 } as const;
-
-function classifierPromptPrefix(
-  value: string | null | undefined,
-  maxLength: number
-): string | null {
-  if (value == null) return null;
-  const prefix = value.slice(0, maxLength);
-  const finalCodeUnit = prefix.charCodeAt(prefix.length - 1);
-  return finalCodeUnit >= 0xd800 && finalCodeUnit <= 0xdbff ? prefix.slice(0, -1) : prefix;
-}
 
 export function buildClassifierState(input: NormalizedClassifierInput) {
   return {

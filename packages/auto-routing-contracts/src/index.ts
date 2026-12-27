@@ -81,6 +81,11 @@ export {
 } from './preview-comparisons';
 
 export { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
+export {
+  classifierPromptPrefix,
+  SYSTEM_PROMPT_PREFIX_MAX_LENGTH,
+  USER_PROMPT_PREFIX_MAX_LENGTH,
+} from './classifier/prompt-prefix';
 
 // Shares the gateway's client header value cap so routing and gateway cannot drift.
 export const MAX_PARENT_SESSION_ID_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;

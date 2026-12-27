@@ -702,6 +702,7 @@ describe('prepareSession endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectControlPlaneSandboxMock.mockReset();
+    getSandboxAllocationCandidatesMock.mockResolvedValue({});
     generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
     createCliSessionMock.mockResolvedValue({ created: true });
     deleteCliSessionMock.mockResolvedValue({ deleted: true });
@@ -2485,6 +2486,96 @@ describe('start endpoint', () => {
 
     expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch initial admission for a pre-aborted start request', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const doStub = createMockDOStub();
+    const ctx = createInternalApiContext({ doStub });
+    ctx.request = new Request('https://example.com/trpc/start', {
+      headers: ctx.request.headers,
+      signal: abort.signal,
+    });
+
+    await expect(
+      appRouter.createCaller(ctx).start({
+        message: { prompt: 'Already cancelled before admission' },
+        agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+        repository: { type: 'github', repo: 'acme/repo' },
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
+
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled grouped admission and retains ownership after a late commit', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const dispatched = Promise.withResolvers<void>();
+      const hung = Promise.withResolvers<unknown>();
+      const createSessionWithInitialAdmission = vi.fn(() => {
+        dispatched.resolve();
+        return hung.promise;
+      });
+      const doStub = createMockDOStub({ createSessionWithInitialAdmission });
+      const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
+      let settled = false;
+      const outcome = caller
+        .start({
+          message: { prompt: 'Stalled admission' },
+          agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+          repository: { type: 'github', repo: 'acme/repo' },
+        })
+        .then(
+          value => {
+            settled = true;
+            return { status: 'fulfilled' as const, value };
+          },
+          error => {
+            settled = true;
+            return { status: 'rejected' as const, error };
+          }
+        );
+
+      await dispatched.promise;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).toBe(false);
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(outcome).resolves.toMatchObject({
+        status: 'rejected',
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Initial session admission could not be confirmed',
+          cause: expect.objectContaining({ retryable: false }),
+        },
+      });
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      hung.resolve({
+        success: true,
+        outcome: 'queued',
+        compatibilityDelivery: 'queued',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects callbackTarget options before session registration or queueing', async () => {

@@ -4163,8 +4163,15 @@
     {
       "idx": 594,
       "version": "7",
-      "when": 1798398130473,
-      "tag": "0594_drop_kfactory_admin_check",
+      "when": 1798250000000,
+      "tag": "0594_cli_sessions_user_created_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 595,
+      "version": "7",
+      "when": 1798402109215,
+      "tag": "0595_drop_kfactory_admin_check",
       "breakpoints": true
     }
   ]

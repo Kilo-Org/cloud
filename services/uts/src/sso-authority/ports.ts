@@ -1,3 +1,5 @@
+import { WORKER_ATTEMPT_TIMEOUT_MS } from '@kilocode/worker-utils/sts-sender';
+import { WEB_POST_DEFAULT_TIMEOUT_MS } from '../web-internal';
 import type {
   SsoEnforcement,
   UtsOrgServiceAccountCreateRequest,
@@ -20,10 +22,10 @@ export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolv
 
 /**
  * How long one live authority port call may run: a cold STS token mint bounded by its attempt
- * timeout (10 s) plus `postWeb`'s 8 s HTTP timeout. Callers that budget for an authority phase
- * count this whole bound, not only the Web request's timeout.
+ * timeout plus `postWeb`'s HTTP timeout. Callers that budget for an authority phase count this
+ * whole bound, not only the Web request's timeout.
  */
-export const AUTHORITY_CALL_DEADLINE_MS = 18_000;
+export const AUTHORITY_CALL_DEADLINE_MS = WORKER_ATTEMPT_TIMEOUT_MS + WEB_POST_DEFAULT_TIMEOUT_MS;
 
 /** The organizations a Web account acts in, as the consent picker needs them. */
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;

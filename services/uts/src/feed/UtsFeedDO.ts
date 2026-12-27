@@ -89,7 +89,7 @@ export const HEAD_BACKFILL_WAIT_MS = 600;
 export type FeedObjectHeadOptions = FeedHeadOptions & { deadlineAt?: number };
 
 /** The time to stop waiting for the startup backfill, ahead of the caller's deadline. */
-const HEAD_DEADLINE_MARGIN_MS = 50;
+export const HEAD_DEADLINE_MARGIN_MS = 100;
 
 /**
  * Total time a publish to a restarted object may spend authorizing and waiting for the backfill

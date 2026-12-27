@@ -29,10 +29,16 @@ import type { UtsFeedDO } from './UtsFeedDO';
 
 /**
  * Head object call budget ceiling, kept exported for existing callers and tests. It equals
- * `FEED_HEAD_TOTAL_CALL_DEADLINE_MS`, so the head object uses the total deadline directly and
- * preparation time is not re-granted as a fresh head call budget.
+ * `FEED_HEAD_TOTAL_CALL_DEADLINE_MS`, so preparation time is not re-granted as a fresh head call
+ * budget.
  */
 export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_350;
+
+/**
+ * Headroom between the head object's deadline and the outer head call deadline for schema
+ * parsing, RPC return transit, and result disposal before the outer call scope aborts.
+ */
+export const FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS = 100;
 
 /**
  * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept under
@@ -52,9 +58,9 @@ export const FEED_DO_RPC_MINT_TIMEOUT_MS = 500;
 
 /**
  * Minimum time reserved for the head object call and its cold startup backfill wait (`UtsFeedDO`'s
- * 600 ms `HEAD_BACKFILL_WAIT_MS` plus its 50 ms deadline margin) plus headroom for cross-region
- * transit, cold object load, DO-side auth verification, and RPC overhead before an uncached DO RPC
- * token mint may consume the head budget.
+ * 600 ms `HEAD_BACKFILL_WAIT_MS` plus its 100 ms deadline margin) plus 100 ms of outer return
+ * headroom, covering cross-region transit, cold object load, DO-side auth verification, and RPC
+ * overhead before an uncached DO RPC token mint may consume the head budget.
  */
 export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 800;
 
@@ -321,10 +327,12 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsHeadSchema,
       'uts.feed_reads.head',
       'head',
-      (stub, doAuth, deadlineAt) =>
-        withList
-          ? stub.head({ list: true, deadlineAt }, doAuth)
-          : stub.head({ deadlineAt }, doAuth),
+      (stub, doAuth, deadlineAt) => {
+        const objectDeadlineAt = deadlineAt - FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS;
+        return withList
+          ? stub.head({ list: true, deadlineAt: objectDeadlineAt }, doAuth)
+          : stub.head({ deadlineAt: objectDeadlineAt }, doAuth);
+      },
       auth
     );
   }

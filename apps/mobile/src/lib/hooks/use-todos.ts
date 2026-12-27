@@ -17,6 +17,7 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
+import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { type TodoItem, type TodoItemDetail, type TodoList } from '@/lib/todos/todo-types';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -83,8 +84,8 @@ const heldDeletes = new Set<string>();
 /** Where a failed todo mutation reports itself. */
 export type MutationFailureReporter = (error: { message: string }) => void;
 
-function showMutationError(error: { message: string }) {
-  toast.error(error.message || i18n.t('common.somethingWentWrong'));
+function showMutationError(error: unknown) {
+  toast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
 }
 
 /**

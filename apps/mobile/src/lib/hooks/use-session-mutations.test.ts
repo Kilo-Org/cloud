@@ -16,6 +16,7 @@ import {
 } from '@/lib/active-sessions-live-sync.test-helpers';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { setTrpcUnauthorizedHandler } from '@/lib/auth/trpc-unauthorized';
+import { i18n } from '@/i18n';
 import { getActiveSessionsQueryMetadata } from '@/lib/query-client';
 import { useSessionMutations } from './use-session-mutations';
 
@@ -147,7 +148,7 @@ describe('useSessionMutations account publication', () => {
     expect(activeTitle(client)).toBe('Old');
     expect(titles(client, listKey)).toEqual(['Old', 'Other']);
     expect(getActiveSessionsQueryMetadata(query)).toBe(metadata);
-    expect(messages).toEqual(['rename failed']);
+    expect(messages).toEqual([i18n.t('common.somethingWentWrong')]);
     expect(rpc.rename.mock.calls[0]?.[0]).toEqual({ session_id: 's1', title: 'New' });
   });
 
@@ -292,6 +293,9 @@ describe('useSessionMutations account publication', () => {
     rename.reject(error);
     await rejection;
     expect(titles(client, listKey)).toEqual(['Other']);
-    expect(messages).toEqual(['delete failed', 'rename failed']);
+    expect(messages).toEqual([
+      i18n.t('common.somethingWentWrong'),
+      i18n.t('common.somethingWentWrong'),
+    ]);
   });
 });

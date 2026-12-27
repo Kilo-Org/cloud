@@ -55,14 +55,25 @@ import { serialize } from 'node:v8';
 import { DatabaseSync } from 'node:sqlite';
 import { ACCESS_TOKEN_ALGORITHMS, ACCESS_TOKEN_TYPE } from '@kilocode/sts-contracts';
 import {
+  type AuthorizationServerMetadata,
+  AuthorizationServerMetadataSchema,
   SignerKeysAnswerSchema,
+  UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_ENDPOINTS,
   UTS_FEED_COUNT,
+  UTS_FEED_KID_PREFIX,
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_PATH,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
+  UTS_OIDC_KID_PREFIX,
   UTS_SIGNER_COUNT,
   UTS_SIGNER_KEYS_HOLD_MS,
+  UTS_TOKEN_KID_PREFIX,
+  type UtsJwks,
+  UtsJwksSchema,
+  signerOfSignerKid,
+  signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type pg from 'pg';
@@ -84,8 +95,8 @@ const PORT = z.coerce
 const MINT = `http://127.0.0.1:${PORT}`;
 const FEED = `http://127.0.0.1:${PORT + 2}`;
 const READER = `http://127.0.0.1:${PORT + 6}`;
-const JWKS = `${FEED}/.well-known/jwks.json`;
-const METADATA = `${MINT}/.well-known/oauth-authorization-server`;
+const JWKS = `${FEED}${UTS_JWKS_PATH}`;
+const METADATA = `${MINT}${UTS_AUTHORIZATION_SERVER_METADATA_PATH}`;
 const { issuer, jwksUri } = UTS_ENDPOINTS.development;
 /** The signers' keys: each has a current and a next token key, and the same of its OIDC keys. */
 const SIGNER_KEYS = UTS_SIGNER_COUNT * 4;
@@ -107,11 +118,12 @@ function prepareRun(): void {
   mkdirSync(LOGS, { recursive: true });
 }
 
-const JwksSchema = z.object({
-  keys: z.array(z.object({ kid: z.string() }).catchall(z.unknown())),
-});
-type Jwks = z.infer<typeof JwksSchema>;
-const MetadataSchema = z.object({ issuer: z.url(), jwks_uri: z.url() });
+export function parseJwks(body: unknown): UtsJwks {
+  return UtsJwksSchema.parse(body);
+}
+export function parseMetadata(body: unknown): AuthorizationServerMetadata {
+  return AuthorizationServerMetadataSchema.parse(body);
+}
 const SignResponseSchema = z.object({ signer: z.number(), kid: z.string(), token: z.string() });
 /** A key-set shard's `signerKeys()` result (`KeySetShardResult` in src/dos/UtsKeySetDO.ts). */
 const ShardAnswerSchema = z.discriminatedUnion('status', [
@@ -395,25 +407,22 @@ export function cacheWindow(headers: Headers, expectedMaxAge?: number): boolean 
   );
 }
 
-async function jwks(): Promise<{ status: number; headers: Headers; body: Jwks }> {
+async function jwks(): Promise<{ status: number; headers: Headers; body: UtsJwks }> {
   const response = await fetch(JWKS);
   return {
     status: response.status,
     headers: response.headers,
-    body: JwksSchema.parse(await response.json()),
+    body: parseJwks(await response.json()),
   };
 }
 
-function kids(body: Jwks): string[] {
+function kids(body: UtsJwks): string[] {
   return body.keys.map(key => key.kid).sort();
 }
 
 /** The token and OIDC kids of one signer. */
-function signerKids(body: Jwks, signer: number): string[] {
-  const index = String(signer).padStart(2, '0');
-  return kids(body).filter(
-    kid => kid.startsWith(`uts-token-${index}-`) || kid.startsWith(`uts-oidc-${index}-`)
-  );
+export function signerKids(body: UtsJwks, signer: number): string[] {
+  return kids(body).filter(kid => signerOfSignerKid(kid) === signer);
 }
 
 function shardOf(label: string): number | null {
@@ -459,7 +468,10 @@ function storagesWith(className: string, marker: string): string[] {
 
 /** The durable-object storage of one signer, found by a kid its state carries. */
 function signerStorage(signer: number): string {
-  const bases = storagesWith('UtsSignerDO', `uts-token-${String(signer).padStart(2, '0')}-`);
+  const bases = storagesWith(
+    'UtsSignerDO',
+    `${UTS_TOKEN_KID_PREFIX}${String(signer).padStart(2, '0')}-`
+  );
   const [base] = bases;
   if (base === undefined || bases.length > 1) {
     throw new Error(`signer ${signer}: found ${bases.length} storages, expected 1`);
@@ -547,14 +559,16 @@ async function main(): Promise<void> {
     const first = await jwks();
     const keyCount = first.body.keys.length;
     const distinct = new Set(kids(first.body)).size;
-    const tokenKeys = first.body.keys.filter(key => key.kid.startsWith('uts-token-')).length;
+    const tokenKeys = first.body.keys.filter(key =>
+      key.kid.startsWith(UTS_TOKEN_KID_PREFIX)
+    ).length;
     const signers = new Set(
       first.body.keys
-        .filter(key => key.kid.startsWith('uts-token-'))
-        .map(key => key.kid.split('-')[2])
+        .filter(key => key.kid.startsWith(UTS_TOKEN_KID_PREFIX))
+        .map(key => signerOfTokenKid(key.kid))
     ).size;
-    const oidcKeys = first.body.keys.filter(key => key.kid.startsWith('uts-oidc-')).length;
-    const feedKeys = first.body.keys.filter(key => key.kid.startsWith('uts-feed-')).length;
+    const oidcKeys = first.body.keys.filter(key => key.kid.startsWith(UTS_OIDC_KID_PREFIX)).length;
+    const feedKeys = first.body.keys.filter(key => key.kid.startsWith(UTS_FEED_KID_PREFIX)).length;
     const firstAge = age(first.headers);
     const firstOldest = oldestAge(first.headers);
     log(
@@ -594,7 +608,7 @@ async function main(): Promise<void> {
 
     console.log('== RFC 8414 metadata on the issuer');
     const metadataResponse = await fetch(METADATA);
-    const metadata = MetadataSchema.parse(await metadataResponse.json());
+    const metadata = parseMetadata(await metadataResponse.json());
     log('metadata', JSON.stringify(metadata));
     check(
       metadata.issuer === issuer && metadata.jwks_uri === jwksUri,
@@ -664,7 +678,7 @@ async function main(): Promise<void> {
     );
     startKeySetReader(store.urls);
     await waitForHttp(`${READER}/`, 'the key-set reader');
-    const firstSignerKids = kids(first.body).filter(kid => !kid.startsWith('uts-feed-'));
+    const firstSignerKids = kids(first.body).filter(kid => !kid.startsWith(UTS_FEED_KID_PREFIX));
     const seeded: number[] = [];
     for (let shard = 0; shard < KEY_SET_SHARD_COUNT; shard += 1) {
       const name = keySetShardObjectName('development', shard);
@@ -789,7 +803,7 @@ async function main(): Promise<void> {
       INTRUDER_STATE,
     ]);
     await waitForHttp(`http://127.0.0.1:${PORT + 4}`, 'the intruder Worker');
-    const intruderUrl = `http://127.0.0.1:${PORT + 4}/.well-known/jwks.json`;
+    const intruderUrl = `http://127.0.0.1:${PORT + 4}${UTS_JWKS_PATH}`;
     const intruderResponse = await fetch(intruderUrl);
     const intruderBody = await intruderResponse.text();
     log('intruder', `${intruderBody} ${intruderResponse.status}`);
@@ -872,7 +886,11 @@ async function main(): Promise<void> {
       JSON.stringify(signerKids(partial.body, 7)) === JSON.stringify(signerKids(first.body, 7)),
       "signer 07's held kids stay in the set"
     );
-    const others = (body: Jwks) => kids(body).filter(kid => !/^uts-(token|oidc)-0[37]-/.test(kid));
+    const others = (body: UtsJwks) =>
+      kids(body).filter(kid => {
+        const owner = signerOfSignerKid(kid);
+        return owner !== 3 && owner !== 7;
+      });
     check(
       JSON.stringify(others(partial.body)) === JSON.stringify(others(first.body)),
       "the other 14 signers' kids are unchanged"
@@ -934,7 +952,7 @@ async function main(): Promise<void> {
       '== cold start of both Workers while signer 07 still fails: new feed isolate, new key-set shards'
     );
     await stopAll();
-    const coldStored = storagesWith('UtsKeySetDO', 'uts-token-07-');
+    const coldStored = storagesWith('UtsKeySetDO', `${UTS_TOKEN_KID_PREFIX}07-`);
     log("key-set shard storages that hold signer 07's keys", coldStored.length);
     check(
       coldStored.length === KEY_SET_SHARD_COUNT,
@@ -979,7 +997,7 @@ async function main(): Promise<void> {
       "== no key-set shard holds stored keys: the warm feed isolate keeps signer 07's from its own copy"
     );
     await stopMint();
-    const shardStorages = storagesWith('UtsKeySetDO', 'uts-token-');
+    const shardStorages = storagesWith('UtsKeySetDO', UTS_TOKEN_KID_PREFIX);
     for (const base of shardStorages) {
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${base}${suffix}`, { force: true });
     }

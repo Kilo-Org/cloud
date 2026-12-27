@@ -23,6 +23,7 @@ type ContextRow = {
   collision_present: boolean;
   // pg's int8 parser yields bigint for raw execute rows, even before the SQL text cast.
   committed_last_version: string | bigint | null;
+  prior_recovery_required: boolean | null;
 };
 
 function context(overrides: Partial<ContextRow> = {}): ContextRow {
@@ -36,6 +37,7 @@ function context(overrides: Partial<ContextRow> = {}): ContextRow {
     pending_present: false,
     collision_present: false,
     committed_last_version: null,
+    prior_recovery_required: null,
     ...overrides,
   };
 }
@@ -257,6 +259,18 @@ describe('authority hold prepare', () => {
           batch_digest: replayDigest.toString('hex'),
           applied_count: 0,
         },
+      },
+      {
+        name: 'committed recovery hold replays the recovery refusal',
+        context: {
+          prior_subject: SUBJECT,
+          prior_state: 'committed',
+          prior_count: 1,
+          prior_digest: replayDigest,
+          prior_matches: true,
+          prior_recovery_required: true,
+        },
+        expected: { outcome: 'refused', error: 'credential_recovery_required' },
       },
       {
         name: 'mismatched prior intent conflicts',

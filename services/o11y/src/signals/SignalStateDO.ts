@@ -14,7 +14,6 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import migrations from './drizzle/migrations';
-import { FLAP_WINDOW_MS } from './episode-machine';
 import { StoredSignalEpisodeSchema, type StoredSignalEpisode } from './runner';
 import {
   signalBaseline,
@@ -25,11 +24,19 @@ import {
   signalServedRoutes,
 } from './sqlite-schema';
 import {
+  episodeRetentionCutoffMs,
+  mergeRefusalSightings,
+  mergeServedSightings,
+  newHistoryKeyBudget,
+  parseSignalEpisodeForWrite,
+  refusalKeyRetentionCutoffMs,
+  resolveRefusalKeySighting,
+  resolveServedRouteSighting,
+  servedRouteRetentionCutoffMs,
+} from './state-store';
+import {
   EXTRA_REFUSAL_SOURCE_IDS,
-  HISTORY_REFRESH_MS,
-  REFUSAL_KEY_RETENTION_MS,
   REFUSAL_SOURCE_BASELINE_ROW_IDS,
-  SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
   type RefusalBaselineRecord,
   type RefusalKeySighting,
@@ -40,8 +47,9 @@ import {
   type StoredEpisodeRecord,
 } from './state-types';
 
-// The retention constants and state shapes live in `./state-types` (no Workers runtime, so the
-// offline replay can share them); re-exported here for this module's existing importers.
+// The retention constants and state shapes live in `./state-types` and the shared history rules
+// in `./state-store` (neither imports the Workers runtime, so the offline replay can share them);
+// re-exported here for this module's existing importers.
 export {
   HISTORY_REFRESH_MS,
   REFUSAL_KEY_RETENTION_MS,
@@ -58,13 +66,11 @@ export {
 
 /** Longer than any run (queries 15 s each, dispatch 25 s), shorter than the 5-minute cadence. */
 export const SIGNAL_RUN_LEASE_MS = 4 * 60 * 1000;
-/**
- * Bounds on the stored route and refusal history, whose keys come from request paths. All are far
- * above what the apps serve. Past one, new keys are dropped and every key already known stays.
- */
-export const MAX_HISTORY_KEYS = 20_000;
-export const MAX_NEW_HISTORY_KEYS_PER_RUN = 5_000;
-export const MAX_HISTORY_KEY_CHARS = 512;
+export {
+  MAX_HISTORY_KEY_CHARS,
+  MAX_HISTORY_KEYS,
+  MAX_NEW_HISTORY_KEYS_PER_RUN,
+} from './state-store';
 const BASELINE_ROW_ID = 1;
 const LEASE_ROW_ID = 1;
 
@@ -86,10 +92,6 @@ export type SignalRunCommit = {
   /** Deployments the run changed. */
   deployments: DeploymentRecord[];
 };
-
-function isStale(stored: number | null, next: number): boolean {
-  return stored === null || next - stored >= HISTORY_REFRESH_MS;
-}
 
 /** One stored row as a validated episode, or null for a corrupt or outdated row. */
 function parseEpisodeRow(row: typeof signalEpisodes.$inferSelect): StoredSignalEpisode | null {
@@ -275,13 +277,7 @@ export class SignalStateDO extends DurableObject<Env> {
       for (const episode of commit.episodes) {
         // Validated on write as on read: a row the next load would reject is never stored, so
         // it cannot replace a good row and take its history with it.
-        const valid = StoredSignalEpisodeSchema.safeParse({
-          episode: episode.episode,
-          finding: episode.finding,
-          dispatchedOpen: episode.dispatchedOpen,
-          ...(episode.baselineSeeded === true ? { baselineSeeded: true } : {}),
-        });
-        if (!valid.success) {
+        if (parseSignalEpisodeForWrite(episode) === null) {
           console.warn(
             JSON.stringify({
               event: 'o11y.signal.state_write_invalid',
@@ -330,27 +326,17 @@ export class SignalStateDO extends DurableObject<Env> {
         .where(
           and(
             eq(signalEpisodes.state, 'closed'),
-            lt(signalEpisodes.updated_at_ms, commit.nowMs - FLAP_WINDOW_MS)
+            lt(signalEpisodes.updated_at_ms, episodeRetentionCutoffMs(commit.nowMs))
           )
         )
         .run();
       this.db
         .delete(signalServedRoutes)
-        .where(
-          lt(
-            signalServedRoutes.last_seen_at_ms,
-            commit.nowMs - SERVED_ROUTE_RETENTION_MS - HISTORY_REFRESH_MS
-          )
-        )
+        .where(lt(signalServedRoutes.last_seen_at_ms, servedRouteRetentionCutoffMs(commit.nowMs)))
         .run();
       this.db
         .delete(signalRefusalKeys)
-        .where(
-          lt(
-            signalRefusalKeys.last_seen_at_ms,
-            commit.nowMs - REFUSAL_KEY_RETENTION_MS - HISTORY_REFRESH_MS
-          )
-        )
+        .where(lt(signalRefusalKeys.last_seen_at_ms, refusalKeyRetentionCutoffMs(commit.nowMs)))
         .run();
       return 'committed';
     });
@@ -359,7 +345,7 @@ export class SignalStateDO extends DurableObject<Env> {
   /** How many keys one run may still add to a history table. */
   private newKeyBudget(table: typeof signalServedRoutes | typeof signalRefusalKeys): number {
     const stored = this.db.select({ keys: count() }).from(table).get()?.keys ?? 0;
-    return Math.min(MAX_NEW_HISTORY_KEYS_PER_RUN, MAX_HISTORY_KEYS - stored);
+    return newHistoryKeyBudget(stored);
   }
 
   private logDroppedKeys(history: 'served_routes' | 'refusal_keys', dropped: number): void {
@@ -368,52 +354,50 @@ export class SignalStateDO extends DurableObject<Env> {
   }
 
   private applyServedSightings(sightings: readonly ServedRouteSighting[]): void {
-    const merged = new Map<string, { first: number; last: number; lastOk: number | null }>();
-    for (const sighting of sightings) {
-      const entry = merged.get(sighting.routeKey);
-      const okAt = sighting.ok ? sighting.atMs : null;
-      const priorOk = entry?.lastOk ?? null;
-      merged.set(sighting.routeKey, {
-        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
-        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
-        lastOk: priorOk === null ? okAt : okAt === null ? priorOk : Math.max(priorOk, okAt),
-      });
-    }
     let budget = this.newKeyBudget(signalServedRoutes);
     let dropped = 0;
-    for (const [routeKey, next] of merged) {
+    for (const [routeKey, next] of mergeServedSightings(sightings)) {
       const stored = this.db
         .select()
         .from(signalServedRoutes)
         .where(eq(signalServedRoutes.route_key, routeKey))
         .get();
-      if (stored === undefined) {
-        if (budget <= 0 || routeKey.length > MAX_HISTORY_KEY_CHARS) {
-          dropped += 1;
-          continue;
-        }
-        budget -= 1;
+      const { transition, budgetUsed } = resolveServedRouteSighting(
+        routeKey,
+        next,
+        stored === undefined
+          ? undefined
+          : {
+              firstSeenAtMs: stored.first_seen_at_ms,
+              lastSeenAtMs: stored.last_seen_at_ms,
+              lastOkAtMs: stored.last_ok_at_ms,
+            },
+        budget
+      );
+      if (budgetUsed) budget -= 1;
+      if (transition.kind === 'drop') {
+        dropped += 1;
+        continue;
+      }
+      if (transition.kind === 'unchanged') continue;
+      if (transition.kind === 'insert') {
         this.db
           .insert(signalServedRoutes)
           .values({
             route_key: routeKey,
-            first_seen_at_ms: next.first,
-            last_seen_at_ms: next.last,
-            last_ok_at_ms: next.lastOk,
+            first_seen_at_ms: transition.row.firstSeenAtMs,
+            last_seen_at_ms: transition.row.lastSeenAtMs,
+            last_ok_at_ms: transition.row.lastOkAtMs,
           })
           .run();
         continue;
       }
-      const first = Math.min(stored.first_seen_at_ms, next.first);
-      const refreshLast = isStale(stored.last_seen_at_ms, next.last);
-      const refreshOk = next.lastOk !== null && isStale(stored.last_ok_at_ms, next.lastOk);
-      if (first === stored.first_seen_at_ms && !refreshLast && !refreshOk) continue;
       this.db
         .update(signalServedRoutes)
         .set({
-          first_seen_at_ms: first,
-          last_seen_at_ms: Math.max(stored.last_seen_at_ms, next.last),
-          last_ok_at_ms: refreshOk ? next.lastOk : stored.last_ok_at_ms,
+          first_seen_at_ms: transition.row.firstSeenAtMs,
+          last_seen_at_ms: transition.row.lastSeenAtMs,
+          last_ok_at_ms: transition.row.lastOkAtMs,
         })
         .where(eq(signalServedRoutes.route_key, routeKey))
         .run();
@@ -422,46 +406,47 @@ export class SignalStateDO extends DurableObject<Env> {
   }
 
   private applyRefusalSightings(sightings: readonly RefusalKeySighting[]): void {
-    const merged = new Map<string, { first: number; last: number }>();
-    for (const sighting of sightings) {
-      const entry = merged.get(sighting.refusalKey);
-      merged.set(sighting.refusalKey, {
-        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
-        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
-      });
-    }
     let budget = this.newKeyBudget(signalRefusalKeys);
     let dropped = 0;
-    for (const [refusalKey, next] of merged) {
+    for (const [refusalKey, next] of mergeRefusalSightings(sightings)) {
       const stored = this.db
         .select()
         .from(signalRefusalKeys)
         .where(eq(signalRefusalKeys.refusal_key, refusalKey))
         .get();
-      if (stored === undefined) {
-        if (budget <= 0 || refusalKey.length > MAX_HISTORY_KEY_CHARS) {
-          dropped += 1;
-          continue;
-        }
-        budget -= 1;
+      const { transition, budgetUsed } = resolveRefusalKeySighting(
+        refusalKey,
+        next,
+        stored === undefined
+          ? undefined
+          : {
+              firstSeenAtMs: stored.first_seen_at_ms,
+              lastSeenAtMs: stored.last_seen_at_ms,
+            },
+        budget
+      );
+      if (budgetUsed) budget -= 1;
+      if (transition.kind === 'drop') {
+        dropped += 1;
+        continue;
+      }
+      if (transition.kind === 'unchanged') continue;
+      if (transition.kind === 'insert') {
         this.db
           .insert(signalRefusalKeys)
           .values({
             refusal_key: refusalKey,
-            first_seen_at_ms: next.first,
-            last_seen_at_ms: next.last,
+            first_seen_at_ms: transition.row.firstSeenAtMs,
+            last_seen_at_ms: transition.row.lastSeenAtMs,
           })
           .run();
         continue;
       }
-      const first = Math.min(stored.first_seen_at_ms, next.first);
-      if (first === stored.first_seen_at_ms && !isStale(stored.last_seen_at_ms, next.last))
-        continue;
       this.db
         .update(signalRefusalKeys)
         .set({
-          first_seen_at_ms: first,
-          last_seen_at_ms: Math.max(stored.last_seen_at_ms, next.last),
+          first_seen_at_ms: transition.row.firstSeenAtMs,
+          last_seen_at_ms: transition.row.lastSeenAtMs,
         })
         .where(eq(signalRefusalKeys.refusal_key, refusalKey))
         .run();

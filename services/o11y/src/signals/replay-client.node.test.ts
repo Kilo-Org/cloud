@@ -40,6 +40,14 @@ import {
   type ReplayTransport,
   type ReplayTransportResult,
 } from './replay-client';
+import {
+  HISTORY_REFRESH_MS,
+  MAX_HISTORY_KEY_CHARS,
+  MAX_HISTORY_KEYS,
+  MAX_NEW_HISTORY_KEYS_PER_RUN,
+  REFUSAL_KEY_RETENTION_MS,
+  SERVED_ROUTE_RETENTION_MS,
+} from './state-store';
 
 /** Test-local stand-in for the proxy's IP redaction; keeps narrowed CI free of service imports. */
 function redactSensitive(text: string): string {
@@ -378,6 +386,78 @@ describe('in-memory state mirrors the production store', () => {
     ]);
     commit(state, T0 + 25 * HOUR);
     expect(state.snapshot().episodes).toEqual([]);
+  });
+
+  it('bounds history keys per run and drops oversized keys', () => {
+    const state = createReplaySignalState();
+    const long = 'x'.repeat(MAX_HISTORY_KEY_CHARS + 1);
+    const flood = Array.from({ length: MAX_NEW_HISTORY_KEYS_PER_RUN + 1 }, (_, index) => index);
+    commit(state, T0, {
+      servedSightings: [
+        { routeKey: long, atMs: T0, ok: true },
+        ...flood.map(index => ({
+          routeKey: `POST /api/trpc/flood.${index}`,
+          atMs: T0,
+          ok: true,
+        })),
+      ],
+      refusalSightings: [
+        { refusalKey: long, atMs: T0 },
+        ...flood.map(index => ({ refusalKey: `api|flood-${index}`, atMs: T0 })),
+      ],
+    });
+
+    const snapshot = state.snapshot();
+    expect(snapshot.servedRoutes).toHaveLength(MAX_NEW_HISTORY_KEYS_PER_RUN);
+    expect(snapshot.refusalKeys).toHaveLength(MAX_NEW_HISTORY_KEYS_PER_RUN);
+    expect(snapshot.servedRoutes.some(row => row.routeKey === long)).toBe(false);
+    expect(snapshot.refusalKeys.some(row => row.refusalKey === long)).toBe(false);
+  });
+
+  it('adds nothing past the total bound but keeps updating known keys', () => {
+    const state = createReplaySignalState();
+    for (let offset = 0; offset < MAX_HISTORY_KEYS; offset += MAX_NEW_HISTORY_KEYS_PER_RUN) {
+      commit(state, T0 - DAY, {
+        servedSightings: Array.from({ length: MAX_NEW_HISTORY_KEYS_PER_RUN }, (_, index) => ({
+          routeKey: `POST /known/${offset + index}`,
+          atMs: T0 - DAY,
+          ok: true,
+        })),
+      });
+    }
+    expect(state.snapshot().servedRoutes).toHaveLength(MAX_HISTORY_KEYS);
+
+    commit(state, T0, {
+      servedSightings: [
+        { routeKey: 'POST /known/0', atMs: T0, ok: true },
+        { routeKey: 'POST /new', atMs: T0, ok: true },
+      ],
+    });
+
+    const { servedRoutes } = state.snapshot();
+    expect(servedRoutes).toHaveLength(MAX_HISTORY_KEYS);
+    expect(servedRoutes.some(row => row.routeKey === 'POST /new')).toBe(false);
+    expect(servedRoutes.find(row => row.routeKey === 'POST /known/0')?.lastOkAtMs).toBe(T0);
+  });
+
+  it('prunes routes and refusal keys on the production retention cutoffs', () => {
+    const state = createReplaySignalState();
+    const routeCutoff = T0 - SERVED_ROUTE_RETENTION_MS - HISTORY_REFRESH_MS;
+    const refusalCutoff = T0 - REFUSAL_KEY_RETENTION_MS - HISTORY_REFRESH_MS;
+    commit(state, T0, {
+      servedSightings: [
+        { routeKey: 'GET /api/at-cutoff', atMs: routeCutoff, ok: true },
+        { routeKey: 'GET /api/past-cutoff', atMs: routeCutoff - 1, ok: true },
+      ],
+      refusalSightings: [
+        { refusalKey: 'api|at-cutoff', atMs: refusalCutoff },
+        { refusalKey: 'api|past-cutoff', atMs: refusalCutoff - 1 },
+      ],
+    });
+
+    const snapshot = state.snapshot();
+    expect(snapshot.servedRoutes.map(row => row.routeKey)).toEqual(['GET /api/at-cutoff']);
+    expect(snapshot.refusalKeys.map(row => row.refusalKey)).toEqual(['api|at-cutoff']);
   });
 });
 

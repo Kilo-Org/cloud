@@ -56,17 +56,22 @@ import {
 } from '@kilocode/sts-contracts';
 
 import type { AxiomClient, AxiomQueryResult } from './axiom';
-import { FLAP_WINDOW_MS } from './episode-machine';
+import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 import {
-  parseSignalConfig,
-  runSignalRunner,
-  StoredSignalEpisodeSchema,
-  type StoredSignalEpisode,
-} from './runner';
+  isClosedEpisodeExpired,
+  isRefusalKeyExpired,
+  isServedRouteExpired,
+  mergeRefusalSightings,
+  mergeServedSightings,
+  newHistoryKeyBudget,
+  parseSignalEpisodeForWrite,
+  resolveRefusalKeySighting,
+  resolveServedRouteSighting,
+  type RefusalKeyHistoryRow,
+  type ServedRouteHistoryRow,
+} from './state-store';
 import {
-  HISTORY_REFRESH_MS,
   REFUSAL_KEY_RETENTION_MS,
-  SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
   type RefusalBaselineRecord,
   type RefusalKeySighting,
@@ -665,10 +670,6 @@ export type ReplaySignalState = {
   commit(commit: ReplaySignalRunCommit): void;
 };
 
-function isStale(stored: number | null, next: number): boolean {
-  return stored === null || next - stored >= HISTORY_REFRESH_MS;
-}
-
 /**
  * In-memory signal state with the production store's commit semantics
  * (`SignalStateDO.commitSignalRun` minus the lease): episodes are validated
@@ -682,64 +683,39 @@ export function createReplaySignalState(): ReplaySignalState {
   let baseline: SignalBaselineRecord | null = null;
   const sourceBaselines: Partial<Record<RefusalSourceId, RefusalBaselineRecord>> = {};
   const episodes = new Map<string, { record: StoredEpisodeRecord; updatedAtMs: number }>();
-  const served = new Map<
-    string,
-    { firstSeenAtMs: number; lastSeenAtMs: number; lastOkAtMs: number | null }
-  >();
-  const refusals = new Map<string, { firstSeenAtMs: number; lastSeenAtMs: number }>();
+  const served = new Map<string, ServedRouteHistoryRow>();
+  const refusals = new Map<string, RefusalKeyHistoryRow>();
   const deployments = new Map<string, DeploymentRecord>();
 
   function applyServedSightings(sightings: readonly ServedRouteSighting[]): void {
-    const merged = new Map<string, { first: number; last: number; lastOk: number | null }>();
-    for (const sighting of sightings) {
-      const entry = merged.get(sighting.routeKey);
-      const okAt = sighting.ok ? sighting.atMs : null;
-      const priorOk = entry?.lastOk ?? null;
-      merged.set(sighting.routeKey, {
-        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
-        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
-        lastOk: priorOk === null ? okAt : okAt === null ? priorOk : Math.max(priorOk, okAt),
-      });
-    }
-    for (const [routeKey, next] of merged) {
-      const stored = served.get(routeKey);
-      if (stored === undefined) {
-        served.set(routeKey, {
-          firstSeenAtMs: next.first,
-          lastSeenAtMs: next.last,
-          lastOkAtMs: next.lastOk,
-        });
-        continue;
+    let budget = newHistoryKeyBudget(served.size);
+    for (const [routeKey, next] of mergeServedSightings(sightings)) {
+      const { transition, budgetUsed } = resolveServedRouteSighting(
+        routeKey,
+        next,
+        served.get(routeKey),
+        budget
+      );
+      if (budgetUsed) budget -= 1;
+      if (transition.kind === 'insert' || transition.kind === 'update') {
+        served.set(routeKey, transition.row);
       }
-      const first = Math.min(stored.firstSeenAtMs, next.first);
-      const refreshLast = isStale(stored.lastSeenAtMs, next.last);
-      const refreshOk = next.lastOk !== null && isStale(stored.lastOkAtMs, next.lastOk);
-      if (first === stored.firstSeenAtMs && !refreshLast && !refreshOk) continue;
-      stored.firstSeenAtMs = first;
-      stored.lastSeenAtMs = Math.max(stored.lastSeenAtMs, next.last);
-      stored.lastOkAtMs = refreshOk ? next.lastOk : stored.lastOkAtMs;
     }
   }
 
   function applyRefusalSightings(sightings: readonly RefusalKeySighting[]): void {
-    const merged = new Map<string, { first: number; last: number }>();
-    for (const sighting of sightings) {
-      const entry = merged.get(sighting.refusalKey);
-      merged.set(sighting.refusalKey, {
-        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
-        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
-      });
-    }
-    for (const [refusalKey, next] of merged) {
-      const stored = refusals.get(refusalKey);
-      if (stored === undefined) {
-        refusals.set(refusalKey, { firstSeenAtMs: next.first, lastSeenAtMs: next.last });
-        continue;
+    let budget = newHistoryKeyBudget(refusals.size);
+    for (const [refusalKey, next] of mergeRefusalSightings(sightings)) {
+      const { transition, budgetUsed } = resolveRefusalKeySighting(
+        refusalKey,
+        next,
+        refusals.get(refusalKey),
+        budget
+      );
+      if (budgetUsed) budget -= 1;
+      if (transition.kind === 'insert' || transition.kind === 'update') {
+        refusals.set(refusalKey, transition.row);
       }
-      const first = Math.min(stored.firstSeenAtMs, next.first);
-      if (first === stored.firstSeenAtMs && !isStale(stored.lastSeenAtMs, next.last)) continue;
-      stored.firstSeenAtMs = first;
-      stored.lastSeenAtMs = Math.max(stored.lastSeenAtMs, next.last);
     }
   }
 
@@ -782,13 +758,7 @@ export function createReplaySignalState(): ReplaySignalState {
       for (const episode of commit.episodes) {
         // Validated on write as in the Durable Object: a row the next load would reject is
         // never stored, so it cannot replace a good row and take its history with it.
-        const valid = StoredSignalEpisodeSchema.safeParse({
-          episode: episode.episode,
-          finding: episode.finding,
-          dispatchedOpen: episode.dispatchedOpen,
-          ...(episode.baselineSeeded === true ? { baselineSeeded: true } : {}),
-        } satisfies StoredSignalEpisode);
-        if (!valid.success) continue;
+        if (parseSignalEpisodeForWrite(episode) === null) continue;
         episodes.set(episode.fingerprint, {
           record: structuredClone(episode),
           updatedAtMs: commit.nowMs,
@@ -800,20 +770,17 @@ export function createReplaySignalState(): ReplaySignalState {
         deployments.set(deployment.project, { ...deployment });
       }
       for (const [fingerprint, entry] of episodes) {
-        if (
-          entry.record.episode.state === 'closed' &&
-          entry.updatedAtMs < commit.nowMs - FLAP_WINDOW_MS
-        ) {
+        if (isClosedEpisodeExpired(entry.record, entry.updatedAtMs, commit.nowMs)) {
           episodes.delete(fingerprint);
         }
       }
       for (const [routeKey, record] of served) {
-        if (record.lastSeenAtMs < commit.nowMs - SERVED_ROUTE_RETENTION_MS - HISTORY_REFRESH_MS) {
+        if (isServedRouteExpired(record.lastSeenAtMs, commit.nowMs)) {
           served.delete(routeKey);
         }
       }
       for (const [refusalKey, record] of refusals) {
-        if (record.lastSeenAtMs < commit.nowMs - REFUSAL_KEY_RETENTION_MS - HISTORY_REFRESH_MS) {
+        if (isRefusalKeyExpired(record.lastSeenAtMs, commit.nowMs)) {
           refusals.delete(refusalKey);
         }
       }

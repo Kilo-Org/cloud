@@ -559,18 +559,18 @@ export function IdleAuth({
         </View>
         <Button
           // A secondary disclosure that opens the browser sign-in options.
-          // The transparent bordered surface and direction-aware chevron
-          // give it a tappable affordance without an underline that clips
-          // RTL diacritics, while its secondary ink keeps it quieter than
-          // the muted empty-state Continue fill and distinct from the active
-          // provider rows. Button's default size carries the 44px
+          // A quiet borderless surface and direction-aware chevron give it
+          // a tappable affordance without an underline that clips RTL
+          // diacritics, while its secondary ink keeps it quieter than the
+          // muted empty-state Continue fill and visually distinct from the
+          // bordered provider rows. Button's default size carries the 44px
           // minimum touch target.
           variant="ghost"
           className={cn(
             // The extra top margin separates the secondary disclosure from
             // the Continue action, so it no longer shares the tight
             // field-to-submit rhythm.
-            'border border-neutral-300 bg-transparent active:opacity-80 dark:border-neutral-700',
+            'bg-transparent active:opacity-80',
             compact ? 'mt-1' : 'mt-2'
           )}
           disabled={authBusy}

@@ -1167,8 +1167,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/worker-utils
       '@linear/sdk':
-        specifier: 76.0.0
-        version: 76.0.0(graphql@17.1.0)
+        specifier: 104.2.0
+        version: 104.2.0(graphql@17.1.0)
       '@lottiefiles/dotlottie-react':
         specifier: 0.17.15
         version: 0.17.15(react@19.2.6)
@@ -7596,6 +7596,10 @@ packages:
 
   '@levischuck/tiny-cbor@0.2.11':
     resolution: {integrity: sha512-llBRm4dT4Z89aRsm6u2oEZ8tfwL/2l6BwpZ7JcyieouniDECM5AqNgr/y08zalEIvW3RSK4upYyybDcmjXqAow==}
+
+  '@linear/sdk@104.2.0':
+    resolution: {integrity: sha512-TEg1zvUeVeGb1u98nroJlij5D4pV6tsI3vhDGKcycqScJ4rEQizvXcbTkgKvffkK/5uBaNYToJnxmj77If0E8w==}
+    engines: {node: ^20.19.0 || >=22.12.0}
 
   '@linear/sdk@76.0.0':
     resolution: {integrity: sha512-Xt0x5Kl6qBoWhGFypb8ykyP+c5kT7scmRPs1uJidSPOaRgkMJ/4y41QpmZCWCBUMmZtf/O0VktgQio6rLXT94w==}
@@ -26311,6 +26315,12 @@ snapshots:
       cross-spawn: 7.1.1
 
   '@levischuck/tiny-cbor@0.2.11': {}
+
+  '@linear/sdk@104.2.0(graphql@17.1.0)':
+    dependencies:
+      '@graphql-typed-document-node/core': 3.2.0(graphql@17.1.0)
+    transitivePeerDependencies:
+      - graphql
 
   '@linear/sdk@76.0.0(graphql@17.1.0)':
     dependencies:

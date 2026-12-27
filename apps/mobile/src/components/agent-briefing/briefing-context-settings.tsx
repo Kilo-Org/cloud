@@ -1,4 +1,10 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -26,6 +32,10 @@ import {
   safeguardsEqual,
 } from '@/lib/agent-briefing-state';
 import { formatNumber } from '@/lib/format';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
@@ -60,6 +70,7 @@ export function BriefingContextSettings({
   const { t } = useTranslation();
   const trpc = useTRPC();
   const client = useQueryClient();
+  const preferencesKey = () => trpc.agentBriefing.preferences.pathKey();
   const offline = useOfflineBannerState();
   const enableFlow = useBriefingEnableFlow();
   const locale = useBriefingLocale();
@@ -112,54 +123,50 @@ export function BriefingContextSettings({
   // A cached or previous quote renders whatever the read is doing; only with
   // nothing to show does the line name the read itself (offline, failed), and
   // the Retry below belongs to the failed phase alone.
-  const quote = estimate.data;
   const limitQuote: BriefingEstimateLineQuote = parseBriefingEstimateLineQuote(
     valid,
     { offline, isError: estimate.isError },
-    quote
+    estimate.data
   );
   const update = useMutation(
     trpc.agentBriefing.updateContextPreferences.mutationOptions({
       onMutate: async input => {
-        await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
-        const previous = client.getQueriesData<BriefingPreferences>({
-          queryKey: trpc.agentBriefing.preferences.pathKey(),
-        });
-        client.setQueriesData<BriefingPreferences>(
-          { queryKey: trpc.agentBriefing.preferences.pathKey() },
-          data =>
-            data
-              ? {
-                  ...data,
-                  contexts: data.contexts.map(item =>
-                    item.context.id === preference.context.id
-                      ? {
-                          ...item,
-                          enabled: input.enabled,
-                          model: input.model ?? item.model,
-                          maxDurationSeconds: input.maxDurationSeconds ?? item.maxDurationSeconds,
-                          maxSpendMicrodollars:
-                            input.maxSpendMicrodollars ?? item.maxSpendMicrodollars,
-                        }
-                      : item
-                  ),
-                }
-              : data
+        await client.cancelQueries({ queryKey: preferencesKey() });
+        const generation = nextMutationGeneration(hashKey(preferencesKey()));
+        const previous = client.getQueriesData<BriefingPreferences>({ queryKey: preferencesKey() });
+        client.setQueriesData<BriefingPreferences>({ queryKey: preferencesKey() }, data =>
+          data
+            ? {
+                ...data,
+                contexts: data.contexts.map(item =>
+                  item.context.id === preference.context.id
+                    ? {
+                        ...item,
+                        enabled: input.enabled,
+                        model: input.model ?? item.model,
+                        maxDurationSeconds: input.maxDurationSeconds ?? item.maxDurationSeconds,
+                        maxSpendMicrodollars:
+                          input.maxSpendMicrodollars ?? item.maxSpendMicrodollars,
+                      }
+                    : item
+                ),
+              }
+            : data
         );
-        return { previous };
+        return { previous, generation };
       },
       onSuccess: () => {
         announcingToast.success(t('agentBriefing.saved'));
       },
       onError: (_error, _input, context) => {
-        for (const [key, value] of context?.previous ?? []) {
-          client.setQueryData(key, value);
+        if (context && isLatestMutationGeneration(hashKey(preferencesKey()), context.generation)) {
+          for (const [key, value] of context.previous) {
+            client.setQueryData(key, value);
+          }
         }
         toast.error(t('common.couldNotSaveSetting'));
       },
-      onSettled: () => {
-        void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
-      },
+      onSettled: () => void client.invalidateQueries({ queryKey: preferencesKey() }),
     })
   );
   const updateLimits = () => {
@@ -248,9 +255,7 @@ export function BriefingContextSettings({
         variant=""
         options={catalog.models}
         isLoading={catalog.isLoading}
-        onRetryModels={() => {
-          void catalog.refetch();
-        }}
+        onRetryModels={() => void catalog.refetch()}
         disabled={offline || update.isPending}
         // The brief's context stores a model slug only, so the picker must not
         // offer a thinking effort it would have to drop.
@@ -268,9 +273,7 @@ export function BriefingContextSettings({
             variant="ghost"
             size="sm"
             className={STATE_ACTION_CLASS}
-            onPress={() => {
-              void catalog.refetch();
-            }}
+            onPress={() => void catalog.refetch()}
           >
             <Text>{t('common.retry')}</Text>
           </Button>
@@ -319,9 +322,7 @@ export function BriefingContextSettings({
           variant="ghost"
           size="sm"
           className={STATE_ACTION_CLASS}
-          onPress={() => {
-            void estimate.refetch();
-          }}
+          onPress={() => void estimate.refetch()}
         >
           <Text>{t('common.retry')}</Text>
         </Button>

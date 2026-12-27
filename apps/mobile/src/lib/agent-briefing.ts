@@ -1,5 +1,5 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
 import { i18n } from '@/i18n';
@@ -26,6 +26,10 @@ import {
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { dateTimeFormat } from '@/lib/intl-cache';
@@ -147,10 +151,16 @@ export function useBriefingDismissals() {
           release();
           return { skipped: true };
         }
+        const generation = nextMutationGeneration(hashKey(queryKey));
         const base = client.getQueryData<BriefingDismissal[]>(queryKey) ?? previous;
         const optimistic = applyBriefingDismissalUpdate(update, base);
         client.setQueryData(queryKey, optimistic);
-        return { skipped: false, reverts: briefingDismissalReverts(base, optimistic), release };
+        return {
+          skipped: false,
+          reverts: briefingDismissalReverts(base, optimistic),
+          generation,
+          release,
+        };
       } catch (error) {
         release();
         throw error;
@@ -164,8 +174,10 @@ export function useBriefingDismissals() {
         if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
           return;
         }
-        const current = client.getQueryData<BriefingDismissal[]>(queryKey) ?? [];
-        client.setQueryData(queryKey, revertBriefingDismissalUpdate(current, context.reverts));
+        if (isLatestMutationGeneration(hashKey(queryKey), context.generation)) {
+          const current = client.getQueryData<BriefingDismissal[]>(queryKey) ?? [];
+          client.setQueryData(queryKey, revertBriefingDismissalUpdate(current, context.reverts));
+        }
         announcingToast.error(i18n.t('common.couldNotSaveSetting'));
       } finally {
         context.release();

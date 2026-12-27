@@ -23,6 +23,7 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({ useOfflineBannerState: () => false }));
 vi.mock('@tanstack/react-query', () => ({
+  hashKey: (key: unknown) => JSON.stringify(key),
   useMutation: () => ({ mutate, isPending: false }),
   useQueryClient: () => ({
     cancelQueries: vi.fn(),

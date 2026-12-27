@@ -49,6 +49,7 @@ export type BriefingDismissalSaveContext =
   | {
       readonly skipped: false;
       readonly reverts: readonly BriefingDismissalRevert[];
+      readonly generation: number;
       readonly release: () => void;
     };
 

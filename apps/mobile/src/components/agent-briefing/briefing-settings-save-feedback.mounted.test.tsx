@@ -46,6 +46,7 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
+  hashKey: (key: unknown) => JSON.stringify(key),
   // The context card hands this to the real hook, which the mock replaces.
   keepPreviousData: (previous: unknown) => previous,
   useMutation: (options: Record<string, unknown>) => {

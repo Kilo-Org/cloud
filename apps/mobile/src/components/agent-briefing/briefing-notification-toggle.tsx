@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
@@ -11,6 +11,10 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { type BriefingPreferences, useBriefingPreferences } from '@/lib/agent-briefing';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
 import { useBriefingLocale } from './briefing-locale';
@@ -26,6 +30,9 @@ function useBriefingNotificationSwitch() {
     trpc.agentBriefing.updatePreferences.mutationOptions({
       onMutate: async input => {
         await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+        const generation = nextMutationGeneration(
+          hashKey(trpc.agentBriefing.preferences.pathKey())
+        );
         const previous = client.getQueriesData<BriefingPreferences>({
           queryKey: trpc.agentBriefing.preferences.pathKey(),
         });
@@ -33,11 +40,19 @@ function useBriefingNotificationSwitch() {
           { queryKey: trpc.agentBriefing.preferences.pathKey() },
           data => (data ? { ...data, ...input } : data)
         );
-        return { previous };
+        return { previous, generation };
       },
       onError: (_error, _input, context) => {
-        for (const [key, value] of context?.previous ?? []) {
-          client.setQueryData(key, value);
+        if (
+          context &&
+          isLatestMutationGeneration(
+            hashKey(trpc.agentBriefing.preferences.pathKey()),
+            context.generation
+          )
+        ) {
+          for (const [key, value] of context.previous) {
+            client.setQueryData(key, value);
+          }
         }
         toast.error(t('common.couldNotSaveSetting'));
       },

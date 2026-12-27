@@ -68,6 +68,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
+  hashKey: (key: unknown) => JSON.stringify(key),
   useMutation: () => ({ mutate, isPending: false }),
   useQueryClient: () => ({}),
 }));

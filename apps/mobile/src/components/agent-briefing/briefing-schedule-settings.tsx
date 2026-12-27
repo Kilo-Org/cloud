@@ -1,6 +1,6 @@
 import { DateTimePicker } from '@expo/ui/community/datetime-picker';
 import { type BriefingTimeRefusal } from '@kilocode/app-shared/agent-briefing';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, View } from 'react-native';
@@ -19,6 +19,10 @@ import {
   briefingPickerTime,
   briefingScheduleProblems,
 } from '@/lib/agent-briefing-schedule';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { formatClockTime } from '@/lib/format';
@@ -102,6 +106,9 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
     trpc.agentBriefing.updatePreferences.mutationOptions({
       onMutate: async input => {
         await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+        const generation = nextMutationGeneration(
+          hashKey(trpc.agentBriefing.preferences.pathKey())
+        );
         const previous = client.getQueriesData<BriefingPreferences>({
           queryKey: trpc.agentBriefing.preferences.pathKey(),
         });
@@ -109,7 +116,7 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
           { queryKey: trpc.agentBriefing.preferences.pathKey() },
           data => (data ? { ...data, ...input } : data)
         );
-        return { previous };
+        return { previous, generation };
       },
       onSuccess: () => {
         announcingToast.success(t('agentBriefing.saved'));
@@ -117,8 +124,16 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
       onError: (_error, _input, context) => {
         // The cache returns to the stored plan; the card, not a toast, says the
         // save failed, so the message stays where the values are.
-        for (const [key, value] of context?.previous ?? []) {
-          client.setQueryData(key, value);
+        if (
+          context &&
+          isLatestMutationGeneration(
+            hashKey(trpc.agentBriefing.preferences.pathKey()),
+            context.generation
+          )
+        ) {
+          for (const [key, value] of context.previous) {
+            client.setQueryData(key, value);
+          }
         }
       },
       onSettled: () => {

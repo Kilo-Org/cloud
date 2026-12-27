@@ -55,6 +55,7 @@ const setQueriesDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
 
 vi.mock('@tanstack/react-query', () => ({
+  hashKey: (key: unknown) => JSON.stringify(key),
   useMutation: (opts: MutationOptions) => {
     lastCapturedOptions = opts;
     lastMutationResult = { mutateAsync: vi.fn(), mutate: vi.fn() };
@@ -197,6 +198,24 @@ describe('useUpdatePrCommentMutation', () => {
     );
   });
 
+  it('does not restore an older edit snapshot after a newer edit owns the cache', async () => {
+    useUpdatePrCommentMutation();
+    const firstCache = makeCache();
+    const secondCache = makeCache();
+    getQueriesDataMock.mockReturnValueOnce([['k1', firstCache]]);
+    const firstContext = await lastCapturedOptions?.onMutate?.(UPDATE_INPUT);
+    getQueriesDataMock.mockReturnValueOnce([['k1', secondCache]]);
+    const secondContext = await lastCapturedOptions?.onMutate?.(UPDATE_INPUT);
+
+    lastCapturedOptions?.onError?.(new Error('boom'), UPDATE_INPUT, firstContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+
+    lastCapturedOptions?.onError?.(new Error('boom'), UPDATE_INPUT, secondContext);
+
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', secondCache);
+  });
+
   it('toasts the terminal edit copy for a bad-request failure', () => {
     useUpdatePrCommentMutation();
     const badRequest = new Error('Comment is too long');
@@ -262,6 +281,24 @@ describe('useDeletePrCommentMutation', () => {
     const next = updater(cache);
     expect(next.pages[0]?.threads[0]?.comments.map(comment => comment.commentId)).toEqual([1]);
     expect(cache.pages[0]?.threads[0]?.comments).toHaveLength(2);
+  });
+
+  it('does not restore an older delete snapshot after a newer delete owns the cache', async () => {
+    useDeletePrCommentMutation();
+    const firstCache = makeCache();
+    const secondCache = makeCache();
+    getQueriesDataMock.mockReturnValueOnce([['k1', firstCache]]);
+    const firstContext = await lastCapturedOptions?.onMutate?.(DELETE_INPUT);
+    getQueriesDataMock.mockReturnValueOnce([['k1', secondCache]]);
+    const secondContext = await lastCapturedOptions?.onMutate?.(DELETE_INPUT);
+
+    lastCapturedOptions?.onError?.(new Error('boom'), DELETE_INPUT, firstContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+
+    lastCapturedOptions?.onError?.(new Error('boom'), DELETE_INPUT, secondContext);
+
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', secondCache);
   });
 
   it('rolls back the snapshot and shows a Retry dialog that re-runs the delete on a retryable failure', async () => {

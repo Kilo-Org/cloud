@@ -34,7 +34,6 @@ on:
       - pnpm-workspace.yaml
       - patches/**
       - scripts/affected-workspaces.mjs
-      - scripts/ci/check-cache-key.mjs
       - scripts/ci/pnpm-seed-key.mjs
       - scripts/ci/publish-pnpm-seed.mjs
       - .github/workflows/publish-ci-pnpm-seed.yml
@@ -54,7 +53,8 @@ jobs:
         github.ref == 'refs/heads/main' &&
         vars.KWF_CI_SEED_PUBLISH == '1'
       }}
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    # Linux x64 runner: RUNNER_MEDIUM_LABEL points at ARM64 in production.
+    runs-on: ${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 60
     permissions:
       contents: read

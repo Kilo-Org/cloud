@@ -255,6 +255,7 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   ]);
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
+  const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}";
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(document.jobs)) {
@@ -267,7 +268,8 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       if (
         !reuse &&
         !allowedUbuntuAggregator &&
-        (typeof runner !== 'string' || (runner !== utsWarmRunner && !blacksmithRunner.test(runner)))
+        (typeof runner !== 'string' ||
+          (runner !== utsWarmRunner && runner !== x64Runner && !blacksmithRunner.test(runner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }

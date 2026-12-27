@@ -9,7 +9,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { load } from 'js-yaml';
-import { configuredPnpmfilePaths } from './check-cache-key.mjs';
 import { computePnpmSeedKey, SEED_KEY_FILES, SEED_KEY_PATTERNS } from './pnpm-seed-key.mjs';
 import * as P from './publish-pnpm-seed.mjs';
 
@@ -47,10 +46,9 @@ function createFixture(t) {
 }
 const keyOptions = (repo, extra = {}) => ({ root: repo.root, ...TOOL, ...VERSIONS, ...extra });
 function keyOf(repo, extra = {}) {
-  const result = computePnpmSeedKey(keyOptions(repo, extra));
-  assert.equal(result.status, 'valid', result.reason);
-  assert.match(result.key, /^[0-9a-f]{64}$/);
-  return result.key;
+  const key = computePnpmSeedKey(keyOptions(repo, extra));
+  assert.match(key, /^[0-9a-f]{64}$/);
+  return key;
 }
 
 for (const [name, file, content, extra] of [
@@ -75,15 +73,6 @@ for (const [name, file, content, extra] of [
   });
 }
 
-test('key changes when a configured hook file changes', t => {
-  const repo = createFixture(t);
-  repo.write('scripts/hook.cjs', 'module.exports = {};\n');
-  repo.write('.npmrc', 'pnpmfile=scripts/hook.cjs\n');
-  const before = keyOf(repo);
-  repo.write('scripts/hook.cjs', 'module.exports = { hooks: {} };\n');
-  assert.notEqual(keyOf(repo), before);
-});
-
 test('framed tuple inputs keep distinct input sets distinct', t => {
   const repo = createFixture(t);
   assert.notEqual(
@@ -98,83 +87,6 @@ test('an absent optional file and an empty optional file give different keys', t
     const absent = keyOf(repo);
     repo.write(file, '');
     assert.notEqual(keyOf(repo), absent, file);
-  }
-});
-
-test('credential scan skips comments and rejects scoped, quoted, and array credential keys', t => {
-  const commented = createFixture(t);
-  commented.write('.npmrc', '# //registry.npmjs.org/:_authToken=documented\n; username=example\n');
-  assert.match(keyOf(commented), /^[0-9a-f]{64}$/);
-  for (const line of [
-    '//registry.npmjs.org/:username=u\n',
-    '//registry.npmjs.org/:certfile=/tmp/cert\n',
-    '//registry.npmjs.org/_authToken[]=secret\n',
-    '"//registry.npmjs.org/:_authToken"=secret\n',
-    "'password[]'=secret\n",
-    'username[]=u\n',
-    'keyfile[]=k\n',
-  ]) {
-    const repo = createFixture(t);
-    repo.write('.npmrc', line);
-    const result = computePnpmSeedKey(keyOptions(repo));
-    assert.equal(result.status, 'unsupported', line);
-    assert.match(result.reason, /credential/i);
-  }
-});
-
-test('delegated pnpm configuration and encoded workspace keys fail closed', t => {
-  const cases = [
-    ['.npmrc', 'userconfig=/tmp/npmrc\n'],
-    ['.npmrc', '--userconfig=/tmp/npmrc\n'],
-    ['.npmrc', 'globalconfig=/tmp/npmrc\n'],
-    ['.npmrc', 'PNPMFILE=scripts/hook.cjs\n'],
-    ['.npmrc', 'globalPnpmfile=scripts/hook.cjs\n'],
-    ['.npmrc', 'global-pnpmfile=scripts/hook.cjs\n'],
-    ['.npmrc', 'configDependencies=x\n'],
-    ['pnpm-workspace.yaml', '\uFEFFpackages:\n  - packages/*\nconfigDependencies:\n  x: "1"\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\n"\\x63onfigDependencies":\n  x: "1"\n'],
-    ['pnpm-workspace.yaml', '{configDependencies: {x: "1"}}\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nuserconfig: /tmp/x\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\n\'configDependencies\':\n  x: "1"\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nglobalPnpmfile:\n  - scripts/hook.cjs\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nPNPMFILE:\n  - scripts/hook.cjs\n'],
-    [
-      'package.json',
-      '{"name":"root","packageManager":"pnpm@11.1.2","pnpm":{"pnpmfile":"./hook.cjs"}}',
-    ],
-    [
-      'package.json',
-      '{"name":"root","packageManager":"pnpm@11.1.2","pnpm":{"userconfig":"./npmrc"}}',
-    ],
-  ];
-  for (const [path, content] of cases) {
-    const repo = createFixture(t);
-    repo.write(path, content);
-    const result = computePnpmSeedKey(keyOptions(repo));
-    assert.equal(result.status, 'unsupported', `${path}: ${content}`);
-    assert.match(result.reason, /unsupported/i);
-  }
-});
-
-test('hook relative imports are hashed and escaping references fail closed', t => {
-  const repo = createFixture(t);
-  repo.write(
-    'scripts/hook.cjs',
-    "const helper = require('./helper.cjs');\nmodule.exports = helper;\n"
-  );
-  repo.write('scripts/helper.cjs', 'module.exports = { value: 1 };\n');
-  repo.write('.npmrc', 'pnpmfile=scripts/hook.cjs\n');
-  const before = keyOf(repo);
-  repo.write('scripts/helper.cjs', 'module.exports = { value: 2 };\n');
-  assert.notEqual(keyOf(repo), before);
-  for (const source of [
-    "require('../../outside.cjs')\n",
-    "require('./helper')\n",
-    "require('/etc/passwd')\n",
-  ]) {
-    repo.write('scripts/hook.cjs', source);
-    const result = computePnpmSeedKey(keyOptions(repo));
-    assert.equal(result.status, 'unsupported', source);
   }
 });
 
@@ -209,36 +121,19 @@ test('the key CLI rejects malformed and unknown arguments with exit 2', t => {
   }
 });
 
-test('an unsupported hook configuration returns unsupported', t => {
-  const cases = [
-    ['.npmrc', 'pnpmfile=/etc/hook.cjs\n'],
-    ['.npmrc', 'global-pnpmfile=${HOME}/hook.cjs\n'],
-    ['.npmrc', '//r/:_authToken=secret\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\npnpmfile:\n  - ../x.cjs\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nconfigDependencies:\n  x: "1"\n'],
-    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\ninclude:\n  ./x: "*"\n'],
-  ];
-  for (const [path, content] of cases) {
-    const repo = createFixture(t);
-    repo.write(path, content);
-    const result = computePnpmSeedKey(keyOptions(repo));
-    assert.equal(result.status, 'unsupported', content);
-    assert.match(result.reason, /unsupported/i);
-  }
-});
-
-test('the key CLI prints the key or an unsupported reason', t => {
+test('the key CLI prints the key and fails on a missing required input', t => {
   const repo = createFixture(t);
   const args = [KEY_SCRIPT, '--root', repo.root, '--platform', 'linux', '--arch', 'x64'];
   args.push('--libc', 'glibc', '--node-version', '24.24.0', '--pnpm-version', '11.1.2');
   const valid = spawnSync(process.execPath, args, { encoding: 'utf8' });
   assert.equal(valid.status, 0, valid.stderr);
   assert.equal(valid.stdout.trim(), keyOf(repo));
-  assert.match(computePnpmSeedKey({ root: repo.root }).key, /^[0-9a-f]{64}$/);
-  repo.write('.npmrc', 'pnpmfile=/etc/hook.cjs\n');
-  const unsupported = spawnSync(process.execPath, args, { encoding: 'utf8' });
-  assert.equal(unsupported.status, 0, unsupported.stderr);
-  assert.match(unsupported.stdout.trim(), /^unsupported: .+$/);
+  assert.equal(typeof computePnpmSeedKey(keyOptions(repo)), 'string');
+  rmSync(join(repo.root, 'pnpm-lock.yaml'));
+  const missing = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /^error: missing pnpm-lock\.yaml/m);
+  assert.throws(() => computePnpmSeedKey(keyOptions(repo)), /missing pnpm-lock\.yaml/);
 });
 
 async function createStore(root) {
@@ -822,21 +717,33 @@ test('seed publish runs only the exact allowed publish steps and commands', () =
   });
 });
 
-test('seed publish push paths cover every key input plus publisher scripts and hooks', () => {
-  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
-  const hooks = configuredPnpmfilePaths(repoRoot);
-  assert.equal(hooks.cacheable, true);
+test('seed publish push paths cover the fixed key inputs plus publisher scripts', () => {
   const expected = new Set([
     ...SEED_KEY_FILES,
     ...SEED_KEY_PATTERNS,
-    ...hooks.paths,
     'scripts/affected-workspaces.mjs',
-    'scripts/ci/check-cache-key.mjs',
     'scripts/ci/pnpm-seed-key.mjs',
     'scripts/ci/publish-pnpm-seed.mjs',
     '.github/workflows/publish-ci-pnpm-seed.yml',
   ]);
   assert.deepEqual([...WORKFLOW.on.push.paths].sort(), [...expected].sort());
+});
+
+test('seed publish prepare resolves to an x64 runner from production config', () => {
+  const manifest = load(
+    readFileSync(new URL('../../config/env/github.yaml', import.meta.url), 'utf8')
+  );
+  const prepareRunner = String(WORKFLOW.jobs.prepare['runs-on']);
+  const match = /^\$\{\{\s*vars\.([A-Z0-9_]+)\s*\|\|\s*'([^']+)'\s*\}\}$/.exec(prepareRunner);
+  assert.ok(match, prepareRunner);
+  const [, variableName, fallback] = match;
+  const binding = manifest.vars[variableName];
+  assert.ok(binding, variableName);
+  assert.ok(binding.targets.includes('github:repo'));
+  assert.match(String(binding.production), /^blacksmith-\d+vcpu-ubuntu-2404$/);
+  assert.match(fallback, /^blacksmith-\d+vcpu-ubuntu-2404$/);
+  assert.equal(binding.production, 'blacksmith-4vcpu-ubuntu-2404');
+  assert.match(String(WORKFLOW.jobs.publish['runs-on']), /vars\.RUNNER_DEFAULT_LABEL/);
 });
 
 test('seed publish triggers and job gates are exactly main only', () => {

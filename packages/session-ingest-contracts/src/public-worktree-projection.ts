@@ -50,9 +50,12 @@ const BOTH_MARKERS_PATTERN = new RegExp(
   'i'
 );
 
-const WORKTREE_NAME_PATTERN = /worktree_/i;
+const WORKTREE_NAME_PATTERN = new RegExp(WORKTREE_ID_PREFIX_PATTERN, 'i');
 const SESSION_NAME_PATTERN = /sessions/i;
-const BOTH_NAMES_PATTERN = /worktree_|sessions/i;
+const BOTH_NAMES_PATTERN = new RegExp(
+  `${WORKTREE_NAME_PATTERN.source}|${SESSION_NAME_PATTERN.source}`,
+  'i'
+);
 export const WORKSPACE_ROOT_SEPARATOR_SOURCE = String.raw`(?:\\?\/|\\u002f|%2f)`;
 const WORKSPACE_ROOT_START_PATTERN = new RegExp(
   `${WORKSPACE_ROOT_SEPARATOR_SOURCE}${WORKSPACE_NAME_PATTERN.source}${WORKSPACE_ROOT_SEPARATOR_SOURCE}`,
@@ -217,7 +220,10 @@ function hasPrivateMarker(text: string, pattern: RegExp): boolean {
   return text.includes('%') && pattern.test(safeDecodePercent(text));
 }
 
-const RAW_SUFFIX_PATTERN = /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i;
+const RAW_SUFFIX_PATTERN = new RegExp(
+  `(?:${WORKTREE_ID_PREFIX_PATTERN}[A-Za-z0-9._-]+|sessions\\/[A-Za-z0-9._-]+)((?:\\/[^/]*)*)$`,
+  'i'
+);
 const UNSAFE_RAW_SUFFIX_PATTERN = /(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i;
 
 function replacePathToken(

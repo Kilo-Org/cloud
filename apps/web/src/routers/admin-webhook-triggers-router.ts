@@ -25,6 +25,7 @@ import {
   summarizeRequestForAdmin,
   type AdminWebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import { resolveCanonicalTriggerConfig } from './webhook-triggers-router';
 
 const AdminUserScope = z.object({ scope: z.literal('user'), userId: z.string() });
 const AdminOrgScope = z.object({
@@ -92,11 +93,28 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   get: adminProcedure.input(AdminTriggerGetInput).query(async ({ input }) => {
     const { scope, id } = resolveScope(input);
 
-    const workerResult = await getWorkerTrigger(
-      scope === 'user' ? id : undefined,
-      scope === 'org' ? id : undefined,
-      input.triggerId
-    );
+    const [workerResult, dbTriggerRows] = await Promise.all([
+      getWorkerTrigger(
+        scope === 'user' ? id : undefined,
+        scope === 'org' ? id : undefined,
+        input.triggerId
+      ),
+      db
+        .select()
+        .from(cloud_agent_webhook_triggers)
+        .where(
+          and(
+            eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
+            scope === 'org'
+              ? eq(cloud_agent_webhook_triggers.organization_id, id)
+              : and(
+                  eq(cloud_agent_webhook_triggers.user_id, id),
+                  isNull(cloud_agent_webhook_triggers.organization_id)
+                )
+          )
+        )
+        .limit(1),
+    ]);
 
     if (workerResult.found === false) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
@@ -116,7 +134,7 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
     );
 
     return {
-      ...workerResult.config,
+      ...resolveCanonicalTriggerConfig(dbTriggerRows[0], workerResult.config),
       inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,

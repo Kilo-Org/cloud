@@ -65,6 +65,10 @@ export const requests = sqliteTable(
   ]
 );
 
+/**
+ * Legacy fallback and DO-owned runtime schedule state (last_scheduled_at,
+ * next_scheduled_at) during the canonical PostgreSQL config expand phase.
+ */
 export const triggerConfig = sqliteTable('trigger_config', {
   trigger_id: text('trigger_id').primaryKey(),
   namespace: text('namespace').notNull(),

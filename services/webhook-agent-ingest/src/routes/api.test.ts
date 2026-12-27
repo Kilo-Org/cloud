@@ -12,6 +12,34 @@ import type {
 } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
+const mockSelectTriggerRows = vi.fn<() => Promise<unknown[]>>(async () => []);
+const mockUpdateTriggerValues = vi.fn<(values: Record<string, unknown>) => void>();
+const mockUpdateTriggerWhere = vi.fn(async () => undefined);
+
+vi.mock('../db/queries', () => ({
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: () => mockSelectTriggerRows(),
+        }),
+      }),
+    }),
+    update: () => ({
+      set: (values: Record<string, unknown>) => {
+        mockUpdateTriggerValues(values);
+        return { where: mockUpdateTriggerWhere };
+      },
+    }),
+  }),
+}));
+
+beforeEach(() => {
+  mockSelectTriggerRows.mockReset().mockResolvedValue([]);
+  mockUpdateTriggerValues.mockReset();
+  mockUpdateTriggerWhere.mockReset().mockResolvedValue(undefined);
+});
+
 describe('trigger variant validation', () => {
   const createInput = {
     githubRepo: 'owner/repo',
@@ -182,6 +210,9 @@ type StoredConfig = {
   cronTimezone?: string | null;
   webhookAuthHeader?: string;
   webhookAuthSecretHash?: string;
+  utsWorkGrantId?: string | null;
+  lastScheduledAt?: string | null;
+  nextScheduledAt?: string | null;
 };
 
 type ScheduledInvocation = { success: true; requestId: string } | { success: false; error: string };
@@ -197,6 +228,41 @@ function existingConfig(
     activationMode,
     isActive,
     ...(sandboxAllocation ? { sandboxAllocation } : {}),
+  };
+}
+
+function triggerRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: '00000000-0000-4000-8000-000000000001',
+    trigger_id: TRIGGER_ID,
+    user_id: 'user-1',
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    github_repo: 'owner/pg-repo',
+    is_active: true,
+    profile_id: null,
+    execution_user_id: null,
+    uts_work_grant_id: '00000000-0000-4000-8000-000000000012',
+    mode: 'code',
+    model: 'postgres-model',
+    variant: null,
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'Postgres prompt {{body}}',
+    body_schema: null,
+    auto_commit: null,
+    condense_on_complete: null,
+    skip_if_running: false,
+    webhook_auth_header: 'x-secret',
+    webhook_auth_secret_hash: 'postgres-hash',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    ...overrides,
   };
 }
 
@@ -275,6 +341,7 @@ function createRouteHarness(
       })
     : vi.fn(() => stub);
   const env = {
+    HYPERDRIVE: { connectionString: 'postgres://test' },
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
     TRIGGER_DO: {
@@ -788,7 +855,15 @@ describe('trigger configuration response enrichment', () => {
     'keeps a successful %s when reading the response config fails',
     async method => {
       const harness = createRouteHarness(method === 'POST' ? null : existingConfig('cloud_agent'));
-      harness.getConfigForResponse.mockRejectedValueOnce(new Error('rpc unavailable'));
+      if (method === 'POST') {
+        harness.getConfig.mockRejectedValueOnce(new Error('rpc unavailable'));
+      } else {
+        const existing = existingConfig('cloud_agent');
+        harness.getConfig
+          .mockReset()
+          .mockResolvedValueOnce(existing)
+          .mockRejectedValueOnce(new Error('rpc unavailable'));
+      }
       const payload =
         method === 'POST'
           ? {
@@ -1187,5 +1262,131 @@ describe('organization trigger execution identity batch route', () => {
 
     expect(response.status).toBe(401);
     expect(idFromName).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonical PostgreSQL trigger configuration', () => {
+  it('serves populated PostgreSQL config with TriggerDO schedule state', async () => {
+    const { env } = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      lastScheduledAt: '2026-01-02T00:00:00.000Z',
+      nextScheduledAt: '2026-01-03T00:00:00.000Z',
+    });
+    mockSelectTriggerRows.mockResolvedValueOnce([triggerRow()]);
+
+    const response = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, env);
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      success: boolean;
+      data: Record<string, unknown>;
+    };
+    expect(body).toMatchObject({
+      success: true,
+      data: {
+        triggerId: TRIGGER_ID,
+        model: 'postgres-model',
+        githubRepo: 'owner/pg-repo',
+        promptTemplate: 'Postgres prompt {{body}}',
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-secret',
+        lastScheduledAt: '2026-01-02T00:00:00.000Z',
+        nextScheduledAt: '2026-01-03T00:00:00.000Z',
+      },
+    });
+    expect(body.data).not.toHaveProperty('webhookAuthSecretHash');
+    expect(body.data).not.toHaveProperty('utsWorkGrantId');
+  });
+
+  it('returns 404 for a populated PostgreSQL row when the TriggerDO config is missing', async () => {
+    const { env } = createRouteHarness(null);
+    mockSelectTriggerRows.mockResolvedValueOnce([triggerRow()]);
+
+    const response = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, env);
+
+    expect(response.status).toBe(404);
+  });
+
+  it('validates updates against the canonical PostgreSQL target type', async () => {
+    const { env, updateConfig } = createRouteHarness(existingConfig('cloud_agent'));
+    mockSelectTriggerRows.mockResolvedValueOnce([triggerRow({ target_type: 'kiloclaw_chat' })]);
+
+    const response = await requestTrigger(env, 'PUT', { sandboxAllocation: 'isolated-standard' });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Sandbox allocation is only supported for cloud agent triggers',
+    });
+    expect(updateConfig).not.toHaveBeenCalled();
+  });
+
+  it('syncs worker-owned auth and grant fields to PostgreSQL on create', async () => {
+    const { env, configure, getConfig } = createRouteHarness(null);
+    const createdConfig = {
+      ...existingConfig('cloud_agent'),
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hashed-secret',
+      utsWorkGrantId: '00000000-0000-4000-8000-000000000099',
+    };
+    getConfig.mockResolvedValueOnce(createdConfig);
+
+    const response = await requestTrigger(env, 'POST', {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Process {{body}}',
+      webhookAuth: { header: 'X-Secret', secret: 'shared-secret-0123' },
+    });
+
+    expect(response.status).toBe(201);
+    expect(configure).toHaveBeenCalledOnce();
+    expect(mockUpdateTriggerValues).toHaveBeenLastCalledWith({
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'hashed-secret',
+      uts_work_grant_id: '00000000-0000-4000-8000-000000000099',
+    });
+    const body = (await response.json()) as {
+      data?: { config?: Record<string, unknown> };
+    };
+    expect(body.data?.config).toMatchObject({
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-secret',
+    });
+    expect(body.data?.config).not.toHaveProperty('webhookAuthSecretHash');
+    expect(body.data?.config).not.toHaveProperty('utsWorkGrantId');
+  });
+
+  it('syncs hashed webhook auth to PostgreSQL when an update changes webhook auth', async () => {
+    const initial = {
+      ...existingConfig('cloud_agent'),
+      webhookAuthHeader: 'x-old',
+      webhookAuthSecretHash: 'old-hash',
+    };
+    const updated = {
+      ...initial,
+      webhookAuthHeader: 'x-new',
+      webhookAuthSecretHash: 'new-hash',
+    };
+    const harness = createRouteHarness(initial);
+    harness.getConfig.mockReset().mockResolvedValueOnce(initial).mockResolvedValueOnce(updated);
+
+    const response = await requestTrigger(harness.env, 'PUT', {
+      webhookAuth: { header: 'X-New', secret: 'another-secret-0123' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(mockUpdateTriggerValues).toHaveBeenLastCalledWith({
+      webhook_auth_header: 'x-new',
+      webhook_auth_secret_hash: 'new-hash',
+    });
+    const body = (await response.json()) as {
+      data?: Record<string, unknown>;
+    };
+    expect(body.data).toMatchObject({
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-new',
+    });
+    expect(body.data).not.toHaveProperty('webhookAuthSecretHash');
   });
 });

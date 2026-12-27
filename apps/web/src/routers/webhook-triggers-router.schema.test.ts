@@ -1834,6 +1834,19 @@ describe('webhook trigger variant inputs', () => {
       github_repo: 'worker/repo',
       is_active: false,
       profile_id: null,
+      execution_user_id: null,
+      mode: 'code',
+      model: 'model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Run task',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: null,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
       updated_at: expect.any(String),
     };
     mockCreateWorkerTrigger.mockResolvedValueOnce({
@@ -1884,6 +1897,39 @@ describe('webhook trigger variant inputs', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('leaves the hashed webhook secret intact and clears auth columns when disabled', async () => {
+    const authConfig = {
+      ...triggerConfig,
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-secret',
+    };
+    mockCreateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: authConfig,
+    });
+
+    await createCaller({ user }).create(createInput);
+
+    const projected = mockDbUpdateSet.mock.calls.at(-1)?.[0];
+    expect(projected).toMatchObject({ webhook_auth_header: 'x-secret' });
+    expect(projected).not.toHaveProperty('webhook_auth_secret_hash');
+    expect(projected).not.toHaveProperty('uts_work_grant_id');
+
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: { ...triggerConfig, webhookAuthConfigured: false },
+    });
+    await createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhook_auth_header: null,
+        webhook_auth_secret_hash: null,
+      })
+    );
   });
 });
 
@@ -3408,5 +3454,83 @@ describe('webhook trigger combined capabilities read', () => {
     expect(result).not.toHaveProperty('canSetSandboxAllocation');
     expect(result).not.toHaveProperty('sandboxSelection');
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonical PostgreSQL trigger configuration reads', () => {
+  const pgRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    trigger_id: 'trigger-id',
+    user_id: 'user-1',
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    github_repo: 'owner/pg-repo',
+    is_active: true,
+    profile_id: null,
+    execution_user_id: null,
+    uts_work_grant_id: '00000000-0000-4000-8000-000000000012',
+    mode: 'code',
+    model: 'pg-model',
+    variant: null,
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'PG prompt',
+    body_schema: null,
+    auto_commit: null,
+    condense_on_complete: null,
+    skip_if_running: false,
+    webhook_auth_header: 'x-pg',
+    webhook_auth_secret_hash: 'pg-hash',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([pgRow]);
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: {
+        ...triggerConfig,
+        model: 'do-model',
+        lastScheduledAt: '2026-01-02T00:00:00.000Z',
+        nextScheduledAt: '2026-01-03T00:00:00.000Z',
+      },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValue({ success: true, config: triggerConfig });
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+  });
+
+  it('serves populated PostgreSQL config while merging TriggerDO schedule timestamps', async () => {
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      model: 'pg-model',
+      githubRepo: 'owner/pg-repo',
+      promptTemplate: 'PG prompt',
+      webhookAuthHeader: 'x-pg',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-02T00:00:00.000Z',
+      nextScheduledAt: '2026-01-03T00:00:00.000Z',
+    });
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+    expect(result).not.toHaveProperty('utsWorkGrantId');
+  });
+
+  it('validates updates against the populated PostgreSQL target type', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ ...pgRow, target_type: 'kiloclaw_chat' }]);
+
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        sandboxAllocation: 'isolated-standard',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
   });
 });

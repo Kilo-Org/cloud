@@ -29,6 +29,7 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 // they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
+const mockSelectTriggerRows = vi.fn<() => Promise<unknown[]>>(async () => []);
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
 const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
@@ -41,7 +42,15 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
-  getWorkerDb: () => ({}),
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: () => mockSelectTriggerRows(),
+        }),
+      }),
+    }),
+  }),
 }));
 
 vi.mock('./kilo-chat-binding', () => ({
@@ -88,6 +97,41 @@ function makeRequest(processStatus = 'captured', overrides: Partial<{ method: st
     sourceIp: null,
     timestamp: '2026-05-08T12:00:00Z',
     processStatus,
+  };
+}
+
+function queueTriggerRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: '00000000-0000-4000-8000-000000000001',
+    trigger_id: 'trigger-1',
+    user_id: 'user-1',
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    github_repo: 'owner/pg-repo',
+    is_active: true,
+    profile_id: null,
+    execution_user_id: null,
+    uts_work_grant_id: '00000000-0000-4000-8000-000000000013',
+    mode: 'code',
+    model: 'postgres-model',
+    variant: 'pg-variant',
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'PG prompt {{body}}',
+    body_schema: null,
+    auto_commit: null,
+    condense_on_complete: null,
+    skip_if_running: false,
+    webhook_auth_header: null,
+    webhook_auth_secret_hash: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    ...overrides,
   };
 }
 
@@ -358,6 +402,7 @@ describe('creator Cloud Agent dispatch', () => {
         : Response.json({ result: { data: { status: 'running' } } });
     });
     const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
@@ -931,6 +976,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       ),
     };
     const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
@@ -1029,6 +1075,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
     };
     const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
@@ -1112,6 +1159,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        HYPERDRIVE: { connectionString: 'postgres://test' },
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
@@ -1205,6 +1253,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        HYPERDRIVE: { connectionString: 'postgres://test' },
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
@@ -1440,6 +1489,7 @@ describe('Cloud Agent dispatch claim', () => {
       return Response.json({ result: { data: { executionId: 'execution-1', status: 'running' } } });
     });
     const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
@@ -1963,4 +2013,126 @@ describe('queue consumer secrets source', () => {
       }
     }
   );
+});
+
+describe('canonical PostgreSQL trigger configuration', () => {
+  it('prefers populated PostgreSQL config during delivery', async () => {
+    const webhook = makeWebhook();
+    const prepareRequests: Request[] = [];
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const stub = {
+      getRequest: vi.fn(async () => makeRequest()),
+      getConfig: vi.fn(async () =>
+        makeTriggerConfig({
+          targetType: 'cloud_agent',
+          mode: 'code',
+          model: 'do-model',
+          variant: 'high',
+          githubRepo: 'owner/do-repo',
+          promptTemplate: 'DO prompt {{body}}',
+        })
+      ),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(
+        async (_requestId: string, _claim: DispatchClaim): Promise<DispatchClaimResult> => ({
+          outcome: 'claimed',
+        })
+      ),
+    };
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ENVIRONMENT: 'development',
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      WEBHOOK_TOKEN_CACHE: {
+        get: vi.fn(async () => 'api-token'),
+        put: vi.fn(async () => undefined),
+      },
+      STS: { mintTokens: mintFixtureServiceTokens },
+      CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'callback-secret') },
+      TRIGGER_DO: {
+        idFromName: vi.fn((name: string) => name),
+        get: vi.fn(() => stub),
+      },
+      CLOUD_AGENT: {
+        fetch: vi.fn(async (request: Request) => {
+          if (request.url.includes('/trpc/prepareSession')) {
+            prepareRequests.push(request);
+            return Response.json({
+              result: { data: { cloudAgentSessionId: 'cloud-session-1' } },
+            });
+          }
+          return Response.json({
+            result: { data: { executionId: 'execution-1', status: 'running' } },
+          });
+        }),
+      },
+    } as unknown as Env;
+    const batch = {
+      queue: 'webhook-delivery',
+      messages: [{ body: webhook, attempts: 1, ack, retry }],
+    } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>;
+    mockSelectTriggerRows.mockResolvedValueOnce([queueTriggerRow()]);
+
+    await handleWebhookDeliveryBatch(batch, env);
+
+    const prepareBody = await prepareRequests[0]?.json<{
+      mode: string;
+      model: string;
+      variant?: string;
+      githubRepo: string;
+    }>();
+    expect(prepareBody).toMatchObject({
+      mode: 'code',
+      model: 'postgres-model',
+      variant: 'pg-variant',
+      githubRepo: 'owner/pg-repo',
+    });
+    expect(stub.claimDispatch).toHaveBeenCalledWith(
+      webhook.requestId,
+      expect.objectContaining({ workGrantId: '00000000-0000-4000-8000-000000000013' })
+    );
+    expect(stub.getConfig).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('treats a missing TriggerDO config as missing even when a PostgreSQL row exists', async () => {
+    const webhook = makeWebhook();
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const stub = {
+      getRequest: vi.fn(async () => makeRequest()),
+      getConfig: vi.fn(async () => null),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
+      claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+    };
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
+    } as unknown as Env;
+    const batch = {
+      queue: 'webhook-delivery',
+      messages: [{ body: webhook, attempts: 1, ack, retry }],
+    } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>;
+    mockSelectTriggerRows.mockResolvedValueOnce([queueTriggerRow()]);
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+
+    try {
+      await handleWebhookDeliveryBatch(batch, env);
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(stub.failUnclaimedRequest).toHaveBeenCalledWith(
+      webhook.requestId,
+      expect.objectContaining({ process_status: 'failed' }),
+      null
+    );
+    expect(stub.claimDispatch).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
 });

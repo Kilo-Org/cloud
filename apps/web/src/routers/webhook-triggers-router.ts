@@ -1,5 +1,8 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
+import {
+  parseStoredWebhookBodySchema,
+  webhookBodySchema,
+} from '@kilocode/worker-utils/webhook-body-validation';
 import {
   formatTriggerConfigIssues,
   hasExistingChatWorkspaceSettings,
@@ -318,8 +321,10 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
 }
 
 /**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
+ * Projects an authoritative worker trigger config response into the canonical
+ * PostgreSQL config columns. Worker-owned `uts_work_grant_id` and the hashed
+ * webhook secret are left intact when webhook auth remains configured; disabling
+ * auth clears both the header and the stored secret hash.
  */
 function triggerRegistryProjection(config: TriggerConfigResponse) {
   return {
@@ -332,6 +337,92 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
     github_repo: config.githubRepo,
     is_active: config.isActive,
     profile_id: config.profileId ?? null,
+    execution_user_id: config.executionUserId ?? null,
+    mode: config.mode,
+    model: config.model,
+    variant: config.variant ?? null,
+    sandbox_allocation: config.sandboxAllocation ?? null,
+    environment_id: config.environmentId ?? null,
+    prompt_template: config.promptTemplate,
+    body_schema: config.bodySchema ?? null,
+    auto_commit: config.autoCommit ?? null,
+    condense_on_complete: config.condenseOnComplete ?? null,
+    skip_if_running: config.skipIfRunning ?? null,
+    ...(config.webhookAuthConfigured
+      ? { webhook_auth_header: config.webhookAuthHeader ?? null }
+      : { webhook_auth_header: null, webhook_auth_secret_hash: null }),
+  };
+}
+
+/**
+ * Resolves the trigger config for control-plane reads. A populated PostgreSQL
+ * row (`prompt_template` non-null) is canonical; legacy rows fall back to the
+ * worker config. TriggerDO runtime schedule timestamps always come from the
+ * worker config.
+ */
+export function resolveCanonicalTriggerConfig(
+  dbTrigger: typeof cloud_agent_webhook_triggers.$inferSelect | null | undefined,
+  workerConfig: TriggerConfigResponse
+): TriggerConfigResponse {
+  if (!dbTrigger || dbTrigger.prompt_template == null) {
+    return workerConfig;
+  }
+
+  const targetType = webhookTriggerTargetSchema.parse(dbTrigger.target_type);
+  const namespace = dbTrigger.organization_id
+    ? `org/${dbTrigger.organization_id}`
+    : `user/${dbTrigger.user_id}`;
+  const dbAuthConfigured =
+    dbTrigger.webhook_auth_header != null && dbTrigger.webhook_auth_secret_hash != null;
+  const dbAuthAbsent =
+    dbTrigger.webhook_auth_header == null && dbTrigger.webhook_auth_secret_hash == null;
+  const webhookAuthConfigured = dbAuthConfigured
+    ? true
+    : dbAuthAbsent
+      ? false
+      : workerConfig.webhookAuthConfigured;
+  const webhookAuthHeader = dbAuthConfigured
+    ? (dbTrigger.webhook_auth_header ?? undefined)
+    : dbAuthAbsent
+      ? undefined
+      : workerConfig.webhookAuthHeader;
+
+  return {
+    triggerId: dbTrigger.trigger_id,
+    namespace,
+    userId: dbTrigger.user_id,
+    orgId: dbTrigger.organization_id,
+    executionUserId: dbTrigger.execution_user_id,
+    createdAt: dbTrigger.created_at,
+    isActive: dbTrigger.is_active,
+    targetType,
+    ...(dbTrigger.cloud_agent_session_id
+      ? { cloudAgentSessionId: dbTrigger.cloud_agent_session_id }
+      : {}),
+    kiloclawInstanceId: dbTrigger.kiloclaw_instance_id ?? null,
+    githubRepo: dbTrigger.github_repo ?? null,
+    mode: dbTrigger.mode ?? null,
+    model: dbTrigger.model ?? null,
+    variant: dbTrigger.variant ?? undefined,
+    sandboxAllocation:
+      dbTrigger.sandbox_allocation == null
+        ? undefined
+        : sandboxAllocationSchema.parse(dbTrigger.sandbox_allocation),
+    environmentId: dbTrigger.environment_id ?? null,
+    promptTemplate: dbTrigger.prompt_template,
+    profileId: dbTrigger.profile_id ?? null,
+    bodySchema:
+      dbTrigger.body_schema == null ? null : parseStoredWebhookBodySchema(dbTrigger.body_schema),
+    autoCommit: dbTrigger.auto_commit ?? undefined,
+    condenseOnComplete: dbTrigger.condense_on_complete ?? undefined,
+    skipIfRunning: dbTrigger.skip_if_running ?? undefined,
+    webhookAuthHeader,
+    webhookAuthConfigured,
+    activationMode: triggerActivationModeSchema.catch('webhook').parse(dbTrigger.activation_mode),
+    cronExpression: dbTrigger.cron_expression ?? null,
+    cronTimezone: dbTrigger.cron_timezone ?? 'UTC',
+    lastScheduledAt: workerConfig.lastScheduledAt ?? null,
+    nextScheduledAt: workerConfig.nextScheduledAt ?? null,
   };
 }
 
@@ -967,7 +1058,7 @@ export const webhookTriggersRouter = createTRPCRouter({
 
   /**
    * Get a single trigger's configuration.
-   * Worker is authoritative - PostgreSQL is used for ownership verification only.
+   * Populated PostgreSQL rows are canonical; TriggerDO supplies runtime state.
    */
   get: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -1046,13 +1137,15 @@ export const webhookTriggersRouter = createTRPCRouter({
         });
       }
 
+      const resolvedConfig = resolveCanonicalTriggerConfig(dbTrigger, workerResult.config);
+
       const inboundUrl = buildInboundUrl(
         input.organizationId ? undefined : userId,
         input.organizationId,
         input.triggerId
       );
 
-      const executionUserId = workerResult.config.executionUserId ?? null;
+      const executionUserId = resolvedConfig.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
       const { canEdit, canEditReason } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
@@ -1063,7 +1156,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      const result: typeof workerResult.config & {
+      const result: TriggerConfigResponse & {
         inboundUrl: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
@@ -1072,7 +1165,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         sandboxSelection?: SandboxSelectionCapabilities;
         capabilitiesError?: boolean;
       } = {
-        ...workerResult.config,
+        ...resolvedConfig,
         inboundUrl,
         canEdit,
         canEditReason,
@@ -1224,6 +1317,18 @@ export const webhookTriggersRouter = createTRPCRouter({
             profile_id: input.profileId ?? null,
             cron_expression: input.cronExpression ?? null,
             cron_timezone: input.cronTimezone ?? 'UTC',
+            execution_user_id: input.runAsCreator ? userId : null,
+            mode: input.mode ?? null,
+            model: input.model ?? null,
+            variant: input.variant ?? null,
+            sandbox_allocation: input.sandboxAllocation ?? null,
+            environment_id: input.environmentId ?? null,
+            prompt_template: input.promptTemplate,
+            body_schema: input.bodySchema ?? null,
+            auto_commit: input.autoCommit ?? null,
+            condense_on_complete: input.condenseOnComplete ?? null,
+            skip_if_running: input.skipIfRunning ?? false,
+            webhook_auth_header: input.webhookAuth?.header.toLowerCase() ?? null,
           })
           .returning();
         dbRecord = inserted;
@@ -1350,13 +1455,16 @@ export const webhookTriggersRouter = createTRPCRouter({
         actorRole = await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
       }
 
-      // Verify ownership via PostgreSQL, then read live validation state from the worker.
+      // Verify ownership via PostgreSQL, then read live validation state.
       const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
-      const liveConfig = await readLiveTriggerConfig(
-        input.organizationId ? undefined : userId,
-        input.organizationId,
-        input.triggerId,
-        dbTrigger.id
+      const liveConfig = resolveCanonicalTriggerConfig(
+        dbTrigger,
+        await readLiveTriggerConfig(
+          input.organizationId ? undefined : userId,
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id
+        )
       );
       const liveTargetType = liveConfig.targetType;
       const liveActivationMode = liveConfig.activationMode;

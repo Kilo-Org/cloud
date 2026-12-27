@@ -274,7 +274,7 @@ describe('admin webhook request policy', () => {
     });
   });
 
-  it('maps worker trigger not found to NOT_FOUND without querying a local trigger row', async () => {
+  it('maps worker trigger not found to NOT_FOUND', async () => {
     const admin = await insertTestUser({ is_admin: true });
     mockGetWorkerTrigger.mockResolvedValueOnce({ found: false });
 
@@ -289,6 +289,67 @@ describe('admin webhook request policy', () => {
         triggerId: 'missing-trigger',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Trigger not found' });
+  });
+
+  it('serves populated PostgreSQL config while merging TriggerDO schedule timestamps', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const triggerId = 'canonical-config';
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: owner.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      github_repo: 'owner/pg-repo',
+      mode: 'code',
+      model: 'pg-model',
+      prompt_template: 'PG prompt',
+      webhook_auth_header: 'x-pg',
+      webhook_auth_secret_hash: 'pg-hash',
+      uts_work_grant_id: '00000000-0000-4000-8000-000000000012',
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${owner.id}`,
+        userId: owner.id,
+        orgId: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'owner/do-repo',
+        mode: 'code',
+        model: 'do-model',
+        promptTemplate: 'DO prompt',
+        webhookAuthConfigured: false,
+        activationMode: 'webhook',
+        lastScheduledAt: '2026-01-02T00:00:00.000Z',
+        nextScheduledAt: '2026-01-03T00:00:00.000Z',
+      },
+    });
+
+    const result = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({
+      scope: 'user',
+      userId: owner.id,
+      triggerId,
+    });
+
+    expect(result).toMatchObject({
+      model: 'pg-model',
+      githubRepo: 'owner/pg-repo',
+      promptTemplate: 'PG prompt',
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-pg',
+      lastScheduledAt: '2026-01-02T00:00:00.000Z',
+      nextScheduledAt: '2026-01-03T00:00:00.000Z',
+    });
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+    expect(result).not.toHaveProperty('utsWorkGrantId');
   });
 
   it('maps worker trigger errors to INTERNAL_SERVER_ERROR', async () => {

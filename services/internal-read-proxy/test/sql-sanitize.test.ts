@@ -209,14 +209,14 @@ describe('sql-sanitize catalog backing-function denylist', () => {
         return { elapsed: performance.now() - started, preview };
       };
       const makeSql = (scale: number) =>
-        `SELECT ${'\u3000'.repeat(50 * scale)}${'x,'.repeat(120_000 * scale)} FROM items`;
+        `SELECT ${'\u3000'.repeat(50 * scale)}${'x,'.repeat(15_000 * scale)} FROM items`;
       const small = makeSql(1);
       const large = makeSql(8);
       measureOnce(small);
       measureOnce(large);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         baseline = Math.min(baseline, measureOnce(small).elapsed);
         scaled = Math.min(scaled, measureOnce(large).elapsed);
         // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout

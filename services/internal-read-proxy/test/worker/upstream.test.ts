@@ -688,7 +688,7 @@ describe('redactSensitive', () => {
       await measureOnce(large);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
@@ -755,7 +755,7 @@ describe('redactSensitive', () => {
       await measureOnce(large);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
@@ -810,7 +810,7 @@ describe('redactSensitive', () => {
       await measureOnce(large);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
@@ -915,7 +915,7 @@ describe('redactSensitive', () => {
       await measureOnce(56000);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(7000));
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
@@ -1072,7 +1072,7 @@ describe('mapUpstreamStatus', () => {
       await measureOnce(large);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(small));
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially

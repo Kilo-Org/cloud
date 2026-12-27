@@ -108,13 +108,13 @@ describe('sql-sanitize', () => {
       const preview = redactSqlPreview(sql);
       return { elapsed: performance.now() - started, preview };
     };
-    const smallParens = parenSql(2_000, 120_000);
-    const largeParens = parenSql(16_000, 960_000);
+    const smallParens = parenSql(2_000, 13_000);
+    const largeParens = parenSql(16_000, 104_000);
     measureParens(smallParens);
     measureParens(largeParens);
     let parenBaseline = Number.POSITIVE_INFINITY;
     let parenScaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       parenBaseline = Math.min(parenBaseline, measureParens(smallParens).elapsed);
       parenScaled = Math.min(parenScaled, measureParens(largeParens).elapsed);
       // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout

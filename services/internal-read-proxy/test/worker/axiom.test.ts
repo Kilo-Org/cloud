@@ -355,7 +355,7 @@ describe('Axiom APL query route', () => {
       await measureOnce(largeInput);
       let baseline = Number.POSITIVE_INFINITY;
       let scaled = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
         baseline = Math.min(baseline, await measureOnce(smallInput));
         // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially

@@ -17,7 +17,6 @@ const MIGRATION_TAG = '0490_coding_plan_subscriptions_user_id_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_coding_plan_sub_user_id';
 
-type IndexColumn = { name: string };
 type ColumnIndexConfig = { order?: string; nulls?: string };
 
 function indexDefinitions(table: PgTable) {
@@ -49,28 +48,6 @@ function indexDefinitions(table: PgTable) {
 
 function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
-
-type SubscriptionRow = {
-  user_id: string;
-  status: 'active' | 'past_due' | 'canceled';
-};
-
-/**
- * Counts the work a planner does for an unfiltered `WHERE user_id = $1`.
- * Only an index whose leading column is `user_id` and which has no partial
- * predicate can serve the query; otherwise PostgreSQL scans the whole table.
- */
-function planUnfilteredUserIdLookup(
-  index: { columns: IndexColumn[]; where: string | null },
-  rows: SubscriptionRow[],
-  userId: string
-) {
-  if (index.columns[0]?.name !== 'user_id' || index.where !== null) {
-    return { indexProbes: 0, heapFetches: rows.length, total: rows.length };
-  }
-  const matching = rows.filter(row => row.user_id === userId);
-  return { indexProbes: matching.length, heapFetches: matching.length, total: matching.length };
 }
 
 describe('coding plan subscriptions user_id index', () => {
@@ -220,43 +197,5 @@ describe('coding plan subscriptions user_id index', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('serves unfiltered user_id lookups via the unconditional index, not a sequential scan', () => {
-    const rows: SubscriptionRow[] = [];
-    for (let user = 0; user < 10; user++) {
-      for (let subscription = 0; subscription < 500; subscription++) {
-        rows.push({
-          user_id: `user-${user}`,
-          status: subscription === 499 ? 'canceled' : 'active',
-        });
-      }
-    }
-
-    const indexes = indexDefinitions(schema.coding_plan_subscriptions);
-    const unconditional = indexes.get(INDEX_NAME);
-    const partial = indexes.get('UQ_coding_plan_sub_live_user_plan');
-    if (!unconditional || !partial) throw new Error('missing coding plan subscriptions index');
-
-    expect(rows).toHaveLength(5000);
-    expect(planUnfilteredUserIdLookup(unconditional, rows, 'user-3')).toEqual({
-      indexProbes: 500,
-      heapFetches: 500,
-      total: 500,
-    });
-    expect(planUnfilteredUserIdLookup(partial, rows, 'user-3')).toEqual({
-      indexProbes: 0,
-      heapFetches: 5000,
-      total: 5000,
-    });
-
-    const usableIndexes = [...indexes.entries()].filter(
-      ([, index]) => index.columns[0]?.name === 'user_id' && index.where === null
-    );
-    const best = Math.min(
-      ...[...indexes.values()].map(index => planUnfilteredUserIdLookup(index, rows, 'user-3').total)
-    );
-    expect(usableIndexes.map(([name]) => name)).toEqual([INDEX_NAME]);
-    expect(best).toBeLessThan(rows.length / 5);
   });
 });

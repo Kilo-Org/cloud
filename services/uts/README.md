@@ -1926,18 +1926,20 @@ primary_email }`, applies Web's reset of an account to sign-in by its mailbox al
 every session and user credential, removes every passkey and every sign-in method except the
 `email` method of `primary_email`, and adds that method when the account lacks it. The mailbox
 method is kept or added only when the address is the account's own primary address, no mailbox
-move is pending for the account or the address, and no other account holds the address as its
-primary address or its `email` method; otherwise every method is removed, that one included.
-The account stays active only when that method remains and its domain does not require SSO;
-otherwise it is quarantined for staff recovery (`409 refused credential_recovery_required`). An
-account already in recovery stays quarantined. An account Web never copied keeps its methods and
-is quarantined. An account UTS does not hold gets a tombstone: older snapshots are stale and the
-next newer one imports. A reset older than the account's copy version leaves the methods alone and
-answers `already_applied` after the revocation. A newer status or email version does not make it
-stale: a block, unblock or mailbox effect carries no method set, and Web's drain sends an access
-block ahead of an older reset still waiting to be delivered. A reset that arrives after a mailbox
-move names the old address, so it removes every method and quarantines the account. A failed read
-of the domain policy, where it decides the outcome, answers `503` and writes nothing.
+move is pending for the account or the address, no other account holds the address as its
+primary address or its `email` method, and the live policy of its domain does not require SSO;
+otherwise every method is removed, that one included. The account stays active only when that
+method remains; otherwise it is quarantined for staff recovery (`409 refused
+credential_recovery_required`). An account already in recovery stays quarantined, and keeps or
+adds the method only when its domain does not require SSO. An account Web never copied keeps its
+methods and is quarantined. An account UTS does not hold gets a tombstone: older snapshots are
+stale and the next newer one imports. A reset older than the account's copy version leaves the
+methods alone and answers `already_applied` after the revocation. A newer status or email version
+does not make it stale: a block, unblock or mailbox effect carries no method set, and Web's drain
+sends an access block ahead of an older reset still waiting to be delivered. A reset that arrives
+after a mailbox move names the old address, so it removes every method and quarantines the
+account. A failed read of the domain policy when the mailbox could be kept answers `503` and
+writes nothing, even for an account already in recovery.
 
 **WorkOS relink.** `workos-relink`, `{ operation_id, actor, source_version, subject,
 provider_subject, verified_email, workos_connection_id, delete_passkeys }`, applies Web's relink of

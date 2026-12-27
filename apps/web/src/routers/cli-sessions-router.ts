@@ -9,7 +9,12 @@ import {
   DEFAULT_SESSION_SORT,
   timestampSessionSortBySchema,
 } from '@kilocode/session-ingest-contracts';
-import { cliSessions, sharedCliSessions, type CliSession } from '@kilocode/db/schema';
+import {
+  app_reported_messages,
+  cliSessions,
+  sharedCliSessions,
+  type CliSession,
+} from '@kilocode/db/schema';
 import { CliSessionSharedState } from '@/types/cli-session-shared-state';
 import {
   generateSignedUrls,
@@ -786,6 +791,17 @@ export const cliSessionsRouter = createTRPCRouter({
         .delete(sharedCliSessions)
         .where(eq(sharedCliSessions.session_id, session_id))
         .returning(sharedSessionCopyColumns);
+      // Legacy reports created before the router wrote owners are attributed through
+      // this session; preserve that ownership before the session FK clears the link.
+      await tx
+        .update(app_reported_messages)
+        .set({ kilo_user_id: ctx.user.id })
+        .where(
+          and(
+            eq(app_reported_messages.cli_session_id, session_id),
+            isNull(app_reported_messages.kilo_user_id)
+          )
+        );
       await tx
         .delete(cliSessions)
         .where(

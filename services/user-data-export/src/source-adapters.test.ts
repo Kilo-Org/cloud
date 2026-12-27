@@ -1491,13 +1491,28 @@ describe('source adapters', () => {
     expect(pageSize * 128 * 1024).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 
-  // The router stores a message up to 256 KB plus a signature of comparable size.
+  // The router caps message JSON at 256 KB, and the signature mirrors array structure:
+  // its worst case is a 256 KB array of single-digit numbers, whose each 2-byte `0,`
+  // becomes a 9-byte `"number",`. Size the page from that real amplification, not from an
+  // assumption that a signature is at most as large as the message.
   it('keeps a page of the widest reported messages inside the page budget', () => {
     const { adapters } = harness();
+    const maxMessageBytes = 256 * 1024;
+    const elementCount = Math.floor((maxMessageBytes - 6) / 2);
+    const worstMessageBytes = Buffer.byteLength(
+      JSON.stringify({ '': Array.from({ length: elementCount }, () => 0) })
+    );
+    const worstSignatureBytes = Buffer.byteLength(
+      JSON.stringify({ '': Array.from({ length: elementCount }, () => 'number') })
+    );
+    expect(worstMessageBytes).toBeLessThanOrEqual(maxMessageBytes);
+    expect(worstSignatureBytes).toBeGreaterThan(4 * maxMessageBytes);
 
     const pageSize = requireAdapter(adapters, 'app_reported_messages').pageSize ?? Infinity;
-    expect(pageSize).toBe(4);
-    expect(pageSize * (256 * 1024 + 256 * 1024)).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(pageSize).toBe(1);
+    expect(pageSize * (worstMessageBytes + worstSignatureBytes)).toBeLessThanOrEqual(
+      2 * 1024 * 1024
+    );
   });
 
   it('reads a non-string search value as absent rather than failing the export', async () => {

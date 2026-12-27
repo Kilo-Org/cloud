@@ -2,6 +2,7 @@ import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  app_reported_messages,
   cliSessions,
   cli_sessions_v2,
   sharedCliSessions,
@@ -1872,8 +1873,10 @@ describe('cli-sessions-router', () => {
 
   describe('delete procedure', () => {
     let deleteSessionId: string;
+    let createdReportIds: string[] = [];
 
     beforeEach(async () => {
+      createdReportIds = [];
       const [session] = await db
         .insert(cliSessions)
         .values({
@@ -1889,6 +1892,11 @@ describe('cli-sessions-router', () => {
     afterEach(async () => {
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(deleteBlobs).mockReset().mockResolvedValue(undefined);
+      if (createdReportIds.length > 0) {
+        await db
+          .delete(app_reported_messages)
+          .where(inArray(app_reported_messages.report_id, createdReportIds));
+      }
       await db.delete(sharedCliSessions).where(eq(sharedCliSessions.session_id, deleteSessionId));
       await db.delete(cliSessions).where(eq(cliSessions.session_id, deleteSessionId));
     });
@@ -1926,6 +1934,33 @@ describe('cli-sessions-router', () => {
         .where(eq(cliSessions.session_id, deleteSessionId));
 
       expect(sessions).toHaveLength(0);
+    });
+
+    it('attributes a legacy session-linked report before deleting the session', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const [report] = await db
+        .insert(app_reported_messages)
+        .values({
+          kilo_user_id: null,
+          cli_session_id: deleteSessionId,
+          report_type: 'unparsed',
+          message: { text: 'Synthetic legacy report' },
+          signature: { detail: 'string' },
+        })
+        .returning({ report_id: app_reported_messages.report_id });
+      createdReportIds.push(report.report_id);
+
+      await caller.cliSessions.delete({ session_id: deleteSessionId });
+
+      const [row] = await db
+        .select({
+          kilo_user_id: app_reported_messages.kilo_user_id,
+          cli_session_id: app_reported_messages.cli_session_id,
+        })
+        .from(app_reported_messages)
+        .where(eq(app_reported_messages.report_id, report.report_id));
+
+      expect(row).toEqual({ kilo_user_id: regularUser.id, cli_session_id: null });
     });
 
     it('removes the share rows of the deleted session and their object copies', async () => {

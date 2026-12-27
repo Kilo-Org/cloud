@@ -1,5 +1,6 @@
 import { eq, getTableColumns } from 'drizzle-orm';
 import {
+  app_reported_messages,
   cliSessions,
   sharedCliSessions,
   type UserDeletionRequest,
@@ -106,6 +107,62 @@ describe('handleCliV1Blobs', () => {
       .from(cliSessions)
       .where(eq(cliSessions.kilo_user_id, user.id));
     expect(remainingSessions).toHaveLength(0);
+  });
+
+  it('deletes session-linked app_reported_messages before the session delete clears their link', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const [session] = await db
+      .insert(cliSessions)
+      .values({ kilo_user_id: user.id, title: 'User session' })
+      .returning({ id: cliSessions.session_id });
+    const [otherSession] = await db
+      .insert(cliSessions)
+      .values({ kilo_user_id: otherUser.id, title: 'Other session' })
+      .returning({ id: cliSessions.session_id });
+
+    await db.insert(app_reported_messages).values([
+      {
+        kilo_user_id: null,
+        cli_session_id: session!.id,
+        report_type: 'unparsed',
+        message: { text: 'Synthetic legacy linked report' },
+        signature: { detail: 'string' },
+      },
+      {
+        kilo_user_id: user.id,
+        cli_session_id: session!.id,
+        report_type: 'unparsed',
+        message: { text: 'Synthetic owned linked report' },
+        signature: { detail: 'string' },
+      },
+      {
+        kilo_user_id: otherUser.id,
+        cli_session_id: otherSession!.id,
+        report_type: 'unparsed',
+        message: { text: 'Other synthetic report' },
+        signature: { detail: 'string' },
+      },
+    ]);
+
+    const outcome = await handleCliV1Blobs({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: {
+        step_key: UserDeletionStepKey.CliV1Blobs,
+        status: UserDeletionStepStatus.Running,
+        progress_json: {},
+      } as UserDeletionStep,
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: 1 },
+    });
+    const remaining = await db.select().from(app_reported_messages);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.kilo_user_id).toBe(otherUser.id);
+    expect(JSON.stringify(remaining)).not.toContain('Synthetic legacy linked report');
   });
 
   it('deletes R2 blobs and database rows for user shared CLI sessions', async () => {
@@ -274,7 +331,7 @@ describe('handleCliV1Blobs', () => {
         progress: { processed_count: 5 },
       });
       expect(transactionSpy).toHaveBeenCalledTimes(1);
-      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(deleteSpy).toHaveBeenCalledTimes(2);
       expect(deleteBlobsBatchMock).toHaveBeenCalledTimes(1);
       const [batchKeys] = deleteBlobsBatchMock.mock.calls[0] as [string[]];
       expect(new Set(batchKeys)).toEqual(

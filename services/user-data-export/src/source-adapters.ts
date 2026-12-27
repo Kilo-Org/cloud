@@ -1813,10 +1813,13 @@ const SECURITY_FINDING_PAGE_SIZE = 250;
 const USER_FEEDBACK_PAGE_SIZE = 10;
 
 /**
- * A reported message caps its message JSON at 256 KB and stores a signature of comparable
- * size. Four rows stay within the 2 MB page budget even when both are at their widest.
+ * A reported message caps its message JSON at 256 KB. Its signature preserves the message
+ * structure element-by-element, so the compact worst case — an array of single-digit
+ * numbers — turns each 2-byte `0,` into a 9-byte `"number",`, growing a 256 KB message into
+ * a signature of about 1.1 MB. One row is therefore up to roughly 1.4 MB, the widest page
+ * that stays inside the 2 MB page budget.
  */
-const APP_REPORTED_MESSAGE_PAGE_SIZE = 4;
+const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
 
 /**
  * The one source that overrides the default UPWARD rather than down, because it is the

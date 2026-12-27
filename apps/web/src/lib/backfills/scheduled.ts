@@ -3,6 +3,7 @@ import { listBlacklistedDomains } from '@kilocode/web-shared/lib/blacklist-domai
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
+import { backfillAppReportedMessageOwnershipBatch } from '@/lib/backfills/app-reported-message-ownership';
 import { backfillBlockedAtBatch } from '@/lib/backfills/blocked-at';
 import { backfillBlockedUserPepperBatch } from '@/lib/backfills/blocked-user-pepper';
 import { backfillEmailDomainBatch } from '@/lib/backfills/email-domain';
@@ -39,6 +40,10 @@ const scheduledBackfills: ScheduledBackfill[] = [
     name: BACKFILL_MANIFEST[job].scheduledName,
     run: backfillHandlers[job],
   })),
+  {
+    name: 'app_reported_messages_ownership',
+    run: () => backfillAppReportedMessageOwnershipBatch(),
+  },
   {
     name: 'bot_identity_ttl',
     run: async deadlineAt => {

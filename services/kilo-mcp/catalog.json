@@ -22056,13 +22056,22 @@
   "kfactory.uiAccess": {
     "path": "kfactory.uiAccess",
     "kind": "query",
-    "summary": "Check whether the signed-in platform admin has KFactory access and can open KFactory. API tokens cannot use KFactory navigation.",
-    "inputSchema": {},
+    "summary": "Check whether the signed-in user can open KFactory for their Personal workspace or every organization where they are an active member. API tokens cannot use KFactory navigation.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string"
+        }
+      }
+    },
     "tags": [
       "kfactory",
-      "uiaccess"
+      "uiaccess",
+      "organizationid"
     ],
-    "searchBlob": "kfactory.uiAccess Check whether the signed-in platform admin has KFactory access and can open KFactory. API tokens cannot use KFactory navigation. kfactory uiaccess"
+    "searchBlob": "kfactory.uiAccess Check whether the signed-in user can open KFactory for their Personal workspace or every organization where they are an active member. API tokens cannot use KFactory navigation. kfactory uiaccess organizationid organizationId"
   },
   "kiloChat.getToken": {
     "path": "kiloChat.getToken",

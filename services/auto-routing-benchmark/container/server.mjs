@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { addAbortSignal, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-const PORT = 3000;
+const DEFAULT_PORT = 3000;
+const PORT = parsePort();
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
@@ -24,6 +25,20 @@ const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
 // values are parsed once, removed from process.env, and missing/invalid configuration fails
 // closed instead of falling back to a duplicated literal.
 const { uid: BENCH_UID, gid: BENCH_GID } = parseBenchIdentity();
+
+function parsePort() {
+  const raw = process.env.PORT;
+  delete process.env.PORT;
+  if (raw === undefined || raw === '') return DEFAULT_PORT;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error('PORT must be an integer between 1 and 65535');
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > 65535) {
+    throw new Error('PORT must be an integer between 1 and 65535');
+  }
+  return value;
+}
 
 function parseBenchIdentity() {
   const uidRaw = process.env.KILO_BENCHMARK_CHILD_UID;

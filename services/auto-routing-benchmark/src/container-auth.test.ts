@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   proxyHandler: undefined as undefined | ((req: unknown, res: unknown) => void),
   proxyPort: 0,
   listen: vi.fn(),
+  serverListen: vi.fn(),
   sigterm: undefined as undefined | (() => void),
   serverOptions: undefined as undefined | ServerOptions,
   spawn: vi.fn(),
@@ -75,7 +76,7 @@ vi.mock('node:http', () => ({
     }
     mocks.serverOptions = optionsOrHandler;
     mocks.handler = maybeHandler;
-    return { listen: vi.fn(), close: mocks.close };
+    return { listen: mocks.serverListen, close: mocks.close };
   },
 }));
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
@@ -255,11 +256,13 @@ beforeEach(() => {
   vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(benchmarkCaseProtocolConfig()));
   vi.stubEnv('KILO_BENCHMARK_CHILD_UID', '10001');
   vi.stubEnv('KILO_BENCHMARK_CHILD_GID', '10001');
+  vi.stubEnv('PORT', '');
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
   mocks.proxyPort = 40999;
   mocks.sigterm = undefined;
   mocks.serverOptions = undefined;
+  mocks.serverListen.mockReset();
   mocks.children = [];
   mocks.spawn.mockReset().mockImplementation(createChild);
   mocks.mkdtemp.mockReset().mockResolvedValue('/tmp/benchmark-auth-test');
@@ -300,6 +303,39 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+it.each([
+  ['unset', undefined],
+  ['empty', ''],
+])('defaults the runner port to 3000 when PORT is %s', async (_label, raw) => {
+  if (raw === undefined) delete process.env.PORT;
+  else vi.stubEnv('PORT', raw);
+  await loadServer();
+  expect(mocks.serverListen).toHaveBeenCalledWith(3000, expect.any(Function));
+  expect(process.env.PORT).toBeUndefined();
+});
+
+it('uses a custom PORT and keeps it from the child environment', async () => {
+  vi.stubEnv('PORT', '4321');
+  await loadServer();
+  expect(mocks.serverListen).toHaveBeenCalledWith(4321, expect.any(Function));
+  expect(process.env.PORT).toBeUndefined();
+  const pending = request('/run', runBody);
+  await flushServer();
+  expect(mocks.spawn.mock.calls[0][2].env.PORT).toBeUndefined();
+  mocks.children[0].emit('close', 0);
+  expect((await pending.done).status).toBe(200);
+});
+
+it.each(['0', '-1', '65536', 'not-a-number', '3000.5', ' 3000', '03000'])(
+  'fails closed on an invalid PORT configuration %j',
+  async raw => {
+    vi.stubEnv('PORT', raw);
+    await expect(loadServer()).rejects.toThrow('PORT must be an integer between 1 and 65535');
+    expect(process.env.PORT).toBeUndefined();
+    expect(mocks.serverListen).not.toHaveBeenCalled();
+  }
+);
 
 it('/health answers without the control-plane token', async () => {
   await loadServer();
@@ -381,7 +417,10 @@ it('drops privileges and gives each case a sanitized environment and private sta
   vi.stubEnv('INHERITED_SECRET', 'do-not-leak');
   vi.stubEnv('KILO_AUTH_CONTENT', 'inherited-auth');
   vi.stubEnv('KILO_DISABLE_AUTOUPDATE', '1');
+  vi.stubEnv('PORT', '4321');
   await loadServer();
+  expect(process.env.PORT).toBeUndefined();
+  expect(mocks.serverListen).toHaveBeenCalledWith(4321, expect.any(Function));
   const pending = request('/run', runBody);
   await flushServer();
   expect(mocks.spawn).toHaveBeenCalledOnce();
@@ -400,6 +439,7 @@ it('drops privileges and gives each case a sanitized environment and private sta
     XDG_STATE_HOME: `${home}/.local/state`,
     TMPDIR: `${home}/tmp`,
   });
+  expect(options.env.PORT).toBeUndefined();
   for (const dir of [
     '/tmp/benchmark-auth-test',
     home,

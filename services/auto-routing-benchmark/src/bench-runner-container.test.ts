@@ -40,6 +40,7 @@ it('injects the canonical case TTL and protocol on creation and after a state re
   const container = createContainer({ storage });
   const ttl = String(BENCHMARK_CASE_TTL_MS);
   const protocol = JSON.stringify(benchmarkCaseProtocolConfig());
+  expect(container.envVars.PORT).toBe(String(container.defaultPort));
   expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
   expect(container.envVars[BENCHMARK_CASE_PROTOCOL_ENV]).toBe(protocol);
 
@@ -51,6 +52,7 @@ it('injects the canonical case TTL and protocol on creation and after a state re
     new Request('http://container/admin/destroy', { method: 'POST' })
   );
   expect(destroyed.status).toBe(200);
+  expect(container.envVars.PORT).toBe(String(container.defaultPort));
   expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
   expect(container.envVars[BENCHMARK_CASE_PROTOCOL_ENV]).toBe(protocol);
 });

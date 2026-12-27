@@ -9,7 +9,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -23,39 +23,33 @@ export async function dispatchOrganizationPassBlockedNotifications(
   database: typeof db = db
 ): Promise<{ examined: number; sent: number; failed: number }> {
   const now = new Date();
+  const nowIso = now.toISOString();
   const leaseExpiresAt = new Date(now.getTime() + 5 * 60 * 1000).toISOString();
-  const claimedIds = await database.transaction(async tx => {
-    const candidates = await tx
-      .select({ id: kilo_pass_org_notification_deliveries.id })
-      .from(kilo_pass_org_notification_deliveries)
-      .where(
-        and(
-          or(
-            eq(kilo_pass_org_notification_deliveries.status, 'pending'),
-            and(
-              eq(kilo_pass_org_notification_deliveries.status, 'sending'),
-              lt(kilo_pass_org_notification_deliveries.lease_expires_at, now.toISOString())
-            )
-          ),
-          isNull(kilo_pass_org_notification_deliveries.sent_at),
-          lt(kilo_pass_org_notification_deliveries.attempt_count, MAX_DELIVERY_ATTEMPTS)
+  const claimed = await database.execute<{ id: string }>(sql`
+    UPDATE ${kilo_pass_org_notification_deliveries} AS deliveries
+    SET
+      status = 'sending',
+      lease_expires_at = ${leaseExpiresAt}::timestamptz,
+      attempt_count = deliveries.attempt_count + 1,
+      updated_at = now()
+    WHERE deliveries.id IN (
+      SELECT id
+      FROM ${kilo_pass_org_notification_deliveries}
+      WHERE (
+        status = 'pending'
+        OR (
+          status = 'sending'
+          AND lease_expires_at < ${nowIso}::timestamptz
         )
       )
-      .limit(DELIVERY_BATCH_SIZE)
-      .for('update', { skipLocked: true });
-    const ids = candidates.map(candidate => candidate.id);
-    if (ids.length) {
-      await tx
-        .update(kilo_pass_org_notification_deliveries)
-        .set({
-          status: 'sending',
-          lease_expires_at: leaseExpiresAt,
-          attempt_count: sql`${kilo_pass_org_notification_deliveries.attempt_count} + 1`,
-        })
-        .where(inArray(kilo_pass_org_notification_deliveries.id, ids));
-    }
-    return ids;
-  });
+      AND sent_at IS NULL
+      AND attempt_count < ${MAX_DELIVERY_ATTEMPTS}
+      LIMIT ${DELIVERY_BATCH_SIZE}
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING deliveries.id
+  `);
+  const claimedIds = claimed.rows.map(row => row.id);
   if (!claimedIds.length) return { examined: 0, sent: 0, failed: 0 };
 
   const deliveries = await database

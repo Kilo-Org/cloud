@@ -5,6 +5,7 @@ import { resolve } from 'path';
 import NextBundleAnalyzer from '@next/bundle-analyzer';
 import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
 import { FOREIGN_RSC_REWRITE } from './foreign-rsc-rewrite.mjs';
+import { STS_CANARY_METADATA_REWRITE } from './sts-canary-rewrite.mjs';
 
 const withBundleAnalyzer = NextBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -128,12 +129,9 @@ const nextConfig = {
         // /config.json is handled by src/app/config.json/route.ts which merges
         // Kilo-specific schema additions on top of the upstream opencode schema.
         // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
-        // resource path, so this rewrite serves only that resource; it must stay equal to
-        // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
-        {
-          source: '/.well-known/oauth-protected-resource/api/internal/sts-canary',
-          destination: '/api/internal/sts-canary/metadata',
-        },
+        // resource path, so this rewrite serves only that resource; its parity with
+        // `@kilocode/sts-contracts` is checked in src/lib/sts-canary-metadata.test.ts.
+        STS_CANARY_METADATA_REWRITE,
         {
           source: '/.well-known/appspecific/com.chrome.devtools.json',
           destination: '/api/chrome-devtools',

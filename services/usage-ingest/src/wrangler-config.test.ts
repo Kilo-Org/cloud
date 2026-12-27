@@ -1,11 +1,10 @@
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_CANARY_WEB_PATH, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { LLM_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { KILO_WEB_ORIGIN } from '@kilocode/worker-utils';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 import { CANONICAL_WEB_ORIGINS, pinnedOrigin } from './pinned-destination';
-import { WEB_CANARY_PATH } from './sts-canary';
 import { stsVerifyConfig } from './sts';
 
 // Resolves the effective config Wrangler deploys, inheritance applied, rather than the raw file,
@@ -52,11 +51,11 @@ describe('usage-ingest wrangler.jsonc ingress', () => {
     });
     expect(CANONICAL_WEB_ORIGINS.production).toBe(KILO_WEB_ORIGIN);
     expect(vars.USAGE_WRITER_URL).toBe(`${origin}${LLM_USAGE_WRITE_PATH}`);
-    expect(vars.WEB_STS_CANARY_URL).toBe(`${origin}${WEB_CANARY_PATH}`);
+    expect(vars.WEB_STS_CANARY_URL).toBe(`${origin}${STS_CANARY_WEB_PATH}`);
     expect(pinnedOrigin(vars.USAGE_WRITER_URL, LLM_USAGE_WRITE_PATH, origin, environment)).toBe(
       origin
     );
-    expect(pinnedOrigin(vars.WEB_STS_CANARY_URL, WEB_CANARY_PATH, origin, environment)).toBe(
+    expect(pinnedOrigin(vars.WEB_STS_CANARY_URL, STS_CANARY_WEB_PATH, origin, environment)).toBe(
       origin
     );
   });

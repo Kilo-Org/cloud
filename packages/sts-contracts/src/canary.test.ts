@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   STS_CANARY_DETAIL_MAX,
+  STS_CANARY_WEB_METADATA_PATH,
+  STS_CANARY_WEB_PATH,
   STS_DENIED_PROBE_APL_EXCLUSION,
   StsCanaryCheckSchema,
   StsCanaryReportSchema,
@@ -20,6 +22,15 @@ const PASSING: StsCanaryReport = {
     stsDenied: { result: 'ok', status: null },
   },
 };
+
+describe('web canary paths', () => {
+  it('pins the web canary route and its RFC 9728 metadata path', () => {
+    expect(STS_CANARY_WEB_PATH).toBe('/api/internal/sts-canary');
+    expect(STS_CANARY_WEB_METADATA_PATH).toBe(
+      '/.well-known/oauth-protected-resource/api/internal/sts-canary'
+    );
+  });
+});
 
 describe('STS canary check detail', () => {
   it('refuses a detail past the cap and truncates text to it', () => {

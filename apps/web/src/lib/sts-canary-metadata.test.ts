@@ -1,8 +1,32 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from '@jest/globals';
-import { STS_ISSUERS, WEB_CANARY_TOKEN } from '@kilocode/sts-contracts';
+import {
+  STS_CANARY_WEB_METADATA_PATH,
+  STS_CANARY_WEB_PATH,
+  STS_ISSUERS,
+  WEB_CANARY_TOKEN,
+} from '@kilocode/sts-contracts';
+import { STS_CANARY_METADATA_REWRITE } from '../../sts-canary-rewrite.mjs';
 import { resolveStsCanaryDiscovery } from './sts-canary-metadata';
 
 const APP = 'https://app.kilo.test';
+
+describe('sts canary rewrite parity', () => {
+  it('rewrites the contract metadata path to the contract route metadata handler', () => {
+    expect(STS_CANARY_METADATA_REWRITE).toEqual({
+      source: STS_CANARY_WEB_METADATA_PATH,
+      destination: `${STS_CANARY_WEB_PATH}/metadata`,
+    });
+  });
+
+  it('has App Router files at the contract route and metadata paths', () => {
+    const routeSegments = STS_CANARY_WEB_PATH.split('/').filter(Boolean);
+    const routeDir = join(__dirname, '..', 'app', ...routeSegments);
+    expect(existsSync(join(routeDir, 'route.ts'))).toBe(true);
+    expect(existsSync(join(routeDir, 'metadata', 'route.ts'))).toBe(true);
+  });
+});
 
 describe('sts canary protected resource metadata', () => {
   it('resolves the production challenge and document together', () => {

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
 import { FOREIGN_RSC_REWRITE } from './foreign-rsc-rewrite.mjs';
+import { STS_CANARY_METADATA_REWRITE } from './sts-canary-rewrite.mjs';
 
 const stubs = {
   fs: [
@@ -187,6 +188,14 @@ test('rewrites foreign RSC requests to /api/foreign-rsc after gateway rewrites',
   assert.equal(beforeFiles.length, expectedGateway.length + 1);
   assert.deepEqual(beforeFiles.slice(0, expectedGateway.length), expectedGateway);
   assert.deepEqual(beforeFiles[expectedGateway.length], FOREIGN_RSC_REWRITE);
+});
+
+test('rewrites the web STS canary metadata path to its route after files', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const { afterFiles } = await withIsolatedEnv({ NODE_ENV: 'production' }, () =>
+    nextConfig.rewrites()
+  );
+  assert.ok(afterFiles.includes(STS_CANARY_METADATA_REWRITE));
 });
 
 test('no static Cache-Control header rule can override /api/foreign-rsc no-store', async () => {

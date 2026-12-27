@@ -55,8 +55,8 @@ function validatePublicOidcHttpsUrl(raw: string, allowQuery: boolean): URL | nul
   if (parsed.protocol !== 'https:') return null;
   if (parsed.username !== '' || parsed.password !== '') return null;
   if (parsed.port !== '' && parsed.port !== '443') return null;
-  if (parsed.hash !== '') return null;
-  if (!allowQuery && parsed.search !== '') return null;
+  if (parsed.hash !== '' || parsed.href.includes('#')) return null;
+  if (!allowQuery && (parsed.search !== '' || parsed.href.includes('?'))) return null;
 
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (!host || host === 'localhost') return null;

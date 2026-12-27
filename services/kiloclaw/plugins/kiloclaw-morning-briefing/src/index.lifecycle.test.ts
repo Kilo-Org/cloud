@@ -155,6 +155,12 @@ async function createHarness(options?: {
    * reconcile finish.
    */
   cronAddBarrier?: Promise<void>;
+  /**
+   * Cron jobs already registered before the plugin registers, so the
+   * startup reconcile finds them on its first `cron list` instead of
+   * racing the test body.
+   */
+  initialCronJobs?: CronJob[];
 }): Promise<TestHarness> {
   // `gatherGithubEmptyResultContext` reads from `process.env`. Use
   // vi.stubEnv so the value is scoped to the test and `vi.unstubAllEnvs`
@@ -197,7 +203,10 @@ async function createHarness(options?: {
   }
 
   let sequence = 0;
-  const cronJobs: CronJob[] = [];
+  const cronJobs: CronJob[] = (options?.initialCronJobs ?? []).map(job => ({
+    ...job,
+    payload: { toolsAllow: [...job.payload.toolsAllow] },
+  }));
   const sentMessages: Array<{
     channel: string;
     target: string;
@@ -1875,6 +1884,7 @@ describe('morning briefing lifecycle', () => {
     });
 
     it('preserves enabled / cron / timezone / interestTopics when only location updates', async () => {
+      const now = new Date().toISOString();
       const harness = await createHarness({
         preloadedConfig: {
           enabled: true,
@@ -1883,8 +1893,18 @@ describe('morning briefing lifecycle', () => {
           timezone: 'America/New_York',
           interestTopics: ['Tech', 'AI'],
           userLocation: null,
-          updatedAt: new Date().toISOString(),
+          updatedAt: now,
         },
+        initialCronJobs: [
+          {
+            id: 'job-1',
+            name: 'KiloClaw Morning Briefing',
+            enabled: true,
+            updatedAtMs: Date.parse(now),
+            createdAtMs: Date.parse(now),
+            payload: { toolsAllow: ['morning_briefing_generate'] },
+          },
+        ],
       });
       const response = new FakeResponse();
 
@@ -1937,6 +1957,16 @@ describe('morning briefing lifecycle', () => {
           interestTopics: [],
           updatedAt: now,
         },
+        initialCronJobs: [
+          {
+            id: 'cron-1',
+            name: 'KiloClaw Morning Briefing',
+            enabled: true,
+            updatedAtMs: Date.parse(now),
+            createdAtMs: Date.parse(now),
+            payload: { toolsAllow: ['morning_briefing_generate'] },
+          },
+        ],
       });
 
       const response = new FakeResponse();

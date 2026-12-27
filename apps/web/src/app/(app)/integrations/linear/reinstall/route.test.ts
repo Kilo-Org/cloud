@@ -42,6 +42,7 @@ const mockedRequireActiveSubscriptionOrTrial = jest.mocked(requireActiveSubscrip
 const mockedBeginProviderOAuthAttempt = jest.mocked(beginProviderOAuthAttempt);
 
 const USER_ID = '00000000-0000-4000-8000-000000000001';
+const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000123';
 const AUTHORIZE_URL = 'https://linear.app/oauth/authorize?state=signed';
 
 function makeRequest(pathWithQuery = '/integrations/linear/reinstall') {
@@ -110,19 +111,19 @@ describe('GET /integrations/linear/reinstall', () => {
 
   test('applies shared organization checks when an organizationId is supplied', async () => {
     const response = await callReinstall(
-      makeRequest('/integrations/linear/reinstall?organizationId=org-linear-123')
+      makeRequest(`/integrations/linear/reinstall?organizationId=${ORGANIZATION_ID}`)
     );
 
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
-      'org-linear-123',
+      ORGANIZATION_ID,
       ORGANIZATION_MANAGE_ROLES
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),
-      'org-linear-123'
+      ORGANIZATION_ID
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith('org-linear-123');
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORGANIZATION_ID);
     expect(response.headers.get('location')).toBe(AUTHORIZE_URL);
   });
 
@@ -130,12 +131,12 @@ describe('GET /integrations/linear/reinstall', () => {
     mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('unauthorized'));
 
     const response = await callReinstall(
-      makeRequest('/integrations/linear/reinstall?organizationId=org-linear-123')
+      makeRequest(`/integrations/linear/reinstall?organizationId=${ORGANIZATION_ID}`)
     );
 
     const url = new URL(response.headers.get('location') ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/org-linear-123/integrations/linear?error=oauth_init_failed'
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=oauth_init_failed`
     );
     expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();

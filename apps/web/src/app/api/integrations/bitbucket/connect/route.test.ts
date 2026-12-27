@@ -32,11 +32,11 @@ const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizatio
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const ORGANIZATION_ID = '7e3011af-e99d-444f-8171-54c2225b87dc';
 
-async function callPublicBitbucketConnect() {
+async function callPublicBitbucketConnect(organizationId = ORGANIZATION_ID) {
   const { GET } = await import('../../[platform]/connect/route');
   return GET(
     new NextRequest(
-      `http://localhost:3000/api/integrations/bitbucket/connect?organizationId=${ORGANIZATION_ID}&returnTo=%2Forganizations%2F${ORGANIZATION_ID}%2Fintegrations%2Fbitbucket`
+      `http://localhost:3000/api/integrations/bitbucket/connect?organizationId=${encodeURIComponent(organizationId)}&returnTo=%2Forganizations%2F${ORGANIZATION_ID}%2Fintegrations%2Fbitbucket`
     ),
     {
       params: Promise.resolve({ platform: 'bitbucket' }),
@@ -52,6 +52,21 @@ describe('GET /api/integrations/bitbucket/connect', () => {
       authFailedResponse: null,
     } as never);
     mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+  });
+
+  test.each([
+    '..',
+    '//evil.example',
+    '../..//evil.example',
+    'de96a4cb-f8ee-4597-9b27-c8acdf818b14/../../evil',
+  ])('GET rejects malformed organization ID %s before authentication', async organizationId => {
+    const response = await callPublicBitbucketConnect(organizationId);
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
   });
 
   test('dispatches the public OAuth route with organization ownership and required scopes', async () => {

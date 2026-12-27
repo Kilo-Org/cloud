@@ -11,6 +11,9 @@ import {
   assertOAuthOrganizationSso,
   buildIntegrationOAuthConnectErrorPath,
   buildInteractiveOrganizationSsoContext,
+  OrganizationIdSchema,
+  invalidOrganizationIdResponse,
+  parseOptionalOrganizationId,
   redirectToSignInForOAuthConnect,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
@@ -20,13 +23,15 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
 function detailPath(organizationId: string | null): string {
-  return organizationId
+  return organizationId && OrganizationIdSchema.safeParse(organizationId).success
     ? `/organizations/${organizationId}/integrations/bitbucket`
     : '/integrations/bitbucket';
 }
 
 export async function handleBitbucketOAuthConnect(request: NextRequest): Promise<Response> {
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
 
   try {
     const auth = await getUserFromAuth({ adminOnly: false });

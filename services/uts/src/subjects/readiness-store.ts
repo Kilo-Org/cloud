@@ -1,4 +1,8 @@
-import type { UtsEnvironment, WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
+import {
+  UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS,
+  type UtsEnvironment,
+  type WebAuthorityHeartbeatRequest,
+} from '@kilocode/uts-contracts';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { webAuthorityReadiness } from '../db/schema';
@@ -29,7 +33,7 @@ export async function renewReadiness(
   const generation = String(heartbeat.generation);
   const cutoff = sql`to_timestamp(${heartbeat.accept_by}::numeric / 1000.0)`;
   const target = eq(webAuthorityReadiness.environment, environment);
-  const live = sql`${cutoff} > clock_timestamp() AND ${cutoff} <= clock_timestamp() + interval '15250 milliseconds'`;
+  const live = sql`${cutoff} > clock_timestamp() AND ${cutoff} <= clock_timestamp() + interval '${sql.raw(String(UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS))} milliseconds'`;
 
   // Steady state: advance an existing row in one conditional autocommit UPDATE. Its
   // generation predicate enforces monotonic progress under concurrent renewals.

@@ -655,8 +655,8 @@ it('materializes long-context snapshots in agentic sweep requests', async () => 
     longContext: { generator: 'repo-v1', seed: 7, targetTokens: 1000 },
     check: { kind: 'exact', value: '42' },
   };
-  sweepCasesOverride.cases = [benchCase];
   try {
+    sweepCasesOverride.cases = [benchCase];
     const pair = { model: 'fixture/model', variant: null };
     await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
     await writeFile(
@@ -701,10 +701,10 @@ it('materializes long-context snapshots in agentic sweep requests', async () => 
       expect(body.prompt).toContain('Answer with the fixture value.');
       expect(body.prompt.length).toBeGreaterThan(benchCase.userPrompt.length * 10);
     } finally {
-      sweepCasesOverride.cases = null;
       fetchSpy.mockRestore();
     }
   } finally {
+    sweepCasesOverride.cases = null;
     await rm(directory, { recursive: true, force: true });
   }
 });

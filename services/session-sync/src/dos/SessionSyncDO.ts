@@ -58,7 +58,7 @@ import * as erase from './session-sync/erase';
 import * as hosted from './session-sync/hosted';
 import * as page from './session-sync/page';
 import * as session from './session-sync/session';
-import type { SessionSummaryFields } from './session-sync/summary';
+import { initialSummaryFields, type SessionSummaryFields } from './session-sync/summary';
 import { leaseBytes } from './session-sync/lease';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation } from '../metrics';
@@ -535,15 +535,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       }
       const initialSummary: SessionSummaryFields | undefined = existing
         ? undefined
-        : {
-            title: null,
-            status: null,
-            statusUpdatedAt: null,
-            updatedAt: now,
-            lastActivityAt: now,
-            cloudAgentSessionId: null,
-            createdOnPlatform: null,
-          };
+        : initialSummaryFields(now);
       const indexed = await this.tenantCall(() =>
         getTenantStub(this.env, { type: 'user', id: principal.userID }).trackCreatedSession({
           principal,
@@ -1082,15 +1074,12 @@ export class SessionSyncDO extends DurableObject<Env> {
       this.pendingRegistration = pending;
       await this.scheduleSweep();
 
-      const initialSummary: SessionSummaryFields = {
+      const initialSummary: SessionSummaryFields = initialSummaryFields(now, {
         title: request.title === undefined ? null : boundedSessionTitle(request.title),
-        status: null,
-        statusUpdatedAt: null,
-        updatedAt: now,
         lastActivityAt: request.lastActivityAt ?? now,
         cloudAgentSessionId: request.cloudAgentSessionId ?? null,
         createdOnPlatform: request.createdOnPlatform ?? null,
-      };
+      });
       const indexed = await this.tenantCall(() =>
         getTenantStub(this.env, { type: 'user', id: principal.userID }).trackCreatedSession({
           principal,

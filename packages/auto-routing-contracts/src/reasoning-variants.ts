@@ -1,5 +1,6 @@
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
+import { ALIAS_MODEL_PREFIX } from './virtual-auto-model';
 
 // These are the reasoning controls supported by the Kilo catalog's OpenCode variants, taken
 // from the canonical shared vocabulary so the benchmark catalog cannot drift from it.
@@ -43,13 +44,13 @@ export function resolveConcreteCatalogModel<T extends BenchmarkCatalogAliasModel
 ): T | undefined {
   const selected = modelsById.get(modelId);
   if (!selected) return undefined;
-  if (!selected.id.startsWith('~')) return selected;
+  if (!selected.id.startsWith(ALIAS_MODEL_PREFIX)) return selected;
   const target = selected.alias_target;
   if (typeof target !== 'string') return undefined;
   const trimmed = target.trim();
   if (trimmed.length === 0) return undefined;
   const resolved = modelsById.get(trimmed);
-  return resolved && !resolved.id.startsWith('~') ? resolved : undefined;
+  return resolved && !resolved.id.startsWith(ALIAS_MODEL_PREFIX) ? resolved : undefined;
 }
 
 /** Variant keys to benchmark efforts: the keys themselves, or [null] for the default effort. */

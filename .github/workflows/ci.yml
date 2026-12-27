@@ -1814,7 +1814,9 @@ jobs:
   # source and runs plain Node/tsx, so no workspace build step is needed).
   test-scripts:
     needs: changes
-    if: needs.changes.outputs.test_scripts == 'true'
+    if: >-
+      needs.changes.outputs.test_scripts == 'true' ||
+      fromJSON(needs.changes.outputs.affected).full
     name: test-scripts (${{ matrix.shard }}/2)
     strategy:
       fail-fast: false

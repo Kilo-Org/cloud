@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Kuna ganin Amfanina a {{organization}}.",
       "thisOrganization": "wannan ƙungiyar",
       "viewOrgWide": "Duba amfanin ƙungiya gaba ɗaya"
-    }
+    },
+    "topProjects": "Manyan ayyuka",
+    "topUsers": "Manyan masu amfani",
+    "unattributed": "Ba a sanya wa ba"
   },
   "integrations": {
     "title": "Haɗe-haɗe",

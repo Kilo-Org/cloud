@@ -7,7 +7,8 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WEB_DIR="$REPO_ROOT/apps/web"
 OFFSET=${KILO_PORT_OFFSET:-0}
-AI_GATEWAY_PORT=${AI_GATEWAY_PORT:-$((3010 + OFFSET))}
+AI_GATEWAY_BASE_PORT="$(cd "$REPO_ROOT" && node --input-type=module -e 'import { LOCAL_AI_GATEWAY_BASE_PORT } from "./apps/web/ai-gateway-rewrites.mjs"; process.stdout.write(String(LOCAL_AI_GATEWAY_BASE_PORT));')"
+AI_GATEWAY_PORT=${AI_GATEWAY_PORT:-$((AI_GATEWAY_BASE_PORT + OFFSET))}
 
 # Next.js loads .env* files from CWD. Link the files the web app reads: its
 # committed .env, plus the local files from apps/web or, failing that, the repo

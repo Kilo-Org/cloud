@@ -1,3 +1,4 @@
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import {
   isOrganizationBot,
   resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
@@ -275,7 +276,10 @@ export async function prepareAutoRoutingPreview(request: Request) {
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }
-    const body = { model: `kilo-auto/${profile}`, messages: [{ role: 'user', content: prompt }] };
+    const body = {
+      model: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}${profile}`,
+      messages: [{ role: 'user', content: prompt }],
+    };
     const input = normalizeClassifierInput('chat_completions', body);
     if (!input) return { kind: 'error', response: previewError(400, 'invalid_preview') } as const;
     const promptTokensEstimate = estimateRoutingTokens(body);

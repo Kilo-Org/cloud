@@ -28,8 +28,8 @@ vi.mock('@kilocode/cloud-agent-sdk', () => ({
 }));
 
 vi.mock('@/src/shared/extension-agent-session-manager', () => ({
-  createExtensionAgentSessionManager: () => {
-    mocks.createManager();
+  createExtensionAgentSessionManager: (options: unknown) => {
+    mocks.createManager(options);
     return {
       destroy: mocks.destroyManager,
     };
@@ -43,9 +43,15 @@ vi.mock('@/src/shared/extension-trpc-client', () => ({
   },
 }));
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AccountCredential } from '@/src/shared/account-credential';
+import { activeSessionsQueryKey } from '@/src/shared/side-panel-query-options';
 import { ExtensionAgentsProvider, useExtensionAgents } from './agents-provider';
 import type { ExtensionAgentsContextValue } from './agents-provider';
+
+function isActiveSessionsGetter(value: unknown): value is () => unknown {
+  return typeof value === 'function';
+}
 
 const credential: AccountCredential = {
   apiBaseUrl: 'https://app.kilo.test',
@@ -214,6 +220,45 @@ describe('ExtensionAgentsProvider teardown', () => {
     expect(captured.at(-1)!.isActive).toBe(true);
     expect(captured.at(-1)!.manager).toBe(active.manager);
     expect(mocks.retainConnection).toHaveBeenCalledTimes(2);
+
+    unmount();
+    await flushMicrotasks();
+  });
+
+  it('supplies fresh non-invalidated active-sessions data from QueryClientContext', async () => {
+    const queryClient = new QueryClient();
+    const queryKey = activeSessionsQueryKey({
+      organizationId: null,
+      token: credential.identity,
+    });
+    const activeSessions = { sessions: [{ id: 'ses_cached', status: 'busy' }] };
+    queryClient.setQueryData(queryKey, activeSessions);
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ExtensionAgentsProvider credential={credential} organizationId={null}>
+          <div />
+        </ExtensionAgentsProvider>
+      </QueryClientProvider>
+    );
+    await flushMicrotasks();
+
+    const options: unknown = mocks.createManager.mock.calls.at(-1)?.[0];
+    const getCachedActiveSessions =
+      typeof options === 'object' &&
+      options !== null &&
+      'getCachedActiveSessions' in options &&
+      isActiveSessionsGetter(options.getCachedActiveSessions)
+        ? options.getCachedActiveSessions
+        : undefined;
+    expect(getCachedActiveSessions).toBeTypeOf('function');
+    if (getCachedActiveSessions === undefined) {
+      throw new Error('expected getCachedActiveSessions');
+    }
+    expect(getCachedActiveSessions()).toStrictEqual(activeSessions);
+
+    await queryClient.invalidateQueries({ exact: true, queryKey });
+    expect(getCachedActiveSessions()).toBeNull();
 
     unmount();
     await flushMicrotasks();

@@ -1,3 +1,4 @@
+import { fullCommitShaSchema } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 
 export const MAX_AUTO_COMMIT_MESSAGE_BYTES = 16 * 1024;
@@ -9,7 +10,7 @@ export type AutoCommitPushStatus = (typeof AUTO_COMMIT_PUSH_STATUSES)[number];
 
 export const autoCommitPushStatusSchema = z.enum(AUTO_COMMIT_PUSH_STATUSES);
 
-export const commitHashSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const commitHashSchema = fullCommitShaSchema;
 
 export const autoCommitRecordSchema = z.object({
   repository: z.string().min(1).max(AUTO_COMMIT_REPOSITORY_MAX_LENGTH).optional(),

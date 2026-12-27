@@ -24,6 +24,7 @@ function fixture(options: Partial<KiloHarnessOptions> = {}) {
   const stops: string[] = [];
   const ensured: string[] = [];
   const seeded: NodeJS.ProcessEnv[] = [];
+  const seededWorkloads: unknown[] = [];
   const client = {
     server,
     serverUrl: server.url,
@@ -72,14 +73,27 @@ function fixture(options: Partial<KiloHarnessOptions> = {}) {
     server,
     directory,
     client,
-    seedRegistration: async (_id, env) => {
+    seedRegistration: async (_id, env, _signal, options) => {
       seeded.push(env);
+      seededWorkloads.push(options?.workload);
     },
     sessionExists: async () => false,
     restore: async () => ({ ok: false, code: 404, error: 'not found', step: 'download' }),
     ...options,
   });
-  return { harness, client, prompts, commands, summaries, answers, aborts, stops, ensured, seeded };
+  return {
+    harness,
+    client,
+    prompts,
+    commands,
+    summaries,
+    answers,
+    aborts,
+    stops,
+    ensured,
+    seeded,
+    seededWorkloads,
+  };
 }
 
 describe('Kilo harness', () => {
@@ -315,6 +329,39 @@ describe('Kilo harness', () => {
     ).toBe(true);
     expect(calls).toEqual(['progress', 'restore']);
     expect(f.ensured).toEqual([]);
+  });
+
+  it('forwards the configured workload identity to session restore', async () => {
+    const workload = {
+      uid: 10001,
+      gid: 10002,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const seen: unknown[] = [];
+    const f = fixture({
+      workload,
+      restore: async (_id, _dir, _exec, options) => {
+        seen.push(options?.workload);
+        return {
+          ok: true,
+          downloaded: true,
+          imported: true,
+          diffs: { applied: 0, skipped: 0, total: 0 },
+        };
+      },
+    });
+    expect(
+      await f.harness.open({
+        sessionId,
+        directory,
+        env: {},
+        restoreFiles: false,
+        onRestore() {},
+      })
+    ).toBe(true);
+    expect(seen).toEqual([workload]);
+    expect(f.seededWorkloads).toEqual([workload]);
   });
 
   it('creates a session only for missing native history', async () => {

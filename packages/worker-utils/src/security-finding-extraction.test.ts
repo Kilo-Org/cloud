@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SANDBOX_SUGGESTED_ACTIONS } from '@kilocode/db/schema-types';
 import {
   EXTRACTION_SERVICE_VERSION,
   EXTRACTION_SYSTEM_PROMPT,
@@ -46,6 +47,40 @@ describe('security finding extraction contract', () => {
     expect(EXTRACTION_SYSTEM_PROMPT).toContain('isExploitable');
   });
 
+  it('constrains extraction tool parameters to the required schema', () => {
+    expect(SUBMIT_EXTRACTION_TOOL.type).toBe('function');
+    expect(SUBMIT_EXTRACTION_TOOL.function.parameters.type).toBe('object');
+
+    const { properties, required } = SUBMIT_EXTRACTION_TOOL.function.parameters;
+    expect(Object.keys(properties)).toEqual(required);
+    expect(required).toEqual([
+      'isExploitable',
+      'exploitabilityReasoning',
+      'usageLocations',
+      'suggestedFix',
+      'suggestedAction',
+      'summary',
+    ]);
+
+    expect(properties.isExploitable.oneOf).toEqual([
+      { type: 'boolean' },
+      { type: 'string', enum: ['unknown'] },
+    ]);
+    expect(properties.usageLocations.type).toBe('array');
+    expect(properties.usageLocations.items).toEqual({ type: 'string' });
+    expect(properties.suggestedAction.type).toBe('string');
+    expect(properties.suggestedAction.enum).toEqual([
+      'dismiss',
+      'open_pr',
+      'manual_review',
+      'monitor',
+    ]);
+    expect(properties.suggestedAction.enum).toEqual([...SANDBOX_SUGGESTED_ACTIONS]);
+    expect(properties.exploitabilityReasoning.type).toBe('string');
+    expect(properties.suggestedFix.type).toBe('string');
+    expect(properties.summary.type).toBe('string');
+  });
+
   it('references the canonical tool name in the prompt builder', () => {
     const prompt = buildExtractionPrompt(finding, '# Analysis');
     expect(prompt).toContain(EXTRACTION_TOOL_NAME);
@@ -60,6 +95,52 @@ describe('security finding extraction contract', () => {
     expect(parseValue('TRUE')).toBe(true);
     expect(parseValue(' False ')).toBe(false);
     expect(parseValue('UNKNOWN')).toBe('unknown');
+  });
+
+  it('rejects invalid isExploitable values without coercion', () => {
+    const invalidValues: unknown[] = [
+      'yes',
+      'maybe',
+      '',
+      'invalid',
+      '1',
+      0,
+      1,
+      null,
+      undefined,
+      {},
+      [],
+    ];
+
+    for (const isExploitable of invalidValues) {
+      const parsed = ExtractionResultSchema.safeParse({ ...validResult, isExploitable });
+      expect(parsed.success).toBe(false);
+      const result = parseExtractionResult(
+        JSON.stringify({ ...validResult, isExploitable }),
+        'raw',
+        'm'
+      );
+      expect(result).toBeNull();
+    }
+  });
+
+  it('rejects payloads omitting any required field', () => {
+    const requiredKeys = SUBMIT_EXTRACTION_TOOL.function.parameters.required;
+    expect(requiredKeys).toEqual([
+      'isExploitable',
+      'exploitabilityReasoning',
+      'usageLocations',
+      'suggestedFix',
+      'suggestedAction',
+      'summary',
+    ]);
+
+    for (const key of requiredKeys) {
+      const payload: Record<string, unknown> = { ...validResult };
+      delete payload[key];
+      expect(ExtractionResultSchema.safeParse(payload).success).toBe(false);
+      expect(parseExtractionResult(JSON.stringify(payload), 'raw', 'm')).toBeNull();
+    }
   });
 
   it('strictly rejects non-string usageLocations entries', () => {

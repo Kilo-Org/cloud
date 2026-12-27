@@ -6,7 +6,7 @@ import {
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { describe, expect, it } from 'vitest';
 
-import { sessionSummaryFieldsSchema } from '../dos/session-sync/summary';
+import { initialSummaryFields, sessionSummaryFieldsSchema } from '../dos/session-sync/summary';
 import { NOTIFICATION_SOCKET_CONTRACT, sessionNotificationSchema } from './protocol';
 
 const tenant = { type: 'user' as const, id: 'user-1' };
@@ -32,15 +32,7 @@ function notificationWithTitle(title: string | null | undefined) {
 }
 
 function summaryWithTitle(title: string | null) {
-  return {
-    title,
-    status: null,
-    statusUpdatedAt: null,
-    updatedAt: 1,
-    lastActivityAt: 1,
-    cloudAgentSessionId: null,
-    createdOnPlatform: null,
-  };
+  return initialSummaryFields(1, { title });
 }
 
 describe('shared notification socket contract', () => {

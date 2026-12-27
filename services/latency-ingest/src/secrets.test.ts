@@ -173,4 +173,29 @@ describe('readLatencyIngestSecret', () => {
     expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { label: 'absent', env: {} },
+    { label: 'empty', env: { WORKER_ENV: '' } },
+    { label: 'misspelled', env: { WORKER_ENV: 'Production' } },
+  ])('fails closed when WORKER_ENV is $label', async ({ env }) => {
+    const sts = stsBinding();
+
+    await expect(
+      readLatencyIngestSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: 'unused-plain-value',
+          STS: sts.binding,
+          ...env,
+        },
+        'NEXTAUTH_SECRET'
+      )
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'invalid_environment',
+      message: 'WORKER_ENV must be either "production" or "development"',
+    });
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
 });

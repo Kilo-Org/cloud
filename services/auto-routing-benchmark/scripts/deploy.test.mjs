@@ -890,7 +890,7 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
       assert.equal(state.count('deploy_containers_configured'), 2);
 
       copy.edit('wrangler.jsonc', text =>
-        text.replace('"max_instances": 250', '"max_instances": 249')
+        text.replace('"instance_type": "standard-2"', '"instance_type": "standard-1"')
       );
       const configChanged = await deploy();
       assert.notEqual(configChanged, serverChanged);
@@ -1081,6 +1081,22 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
           '"migrations_dir": "migrations"',
           '"migrations_dir": "wrangler.jsonc"'
         );
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
+    [
+      'mismatched-container-max-instances',
+      text => {
+        const changed = text.replace('"max_instances": 250', '"max_instances": 249');
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
+    [
+      'mismatched-queue-max-concurrency',
+      text => {
+        const changed = text.replace('"max_concurrency": 250', '"max_concurrency": 249');
         assert.notEqual(changed, text);
         return changed;
       },

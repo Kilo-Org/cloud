@@ -1652,6 +1652,174 @@ describe('cloud agent reporting store', () => {
     expect(fake.db.transaction).not.toHaveBeenCalled();
   });
 
+  it('bounds each cleanup phase independently and stops before parent deletion when child batches exhaust', async () => {
+    const rawCreatedAt = '2026-02-17 12:00:00.123456+00';
+    const executeResults = [
+      { rows: [{ cloud_agent_session_id: 's1' }, { cloud_agent_session_id: 's2' }] },
+      { rows: [{ cloud_agent_session_id: 's3' }, { cloud_agent_session_id: 's4' }] },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', message_id: 'm1' },
+          { cloud_agent_session_id: 's1', message_id: 'm2' },
+        ],
+      },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', message_id: 'm3' },
+          { cloud_agent_session_id: 's1', message_id: 'm4' },
+        ],
+      },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', created_at: rawCreatedAt },
+          { cloud_agent_session_id: 's2', created_at: rawCreatedAt },
+        ],
+      },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', message_id: 'm1' },
+          { cloud_agent_session_id: 's1', message_id: 'm2' },
+        ],
+      },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', message_id: 'm3' },
+          { cloud_agent_session_id: 's1', message_id: 'm4' },
+        ],
+      },
+    ];
+    const fake = makeDb([], [], [], [], executeResults);
+    const store = createCloudAgentReportStore(fake.db as never);
+    await store.removeExpiredData(occurredAt, { batchSize: 2, maxBatches: 2 });
+
+    const queries = fake.executedQueries.map(renderQuery);
+    expect(queries).toHaveLength(7);
+    expect(queries[0]?.sql).toMatch(/UPDATE "cloud_agent_sessions"/);
+    expect(queries[1]?.sql).toMatch(/UPDATE "cloud_agent_sessions"/);
+    expect(queries[2]?.sql).toMatch(/UPDATE "cloud_agent_session_runs"/);
+    expect(queries[3]?.sql).toMatch(/UPDATE "cloud_agent_session_runs"/);
+    expect(queries[4]?.sql).toMatch(/SELECT "cloud_agent_session_id", "created_at"::text/);
+    expect(queries[5]?.sql).toMatch(/DELETE FROM "cloud_agent_session_runs"/);
+    expect(queries[6]?.sql).toMatch(/DELETE FROM "cloud_agent_session_runs"/);
+    expect(queries.some(query => /DELETE FROM "cloud_agent_sessions"/.test(query.sql))).toBe(false);
+  });
+
+  it('bounds retention pages and resumes from the oldest eligible row on the next invocation', async () => {
+    const firstCreatedAt = '2026-02-17 12:00:00.123456+00';
+    const secondCreatedAt = '2026-02-18 12:00:00.123456+00';
+    const thirdCreatedAt = '2026-02-19 12:00:00.123456+00';
+    const executeResults = [
+      { rows: [] },
+      { rows: [] },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', created_at: firstCreatedAt },
+          { cloud_agent_session_id: 's2', created_at: firstCreatedAt },
+        ],
+      },
+      { rows: [] },
+      { rows: [{ cloud_agent_session_id: 's1' }, { cloud_agent_session_id: 's2' }] },
+      {
+        rows: [
+          { cloud_agent_session_id: 's3', created_at: secondCreatedAt },
+          { cloud_agent_session_id: 's4', created_at: secondCreatedAt },
+        ],
+      },
+      { rows: [] },
+      { rows: [{ cloud_agent_session_id: 's3' }, { cloud_agent_session_id: 's4' }] },
+      { rows: [] },
+      { rows: [] },
+      { rows: [{ cloud_agent_session_id: 's5', created_at: thirdCreatedAt }] },
+      { rows: [] },
+      { rows: [{ cloud_agent_session_id: 's5' }] },
+    ];
+    const fake = makeDb([], [], [], [], executeResults);
+    const store = createCloudAgentReportStore(fake.db as never);
+    await store.removeExpiredData(occurredAt, { batchSize: 2, maxBatches: 2 });
+
+    const firstRunQueries = fake.executedQueries.map(renderQuery);
+    expect(firstRunQueries).toHaveLength(8);
+    expect(
+      firstRunQueries.filter(query =>
+        /SELECT "cloud_agent_session_id", "created_at"::text/.test(query.sql)
+      )
+    ).toHaveLength(2);
+    expect(firstRunQueries[2]?.sql).not.toMatch(/created_at", "cloud_agent_session_id"\) >/);
+    expect(firstRunQueries[5]?.sql).toMatch(
+      /\("created_at", "cloud_agent_session_id"\) > \(\$\d+::timestamptz, \$\d+\)/
+    );
+    expect(firstRunQueries[4]?.sql).toMatch(/AND NOT EXISTS \(/);
+    expect(firstRunQueries[7]?.sql).toMatch(/AND NOT EXISTS \(/);
+
+    fake.executedQueries.length = 0;
+    await store.removeExpiredData(occurredAt, { batchSize: 2, maxBatches: 2 });
+
+    const secondRunQueries = fake.executedQueries.map(renderQuery);
+    expect(secondRunQueries).toHaveLength(5);
+    expect(secondRunQueries[0]?.sql).toMatch(/UPDATE "cloud_agent_sessions"/);
+    expect(secondRunQueries[1]?.sql).toMatch(/UPDATE "cloud_agent_session_runs"/);
+    expect(secondRunQueries[2]?.sql).toMatch(/SELECT "cloud_agent_session_id", "created_at"::text/);
+    expect(secondRunQueries[2]?.sql).not.toMatch(/created_at", "cloud_agent_session_id"\) >/);
+    expect(secondRunQueries[2]?.params).toEqual([retentionCutoff(occurredAt), 2]);
+    expect(secondRunQueries[3]?.sql).toMatch(/DELETE FROM "cloud_agent_session_runs"/);
+    expect(secondRunQueries[4]?.sql).toMatch(/DELETE FROM "cloud_agent_sessions"/);
+  });
+
+  it('keeps parents with skipped child runs out of the bounded retention delete', async () => {
+    const rawCreatedAt = '2026-02-17 12:00:00.123456+00';
+    const executeResults = [
+      { rows: [] },
+      { rows: [] },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', created_at: rawCreatedAt },
+          { cloud_agent_session_id: 's2', created_at: rawCreatedAt },
+        ],
+      },
+      {
+        rows: [
+          { cloud_agent_session_id: 's1', message_id: 'm1' },
+          { cloud_agent_session_id: 's1', message_id: 'm2' },
+        ],
+      },
+      { rows: [{ cloud_agent_session_id: 's1', message_id: 'm3' }] },
+      { rows: [{ cloud_agent_session_id: 's2' }] },
+    ];
+    const fake = makeDb([], [], [], [], executeResults);
+    const store = createCloudAgentReportStore(fake.db as never);
+    await store.removeExpiredData(occurredAt, { batchSize: 2, maxBatches: 2 });
+
+    const queries = fake.executedQueries.map(renderQuery);
+    expect(queries).toHaveLength(6);
+    const parentDelete = queries[5];
+    expect(parentDelete?.sql).toMatch(/DELETE FROM "cloud_agent_sessions"/);
+    expect(parentDelete?.sql).toMatch(
+      /AND NOT EXISTS \(\s*SELECT 1\s+FROM "cloud_agent_session_runs"/
+    );
+    expect(parentDelete?.sql).toMatch(
+      /"cloud_agent_session_runs"\."cloud_agent_session_id" = "cloud_agent_sessions"\."cloud_agent_session_id"/
+    );
+  });
+
+  it('propagates cleanup database errors without continuing', async () => {
+    const fake = makeDb();
+    fake.execute.mockRejectedValueOnce(new Error('database unavailable'));
+    const store = createCloudAgentReportStore(fake.db as never);
+    await expect(
+      store.removeExpiredData(occurredAt, { batchSize: 2, maxBatches: 2 })
+    ).rejects.toThrow('database unavailable');
+    expect(fake.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates the retention batch budget before running cleanup', async () => {
+    const fake = makeDb();
+    const store = createCloudAgentReportStore(fake.db as never);
+    for (const maxBatches of [0, -1, 1.5, Number.NaN]) {
+      await expect(store.removeExpiredData(occurredAt, { maxBatches })).rejects.toThrow(RangeError);
+    }
+    expect(fake.execute).not.toHaveBeenCalled();
+  });
+
   it('logs session and message correlation fields for every run conflict', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {

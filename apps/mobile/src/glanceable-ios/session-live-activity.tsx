@@ -252,12 +252,33 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     }
     return out;
   };
+  // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
+  // layout cannot call imported helpers, so Hermes parsing semantics stay
+  // local. Backend timestamps may be PostgreSQL or date-only values.
   // eslint-disable-next-line unicorn/consistent-function-scoping -- see above
-  const usableDate = (value: string | null | undefined) => {
-    if (value == null) {
-      return null;
+  const parseTimestamp = (value: unknown): Date => {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
+    if (typeof value !== 'string' || value.length === 0) {
+      return new Date(Number.NaN);
     }
-    const date = new Date(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(iso);
+  };
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- see above
+  const usableDate = (value: unknown) => {
+    const date = parseTimestamp(value);
     return Number.isFinite(date.getTime()) ? date : null;
   };
   const since = usableDate(props.statusSince);

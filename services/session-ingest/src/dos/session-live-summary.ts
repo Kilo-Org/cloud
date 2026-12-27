@@ -1,9 +1,10 @@
 import {
+  isBusySessionLiveStatus,
   sessionLivePlan,
   sessionLiveToolStep,
   type SessionLiveChanges,
   type SessionLiveFailureKind,
-  type SessionLiveSummary,
+  type SessionLiveSummaryState,
 } from '@kilocode/session-ingest-contracts';
 import { webUrlHost } from '@kilocode/worker-utils';
 import {
@@ -11,6 +12,13 @@ import {
   storedAssistantMessageError,
   storedToolPartSchema,
 } from './stored-session-items';
+
+export {
+  applySessionLiveSummaryStatus,
+  EMPTY_SESSION_LIVE_SUMMARY_STATE,
+  sessionLiveSummaryChanged,
+} from '@kilocode/session-ingest-contracts';
+export type { SessionLiveSummaryState } from '@kilocode/session-ingest-contracts';
 
 /**
  * Derive the small session card summary from the ingest items. The state is a
@@ -24,60 +32,6 @@ const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-export type SessionLiveSummaryState = SessionLiveSummary;
-
-/** The running value before any item arrived: nothing known yet. */
-export const EMPTY_SESSION_LIVE_SUMMARY_STATE: SessionLiveSummaryState = {
-  step: null,
-  plan: null,
-  changes: null,
-  failure: null,
-};
-
-/** Whether the two running values differ in a field the session card draws. */
-export function sessionLiveSummaryChanged(
-  previous: SessionLiveSummaryState,
-  next: SessionLiveSummaryState
-): boolean {
-  if (previous.step !== next.step) {
-    const a = previous.step;
-    const b = next.step;
-    if (a === null || b === null || a.verb !== b.verb || a.target !== b.target) return true;
-  }
-  if (previous.plan !== next.plan) {
-    const a = previous.plan;
-    const b = next.plan;
-    if (
-      a === null ||
-      b === null ||
-      a.done !== b.done ||
-      a.total !== b.total ||
-      a.current !== b.current
-    ) {
-      return true;
-    }
-  }
-  if (previous.changes !== next.changes) {
-    const a = previous.changes;
-    const b = next.changes;
-    if (
-      a === null ||
-      b === null ||
-      a.files !== b.files ||
-      a.added !== b.added ||
-      a.removed !== b.removed
-    ) {
-      return true;
-    }
-  }
-  if (previous.failure !== next.failure) {
-    const a = previous.failure;
-    const b = next.failure;
-    if (a === null || b === null || a.kind !== b.kind) return true;
-  }
-  return false;
 }
 
 function changesFromSnapshot(data: unknown): SessionLiveChanges | null {
@@ -145,7 +99,7 @@ export function foldSessionLiveSummary(
   let lastTodoInput: Record<string, unknown> = EMPTY_RECORD;
   let hasDiff = false;
   let lastDiffData: unknown;
-  const callerBusy = isBusy(status);
+  const callerBusy = isBusySessionLiveStatus(status);
   let lastPendingError: unknown;
   let extraPendingErrors: unknown[] | null = null;
 
@@ -174,7 +128,7 @@ export function foldSessionLiveSummary(
             lastPendingError = undefined;
             extraPendingErrors = null;
           }
-        } else if (partType === 'reasoning' && isBusy(status ?? batchStatus)) {
+        } else if (partType === 'reasoning' && isBusySessionLiveStatus(status ?? batchStatus)) {
           lastStepTool = null;
           lastStepIsThinking = true;
         }
@@ -233,7 +187,7 @@ export function foldSessionLiveSummary(
 
   // A new turn clears the failure of the turn before it.
   const effectiveStatus = status ?? batchStatus;
-  if (isBusy(effectiveStatus)) {
+  if (isBusySessionLiveStatus(effectiveStatus)) {
     return { step, plan, changes, failure: null };
   }
 
@@ -271,22 +225,4 @@ export function decideLiveSummaryPersist(args: {
   if (args.statusTransition || args.failureChanged) return true;
   if (args.lastPersistedAtMs === null) return true;
   return args.nowMs - args.lastPersistedAtMs >= LIVE_SUMMARY_PERSIST_THROTTLE_MS;
-}
-
-/**
- * Apply the status transition after a batch. A new turn (busy) clears the
- * finished-turn failure; an idle transition clears the live step and plan.
- * The caller derives `status` from the metadata change it already computed.
- */
-export function applySessionLiveSummaryStatus(
-  state: SessionLiveSummaryState,
-  status: string | null
-): SessionLiveSummaryState {
-  if (isBusy(status)) return { ...state, failure: null };
-  if (status === 'idle') return { ...state, step: null, plan: null };
-  return state;
-}
-
-function isBusy(status: string | null): boolean {
-  return status === 'busy' || status === 'working' || status === 'running';
 }

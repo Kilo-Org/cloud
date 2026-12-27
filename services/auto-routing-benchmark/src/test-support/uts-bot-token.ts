@@ -43,8 +43,18 @@ export function utsBotTokenAnswer(
   scope: string,
   claims: Record<string, unknown> = {}
 ) {
+  const now = Math.floor(Date.now() / 1000);
   const payload = Buffer.from(
-    JSON.stringify({ ...BENCHMARK_BOT_CLAIMS, aud: audience, scope, ...claims })
+    JSON.stringify({
+      ...BENCHMARK_BOT_CLAIMS,
+      jti: '00000000-0000-4000-8000-000000000001',
+      env: 'development',
+      aud: audience,
+      scope,
+      iat: now,
+      exp: now + BENCHMARK_BOT.maxLifetimeSeconds,
+      ...claims,
+    })
   ).toString('base64url');
   return {
     access_token: `fixture.${payload}.fixture`,
@@ -101,13 +111,17 @@ export function mintingStsBinding(
  * audience and scope it names. Every other request goes to `handle`, which must answer it.
  */
 export function stubUtsBotTokenFetch(
-  handle?: (url: URL, init: RequestInit) => Response | undefined
+  handle?: (url: URL, init: RequestInit) => Response | undefined,
+  answerMint: (
+    audience: string,
+    scope: string
+  ) => ReturnType<typeof utsBotTokenAnswer> = utsBotTokenAnswer
 ): UtsMintFetch {
   const mintFetch = vi.fn<typeof fetch>(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.href === UTS_TEST_MINT_URL) {
       const body = JSON.parse(requestBody(init)) as BotTokenRequest;
-      return Response.json(utsBotTokenAnswer(body.audience, body.scope));
+      return Response.json(answerMint(body.audience, body.scope));
     }
     const answer = handle?.(url, init ?? {});
     if (answer) return answer;

@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { MESSAGE_ITEM_ID_RANGE } from '@kilocode/session-ingest-contracts';
 import {
   index,
   integer,
@@ -53,16 +54,31 @@ export const events = sqliteTable(
         sql`octet_length(${table.payload})`
       )
       .where(
-        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'conversation.message.updated'`
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'conversation.message.updated'`
       ),
     index('idx_events_malformed_messages')
       .on(table.session_id)
       .where(
-        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) = 0`
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) = 0`
       ),
     index('idx_events_messages_session_id')
       .on(table.session_id, table.id)
-      .where(sql`${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0'`),
+      .where(
+        sql`${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`
+      ),
+    index('idx_events_v1_messages')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.properties.info.sessionID')`,
+        sql`case when json_type(${table.payload}, '$.properties.info.time.created') in ('integer', 'real') then json_extract(${table.payload}, '$.properties.info.time.created') else 0 end`,
+        sql`case when json_type(${table.payload}, '$.properties.info.id') = 'text' and length(cast(json_extract(${table.payload}, '$.properties.info.id') as blob)) between 1 and 256 then json_extract(${table.payload}, '$.properties.info.id') else '' end`,
+        table.id,
+        table.mutation_cursor,
+        sql`length(cast(json_extract(${table.payload}, '$.properties.info') as blob))`
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'message.updated'`
+      ),
   ]
 );
 

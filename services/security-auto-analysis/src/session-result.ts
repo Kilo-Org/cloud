@@ -1,12 +1,16 @@
 import { stsBrokerProof, type StsBrokerEnv } from './secrets';
 import {
+  SECURITY_ANALYSIS_RESULT_PATH,
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  SecurityAnalysisResultRequestSchema,
+  SecurityAnalysisResultResponseSchema,
+  type SecurityAnalysisResultRequest,
 } from '@kilocode/sts-contracts';
 import type { MintBinding, ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { extractLastAssistantText, SessionSnapshotSchema } from '@kilocode/worker-utils';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { generateInternalServiceToken } from './token.js';
 
 /** An HTTP failure carrying its status so callers never parse it from wrapper messages. */
@@ -64,42 +68,30 @@ export async function fetchLatestAssistantText(params: {
   );
 }
 
-type AnalysisResultTarget = {
-  findingId: string;
-  cloudAgentSessionId: string;
-  kiloSessionId: string;
-  claim: string;
-};
-
 type AnalysisResultEnv = StsBrokerEnv & {
   SESSION_INGEST_WORKER_URL: string;
   STS?: MintBinding;
 };
 
-const scopedResultSchema = z.strictObject({
-  text: z
-    .string()
-    .max(256 * 1024)
-    .nullable(),
-});
-
 export type AnalysisResultRead = string | null | { kind: 'too_large' | 'refused' };
 
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
-  target: AnalysisResultTarget,
+  target: SecurityAnalysisResultRequest,
   useScopedResult: boolean,
   fetchLegacy: () => Promise<string | null>,
   ctx?: ServiceTokensExecutionContext
 ): Promise<AnalysisResultRead> {
   if (!useScopedResult) return fetchLegacy();
-  if (!z.uuidv4().safeParse(target.claim).success) return { kind: 'refused' };
+  if (!SecurityAnalysisResultRequestSchema.shape.claim.safeParse(target.claim).success) {
+    return { kind: 'refused' };
+  }
   return fetchScopedAnalysisResult(env, target, ctx);
 }
 
 async function fetchScopedAnalysisResult(
   env: AnalysisResultEnv,
-  target: AnalysisResultTarget,
+  target: SecurityAnalysisResultRequest,
   ctx?: ServiceTokensExecutionContext
 ): Promise<AnalysisResultRead> {
   if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
@@ -115,7 +107,7 @@ async function fetchScopedAnalysisResult(
     return { kind: 'refused' };
   }
   const response = await fetch(
-    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}${SECURITY_ANALYSIS_RESULT_PATH}`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${read.token}`, 'Content-Type': 'application/json' },
@@ -139,5 +131,5 @@ async function fetchScopedAnalysisResult(
       response.status
     );
   }
-  return parseUpstreamResponse(scopedResultSchema, await response.json()).text;
+  return parseUpstreamResponse(SecurityAnalysisResultResponseSchema, await response.json()).text;
 }

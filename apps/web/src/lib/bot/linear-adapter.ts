@@ -1,16 +1,12 @@
 import { LinearAdapter, type LinearAdapterConfig } from '@chat-adapter/linear';
 import type { WebhookOptions } from 'chat';
-import type {
-  EntityWebhookPayloadWithCommentData,
-  EntityWebhookPayloadWithReactionData,
-} from '@linear/sdk/webhooks';
 import { LINEAR_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { createProviderLogger } from '@/lib/bot/platforms/shared';
 
 class KiloLinearAdapter extends LinearAdapter {
   protected override async onCommentEvent(
-    payload: EntityWebhookPayloadWithCommentData,
+    payload: Parameters<LinearAdapter['onCommentEvent']>[0],
     options?: WebhookOptions
   ): Promise<void> {
     if (this.mode !== 'comments') return;
@@ -18,7 +14,7 @@ class KiloLinearAdapter extends LinearAdapter {
   }
 
   protected override async onReactionEvent(
-    _payload: EntityWebhookPayloadWithReactionData
+    _payload: Parameters<LinearAdapter['onReactionEvent']>[0]
   ): Promise<void> {
     // Reactions are debug-only in the SDK; skipping avoids an installation read/refresh.
   }

@@ -198,7 +198,8 @@ function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
   if (entity?.value === null || entity?.value === undefined) return undefined;
   try {
     const parsed: unknown = JSON.parse(entity.value);
-    if (parsed !== null && typeof parsed === 'object' && 'title' in parsed) {
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (!('title' in parsed)) return null;
       const title = (parsed as { title?: unknown }).title;
       if (typeof title === 'string') return boundedSessionTitle(title);
       if (title === null) return null;
@@ -210,18 +211,23 @@ function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
 }
 
 /**
- * Effective display title precedence: user rename (`title_override`) -> real CLI entity title ->
- * control-plane generated fallback (`generated_title`) -> placeholder CLI entity title.
+ * The single display title resolver. Precedence: deleted session (`null`) -> user rename
+ * (`title_override`) -> real CLI entity title -> control-plane `generated_title` -> placeholder
+ * CLI entity title. An absent, blob-stored, or unreadable session entity with no generated
+ * fallback returns `undefined` (no canonical title) so callers can map it to their wire contract.
  */
-export function effectiveTitle(db: Db, meta: Meta): string | null {
+export function resolveTitle(db: Db, meta: Meta): string | null | undefined {
   if (meta.deleted_at !== null) return null;
-  if (meta.title_override !== null) return meta.title_override;
+  if (meta.title_override !== null) return boundedSessionTitle(meta.title_override);
   const entityTitle = readEntityTitle(db, meta.session_id);
-  if (entityTitle !== undefined && entityTitle !== null && !isPlaceholderTitle(entityTitle)) {
-    return entityTitle;
-  }
-  if (meta.generated_title !== null) return meta.generated_title;
-  return entityTitle ?? null;
+  if (typeof entityTitle === 'string' && !isPlaceholderTitle(entityTitle)) return entityTitle;
+  if (meta.generated_title !== null) return boundedSessionTitle(meta.generated_title);
+  return entityTitle;
+}
+
+/** Effective display title as a nullable string, mapping a missing title to `null`. */
+export function effectiveTitle(db: Db, meta: Meta): string | null {
+  return resolveTitle(db, meta) ?? null;
 }
 
 /** The compact hosted binding the internal lifecycle routes return. */

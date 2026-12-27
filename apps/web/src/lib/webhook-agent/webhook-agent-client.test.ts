@@ -472,6 +472,44 @@ describe('trigger configuration response validation', () => {
     ).resolves.toEqual({ success: true, inboundUrl: 'https://inbound' });
   });
 
+  it('returns stored body schemas with legacy patterns from worker responses', async () => {
+    const bodySchema = {
+      type: 'object',
+      properties: { event: { type: 'string', pattern: '^(a+)+$' } },
+      required: ['event'],
+      additionalProperties: false,
+    };
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            triggerId: 'trigger',
+            namespace: 'user/user-1',
+            userId: 'user-1',
+            orgId: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            isActive: true,
+            targetType: 'cloud_agent',
+            githubRepo: 'owner/repo',
+            mode: 'code',
+            model: 'model',
+            promptTemplate: 'Run task',
+            bodySchema,
+            webhookAuthConfigured: false,
+            activationMode: 'webhook',
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(getWorkerTrigger('user-1', undefined, 'trigger')).resolves.toMatchObject({
+      found: true,
+      config: { bodySchema },
+    });
+  });
+
   it('rejects an empty get payload as an invalid trigger configuration', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     jest

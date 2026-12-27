@@ -13,6 +13,41 @@ export const PaidBenchmarkRequestStatusSchema = z.enum([
 ]);
 export type PaidBenchmarkRequestStatus = z.infer<typeof PaidBenchmarkRequestStatusSchema>;
 
+/** Request statuses that still hold a pool's live slot and can be paused. */
+export const PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES = [
+  'preparing',
+  'active',
+] as const satisfies readonly PaidBenchmarkRequestStatus[];
+export type PaidBenchmarkActiveRequestStatus =
+  (typeof PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES)[number];
+
+/** Request statuses whose cases may still be displayed or advanced as in flight. */
+export const PAID_BENCHMARK_LIVE_REQUEST_STATUSES = [
+  'preparing',
+  'active',
+  'paused',
+] as const satisfies readonly PaidBenchmarkRequestStatus[];
+export type PaidBenchmarkLiveRequestStatus = (typeof PAID_BENCHMARK_LIVE_REQUEST_STATUSES)[number];
+
+function isPaidBenchmarkRequestStatusIn<T extends string>(
+  statuses: readonly T[],
+  status: string | null | undefined
+): status is T {
+  return (statuses as readonly (string | null | undefined)[]).includes(status);
+}
+
+export function isPaidBenchmarkActiveRequestStatus(
+  status: string | null | undefined
+): status is PaidBenchmarkActiveRequestStatus {
+  return isPaidBenchmarkRequestStatusIn(PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES, status);
+}
+
+export function isPaidBenchmarkLiveRequestStatus(
+  status: string | null | undefined
+): status is PaidBenchmarkLiveRequestStatus {
+  return isPaidBenchmarkRequestStatusIn(PAID_BENCHMARK_LIVE_REQUEST_STATUSES, status);
+}
+
 export const PaidBenchmarkPauseReasonSchema = z.enum(['no_funds', 'owner']);
 export type PaidBenchmarkPauseReason = z.infer<typeof PaidBenchmarkPauseReasonSchema>;
 export const BenchmarkMicrodollarsSchema = z.int().nonnegative();

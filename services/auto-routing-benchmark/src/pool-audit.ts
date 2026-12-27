@@ -13,6 +13,7 @@ import {
 import {
   BenchmarkModelCatalogSchema,
   MIN_BENCHMARK_INPUT_TOKENS,
+  catalogModelCandidatePricing,
   catalogModelInputRoom,
   catalogModelIsBenchmarkEligible,
   catalogModelSupportsTools,
@@ -614,21 +615,15 @@ export function auditPlatformPools(params: {
       recordExclusion(kiloId, 'context_too_small');
       return null;
     }
-    const p = resolved.pricing;
+    const pricing = catalogModelCandidatePricing(resolved);
     if (
-      p?.prompt == null ||
-      p.completion == null ||
-      (p.prompt === 0 && p.completion === 0) ||
+      !pricing ||
+      (pricing.promptUsdPerToken === 0 && pricing.completionUsdPerToken === 0) ||
       resolved.id.endsWith(':free')
     ) {
       recordExclusion(kiloId, 'free_or_unpriced');
       return null;
     }
-    const pricing: CandidatePricing = {
-      promptUsdPerToken: p.prompt,
-      completionUsdPerToken: p.completion,
-      cacheReadUsdPerToken: p.input_cache_read ?? null,
-    };
     const variants = getReasoningVariantKeys(resolved.opencode?.variants);
     const inputModalities = new Set(resolved.architecture?.input_modalities ?? []);
     return {

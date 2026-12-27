@@ -93,6 +93,8 @@ import {
 } from './db/queries.js';
 import { InsufficientCreditsError } from './launch.js';
 import {
+  CloudAgentInitiateResponseSchema,
+  CloudAgentPrepareSessionResponseSchema,
   readUnconfirmedSessionRegistration,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   UnconfirmedSessionRegistrationError,
@@ -124,24 +126,6 @@ const REMEDIATION_PRELAUNCH_FAILURE_CODE = 'PRELAUNCH_TIMEOUT';
 const REMEDIATION_REGISTRATION_UNCONFIRMED_CODE = 'LAUNCH_REGISTRATION_UNCONFIRMED';
 const REMEDIATION_PRELAUNCH_READ_FAILURE_CODE = 'PRELAUNCH_READ_FAILED';
 const APPLY_AUTO_REMEDIATION_SCAN_LIMIT = 200;
-const PrepareSessionResponseSchema = z.object({
-  result: z.object({
-    data: z.object({
-      cloudAgentSessionId: z.string(),
-      kiloSessionId: z.string(),
-    }),
-  }),
-});
-
-const InitiateResponseSchema = z.object({
-  result: z.object({
-    data: z.object({
-      executionId: z.string(),
-      status: z.string(),
-    }),
-  }),
-});
-
 export {
   ApplyAutoRemediationCommandSchema,
   CancelRemediationRequestSchema,
@@ -680,7 +664,9 @@ async function recordRemediationAudit(params: {
   finding: SecurityFindingRecord;
   remediationId: string;
   attemptId: string;
-  action: SecurityAuditLogAction.RemediationStarted | SecurityAuditLogAction.RemediationRetried;
+  action:
+    | typeof SecurityAuditLogAction.RemediationStarted
+    | typeof SecurityAuditLogAction.RemediationRetried;
   actorId?: string | null;
   metadata?: Record<string, unknown>;
 }): Promise<void> {
@@ -705,7 +691,9 @@ function logNonReportableRemediationAuditWriteFailure(
   params: {
     remediationId: string;
     attemptId: string;
-    action: SecurityAuditLogAction.RemediationStarted | SecurityAuditLogAction.RemediationRetried;
+    action:
+      | typeof SecurityAuditLogAction.RemediationStarted
+      | typeof SecurityAuditLogAction.RemediationRetried;
   },
   error: unknown
 ): void {
@@ -1440,7 +1428,9 @@ async function launchAttempt(params: {
     const text = body.replaceAll(attemptToken, '[redacted]');
     throw new Error(text || `prepareSession failed with ${prepareResponse.status}`);
   }
-  const parsedPrepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
+  const parsedPrepare = CloudAgentPrepareSessionResponseSchema.safeParse(
+    await prepareResponse.json()
+  );
   if (!parsedPrepare.success) throw new Error('Invalid prepareSession response shape');
   const { cloudAgentSessionId, kiloSessionId } = parsedPrepare.data.result.data;
   if (await getAttemptCancellationRequestedAt(params.db, params.attempt.id)) {
@@ -1518,7 +1508,7 @@ async function launchAttempt(params: {
     }
     throw new Error(text || `initiateFromKilocodeSessionV2 failed with ${initiateResponse.status}`);
   }
-  const initiate = InitiateResponseSchema.safeParse(await initiateResponse.json());
+  const initiate = CloudAgentInitiateResponseSchema.safeParse(await initiateResponse.json());
   if (!initiate.success) throw new Error('Invalid initiateFromKilocodeSessionV2 response shape');
   await params.db
     .update(security_remediation_attempts)

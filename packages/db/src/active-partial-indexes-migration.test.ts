@@ -6,43 +6,17 @@
  * database.
  */
 import { describe, expect, it } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
-import * as fs from 'fs';
-import * as path from 'path';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from './schema';
+import {
+  getPendingSchemaDiff,
+  indexDefinitions,
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+} from './__tests__/migration-test-helpers';
 
 const MIGRATION_TAG = '0487_active_partial_indexes';
-const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-
-type WhereQuery = { sql: string; params: unknown[] };
-
-function indexDefinitions(table: PgTable) {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  return new Map(
-    config.indexes.map(index => {
-      const where = index.config.where;
-      return [
-        index.config.name,
-        {
-          columns: index.config.columns.map(column => {
-            const name = (column as { name?: unknown }).name;
-            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
-          }),
-          unique: index.config.unique,
-          concurrently: index.config.concurrently,
-          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
-        },
-      ];
-    })
-  );
-}
-
-function readMigrationSql(): string {
-  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
 
 describe('active partial indexes', () => {
   it('declares all three partial indexes as concurrent in the schema', () => {
@@ -137,10 +111,7 @@ describe('active partial indexes', () => {
   });
 
   it('links the generated snapshot to the previous migration and preserves table shape', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -148,25 +119,11 @@ describe('active partial indexes', () => {
     if (!previous) throw new Error('missing previous journal entry');
     expect(entry.when).toBeGreaterThan(previous.when);
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
+    const previousSnapshot = readSnapshot<{ id: string }>(previous.idx);
+    const currentSnapshot = readSnapshot<{
       prevId: string;
       tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    }>(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(
       Object.keys(currentSnapshot.tables['public.cloud_agent_session_runs']?.indexes ?? {})
@@ -180,32 +137,15 @@ describe('active partial indexes', () => {
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; tag: string }[] };
+    const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    const latest = journal.entries.at(-1);
-    if (!latest) throw new Error('journal is empty');
-
-    const snapshotPath = path.join(
-      migrationsDir,
-      'meta',
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- drizzle-kit API types
-    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
-      fs.readFileSync(snapshotPath, 'utf-8')
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- drizzle-kit API types
-    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-    const pending = await generateMigration(latestSnapshot, currentSchema);
+    const pending = await getPendingSchemaDiff(journal);
 
     expect(pending).toEqual([]);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = readMigrationSql();
+    const sql = readMigrationSql(MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',

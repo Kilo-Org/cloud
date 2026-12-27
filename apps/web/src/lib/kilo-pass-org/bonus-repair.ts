@@ -7,7 +7,7 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassOrgBonusMode } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, isNull, lt, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 const REPAIR_BATCH_SIZE = 250;
 
@@ -15,35 +15,11 @@ export async function repairExpiredOrganizationPassBonuses(
   tx: DrizzleTransaction,
   nowIso: string
 ): Promise<{ examined: number; recordedMisses: number }> {
-  const snapshots = await tx
-    .select({ id: kilo_pass_org_issuance_snapshots.id })
-    .from(kilo_pass_org_issuance_snapshots)
-    .where(
-      and(
-        eq(kilo_pass_org_issuance_snapshots.bonus_mode, KiloPassOrgBonusMode.AfterBase),
-        isNull(kilo_pass_org_issuance_snapshots.bonus_unlocked_at),
-        isNull(kilo_pass_org_issuance_snapshots.repair_completed_at),
-        lt(kilo_pass_org_issuance_snapshots.window_end, nowIso)
-      )
-    )
-    .orderBy(asc(kilo_pass_org_issuance_snapshots.window_end))
-    .limit(REPAIR_BATCH_SIZE)
-    .for('update', { skipLocked: true });
-
-  if (snapshots.length === 0) {
-    return { examined: 0, recordedMisses: 0 };
-  }
-
-  const lockedIds = sql.join(
-    snapshots.map(snapshot => sql`${snapshot.id}::uuid`),
-    sql`, `
-  );
-
   // The missed-bonus decision is a closed-window decision: sum the spend that
   // occurred inside each issuance window, the same interval the write path
   // enforces, so spend recorded after window_end never reaches the threshold
-  // comparison or the stored total. A single writable CTE keeps the locked
-  // transaction to two statements regardless of the batch size.
+  // comparison or the stored total. Selecting and locking the bounded batch
+  // inside the writable CTE keeps repair to a single database statement.
   const { rows } = await tx.execute(sql`
     WITH locked AS (
       SELECT
@@ -53,7 +29,13 @@ export async function repairExpiredOrganizationPassBonuses(
         window_end,
         unlock_spend_microdollars
       FROM ${kilo_pass_org_issuance_snapshots}
-      WHERE id IN (${lockedIds})
+      WHERE bonus_mode = ${KiloPassOrgBonusMode.AfterBase}
+        AND bonus_unlocked_at IS NULL
+        AND repair_completed_at IS NULL
+        AND window_end < ${nowIso}::timestamptz
+      ORDER BY window_end ASC
+      LIMIT ${REPAIR_BATCH_SIZE}
+      FOR UPDATE SKIP LOCKED
     ),
     totals AS (
       SELECT
@@ -107,7 +89,7 @@ export async function repairExpiredOrganizationPassBonuses(
     | { examined: number | string; recorded_misses: number | string }
     | undefined;
   return {
-    examined: Number(row?.examined ?? snapshots.length),
+    examined: Number(row?.examined ?? 0),
     recordedMisses: Number(row?.recorded_misses ?? 0),
   };
 }

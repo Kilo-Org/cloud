@@ -5117,7 +5117,10 @@
       "myUsageNotice": "מוצג השימוש שלי ב{{organization}}.",
       "thisOrganization": "ארגון זה",
       "viewOrgWide": "הצגת שימוש ברמת הארגון"
-    }
+    },
+    "topProjects": "פרויקטים מובילים",
+    "topUsers": "משתמשים מובילים",
+    "unattributed": "לא מיוחס"
   },
   "integrations": {
     "title": "אינטגרציות",

@@ -6,10 +6,12 @@ import {
   ENKRYPT_DETECTOR_LIMITS,
   ENKRYPT_PII_GROUPS,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_FRAMEWORKS,
   EnkryptGuardrailsFormDraftSchema,
   EnkryptPiiGroupSchema,
   EnkryptPolicyRuleSchema,
   EnkryptReviseDetectorActionSchema,
+  EnkryptTopicsSchema,
   hasBlockingDetector,
   hasEnabledConfigurableInputDetector,
   hasRequiredPiiGroups,
@@ -208,6 +210,123 @@ describe('Enkrypt detector contracts', () => {
         },
       })
     ).toBe(false);
+  });
+
+  it('enforces policy rule and topic detector bounds', () => {
+    const rule = {
+      id: 'rule-1',
+      display_text: 'No secrets',
+      text: 'Do not request or reveal credentials.',
+      risk_category: 'security_fraud',
+      applicability: 'user',
+      severity: 'high',
+      frameworks: ['owasp_llm_2025'],
+    };
+    const draftFor = (
+      overrides: {
+        rule?: Partial<typeof rule>;
+        topic?: string[];
+        frameworks?: string[];
+      } = {}
+    ) => ({
+      inputEnabled: true,
+      groupId: null,
+      detectors: {
+        injection_attack: { enabled: false, action: 'log' },
+        pii: { enabled: false, action: 'log', groups: [] },
+        keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
+        topic_detector: { enabled: false, topic: overrides.topic ?? [] },
+        policy_violation: {
+          enabled: false,
+          action: 'block',
+          format: 'rules',
+          policy_text: '',
+          rules: [
+            { ...rule, frameworks: overrides.frameworks ?? rule.frameworks, ...overrides.rule },
+          ],
+        },
+        toxicity: { enabled: false },
+        nsfw: { enabled: false },
+        bias: { enabled: false, action: 'log' },
+        sponge_attack: { enabled: false },
+      },
+    });
+    const rejectsBoth = (value: unknown) => {
+      expect(EnkryptGuardrailsFormDraftSchema.safeParse(value).success).toBe(false);
+      expect(isEnkryptGuardrailsFormDraft(value)).toBe(false);
+    };
+    const acceptsBoth = (value: unknown) => {
+      expect(EnkryptGuardrailsFormDraftSchema.safeParse(value).success).toBe(true);
+      expect(isEnkryptGuardrailsFormDraft(value)).toBe(true);
+    };
+    const maxRuleId = 'a'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleIdLength);
+    const maxDisplayText = 'd'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleDisplayTextLength);
+    const maxRuleText = 't'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleTextLength);
+
+    // Rule ID: trimmed valid at exact max length, rejects empty, too long, and invalid characters.
+    expect(EnkryptPolicyRuleSchema.parse({ ...rule, id: `  ${maxRuleId}  ` }).id).toBe(maxRuleId);
+    acceptsBoth(draftFor({ rule: { id: `  ${maxRuleId}  ` } }));
+    for (const id of ['', '   ', 'a'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleIdLength + 1), 'bad id!']) {
+      expect(EnkryptPolicyRuleSchema.safeParse({ ...rule, id }).success).toBe(false);
+      rejectsBoth(draftFor({ rule: { id } }));
+    }
+
+    // Display text: empty allowed, exact max allowed, over max rejected.
+    expect(EnkryptPolicyRuleSchema.safeParse({ ...rule, display_text: '' }).success).toBe(true);
+    expect(
+      EnkryptPolicyRuleSchema.parse({ ...rule, display_text: `  ${maxDisplayText}  ` }).display_text
+    ).toBe(maxDisplayText);
+    acceptsBoth(draftFor({ rule: { display_text: '' } }));
+    acceptsBoth(draftFor({ rule: { display_text: maxDisplayText } }));
+    const tooLongDisplayText = 'd'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleDisplayTextLength + 1);
+    expect(
+      EnkryptPolicyRuleSchema.safeParse({ ...rule, display_text: tooLongDisplayText }).success
+    ).toBe(false);
+    rejectsBoth(draftFor({ rule: { display_text: tooLongDisplayText } }));
+
+    // Rule text: trimmed at exact max allowed, empty/whitespace/too long rejected.
+    expect(EnkryptPolicyRuleSchema.parse({ ...rule, text: `  ${maxRuleText}  ` }).text).toBe(
+      maxRuleText
+    );
+    acceptsBoth(draftFor({ rule: { text: `  ${maxRuleText}  ` } }));
+    const tooLongRuleText = 't'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleTextLength + 1);
+    for (const text of ['', '   ', tooLongRuleText]) {
+      expect(EnkryptPolicyRuleSchema.safeParse({ ...rule, text }).success).toBe(false);
+      rejectsBoth(draftFor({ rule: { text } }));
+    }
+
+    // Frameworks: exact limit allowed, one over rejected.
+    expect(
+      EnkryptPolicyRuleSchema.safeParse({ ...rule, frameworks: [...ENKRYPT_RULE_FRAMEWORKS] })
+        .success
+    ).toBe(true);
+    acceptsBoth(draftFor({ frameworks: [...ENKRYPT_RULE_FRAMEWORKS] }));
+    const tooManyFrameworks = [...ENKRYPT_RULE_FRAMEWORKS, ENKRYPT_RULE_FRAMEWORKS[0]];
+    expect(
+      EnkryptPolicyRuleSchema.safeParse({ ...rule, frameworks: tooManyFrameworks }).success
+    ).toBe(false);
+    rejectsBoth(draftFor({ frameworks: tooManyFrameworks }));
+
+    // Topics: entries are trimmed before checking length; empty/whitespace entries rejected.
+    const maxTopic = 'x'.repeat(ENKRYPT_DETECTOR_LIMITS.topicLength);
+    expect(EnkryptTopicsSchema.parse([`  ${maxTopic}  `])).toEqual([maxTopic]);
+    acceptsBoth(draftFor({ topic: [`  ${maxTopic}  `] }));
+    const tooLongTopic = 'x'.repeat(ENKRYPT_DETECTOR_LIMITS.topicLength + 1);
+    for (const topic of [[''], ['   '], [tooLongTopic]]) {
+      expect(EnkryptTopicsSchema.safeParse(topic).success).toBe(false);
+      rejectsBoth(draftFor({ topic }));
+    }
+
+    // Topic count: exact limit allowed, one over rejected.
+    const maxTopics = Array.from(
+      { length: ENKRYPT_DETECTOR_LIMITS.topics },
+      (_, index) => `topic-${index}`
+    );
+    expect(EnkryptTopicsSchema.safeParse(maxTopics).success).toBe(true);
+    acceptsBoth(draftFor({ topic: maxTopics }));
+    const tooManyTopics = [...maxTopics, 'topic-extra'];
+    expect(EnkryptTopicsSchema.safeParse(tooManyTopics).success).toBe(false);
+    rejectsBoth(draftFor({ topic: tooManyTopics }));
   });
 
   it('shares the input-detector and PII-group save predicates', () => {

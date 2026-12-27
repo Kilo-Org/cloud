@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
+import { createSystemOneClient } from '@kilocode/auto-routing-contracts/classifier';
 import { createDeciderJudge } from '../src/decider-judge';
 import {
   MechanicalDeciderCheckSchema,
@@ -59,7 +60,7 @@ async function main() {
     throw new Error('Calibration input is required');
   }
   if (!rows.length) throw new Error('Calibration input has no rows');
-  const judge = createDeciderJudge({ apiKey, attributionHeaders: {} });
+  const judge = createDeciderJudge(createSystemOneClient(apiKey));
   const bins = Array.from({ length: 5 }, () => ({ n: 0, probability: 0, positives: 0 }));
   let correct = 0;
   let squaredError = 0;

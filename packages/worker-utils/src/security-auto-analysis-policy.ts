@@ -56,6 +56,7 @@ export {
   REMEDIATION_CANCEL_ROUTE_PATH,
   REMEDIATION_CANCEL_SCHEMA_VERSION,
   RemediationCancellationResponseSchema,
+  SECURITY_AGENT_PLATFORM,
   SecurityReviewOwnerSchema,
   isOrgSecurityOwner,
   isUserSecurityOwner,
@@ -76,6 +77,27 @@ export type {
   SecurityReviewOwner,
   SecurityReviewOwnerInput,
 } from './security-auto-analysis-contracts';
+export {
+  MANUAL_DISMISS_FINDING_ROUTE_PATH,
+  MANUAL_DISMISS_FINDING_ROUTING_DISABLED_ERROR,
+  MANUAL_DISMISS_FINDING_SCHEMA_VERSION,
+  MANUAL_SYNC_ROUTE_PATH,
+  MANUAL_SYNC_ROUTING_DISABLED_ERROR,
+  MANUAL_SYNC_SCHEMA_VERSION,
+  ManualFindingDismissalCommandSchema,
+  ManualSecuritySyncCommandSchema,
+  SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH,
+  SecuritySyncActorSchema,
+  SecuritySyncCommandAcceptedResponseSchema,
+} from './security-sync-contracts';
+export type {
+  ManualFindingDismissalCommand,
+  ManualFindingDismissalCommandInput,
+  ManualSecuritySyncCommand,
+  ManualSecuritySyncCommandInput,
+  SecuritySyncActor,
+  SecuritySyncCommandAcceptedResponse,
+} from './security-sync-contracts';
 export {
   EXTRACTION_SERVICE_USER_AGENT,
   EXTRACTION_SERVICE_VERSION,

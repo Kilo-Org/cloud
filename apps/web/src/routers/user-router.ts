@@ -16,7 +16,10 @@ import {
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
 import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
-import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  browserSessionSetup,
+  startUtsBrowserMethodAdd,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -124,6 +127,7 @@ import {
 } from '@/lib/auth/auth-audit';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
+import { cookies, headers } from 'next/headers';
 import * as z from 'zod';
 import {
   assertNoTrpcError,
@@ -164,6 +168,15 @@ import crypto from 'crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import { AuthProviderIdSchema, isAccountLinkingProvider } from '@/lib/auth/provider-metadata';
 import { openAiChatGptConnectRequiredRoles } from '@/lib/auth/openai/chatgpt-connection';
+import { openAiChatGptByokPath } from '@/lib/auth/openai/connect';
+import {
+  buildOpenAiConnectAuthorization,
+  openAiConnectCookieName,
+  openAiConnectCorrelationKey,
+  STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS,
+  type OpenAiConnectAuthorization,
+  type StandaloneOpenAiConnectFacts,
+} from '@/lib/auth/openai/connect-oauth';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import {
@@ -178,6 +191,12 @@ import {
   requiresUtsSignOutConfirmation,
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserReservationIsLive,
+  readBrowserAuthority,
+  storeBrowserContinuation,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -1161,6 +1180,40 @@ const MAX_ACTIVITY_TOKENS_PER_USER = 200;
 
 const deliveryTokenField = z.string().min(1).max(DELIVERY_TOKEN_MAX_LENGTH);
 
+type PreferenceColumn = (typeof NOTIFICATION_PREFERENCE_COLUMNS)[NotificationCategoryKey];
+
+const NOTIFICATION_PREFERENCE_SELECTION = {
+  ...Object.fromEntries(
+    NOTIFICATION_CATEGORY_KEYS.map(key => [
+      NOTIFICATION_PREFERENCE_COLUMNS[key],
+      user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS[key]],
+    ])
+  ),
+  notification_previews: user_notification_preferences.notification_previews,
+} as Record<PreferenceColumn, (typeof user_notification_preferences)[PreferenceColumn]> & {
+  notification_previews: (typeof user_notification_preferences)['notification_previews'];
+};
+
+type NotificationPreferenceRow = Pick<
+  typeof user_notification_preferences.$inferSelect,
+  PreferenceColumn | 'notification_previews'
+>;
+
+function mapNotificationPreferenceRow(row: NotificationPreferenceRow | undefined) {
+  const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
+  const agentPushEnabled = row?.agent_push_enabled ?? defaults.agentUpdates;
+  return {
+    ...(Object.fromEntries(
+      NOTIFICATION_CATEGORY_KEYS.map(key => [
+        key,
+        row?.[NOTIFICATION_PREFERENCE_COLUMNS[key]] ?? defaults[key],
+      ])
+    ) as Record<NotificationCategoryKey, boolean>),
+    notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
+    agentPushEnabled,
+  };
+}
+
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
@@ -1549,9 +1602,10 @@ export const userRouter = createTRPCRouter({
             return successResult({ redirectUrl: started.linkStartUrl });
           }
 
+          let created: Awaited<ReturnType<typeof createAccountLinkingSession>>;
           try {
             // Create a secure linking session, bound to this browser session
-            await createAccountLinkingSession({
+            created = await createAccountLinkingSession({
               existingUserId: ctx.user.id,
               webSessionId: binding.webSessionId,
               targetProvider: input.provider,
@@ -1561,8 +1615,6 @@ export const userRouter = createTRPCRouter({
                 ? { openAiIntent: input.openAiIntent ?? 'link' }
                 : {}),
             });
-
-            return successResult();
           } catch (error) {
             console.error('Error initiating account link:', error);
             throw new TRPCError({
@@ -1570,6 +1622,110 @@ export const userRouter = createTRPCRouter({
               message: 'Failed to initiate account linking',
             });
           }
+
+          if (input.provider !== 'openai' || input.openAiIntent !== 'connect') {
+            return successResult();
+          }
+          const intentId = created.openAiIntentId;
+          if (intentId === undefined) {
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          if (isBlockedAccount(ctx.user)) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          const authoritySecure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith(
+            'https://'
+          );
+          const secure = NEXTAUTH_URL.startsWith('https://');
+          const requestCookieHeader = (await headers()).get('cookie');
+          const bindingCookie = created.bindingCookie;
+          const cookieHeader =
+            bindingCookie === undefined
+              ? requestCookieHeader
+              : [requestCookieHeader, `${bindingCookie.name}=${bindingCookie.value}`]
+                  .filter((part): part is string => Boolean(part))
+                  .join('; ');
+          const selected = await readBrowserAuthority(cookieHeader, authoritySecure);
+          if (
+            selected.kind !== 'initial' &&
+            !(selected.kind === 'current' && selected.authority.user_id === ctx.user.id)
+          ) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+          const { authority } = selected;
+          if (browserReservationIsLive(authority)) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          let authorization: OpenAiConnectAuthorization;
+          try {
+            authorization = await buildOpenAiConnectAuthorization();
+          } catch (error) {
+            captureException(error, { tags: { operation: 'openai_connect_start' } });
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          const facts: StandaloneOpenAiConnectFacts = {
+            standaloneConnect: true,
+            codeVerifier: authorization.codeVerifier,
+            nonce: authorization.nonce,
+            redirectUri: authorization.redirectUri,
+            returnPath: openAiChatGptByokPath(input.organizationId),
+            openAiLink: {
+              kind: 'connect',
+              fingerprint: created.fingerprint,
+              intentId,
+            },
+          };
+          let stored = false;
+          try {
+            stored = await storeBrowserContinuation(
+              openAiConnectCorrelationKey(authorization.state),
+              authority,
+              { kind: 'oauth_start', user_id: ctx.user.id, facts },
+              STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS
+            );
+          } catch (error) {
+            captureException(error, { tags: { operation: 'openai_connect_start_store' } });
+            stored = false;
+          }
+          if (!stored) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          const cookieStore = await cookies();
+          cookieStore.set(
+            openAiConnectCookieName(secure, authorization.state),
+            authorization.state,
+            {
+              httpOnly: true,
+              sameSite: 'lax',
+              path: '/',
+              secure,
+              maxAge: STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS,
+            }
+          );
+          return successResult({ redirectUrl: authorization.url });
         }
       )
     ),
@@ -2401,7 +2557,7 @@ export const userRouter = createTRPCRouter({
         if (hasPaymentMethod) {
           return { enabled: true } as const;
         } else {
-          const amountCents = input.amountCents ?? 5000;
+          const amountCents = input.amountCents ?? DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS;
           await assertChargeAllowed({
             userId: ctx.user.id,
             flow: 'auto_topup',
@@ -2437,9 +2593,9 @@ export const userRouter = createTRPCRouter({
     }),
 
   changeAutoTopUpPaymentMethod: personalProcedure
-    .input(z.object({ amountCents: z.number().optional() }).optional())
+    .input(z.object({ amountCents: AutoTopUpAmountCentsSchema.optional() }).optional())
     .mutation(async ({ ctx, input }) => {
-      const amountCents = input?.amountCents ?? 5000;
+      const amountCents = input?.amountCents ?? DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS;
       await assertChargeAllowed({
         userId: ctx.user.id,
         flow: 'auto_topup',
@@ -3488,36 +3644,13 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .query(async ({ ctx }) => {
       const [row] = await db
-        .select({
-          agent_push_enabled: user_notification_preferences.agent_push_enabled,
-          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-          session_status_enabled: user_notification_preferences.session_status_enabled,
-          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-          security_findings_enabled: user_notification_preferences.security_findings_enabled,
-          notification_previews: user_notification_preferences.notification_previews,
-        })
+        .select(NOTIFICATION_PREFERENCE_SELECTION)
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, ctx.user.id))
         .limit(1);
-      // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
-      // column `agent_push_enabled`; ship both keys for shipped-client compat.
-      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
-      const agentPushEnabled = row?.agent_push_enabled ?? defaults.agentUpdates;
       const capabilities = await computeNotificationCapabilities(ctx.user.id);
       return {
-        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
-        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
-        agentUpdates: agentPushEnabled,
-        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
-        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
-        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
-        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
-        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
-        agentPushEnabled,
+        ...mapNotificationPreferenceRow(row),
         capabilities,
       };
     }),
@@ -3592,33 +3725,10 @@ export const userRouter = createTRPCRouter({
       // Re-select the row so the response always reflects the current effective
       // values, including the legacy `agentPushEnabled` key for shipped clients.
       const [row] = await db
-        .select({
-          agent_push_enabled: user_notification_preferences.agent_push_enabled,
-          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-          session_status_enabled: user_notification_preferences.session_status_enabled,
-          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-          security_findings_enabled: user_notification_preferences.security_findings_enabled,
-          notification_previews: user_notification_preferences.notification_previews,
-        })
+        .select(NOTIFICATION_PREFERENCE_SELECTION)
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, ctx.user.id))
         .limit(1);
-      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
-      const effectiveAgentPush = row?.agent_push_enabled ?? defaults.agentUpdates;
-      return {
-        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
-        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
-        agentUpdates: effectiveAgentPush,
-        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
-        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
-        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
-        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
-        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
-        agentPushEnabled: effectiveAgentPush,
-      };
+      return mapNotificationPreferenceRow(row);
     }),
 });

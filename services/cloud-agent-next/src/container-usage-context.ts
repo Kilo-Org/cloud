@@ -12,6 +12,7 @@ import { z } from 'zod';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 import { isIsolatedSandboxId, isValidSandboxId, type SandboxIdClass } from './sandbox-id.js';
 import { resolveSandboxIdClass, sandboxKindSchema, type SandboxKind } from './sandbox-placement.js';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from './sandbox-containers/instance-size.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { SandboxId } from './types.js';
@@ -152,7 +153,7 @@ const KNOWN_ORIGINS = new Set([
   'linear',
   'scheduled',
   'sandbox-v1',
-  'security-agent',
+  SECURITY_AGENT_PLATFORM,
   'security-remediation',
   'slack',
   'webhook',

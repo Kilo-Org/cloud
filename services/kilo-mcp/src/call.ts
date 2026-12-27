@@ -6,7 +6,7 @@ import {
   isMcpDelegatedReadPath,
   isMcpPostQuery,
   mcpInvokeRequiredOrganizationMatches,
-  mcpInvokeTenantForTarget,
+  mcpInvokeTenantForCatalogTarget,
   mcpInvokeTenantMatches,
   MCP_DELEGATED_READ_PATHS,
   MCP_ORG_PENDING_INTERACTIONS_PATH,
@@ -862,11 +862,7 @@ function utsAuthorityRefusal(
       if (isGuardedMcpTarget(row.path)) {
         return 'This connection cannot call that procedure. It is restricted from delegated MCP access.';
       }
-      // The catalog serializes the three known inputless model queries as an empty object.
-      const inputlessModel = row.path === 'models.list' || isMcpDelegatedReadPath(row.path);
-      const schemas =
-        inputlessModel && Object.keys(row.inputSchema).length === 0 ? [] : [row.inputSchema];
-      const tenant = mcpInvokeTenantForTarget(row.path, schemas);
+      const tenant = mcpInvokeTenantForCatalogTarget(row.path, row.inputSchema);
       if (mcpInvokeTenantMatches(org, input, tenant)) return null;
       if (org !== null) {
         if (tenant.kind === 'personal') {

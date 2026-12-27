@@ -1,4 +1,5 @@
 import {
+  isPublicIp,
   normalizeRemoteMcpUrl as normalizeSharedRemoteMcpUrl,
   RemoteMcpUrlError,
 } from '@kilocode/app-shared/utils';
@@ -33,23 +34,9 @@ const parseIpv4 = (hostname: string): readonly number[] | undefined => {
     : octets;
 };
 
-const isNonPublicIpv4 = ([first = 0, second = 0, third = 0]: readonly number[]): boolean =>
-  first === 0 ||
-  first === 10 ||
-  first === 127 ||
-  (first === 100 && second >= 64 && second <= 127) ||
-  (first === 169 && second === 254) ||
-  (first === 172 && second >= 16 && second <= 31) ||
-  (first === 192 && second === 0 && (third === 0 || third === 2)) ||
-  (first === 192 && second === 168) ||
-  (first === 198 && (second === 18 || second === 19)) ||
-  (first === 198 && second === 51 && third === 100) ||
-  (first === 203 && second === 0 && third === 113) ||
-  first >= 224;
-
 const expandIpv6 = (hostname: string): readonly number[] | undefined => {
   const withoutZone = hostname.split('%')[0] ?? '';
-  const embeddedIpv4 = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(withoutZone);
+  const embeddedIpv4 = /(?:^|:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(withoutZone);
   const embeddedAddress = embeddedIpv4?.[1];
   let value = withoutZone;
   if (embeddedAddress !== undefined) {
@@ -88,7 +75,7 @@ const expandIpv6 = (hostname: string): readonly number[] | undefined => {
     return left.length === 8 ? left : undefined;
   }
   const missing = 8 - left.length - right.length;
-  if (missing < 0) {
+  if (missing <= 0) {
     return undefined;
   }
   return [...left, ...Array.from({ length: missing }, () => 0), ...right];
@@ -109,34 +96,8 @@ const isNonPublicIpv6 = (hostname: string): boolean => {
     seventh = 0,
     eighth = 0,
   ] = groups;
-  // Unspecified (::), loopback (::1), IPv4-compatible (::/96),
-  // IPv4-translated (::ffff:0:0:0/96), and discard-only (100::/64).
-  if (first === 0 && second === 0 && third === 0 && fourth === 0) {
-    if (fifth === 0 && sixth === 0) {
-      return true;
-    }
-    if (fifth === 65_535 && sixth === 0) {
-      return true;
-    }
-  }
-  if (first === 256 && second === 0 && third === 0 && fourth === 0) {
-    return true;
-  }
-  // Teredo (2001::/32), benchmarking (2001:2::/48), and documentation (2001:db8::/32).
-  if (first === 8193 && (second === 0 || second === 3512)) {
-    return true;
-  }
-  if (first === 8193 && second === 2 && third === 0) {
-    return true;
-  }
-  // IPv6 masks expressed in decimal: fc00::/7, fe80::/10, fec0::/10, ff00::/8.
-  if ((first & 65_024) === 64_512 || (first & 65_472) === 65_152 || (first & 65_472) === 65_216) {
-    return true;
-  }
-  if ((first & 65_280) === 65_280) {
-    return true;
-  }
   // IPv4-mapped (::ffff:0:0/96) delegates to the IPv4 classifier.
+  // This preserves the allowance for mapped public IPv4 addresses.
   if (
     first === 0 &&
     second === 0 &&
@@ -145,17 +106,11 @@ const isNonPublicIpv6 = (hostname: string): boolean => {
     fifth === 0 &&
     sixth === 65_535
   ) {
-    const firstOctet = seventh >> 8;
-    const secondOctet = seventh & 255;
-    const thirdOctet = eighth >> 8;
-    const fourthOctet = eighth & 255;
-    return isNonPublicIpv4([firstOctet, secondOctet, thirdOctet, fourthOctet]);
+    const octets = [seventh >> 8, seventh & 255, eighth >> 8, eighth & 255];
+    return !isPublicIp(octets.join('.'));
   }
-  // NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and 6to4 (2002::/16).
-  if (first === 100 && second === 65_435) {
-    return true;
-  }
-  return first === 8194;
+  const canonical = groups.map(group => group.toString(16)).join(':');
+  return !isPublicIp(canonical);
 };
 
 const NON_PUBLIC_HOST_SUFFIXES = new Set([
@@ -195,9 +150,8 @@ export const isNonPublicHostname = (rawHostname: string): boolean => {
   if (hasNonPublicHostSuffix(hostname)) {
     return true;
   }
-  const ipv4 = parseIpv4(hostname);
-  if (ipv4 !== undefined) {
-    return isNonPublicIpv4(ipv4);
+  if (parseIpv4(hostname) !== undefined) {
+    return !isPublicIp(hostname);
   }
   if (hostname.includes(':')) {
     return isNonPublicIpv6(hostname);

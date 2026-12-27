@@ -1,5 +1,8 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { i18n } from '@/i18n';
+import { knownServerErrorMessage } from '@/lib/server-error-copy';
+
 /** What one sandbox service scan answers. */
 type PreviewServices = inferRouterOutputs<MobileRouter>['cloudAgentNext']['listPreviewServices'];
 type PreviewServicesStatus = PreviewServices['status'];
@@ -40,4 +43,13 @@ export function selectPreviewState(query: {
     return { kind: 'empty' };
   }
   return { kind: 'services', services: query.data.services };
+}
+
+/**
+ * The localized copy for a rejected preview open. A server refusal the app
+ * knows keeps its catalog sentence; any other server or transport diagnostic
+ * falls back to the shared generic line instead of reaching the toast raw.
+ */
+export function previewOpenErrorMessage(error: unknown): string {
+  return knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong');
 }

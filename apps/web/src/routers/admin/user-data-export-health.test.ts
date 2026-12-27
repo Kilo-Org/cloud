@@ -1,5 +1,13 @@
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+} from '@kilocode/uts-contracts';
+import {
+  buildExportHealthSql,
   classifyExportHealth,
+  EXPORT_LEASE_MAX_ATTEMPTS,
   hasLegacyGeneratorState,
   type ExportHealthInput,
 } from './user-data-export-health';
@@ -181,6 +189,14 @@ describe('classifyExportHealth', () => {
       automaticWork: { expireReadyObject: true, downloadAvailable: false },
     });
     expect(health.reasons).toContain('expiry_cleanup_due');
+  });
+
+  it('derives the lease limit and stale-lease SQL from the shared contract', () => {
+    expect(EXPORT_LEASE_MAX_ATTEMPTS).toBe(USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS);
+    const dialect = new PgDialect();
+    const staleLease = buildExportHealthSql(sql`now()`).staleLease;
+    const query = dialect.sqlToQuery(staleLease);
+    expect(query.sql).toContain(`e.status IN (${USER_DATA_EXPORT_LEASED_STATUS_SQL})`);
   });
 
   it('detects legacy generator state from any legacy field', () => {

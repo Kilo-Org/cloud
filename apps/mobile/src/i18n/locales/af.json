@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Jy sien My gebruik in {{organization}}.",
       "thisOrganization": "hierdie organisasie",
       "viewOrgWide": "Bekyk gebruik regoor die organisasie"
-    }
+    },
+    "topProjects": "Topprojekte",
+    "topUsers": "Topgebruikers",
+    "unattributed": "Nie toegeskryf nie"
   },
   "integrations": {
     "title": "Integrasies",

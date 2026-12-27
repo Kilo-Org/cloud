@@ -16,6 +16,7 @@ import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsersAndCloseSockets } from '@/lib/user/block';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueUserAuthorities,
@@ -231,5 +232,6 @@ export async function unblockBulkBlockedUsers(
       })
     : await update(db);
 
+  for (const row of rows) invalidateOpenAiChatGptConnectorCache(row.id);
   return { updatedCount: rows.length, unblockedUserIds: rows.map(row => row.id) };
 }

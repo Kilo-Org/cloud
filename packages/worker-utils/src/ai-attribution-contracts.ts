@@ -1,4 +1,12 @@
+import {
+  ATTRIBUTION_ORGANIZATION_ROLES,
+  isAttributionOrganizationRole,
+  type AttributionOrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import { z } from 'zod';
+
+export { ATTRIBUTION_ORGANIZATION_ROLES, isAttributionOrganizationRole };
+export type { AttributionOrganizationRole };
 
 // Named limits for attribution tracking request validation, sized from the
 // real client payloads: one entry per diff line, up to a whole rewritten file.
@@ -14,6 +22,12 @@ export const MAX_TRACK_ID_LENGTH = 256;
 export const MAX_TRACK_PROJECT_ID_LENGTH = 512;
 export const MAX_TRACK_FILE_PATH_LENGTH = 1024;
 export const MAX_TRACK_BODY_BYTES = 256 * 1024;
+
+// The stored attribution states. Both the request contracts and the SQLite
+// schema derive their allowed values from this list.
+export const ATTRIBUTION_STATUSES = ['accepted', 'rejected'] as const;
+export const AttributionStatus = z.enum(ATTRIBUTION_STATUSES);
+export type AttributionStatus = z.infer<typeof AttributionStatus>;
 
 const addedLineSchema = z.object({
   line_number: z.number().int().min(0),
@@ -34,7 +48,7 @@ export const AttributionsTrackRequestBody = z.object({
   project_id: z.string().min(1).max(MAX_TRACK_PROJECT_ID_LENGTH),
   branch: z.string().min(1).max(MAX_TRACK_ID_LENGTH),
   file_path: z.string().min(1).max(MAX_TRACK_FILE_PATH_LENGTH),
-  status: z.enum(['accepted', 'rejected']),
+  status: AttributionStatus,
   task_id: z.string().max(MAX_TRACK_ID_LENGTH).nullable(),
   lines_added: addedLineSchema.array().max(MAX_TRACK_LINE_ENTRIES),
   lines_removed: removedLineSchema.array().max(MAX_TRACK_LINE_ENTRIES),
@@ -61,7 +75,7 @@ export const AttributionTrackResult = z.object({
   organization_id: z.string().nullable(),
   branch: z.string(),
   file_path: z.string(),
-  status: z.enum(['accepted', 'rejected']),
+  status: AttributionStatus,
   task_id: z.string().nullable(),
   created_at: z.string(),
   linesAdded: z.number().int().nonnegative(),
@@ -97,7 +111,7 @@ export const OrganizationJWTPayload = z.object({
   version: z.literal(3),
   kiloUserId: z.string(),
   organizationId: z.string(),
-  organizationRole: z.enum(['owner', 'member']),
+  organizationRole: z.enum(ATTRIBUTION_ORGANIZATION_ROLES),
   // Present on every organization and delegated token, as a string or an explicit null.
   // Absent only on internal service tokens, which carry no organization role.
   apiTokenPepper: z.string().nullable().optional(),
@@ -120,6 +134,71 @@ export const AdminDebugDataCursor = z.object({
   created_at: z.string().min(1),
   id: z.number().int(),
 });
+
+export const AttributionDebugCursor = AdminDebugDataCursor;
+export type AttributionDebugCursor = z.infer<typeof AdminDebugDataCursor>;
+
+export type AttributionLineRecord = z.infer<typeof AttributionLineRecord>;
+export const AttributionLineRecord = z.object({
+  id: z.number(),
+  attributions_metadata_id: z.number(),
+  line_number: z.number(),
+  line_hash: z.string(),
+});
+
+export type AttributionSummary = z.infer<typeof AttributionSummary>;
+export const AttributionSummary = z.object({
+  total_attributions: z.number(),
+  total_lines_added: z.number(),
+  total_lines_removed: z.number(),
+  by_status: z.record(z.string(), z.number()),
+  by_branch: z.record(z.string(), z.number()),
+});
+
+export type AttributionDebugRow = z.infer<typeof AttributionDebugRow>;
+export const AttributionDebugRow = z.object({
+  id: z.number(),
+  user_id: z.string(),
+  organization_id: z.string().nullable(),
+  project_id: z.string(),
+  branch: z.string(),
+  file_path: z.string(),
+  status: AttributionStatus,
+  task_id: z.string().nullable(),
+  created_at: z.string(),
+  lines_added: z.array(AttributionLineRecord),
+  lines_removed: z.array(AttributionLineRecord),
+  lines_added_count: z.number().optional(),
+  lines_removed_count: z.number().optional(),
+});
+
+export type AttributionDebugData = z.infer<typeof AttributionDebugData>;
+export const AttributionDebugData = z.object({
+  attributions: z.array(AttributionDebugRow),
+  summary: AttributionSummary,
+  instance_summary: AttributionSummary,
+  nextCursor: AttributionDebugCursor.nullable(),
+});
+
+export type AdminDebugDataResponse = z.infer<typeof AdminDebugDataResponse>;
+export const AdminDebugDataResponse = z.discriminatedUnion('success', [
+  z.object({
+    success: z.literal(true),
+    data: z.object({
+      doKey: z.string(),
+      attributions: z.array(AttributionDebugRow),
+      summary: AttributionSummary,
+      // Optional because an older Worker deploy may not include the instance
+      // totals yet while rolling out.
+      instance_summary: AttributionSummary.optional(),
+      nextCursor: AttributionDebugCursor.nullable().optional(),
+    }),
+  }),
+  z.object({
+    success: z.literal(false),
+    error: z.string(),
+  }),
+]);
 
 export const AdminDebugDataLimit = z.number().int().min(1).max(200);
 export const AdminAttributionId = z.number().int().positive();

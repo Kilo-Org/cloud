@@ -17,6 +17,7 @@ import {
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import {
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
@@ -444,6 +445,7 @@ export async function deleteOrganizationServiceAccount(input: {
 
     return tornDownUserId;
   });
+  invalidateOpenAiChatGptConnectorCache(kiloUserId);
 
   return { kiloUserId };
 }

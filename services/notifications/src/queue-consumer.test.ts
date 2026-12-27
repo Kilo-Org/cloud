@@ -3,17 +3,13 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { TicketTokenPair } from './lib/expo-push';
+import type { ReceiptCheckMessage } from './lib/expo-push';
 import { checkPushReceipts } from './lib/expo-push';
 import { queue } from './queue-consumer';
 
 vi.mock('./lib/expo-push', () => ({
   checkPushReceipts: vi.fn(),
 }));
-
-type ReceiptCheckMessage = {
-  ticketTokenPairs: TicketTokenPair[];
-};
 
 function fakeEnv(vars: Record<string, unknown> = {}): Env {
   return {

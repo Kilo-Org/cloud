@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Mijery ny fampiasanao ao amin'ny {{organization}} ianao.",
       "thisOrganization": "ity fikambanana ity",
       "viewOrgWide": "Hijery ny fampiasana manerana ny fikambanana"
-    }
+    },
+    "topProjects": "Tetikasa be ampiasaina",
+    "topUsers": "Mpampiasa ambony",
+    "unattributed": "Tsy voatondro"
   },
   "integrations": {
     "title": "Fampifandraisana",

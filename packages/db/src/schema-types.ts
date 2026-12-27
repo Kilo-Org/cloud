@@ -19,7 +19,19 @@ import {
   agentVisibilityModeSchema,
   type AgentPermissionAction,
 } from '@kilocode/session-ingest-contracts';
-import { DependabotAlertState, SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import {
+  DependabotAlertState,
+  SecurityAuditLogAction,
+  SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
+import {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+  type ByokPrivateProviderId,
+} from '@kilocode/app-shared/organizations/model-access-providers';
 import {
   AUDIT_REGION_TAGS,
   ENKRYPT_DETECTOR_LIMITS,
@@ -57,6 +69,7 @@ import {
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_TIERS,
+  LATEST_ALIAS_PREFIX,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
@@ -70,6 +83,7 @@ import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
 export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
+export { SecurityAuditLogAction };
 
 export {
   ENVIRONMENT_SETUP_RUN_STATUSES,
@@ -78,11 +92,13 @@ export {
   TERMINAL_SETUP_RUN_STATUSES,
   ABANDONABLE_SETUP_RUN_STATUSES,
   AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  AGENT_ACTIVE_SETUP_RUN_STATUSES,
   RESUMABLE_SETUP_RUN_STATUSES,
   STALE_DRAFT_SETUP_RUN_STATUSES,
   isOpenSetupRunStatus,
   isTerminalSetupRunStatus,
   isAgentWritableSetupRunStatus,
+  isAgentActiveSetupRunStatus,
   isResumableSetupRunStatus,
   isStaleDraftSetupRunStatus,
   type EnvironmentSetupCheck,
@@ -307,41 +323,6 @@ export const TodoItemSessionOrigin = {
 
 export type TodoItemSessionOrigin =
   (typeof TodoItemSessionOrigin)[keyof typeof TodoItemSessionOrigin];
-
-// --- SecurityAuditLogAction ---
-
-/**
- * Actions logged in the security_audit_log table.
- *
- * Follows a consistent 3-segment `security.entity.verb` pattern.
- */
-export enum SecurityAuditLogAction {
-  FindingCreated = 'security.finding.created',
-  FindingSeverityChanged = 'security.finding.severity_changed',
-  FindingStatusChange = 'security.finding.status_change',
-  FindingDismissed = 'security.finding.dismissed',
-  FindingAutoDismissed = 'security.finding.auto_dismissed',
-  FindingSuperseded = 'security.finding.superseded',
-  FindingAnalysisStarted = 'security.finding.analysis_started',
-  FindingAnalysisCompleted = 'security.finding.analysis_completed',
-  FindingAnalysisFailed = 'security.finding.analysis_failed',
-  RemediationQueued = 'security.remediation.queued',
-  RemediationStarted = 'security.remediation.started',
-  RemediationPrOpened = 'security.remediation.pr_opened',
-  RemediationFailed = 'security.remediation.failed',
-  RemediationBlocked = 'security.remediation.blocked',
-  RemediationNoChangesNeeded = 'security.remediation.no_changes_needed',
-  RemediationCancelled = 'security.remediation.cancelled',
-  RemediationRetried = 'security.remediation.retried',
-  FindingDeleted = 'security.finding.deleted',
-  ConfigEnabled = 'security.config.enabled',
-  ConfigDisabled = 'security.config.disabled',
-  ConfigUpdated = 'security.config.updated',
-  SyncTriggered = 'security.sync.triggered',
-  SyncCompleted = 'security.sync.completed',
-  AuditLogExported = 'security.audit_log.exported',
-  AuditReportGenerated = 'security.audit_report.generated',
-}
 
 export enum SecurityFindingAuditSourceContext {
   SecuritySync = 'security_sync',
@@ -4080,10 +4061,18 @@ export type CustomLlmCredentials = z.infer<typeof CustomLlmCredentialsSchema>;
  * An organization's own upstream private provider, stored as a BYOK key whose provider id is
  * `private-` plus a random suffix. Its models are listed as `<provider id>/<model id>`, or, in
  * catalog mode, serve the Kilo catalog ids they are named after.
+ *
+ * The canonical id helpers live in `@kilocode/app-shared/organizations/model-access-providers`;
+ * they are re-exported here for existing database consumers.
  */
-export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
-
-export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
+export {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+};
+export type { ByokPrivateProviderId };
 
 function expandCharacterClass(characterClass: string): string {
   return characterClass.replace(/(.)-(.)/g, (_match, start: string, end: string) => {
@@ -4095,22 +4084,12 @@ function expandCharacterClass(characterClass: string): string {
   });
 }
 
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS = 'a-z0-9';
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH = 10;
 export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET = expandCharacterClass(
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS
 );
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = `[${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS}]{${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH}}`;
 const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
   `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
 );
-const BYOK_PRIVATE_PROVIDER_ID_PATTERN = new RegExp(
-  `^${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
-);
-
-export function isByokPrivateProviderId(value: unknown): value is ByokPrivateProviderId {
-  return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
-}
 
 export const ByokPrivateProviderIdSchema = z.templateLiteral(
   [BYOK_PRIVATE_PROVIDER_ID_PREFIX, z.string().regex(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN)],
@@ -4972,7 +4951,7 @@ export const VercelModelIdOverridesConfigSchema = z.object({
 export type VercelModelIdOverridesConfig = z.infer<typeof VercelModelIdOverridesConfigSchema>;
 
 export const LatestAliasTargetSchema = z.object({
-  alias: z.string().startsWith('~'),
+  alias: z.string().startsWith(LATEST_ALIAS_PREFIX),
   target: z.string().min(1),
   /** A newer target the alias switches to once `effective_at` passes. */
   pending: z
@@ -5140,7 +5119,7 @@ function customPricingModelListSchema(max: number, aliasClass: string) {
         if (seen.has(model)) {
           ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        if (model.startsWith('~')) {
+        if (model.startsWith(LATEST_ALIAS_PREFIX)) {
           ctx.addIssue({
             code: 'custom',
             message: `"${model}" is a latest alias. Use a concrete model ID in ${aliasClass}_models.`,

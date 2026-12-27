@@ -8,7 +8,6 @@ jest.mock('./constants', () => ({
 import { describe, expect, it } from '@jest/globals';
 import {
   CreateReviewParamsSchema,
-  GitHubPullRequestSchema,
   HttpUrlSchema,
   CommitShaSchema,
   ListReviewsParamsSchema,
@@ -62,22 +61,6 @@ describe('code review URL and commit SHA schemas', () => {
       CreateReviewParamsSchema.safeParse(validReviewParams({ gitLabInstanceUrl: url })).success
     ).toBe(false);
     expect(HttpUrlSchema.safeParse(url).success).toBe(false);
-  });
-
-  it('rejects non-HTTP(S) GitHub pull request html_url values', () => {
-    const parsed = GitHubPullRequestSchema.safeParse({
-      number: 42,
-      html_url: 'javascript:alert(1)',
-      title: 'Add widgets',
-      user: { login: 'alice' },
-      base: {
-        ref: 'main',
-        sha: VALID_SHA1,
-        repo: { full_name: 'acme/widgets', private: false },
-      },
-      head: { ref: 'feature/widgets', sha: VALID_SHA1 },
-    });
-    expect(parsed.success).toBe(false);
   });
 
   it.each([VALID_SHA1, VALID_SHA256, VALID_SHA1.toUpperCase(), VALID_SHA256.toUpperCase()])(

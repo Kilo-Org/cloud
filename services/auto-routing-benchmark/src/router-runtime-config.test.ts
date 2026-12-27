@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 import {
+  LLM_USAGE_WRITE_PATH,
+  UsageRecordRequestSchema,
+  UsageRecordResponseSchema,
+  toUsageRecordWireBody,
+} from '@kilocode/usage-contracts';
+import {
+  USAGE_URL,
   buildBundleWorkerConfig,
   buildWorkerRuntimeBindings,
+  handleBenchmarkUsageRequest,
   normalizeBrokerUrl,
   parseProductionWorkerConfig,
 } from '../scripts/router-runtime';
@@ -115,5 +123,92 @@ describe('router runtime production config propagation', () => {
     expect(() => normalizeBrokerUrl(`${loopbackOrigin}/other`)).toThrow(
       `--broker-url path must be empty or ${endpointPath}`
     );
+  });
+
+  it('derives the usage mock endpoint from the shared usage contract', () => {
+    const usageUrl = new URL(USAGE_URL);
+    expect(usageUrl.origin).toBe('http://benchmark-usage.invalid');
+    expect(usageUrl.pathname).toBe(LLM_USAGE_WRITE_PATH);
+  });
+});
+
+describe('router runtime usage request handling', () => {
+  const usageId = '00000000-0000-4000-8000-000000000001';
+  const createdAt = '2026-08-05T10:11:12.945Z';
+  const validRecord = () => ({
+    core: {
+      id: usageId,
+      kilo_user_id: 'user-1',
+      cost: 1234,
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      created_at: createdAt,
+      provider: 'openrouter',
+      model: 'anthropic/claude-opus-5',
+      requested_model: 'anthropic/claude-opus-5',
+      has_error: false,
+      organization_id: null,
+      inference_provider: null,
+      project_id: null,
+    },
+    metadata: {
+      id: usageId,
+      created_at: createdAt,
+      http_x_forwarded_for: null,
+      http_x_vercel_ip_city: null,
+      http_x_vercel_ip_country: null,
+      http_x_vercel_ja4_digest: null,
+      http_user_agent: null,
+      status_code: 200,
+      finish_reason: 'stop',
+      latency: null,
+      generation_time: null,
+      is_byok: null,
+      is_user_byok: false,
+      streamed: null,
+      cancelled: null,
+      editor_name: null,
+      api_kind: 'chat_completions',
+      has_tools: null,
+      machine_id: null,
+      feature: null,
+      session_id: null,
+      mode: null,
+      auto_model: null,
+      market_cost: null,
+      is_free: null,
+    },
+    prior_microdollar_usage: 0,
+    posthog_distinct_id: null,
+  });
+
+  it('accepts shared wire bodies and echoes core identity in a validated response', () => {
+    const request = UsageRecordRequestSchema.parse(validRecord());
+    const handled = handleBenchmarkUsageRequest(toUsageRecordWireBody(request));
+    expect(handled).not.toBeNull();
+    expect(handled?.record.core.id).toBe(usageId);
+    expect(handled?.record.core.cost).toBe(1234);
+    const response = UsageRecordResponseSchema.parse(handled?.response);
+    expect(response).toEqual({
+      status: 'recorded',
+      result: {
+        usageId,
+        createdAt,
+        newMicrodollarsUsed: null,
+      },
+    });
+  });
+
+  it('rejects incomplete or non-UUID usage payloads', () => {
+    expect(handleBenchmarkUsageRequest({ core: { id: 'not-a-uuid', cost: 1 } })).toBeNull();
+    expect(
+      handleBenchmarkUsageRequest({
+        ...validRecord(),
+        core: { ...validRecord().core, id: 'not-a-uuid' },
+      })
+    ).toBeNull();
+    expect(handleBenchmarkUsageRequest({ ...validRecord(), metadata: undefined })).toBeNull();
   });
 });

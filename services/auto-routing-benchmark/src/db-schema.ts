@@ -8,6 +8,10 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import {
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES,
+  PAID_BENCHMARK_LIVE_REQUEST_STATUSES,
+} from '@kilocode/auto-routing-contracts';
 import type {
   AutoRouter,
   BenchmarkKind,
@@ -26,6 +30,7 @@ import type {
   PolicySettingComputedMap,
   PolicySettingOverrides,
 } from '@kilocode/auto-routing-contracts';
+import { PARKED_REQUESTED_AT } from './parked-requested-at.js';
 import { readyProfileSql } from './profile-readiness';
 import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 
@@ -33,6 +38,17 @@ export type ClientProfileStatus = 'pending' | 'ready' | 'failed';
 
 /** Storage status: `failed` is retryable, `unavailable` is permanently failed. */
 export type BenchmarkProfileRowStatus = BenchmarkProfileStatus | 'unavailable';
+
+function sqlStatusTuple(statuses: readonly string[]): string {
+  return `(${statuses.map(status => `'${status.replaceAll("'", "''")}'`).join(', ')})`;
+}
+
+export const PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL = sqlStatusTuple(
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES
+);
+export const PAID_BENCHMARK_LIVE_REQUEST_STATUSES_SQL = sqlStatusTuple(
+  PAID_BENCHMARK_LIVE_REQUEST_STATUSES
+);
 
 // Migrations are generated via `pnpm db:generate` (drizzle-kit) and applied
 // via wrangler d1 migrations apply.
@@ -487,12 +503,7 @@ export const benchmarkCutover = sqliteTable('benchmark_cutover', {
   cutover_at: text('cutover_at').notNull(),
 });
 
-/**
- * `requested_at` of work that is parked: earlier than any cutover, so the drain's
- * `requested_at >= cutover` filter never picks it up. An explicit admin requeue or a new
- * membership commit re-stamps it.
- */
-export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
+export { PARKED_REQUESTED_AT };
 
 /**
  * SQL predicate for a live platform-requested registry row under `alias`: not parked by
@@ -1010,7 +1021,7 @@ export const paidBenchmarkRequests = sqliteTable(
     // the visible request is paused. Completed/failed rows do not block a fresh start.
     uniqueIndex('UQ_paid_benchmark_requests_live_router')
       .on(table.router_id)
-      .where(sql`${table.status} IN ('preparing', 'active')`),
+      .where(sql`${table.status} IN ${sql.raw(PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL)}`),
   ]
 );
 

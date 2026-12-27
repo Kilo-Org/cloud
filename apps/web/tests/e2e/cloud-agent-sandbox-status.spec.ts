@@ -2234,13 +2234,13 @@ test.describe('control-plane sandbox header', () => {
         session.organizationId = toOrganization ? organizationId : undefined;
         await page
           .getByRole('button', {
-            name: toOrganization ? 'Personal Personal Workspace' : `${organizationName} Member`,
+            name: toOrganization ? 'Personal Your workspace' : `${organizationName} Member`,
             exact: true,
           })
           .click();
         await page
           .getByRole('menuitem', {
-            name: toOrganization ? `${organizationName} Member` : 'Personal Personal Workspace',
+            name: toOrganization ? `${organizationName} Member` : 'Personal Your workspace',
             exact: true,
           })
           .click();

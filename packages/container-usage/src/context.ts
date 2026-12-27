@@ -1,6 +1,15 @@
 import { z } from 'zod';
-import { billingActorSchema, billingSubjectSchema, stopDetailsSchema } from './contracts';
-import { usageContextFingerprint, usageContextSchema, type UsageContext } from './contracts';
+import {
+  billingActorSchema,
+  billingEpochMsSchema,
+  billingSeqSchema,
+  billingSubjectSchema,
+  billingUsageSinceLastSchema,
+  stopDetailsSchema,
+  usageContextFingerprint,
+  usageContextSchema,
+  type UsageContext,
+} from './contracts';
 
 const BILLING_CONTEXT_STORAGE_KEY = 'container-usage:billing-context:v1';
 
@@ -12,25 +21,25 @@ export const billingContextSchema = usageContextSchema
     subject: persistedBillingSubjectSchema,
     actor: persistedBillingActorSchema,
     onBehalfOf: persistedBillingSubjectSchema.optional(),
-    startEpochMs: z.number().int().nonnegative().finite(),
+    startEpochMs: billingEpochMsSchema,
     generation: z.uuid(),
     measurementStarted: z.boolean(),
-    nextSeq: z.number().int().positive().max(2_147_483_647).default(1),
-    usageMeasuredAtMs: z.number().int().nonnegative().finite(),
-    stoppedObservedAtMs: z.number().int().nonnegative().finite().optional(),
+    nextSeq: billingSeqSchema.default(1),
+    usageMeasuredAtMs: billingEpochMsSchema,
+    stoppedObservedAtMs: billingEpochMsSchema.optional(),
     pendingHeartbeat: z
       .object({
-        seq: z.number().int().positive().finite(),
-        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
-        measuredAtMs: z.number().int().nonnegative().finite(),
+        seq: billingSeqSchema,
+        usageSinceLast: billingUsageSinceLastSchema,
+        measuredAtMs: billingEpochMsSchema,
       })
       .loose()
       .optional(),
     pendingStop: stopDetailsSchema
       .extend({
-        seq: z.number().int().positive().max(2_147_483_647),
-        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
-        measuredAtMs: z.number().int().nonnegative().finite(),
+        seq: billingSeqSchema,
+        usageSinceLast: billingUsageSinceLastSchema,
+        measuredAtMs: billingEpochMsSchema,
       })
       .loose()
       .optional(),

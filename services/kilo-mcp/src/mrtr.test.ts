@@ -293,6 +293,72 @@ describe('SEP-2322 MRTR + Form Elicitation for OTP-protected calls', () => {
     expect(tamperedBody.error?.code).toBe(-32602);
   });
 
+  it('rejects malformed Round 2 OTPs without consuming attempts and normalizes spaced codes', async () => {
+    const { store } = makeFakeProtectedStore();
+    const verifySpy = vi.spyOn(store, 'verifyOtpAndClaim');
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/user.getMe') {
+        return Response.json({ result: { data: { isAdmin: true } } });
+      }
+      if (url.pathname === '/api/trpc/organizations.admin.getMetrics') {
+        return Response.json({ result: { data: { activeUsers: 42 } } });
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const handler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      protectedRequests: store,
+      fetchImpl,
+    });
+    const round1 = (await (await handler(modernCallProtected({}), ADMIN_AUTH)).json()) as {
+      result: { requestState: string };
+    };
+
+    for (const otp of ['1'.repeat(16), '12345', 'abcdef', '123 4 56']) {
+      const retry = (await (
+        await handler(
+          modernCallProtected({
+            requestState: round1.result.requestState,
+            inputResponses: { [OTP_ELICITATION_KEY]: { action: 'accept', content: { otp } } },
+          }),
+          ADMIN_AUTH
+        )
+      ).json()) as {
+        result: {
+          resultType: string;
+          inputRequests: Record<string, { params: { message: string } }>;
+        };
+      };
+      expect(retry.result.resultType).toBe('input_required');
+      expect(retry.result.inputRequests[OTP_ELICITATION_KEY]?.params.message).toContain(
+        '6-digit authenticator code'
+      );
+    }
+    expect(verifySpy).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const accepted = (await (
+      await handler(
+        modernCallProtected({
+          requestState: round1.result.requestState,
+          inputResponses: {
+            [OTP_ELICITATION_KEY]: { action: 'accept', content: { otp: '123 456' } },
+          },
+        }),
+        ADMIN_AUTH
+      )
+    ).json()) as { result: { resultType: string; content: Array<{ text: string }> } };
+    expect(accepted.result.resultType).toBe('complete');
+    expect(JSON.parse(accepted.result.content[0]?.text ?? '{}')).toEqual({ activeUsers: 42 });
+    expect(verifySpy).toHaveBeenCalledTimes(1);
+    expect(verifySpy).toHaveBeenCalledWith(expect.objectContaining({ code: '123456' }));
+  });
+
   it('handles user decline/cancel cleanly and falls back to two-tool flow when client lacks form elicitation', async () => {
     const { store } = makeFakeProtectedStore();
     const handler = createMcpHandler({

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { STS_DENIED_PROBE } from './scopes';
 import { USAGE_INGEST_CANARY_TOKEN, WEB_CANARY_TOKEN } from './service-names';
-import type { MintDeniedReason } from './token';
+import { STS_PROTECTED_RESOURCE_METADATA_PATH, type MintDeniedReason } from './token';
 
 export { USAGE_INGEST_CANARY_TOKEN, WEB_CANARY_TOKEN };
 
@@ -48,6 +48,10 @@ export const STS_DENIED_PROBE_APL_EXCLUSION = `| where not(tostring(column_ifexi
 
 /** usage-ingest's route that verifies a `usage-ingest:sts.canary` token and answers 204. */
 export const STS_CANARY_VERIFY_PATH = '/sts-canary/verify';
+/** The web app's canary route that verifies a `web:sts.canary` token and runs the checks. */
+export const STS_CANARY_WEB_PATH = '/api/internal/sts-canary';
+/** RFC 9728 §3.1 protected resource metadata path for the web canary route. */
+export const STS_CANARY_WEB_METADATA_PATH = `${STS_PROTECTED_RESOURCE_METADATA_PATH}${STS_CANARY_WEB_PATH}`;
 /** One id per canary run, sent on every hop so the logs of both services join on it. */
 export const STS_CANARY_RUN_HEADER = 'x-sts-canary-run';
 export const StsCanaryRunIdSchema = z.uuid();

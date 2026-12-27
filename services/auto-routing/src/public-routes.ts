@@ -7,6 +7,7 @@ import {
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   CustomRouterDecideRequestSchema,
+  customRouterBenchmarkContext,
   customRouterEntryKey,
   InternalClientEvalCaseRequestSchema,
   InternalClientEvalPlanRequestSchema,
@@ -27,7 +28,7 @@ import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { Context, Handler } from 'hono';
 import type * as z from 'zod';
-import { customRouterBenchmarkContext, forwardClientEval } from './benchmark-origin';
+import { forwardClientEval } from './benchmark-origin';
 import { readAutoRoutingSecret, requestContext } from './secrets';
 import {
   authenticateCaller,

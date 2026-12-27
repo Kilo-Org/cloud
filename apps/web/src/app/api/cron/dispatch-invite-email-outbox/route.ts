@@ -3,22 +3,13 @@ import { NextResponse } from 'next/server';
 import { dispatchQueuedBotIdentityLinkPurges } from '@/lib/bot/identity-purge-outbox';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
 import { dispatchQueuedWebhookTriggerErasures } from '@/lib/user/webhook-trigger-erasure';
-import { cronAuthorizationRefusal } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal, logCronAuthorizationRefusal } from '@/lib/cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export async function GET(request: Request) {
-  const authHeader = request.headers.get('authorization');
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) {
-    if (refusal.status === 401) {
-      sentryLogger(
-        'cron',
-        'warning'
-      )(
-        'SECURITY: Invalid CRON job authorization attempt: ' +
-          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-      );
-    }
+    logCronAuthorizationRefusal(request, refusal);
     return refusal;
   }
 

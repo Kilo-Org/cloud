@@ -28,12 +28,12 @@ const env = {
   KILO_CLI_API_URL: 'http://localhost:3000',
 } as unknown as Env;
 
-function catalogFetch() {
+function catalogFetch(
+  minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE)
+) {
   return vi
     .fn<typeof fetch>()
-    .mockResolvedValueOnce(
-      Response.json(utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE))
-    )
+    .mockResolvedValueOnce(Response.json(minted))
     .mockResolvedValueOnce(
       Response.json({
         data: [
@@ -63,7 +63,8 @@ function catalogFetch() {
 
 describe('executable benchmark catalog', () => {
   it('mints a kilo-api token for the benchmark identity and sends it only to the organization catalog', async () => {
-    const fetch = catalogFetch();
+    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    const fetch = catalogFetch(minted);
     const catalog = await fetchExecutableBenchmarkModelCatalog(
       env,
       resolveBenchmarkIdentity(config),
@@ -80,7 +81,6 @@ describe('executable benchmark catalog', () => {
         scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
       }),
     });
-    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
     expect(modelsCall[0]).toEqual(
       new URL(`http://localhost:3000/api/organizations/${DEFAULT_BENCHMARK_ORG_ID}/models`)
     );

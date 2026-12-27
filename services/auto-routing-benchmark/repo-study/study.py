@@ -9,6 +9,7 @@ import keyword
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import sqlite3
@@ -25,6 +26,7 @@ os.environ["MSWEA_SILENT_STARTUP"] = "1"
 
 HERE = Path(__file__).resolve().parent
 RUNTIME_MODULES = ("study.py", "text_tariffs.py", "modern_panel.py", "modern_eval.py", "census_panel.py", "census.py")
+FORBIDDEN_IMAGE_FILENAMES = frozenset({"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"})
 CONTAINER_MEMORY_BYTES = 6 * 1024 ** 3
 CONTAINER_CPUS = 2
 CONTAINER_ISOLATION = {
@@ -69,6 +71,50 @@ def public_task_fields(row):
     return {key: row[key] for key in PUBLIC_FIELDS}
 
 
+def evaluation_case(evaluation, instance_id):
+    if not isinstance(evaluation, (list, tuple)) or len(evaluation) != 2 or not isinstance(evaluation[1], dict):
+        return {}
+    case = evaluation[1].get(instance_id)
+    return case if isinstance(case, dict) else {}
+
+
+def grade_valid(case):
+    return isinstance(case, dict) and type(case.get("resolved")) is bool
+
+
+def grade_error(case, task, *, expected_resolved=None, require_pass_to_pass=False, require_all_fail_to_pass_fail=False):
+    if not grade_valid(case):
+        return "missing_resolved_flag"
+    if case.get("patch_successfully_applied") is not True:
+        return "patch_not_successfully_applied"
+    if not isinstance(task, dict):
+        return "missing_task_test_expectations"
+    statuses = case.get("tests_status")
+    if not isinstance(statuses, dict):
+        return "missing_test_status"
+    failures = []
+    for kind in ("FAIL_TO_PASS", "PASS_TO_PASS"):
+        expected = task.get(kind)
+        observed = statuses.get(kind)
+        if not isinstance(expected, list) or not all(isinstance(test, str) for test in expected) or not isinstance(observed, dict):
+            return "missing_task_test_expectations_or_status"
+        success, failure = observed.get("success"), observed.get("failure")
+        if not isinstance(success, list) or not isinstance(failure, list) or not all(isinstance(test, str) for test in success + failure):
+            return "invalid_test_status"
+        if sorted(success + failure) != sorted(expected):
+            return "test_coverage_differs_from_task"
+        if kind == "PASS_TO_PASS" and require_pass_to_pass and failure:
+            return "pass_to_pass_failed"
+        if kind == "FAIL_TO_PASS" and require_all_fail_to_pass_fail and (not failure or success):
+            return "fail_to_pass_did_not_fail"
+        failures.extend(failure)
+    if case["resolved"] != (not failures):
+        return "resolved_flag_disagrees_with_tests"
+    if expected_resolved is not None and case["resolved"] is not expected_resolved:
+        return "resolved_flag_disagrees_with_fixture"
+    return None
+
+
 class BudgetLimited(RuntimeError):
     def __init__(self, message, diagnostics=None):
         super().__init__(message)
@@ -84,6 +130,11 @@ GATEWAY_CHAT_COMPLETIONS_URL = GATEWAY_BASE_URL + "/chat/completions"
 KILO_CATALOG_URL = "https://app.kilo.ai/api/openrouter/models"
 GATEWAY_TOKEN_ENV = "KILO_API_TOKEN"
 ORGANIZATION_HEADER = "X-KiloCode-OrganizationId"
+
+
+def credential_environment_variables(environment):
+    """Return names of credential-like environment variables with non-empty values."""
+    return [value.split("=", 1)[0] for value in environment if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
 
 
 def gateway_token():
@@ -663,11 +714,10 @@ def audit_images(out):
     for task in private:
         record = load(out / "images" / f"{task['instance_id']}.json")
         container = client.containers.create(image=record["id"], command="sleep 1800", **container_create_kwargs())
-        needles = [task["patch"], task["test_patch"], task["FAIL_TO_PASS"]]
+        needles = {"needles": [task["patch"], task["test_patch"], task["FAIL_TO_PASS"]], "forbidden": sorted(FORBIDDEN_IMAGE_FILENAMES)}
         script = """import json,os,pathlib
-needles = [s.encode() for s in json.loads(NEEDLES) if isinstance(s,str) and len(s)>16]
-hits=[]
-scanned=0
+config=json.loads(NEEDLES);needles=[s.encode() for s in config['needles'] if isinstance(s,str) and len(s)>16];forbidden=set(config['forbidden'])
+hits=[];scanned=0
 for root,dirs,files in os.walk('/'):
     if root=='/':
         dirs[:]=[d for d in dirs if d not in {'proc','sys','dev','testbed'}]
@@ -678,7 +728,7 @@ for root,dirs,files in os.walk('/'):
                 continue
             data=path.read_bytes()
             scanned+=1
-            if any(needle in data for needle in needles) or name in {'test.patch','gold.patch','eval.sh','.git-credentials','.netrc','id_rsa','id_ed25519'}:
+            if any(needle in data for needle in needles) or name in forbidden:
                 hits.append(str(path))
         except (PermissionError,OSError):
             continue
@@ -787,7 +837,7 @@ def solver_environment(task, out, *, cfg=None):
         raise RuntimeError("Could not establish commit-free base tree")
 
     inspect = docker.from_env().containers.get(env.container_id).attrs
-    if inspect["HostConfig"]["NetworkMode"] != CONTAINER_ISOLATION["network_mode"] or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, CONTAINER_ISOLATION["cap_add"]) or any("KEY=" in value or "TOKEN=" in value or "SECRET=" in value for value in inspect["Config"]["Env"]):
+    if inspect["HostConfig"]["NetworkMode"] != CONTAINER_ISOLATION["network_mode"] or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, CONTAINER_ISOLATION["cap_add"]) or credential_environment_variables(inspect["Config"]["Env"]):
         env.cleanup()
         raise RuntimeError("Solver isolation audit failed")
     save(out / "isolation" / f"{env.container_id}.json", {"container_id": env.container_id, "image": inspect["Image"], "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"], "base_commit": task["base_commit"], "git_history_replaced": True, **network_proof})
@@ -1003,7 +1053,7 @@ def paid_model(out, run, candidate, deadline=None, *, cfg=None, ledger_out=None,
                 raise BudgetLimited("BudgetLimited: conservative input token cap", diagnostics)
             quote = text_tariffs.validate_quote(candidate)
             contract_cfg = {**cfg, "variant_catalog": _variant_catalog(cfg)}
-            contract = text_tariffs.request_contract(candidate, contract_cfg, quote_fetched_at=candidate.get("quote_fetched_at"), quote_max_age_seconds=cfg.get("quote_max_age_seconds", 7200))
+            contract = text_tariffs.request_contract(candidate, contract_cfg, quote_fetched_at=candidate.get("quote_fetched_at"), quote_max_age_seconds=cfg.get("quote_max_age_seconds", text_tariffs.QUOTE_MAX_AGE_SECONDS))
             payload = build_payload(candidate, prepared, contract, cfg)
             request_raw = text_tariffs.validate_final_payload(payload, contract)
             amounts = text_tariffs.attempt_reservation(quote, estimated_input_tokens=input_bound, request_bytes=len(request_raw))
@@ -1152,71 +1202,6 @@ def classify_rollout(ledger_out, run, result, timed_out, route_unavailable=lambd
     if timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}:
         return STATUS_BUDGET_LIMITED
     return STATUS_COMPLETED if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else STATUS_INFRA_INVALID
-
-
-def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger_out=None, metadata_extra=None):
-    from minisweagent.agents.default import DefaultAgent
-
-    cfg = config() if cfg is None else cfg
-    ledger_out = Path(out if ledger_out is None else ledger_out)
-    task_id, candidate_label = task["instance_id"], candidate["label"]
-    run_dir = out / "rollouts" / run
-    run_dir.mkdir(parents=True, exist_ok=False)
-    save(run_dir / "approval.json", approval)
-    started = time.time()
-    metadata = {"run": run, "instance_id": task_id, "candidate": candidate_label, "repetition": repetition, "split": task["split"], "approval_sha256": digest(approval), "code_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), **(metadata_extra or {})}
-    try:
-        env = solver_environment(task, out, cfg=cfg)
-    except Exception as error:
-        save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": STATUS_INFRA_INVALID, "result": {"exit_status": type(error).__name__, "message": str(error)}})
-        save(run_dir / "evaluation.json", {"grade_valid": False, "reason": STATUS_INFRA_INVALID})
-        raise
-    deadline = time.monotonic() + cfg["wall_seconds"]
-    original_execute = env.execute
-    def execute_before_deadline(action, cwd="", *, timeout=None):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("WallTimeLimited before action execution")
-        output = original_execute(action, cwd, timeout=min(timeout or env.config.timeout, action_timeout(cfg), remaining))
-        if output.get("extra", {}).get("exception_type") == "TimeoutExpired":
-            raise TimeoutError("ActionTimeLimited: container command may still be running")
-        return output
-    env.execute = execute_before_deadline
-    result = {}
-    try:
-        agent = DefaultAgent(paid_model(out, run, candidate, deadline, cfg=cfg, ledger_out=ledger_out), env, **agent_settings(cfg)["agent"], output_path=run_dir / "trajectory.json")
-        try:
-            result = agent.run(task=task["problem_statement"])
-        except Exception as error:
-            result = {"exit_status": type(error).__name__, "message": str(error), "resource_limit": getattr(error, "diagnostics", None)}
-        timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
-        refused = result.get("exit_status") == "ProviderRefused"
-        status = classify_rollout(ledger_out, run, result, timed_out)
-        stopped = status == STATUS_TRANSPORT_UNKNOWN
-        patch = None
-        if not timed_out and not stopped and not refused:
-            patch_result = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})
-            if patch_result["returncode"] != 0:
-                status = STATUS_INFRA_INVALID
-                result = {"exit_status": "PatchCaptureError", "message": patch_result["exception_info"]}
-            else:
-                patch = patch_result["output"]
-                (run_dir / "prediction.patch").write_text(patch)
-                save(run_dir / "prediction.json", {"instance_id": task_id, "model_name_or_path": candidate_label, "model_patch": patch})
-        save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": status, "result": result, "resources": resource_summary(out, ledger_out, run, cfg, result, wall_exhausted=time.monotonic() >= deadline)})
-    finally:
-        import docker
-        try:
-            docker.from_env().containers.get(env.container_id).remove(force=True)
-        except docker.errors.NotFound:
-            pass
-    evaluation = evaluate(out, task_id, patch=patch, label=run) if patch is not None else {"grade_valid": False, "reason": status}
-    save(run_dir / "evaluation.json", evaluation)
-    print(json.dumps({"run": run, "result": result, "evaluation": evaluation}))
-    if stopped:
-        raise RuntimeError("STOP: globally unresolved/breached request; preserve receipts and ledger")
-    if refused:
-        raise ProviderRefused("STOP: provider refusal; preserve the settled receipt and do not retry")
 
 
 def resource_summary(out, ledger_out, run, cfg, result, *, wall_exhausted=False):

@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Siz {{organization}} təşkilatında Mənim istifadəm görünüşünə baxırsınız.",
       "thisOrganization": "bu təşkilat",
       "viewOrgWide": "Təşkilat üzrə istifadəyə baxın"
-    }
+    },
+    "topProjects": "Əsas layihələr",
+    "topUsers": "Əsas istifadəçilər",
+    "unattributed": "Təyin edilməyib"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

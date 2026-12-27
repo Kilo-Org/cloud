@@ -492,6 +492,53 @@ describe('startEnkryptInputGuardrail', () => {
     );
   });
 
+  it('reads the guardrail key once for the blocking and log-only scans', async () => {
+    const readKey = jest.fn<ReturnType<ServerSecretRead>, Parameters<ServerSecretRead>>(
+      async () => 'test-enkrypt-key'
+    );
+    installServerSecretRead(readKey);
+    mockedScanRequest.mockImplementation(async resolved => ({
+      verdict: { action: 'allow' },
+      report: { ...scanReport, part: partOf(resolved) },
+      usageRecords: [],
+    }));
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(mixedScan), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'allow' });
+    await guardrail.report();
+    await runAfterTasks();
+    expect(readKey).toHaveBeenCalledTimes(1);
+    expect(readKey).toHaveBeenCalledWith('ENKRYPT_API_KEY', 'test-enkrypt-key');
+    expect(mockedScanRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a log-only scan after a client abort on the aborted key path', async () => {
+    const debug = jest.spyOn(console, 'debug').mockImplementation(() => {});
+    const client = new AbortController();
+    const readKey = jest.fn(async () => 'test-enkrypt-key');
+    installServerSecretRead(readKey);
+    mockedScanRequest.mockImplementation(async resolved => {
+      client.abort();
+      return {
+        verdict: { action: 'allow' },
+        report: { ...scanReport, part: partOf(resolved) },
+        usageRecords: [],
+      };
+    });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(mixedScan), client.signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'allow' });
+    await guardrail.report();
+    await runAfterTasks();
+    expect(readKey).toHaveBeenCalledTimes(1);
+    expect(mockedScanRequest).toHaveBeenCalledTimes(1);
+    expect(debug).toHaveBeenCalledWith('[enkrypt-guardrail] input key read interrupted', {
+      error: 'client_aborted',
+    });
+  });
+
   it('shares one 60-second deadline between every call of the blocking and log-only scans', async () => {
     const timeout = jest.spyOn(AbortSignal, 'timeout');
     mockedScanRequest.mockImplementation(async resolved => ({

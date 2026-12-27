@@ -20,6 +20,8 @@ import {
   failUnavailablePaidRequestStatements,
   failUnreconciledServingPairStatements,
   platformCoverageStatements,
+  readActiveRequestLiveness,
+  readActiveRequestLivenessBatch,
   readLiveRequestPairStatement,
   readPaidBenchmarkProgress,
   readPaidBenchmarkRequest,
@@ -283,16 +285,25 @@ function insertRequest(
 
 function insertRequestCase(
   requestId: string,
-  input: { model: string; caseId: string; status: string; rep?: number }
+  input: { model: string; caseId: string; status: string; rep?: number; generation?: number }
 ): void {
   sqlite
     .prepare(
       `INSERT INTO paid_benchmark_request_cases (
         request_id, engine_identity, model, variant, rep, case_id, status,
         generation, covered_by_kilo, charged_microdollars, reason, updated_at
-      ) VALUES (?, ?, ?, '', ?, ?, ?, 1, 0, 0, NULL, ?)`
+      ) VALUES (?, ?, ?, '', ?, ?, ?, ?, 0, 0, NULL, ?)`
     )
-    .run(requestId, ENGINE, input.model, input.rep ?? 0, input.caseId, input.status, AT);
+    .run(
+      requestId,
+      ENGINE,
+      input.model,
+      input.rep ?? 0,
+      input.caseId,
+      input.status,
+      input.generation ?? 1,
+      AT
+    );
 }
 
 function key(model: string, caseId: string): PaidCaseKey {
@@ -2555,6 +2566,175 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
       /SEARCH req USING (?:COVERING )?INDEX IX_paid_benchmark_requests_owner_router_engine_status \(owner_type=\? AND owner_id=\? AND router=\? AND engine_identity=\? AND status=\?\)/
     );
     expect(detail).not.toMatch(/\bSCAN (?:req|paid_benchmark_requests)\b/);
+    expectCaseRunKeySeek(detail, 'case_run');
+  });
+
+  it('bounds in-flight active liveness to covering seeks without a usable fallback scan', async () => {
+    insertRequest('request-live', { status: 'active', planCases: 6 });
+    for (let index = 0; index < 6; index += 1) {
+      insertRequestCase('request-live', {
+        model: 'vendor/alpha',
+        caseId: `case-${index}`,
+        status: 'queued',
+      });
+      insertCaseRun({ model: 'vendor/alpha', caseId: `case-${index}`, status: 'running' });
+    }
+
+    const captured: string[] = [];
+    expect(await readActiveRequestLiveness(capturingD1(captured), 'request-live')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+    // The normal in-flight path answers from covering status seeks and one canonical live
+    // row; the canonical-usable fallback must not be prepared while a live row remains.
+    expect(captured).toHaveLength(1);
+    const sql = captured[0] as string;
+    expect(sql).not.toContain('result_usable');
+    const detail = plan(sql);
+    expect(detail).toMatch(
+      /SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status \(request_id=\? AND status=\?\)/
+    );
+    expect(detail).not.toMatch(
+      /\bSCAN (?:rc|paid_benchmark_request_cases|run|benchmark_case_runs)\b/
+    );
+    expectCaseRunKeySeek(detail, 'run');
+
+    const batchCaptured: string[] = [];
+    const batch = await readActiveRequestLivenessBatch(capturingD1(batchCaptured), [
+      'request-live',
+      'request-missing',
+    ]);
+    expect(batch.get('request-live')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+    expect(batch.get('request-missing')).toEqual({
+      live: false,
+      usable: false,
+      backfillQueued: false,
+    });
+    expect(batchCaptured).toHaveLength(1);
+    expect(batchCaptured[0]).not.toContain('result_usable');
+  });
+
+  it('runs the canonical usable fallback only once no canonical live row remains', async () => {
+    insertRequest('request-finishing', { status: 'active', planCases: 1 });
+    insertRequestCase('request-finishing', {
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    insertCaseRun({
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'settled',
+      resultUsable: 1,
+    });
+
+    const captured: string[] = [];
+    expect(await readActiveRequestLiveness(capturingD1(captured), 'request-finishing')).toEqual({
+      live: false,
+      usable: true,
+      backfillQueued: false,
+    });
+    expect(captured).toHaveLength(2);
+    const fallbackSql = captured[1] as string;
+    expect(fallbackSql).toContain('result_usable = 1');
+    const detail = plan(fallbackSql);
+    expect(detail).toMatch(
+      /SEARCH rc USING INDEX IX_paid_benchmark_request_cases_status \(request_id=\? AND status=\?\)/
+    );
+    expect(detail).not.toMatch(
+      /\bSCAN (?:rc|paid_benchmark_request_cases|run|benchmark_case_runs)\b/
+    );
+    expectCaseRunKeySeek(detail, 'run');
+  });
+
+  it('derives owed paid pairs from canonical runs despite stale mirrored rows', async () => {
+    insertRequest('request-live', { status: 'active', planCases: 6 });
+    // Stale queued mirrors whose canonical runs already settled or failed are not owed.
+    insertRequestCase('request-live', {
+      model: 'vendor/settled',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    insertCaseRun({
+      model: 'vendor/settled',
+      caseId: 'case-a',
+      status: 'settled',
+      resultUsable: 1,
+    });
+    insertRequestCase('request-live', {
+      model: 'vendor/failed',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    insertCaseRun({ model: 'vendor/failed', caseId: 'case-a', status: 'failed' });
+    // A queued mirror backed by a running or missing canonical run is still owed.
+    insertRequestCase('request-live', {
+      model: 'vendor/running',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    insertCaseRun({ model: 'vendor/running', caseId: 'case-a', status: 'running' });
+    insertRequestCase('request-live', {
+      model: 'vendor/missing',
+      caseId: 'case-a',
+      status: 'running',
+    });
+    // A newer-generation mirror row never adopts an older run's settled status.
+    insertRequestCase('request-live', {
+      model: 'vendor/newer',
+      caseId: 'case-a',
+      status: 'queued',
+      generation: 2,
+    });
+    insertCaseRun({
+      model: 'vendor/newer',
+      caseId: 'case-a',
+      status: 'settled',
+      resultUsable: 1,
+    });
+    // A recorded done row is never owed regardless of its canonical run.
+    insertRequestCase('request-live', {
+      model: 'vendor/done',
+      caseId: 'case-a',
+      status: 'done',
+    });
+    insertCaseRun({ model: 'vendor/done', caseId: 'case-a', status: 'queued' });
+
+    const captured: string[] = [];
+    const pairs = await listPaidRequestedPairs(capturingD1(captured), {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      models: [
+        'vendor/settled',
+        'vendor/failed',
+        'vendor/running',
+        'vendor/missing',
+        'vendor/newer',
+        'vendor/done',
+      ],
+    });
+    expect([...pairs].sort()).toEqual(
+      [
+        exactPairKey('vendor/running', ''),
+        exactPairKey('vendor/missing', ''),
+        exactPairKey('vendor/newer', ''),
+      ].sort()
+    );
+    const sql = captured.find(statement => statement.includes('SELECT DISTINCT rq.model'));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toMatch(
+      /SEARCH req USING (?:COVERING )?INDEX IX_paid_benchmark_requests_owner_router_engine_status \(owner_type=\? AND owner_id=\? AND router=\? AND engine_identity=\? AND status=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:req|paid_benchmark_requests)\b/);
+    expectCaseRunKeySeek(detail, 'case_run');
   });
 
   it('seeks latest paid requests on the owner index and paused cases on the status index', async () => {

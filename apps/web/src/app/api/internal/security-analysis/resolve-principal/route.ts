@@ -1,4 +1,4 @@
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
 import {
   agent_configs,
@@ -19,15 +19,9 @@ const GRANTS = [{ scope: UTS_SECURITY_PRINCIPAL_SCOPE, workload: 'uts', caller: 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 export async function POST(request: Request): Promise<Response> {
-  const deployment = await webStsDeployment();
-  if (deployment === null)
-    return Response.json({ error: 'temporarily_unavailable' }, { status: 503, headers: NO_STORE });
-  const authorization = await verifyServiceToken(
-    request,
-    deployment,
-    GRANTS,
-    `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
-  );
+  const authorization = await verifyInternalServiceCall(request, GRANTS, {
+    error: 'temporarily_unavailable',
+  });
   if (!authorization.ok) return authorization.response;
 
   const input = SecurityPrincipalRequestSchema.safeParse(await request.json().catch(() => null));

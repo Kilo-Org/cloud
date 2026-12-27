@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Vidite vlastitu potrošnju u organizaciji {{organization}}.",
       "thisOrganization": "ova organizacija",
       "viewOrgWide": "Prikaži potrošnju na nivou organizacije"
-    }
+    },
+    "topProjects": "Najčešći projekti",
+    "topUsers": "Najčešći korisnici",
+    "unattributed": "Nedodijeljeno"
   },
   "integrations": {
     "title": "Integracije",

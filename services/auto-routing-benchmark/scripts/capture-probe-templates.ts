@@ -15,7 +15,11 @@ import {
   replaceStrings,
 } from '../src/probe/capture-shape';
 import { probeFamily, type ProbeFamily } from '../src/probe/family';
-import { catalogModelIsBenchmarkEligible } from '../src/platform-models';
+import {
+  BenchmarkModelCatalogSchema,
+  catalogModelIsBenchmarkEligible,
+  type CatalogModel,
+} from '../src/platform-models';
 import { readProbeCliVersion } from './probe-cli-version';
 import {
   PROBE_MODEL_PLACEHOLDER,
@@ -60,32 +64,7 @@ const ArgsSchema = z.object({
 
 const PoolEntrySchema = z.object({ model: z.string().min(1), variant: z.string().nullable() });
 
-const CatalogSchema = z.object({
-  // Loose: the CLI validates the whole entry, so the capture serves it back verbatim.
-  data: z.array(
-    z.looseObject({
-      id: z.string().min(1),
-      supported_parameters: z.array(z.string()).optional(),
-      architecture: z.object({ output_modalities: z.array(z.string()).optional() }).optional(),
-      opencode: z
-        .object({
-          prompt: z.string().nullish(),
-          ai_sdk_provider: z.string().nullable().catch(null).optional(),
-          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
-          variants: z
-            .record(
-              z.string(),
-              z.object({ reasoning: z.object({ effort: z.string().optional() }).optional() })
-            )
-            .optional(),
-        })
-        .optional(),
-    })
-  ),
-});
-
-type Catalog = z.infer<typeof CatalogSchema>;
-type CatalogModel = Catalog['data'][number];
+type Catalog = z.infer<typeof BenchmarkModelCatalogSchema>;
 type PoolEntry = z.infer<typeof PoolEntrySchema>;
 
 type Captured = { headers: Record<string, string>; body: Record<string, unknown> };
@@ -342,7 +321,8 @@ function main() {
     only: values.only,
   });
   const pool = z.array(PoolEntrySchema).parse(JSON.parse(readFileSync(args.pool, 'utf8')));
-  const catalog = CatalogSchema.parse(JSON.parse(sh('curl', ['-fsSL', args.catalogUrl]).stdout));
+  const catalogJson = sh('curl', ['-fsSL', args.catalogUrl]).stdout;
+  const catalog = BenchmarkModelCatalogSchema.parse(JSON.parse(catalogJson));
   const { chosen, unsupported } = representatives(pool, catalog);
   const catalogById = new Map(catalog.data.map(model => [model.id, model]));
 
@@ -350,7 +330,7 @@ function main() {
   mkdirSync(workDir, { recursive: true });
   // The gateway serves the catalog the CLI would fetch in production.
   const catalogFile = join(workDir, 'catalog.json');
-  writeFileSync(catalogFile, JSON.stringify(catalog));
+  writeFileSync(catalogFile, catalogJson);
   copyFileSync(join(process.cwd(), 'scripts/probe-gateway.mjs'), join(workDir, 'gateway.mjs'));
   copyFileSync(
     join(process.cwd(), 'scripts/probe-dynamic-headers.json'),

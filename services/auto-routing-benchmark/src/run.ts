@@ -166,7 +166,6 @@ import {
   addPriorAttempt,
   type AttemptUsage,
   BenchmarkCaseCancelledError,
-  BenchmarkCaseStopSchema,
   BenchmarkCaseNotStartedError,
   CONTAINER_NOT_REACHED_PREFIX,
   DECIDER_CLI_TIMEOUT_MS,
@@ -182,6 +181,7 @@ import {
   type CaseInferenceProxy,
   isUnsupportedModelResult,
   recordedCaseError,
+  ContainerRunResponseSchema,
   parseContainerRunResponse,
   runDeciderCaseViaCli,
   warmUpCliContainer,
@@ -213,11 +213,13 @@ import { pickClassifierWinner } from './winner';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { fetchBenchmarkUserToken, type BenchmarkTokenAudience } from './benchmark-token';
 import {
+  classifyPlatformPublishHold,
   PLATFORM_SUBSCRIPTION_OWNER,
   readPlatformSubscriptionPublishHold,
   servingSubscriptionSnapshot,
   snapshotPairs,
   syncSubscriptionSnapshot,
+  type PlatformPublishHoldClassification,
 } from './subscriptions';
 import {
   acquireDispatchLease,
@@ -659,7 +661,26 @@ export async function drainQueues(
 
 // Must match the daily entry of `triggers.crons` in wrangler.jsonc.
 export const PLATFORM_SYNC_CRON = '0 5 * * *';
-export const PLATFORM_SYNC_SCHEDULE = 'daily at 05:00 UTC';
+
+export function formatDailyCronSchedule(cron: string): string {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5 || fields.slice(2).some(field => field !== '*')) {
+    throw new Error(`Platform sync cron must be a daily expression, got "${cron}"`);
+  }
+  const [minuteText, hourText] = fields;
+  if (!/^\d+$/.test(minuteText ?? '') || !/^\d+$/.test(hourText ?? '')) {
+    throw new Error(`Platform sync cron must have numeric minute and hour, got "${cron}"`);
+  }
+  const minute = Number(minuteText);
+  const hour = Number(hourText);
+  if (minute > 59 || hour > 23) {
+    throw new Error(`Platform sync cron is out of range: "${cron}"`);
+  }
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `daily at ${pad(hour)}:${pad(minute)} UTC`;
+}
+
+export const PLATFORM_SYNC_SCHEDULE = formatDailyCronSchedule(PLATFORM_SYNC_CRON);
 
 /**
  * Reconcile the platform queue with the saved decider model list. Every
@@ -738,31 +759,10 @@ export async function publishPlatformRoutingTable(
   // A serving pair the current target set no longer contains means the alias moved and
   // its replacement is not ready yet (or resolution failed). The table keeps the pair
   // that is still serving, so the rebuild would drop a live model: hold, and say why.
-  type StaleServing = {
-    model: string;
-    reason: 'resolution_error' | 'replacement_pending';
-    error?: string;
-    held?: { model: string; variant: string | null }[];
-  };
-  const staleServing: StaleServing[] = [];
+  const staleServing: NonNullable<PlatformPublishHoldClassification>[] = [];
   for (const entry of snapshot) {
-    if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) continue;
-    if (entry.resolutionError) {
-      staleServing.push({
-        model: entry.model,
-        reason: 'resolution_error',
-        error: entry.resolutionError,
-      });
-      continue;
-    }
-    const movedAway = entry.servingPairs.filter(
-      serving =>
-        !entry.pairs.some(
-          target => target.model === serving.model && target.variant === serving.variant
-        )
-    );
-    if (movedAway.length > 0)
-      staleServing.push({ model: entry.model, reason: 'replacement_pending', held: movedAway });
+    const hold = classifyPlatformPublishHold(entry);
+    if (hold) staleServing.push(hold);
   }
   if (staleServing.length > 0) {
     console.log(
@@ -2471,15 +2471,7 @@ const ContainerCaseResultSchema = z.object({
   outcome: z.discriminatedUnion('kind', [
     z.object({
       kind: z.literal('completed'),
-      response: z.object({
-        exitCode: z.number(),
-        durationMs: z.number(),
-        stdoutLines: z.array(z.string()),
-        stderrTail: z.string(),
-        timedOut: z.boolean().optional(),
-        inferenceAttempted: z.boolean().optional(),
-        stop: BenchmarkCaseStopSchema.optional(),
-      }),
+      response: ContainerRunResponseSchema,
     }),
     z.object({ kind: z.literal('not_started') }),
     // A cancel that reached a subprocess (a payer pause): the CLI already stopped. Output
@@ -2488,17 +2480,7 @@ const ContainerCaseResultSchema = z.object({
     z.object({
       kind: z.literal('cancelled'),
       spawned: z.boolean(),
-      response: z
-        .object({
-          exitCode: z.number(),
-          durationMs: z.number(),
-          stdoutLines: z.array(z.string()),
-          stderrTail: z.string(),
-          timedOut: z.boolean().optional(),
-          inferenceAttempted: z.boolean().optional(),
-          stop: BenchmarkCaseStopSchema.optional(),
-        })
-        .optional(),
+      response: ContainerRunResponseSchema.optional(),
     }),
   ]),
 });

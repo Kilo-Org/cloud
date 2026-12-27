@@ -20,6 +20,7 @@ import {
   invalidateDurableObjectSentryOptionsCache,
   shouldCaptureCloudAgentException,
 } from './sentry.js';
+import { rpcMethodForError } from './sentry-rpc-method.js';
 import {
   getSentryConfig,
   invalidateSentryConfigCache,
@@ -1057,6 +1058,141 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(sentryMocks.instrument).not.toHaveBeenCalled();
   });
 
+  it('contains a rejected Sentry flush when capturing a Durable Object failure', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const failure = new TypeError('internal-rpc-failure');
+    class RejectedFlushProbeDurableObject extends ProbeDurableObject {
+      fail(): never {
+        throw failure;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      RejectedFlushProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => RejectedFlushProbeDurableObject;
+    const flushes: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      flushes.push(promise);
+    });
+    const ctx = {
+      id: { name: 'workspace_rejected_flush' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+    const client = Sentry.getClient();
+    expect(client).toBeDefined();
+    const flush = vi.spyOn(client!, 'flush').mockRejectedValue(new Error('flush-failed'));
+    capture.mockClear();
+    waitUntil.mockClear();
+
+    let caught: unknown;
+    try {
+      instance.fail();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(failure);
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(flush).toHaveBeenCalledWith(2000);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(flushes).toHaveLength(1);
+    await expect(flushes[0]).resolves.toBe(false);
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters component-specific exclusions through Durable Object capture', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    class ContainerProbeDurableObject {
+      interrupted(): never {
+        throw new ContainersLaunchInterruptedError();
+      }
+
+      failed(): never {
+        throw new Error('container-lease-failure');
+      }
+    }
+    class SessionProbeDurableObject {
+      interrupted(): never {
+        throw new ContainersLaunchInterruptedError();
+      }
+    }
+    const ContainerInstrumented = instrumentCloudAgentDurableObject(
+      ContainerProbeDurableObject as never,
+      'sandbox-container'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ContainerProbeDurableObject;
+    const SessionInstrumented = instrumentCloudAgentDurableObject(
+      SessionProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SessionProbeDurableObject;
+    const flushes: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      flushes.push(promise);
+    });
+    const ctx = {
+      id: { name: 'workspace_component_filter' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const container = new ContainerInstrumented(ctx, telemetryEnv as Env);
+    const session = new SessionInstrumented(ctx, telemetryEnv as Env);
+    capture.mockClear();
+    waitUntil.mockClear();
+    sentryMocks.withScope.mockClear();
+
+    const cancellation = (() => {
+      try {
+        container.interrupted();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected interrupted to throw');
+    })();
+    expect(cancellation).toBeInstanceOf(ContainersLaunchInterruptedError);
+    expect(sentryMocks.withScope).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+
+    const containerError = (() => {
+      try {
+        container.failed();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected failed to throw');
+    })();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(containerError, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    const sessionCancellation = (() => {
+      try {
+        session.interrupted();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected session interrupted to throw');
+    })();
+    expect(sessionCancellation).toBeInstanceOf(ContainersLaunchInterruptedError);
+    expect(sentryMocks.withScope).toHaveBeenCalledTimes(2);
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(capture).toHaveBeenLastCalledWith(sessionCancellation, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(2);
+    await Promise.all(flushes);
+  });
+
   it('isolates shared options by active Durable Object instance and component', async () => {
     installInstrumentMock();
     class ContextProbeDurableObject extends ProbeDurableObject {
@@ -1212,6 +1348,387 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(setTag).not.toHaveBeenCalled();
   });
 
+  it('reports a shared nested promise passed to waitUntil even when another call catches it', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('shared-wait-until-failure');
+    const gate = Promise.withResolvers<never>();
+    class SharedWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      background(): Promise<never> {
+        return gate.promise;
+      }
+
+      async scheduleAndCatch(): Promise<string> {
+        const scheduled = this.background();
+        this.ctx.waitUntil(scheduled);
+        const caught = this.background();
+        try {
+          await caught;
+        } catch {
+          return 'caught';
+        }
+        return 'unreachable';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      SharedWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SharedWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_shared_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    const call = instance.scheduleAndCatch();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const scheduled = waitUntil.mock.calls[0]?.[0] as Promise<unknown>;
+    expect(scheduled).toBeInstanceOf(Promise);
+    expect(() => Promise.prototype.then.call(scheduled, undefined, () => {})).not.toThrow();
+    gate.reject(failure);
+    await expect(call).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+  });
+
+  it('reports a raw shared waitUntil promise even when another call catches it', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('raw-shared-wait-until-failure');
+    const gate = Promise.withResolvers<never>();
+    class RawSharedWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+      readonly pending = gate.promise;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      background(): Promise<never> {
+        return this.pending;
+      }
+
+      async scheduleAndCatch(): Promise<string> {
+        void this.background();
+        this.ctx.waitUntil(this.pending);
+        const caught = this.background();
+        try {
+          await caught;
+        } catch {
+          return 'caught';
+        }
+        return 'unreachable';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      RawSharedWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => RawSharedWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_raw_shared_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    const call = instance.scheduleAndCatch();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const scheduled = waitUntil.mock.calls[0]?.[0] as Promise<unknown>;
+    expect(scheduled).toBe(instance.pending);
+    expect(scheduled).toBeInstanceOf(Promise);
+    expect(() => Promise.prototype.then.call(scheduled, undefined, () => {})).not.toThrow();
+    gate.reject(failure);
+    await expect(call).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+  });
+
+  it('captures a detached custom thenable rejection consumed by waitUntil once', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('wait-until-custom-thenable-failure');
+    let thenCalls = 0;
+    const customThenable: PromiseLike<never> = {
+      then(onFulfilled, onRejected) {
+        thenCalls += 1;
+        return Promise.reject(failure).then(onFulfilled, onRejected);
+      },
+    };
+    class CustomThenableWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      backgroundThenable(): PromiseLike<never> {
+        return customThenable;
+      }
+
+      async scheduleCustomThenable(): Promise<string> {
+        this.ctx.waitUntil(this.backgroundThenable() as unknown as Promise<unknown>);
+        return 'scheduled';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      CustomThenableWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (
+      ctx: DurableObjectState,
+      env: Env
+    ) => CustomThenableWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_custom_thenable_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    await expect(instance.scheduleCustomThenable()).resolves.toBe('scheduled');
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const scheduled = waitUntil.mock.calls[0]?.[0] as PromiseLike<unknown>;
+    expect(scheduled).toBeDefined();
+    expect(scheduled).not.toBe(customThenable);
+    expect(thenCalls).toBe(0);
+    expect(capture).not.toHaveBeenCalled();
+
+    const observed = await new Promise<unknown>(resolve => {
+      scheduled.then(
+        () => resolve('fulfilled'),
+        reason => resolve(reason)
+      );
+    });
+    expect(observed).toBe(failure);
+    expect(thenCalls).toBe(1);
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+    expect(rpcMethodForError(failure)).toBeUndefined();
+  });
+
+  it('captures observed waitUntil rejections as detached when the outer method recovers', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    class ObservedWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+      readonly gates: Array<PromiseWithResolvers<never>> = [];
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      background(): Promise<never> {
+        const gate = Promise.withResolvers<never>();
+        this.gates.push(gate);
+        return gate.promise;
+      }
+
+      async scheduleThenCatch(): Promise<string> {
+        const pending = this.background();
+        this.ctx.waitUntil(pending);
+        try {
+          await pending;
+        } catch {
+          return 'recovered';
+        }
+        return 'unreachable';
+      }
+
+      async catchThenSchedule(): Promise<string> {
+        const pending = this.background();
+        const recovered = pending.catch(() => 'recovered');
+        this.ctx.waitUntil(pending);
+        return await recovered;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      ObservedWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ObservedWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_observed_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+    const assertNativePromise = (value: unknown) => {
+      expect(value).toBeInstanceOf(Promise);
+      expect(() => Promise.prototype.then.call(value, undefined, () => {})).not.toThrow();
+    };
+
+    const scheduleFirstError = new TypeError('schedule-then-catch-failure');
+    const scheduleFirst = instance.scheduleThenCatch();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    assertNativePromise(waitUntil.mock.calls[0]?.[0]);
+    instance.gates[0]?.reject(scheduleFirstError);
+    await expect(scheduleFirst).resolves.toBe('recovered');
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(scheduleFirstError, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+
+    capture.mockClear();
+    setTag.mockClear();
+    waitUntil.mockClear();
+
+    const catchFirstError = new TypeError('catch-then-schedule-failure');
+    const catchFirst = instance.catchThenSchedule();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    assertNativePromise(waitUntil.mock.calls[0]?.[0]);
+    instance.gates[1]?.reject(catchFirstError);
+    await expect(catchFirst).resolves.toBe('recovered');
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(catchFirstError, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+  });
+
+  it('captures a propagated observed waitUntil rejection once with outer RPC attribution', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const failure = new TypeError('observed-wait-until-propagation-failure');
+    let rejectBackground!: (error: unknown) => void;
+    class PropagatingWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      background(): Promise<never> {
+        return new Promise<never>((_resolve, reject) => {
+          rejectBackground = reject;
+        });
+      }
+
+      async scheduleThenPropagate(): Promise<never> {
+        const pending = this.background();
+        this.ctx.waitUntil(pending);
+        return await pending;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      PropagatingWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (
+      ctx: DurableObjectState,
+      env: Env
+    ) => PropagatingWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_propagating_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    const call = instance.scheduleThenPropagate();
+    rejectBackground(failure);
+    await expect(call).rejects.toBe(failure);
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(rpcMethodForError(failure)).toBe('scheduleThenPropagate');
+  });
+
+  it('does not report a caught nested rejection that was not passed to waitUntil', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const failure = new TypeError('unreported-caught-failure');
+    let rejectBackground!: (error: unknown) => void;
+    class CaughtWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      background(): Promise<never> {
+        return new Promise<never>((_resolve, reject) => {
+          rejectBackground = reject;
+        });
+      }
+
+      async catchWithoutScheduling(): Promise<string> {
+        const pending = this.background();
+        try {
+          await pending;
+        } catch {
+          return 'caught';
+        }
+        return 'unreachable';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      CaughtWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => CaughtWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_caught_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    const call = instance.catchWithoutScheduling();
+    rejectBackground(failure);
+    await expect(call).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(capture).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+  });
+
   it('captures a rejected waitUntil promise chain started during construction', async () => {
     installInstrumentMock();
     const capture = vi
@@ -1252,6 +1769,100 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(capture).toHaveBeenCalledWith(failure, {
       mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
     });
+  });
+
+  it('captures a detached method rejection started during fresh class construction', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('constructor-detached-method-failure');
+    class ConstructorDetachedProbe {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+        void this.background();
+      }
+
+      async background(): Promise<never> {
+        throw failure;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      ConstructorDetachedProbe as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ConstructorDetachedProbe;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'sandbox_constructor_detached' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    new Instrumented(ctx, telemetryEnv as Env);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+    expect(rpcMethodForError(failure)).toBeUndefined();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('unwraps a constructor method promise passed to blockConcurrencyWhile', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('constructor-block-concurrency-failure');
+    class BlockConcurrencyProbe {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+        void ctx.blockConcurrencyWhile(() => this.initializeStorage());
+      }
+
+      async initializeStorage(): Promise<never> {
+        throw failure;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      BlockConcurrencyProbe as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => BlockConcurrencyProbe;
+    const waitUntil = vi.fn();
+    const receivedPromises: Promise<unknown>[] = [];
+    const blockConcurrencyWhile = vi.fn((callback: () => Promise<unknown>) => {
+      const promise = callback();
+      // Native Promise-consuming APIs require the Promise internal slot.
+      expect(() => Promise.prototype.then.call(promise, undefined, () => {})).not.toThrow();
+      receivedPromises.push(promise);
+      return promise;
+    });
+    const ctx = {
+      id: { name: 'sandbox_constructor_block_concurrency' },
+      waitUntil,
+      blockConcurrencyWhile,
+    } as unknown as DurableObjectState;
+    new Instrumented(ctx, telemetryEnv as Env);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(receivedPromises).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+    expect(rpcMethodForError(failure)).toBeUndefined();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
   });
 
   it('captures synchronous Durable Object construction failures', async () => {

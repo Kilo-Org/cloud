@@ -1,4 +1,5 @@
 import type { ProbeEndpoint } from './family';
+import { isValidTokenCount, normalizeInputTokenUsage } from '../token-usage';
 
 type JsonObject = { [key: string]: unknown };
 
@@ -27,11 +28,7 @@ function isNonNegativeIntOptional(value: unknown): boolean {
 }
 
 function isNonNegativeIntOrNullish(value: unknown): boolean {
-  return (
-    value === undefined ||
-    value === null ||
-    (typeof value === 'number' && Number.isInteger(value) && value >= 0)
-  );
+  return value === undefined || value === null || isValidTokenCount(value);
 }
 
 function numberOf(value: unknown): number | null {
@@ -157,25 +154,25 @@ function readUsage(value: unknown): ProbeUsage | null | typeof INVALID {
   ) {
     return INVALID;
   }
-  const inputBase = numberOf(value.input_tokens) ?? numberOf(value.prompt_tokens);
-  const cacheRead = numberOf(value.cache_read_input_tokens);
-  const cacheWrite = numberOf(value.cache_creation_input_tokens);
   const inputDetails = isObject(value.input_tokens_details) ? value.input_tokens_details : null;
   const promptDetails = isObject(value.prompt_tokens_details) ? value.prompt_tokens_details : null;
   const outputDetails = isObject(value.output_tokens_details) ? value.output_tokens_details : null;
   const completionDetails = isObject(value.completion_tokens_details)
     ? value.completion_tokens_details
     : null;
+  // Chat and Responses report one input count that already covers the cached part; the
+  // Messages API reports the uncached input beside the cache read and written prefixes,
+  // and the CLI's usage counts all three as input. The shared normalizer keeps both
+  // parsers on that total-input contract.
+  const { inputTokens, cachedInputTokens } = normalizeInputTokenUsage({
+    input: numberOf(value.input_tokens) ?? numberOf(value.prompt_tokens),
+    cacheRead: numberOf(value.cache_read_input_tokens),
+    cacheWrite: numberOf(value.cache_creation_input_tokens),
+    cachedTokens: numberOf(inputDetails?.cached_tokens) ?? numberOf(promptDetails?.cached_tokens),
+  });
   return {
-    // Chat and Responses report one input count that already covers the cached part; the
-    // Messages API reports the uncached input beside the cache read and written prefixes,
-    // and the CLI's usage counts all three as input.
-    inputTokens:
-      inputBase === null && cacheRead === null && cacheWrite === null
-        ? null
-        : (inputBase ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0),
-    cachedInputTokens:
-      numberOf(inputDetails?.cached_tokens) ?? numberOf(promptDetails?.cached_tokens) ?? cacheRead,
+    inputTokens,
+    cachedInputTokens,
     outputTokens: numberOf(value.output_tokens) ?? numberOf(value.completion_tokens),
     reasoningTokens:
       numberOf(outputDetails?.reasoning_tokens) ??

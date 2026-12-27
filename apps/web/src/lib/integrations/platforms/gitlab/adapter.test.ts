@@ -2749,6 +2749,17 @@ describe('webhook and project access token refusals', () => {
     expect(refusal).toMatchObject({ statusCode: 403, projectId: 123 });
     expect((refusal as Error).message).toContain('Requires Maintainer role or higher');
   });
+
+  it('preserves an already-aborted caller signal for a budgeted listing', async () => {
+    const caller = new AbortController();
+    const reason = new Error('caller cancelled the listing');
+    caller.abort(reason);
+
+    await expect(listProjectAccessTokens('token', 123, undefined, caller.signal)).rejects.toBe(
+      reason
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('createProjectAccessToken 400 refusals', () => {

@@ -95,6 +95,7 @@ import {
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { withUiDeadline } from '@/lib/ui-deadline';
 
+import { githubReviewThreadsGenerationKey } from './discussion-generation-key';
 import {
   applyReactionToggle,
   applyResolveToggle,
@@ -172,7 +173,7 @@ function useGithubDiscussionKeys(ref?: ProviderPrRef) {
           providerPrTriple(scopedRef)
         ),
       },
-      generationKey: `githubPrReview.listReviewThreads@${providerPrRefKey(scopedRef)}`,
+      generationKey: githubReviewThreadsGenerationKey(scopedRef),
     };
   }
   return {
@@ -191,7 +192,7 @@ function useDiscussionKeys(scope: ProviderPrScope) {
             providerPrTriple(scope.ref)
           ),
         },
-        generationKey: `githubPrReview.listReviewThreads@${providerPrRefKey(scope.ref)}`,
+        generationKey: githubReviewThreadsGenerationKey(scope.ref),
       };
     }
     return {

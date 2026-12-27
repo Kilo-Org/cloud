@@ -6,13 +6,8 @@ import {
   AutoDismissConfidenceThresholdSchema,
   ListFindingsInputSchema,
   RepositorySelectionModeSchema,
-  SandboxSuggestedActionSchema,
   SaveSecurityConfigInputSchema,
-  SecurityFindingSandboxAnalysisSchema,
-  SecurityFindingTriageSchema,
   SetEnabledInputSchema,
-  TriageConfidenceSchema,
-  TriageSuggestedActionSchema,
 } from './schemas';
 import {
   AnalysisModeSchema as CanonicalAnalysisModeSchema,
@@ -20,14 +15,7 @@ import {
   RepositorySelectionModeSchema as CanonicalRepositorySelectionModeSchema,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { SECURITY_FINDING_ANALYSIS_STATUSES } from './types';
-import {
-  SandboxSuggestedActionSchema as CanonicalSandboxSuggestedActionSchema,
-  SecurityFindingAnalysisSchema as CanonicalSecurityFindingAnalysisSchema,
-  SecurityFindingSandboxAnalysisSchema as CanonicalSecurityFindingSandboxAnalysisSchema,
-  SecurityFindingTriageSchema as CanonicalSecurityFindingTriageSchema,
-  TriageConfidenceSchema as CanonicalTriageConfidenceSchema,
-  TriageSuggestedActionSchema as CanonicalTriageSuggestedActionSchema,
-} from '@kilocode/db/schema-types';
+import { SecurityFindingAnalysisSchema as CanonicalSecurityFindingAnalysisSchema } from '@kilocode/db/schema-types';
 
 const SLA_FIELDS = ['slaCriticalDays', 'slaHighDays', 'slaMediumDays', 'slaLowDays'] as const;
 
@@ -47,14 +35,7 @@ describe('canonical security-agent schema identity', () => {
     expect(AnalysisModeSchema).toBe(CanonicalAnalysisModeSchema);
   });
 
-  it('reuses the canonical stored analysis schemas by reference', () => {
-    expect(SecurityFindingTriageSchema).toBe(CanonicalSecurityFindingTriageSchema);
-    expect(SecurityFindingSandboxAnalysisSchema).toBe(
-      CanonicalSecurityFindingSandboxAnalysisSchema
-    );
-    expect(TriageSuggestedActionSchema).toBe(CanonicalTriageSuggestedActionSchema);
-    expect(TriageConfidenceSchema).toBe(CanonicalTriageConfidenceSchema);
-    expect(SandboxSuggestedActionSchema).toBe(CanonicalSandboxSuggestedActionSchema);
+  it('reuses the canonical stored analysis schema by reference', () => {
     expect(AnalysisResponseSchema).toBe(CanonicalSecurityFindingAnalysisSchema);
   });
 

@@ -19,6 +19,7 @@ import {
   serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { botGrantDenied } from '../bot-work-grant.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validatePersonalRuntimeControl } from '../personal-runtime-control.js';
@@ -86,7 +87,8 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
     if (
-      (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent') ||
+      (path === 'getAnalysisCreditAdmission' &&
+        ctx.botWorkGrant?.platform === SECURITY_AGENT_PLATFORM) ||
       (path === 'getSessionHealth' && ctx.botWorkGrant?.platform === 'code-review')
     )
       return next({ ctx });
@@ -281,7 +283,7 @@ export const internalApiProtectedProcedure = t.procedure.use(
       const { binding, platform } = ctx.botWorkGrant;
       if ('scope' in binding) {
         const workload =
-          platform === 'security-agent'
+          platform === SECURITY_AGENT_PLATFORM
             ? 'security-auto-analysis'
             : platform === 'webhook'
               ? 'cloudflare-webhook-agent-ingest'

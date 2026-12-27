@@ -3,7 +3,11 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 
 import { OUTBOX_PURGE_LIMIT, purgeExpired } from './analytics-outbox';
-import type { LedgerDatabase } from './operation-ledger';
+import {
+  MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+  WORKSPACE_SESSION_DELETE_INTENT,
+  type LedgerDatabase,
+} from './operation-ledger';
 
 type RecordedQuery = {
   kind: 'delete' | 'update';
@@ -119,6 +123,20 @@ describe('purgeExpired', () => {
     expect(failed.sql).toMatch(/"created_at" ASC/);
     expect(failed.sql).toMatch(/LIMIT \$\d+/);
     expect(failed.params).toContain(OUTBOX_PURGE_LIMIT);
+  });
+
+  it('excludes every generation-pinned teardown intent from the generic backstop', async () => {
+    const recorder = recordingPurgeDb([0, 0, 0, 0]);
+
+    await purgeExpired(recorder.db);
+
+    const backstop = recorder.queries[3];
+    if (!backstop) throw new Error('expected ledger backstop update query');
+    expect(backstop.sql).toContain('NOT (');
+    expect(backstop.sql).toContain('coalesce(');
+    expect(backstop.sql).toContain(`'generation'`);
+    expect(backstop.params).toContain(WORKSPACE_SESSION_DELETE_INTENT);
+    expect(backstop.params).toContain(MANAGED_PERSONAL_SESSION_DELETE_INTENT);
   });
 
   it('clamps the purge limit to the bounded batch range', async () => {

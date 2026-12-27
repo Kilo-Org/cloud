@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Estás viendo Mi uso en {{organization}}.",
       "thisOrganization": "esta organización",
       "viewOrgWide": "Ver el uso de toda la organización"
-    }
+    },
+    "topProjects": "Proyectos principales",
+    "topUsers": "Usuarios principales",
+    "unattributed": "Sin atribuir"
   },
   "integrations": {
     "title": "Integraciones",

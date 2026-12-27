@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS } from '@kilocode/app-shared/security-agent';
 import type { SecurityAgentCommandOwner } from '@kilocode/db';
 
+export const SECURITY_AGENT_PLATFORM = 'security-agent';
 export const MANUAL_ANALYSIS_START_ROUTE_PATH = '/internal/manual-analysis-start';
 export const MANUAL_ANALYSIS_START_SCHEMA_VERSION = 1;
 export const MANUAL_REMEDIATION_START_ROUTE_PATH = '/internal/remediation/start';

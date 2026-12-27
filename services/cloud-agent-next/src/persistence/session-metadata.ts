@@ -5,6 +5,7 @@ import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   cloudAgentWorktreeIdSchema,
+  fullCommitShaSchema,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -126,10 +127,7 @@ const RepositoryCommonSchema = {
   /** Branch a stacked workspace was created from; null/absent means the default branch. */
   baseBranch: branchNameSchema.optional(),
   /** Parent tip the working branch was last created or restacked onto. */
-  baseSha: z
-    .string()
-    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-    .optional(),
+  baseSha: fullCommitShaSchema.optional(),
 };
 
 const repositoryTypes = new Set(['github', 'gitlab', 'bitbucket', 'git']);
@@ -189,10 +187,7 @@ const MetadataRepositorySchema = z.preprocess(
           pullRequestNumber: z.number().int().positive().optional(),
           reviewBaseBranch: optionalReviewBaseBranchSchema,
           /** Exact pull-request head commit recorded for a synthetic review checkout. */
-          expectedHeadSha: z
-            .string()
-            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-            .optional(),
+          expectedHeadSha: fullCommitShaSchema.optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),
@@ -220,10 +215,7 @@ const MetadataRepositorySchema = z.preprocess(
           reviewTarget: bitbucketReviewTargetSchema.optional(),
           upstreamBranch: branchNameSchema.optional(),
           baseBranch: branchNameSchema.optional(),
-          baseSha: z
-            .string()
-            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-            .optional(),
+          baseSha: fullCommitShaSchema.optional(),
         })
         .strip(),
       z

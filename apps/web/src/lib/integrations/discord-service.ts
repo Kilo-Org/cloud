@@ -11,6 +11,11 @@ import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
 import {
+  getOwnershipConditions,
+  isOwnedBy,
+  isOwnedByAnotherOwner,
+} from '@/lib/integrations/core/owner';
+import {
   INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
   withInstallationServerLock,
   withWorkspaceInstallationLock,
@@ -155,18 +160,6 @@ const DiscordOAuth2ResponseSchema = z.looseObject({
     .looseObject({ id: z.string(), name: z.string(), icon: z.string().nullable() })
     .optional(),
 });
-
-function getOwnershipConditions(owner: Owner) {
-  return owner.type === 'user'
-    ? [
-        eq(platform_integrations.owned_by_user_id, owner.id),
-        isNull(platform_integrations.owned_by_organization_id),
-      ]
-    : [
-        eq(platform_integrations.owned_by_organization_id, owner.id),
-        isNull(platform_integrations.owned_by_user_id),
-      ];
-}
 
 /**
  * Get Discord OAuth URL for initiating the OAuth flow
@@ -397,23 +390,6 @@ export async function getConflictingDiscordInstallation(
     .limit(1);
 
   return conflicting ?? null;
-}
-
-function isOwnedBy(integration: PlatformIntegration, owner: Owner): boolean {
-  return owner.type === 'user'
-    ? integration.owned_by_user_id === owner.id && integration.owned_by_organization_id === null
-    : integration.owned_by_organization_id === owner.id && integration.owned_by_user_id === null;
-}
-
-/**
- * The complement of `isOwnedBy` as a filter. `NOT` over the nullable owner columns
- * would drop rows, so each owner is compared with `IS NOT DISTINCT FROM` and the
- * other owner column with `IS NULL`.
- */
-function isOwnedByAnotherOwner(owner: Owner) {
-  return owner.type === 'user'
-    ? sql`NOT (${platform_integrations.owned_by_user_id} IS NOT DISTINCT FROM ${owner.id} AND ${platform_integrations.owned_by_organization_id} IS NULL)`
-    : sql`NOT (${platform_integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${owner.id} AND ${platform_integrations.owned_by_user_id} IS NULL)`;
 }
 
 /**

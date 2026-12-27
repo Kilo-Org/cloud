@@ -1,4 +1,7 @@
-import { AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN } from '@kilocode/auto-routing-contracts';
+import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+} from '@kilocode/auto-routing-contracts';
 import { resourceOriginOf, USER_DATA_EXPORT_AUDIENCE } from '@kilocode/uts-contracts';
 import { BOUNCER_STS_ORIGIN } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { APP_URL, DEFAULT_APPLE_APP_BUNDLE_ID } from '@kilocode/web-shared/lib/constants';
@@ -364,7 +367,12 @@ export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_U
 export const NOTIFICATIONS_WORKER_URL = getEnvVariable('NOTIFICATIONS_WORKER_URL') || '';
 
 // Auto routing worker
-export const AUTO_ROUTING_WORKER_URL = getEnvVariable('AUTO_ROUTING_WORKER_URL') || '';
+export { AUTO_ROUTING_PRODUCTION_ORIGIN };
+export const AUTO_ROUTING_WORKER_URL = resolveProductionDefaultedUrl(
+  getEnvVariable('AUTO_ROUTING_WORKER_URL'),
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+  deploymentEnvironment
+);
 export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
   'AUTO_ROUTING_DECISION_SECRET'
 );

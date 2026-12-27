@@ -1,11 +1,14 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
+import {
+  STS_SCOPE_WORKLOADS,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+} from '@kilocode/sts-contracts';
 import { AutomationRuntimeAdmissionSchema } from '@kilocode/uts-contracts';
 import { createInternalRpcReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { z } from 'zod';
 import { getTriggerDOStub } from './util/trigger-do';
 
-const workloads = ['cloud-agent-next', 'uts'] as const;
+const workloads = STS_SCOPE_WORKLOADS[STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope];
 const callerSchema = z.object({ caller: z.enum(workloads) });
 const route = {
   label: 'runtime_admission',

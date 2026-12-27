@@ -8,43 +8,19 @@
  */
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
-import * as fs from 'fs';
-import * as path from 'path';
+import { getTableConfig } from 'drizzle-orm/pg-core';
+import {
+  declaredIndexDefinitions,
+  getPendingSchemaDiff,
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+  type WhereQuery,
+} from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0530_organization_invitations_pending_org_expires_role_index';
-const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_organization_invitations_pending_org_expires_role';
-
-type WhereQuery = { sql: string; params: unknown[] };
-
-function indexDefinitions(table: PgTable) {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  return new Map(
-    config.indexes.map(index => {
-      const where = index.config.where;
-      return [
-        index.config.name,
-        {
-          columns: index.config.columns.map(column => {
-            const name = (column as { name?: unknown }).name;
-            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
-          }),
-          unique: index.config.unique,
-          concurrently: index.config.concurrently,
-          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
-        },
-      ];
-    })
-  );
-}
-
-function readMigrationSql(): string {
-  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
 
 type SyntheticInvitation = {
   organization_id: string;
@@ -94,11 +70,12 @@ function planPendingWork(
 
 describe('organization invitations pending index', () => {
   it('declares the concurrent partial composite index', () => {
-    const indexes = indexDefinitions(schema.organization_invitations);
+    const indexes = declaredIndexDefinitions(schema.organization_invitations);
     expect(indexes.get(INDEX_NAME)).toEqual({
       columns: ['organization_id', 'expires_at', 'role'],
       unique: false,
       concurrently: true,
+      method: 'btree',
       where: {
         sql: `"organization_invitations"."accepted_at" IS NULL`,
         params: [],
@@ -107,7 +84,7 @@ describe('organization invitations pending index', () => {
   });
 
   it('keeps every existing index and unique constraint unchanged', () => {
-    const indexes = indexDefinitions(schema.organization_invitations);
+    const indexes = declaredIndexDefinitions(schema.organization_invitations);
     expect([...indexes.keys()]).toEqual([
       'UQ_organization_invitations_token',
       'UQ_organization_invitations_token_hash',
@@ -119,13 +96,15 @@ describe('organization invitations pending index', () => {
     expect(indexes.get('IDX_organization_invitations_org_id')).toEqual({
       columns: ['organization_id'],
       unique: false,
-      concurrently: undefined,
+      concurrently: false,
+      method: 'btree',
       where: null,
     });
     expect(indexes.get('UQ_organization_invitations_token_hash')).toEqual({
       columns: ['token_hash'],
       unique: true,
       concurrently: true,
+      method: 'btree',
       where: {
         sql: `"organization_invitations"."token_hash" IS NOT NULL`,
         params: [],
@@ -151,10 +130,7 @@ describe('organization invitations pending index', () => {
   });
 
   it('links the generated snapshot to the previous migration and records the index', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -166,25 +142,8 @@ describe('organization invitations pending index', () => {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
-      prevId: string;
-      tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    const previousSnapshot = readSnapshot(previous.idx);
+    const currentSnapshot = readSnapshot(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(currentSnapshot.tables['public.organization_invitations']?.indexes[INDEX_NAME]).toEqual({
       name: INDEX_NAME,
@@ -202,32 +161,13 @@ describe('organization invitations pending index', () => {
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; tag: string }[] };
+    const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    const latest = journal.entries.at(-1);
-    if (!latest) throw new Error('journal is empty');
-
-    const snapshotPath = path.join(
-      migrationsDir,
-      'meta',
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- drizzle-kit API types
-    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
-      fs.readFileSync(snapshotPath, 'utf-8')
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- drizzle-kit API types
-    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-    const pending = await generateMigration(latestSnapshot, currentSchema);
-
-    expect(pending).toEqual([]);
+    expect(await getPendingSchemaDiff(journal)).toEqual([]);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = readMigrationSql();
+    const sql = readMigrationSql(MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',
@@ -262,7 +202,7 @@ describe('organization invitations pending index', () => {
       }
     }
 
-    const indexes = indexDefinitions(schema.organization_invitations);
+    const indexes = declaredIndexDefinitions(schema.organization_invitations);
     const covering = indexes.get(INDEX_NAME);
     const legacyOrg = indexes.get('IDX_organization_invitations_org_id');
     if (!covering || !legacyOrg) throw new Error('missing organization invitations index');

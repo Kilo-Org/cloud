@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BenchmarkConfig } from '@kilocode/auto-routing-contracts';
 import { BenchmarkModelCatalogSchema } from './platform-models';
 import {
+  classifyPlatformPublishHold,
   continueDailyReconcile,
   dailyReconcileSubscriptions,
   loadSubscriptionSnapshot,
@@ -946,6 +947,25 @@ describe('platform publish hold eligibility', () => {
         []
       )
     ).toEqual({ model: '~vendor/latest', reason: 'resolution_error', pendingPairs: [] });
+  });
+
+  it('treats an empty-string resolution error as a resolution_error hold', () => {
+    const entry = {
+      model: '~vendor/latest',
+      pairs: [{ model: 'vendor/N', variant: null }],
+      servingPairs: [{ model: 'vendor/M', variant: null }],
+      resolutionError: '',
+    };
+    expect(classifyPlatformPublishHold(entry)).toEqual({
+      model: '~vendor/latest',
+      reason: 'resolution_error',
+      error: '',
+    });
+    expect(platformSubscriptionPublishHold([entry], [], [])).toEqual({
+      model: '~vendor/latest',
+      reason: 'resolution_error',
+      pendingPairs: [],
+    });
   });
 
   it('reads the hold from the stored platform snapshot', async () => {

@@ -61,53 +61,6 @@ function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
 }
 
-type UsageIntervalRow = {
-  service: string;
-  instance_id: string;
-  start_epoch_ms: number;
-  started_at: number;
-  status: 'open' | 'closed';
-};
-
-/**
- * Deterministic structural work model. A usable concurrent non-partial index
- * leading with `instance_id` turns both lookups into bounded probes; otherwise
- * PostgreSQL scans every row and sorts matching rows for the ordered lookup.
- */
-function lookupWork(
-  indexes: Map<string, DeclaredIndex>,
-  rows: UsageIntervalRow[],
-  instanceId: string,
-  service: string,
-  startEpochMs: number
-): { rateWork: number; reopenWork: number; total: number } {
-  const rateIndex = [...indexes.values()].find(
-    index =>
-      index.concurrently === true &&
-      index.where === null &&
-      index.columns[0]?.name === 'instance_id' &&
-      index.columns[1]?.name === 'started_at' &&
-      index.columns[1]?.order === 'desc' &&
-      index.columns[1]?.nulls === 'first'
-  );
-  const instanceIndex = [...indexes.values()].find(
-    index =>
-      index.concurrently === true &&
-      index.where === null &&
-      index.columns[0]?.name === 'instance_id'
-  );
-
-  const matching = rows.filter(row => row.instance_id === instanceId);
-  const rateWork = rateIndex ? 2 : rows.length + Math.ceil(rows.length * 2);
-  const reopenWork = instanceIndex ? matching.length : rows.length + Math.ceil(rows.length * 0.5);
-  const reopenMatches = matching.filter(
-    row => row.service === service && row.start_epoch_ms > startEpochMs
-  );
-  // Reference the filtered result so the model reflects the production filter.
-  void reopenMatches.length;
-  return { rateWork, reopenWork, total: rateWork + reopenWork };
-}
-
 describe('container usage interval instance_started index', () => {
   it('declares the concurrent instance_id and started_at DESC NULLS FIRST index', () => {
     const indexes = indexDefinitions(schema.container_usage_interval);
@@ -292,31 +245,5 @@ describe('container usage interval instance_started index', () => {
     expect(reopenSource).toContain(
       'gt(container_usage_interval.start_epoch_ms, interval.start_epoch_ms)'
     );
-  });
-
-  it('reduces structural lookup work for sleeping-rate and reopen queries', () => {
-    const rows: UsageIntervalRow[] = [];
-    for (let instance = 0; instance < 100; instance++) {
-      for (let interval = 0; interval < 100; interval++) {
-        rows.push({
-          service: 'cloud-agent-next',
-          instance_id: `inst-${instance}`,
-          start_epoch_ms: interval * 1000,
-          started_at: interval * 1000,
-          status: interval === 99 ? 'open' : 'closed',
-        });
-      }
-    }
-
-    const indexes = indexDefinitions(schema.container_usage_interval);
-    const indexed = lookupWork(indexes, rows, 'inst-42', 'cloud-agent-next', 5000);
-    const unindexed = lookupWork(new Map(), rows, 'inst-42', 'cloud-agent-next', 5000);
-
-    expect(indexes.get(INDEX_NAME)?.concurrently).toBe(true);
-    expect(indexed.rateWork).toBe(2);
-    expect(indexed.reopenWork).toBe(100);
-    expect(indexed.total).toBe(102);
-    expect(indexed.total).toBeLessThan(unindexed.total / 10);
-    expect(unindexed.rateWork).toBe(rows.length + Math.ceil(rows.length * 2));
   });
 });

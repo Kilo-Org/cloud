@@ -311,23 +311,6 @@ export async function markBotRequestCloudAgentSessionTerminalStrict(
   return Boolean(row);
 }
 
-export async function markBotRequestCloudAgentSessionTerminal(
-  params: MarkBotRequestCloudAgentSessionTerminalParams
-): Promise<void> {
-  try {
-    await markBotRequestCloudAgentSessionTerminalStrict(params);
-  } catch (error) {
-    captureException(error, {
-      tags: { component: 'bot-request-log', op: 'mark-child-session-terminal' },
-      extra: {
-        botRequestId: params.botRequestId,
-        cloudAgentSessionId: params.cloudAgentSessionId,
-        status: params.status,
-      },
-    });
-  }
-}
-
 export async function recordBotRequestCloudAgentSessionResultStrict(
   params: RecordBotRequestCloudAgentSessionResultParams
 ): Promise<boolean> {
@@ -351,22 +334,6 @@ export async function recordBotRequestCloudAgentSessionResultStrict(
   return Boolean(row);
 }
 
-export async function recordBotRequestCloudAgentSessionResult(
-  params: RecordBotRequestCloudAgentSessionResultParams
-): Promise<void> {
-  try {
-    await recordBotRequestCloudAgentSessionResultStrict(params);
-  } catch (error) {
-    captureException(error, {
-      tags: { component: 'bot-request-log', op: 'record-child-session-result' },
-      extra: {
-        botRequestId: params.botRequestId,
-        cloudAgentSessionId: params.cloudAgentSessionId,
-      },
-    });
-  }
-}
-
 export async function recordBotRequestCloudAgentSessionResultErrorStrict(
   params: RecordBotRequestCloudAgentSessionResultErrorParams
 ): Promise<boolean> {
@@ -386,20 +353,4 @@ export async function recordBotRequestCloudAgentSessionResultErrorStrict(
     .returning({ id: bot_request_cloud_agent_sessions.id });
 
   return Boolean(row);
-}
-
-export async function recordBotRequestCloudAgentSessionResultError(
-  params: RecordBotRequestCloudAgentSessionResultErrorParams
-): Promise<void> {
-  try {
-    await recordBotRequestCloudAgentSessionResultErrorStrict(params);
-  } catch (error) {
-    captureException(error, {
-      tags: { component: 'bot-request-log', op: 'record-child-session-result-error' },
-      extra: {
-        botRequestId: params.botRequestId,
-        cloudAgentSessionId: params.cloudAgentSessionId,
-      },
-    });
-  }
 }

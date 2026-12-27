@@ -87,3 +87,35 @@ export function buildMessageId(now: number, randomBytes: Uint8Array): string {
   const randomSuffix = encodeBase62(randomBytes);
   return `${MESSAGE_ID_PREFIX}${createTimePrefix(now)}${randomSuffix}`;
 }
+
+/**
+ * Item-id root and prefix for message rows. Message rows key under `message/<id>`
+ * in the session store and event table; both services share these declarations.
+ */
+export const MESSAGE_ITEM_ID_ROOT = 'message';
+export const MESSAGE_ITEM_ID_PREFIX = `${MESSAGE_ITEM_ID_ROOT}/`;
+
+/**
+ * Half-open range covering every `message/<id>` row. Under SQLite's default
+ * BINARY collation, '/' sorts immediately before '0', so every message row
+ * satisfies `>= start` and `< end` and no non-message row does.
+ */
+export const MESSAGE_ITEM_ID_RANGE = {
+  start: MESSAGE_ITEM_ID_PREFIX,
+  end: `${MESSAGE_ITEM_ID_ROOT}0`,
+} as const;
+
+export function getMessageItemIdentity(messageId: string): string {
+  return `${MESSAGE_ITEM_ID_PREFIX}${messageId}`;
+}
+
+export function parseMessageItemIdentity(itemId: string): string | null {
+  if (!itemId.startsWith(MESSAGE_ITEM_ID_PREFIX)) return null;
+  const messageId = itemId.slice(MESSAGE_ITEM_ID_PREFIX.length);
+  return messageId.length > 0 && !messageId.includes('/') ? messageId : null;
+}
+
+/** Range covering every message row (`message/<id>`). */
+export function getMessageItemIdentityRange(): { start: string; end: string } {
+  return { ...MESSAGE_ITEM_ID_RANGE };
+}

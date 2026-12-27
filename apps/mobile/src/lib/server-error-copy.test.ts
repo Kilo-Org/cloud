@@ -115,6 +115,12 @@ describe('knownServerErrorMessage', () => {
     expect(knownServerErrorMessage(unreadable)).toBe(i18n.t('integrations.disconnectNeedsSupport'));
   });
 
+  it('explains the preview auth refusal as a sign-in prompt', () => {
+    const refused = makeError('UNAUTHORIZED', 'Sign in again to open this preview');
+    expect(knownServerErrorCopyKey(refused)).toBe('login.sessionEnded');
+    expect(knownServerErrorMessage(refused)).toBe(i18n.t('login.sessionEnded'));
+  });
+
   // `assertEnabled` refuses save, reject and approve with this one sentence, so
   // its copy must describe the gate and never one action's outcome.
   it('describes only the gate for the shared disabled rejection', () => {

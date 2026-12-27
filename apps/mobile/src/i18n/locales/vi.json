@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Bạn đang xem Mức sử dụng của tôi trong {{organization}}.",
       "thisOrganization": "tổ chức này",
       "viewOrgWide": "Xem mức sử dụng toàn tổ chức"
-    }
+    },
+    "topProjects": "Dự án hàng đầu",
+    "topUsers": "Người dùng hàng đầu",
+    "unattributed": "Chưa được phân bổ"
   },
   "integrations": {
     "title": "Tích hợp",

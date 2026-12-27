@@ -15,9 +15,10 @@ export type DeployTokenState = 'pending' | 'active' | 'deleted' | 'failed';
 /**
  * The window check of a handed-over token: `checked` (the scripts and routes changed while it was
  * live were compared with the intended scripts) or `failed` (it gave up after its attempts and
- * wrote `deploy_token.script_check_failed`). Null while the check is owed.
+ * wrote `deploy_token.script_check_failed`). Read-only plans have no window (`not_applicable`).
+ * Null while the check is owed.
  */
-export type DeployTokenWindowCheck = 'checked' | 'failed';
+export type DeployTokenWindowCheck = 'checked' | 'failed' | 'not_applicable';
 
 /**
  * One row per Cloudflare deploy-token creation STS started, never the token value or the minting

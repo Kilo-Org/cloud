@@ -1,8 +1,18 @@
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
-export const sessionGrantIssuer = 'session-sync';
-export const sessionGrantAudience = 'session-sync';
-export const sessionGrantDefaultTTLSeconds = 300;
+const contract = JSON.parse(
+  readFileSync(new URL('../src/session-grant-contract.json', import.meta.url), 'utf8')
+);
+
+export const sessionGrantVersion = contract.version;
+export const sessionGrantAlgorithm = contract.algorithm;
+export const sessionGrantType = contract.type;
+export const sessionGrantIssuer = contract.issuer;
+export const sessionGrantAudience = contract.audience;
+export const sessionGrantDefaultTTLSeconds = contract.ttlSeconds;
+export const sessionGrantClockSkewSeconds = contract.clockSkewSeconds;
+export const sessionGrantRequiredClaims = contract.requiredClaims;
 
 export function signSessionGrant({
   subject,
@@ -12,10 +22,12 @@ export function signSessionGrant({
   ttlSeconds = sessionGrantDefaultTTLSeconds,
   now = Math.floor(Date.now() / 1000),
 }) {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const header = Buffer.from(
+    JSON.stringify({ alg: sessionGrantAlgorithm, typ: sessionGrantType })
+  ).toString('base64url');
   const claims = Buffer.from(
     JSON.stringify({
-      version: 1,
+      version: sessionGrantVersion,
       iss: sessionGrantIssuer,
       aud: sessionGrantAudience,
       sub: subject,

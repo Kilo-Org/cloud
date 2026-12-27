@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// 1:1 map to SecurityAuditLogAction (packages/db/src/schema-types.ts):
+// 1:1 map to SecurityAuditLogAction (audit-log-actions.ts):
 // analysis_completed -> FindingAnalysisCompleted,
 // analysis_failed -> FindingAnalysisFailed,
 // remediation_queued -> RemediationQueued,

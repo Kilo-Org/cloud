@@ -95,14 +95,6 @@ type ParkDetail = 'size' | 'content' | 'row_integrity';
 
 type ConflictRow = BackupRow & { conflict: { detail: ParkDetail; at: number } };
 
-/**
- * Rows (parked rows included) and bytes a previous build charged; `conflicts` are parked rows,
- * never retried; `unpaged` are parked rows a previous build had not yet summarised, which the
- * drain now logs once and clears. One read of this record tells the alarm whether the object
- * needs a wake.
- */
-export type BackupCounters = { rows: number; bytes: number; conflicts: number; unpaged: number };
-
 /** The first parked row a previous build had not yet summarised: stream, range and class only. */
 type PageSample = {
   stream: string | null;
@@ -117,9 +109,26 @@ type BackupPageState = {
   conflicts: number;
   invalid: number;
   sample: PageSample | null;
-  /** Parked keys not yet summarised; absent on state a previous build wrote. */
-  unpagedKeys?: string[];
+  /** Parked keys not yet summarised; legacy page records may omit this field. */
+  unpagedKeys: string[];
 };
+
+/**
+ * Rows (parked rows included) and bytes charged, plus the pending parked-row summary. `conflicts`
+ * are all parked rows, never retried; `unpaged` are parked rows not yet summarised, which the
+ * drain logs once and clears. Both the counters and the summary live in this one record.
+ */
+export type BackupCounters = {
+  rows: number;
+  bytes: number;
+  conflicts: number;
+  unpaged: number;
+  /** Consolidated pending parked-row summary; absent only on legacy records. */
+  page?: BackupPageState;
+};
+
+/** Normalised in-memory state: the canonical record always carries its summary. */
+type BackupState = BackupCounters & { page: BackupPageState };
 
 /** Where each dead-letter expiry sweep lane resumes; absent when no sweep is in progress. */
 type BackupSweepCursor = {
@@ -169,25 +178,257 @@ function dueKey(notBefore: number, key: string): string {
   return `${dueStart(notBefore)}:${key}`;
 }
 
-async function readCounters(storage: DurableObjectStorage): Promise<BackupCounters> {
-  return (
-    (await storage.get<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY)) ?? {
-      rows: 0,
-      bytes: 0,
-      conflicts: 0,
-      unpaged: 0,
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function finiteNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function nonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function nonNegativeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function emptyPageState(): BackupPageState {
+  return { lastPageAt: null, conflicts: 0, invalid: 0, sample: null, unpagedKeys: [] };
+}
+
+function clonePageState(page: BackupPageState): BackupPageState {
+  return {
+    lastPageAt: page.lastPageAt,
+    conflicts: page.conflicts,
+    invalid: page.invalid,
+    sample: page.sample ? { ...page.sample } : null,
+    unpagedKeys: [...page.unpagedKeys],
+  };
+}
+
+function cloneState(state: BackupState): BackupState {
+  return { ...state, page: clonePageState(state.page) };
+}
+
+function normalizeSample(value: unknown): PageSample | null {
+  if (!isRecord(value)) return null;
+  const detail = asParkDetail(value.detail);
+  if (detail === null) return null;
+  return {
+    stream: typeof value.stream === 'string' ? value.stream : null,
+    fromSeq: finiteNumberOrNull(value.fromSeq),
+    toSeq: finiteNumberOrNull(value.toSeq),
+    detail,
+  };
+}
+
+function normalizeKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string' && !seen.has(item)) {
+      seen.add(item);
+      keys.push(item);
     }
+  }
+  return keys;
+}
+
+function normalizePage(value: unknown): BackupPageState {
+  const raw: Record<string, unknown> = isRecord(value) ? value : {};
+  const conflicts = nonNegativeInt(raw.conflicts);
+  const invalid = nonNegativeInt(raw.invalid);
+  const total = conflicts + invalid;
+  return {
+    lastPageAt: finiteNumberOrNull(raw.lastPageAt),
+    conflicts,
+    invalid,
+    sample: total > 0 ? normalizeSample(raw.sample) : null,
+    unpagedKeys: total > 0 ? normalizeKeys(raw.unpagedKeys) : [],
+  };
+}
+
+/**
+ * Reads and normalises the canonical record, falling back to the legacy page key only when the
+ * canonical record predates the consolidated summary. Legacy shapes, missing fields and invalid
+ * counters are clamped or sanitised so every reader sees one consistent record.
+ */
+async function readState(
+  storage: DurableObjectStorage
+): Promise<{ state: BackupState; legacyPage: boolean }> {
+  const [rawCounters, rawPage] = await Promise.all([
+    storage.get<unknown>(DEAD_LETTER_BACKUP_COUNTERS_KEY),
+    storage.get<unknown>(PAGE_KEY),
+  ]);
+  const countersRaw: Record<string, unknown> = isRecord(rawCounters) ? rawCounters : {};
+  const page = normalizePage('page' in countersRaw ? countersRaw.page : rawPage);
+  const rows = nonNegativeInt(countersRaw.rows);
+  const conflicts = Math.min(nonNegativeInt(countersRaw.conflicts), rows);
+  const pageTotal = page.conflicts + page.invalid;
+  const total = Math.max(nonNegativeInt(countersRaw.unpaged), pageTotal, page.unpagedKeys.length);
+  const normalizedPage: BackupPageState = {
+    lastPageAt: page.lastPageAt,
+    conflicts: page.conflicts + Math.max(0, total - pageTotal),
+    invalid: page.invalid,
+    sample: total > 0 ? page.sample : null,
+    unpagedKeys: total > 0 ? page.unpagedKeys : [],
+  };
+  return {
+    state: {
+      rows,
+      bytes: nonNegativeNumber(countersRaw.bytes),
+      conflicts,
+      unpaged: total,
+      page: normalizedPage,
+    },
+    legacyPage: rawPage !== undefined,
+  };
+}
+
+async function writeStateBatch(
+  storage: DurableObjectStorage,
+  state: BackupState,
+  deletes: string[] = [],
+  puts: Array<{ key: string; value: unknown }> = [],
+  legacyPage = false
+): Promise<void> {
+  const deleteKeys = new Set(deletes);
+  if (legacyPage) deleteKeys.add(PAGE_KEY);
+  await Promise.all([
+    ...Array.from(deleteKeys, key => storage.delete(key)),
+    ...puts.map(({ key, value }) => storage.put(key, value)),
+    storage.put<BackupState>(DEAD_LETTER_BACKUP_COUNTERS_KEY, state),
+  ]);
+}
+
+function samplesEqual(a: PageSample | null, b: PageSample | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.stream === b.stream && a.fromSeq === b.fromSeq && a.toSeq === b.toSeq && a.detail === b.detail
   );
 }
 
-async function readPage(storage: DurableObjectStorage): Promise<BackupPageState> {
+function statesEqual(a: BackupState, b: BackupState): boolean {
   return (
-    (await storage.get<BackupPageState>(PAGE_KEY)) ?? {
-      lastPageAt: null,
-      conflicts: 0,
-      invalid: 0,
-      sample: null,
+    a.rows === b.rows &&
+    a.bytes === b.bytes &&
+    a.conflicts === b.conflicts &&
+    a.unpaged === b.unpaged &&
+    a.page.lastPageAt === b.page.lastPageAt &&
+    a.page.conflicts === b.page.conflicts &&
+    a.page.invalid === b.page.invalid &&
+    samplesEqual(a.page.sample, b.page.sample) &&
+    a.page.unpagedKeys.length === b.page.unpagedKeys.length &&
+    a.page.unpagedKeys.every((key, index) => key === b.page.unpagedKeys[index])
+  );
+}
+
+function conflictParkedAt(row: unknown): number | null {
+  if (!isRecord(row)) return null;
+  const conflict = row.conflict;
+  if (isRecord(conflict)) {
+    const at = conflict.at;
+    if (typeof at === 'number' && Number.isFinite(at)) return at;
+  }
+  return intakeTimestamp(row);
+}
+
+function releasePendingOnParkedRemoval(
+  state: BackupState,
+  key: string,
+  detail: ParkDetail | 'legacy' | null,
+  parkedAt: number | null = null
+): void {
+  const page = state.page;
+  const keys = page.unpagedKeys;
+  const tracked = keys.includes(key);
+  const legacyMembership = keys.length === 0;
+  if (!tracked && !legacyMembership) return;
+  if (
+    !tracked &&
+    legacyMembership &&
+    page.lastPageAt !== null &&
+    parkedAt !== null &&
+    parkedAt < page.lastPageAt
+  ) {
+    // A legacy page without keys only tells us its last summary time; a row parked before it
+    // was already summarised and expiring it must not cancel a newer pending alert.
+    return;
+  }
+  if (state.unpaged <= 0 && page.conflicts + page.invalid === 0) return;
+  if (tracked) page.unpagedKeys = keys.filter(item => item !== key);
+  if (detail === 'row_integrity') {
+    if (page.invalid > 0) page.invalid -= 1;
+    else if (page.conflicts > 0) page.conflicts -= 1;
+  } else if (detail !== null && page.conflicts > 0) {
+    page.conflicts -= 1;
+  } else if (page.invalid > 0) {
+    page.invalid -= 1;
+  }
+  const total = page.conflicts + page.invalid;
+  state.unpaged = total;
+  if (total === 0) {
+    page.sample = null;
+    page.unpagedKeys = [];
+  }
+}
+
+function rowParkDetail(row: unknown): ParkDetail | null {
+  if (!isRecord(row)) return null;
+  const conflict = row.conflict;
+  return isRecord(conflict) ? asParkDetail(conflict.detail) : null;
+}
+
+function reconcilePendingState(state: BackupState, parkedRows: Map<string, unknown>): void {
+  const page = state.page;
+  let keys = page.unpagedKeys.filter(key => parkedRows.has(key));
+  const requested = Math.max(0, state.unpaged);
+  if (keys.length === 0 && requested > 0) {
+    const remaining = [...parkedRows.entries()].filter(([, raw]) => isRecord(raw));
+    const selected = new Set<string>();
+    const wantInvalid = Math.min(page.invalid, requested);
+    for (const [key, raw] of remaining) {
+      if (selected.size >= wantInvalid) break;
+      if (rowParkDetail(raw) === 'row_integrity') selected.add(key);
     }
+    for (const [key, raw] of remaining) {
+      if (selected.size >= requested) break;
+      if (rowParkDetail(raw) !== 'row_integrity') selected.add(key);
+    }
+    for (const [key] of remaining) {
+      if (selected.size >= requested) break;
+      selected.add(key);
+    }
+    keys = [...selected];
+  }
+  let conflicts = 0;
+  let invalid = 0;
+  for (const key of keys) {
+    if (rowParkDetail(parkedRows.get(key)) === 'row_integrity') invalid += 1;
+    else conflicts += 1;
+  }
+  page.unpagedKeys = keys;
+  page.conflicts = conflicts;
+  page.invalid = invalid;
+  state.unpaged = conflicts + invalid;
+  if (state.unpaged === 0) page.sample = null;
+}
+
+function isIdleCounters(counters: BackupCounters | undefined): boolean {
+  if (!isRecord(counters)) return true;
+  if (counters.rows !== 0 || counters.unpaged !== 0) return false;
+  const page = counters.page;
+  if (!isRecord(page)) return false;
+  return (
+    page.conflicts === 0 &&
+    page.invalid === 0 &&
+    page.sample === null &&
+    Array.isArray(page.unpagedKeys) &&
+    page.unpagedKeys.length === 0
   );
 }
 
@@ -256,7 +497,7 @@ async function rowIntact(ctx: BackupContext, key: string, row: BackupRow): Promi
 
 type HoldInspection =
   | { kind: 'blocked'; outcome: DeadLetterBackupAdmission }
-  | { kind: 'admissible'; counters: BackupCounters };
+  | { kind: 'admissible'; counters: BackupState; legacyPage: boolean };
 
 async function inspectHold(
   ctx: BackupContext,
@@ -273,14 +514,14 @@ async function inspectHold(
     const held = existing.digest === digest && (await rowIntact(ctx, key, existing));
     return { kind: 'blocked', outcome: { kind: held ? 'held' : 'conflict' } };
   }
-  const counters = await readCounters(storage);
+  const { state: counters, legacyPage } = await readState(storage);
   if (
     counters.rows >= DEAD_LETTER_BACKUP_MAX_ROWS ||
     counters.bytes + size > DEAD_LETTER_BACKUP_MAX_BYTES
   ) {
     return { kind: 'blocked', outcome: { kind: 'full' } };
   }
-  return { kind: 'admissible', counters };
+  return { kind: 'admissible', counters, legacyPage };
 }
 
 /**
@@ -314,6 +555,7 @@ export async function hold(
   const result = await ctx.serialiseState(async () => {
     const checked = await inspectHold(ctx, input.key, digest, bytes.byteLength);
     if (checked.kind === 'blocked') return { outcome: checked.outcome, row: null };
+    // The second read happens under the same serialisation lock as the write below.
     const heldAt = Date.now();
     const row: BackupRow = {
       ...input,
@@ -323,16 +565,22 @@ export async function hold(
       heldAt,
       retry: { attempts: 0, notBefore: heldAt, stage: null, error: null, stuck: false },
     };
-    await Promise.all([
-      ctx.storage.put<BackupRow>(rowKey(row.key), row),
-      ctx.storage.put<string>(dueKey(heldAt, row.key), row.key),
-      ctx.storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
-        rows: checked.counters.rows + 1,
-        bytes: checked.counters.bytes + row.size,
-        conflicts: checked.counters.conflicts,
-        unpaged: checked.counters.unpaged,
-      }),
-    ]);
+    const nextState: BackupState = {
+      ...checked.counters,
+      rows: checked.counters.rows + 1,
+      bytes: checked.counters.bytes + row.size,
+      page: clonePageState(checked.counters.page),
+    };
+    await writeStateBatch(
+      ctx.storage,
+      nextState,
+      [],
+      [
+        { key: rowKey(row.key), value: row },
+        { key: dueKey(heldAt, row.key), value: row.key },
+      ],
+      checked.legacyPage
+    );
     return { outcome: { kind: 'held' as const }, row };
   });
   if (result.row !== null) {
@@ -469,10 +717,11 @@ async function park(
   if (ctx.ownsStream(owner)) await ctx.noteStream(owner);
   await ctx.serialiseState(async () => {
     const storage = ctx.storage;
-    const [counters, page] = await Promise.all([readCounters(storage), readPage(storage)]);
+    const { state, legacyPage } = await readState(storage);
     const invalid = detail === 'row_integrity';
-    const unpagedKeys = page.unpagedKeys ?? [];
-    const noted: BackupPageState = {
+    const page = state.page;
+    const unpagedKeys = page.unpagedKeys;
+    const nextPage: BackupPageState = {
       lastPageAt: page.lastPageAt,
       conflicts: page.conflicts + (invalid ? 0 : 1),
       invalid: page.invalid + (invalid ? 1 : 0),
@@ -484,17 +733,19 @@ async function park(
       },
       unpagedKeys: unpagedKeys.includes(key) ? unpagedKeys : [...unpagedKeys, key],
     };
-    await Promise.all([
-      storage.delete(indexKey),
-      storage.delete(rowKey(key)),
-      storage.put<ConflictRow>(conflictKey(key), { ...row, conflict: { detail, at: Date.now() } }),
-      storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
-        ...counters,
-        conflicts: counters.conflicts + 1,
-        unpaged: counters.unpaged + 1,
-      }),
-      storage.put<BackupPageState>(PAGE_KEY, noted),
-    ]);
+    const nextState: BackupState = {
+      ...state,
+      conflicts: state.conflicts + 1,
+      unpaged: nextPage.conflicts + nextPage.invalid,
+      page: nextPage,
+    };
+    await writeStateBatch(
+      storage,
+      nextState,
+      [indexKey, rowKey(key)],
+      [{ key: conflictKey(key), value: { ...row, conflict: { detail, at: Date.now() } } }],
+      legacyPage
+    );
   });
   console.error(
     JSON.stringify({
@@ -524,18 +775,19 @@ async function settleRow(
   );
   if (write.kind === 'written' || write.kind === 'existing') {
     await ctx.serialiseState(async () => {
-      const counters = await readCounters(storage);
+      const { state, legacyPage } = await readState(storage);
       // One atomic write: no crash leaves a released row the counters still charge for.
-      await Promise.all([
-        storage.delete(indexKey),
-        storage.delete(rowKey(row.key)),
-        storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
-          rows: Math.max(0, counters.rows - 1),
-          bytes: Math.max(0, counters.bytes - row.size),
-          conflicts: counters.conflicts,
-          unpaged: counters.unpaged,
-        }),
-      ]);
+      await writeStateBatch(
+        storage,
+        {
+          ...state,
+          rows: Math.max(0, state.rows - 1),
+          bytes: Math.max(0, state.bytes - row.size),
+        },
+        [indexKey, rowKey(row.key)],
+        [],
+        legacyPage
+      );
     });
     console.log(
       JSON.stringify({
@@ -607,20 +859,23 @@ async function purgeActiveRow(
 ): Promise<void> {
   await ctx.serialiseState(async () => {
     const storage = ctx.storage;
-    const counters = await readCounters(storage);
-    const dueEntries: Promise<unknown>[] = [storage.delete(indexKey)];
+    const { state, legacyPage } = await readState(storage);
+    const deletes = [indexKey];
     if (typeof row.retry?.notBefore === 'number' && Number.isFinite(row.retry.notBefore)) {
-      dueEntries.push(storage.delete(dueKey(row.retry.notBefore, key)));
+      deletes.push(dueKey(row.retry.notBefore, key));
     }
-    await Promise.all([
-      ...dueEntries,
-      storage.delete(rowKey(key)),
-      storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
-        ...counters,
-        rows: Math.max(0, counters.rows - 1),
-        bytes: Math.max(0, counters.bytes - rowBytes(row)),
-      }),
-    ]);
+    deletes.push(rowKey(key));
+    await writeStateBatch(
+      storage,
+      {
+        ...state,
+        rows: Math.max(0, state.rows - 1),
+        bytes: Math.max(0, state.bytes - rowBytes(row)),
+      },
+      deletes,
+      [],
+      legacyPage
+    );
   });
   console.error(expiryLog(row, 'active', null, intakeAt, now));
 }
@@ -640,55 +895,47 @@ export async function drain(
   ctx: BackupContext,
   counters: BackupCounters | undefined
 ): Promise<number | null> {
-  if (counters === undefined || counters.rows === 0) return null;
+  if (counters === undefined || isIdleCounters(counters)) return null;
   const storage = ctx.storage;
   const dues: number[] = [];
   const now = Date.now();
+  const loaded = await readState(storage);
+  if (
+    loaded.state.rows === 0 &&
+    loaded.state.unpaged === 0 &&
+    loaded.state.page.conflicts === 0 &&
+    loaded.state.page.invalid === 0 &&
+    loaded.state.page.unpagedKeys.length === 0 &&
+    !loaded.legacyPage
+  ) {
+    return null;
+  }
 
   const sweep = await ctx.serialiseState(async () => {
     const saved = await storage.get<BackupSweepCursor>(SWEEP_KEY);
-    const [initialCounters, initialPage] = await Promise.all([
-      readCounters(storage),
-      readPage(storage),
-    ]);
-    const nextCounters = { ...initialCounters };
-    const nextPage: BackupPageState = {
-      ...initialPage,
-      unpagedKeys: [...(initialPage.unpagedKeys ?? [])],
-    };
+    const { state: initialState, legacyPage } = await readState(storage);
+    const nextState = cloneState(initialState);
     const deletes: string[] = [];
     const deletedKeys = new Set<string>();
     const writes: Array<{ key: string; value: unknown }> = [];
     const logs: string[] = [];
     const removedActiveKeys = new Set<string>();
     let malformed = false;
-    let countersChanged = false;
-    let pageChanged = false;
     let nextExpiry = saved?.nextExpiry ?? null;
-
-    // Only a parked key this build has not summarised may adjust the pending page state when it
-    // expires. An older already-paged row expiring must never cancel a newer row's alert.
-    const releaseUnpaged = (key: string, detail: ParkDetail | 'legacy' | null): void => {
-      const keys = nextPage.unpagedKeys;
-      if (!keys?.includes(key)) return;
-      nextPage.unpagedKeys = keys.filter(item => item !== key);
-      nextCounters.unpaged = Math.max(0, nextCounters.unpaged - 1);
-      if (detail === 'row_integrity') {
-        nextPage.invalid = Math.max(0, nextPage.invalid - 1);
-      } else if (detail !== null) {
-        nextPage.conflicts = Math.max(0, nextPage.conflicts - 1);
-      }
-      if (nextPage.conflicts + nextPage.invalid === 0) nextPage.sample = null;
-      pageChanged = true;
-    };
 
     const sweepLane = async (
       prefix: string,
       activeLane: boolean,
       after: string | null,
       done: boolean
-    ): Promise<{ cursor: string | null; done: boolean; more: boolean }> => {
-      if (done) return { cursor: null, done: true, more: false };
+    ): Promise<{
+      cursor: string | null;
+      done: boolean;
+      more: boolean;
+      kept: Map<string, unknown>;
+    }> => {
+      const kept = new Map<string, unknown>();
+      if (done) return { cursor: null, done: true, more: false, kept };
       const listed = await storage.list<
         Partial<BackupRow> & Partial<ConflictRow> & Record<string, unknown>
       >({
@@ -705,16 +952,15 @@ export async function drain(
           deletes.push(entryKey);
           deletedKeys.add(entryKey);
           malformed = true;
-          nextCounters.rows = Math.max(0, nextCounters.rows - 1);
+          nextState.rows = Math.max(0, nextState.rows - 1);
           if (activeLane) {
             removedActiveKeys.add(key);
             logs.push(expiryLog({}, 'active', null, now, now));
           } else {
-            nextCounters.conflicts = Math.max(0, nextCounters.conflicts - 1);
-            releaseUnpaged(key, 'legacy');
+            nextState.conflicts = Math.max(0, nextState.conflicts - 1);
+            releasePendingOnParkedRemoval(nextState, key, 'legacy');
             logs.push(expiryLog({}, 'conflict', 'legacy', now, now));
           }
-          countersChanged = true;
           continue;
         }
         let at = intakeTimestamp(raw);
@@ -726,22 +972,22 @@ export async function drain(
         if (now >= expiry) {
           deletes.push(entryKey);
           deletedKeys.add(entryKey);
-          nextCounters.rows = Math.max(0, nextCounters.rows - 1);
-          nextCounters.bytes = Math.max(0, nextCounters.bytes - rowBytes(raw));
-          countersChanged = true;
+          nextState.rows = Math.max(0, nextState.rows - 1);
+          nextState.bytes = Math.max(0, nextState.bytes - rowBytes(raw));
           if (activeLane) {
             // Delete its due entry by the row's own stored key, never an untrusted field that
             // could collide with another active row's due entry.
             removedActiveKeys.add(key);
             logs.push(expiryLog(raw, 'active', null, at, now));
           } else {
-            nextCounters.conflicts = Math.max(0, nextCounters.conflicts - 1);
+            nextState.conflicts = Math.max(0, nextState.conflicts - 1);
             // Reject a malformed stored detail rather than serialising raw fields into the log.
             const detail = asParkDetail(raw.conflict?.detail) ?? 'legacy';
-            releaseUnpaged(key, detail);
+            releasePendingOnParkedRemoval(nextState, key, detail, conflictParkedAt(raw));
             logs.push(expiryLog(raw, 'conflict', detail, at, now));
           }
         } else {
+          kept.set(activeLane ? entryKey : key, raw);
           nextExpiry = nextExpiry === null ? expiry : Math.min(nextExpiry, expiry);
         }
       }
@@ -749,6 +995,7 @@ export async function drain(
         cursor: more && entries.length > 0 ? entries[entries.length - 1][0] : null,
         done: !more,
         more,
+        kept,
       };
     };
 
@@ -774,6 +1021,21 @@ export async function drain(
         }
       }
     }
+    if (saved === undefined && !activeLane.more && !conflictLane.more) {
+      let rows = 0;
+      let bytes = 0;
+      for (const raw of activeLane.kept.values()) {
+        rows += 1;
+        bytes += rowBytes(raw);
+      }
+      for (const raw of conflictLane.kept.values()) {
+        rows += 1;
+        bytes += rowBytes(raw);
+      }
+      nextState.rows = rows;
+      nextState.bytes = bytes;
+      nextState.conflicts = conflictLane.kept.size;
+    }
     if (malformed) {
       // A non-object row carries no size to release: recompute row/byte/conflict totals from
       // the remaining stored entries so counters cannot stay charged for deleted payloads.
@@ -784,6 +1046,7 @@ export async function drain(
       let rows = 0;
       let bytes = 0;
       let conflicts = 0;
+      const parkedByKey = new Map<string, unknown>();
       for (const [key, raw] of activeRows) {
         if (deletedKeys.has(key)) continue;
         rows += 1;
@@ -794,12 +1057,14 @@ export async function drain(
         rows += 1;
         bytes += rowBytes(raw);
         conflicts += 1;
+        if (raw && typeof raw === 'object') {
+          parkedByKey.set(key.slice(CONFLICT_PREFIX.length), raw);
+        }
       }
-      nextCounters.rows = rows;
-      nextCounters.bytes = bytes;
-      nextCounters.conflicts = conflicts;
-      nextCounters.unpaged = Math.min(nextCounters.unpaged, conflicts);
-      countersChanged = true;
+      nextState.rows = rows;
+      nextState.bytes = bytes;
+      nextState.conflicts = conflicts;
+      reconcilePendingState(nextState, parkedByKey);
     }
     const more = activeLane.more || conflictLane.more;
     if (more) {
@@ -816,19 +1081,19 @@ export async function drain(
     } else if (saved !== undefined) {
       deletes.push(SWEEP_KEY);
     }
-    if (countersChanged) {
-      writes.push({ key: DEAD_LETTER_BACKUP_COUNTERS_KEY, value: nextCounters });
+    if (!statesEqual(initialState, nextState) || legacyPage) {
+      writes.push({ key: DEAD_LETTER_BACKUP_COUNTERS_KEY, value: nextState });
+      if (legacyPage) deletes.push(PAGE_KEY);
     }
-    if (pageChanged) writes.push({ key: PAGE_KEY, value: nextPage });
     if (deletes.length > 0 || writes.length > 0) {
-      // One synchronous batch: row removals, stamps, counters, page state and cursor commit
+      // One synchronous batch: row removals, stamps, counters, pending summary and cursor commit
       // together with the deletions that produced them.
       await Promise.all([
         ...deletes.map(key => storage.delete(key)),
         ...writes.map(({ key, value }) => storage.put(key, value)),
       ]);
     }
-    return { next: more ? null : nextExpiry, more, logs, counters: nextCounters };
+    return { next: more ? null : nextExpiry, more, logs, counters: nextState };
   });
   for (const line of sweep.logs) console.error(line);
 
@@ -880,20 +1145,17 @@ export async function drain(
   }
 
   const page = await ctx.serialiseState(async () => {
-    const current = await readPage(storage);
-    if (current.conflicts + current.invalid === 0) return null;
-    const counted = await readCounters(storage);
-    await Promise.all([
-      storage.put<BackupPageState>(PAGE_KEY, {
-        lastPageAt: current.lastPageAt,
-        conflicts: 0,
-        invalid: 0,
-        sample: null,
-        unpagedKeys: [],
-      }),
-      storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, { ...counted, unpaged: 0 }),
-    ]);
-    return current;
+    const { state, legacyPage } = await readState(storage);
+    const current = state.page;
+    const pending = current.conflicts + current.invalid;
+    if (pending === 0 && state.unpaged === 0 && !legacyPage) return null;
+    const cleared: BackupState = {
+      ...state,
+      unpaged: 0,
+      page: { ...emptyPageState(), lastPageAt: current.lastPageAt },
+    };
+    await writeStateBatch(storage, cleared, [], [], legacyPage);
+    return pending > 0 ? current : null;
   });
   if (page !== null) {
     console.error(

@@ -19,6 +19,7 @@ import { hostPatternDisplay } from '@/lib/ssh/known-host-pattern';
 import { type SshKnownHost } from '@/lib/ssh/known-hosts';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKnownHostMutations, useSshKnownHosts } from '@/lib/ssh/use-ssh';
+import { parseTimestamp } from '@/lib/utils';
 
 const SKELETON_ROWS = [0, 1, 2];
 
@@ -31,7 +32,7 @@ type KnownHostRowProps = Readonly<{
 function KnownHostRow({ entry, disabled, onDelete }: KnownHostRowProps) {
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
-  const added = formatDate(new Date(entry.addedAt), i18n.language);
+  const added = formatDate(parseTimestamp(entry.addedAt), i18n.language);
 
   return (
     <Card padding="none">

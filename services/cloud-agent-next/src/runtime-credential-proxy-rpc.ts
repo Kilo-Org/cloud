@@ -31,6 +31,7 @@ import {
   verifyRuntimeCredentialProxyHandleWithSecret,
   type RuntimeProxyFence,
   type RuntimeProxyGrant,
+  type RuntimeProxyHandleClaims,
 } from './runtime-credential-proxy.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { ScopeGrantView } from './control-plane/sandbox/scope-view.js';
@@ -426,6 +427,8 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   mintsPerRequest?: boolean;
   /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
   issuer?: 'legacy' | 'uts' | null;
+  /** Claims already verified by the Worker ingress for this exact UTS handle. */
+  verifiedClaims?: RuntimeProxyHandleClaims;
   now?: number;
 }): Promise<RuntimeProxyCredential | null> {
   const now = input.now ?? Date.now();
@@ -437,12 +440,19 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   // A wrapper draining through the issuer flip still presents its unexpired Worker handle, so a
   // UTS-selected session admits a legacy-signed handle until that handle expires.
   const method = runtimeHandleVerificationMethod(issuer, input.handle);
-  const claims =
-    method === 'uts'
-      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
-      : method === 'legacy'
-        ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
-        : null;
+  let claims: RuntimeProxyHandleClaims | null;
+  if (method === 'uts') {
+    if (input.verifiedClaims === undefined) {
+      claims = await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx);
+    } else {
+      const verified = RuntimeHandleClaimsSchema.safeParse(input.verifiedClaims);
+      claims = verified.success && verified.data.exp * 1000 > now ? verified.data : null;
+    }
+  } else if (method === 'legacy') {
+    claims = verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle);
+  } else {
+    claims = null;
+  }
   if (!secret || !claims || !('sessionId' in claims)) {
     logRuntimeProxyRequestFailed({ upstreamAttempted: false, rejectionStage: 'handle' });
     return null;

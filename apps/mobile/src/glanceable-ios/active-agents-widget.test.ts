@@ -608,6 +608,43 @@ describe('working, idle, mixed', () => {
   });
 });
 
+describe('timestamp parsing', () => {
+  const withHome = (
+    patch: Partial<NonNullable<GlanceableViewProps['home']>>
+  ): GlanceableWidgetProps => {
+    const props = propsFor([scheduled('Usage report', NOW + 60 * MINUTE)]);
+    const home = props.home;
+    if (home === undefined) {
+      throw new Error('expected home presentation');
+    }
+    return { ...props, home: { ...home, ...patch } };
+  };
+
+  it('parses PostgreSQL and date-only timestamps and omits invalid date-only values', () => {
+    const postgres = render(
+      withHome({
+        checkedAt: '2026-10-12 10:00:00.000+00',
+        scheduledAt: '2026-10-12 10:00:00.000+00',
+      }),
+      'systemSmall'
+    );
+    expect(texts(postgres)).toContain('Checked');
+    expect(texts(postgres)).toContain('Next run');
+    const dateOnly = render(
+      withHome({ checkedAt: '2026-10-12', scheduledAt: '2026-10-12' }),
+      'systemSmall'
+    );
+    expect(texts(dateOnly)).toContain('Checked');
+    expect(texts(dateOnly)).toContain('Next run');
+    const invalid = render(
+      withHome({ checkedAt: '2026-02-30', scheduledAt: '2026-02-30' }),
+      'systemSmall'
+    );
+    expect(texts(invalid)).not.toContain('Checked');
+    expect(texts(invalid)).not.toContain('Next run');
+  });
+});
+
 describe('scheduled', () => {
   const later = (days: number) => NOW + days * 24 * 60 * MINUTE;
 

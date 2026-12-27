@@ -3,6 +3,7 @@ import {
   BENCHMARK_CASE_PROTOCOL_ENV,
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS,
+  DEFAULT_BENCHMARK_ORG_ID,
   benchmarkCaseProtocolConfig,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -40,7 +41,9 @@ it('injects the canonical case TTL and protocol on creation and after a state re
   const container = createContainer({ storage });
   const ttl = String(BENCHMARK_CASE_TTL_MS);
   const protocol = JSON.stringify(benchmarkCaseProtocolConfig());
+  expect(container.envVars.PORT).toBe(String(container.defaultPort));
   expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
+  expect(container.envVars.KILO_BENCHMARK_DEFAULT_ORG_ID).toBe(DEFAULT_BENCHMARK_ORG_ID);
   expect(container.envVars[BENCHMARK_CASE_PROTOCOL_ENV]).toBe(protocol);
 
   await storage.put(
@@ -51,7 +54,9 @@ it('injects the canonical case TTL and protocol on creation and after a state re
     new Request('http://container/admin/destroy', { method: 'POST' })
   );
   expect(destroyed.status).toBe(200);
+  expect(container.envVars.PORT).toBe(String(container.defaultPort));
   expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
+  expect(container.envVars.KILO_BENCHMARK_DEFAULT_ORG_ID).toBe(DEFAULT_BENCHMARK_ORG_ID);
   expect(container.envVars[BENCHMARK_CASE_PROTOCOL_ENV]).toBe(protocol);
 });
 

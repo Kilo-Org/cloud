@@ -1418,6 +1418,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
       readSnapshot: options.readSnapshot,
       log,
       onTerminalDiagnostic: options.onTerminalDiagnostic,
+      ...(options.workloadIdentity === undefined ? {} : { workload: options.workloadIdentity }),
     });
     const processId = nativeRuntimeId;
     activity = createRuntimeActivity({

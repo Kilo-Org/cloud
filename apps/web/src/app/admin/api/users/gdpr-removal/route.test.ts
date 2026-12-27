@@ -105,7 +105,7 @@ describe('/admin/api/users/gdpr-removal', () => {
       google_user_email: USER_EMAIL,
     } as never);
     mockedEnqueueUserDeletionTargets.mockResolvedValue([
-      { status: 'enqueued', requestId: REQUEST_ID },
+      { status: 'enqueued', requestId: REQUEST_ID, userId: USER_ID },
     ]);
     mockedGetUserDeletionRequestForUser.mockResolvedValue({
       request: deletionRequest,

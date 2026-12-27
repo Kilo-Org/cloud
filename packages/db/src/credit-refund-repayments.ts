@@ -1,7 +1,18 @@
 import type { WorkerDb } from './client';
 import { credit_transactions, type CreditTransaction } from './schema';
 import type { CreditOwner } from './credit-expiration';
-import { and, asc, eq, inArray, isNotNull, isNull, lte, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 
 type DrizzleTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
@@ -47,54 +58,62 @@ export type RefundDebtPartition = {
   reversals: RefundDebtReversal[];
 };
 
-async function loadRefundDebtPartition(
+function correlatedOwnerCondition(alias: 'refund_allocation' | 'refund_reversal') {
+  return sql.raw(`(
+    (
+      "credit_transactions"."organization_id" is not null
+      and "${alias}"."organization_id" = "credit_transactions"."organization_id"
+    )
+    or (
+      "credit_transactions"."organization_id" is null
+      and "${alias}"."organization_id" is null
+      and "${alias}"."kilo_user_id" = "credit_transactions"."kilo_user_id"
+    )
+  )`);
+}
+
+async function loadOutstandingRefundDebts(
   tx: DrizzleTransaction,
   scope: SQL | undefined
-): Promise<RefundDebtPartition> {
-  const empty: RefundDebtPartition = { refunds: [], allocations: [], reversals: [] };
-  if (!scope) return empty;
-  const refunds = await tx
-    .select()
-    .from(credit_transactions)
-    .where(
-      and(
-        scope,
-        isNotNull(credit_transactions.refund_principal_microdollars),
-        lte(credit_transactions.refund_principal_microdollars, 0),
-        lte(credit_transactions.amount_microdollars, 0)
-      )
-    )
-    .orderBy(asc(credit_transactions.created_at), asc(credit_transactions.id));
-  if (refunds.length === 0) return { ...empty, refunds };
-  const refundIds = refunds.map(refund => refund.id);
-  const allocations = await tx
-    .select()
-    .from(credit_transactions)
-    .where(
-      and(
-        scope,
-        inArray(
-          credit_transactions.credit_category,
-          refunds.map(refund => refundDebtAllocationCategory(refund.id))
-        )
-      )
-    );
-  const reversals = await tx
+): Promise<OutstandingRefundDebt[]> {
+  if (!scope) return [];
+  const rows = await tx
     .select({
-      source_transaction_id: credit_transactions.source_transaction_id,
-      kilo_user_id: credit_transactions.kilo_user_id,
-      organization_id: credit_transactions.organization_id,
+      ...getTableColumns(credit_transactions),
+      outstanding_microdollars: sql<number>`greatest(
+        0,
+        -${credit_transactions.amount_microdollars}
+        - ${credit_transactions.retired_microdollars}
+        - coalesce((
+          select sum("refund_allocation"."retired_microdollars" + "refund_allocation"."consumed_microdollars")
+          from "credit_transactions" as "refund_allocation"
+          where "refund_allocation"."credit_category" = 'refund_debt_absorbed:' || ${credit_transactions.id}::text
+            and ${correlatedOwnerCondition('refund_allocation')}
+        ), 0)
+      )`.mapWith(Number),
     })
     .from(credit_transactions)
     .where(
       and(
         scope,
         isNotNull(credit_transactions.refund_principal_microdollars),
-        sql`${credit_transactions.refund_principal_microdollars} > 0`,
-        inArray(credit_transactions.source_transaction_id, refundIds)
+        lte(credit_transactions.refund_principal_microdollars, 0),
+        lte(credit_transactions.amount_microdollars, 0),
+        sql`not exists (
+          select 1
+          from "credit_transactions" as "refund_reversal"
+          where "refund_reversal"."source_transaction_id" = ${credit_transactions.id}
+            and "refund_reversal"."refund_principal_microdollars" is not null
+            and "refund_reversal"."refund_principal_microdollars" > 0
+            and ${correlatedOwnerCondition('refund_reversal')}
+        )`
       )
-    );
-  return { refunds, allocations, reversals };
+    )
+    .orderBy(asc(credit_transactions.created_at), asc(credit_transactions.id));
+  return rows.map(({ outstanding_microdollars, ...refund }) => ({
+    refund,
+    amount: outstanding_microdollars,
+  }));
 }
 
 export function computeOutstandingRefundDebtsByOwner(
@@ -145,8 +164,7 @@ export async function outstandingRefundDebts(
   tx: DrizzleTransaction,
   owner: CreditOwner
 ): Promise<OutstandingRefundDebt[]> {
-  const partition = await loadRefundDebtPartition(tx, ownerCondition(owner));
-  return computeOutstandingRefundDebtsByOwner(partition).get(creditOwnerKey(owner)) ?? [];
+  return loadOutstandingRefundDebts(tx, ownerCondition(owner));
 }
 
 export async function outstandingRefundDebtsForOwners(
@@ -159,29 +177,38 @@ export async function outstandingRefundDebtsForOwners(
     .map(owner => owner.id.toLowerCase());
   const userIds = uniqueOwners.filter(owner => owner.type === 'user').map(owner => owner.id);
 
-  const organizationPartition = await loadRefundDebtPartition(
-    tx,
-    organizationIds.length === 0
-      ? undefined
-      : and(
+  const debtsByOwner = new Map<string, OutstandingRefundDebt[]>();
+  const collect = (debts: OutstandingRefundDebt[]) => {
+    for (const debt of debts) {
+      const key = creditTransactionOwnerKey(debt.refund);
+      const ownerDebts = debtsByOwner.get(key);
+      if (ownerDebts) ownerDebts.push(debt);
+      else debtsByOwner.set(key, [debt]);
+    }
+  };
+  if (organizationIds.length > 0) {
+    collect(
+      await loadOutstandingRefundDebts(
+        tx,
+        and(
           inArray(credit_transactions.organization_id, organizationIds),
           isNotNull(credit_transactions.organization_id)
         )
-  );
-  const userPartition = await loadRefundDebtPartition(
-    tx,
-    userIds.length === 0
-      ? undefined
-      : and(
+      )
+    );
+  }
+  if (userIds.length > 0) {
+    collect(
+      await loadOutstandingRefundDebts(
+        tx,
+        and(
           inArray(credit_transactions.kilo_user_id, userIds),
           isNull(credit_transactions.organization_id)
         )
-  );
-  return computeOutstandingRefundDebtsByOwner({
-    refunds: [...organizationPartition.refunds, ...userPartition.refunds],
-    allocations: [...organizationPartition.allocations, ...userPartition.allocations],
-    reversals: [...organizationPartition.reversals, ...userPartition.reversals],
-  });
+      )
+    );
+  }
+  return debtsByOwner;
 }
 
 export async function recordRefundDebtRepayment(
@@ -213,10 +240,12 @@ export async function recordRefundDebtRepayment(
     .where(eq(credit_transactions.id, params.transactionId))
     .limit(1);
   if (!grant) throw new Error('Refund debt repayment grant not found');
+  const rows = [];
   for (const debt of debts) {
+    if (repayment <= 0) break;
     const amount = Math.min(repayment, debt.amount);
     if (amount <= 0) continue;
-    await tx.insert(credit_transactions).values({
+    rows.push({
       kilo_user_id: grant.kilo_user_id,
       organization_id: grant.organization_id,
       source_transaction_id: grant.id,
@@ -233,4 +262,5 @@ export async function recordRefundDebtRepayment(
     });
     repayment -= amount;
   }
+  if (rows.length > 0) await tx.insert(credit_transactions).values(rows);
 }

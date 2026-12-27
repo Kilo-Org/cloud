@@ -12,15 +12,108 @@ vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 
 const targetPattern = '[target.test]:2222';
 
-it('imports every key algorithm a host stores instead of treating the second as a conflict', () => {
+it('imports every key algorithm for a newly added host and skips other known host patterns', () => {
   const source = createSshTestDatabase();
-  const ed25519 = {
-    hostPattern: targetPattern,
-    keyAlgorithm: 'ssh-ed25519',
-    publicKeyBase64: 'ed25519-fixture',
-    fingerprintSha256: 'SHA256:host',
-  };
-  trustHostKey(source, ed25519, 103);
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    100
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'ed25519-fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    103
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-rsa',
+      publicKeyBase64: 'rsa-fixture',
+      fingerprintSha256: 'SHA256:host-rsa',
+    },
+    106
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: 'unrelated.test',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'unrelated-fixture',
+      fingerprintSha256: 'SHA256:unrelated',
+    },
+    107
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const empty = mergeSshBackup(destination, backup);
+  expect(empty.additions.knownHosts.map(row => row.keyAlgorithm)).toEqual([
+    'ssh-ed25519',
+    'ssh-rsa',
+  ]);
+  expect(empty.conflicts).toEqual([{ collection: 'knownHosts', label: 'unrelated.test' }]);
+  expect(listKnownHosts(destination).map(row => row.keyAlgorithm)).toEqual([
+    'ssh-ed25519',
+    'ssh-rsa',
+  ]);
+
+  const existingDestination = createSshTestDatabase();
+  createHost(
+    existingDestination,
+    {
+      label: 'existing',
+      hostname: 'target.test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    200
+  );
+  const existingPatternPlan = mergeSshBackup(existingDestination, backup);
+  expect(existingPatternPlan.additions.hosts.map(host => host.label)).toEqual(['target']);
+  expect(existingPatternPlan.additions.knownHosts).toEqual([]);
+  expect(existingPatternPlan.conflicts).toEqual([
+    { collection: 'knownHosts', label: targetPattern },
+    { collection: 'knownHosts', label: 'unrelated.test' },
+  ]);
+  expect(listKnownHosts(existingDestination)).toEqual([]);
+});
+
+it('leaves already trusted known host patterns untouched for newly added hosts', () => {
+  const source = createSshTestDatabase();
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    100
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'ed25519-fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    103
+  );
   trustHostKey(
     source,
     {
@@ -33,18 +126,75 @@ it('imports every key algorithm a host stores instead of treating the second as 
   );
   const backup = readSshBackup(source);
 
-  const empty = mergeSshBackup(createSshTestDatabase(), backup);
-  expect(empty.additions.knownHosts.map(row => row.keyAlgorithm)).toEqual([
-    'ssh-ed25519',
-    'ssh-rsa',
-  ]);
-  expect(empty.conflicts).toEqual([]);
+  const destination = createSshTestDatabase();
+  trustHostKey(
+    destination,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-rsa',
+      publicKeyBase64: 'existing-rsa-fixture',
+      fingerprintSha256: 'SHA256:existing',
+    },
+    50
+  );
+  const existingTrust = listKnownHosts(destination);
 
-  const partial = createSshTestDatabase();
-  trustHostKey(partial, ed25519, 103);
-  const partialPlan = mergeSshBackup(partial, backup);
-  expect(partialPlan.additions.knownHosts.map(row => row.keyAlgorithm)).toEqual(['ssh-rsa']);
-  expect(listKnownHosts(partial).map(row => row.keyAlgorithm)).toEqual(['ssh-ed25519', 'ssh-rsa']);
+  const plan = mergeSshBackup(destination, backup);
+
+  expect(plan.additions.hosts.map(host => host.label)).toEqual(['target']);
+  expect(plan.additions.knownHosts).toEqual([]);
+  expect(plan.conflicts).toEqual([{ collection: 'knownHosts', label: targetPattern }]);
+  expect(listKnownHosts(destination)).toEqual(existingTrust);
+});
+
+it('matches host patterns without regard to letter case', () => {
+  const source = createSshTestDatabase();
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'Target.Test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    100
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: '[target.test]:2222',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'ed25519-fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    103
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const plan = mergeSshBackup(destination, backup);
+  expect(plan.additions.knownHosts.map(row => row.hostPattern)).toEqual(['[target.test]:2222']);
+  expect(listKnownHosts(destination).map(row => row.hostPattern)).toEqual(['[target.test]:2222']);
+
+  const matched = createSshTestDatabase();
+  trustHostKey(
+    matched,
+    {
+      hostPattern: '[TARGET.TEST]:2222',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'existing-fixture',
+      fingerprintSha256: 'SHA256:existing',
+    },
+    50
+  );
+  const existingTrust = listKnownHosts(matched);
+  const matchedPlan = mergeSshBackup(matched, backup);
+  expect(matchedPlan.additions.knownHosts).toEqual([]);
+  expect(matchedPlan.conflicts).toEqual([
+    { collection: 'knownHosts', label: '[target.test]:2222' },
+  ]);
+  expect(listKnownHosts(matched)).toEqual(existingTrust);
 });
 
 it('keeps hosts that share a label but not a machine apart with their own snippets', () => {
@@ -76,7 +226,7 @@ it('keeps hosts that share a label but not a machine apart with their own snippe
   );
 });
 
-it('attaches a skipped host children to the host with the same identity', () => {
+it('does not attach a skipped host children to the host with the same identity', () => {
   const source = createSshTestDatabase();
   const target = createHost(
     source,
@@ -121,15 +271,19 @@ it('attaches a skipped host children to the host with the same identity', () => 
   const plan = mergeSshBackup(destination, readSshBackup(source));
 
   expect(plan.conflicts).toContainEqual({ collection: 'hosts', label: 'target' });
+  expect(plan.conflicts).toContainEqual({ collection: 'snippets', label: 'local' });
+  expect(plan.conflicts).toContainEqual({ collection: 'forwards', label: 'web' });
   expect(plan.additions.hosts).toEqual([]);
-  expect(listSnippets(destination).find(snippet => snippet.label === 'local')?.hostId).toBe(
-    sameMachine.id
+  expect(plan.additions.snippets).toEqual([]);
+  expect(plan.additions.forwards).toEqual([]);
+  expect(listSnippets(destination).find(snippet => snippet.label === 'local')).toBeUndefined();
+  expect(listForwards(destination).find(forward => forward.label === 'web')).toBeUndefined();
+  expect(listSnippets(destination).filter(snippet => snippet.hostId === sameMachine.id)).toEqual(
+    []
   );
-  expect(listForwards(destination).find(forward => forward.label === 'web')?.hostId).toBe(
-    sameMachine.id
+  expect(listForwards(destination).filter(forward => forward.hostId === sameMachine.id)).toEqual(
+    []
   );
-  expect(listForwards(destination).find(forward => forward.label === 'web')?.hostId).not.toBe(
-    decoy.id
-  );
+  expect(listForwards(destination).filter(forward => forward.hostId === decoy.id)).toEqual([]);
   expect(listHosts(destination)).toHaveLength(2);
 });

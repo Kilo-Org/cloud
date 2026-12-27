@@ -6,6 +6,7 @@ import {
   KILO_AUTO_MODEL_PREFIX,
   KILOCODE_KILO_PROVIDER_PREFIX,
   KILOCLAW_KILO_PROVIDER_PREFIX,
+  LATEST_ALIAS_PREFIX,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
   RESERVED_USER_CUSTOM_ROUTER_SLUG,
@@ -29,6 +30,10 @@ describe('canonical model namespace prefixes', () => {
       KILO_AUTO_MODEL_NAMESPACE_PREFIX,
       KILOCLAW_KILO_PROVIDER_PREFIX,
     ]);
+  });
+
+  it('pins the canonical latest-alias prefix', () => {
+    expect(LATEST_ALIAS_PREFIX).toBe('~');
   });
 });
 

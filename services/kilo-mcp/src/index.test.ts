@@ -3805,6 +3805,11 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
         false
       )
     ).toBeNull();
+    for (const path of ['models.list', 'models.preferred', 'models.providerNames']) {
+      expect(resolveUtsStepUpScope(path, undefined, orgReadAuth, true)).toBe(
+        'kilo-mcp:catalog.invoke'
+      );
+    }
     expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth, true)).toBeNull();
     expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth, true)).toBeNull();
   });

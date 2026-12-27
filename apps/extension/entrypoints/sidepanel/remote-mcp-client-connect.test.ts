@@ -869,7 +869,15 @@ describe('remote MCP server connection', () => {
     endpoint(ipv6('100', '', '1')),
     endpoint(ipv6('2001', '', '1')),
     endpoint(ipv6('2001', '2', '', '1')),
+    endpoint(ipv6('2001', '10', '', '1')),
+    endpoint(ipv6('2001', '20', '', '1')),
+    endpoint(ipv6('2001', '100', '', '1')),
     endpoint(ipv6('2001', 'db8', '', '1')),
+    endpoint(ipv6('3fff', '', '1')),
+    endpoint(ipv6('4000', '', '1')),
+    endpoint(dotted(192, 31, 196, 1)),
+    endpoint(dotted(192, 52, 193, 1)),
+    endpoint(dotted(192, 175, 48, 1)),
     endpoint(PRIVATE_V4),
     endpoint(METADATA_V4),
     endpoint(LOOPBACK_HOST),
@@ -908,10 +916,20 @@ describe('remote MCP server connection', () => {
       ipv6('100', '', '1'),
       ipv6('2001', '', '1'),
       ipv6('2001', '2', '', '1'),
+      ipv6('2001', '10', '', '1'),
+      ipv6('2001', '20', '', '1'),
+      ipv6('2001', '100', '', '1'),
       ipv6('2001', 'db8', '', '1'),
+      ipv6('3fff', '', '1'),
+      ipv6('4000', '', '1'),
+      dotted(192, 31, 196, 1),
+      dotted(192, 52, 193, 1),
+      dotted(192, 175, 48, 1),
       ipv6('fc00', '', '1'),
       ipv6('fe80', '', '1'),
       ipv6('ff02', '', '1'),
+      `${ipv6('2606', '4700', '4700', '1111', '0', '0', '0', '0')}::`,
+      ipv6('2606', '4700', '4700', '', '1000.0.1.1'),
       LOCAL_SUFFIX_HOST,
       RESERVED_TLD_HOST,
       `${LOOPBACK_HOST}.`,
@@ -925,6 +943,7 @@ describe('remote MCP server connection', () => {
     expect(isNonPublicHostname(`mcp.${HOME_ARPA_HOST}.example.com`)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V4)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V6)).toBe(false);
+    expect(isNonPublicHostname(ipv6('2606', '4700', '4700', '', PUBLIC_V4))).toBe(false);
   });
 
   it('says the sign-in did not complete when the browser flow is closed', async () => {

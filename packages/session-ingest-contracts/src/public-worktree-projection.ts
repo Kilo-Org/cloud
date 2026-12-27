@@ -5,8 +5,12 @@ import {
   WORKTREE_ID_PREFIX_PATTERN,
 } from './cloud-agent-ids';
 
+const WORKSPACE_NAME_PATTERN = /workspace/i;
+
 const KNOWN_PATH_ROOT_PATTERN = new RegExp(
-  String.raw`^\/workspace\/(?:(?:[^/]+\/){1,2}` +
+  String.raw`^\/` +
+    WORKSPACE_NAME_PATTERN.source +
+    String.raw`\/(?:(?:[^/]+\/){1,2}` +
     CLOUD_AGENT_WORKSPACE_KIND_PATTERN +
     String.raw`\/` +
     CLOUD_AGENT_PATH_ID_PREFIX_PATTERN +
@@ -25,11 +29,15 @@ export function projectKnownCloudAgentPath(
 }
 
 const PRIVATE_WORKTREE_DIRECTORY_PATTERN = new RegExp(
-  String.raw`^\/(?!workspace\/app\/).*\/worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}$`,
+  String.raw`^\/(?!` +
+    WORKSPACE_NAME_PATTERN.source +
+    String.raw`\/app\/).*\/worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}$`,
   'i'
 );
 const PRIVATE_CLOUD_AGENT_DIRECTORY_PATTERN = new RegExp(
-  String.raw`^\/workspace\/(?!app\/)(?:(?!\.\.?\/)[^/]+\/){1,2}(?:sessions\/(?!\.\.?$)[A-Za-z0-9._-]+|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}(?!\.\.?$)[A-Za-z0-9._-]+)$`,
+  String.raw`^\/` +
+    WORKSPACE_NAME_PATTERN.source +
+    String.raw`\/(?!app\/)(?:(?!\.\.?\/)[^/]+\/){1,2}(?:sessions\/(?!\.\.?$)[A-Za-z0-9._-]+|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}(?!\.\.?$)[A-Za-z0-9._-]+)$`,
   'i'
 );
 const WORKTREE_MARKER_PATTERN = new RegExp(
@@ -42,10 +50,52 @@ const BOTH_MARKERS_PATTERN = new RegExp(
   'i'
 );
 
-const WORKTREE_NAME_PATTERN = /worktree_/i;
+const WORKTREE_NAME_PATTERN = new RegExp(WORKTREE_ID_PREFIX_PATTERN, 'i');
 const SESSION_NAME_PATTERN = /sessions/i;
-const BOTH_NAMES_PATTERN = /worktree_|sessions/i;
-const WORKSPACE_NAME_PATTERN = /workspace/i;
+const BOTH_NAMES_PATTERN = new RegExp(
+  `${WORKTREE_NAME_PATTERN.source}|${SESSION_NAME_PATTERN.source}`,
+  'i'
+);
+export const WORKSPACE_ROOT_SEPARATOR_SOURCE = String.raw`(?:\\?\/|\\u002f|%2f)`;
+const WORKSPACE_ROOT_START_PATTERN = new RegExp(
+  `${WORKSPACE_ROOT_SEPARATOR_SOURCE}${WORKSPACE_NAME_PATTERN.source}${WORKSPACE_ROOT_SEPARATOR_SOURCE}`,
+  'gi'
+);
+const WORKSPACE_ROOT_PREFIX_PATTERN = new RegExp(
+  String.raw`^\/${WORKSPACE_NAME_PATTERN.source}\/`,
+  'i'
+);
+const POTENTIAL_WORKSPACE_MARKER_PATTERN = new RegExp(
+  `${WORKSPACE_NAME_PATTERN.source}|${BOTH_NAMES_PATTERN.source}|%`,
+  'i'
+);
+
+/**
+ * Scans raw JSON text for private workspace root starts across plain, JSON-escaped,
+ * unicode-escaped, and percent-encoded separators.
+ */
+export function scanRawWorkspaceRootStarts(
+  text: string,
+  visit: (start: number, end: number) => void
+): void {
+  WORKSPACE_ROOT_START_PATTERN.lastIndex = 0;
+  let match = WORKSPACE_ROOT_START_PATTERN.exec(text);
+  while (match !== null) {
+    visit(match.index, match.index + match[0].length);
+    match = WORKSPACE_ROOT_START_PATTERN.exec(text);
+  }
+  WORKSPACE_ROOT_START_PATTERN.lastIndex = 0;
+}
+
+/** Conservative check for text that may name a private workspace marker. */
+export function hasPotentialPrivateWorkspaceMarker(text: string): boolean {
+  return POTENTIAL_WORKSPACE_MARKER_PATTERN.test(text);
+}
+
+/** Whether a directory is rooted under `/workspace/`. */
+export function isWorkspaceRootDirectory(directory: string): boolean {
+  return WORKSPACE_ROOT_PREFIX_PATTERN.test(directory);
+}
 // Unified, strictly O(1)-bounded left boundary for embedded Cloud Agent roots
 // (both UUID and non-UUID). Accepts prose/punctuation/diff/mention delimiters,
 // non-ASCII/box-drawing characters, ANSI SGR escapes, git diff `a/`/`b/` prefixes,
@@ -72,7 +122,11 @@ const EMBEDDED_LEFT_BOUNDARY =
   '`' +
   String.raw`<>&?#=,;:(\[{|*+\-@])\/|(?:^|[\s"'])[ab]|(?:^|[\s"'])--?[A-Za-z][A-Za-z0-9_-]{0,15}|\$[A-Za-z_][A-Za-z0-9_]{0,31}|\x1b\[[0-9;]*m|file:\/\/[A-Za-z0-9._-]{0,64}|vscode:\/\/file|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?\/@fs|\/\/)`;
 const EMBEDDED_WORKSPACE_SEGMENTS =
-  String.raw`\/workspace\/(?!app\/)(?:(?!\.\.?\/)[^/\s"'` + '`' + String.raw`<>&?#\\]+\/){1,2}`;
+  String.raw`\/` +
+  WORKSPACE_NAME_PATTERN.source +
+  String.raw`\/(?!app\/)(?:(?!\.\.?\/)[^/\s"'` +
+  '`' +
+  String.raw`<>&?#\\]+\/){1,2}`;
 // Match internal dots without consuming trailing sentence punctuation.
 const EMBEDDED_ID_TAIL = String.raw`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`;
 const EMBEDDED_MINTED_UUID_BRANCH =
@@ -166,7 +220,10 @@ function hasPrivateMarker(text: string, pattern: RegExp): boolean {
   return text.includes('%') && pattern.test(safeDecodePercent(text));
 }
 
-const RAW_SUFFIX_PATTERN = /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i;
+const RAW_SUFFIX_PATTERN = new RegExp(
+  `(?:${WORKTREE_ID_PREFIX_PATTERN}[A-Za-z0-9._-]+|sessions\\/[A-Za-z0-9._-]+)((?:\\/[^/]*)*)$`,
+  'i'
+);
 const UNSAFE_RAW_SUFFIX_PATTERN = /(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i;
 
 function replacePathToken(

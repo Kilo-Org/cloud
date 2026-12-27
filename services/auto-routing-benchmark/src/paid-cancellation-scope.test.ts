@@ -56,6 +56,28 @@ describe('cancellation intent scoping (production migrations and real SQLite)', 
     expect(new Set([...first, ...second].map(intent => intent.case_id)).size).toBe(40);
   });
 
+  it('lists pending intents by available_at and then created_at', async () => {
+    sqlite.prepare('DELETE FROM paid_benchmark_cancellations').run();
+    const insert = sqlite.prepare(
+      `INSERT INTO paid_benchmark_cancellations (engine_identity, model, variant, rep, case_id,
+        generation, executor_run_id, executor_token, status, attempts, available_at,
+        created_at, updated_at)
+      VALUES ('engine', 'vendor/model', '', 0, ?, 1, ?, 'token-run', 'pending', 0, ?, ?, ?)`
+    );
+    insert.run('earliest', RUN, NOW - 10_000, NOW - 50, NOW - 50);
+    insert.run('tie-newer', RUN, NOW - 5_000, NOW - 1_000, NOW - 1_000);
+    insert.run('tie-older', RUN, NOW - 5_000, NOW - 2_000, NOW - 2_000);
+    insert.run('later', RUN, NOW - 1_000, NOW - 9_000, NOW - 9_000);
+
+    const intents = await listPendingPaidCancellations(db, NOW, 10);
+    expect(intents.map(intent => intent.case_id)).toEqual([
+      'earliest',
+      'tie-older',
+      'tie-newer',
+      'later',
+    ]);
+  });
+
   it('excludes intents that predate the cancel pass', async () => {
     const intents = await listPendingPaidCancellations(db, NOW, 100, {
       executorRunId: RUN,

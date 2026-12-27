@@ -36,6 +36,7 @@ jest.mock('./util/admin-auth', () => ({
 
 import type { HonoContext } from './ai-attribution.worker';
 import {
+  ATTRIBUTION_STATUSES,
   AttributionsTrackRequestBody,
   MAX_TRACK_BODY_BYTES,
   MAX_TRACK_LINE_ENTRIES,
@@ -64,6 +65,15 @@ describe('AttributionsTrackRequestBody', () => {
       branch: 'main',
       file_path: 'src/index.ts',
     });
+  });
+
+  it('accepts every canonical attribution status and rejects any other', () => {
+    for (const status of ATTRIBUTION_STATUSES) {
+      expect(AttributionsTrackRequestBody.parse({ ...validPayload(), status }).status).toBe(status);
+    }
+    expect(() =>
+      AttributionsTrackRequestBody.parse({ ...validPayload(), status: 'pending' })
+    ).toThrow();
   });
 
   it('accepts nested relative file paths and a nullable task_id', () => {

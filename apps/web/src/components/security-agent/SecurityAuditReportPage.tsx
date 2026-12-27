@@ -48,12 +48,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   SECURITY_SEVERITIES,
+  SecurityAuditLogAction,
   isSecurityFindingDbStatus,
   isSecuritySeverity,
   type SecurityFindingStatus,
   type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
-import { getQueryErrorCode } from '@/lib/trpc/query-error';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -125,7 +126,7 @@ type AuditReportControlsAction =
     };
 
 const SEVERITY_ORDER = SECURITY_SEVERITIES;
-const FINDING_SUPERSEDED_ACTION = 'security.finding.superseded';
+const FINDING_SUPERSEDED_ACTION = SecurityAuditLogAction.FindingSuperseded;
 const MAX_AUDIT_REPORT_DAYS = 90;
 const MAX_AUDIT_REPORT_RANGE_NIGHTS = MAX_AUDIT_REPORT_DAYS - 1;
 const ALL_AUDIT_REPORT_FILTERS: AuditReportFilters = {
@@ -212,7 +213,7 @@ export function isAuditReportPermissionError(error: unknown): boolean {
 }
 
 export function shouldRetryAuditReportQuery(failureCount: number, error: unknown): boolean {
-  return !isAuditReportPermissionError(error) && failureCount < 3;
+  return isRetryableQueryError(error) && failureCount < 3;
 }
 
 export function createAuditReportControlsState({
@@ -1088,35 +1089,35 @@ function getSlaTone(status: SecurityFindingAuditSection['sla']['status']): Tone 
 
 function getEventPresentation(event: SecurityAgentAuditReportEvent): EventPresentation {
   switch (event.action) {
-    case 'security.finding.severity_changed':
+    case SecurityAuditLogAction.FindingSeverityChanged:
       return { icon: TriangleAlert, tone: 'warning' };
-    case 'security.finding.status_change':
+    case SecurityAuditLogAction.FindingStatusChange:
       return event.afterState?.status === 'fixed'
         ? { icon: CheckCircle2, tone: 'success' }
         : { icon: XCircle, tone: 'neutral' };
-    case 'security.finding.dismissed':
-    case 'security.finding.auto_dismissed':
+    case SecurityAuditLogAction.FindingDismissed:
+    case SecurityAuditLogAction.FindingAutoDismissed:
       return { icon: XCircle, tone: 'neutral' };
-    case 'security.finding.superseded':
+    case SecurityAuditLogAction.FindingSuperseded:
       return { icon: GitMerge, tone: 'neutral' };
-    case 'security.finding.analysis_completed':
+    case SecurityAuditLogAction.FindingAnalysisCompleted:
       if (event.afterState?.is_exploitable === true) return { icon: Brain, tone: 'destructive' };
       if (event.afterState?.is_exploitable === false) return { icon: Brain, tone: 'success' };
       return { icon: Brain, tone: 'warning' };
-    case 'security.finding.analysis_failed':
-    case 'security.remediation.failed':
+    case SecurityAuditLogAction.FindingAnalysisFailed:
+    case SecurityAuditLogAction.RemediationFailed:
       return { icon: XCircle, tone: 'destructive' };
-    case 'security.remediation.queued':
+    case SecurityAuditLogAction.RemediationQueued:
       return { icon: event.actor.type === 'user' ? UserRound : Activity, tone: 'neutral' };
-    case 'security.remediation.pr_opened':
+    case SecurityAuditLogAction.RemediationPrOpened:
       return { icon: GitPullRequest, tone: 'success' };
-    case 'security.remediation.blocked':
+    case SecurityAuditLogAction.RemediationBlocked:
       return { icon: TriangleAlert, tone: 'warning' };
-    case 'security.remediation.no_changes_needed':
+    case SecurityAuditLogAction.RemediationNoChangesNeeded:
       return { icon: ShieldCheck, tone: 'success' };
-    case 'security.remediation.cancelled':
+    case SecurityAuditLogAction.RemediationCancelled:
       return { icon: XCircle, tone: 'neutral' };
-    case 'security.finding.deleted':
+    case SecurityAuditLogAction.FindingDeleted:
       return { icon: Trash2, tone: 'neutral' };
     default:
       return { icon: Activity, tone: 'neutral' };
@@ -1160,30 +1161,30 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
   const metadata = event.metadata ?? {};
 
   switch (event.action) {
-    case 'security.finding.created':
+    case SecurityAuditLogAction.FindingCreated:
       return presentEventDetails([
         eventDetail('Severity', after.severity, 'severity'),
         eventDetail('State', after.status, 'status'),
         eventDetail('Dependabot alert', metadata.source_alert_number, 'source_alert_number'),
       ]);
-    case 'security.finding.severity_changed':
+    case SecurityAuditLogAction.FindingSeverityChanged:
       return presentEventDetails([
         eventDetail('Severity', after.severity, 'severity', before.severity),
       ]);
-    case 'security.finding.status_change':
+    case SecurityAuditLogAction.FindingStatusChange:
       return presentEventDetails([
         eventDetail('State', after.status, 'status', before.status),
         eventDetail('Reason', after.reason_code, 'reason_code'),
         eventDetail('Fixed', after.fixed_at, 'fixed_at'),
       ]);
-    case 'security.finding.dismissed':
-    case 'security.finding.auto_dismissed':
-    case 'security.finding.superseded':
+    case SecurityAuditLogAction.FindingDismissed:
+    case SecurityAuditLogAction.FindingAutoDismissed:
+    case SecurityAuditLogAction.FindingSuperseded:
       return presentEventDetails([
         eventDetail('State', after.status, 'status', before.status),
         eventDetail('Reason', after.reason_code ?? metadata.reason_code, 'reason_code'),
       ]);
-    case 'security.finding.analysis_completed': {
+    case SecurityAuditLogAction.FindingAnalysisCompleted: {
       const structuredExtractionStatus = after.structured_extraction_status;
       const structuredExtractionFailed = structuredExtractionStatus === 'failed';
       return presentEventDetails([
@@ -1202,14 +1203,14 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
         ),
       ]);
     }
-    case 'security.finding.analysis_failed':
+    case SecurityAuditLogAction.FindingAnalysisFailed:
       return presentEventDetails([eventDetail('Reason', metadata.failure_code, 'failure_code')]);
-    case 'security.remediation.queued':
+    case SecurityAuditLogAction.RemediationQueued:
       return presentEventDetails([
         eventDetail('Attempt', after.attempt_number, 'attempt_number'),
         eventDetail('Requested', metadata.origin, 'origin'),
       ]);
-    case 'security.remediation.pr_opened': {
+    case SecurityAuditLogAction.RemediationPrOpened: {
       const pullRequest = eventDetail('Pull request', after.pr_number, 'pr_number');
       if (pullRequest && typeof metadata.pr_url === 'string' && isSafeHttpUrl(metadata.pr_url)) {
         pullRequest.href = metadata.pr_url;
@@ -1220,11 +1221,11 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
         eventDetail('Validation checks', metadata.validation_count, 'validation_count'),
       ]);
     }
-    case 'security.remediation.failed':
+    case SecurityAuditLogAction.RemediationFailed:
       return presentEventDetails([
         eventDetail('Reason', after.failure_code ?? metadata.failure_code, 'failure_code'),
       ]);
-    case 'security.remediation.blocked':
+    case SecurityAuditLogAction.RemediationBlocked:
       return presentEventDetails([
         eventDetail(
           'Reason',
@@ -1232,7 +1233,7 @@ export function getAuditEventDetails(event: SecurityAgentAuditReportEvent): Audi
           'blocked_reason_code'
         ),
       ]);
-    case 'security.finding.deleted':
+    case SecurityAuditLogAction.FindingDeleted:
       return presentEventDetails([eventDetail('Previous state', before.status, 'status')]);
     default:
       return [];

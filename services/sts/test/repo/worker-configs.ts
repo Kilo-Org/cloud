@@ -7,6 +7,8 @@ import {
   CREDENTIAL_ISSUANCE_QUEUES,
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
+  STS_SCOPE_WORKLOADS,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
   auditDeadLetterQueue,
   isAuditDeadLetterQueue,
   isAuditQueueName,
@@ -765,9 +767,12 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
 
 type BindingCallersByEntrypoint = Readonly<Record<string, readonly string[]>>;
 
+const WEBHOOK_RUNTIME_ADMISSION_WORKLOADS =
+  STS_SCOPE_WORKLOADS[STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope];
+
 const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint>> = {
   'cloudflare-webhook-agent-ingest': {
-    WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
+    WebhookRuntimeAdmission: WEBHOOK_RUNTIME_ADMISSION_WORKLOADS,
   },
   'security-auto-analysis': { '': ['cloud-agent-next'] },
   'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
@@ -785,20 +790,13 @@ type BindingEdge = {
 };
 
 const BINDING_EDGES: readonly BindingEdge[] = [
-  {
-    caller: 'cloud-agent-next',
+  ...WEBHOOK_RUNTIME_ADMISSION_WORKLOADS.map((caller): BindingEdge => ({
+    caller,
     binding: 'WEBHOOK_RUNTIME_ADMISSION',
     service: 'cloudflare-webhook-agent-ingest',
     entrypoint: 'WebhookRuntimeAdmission',
     envs: [null],
-  },
-  {
-    caller: 'uts',
-    binding: 'WEBHOOK_RUNTIME_ADMISSION',
-    service: 'cloudflare-webhook-agent-ingest',
-    entrypoint: 'WebhookRuntimeAdmission',
-    envs: [null],
-  },
+  })),
   {
     caller: 'cloud-agent-next',
     binding: 'SECURITY_AUTO_ANALYSIS',

@@ -5023,7 +5023,10 @@
       "myUsageNotice": "W ap wè Itilizasyon mwen nan {{organization}}.",
       "thisOrganization": "òganizasyon sa a",
       "viewOrgWide": "Wè itilizasyon pou tout òganizasyon an"
-    }
+    },
+    "topProjects": "Pwojè ki pi itilize",
+    "topUsers": "Itilizatè ki pi itilize",
+    "unattributed": "Pa atribiye"
   },
   "integrations": {
     "title": "Entegrasyon",

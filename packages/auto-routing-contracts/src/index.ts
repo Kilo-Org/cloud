@@ -81,6 +81,11 @@ export {
 } from './preview-comparisons';
 
 export { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
+export {
+  classifierPromptPrefix,
+  SYSTEM_PROMPT_PREFIX_MAX_LENGTH,
+  USER_PROMPT_PREFIX_MAX_LENGTH,
+} from './classifier/prompt-prefix';
 
 // Shares the gateway's client header value cap so routing and gateway cannot drift.
 export const MAX_PARENT_SESSION_ID_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
@@ -374,6 +379,11 @@ export type ClassifyOnlyResponse = z.infer<typeof ClassifyOnlyResponseSchema>;
 export const AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH = '/admin/classifier-model';
 export const AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH = '/admin/routing-mode';
 export const AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH = '/admin/classifier-analytics';
+
+/** Internal auto-routing route paths shared by the gateway client, router, and auth guard. */
+export const AUTO_ROUTING_DECIDE_PATH = '/decide';
+export const AUTO_ROUTING_CLASSIFY_PATH = '/classify';
+export const AUTO_ROUTING_PREVIEW_PATH = '/preview';
 
 // model: null clears the admin override (benchmark winner takes effect).
 // regionalModel: the classifier for inference regions that do not serve `model`; null unsets it.

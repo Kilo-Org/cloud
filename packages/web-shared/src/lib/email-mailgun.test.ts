@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 const writeEmailToLocalOutboxMock = jest.fn<Promise<string>, [unknown]>(
   async () => '/repo/dev/logs/emails/message.html'
 );
@@ -88,6 +91,14 @@ const message = {
 };
 
 describe('Mailgun email boundary', () => {
+  it('pins the Mailgun SDK used by the email boundary', () => {
+    const packageJson = JSON.parse(
+      readFileSync(resolve(__dirname, '../../package.json'), 'utf8')
+    ) as { dependencies: Record<string, string> };
+
+    expect(packageJson.dependencies['mailgun.js']).toBe('14.1.2');
+  });
+
   it('defaults production Reply-To to support without changing the sender', async () => {
     restoreEnvironmentVariable('NODE_ENV', 'production');
     process.env.VERCEL_TARGET_ENV = 'production';

@@ -1,4 +1,3 @@
-import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
@@ -18,7 +17,7 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   addAdminAuditMetadata,
@@ -45,6 +44,7 @@ import {
   cancelPendingDeletionRequest,
   enqueueUserDeletionTargets,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
   enqueueHistoricalUserDeletion,
@@ -182,51 +182,47 @@ async function processHistoricalUsers(params: {
   adminUserId: string;
   execute: boolean;
 }): Promise<HistoricalUserResult[]> {
-  // Each user still gets its own isolated transaction; bounded concurrency
-  // keeps submissions off the serial path while read-only previews continue
-  // to use previewHistoricalUserDeletions.
+  // Case variants share a normalized synthetic-email advisory lock, so group
+  // them to run sequentially in input order. Distinct groups still run
+  // concurrently; each user keeps its own isolated transaction.
+  const groups = new Map<string, Array<{ index: number; userId: string }>>();
+  params.userIds.forEach((userId, index) => {
+    const lockKey = normalizeDeletionEmail(`deleted+${userId}@deleted.invalid`);
+    const group = groups.get(lockKey);
+    if (group) {
+      group.push({ index, userId });
+    } else {
+      groups.set(lockKey, [{ index, userId }]);
+    }
+  });
+
+  const results = new Array<HistoricalUserResult>(params.userIds.length);
   const limit = pLimit(HISTORICAL_SUBMIT_CONCURRENCY);
-  return Promise.all(
-    params.userIds.map(userId =>
-      limit(async (): Promise<HistoricalUserResult> => {
-        try {
-          const result = await enqueueHistoricalUserDeletion({
-            userId,
-            adminUserId: params.adminUserId,
-            execute: params.execute,
-          });
-          return { userId, ...result };
-        } catch {
-          return { userId, status: 'failed' };
+  await Promise.all(
+    [...groups.values()].map(group =>
+      limit(async () => {
+        for (const { index, userId } of group) {
+          try {
+            const result = await enqueueHistoricalUserDeletion({
+              userId,
+              adminUserId: params.adminUserId,
+              execute: params.execute,
+            });
+            results[index] = { userId, ...result };
+          } catch {
+            results[index] = { userId, status: 'failed' };
+          }
         }
       })
     )
   );
+  return results;
 }
 
 function statusCounts(results: readonly { status: string }[]): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const { status } of results) counts[status] = (counts[status] ?? 0) + 1;
   return counts;
-}
-
-/**
- * The subject user of each committed deletion request, for its audit row. The
- * requests are already queued, so a failed lookup is reported and the rows
- * fall back to the request ids rather than failing the call.
- */
-async function deletionSubjectUserIds(requestIds: string[]): Promise<Map<string, string | null>> {
-  if (requestIds.length === 0) return new Map();
-  try {
-    const subjects = await db
-      .select({ id: user_deletion_requests.id, userId: user_deletion_requests.user_id })
-      .from(user_deletion_requests)
-      .where(inArray(user_deletion_requests.id, requestIds));
-    return new Map(subjects.map(subject => [subject.id, subject.userId]));
-  } catch (error) {
-    captureException(error, { tags: { operation: 'admin_deletion_audit_subject_lookup' } });
-    return new Map();
-  }
 }
 
 /** One admin row per deletion request the call created, or one summary row when none. */
@@ -454,22 +450,27 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
         targets: input.entries,
         catalogVersion: USER_DELETION_CATALOG_VERSION,
       });
-      const createdIds = results.flatMap(result =>
-        result.status === 'enqueued' ? [result.requestId] : []
-      );
-      const subjectUserIds = await deletionSubjectUserIds(createdIds);
       await recordDeletionRequestsCreated(
         ctx,
-        createdIds.map(requestId => {
-          const userId = subjectUserIds.get(requestId);
-          return {
-            target: userId ? userActionTarget(userId) : { type: 'other' as const, id: requestId },
-            requestId,
-          };
-        }),
+        results.flatMap(result =>
+          result.status === 'enqueued'
+            ? [
+                {
+                  target: result.userId
+                    ? userActionTarget(result.userId)
+                    : { type: 'other' as const, id: result.requestId },
+                  requestId: result.requestId,
+                },
+              ]
+            : []
+        ),
         results
       );
-      return results;
+      return results.map(result =>
+        result.status === 'enqueued'
+          ? { status: result.status, requestId: result.requestId }
+          : result
+      );
     }),
 
   previewHistoricalUsers: adminProcedure

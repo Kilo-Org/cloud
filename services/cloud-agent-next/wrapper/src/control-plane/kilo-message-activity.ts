@@ -1,4 +1,5 @@
 import { isRecord, kiloEventSessionId } from '../../../src/shared/kilo-event.js';
+import { isToolExecutionStatus } from '../../../src/shared/tool-execution-status.js';
 import type { WrapperKiloClient } from '../kilo-api.js';
 import type {
   ActivityMessage,
@@ -7,8 +8,6 @@ import type {
   ActivitySnapshotMessage,
   HarnessActivity,
 } from './harness-activity.js';
-
-const TOOL_STATUSES = new Set(['pending', 'running', 'completed', 'error']);
 
 function messageActivity(sessionId: string, info: unknown): ActivityMessage | undefined {
   if (!isRecord(info) || typeof info.id !== 'string') return;
@@ -38,7 +37,7 @@ function partActivity(sessionId: string, raw: unknown): ActivityPart | undefined
   if (raw.type !== 'tool' || typeof raw.callID !== 'string' || typeof raw.tool !== 'string') return;
   const state = isRecord(raw.state) ? raw.state : {};
   const status = String(state.status);
-  if (!TOOL_STATUSES.has(status)) return;
+  if (!isToolExecutionStatus(status)) return;
   const metadata = isRecord(state.metadata) ? state.metadata : {};
   const input = isRecord(state.input) ? state.input : {};
   // A running tool streams its output in metadata; a completed tool reports it in state.
@@ -49,7 +48,7 @@ function partActivity(sessionId: string, raw: unknown): ActivityPart | undefined
     tool: {
       callId: raw.callID,
       name: raw.tool,
-      status: status as NonNullable<ActivityPart['tool']>['status'],
+      status,
       interactive: raw.tool === 'question' || raw.tool === 'suggest',
       ...(raw.tool === 'task' && typeof metadata.sessionId === 'string'
         ? { childSessionId: metadata.sessionId }

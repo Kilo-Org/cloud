@@ -523,7 +523,7 @@ describe('cli-sessions', () => {
 
     test('counts a missing source as zero bytes', async () => {
       mockSend
-        .mockRejectedValueOnce(new Error('Not Found'))
+        .mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NotFound' }))
         .mockResolvedValueOnce({ ContentLength: 1024 })
         .mockResolvedValueOnce({});
 
@@ -543,7 +543,11 @@ describe('cli-sessions', () => {
 
     test('skips blobs that do not exist (HeadObject throws)', async () => {
       mockSend
-        .mockRejectedValueOnce(new Error('Not Found'))
+        .mockRejectedValueOnce(
+          Object.assign(new Error('missing'), {
+            $metadata: { httpStatusCode: 404 },
+          })
+        )
         .mockResolvedValueOnce({})
         .mockResolvedValueOnce({});
 
@@ -556,6 +560,23 @@ describe('cli-sessions', () => {
       expect(result).toEqual({
         task_metadata_blob_url: 'sessions/dest-session/task_metadata.json',
       });
+    });
+
+    test('propagates non-missing 404 errors such as NoSuchBucket', async () => {
+      const noSuchBucket = Object.assign(new Error('bucket missing'), {
+        name: 'NoSuchBucket',
+        Code: 'NoSuchBucket',
+        $metadata: { httpStatusCode: 404 },
+      });
+      mockSend.mockRejectedValueOnce(noSuchBucket);
+
+      await expect(
+        copyBlobs('source-session', 'sessions', 'dest-session', 'sessions', [
+          'api_conversation_history',
+        ])
+      ).rejects.toBe(noSuchBucket);
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
     });
 
     test('filters out null values from blobsToCopy', async () => {
@@ -578,8 +599,8 @@ describe('cli-sessions', () => {
 
     test('returns empty object when all blobs fail to copy', async () => {
       mockSend
-        .mockRejectedValueOnce(new Error('Not Found'))
-        .mockRejectedValueOnce(new Error('Not Found'));
+        .mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'NoSuchKey' }))
+        .mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NoSuchKey' }));
 
       const result = await copyBlobs('source-session', 'sessions', 'dest-session', 'sessions', [
         'api_conversation_history',
@@ -595,6 +616,20 @@ describe('cli-sessions', () => {
 
       expect(mockSend).not.toHaveBeenCalled();
       expect(result).toEqual({});
+    });
+
+    test('rethrows unexpected HeadObject errors without copying', async () => {
+      mockSend.mockRejectedValueOnce(new Error('Access Denied'));
+
+      await expect(
+        copyBlobs('source-session', 'sessions', 'dest-session', 'sessions', [
+          'api_conversation_history',
+        ])
+      ).rejects.toThrow('Access Denied');
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const command = mockSend.mock.calls[0]?.[0] as { name: string };
+      expect(command.name).toBe('HeadObjectCommand');
     });
   });
 });

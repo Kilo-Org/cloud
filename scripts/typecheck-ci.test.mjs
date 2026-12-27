@@ -24,9 +24,11 @@ import { load } from 'js-yaml';
 
 import {
   DEPENDENCY_INPUTS,
+  GLOBAL,
   LINT_GROUPS,
   lintGroupForWorkspace,
   packageTypecheckGroupsForRepository,
+  selectAffected,
   selectGroups,
 } from './affected-workspaces.mjs';
 import {
@@ -35,6 +37,7 @@ import {
   startPrivatePostgres,
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
+import { evaluateFilters } from './ci/match-path-filters.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -2499,6 +2502,8 @@ const scriptSuiteInputs = [
   'tools/oxlint/anti-slop/rules/no-runtime-typeof.ts',
   'oxlint-plugin-drizzle.js',
   'apps/web/ai-gateway-rewrites.mjs',
+  'apps/web/ai-gateway-rewrites.d.mts',
+  'apps/extension/scripts/resolve-e2e-ports.mjs',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',
@@ -2506,6 +2511,7 @@ const scriptSuiteInputs = [
   'apps/web/src/lib/load-env.ts',
   'apps/web/.env.development.local.example',
   'apps/mobile/src/lib/design-gate/sampler.ts',
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt',
   'services/auto-routing/.dev.vars.example',
   'services/container-usage-meter/.dev.vars.example',
   'services/container-usage-meter/package.json',
@@ -2594,7 +2600,10 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
 
   const scriptJob = ciJobs['test-scripts'];
   const dbJob = ciJobs['test-scripts-db'];
-  assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
+  assert.equal(
+    scriptJob.if,
+    "needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full"
+  );
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
   assert.deepEqual(scriptJob.strategy.matrix.shard, [1, 2], 'the script suite runs two shards');
   assert.equal(scriptJob.strategy['fail-fast'], false);
@@ -2766,6 +2775,71 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       `${webJob}: gated on the shared filter alone`
     );
     assert.doesNotMatch(condition, /test_scripts/, `${webJob}: a script input starts no web job`);
+  }
+});
+
+test('test-scripts runs for every detector global input on pull_request and merge_group', () => {
+  const scriptJob = ciJobs['test-scripts'];
+  const webWorkspace = {
+    name: 'web',
+    dir: 'apps/web',
+    manifest: { dependencies: {}, scripts: { test: 'jest' } },
+  };
+  const samplesByPattern = new Map([
+    [
+      /^(package\.json|\.npmrc|\.pnpmfile\.cjs|\.nvmrc|tsconfig[^/]*\.json)$/.source,
+      ['package.json', '.npmrc', '.pnpmfile.cjs', '.nvmrc', 'tsconfig.json', 'tsconfig.base.json'],
+    ],
+    [/^\.github\/workflows\/ci\.yml$/.source, ['.github/workflows/ci.yml']],
+    [/^\.github\/actions\//.source, ['.github/actions/custom/action.yml']],
+    [
+      /^scripts\/(affected-workspaces\.mjs|changed-dependencies\.mjs|build-key-inputs\.mjs|ttsc-plugin-key\.mjs)$/
+        .source,
+      [
+        'scripts/affected-workspaces.mjs',
+        'scripts/changed-dependencies.mjs',
+        'scripts/build-key-inputs.mjs',
+        'scripts/ttsc-plugin-key.mjs',
+      ],
+    ],
+  ]);
+  const globalSources = new Set(GLOBAL.map(pattern => pattern.source));
+  for (const source of samplesByPattern.keys()) {
+    assert.ok(
+      globalSources.has(source),
+      `global sample group must name a GLOBAL pattern: ${source}`
+    );
+  }
+  const check = (file, eventName) => {
+    const affected = selectAffected({
+      items: [webWorkspace],
+      changedFiles: [file],
+      dependencyDirs: [],
+      references: [],
+    });
+    assert.equal(affected.full, true, `${file} must make the detector full`);
+    const filters = evaluateFilters({ changedFiles: [file], baseValid: true, eventName });
+    const context = ciJobContext({
+      event: eventName,
+      needsChanges: { test_scripts: filters.test_scripts, affected: JSON.stringify(affected) },
+    });
+    assert.equal(
+      evaluateStepCondition(scriptJob.if, context),
+      true,
+      `${file} (${eventName}) must start test-scripts`
+    );
+  };
+  for (const eventName of ['pull_request', 'merge_group']) {
+    for (const pattern of GLOBAL) {
+      const samples = samplesByPattern.get(pattern.source);
+      assert.ok(samples?.length, `GLOBAL pattern ${pattern} needs at least one sample path`);
+      for (const file of samples) {
+        assert.equal(pattern.test(file), true, `${pattern} must match its sample ${file}`);
+        check(file, eventName);
+      }
+    }
+    // An unattributable root path also makes the detector full.
+    check('unknown/file.ts', eventName);
   }
 });
 
@@ -4699,115 +4773,251 @@ test('trpc mounts only for selected misses', t => {
   const rows = [
     {
       label: 'neither check selected',
-      typecheckSelected: false,
-      lintSelected: false,
+      typecheckGroups: [],
+      lintGroups: [],
       typecheckCache: 'miss',
       lintCache: 'miss',
       expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'typecheck selected and hit',
-      typecheckSelected: true,
-      lintSelected: false,
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
       typecheckCache: 'hit',
       lintCache: 'miss',
       expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'typecheck selected and miss',
-      typecheckSelected: true,
-      lintSelected: false,
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
       typecheckCache: 'miss',
       lintCache: 'miss',
       expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'typecheck selected with cache-hit false',
-      typecheckSelected: true,
-      lintSelected: false,
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
       typecheckCache: 'false',
       lintCache: 'miss',
       expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'typecheck selected but cache-hit output missing',
-      typecheckSelected: true,
-      lintSelected: false,
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
       typecheckCache: 'missing',
       lintCache: 'miss',
       expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'lint selected and hit',
-      typecheckSelected: false,
-      lintSelected: true,
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
       typecheckCache: 'miss',
       lintCache: 'hit',
       expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'lint selected and miss',
-      typecheckSelected: false,
-      lintSelected: true,
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
       typecheckCache: 'miss',
       lintCache: 'miss',
       expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'lint selected with cache-hit false',
-      typecheckSelected: false,
-      lintSelected: true,
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
       typecheckCache: 'miss',
       lintCache: 'false',
       expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'lint selected but cache-hit output missing',
-      typecheckSelected: false,
-      lintSelected: true,
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
       typecheckCache: 'miss',
       lintCache: 'missing',
       expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'both selected and hit',
-      typecheckSelected: true,
-      lintSelected: true,
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
       typecheckCache: 'hit',
       lintCache: 'hit',
       expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'both selected, typecheck miss and lint hit',
-      typecheckSelected: true,
-      lintSelected: true,
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
       typecheckCache: 'miss',
       lintCache: 'hit',
       expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'both selected, typecheck hit and lint miss',
-      typecheckSelected: true,
-      lintSelected: true,
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
       typecheckCache: 'hit',
       lintCache: 'miss',
       expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'both selected and miss',
-      typecheckSelected: true,
-      lintSelected: true,
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
       typecheckCache: 'miss',
       lintCache: 'miss',
       expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'both selected but cache-hit outputs missing',
-      typecheckSelected: true,
-      lintSelected: true,
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
       typecheckCache: 'missing',
       lintCache: 'missing',
       expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web","trpc"] hit',
+      typecheckGroups: ['web', 'trpc'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","trpc"] miss',
+      typecheckGroups: ['web', 'trpc'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web","storybook","trpc","packages-1"] miss',
+      typecheckGroups: ['web', 'storybook', 'trpc', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["trpc","web"] hit',
+      typecheckGroups: ['trpc', 'web'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["trpc","web"] miss',
+      typecheckGroups: ['trpc', 'web'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web"] hit',
+      typecheckGroups: ['web'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web"] miss',
+      typecheckGroups: ['web'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","packages-1"] hit',
+      typecheckGroups: ['web', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","packages-1"] miss',
+      typecheckGroups: ['web', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","trpc"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web', 'trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","trpc"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web', 'trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint ["trpc","web"] hit',
+      typecheckGroups: [],
+      lintGroups: ['trpc', 'web'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["trpc","web"] miss',
+      typecheckGroups: [],
+      lintGroups: ['trpc', 'web'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint ["web"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","packages-1"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web', 'packages-1'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","packages-1"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web', 'packages-1'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
   ];
   const cacheStep = cache => {
@@ -4831,8 +5041,8 @@ test('trpc mounts only for selected misses', t => {
       runner: 'kwf-spot-7',
       event: 'pull_request',
       needsChanges: {
-        typecheck_groups: row.typecheckSelected ? '["trpc"]' : '[]',
-        lint_groups: row.lintSelected ? '["trpc"]' : '[]',
+        typecheck_groups: JSON.stringify(row.typecheckGroups),
+        lint_groups: JSON.stringify(row.lintGroups),
       },
       steps: {
         typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
@@ -5341,6 +5551,10 @@ if (name === 'git') {
   }
   const log = join(dir, 'commands.log');
   writeFileSync(log, '');
+  // The suite asserts the script's default parallelism, so an inherited
+  // override must not leak into the child process.
+  const env = { ...process.env };
+  delete env.TSGO_CHECKERS;
   const result = spawnSync(
     root ? 'bash' : 'sh',
     root
@@ -5350,7 +5564,7 @@ if (name === 'git') {
       cwd: dir,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...env,
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_EVENT_NAME: event,
         KILO_TYPECHECK_TRPC_BUILT: built,

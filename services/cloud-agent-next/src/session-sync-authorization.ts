@@ -19,7 +19,10 @@ import {
   verifyRuntimeCredentialProxyHandle,
 } from './runtime-credential-proxy.js';
 import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
-import { checkOwnedHistoryLineage } from './control-plane/session/history-lineage.js';
+import {
+  checkOwnedHistoryLineage,
+  type StoredHistoryLineageState,
+} from './control-plane/session/history-lineage.js';
 import type { Env } from './types.js';
 
 const requestSchema = z.strictObject({
@@ -389,17 +392,30 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         }
         if (!postgresOwned) return null;
       } else {
-        let owned = false;
-        for (const root of rootPairs) {
-          if (Date.now() >= deadlineAt) trace.expire();
-          owned = await trace.run('ownership_lineage', () =>
+        const checkedRootStates = new Map<string, StoredHistoryLineageState['state']>();
+        const rootKey = (root: { kiloSessionId: string; cloudAgentSessionId: string }) =>
+          `${root.kiloSessionId}\u0000${root.cloudAgentSessionId}`;
+        const checkRoot = async (
+          root: { kiloSessionId: string; cloudAgentSessionId: string },
+          settleMs = 0
+        ) => {
+          const state = await trace.run('ownership_lineage', () =>
             withCallScope({ deadlineAt }, () =>
               getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
                 retry: stubRetryForDeadline(deadlineAt),
-              }).hasSessionSyncDescendant(root.kiloSessionId, sessionID)
+              }).getSessionSyncDescendantState(root.kiloSessionId, sessionID, settleMs)
             )
           );
-          if (owned) break;
+          checkedRootStates.set(rootKey(root), state);
+          return state;
+        };
+        let owned = false;
+        for (const root of rootPairs) {
+          if (Date.now() >= deadlineAt) trace.expire();
+          if ((await checkRoot(root)) === 'owned') {
+            owned = true;
+            break;
+          }
         }
 
         // A child session is not a manifest member: its retired row is the only record of the
@@ -410,14 +426,12 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
             if (Date.now() >= deadlineAt) trace.expire();
             const cloudSessionId = row.sessionId;
             if (!cloudSessionId) continue;
-            owned = await trace.run('ownership_lineage', () =>
-              withCallScope({ deadlineAt }, () =>
-                getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
-                  retry: stubRetryForDeadline(deadlineAt),
-                }).hasSessionSyncDescendant(row.rootId, sessionID)
-              )
-            );
-            if (owned) break;
+            const root = { kiloSessionId: row.rootId, cloudAgentSessionId: cloudSessionId };
+            if (checkedRootStates.has(rootKey(root))) continue;
+            if ((await checkRoot(root)) === 'owned') {
+              owned = true;
+              break;
+            }
           }
         }
         // Every root answered that the lineage is not stored, but the uploading runtime forwards a
@@ -426,23 +440,22 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         // rest of the budget to store its row before the caller is told to retry. The rejection below
         // is unchanged: a session the root still cannot prove is rejected when the budget is spent.
         if (!owned) {
-          const settleMs = Math.min(
-            OWNERSHIP_SETTLE_MS,
-            deadlineAt - Date.now() - OWNERSHIP_SETTLE_RESERVE_MS
-          );
-          if (settleMs > 0) {
-            const handleRoot = rootPairs[0];
-            owned = await trace.run('ownership_lineage', () =>
-              withCallScope({ deadlineAt }, () =>
-                getSandboxSessionStub(this.env, claims.userId, handleRoot.cloudAgentSessionId, {
-                  retry: stubRetryForDeadline(deadlineAt),
-                }).hasSessionSyncDescendant(handleRoot.kiloSessionId, sessionID, settleMs)
-              )
+          const handleRoot = rootPairs[0];
+          const handleKey = rootKey(handleRoot);
+          if (checkedRootStates.get(handleKey) === 'missing') {
+            const settleMs = Math.min(
+              OWNERSHIP_SETTLE_MS,
+              deadlineAt - Date.now() - OWNERSHIP_SETTLE_RESERVE_MS
             );
+            if (settleMs > 0) {
+              owned = (await checkRoot(handleRoot, settleMs)) === 'owned';
+            }
           }
         }
-        // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
         if (!owned) {
+          const hasMissing = [...checkedRootStates.values()].some(state => state === 'missing');
+          if (!hasMissing && checkedRootStates.size > 0) return null;
+          // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
           trace.report('ownership_unproven');
           return cloudAgentSyncUploadRetrySchema.parse({ retryable: 'ownership_unproven' });
         }

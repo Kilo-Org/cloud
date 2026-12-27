@@ -4,6 +4,7 @@ import {
   type FindingRepositoryResolution,
 } from './repository-identity.js';
 import { GitHubEgressRouteError } from './github-egress.js';
+import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { SecurityAnalysisQueueStatus } from '@kilocode/db/schema-types';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
@@ -136,19 +137,11 @@ function logQueueTransition(context: QueueTransitionContext): void {
 function classifyLaunchFailureMessage(
   errorMessage: string | undefined
 ): LaunchFailureClassification {
+  const sharedCode = classifyAnalysisFailureMessage(errorMessage);
+  if (sharedCode) {
+    return { code: sharedCode, class: 'retryable' };
+  }
   const message = errorMessage?.toLowerCase() ?? '';
-  if (message.includes('timeout') || message.includes('timed out')) {
-    return { code: 'NETWORK_TIMEOUT', class: 'retryable' };
-  }
-  if (
-    message.includes('502') ||
-    message.includes('503') ||
-    message.includes('504') ||
-    message.includes('5xx') ||
-    message.includes('upstream')
-  ) {
-    return { code: 'UPSTREAM_5XX', class: 'retryable' };
-  }
   if (
     message.includes('permission denied') ||
     message.includes('forbidden') ||

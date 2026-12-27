@@ -72,6 +72,13 @@ const CLONE_SOURCE_CHANGED_MESSAGE = 'source_digest_changed';
 const CLONE_STAGING_FAILED_MESSAGE = 'clone_setup_failed';
 
 /**
+ * `cloudAgentNext.createPreview` / `organizations.cloudAgentNext.createPreview`:
+ * the browser session cannot mint a preview ticket, so the person has to sign
+ * in again before opening a service.
+ */
+const PREVIEW_SIGN_IN_REQUIRED_MESSAGE = 'Sign in again to open this preview';
+
+/**
  * The i18n key for a server sentence the app explains, or `undefined` when it
  * has none. A `switch` keeps the mapping exhaustive and typo-free without an
  * open string dictionary.
@@ -132,6 +139,9 @@ function copyKeyFor(
       // The source session is still being written to, or the copy's staging
       // failed: the same clone can be started again once it settles.
       return 'agentChat.session.cloneFailedRetry';
+    }
+    case PREVIEW_SIGN_IN_REQUIRED_MESSAGE: {
+      return 'login.sessionEnded';
     }
     case SLACK_DISCONNECT_UNCONFIRMED_MESSAGE: {
       // Slack did not answer, so the row and its credential are kept: the same

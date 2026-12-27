@@ -5,6 +5,7 @@ import { SUPPORTED_LANGUAGES } from '@/i18n/languages';
 import {
   __resetVoiceInputLanguageTagCacheForTests,
   reconcileVoiceInputLanguageTag,
+  resolveVoiceInputLanguageSelection,
   resolveVoiceInputSessionLanguageTag,
 } from './voice-input-language';
 
@@ -48,6 +49,48 @@ describe('reconcileVoiceInputLanguageTag', () => {
 
   it('returns null when no option shares the stored language', () => {
     expect(reconcileVoiceInputLanguageTag('fil-PH', ['en-US', 'de-DE'])).toBeNull();
+  });
+});
+
+describe('resolveVoiceInputLanguageSelection', () => {
+  it('always selects Automatic for the Automatic stored choice in every list state', () => {
+    expect(resolveVoiceInputLanguageSelection(null, { status: 'loading' })).toEqual({
+      status: 'automatic',
+    });
+    expect(resolveVoiceInputLanguageSelection(null, { status: 'unavailable' })).toEqual({
+      status: 'automatic',
+    });
+    expect(resolveVoiceInputLanguageSelection(null, { status: 'ready', tags: ['de-DE'] })).toEqual({
+      status: 'automatic',
+    });
+  });
+
+  it('reports loading for an explicit choice while the option list is still loading', () => {
+    expect(resolveVoiceInputLanguageSelection('zh-Hans', { status: 'loading' })).toEqual({
+      status: 'loading',
+    });
+  });
+
+  it('keeps an explicit stored tag when the option list is unavailable', () => {
+    expect(resolveVoiceInputLanguageSelection('zh-Hans', { status: 'unavailable' })).toEqual({
+      status: 'language',
+      tag: 'zh-Hans',
+    });
+  });
+
+  it('reconciles an explicit choice onto a ready option list', () => {
+    expect(
+      resolveVoiceInputLanguageSelection('zh-Hans', {
+        status: 'ready',
+        tags: ['cmn-Hant-TW'],
+      })
+    ).toEqual({ status: 'language', tag: 'cmn-Hant-TW' });
+  });
+
+  it('selects Automatic when a ready option list has no matching language', () => {
+    expect(
+      resolveVoiceInputLanguageSelection('tl-PH', { status: 'ready', tags: ['de-DE'] })
+    ).toEqual({ status: 'automatic' });
   });
 });
 

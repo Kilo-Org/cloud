@@ -7,7 +7,7 @@ import {
   type DeployTokenLimitedReason,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -81,6 +81,7 @@ import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
+  isPinnedInfraPlanPolicy,
   type CloudflareDeployGrant,
 } from '../policy/schema';
 import {
@@ -217,7 +218,7 @@ function deployTokenScope(grant: CloudflareDeployGrant, script: string | undefin
 /**
  * The policies a token of `grant` carries: the account-scoped groups on the account, the
  * zone-scoped groups on each effective zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
- * With `scriptTags`, Individual Workers Editor applies only to the selected nested resources,
+ * With `scriptTags`, the Worker role applies only to the selected nested resources,
  * and the account policy omits Workers Scripts Write.
  */
 export function deployTokenPolicies(
@@ -241,9 +242,11 @@ export function deployTokenPolicies(
     });
   }
   if (scriptTags !== undefined) {
+    const role =
+      grant.permissionGroups.find(group => group.scope === 'worker') ?? pins.perWorkerScriptsGroup;
     policies.push({
       effect: 'allow',
-      permission_groups: [{ id: pins.perWorkerScriptsGroup.id }],
+      permission_groups: [{ id: role.id }],
       resources: {
         [`com.cloudflare.api.account.${accountId}`]: Object.fromEntries<'*'>(
           scriptTags.map(tag => [`com.cloudflare.edge.worker.script.${tag}`, '*'])
@@ -660,7 +663,7 @@ function reservedScriptTagViolation(
 /**
  * Canonical source of a minted token's full privilege fingerprint: the shared grant coverage plus
  * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
- * for that scope (which carries the pinned `perWorkerScriptsGroup` id and the
+ * for that scope (which carries the selected Worker role id and the
  * `scriptsWriteGroupId` account-group exclusion). Re-pinning either group to narrower
  * privileges changes this source for the tokens scoped to it, and only those.
  */
@@ -1036,6 +1039,11 @@ export class DeployTokenDO extends DurableObject<Env> {
           runId: caller.run.runId,
           permissionSet: grant.permissionSet,
           state: 'pending',
+          windowCheck:
+            bundledPolicy.identity.kind === 'github-oidc' &&
+            isPinnedInfraPlanPolicy(bundledPolicy, bundledPolicy.identity)
+              ? 'not_applicable'
+              : null,
           createdAt: attemptStartedAt,
           expiresAt: deadline,
           intendedScripts: JSON.stringify(script === undefined ? grant.intendedScripts : [script]),
@@ -2248,12 +2256,20 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#setSweep(soon, page);
   }
 
-  /** Every handed-over token's live window, oldest first. */
+  /** Every writable token's live window, including windows checked in an earlier batch. */
   #liveWindows(): LiveWindow[] {
     return this.#db
       .select()
       .from(schema.deployToken)
-      .where(inArray(schema.deployToken.state, ['active', 'deleted']))
+      .where(
+        and(
+          inArray(schema.deployToken.state, ['active', 'deleted']),
+          or(
+            isNull(schema.deployToken.windowCheck),
+            ne(schema.deployToken.windowCheck, 'not_applicable')
+          )
+        )
+      )
       .orderBy(asc(schema.deployToken.slot))
       .all()
       .map(row => ({

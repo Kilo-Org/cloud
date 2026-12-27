@@ -232,6 +232,45 @@ describe('EventServiceClient', () => {
     expect(allMockWs).toHaveLength(2);
   });
 
+  it('rejects a superseding pre-open error promptly and schedules reconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      let wsCount = 0;
+      const WebSocketMock = function (url: string, protocols?: string | string[]) {
+        lastMockWs = new MockWebSocket(url, protocols);
+        allMockWs.push(lastMockWs);
+        wsCount++;
+        if (wsCount === 1) {
+          void Promise.resolve().then(() => lastMockWs.triggerOpen());
+        } else if (wsCount === 2) {
+          lastMockWs.readyState = 0; // CONNECTING
+          void Promise.resolve().then(() => lastMockWs.triggerError());
+        } else {
+          void Promise.resolve().then(() => lastMockWs.triggerOpen());
+        }
+        return lastMockWs;
+      };
+      WebSocketMock.OPEN = 1;
+      WebSocketMock.CLOSING = 2;
+      WebSocketMock.CLOSED = 3;
+      vi.stubGlobal('WebSocket', WebSocketMock);
+
+      const client = makeClient();
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+
+      await client.connect();
+      expect(client.isConnected()).toBe(false);
+      expect(allMockWs).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(allMockWs).toHaveLength(3);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reconnects after a pre-open error without refreshing auth', async () => {
     vi.useFakeTimers();
     try {

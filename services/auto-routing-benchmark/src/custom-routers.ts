@@ -1,4 +1,5 @@
 import {
+  ALIAS_MODEL_PREFIX,
   ComplexityLabelsSchema,
   benchmarkPairKey,
   customRouterCandidateModel,
@@ -543,7 +544,7 @@ export async function assembleCustomRouterTable(
     item.measuredBy === 'platform' &&
     item.servingFallback &&
     item.currentTarget !== null &&
-    !item.currentTarget.startsWith('~')
+    !item.currentTarget.startsWith(ALIAS_MODEL_PREFIX)
       ? [customRouterEntryKey(item.entry)]
       : []
   );

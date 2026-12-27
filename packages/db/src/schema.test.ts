@@ -521,6 +521,113 @@ it('migration 0588 adds retry-safe concurrent deletion queue list and summary in
   }
 });
 
+it('migration 0591 adds retry-safe app_reported_messages ownership, retention indexes, and backfill', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0591_app_reported_messages_ownership_retention.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+
+  expect(statements[0]).toBe('COMMIT;');
+  const addColumnIndex = statements.findIndex(statement =>
+    statement.includes('ALTER TABLE "app_reported_messages" ADD COLUMN "kilo_user_id"')
+  );
+  expect(addColumnIndex).toBeGreaterThan(-1);
+  expect(statements[addColumnIndex]).toContain('pg_attribute');
+  expect(statements[addColumnIndex]).toContain('lock_not_available');
+  expect(statements.slice(addColumnIndex - 2, addColumnIndex)).toEqual([
+    'BEGIN;',
+    "SET LOCAL lock_timeout = '1s';",
+  ]);
+  expect(statements[addColumnIndex + 1]).toBe('COMMIT;');
+
+  const addConstraintIndex = statements.findIndex(statement =>
+    statement.includes(
+      'ALTER TABLE "app_reported_messages" ADD CONSTRAINT "app_reported_messages_kilo_user_id_kilocode_users_id_fk"'
+    )
+  );
+  expect(addConstraintIndex).toBeGreaterThan(-1);
+  expect(statements[addConstraintIndex]).toContain('pg_constraint');
+  expect(statements[addConstraintIndex]).toContain('lock_not_available');
+  expect(statements[addConstraintIndex]).toContain('ON DELETE set null ON UPDATE cascade');
+  expect(statements.slice(addConstraintIndex - 2, addConstraintIndex)).toEqual([
+    'BEGIN;',
+    "SET LOCAL lock_timeout = '1s';",
+  ]);
+  expect(statements[addConstraintIndex + 1]).toBe('COMMIT;');
+
+  const concurrentStart = statements.indexOf('SET statement_timeout = 0;');
+  expect(concurrentStart).toBeGreaterThan(addConstraintIndex);
+  expect(statements.slice(concurrentStart)).toEqual([
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_app_reported_messages_kilo_user_id";',
+    'CREATE INDEX CONCURRENTLY "idx_app_reported_messages_kilo_user_id" ON "app_reported_messages" USING btree ("kilo_user_id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_app_reported_messages_created_at";',
+    'CREATE INDEX CONCURRENTLY "idx_app_reported_messages_created_at" ON "app_reported_messages" USING btree ("created_at");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+    expect.stringContaining('UPDATE "app_reported_messages"'),
+  ]);
+  const backfill = statements.at(-1) ?? '';
+  expect(backfill).toContain('FROM "cli_sessions"');
+  expect(backfill).toContain(
+    '"app_reported_messages"."cli_session_id" = "cli_sessions"."session_id"'
+  );
+  expect(backfill).toContain('"app_reported_messages"."kilo_user_id" IS NULL');
+
+  const tableConfig = getTableConfig(schema.app_reported_messages);
+  expect(tableConfig.columns.find(column => column.name === 'kilo_user_id')?.notNull).toBe(false);
+  const indexes = new Map(tableConfig.indexes.map(index => [index.config.name, index.config]));
+  expect(indexes.get('idx_app_reported_messages_kilo_user_id')).toMatchObject({
+    concurrently: true,
+  });
+  expect(indexes.get('idx_app_reported_messages_created_at')).toMatchObject({
+    concurrently: true,
+  });
+
+  const snapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0591_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<
+      string,
+      {
+        columns: Record<string, { notNull: boolean }>;
+        indexes: Record<string, { concurrently: boolean }>;
+        foreignKeys: Record<string, { tableTo: string; onDelete: string; onUpdate: string }>;
+      }
+    >;
+  };
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0590_snapshot.json'), 'utf8')
+  ) as { id: string };
+  expect(snapshot.prevId).toBe(previousSnapshot.id);
+  const table = snapshot.tables['public.app_reported_messages'];
+  expect(table?.columns.kilo_user_id?.notNull).toBe(false);
+  expect(table?.indexes.idx_app_reported_messages_kilo_user_id?.concurrently).toBe(true);
+  expect(table?.indexes.idx_app_reported_messages_created_at?.concurrently).toBe(true);
+  expect(table?.foreignKeys.app_reported_messages_kilo_user_id_kilocode_users_id_fk).toMatchObject({
+    tableTo: 'kilocode_users',
+    onDelete: 'set null',
+    onUpdate: 'cascade',
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0591_app_reported_messages_ownership_retention'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(591);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

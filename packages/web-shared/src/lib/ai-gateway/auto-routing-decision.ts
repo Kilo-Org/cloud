@@ -1,4 +1,6 @@
 import {
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
   AutoRoutingPreviewResponseSchema,
   type AutoRoutingPreviewRequest,
   type AutoRoutingPreviewResponse,
@@ -199,7 +201,7 @@ async function postDecision(
   let diagnostics: ResponseDiagnostics = {};
   let outcome: 'ok' | 'timeout' | 'error' | 'http_error' | 'invalid_response' = 'error';
   try {
-    const response = await fetch(new URL('/decide', workerUrl).toString(), {
+    const response = await fetch(new URL(AUTO_ROUTING_DECIDE_PATH, workerUrl).toString(), {
       method: 'POST',
       headers: new Headers({
         authorization: credential.authorization,
@@ -308,7 +310,7 @@ export async function fetchAutoRoutingPreview(
   try {
     const credential = await autoRoutingCredential('decide', { url: workerUrl, signal });
     if (credential.kind !== 'sts') return null;
-    const response = await fetch(new URL('/preview', workerUrl), {
+    const response = await fetch(new URL(AUTO_ROUTING_PREVIEW_PATH, workerUrl), {
       method: 'POST',
       headers: {
         authorization: credential.authorization,

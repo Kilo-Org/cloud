@@ -1,6 +1,8 @@
-import rateLimitPolicyTable from './rate-limit-policies.json';
+import { failureResponse, RETRY_AFTER } from './http-error';
+import { jsonResponse } from './metrics';
 import { overloaded } from './overload';
-import { errorBody } from './protocol';
+import rateLimitPolicyTable from './rate-limit-policies.json';
+import { ERROR_STATUS } from './protocol';
 
 /** A limiter lookup may never wedge a Worker route while the binding stalls. */
 export const RATE_LIMIT_TIMEOUT_MS = 2_000;
@@ -24,7 +26,7 @@ export const RATE_LIMIT_PERIOD_MS = rateLimitPolicyTable.periodSeconds * 1000;
 export const RATE_LIMIT_SESSION_REQUESTS = sessionRequestPolicy.limit;
 export const RATE_LIMIT_BLOCK_REQUESTS = rateLimitPolicyTable.blockRequests;
 export const RATE_LIMIT_MESSAGE = 'Too many requests; retry later';
-export const RATE_LIMIT_RETRY_AFTER = String(RATE_LIMIT_PERIOD_MS / 1000);
+export const RATE_LIMIT_RETRY_AFTER = RETRY_AFTER.rate_limited;
 
 type LimiterFailureKind =
   | 'timeout'
@@ -40,14 +42,11 @@ function limiterFailure(kind: LimiterFailureKind): void {
 }
 
 function overloadedResponse(): Response {
-  return Response.json(errorBody(overloaded().error), {
-    status: 503,
-    headers: { 'Retry-After': '3', 'Cache-Control': 'no-store' },
-  });
+  return failureResponse(overloaded().error);
 }
 
 function deniedResponse(): Response {
-  return Response.json(
+  return jsonResponse(
     {
       error: {
         code: 'rate_limited',
@@ -56,8 +55,8 @@ function deniedResponse(): Response {
       },
     },
     {
-      status: 429,
-      headers: { 'Retry-After': RATE_LIMIT_RETRY_AFTER, 'Cache-Control': 'no-store' },
+      status: ERROR_STATUS.rate_limited,
+      headers: { 'cache-control': 'no-store', 'Retry-After': RATE_LIMIT_RETRY_AFTER },
     }
   );
 }

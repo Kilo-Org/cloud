@@ -7,6 +7,7 @@ import {
   UTS_RUNTIME_HANDLE_AUDIENCE,
   UTS_RUNTIME_HANDLE_PATH,
   UTS_RUNTIME_HANDLE_VERIFY_PATH,
+  type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
 import * as localCredentials from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -175,6 +176,68 @@ async function utsRuntimeFixture() {
   };
 }
 
+async function utsPersistedFixture() {
+  const store = storage();
+  const token = signedToken(Date.now() + 10 * 60_000);
+  const orgId = '00000000-0000-4000-8000-000000000003';
+  const baseMetadata = metadata();
+  const currentMetadata: SessionMetadata = {
+    ...baseMetadata,
+    identity: { ...baseMetadata.identity, orgId },
+  };
+  const currentFence = fence(1);
+  const utsEnv = {
+    ENVIRONMENT: 'development',
+    RUNTIME_HANDLE_ISSUER: 'uts',
+    NEXTAUTH_SECRET: secret,
+  };
+  const request = vi
+    .spyOn(localCredentials, 'requestUtsLocalCredential')
+    .mockImplementation(async (_env, path, _scope, body) => {
+      if (path !== UTS_RUNTIME_HANDLE_PATH) throw new Error(`Unexpected UTS request: ${path}`);
+      const { binding } = RuntimeHandleIssueSchema.parse(body);
+      const claims: RuntimeHandleClaims = {
+        ...binding,
+        aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+        userId: currentMetadata.identity.userId,
+        ...(currentMetadata.identity.orgId ? { orgId: currentMetadata.identity.orgId } : {}),
+      };
+      return { status: 'ok', body: { credential: utsHandleWithSecret(claims, 'a'.repeat(43)) } };
+    });
+  const handle = await issuePersistedRuntimeProxyGrant({
+    env: utsEnv,
+    storage: store,
+    metadata: currentMetadata,
+    authorization: authorization(),
+    fence: currentFence,
+    token,
+    mode: 'contained',
+    sandboxSessionKey: `${currentMetadata.identity.sessionId}:3`,
+    issuer: 'uts',
+  });
+  if (typeof handle !== 'string') throw new Error('Expected a proxy handle');
+  const decoded = jwt.decode(handle);
+  if (decoded === null || typeof decoded !== 'object') throw new Error('Expected handle claims');
+  request.mockClear();
+  return {
+    request,
+    token,
+    orgId,
+    utsEnv,
+    verifiedClaims: decoded as unknown as RuntimeHandleClaims,
+    resolution: {
+      issuer: 'uts' as const,
+      env: utsEnv as never,
+      storage: store,
+      handle,
+      metadata: async () => currentMetadata,
+      authorization: async () => authorization(),
+      fence: async () => currentFence,
+      token: async () => token,
+    },
+  };
+}
+
 describe('UTS runtime custody', () => {
   it('does not renew outside inference or for a mismatched session binding', async () => {
     const { resolution, currentMetadata, custody } = await utsRuntimeFixture();
@@ -217,6 +280,74 @@ describe('UTS runtime custody', () => {
       })
     ).resolves.toBeNull();
     expect(resolution.inferenceToken).toHaveBeenCalledOnce();
+  });
+
+  it('reuses ingress-verified UTS claims without repeating remote verification', async () => {
+    const fixture = await utsPersistedFixture();
+    try {
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...fixture.resolution,
+          verifiedClaims: fixture.verifiedClaims,
+        })
+      ).resolves.toEqual({
+        token: fixture.token,
+        organizationId: fixture.orgId,
+        runtimeAuthorization: {
+          userId: 'user_1',
+          authorizationId,
+          resourceId: 'agent_1',
+        },
+      });
+      expect(fixture.request).not.toHaveBeenCalled();
+    } finally {
+      fixture.request.mockRestore();
+    }
+  });
+
+  it('refuses expired, malformed, and issuer-mismatched verified UTS claims without remote fallback', async () => {
+    const fixture = await utsPersistedFixture();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const expired = { ...fixture.verifiedClaims, iat: nowSeconds - 10, exp: nowSeconds - 1 };
+    const malformed = {
+      ...fixture.verifiedClaims,
+      unexpected: true,
+    } as unknown as RuntimeHandleClaims;
+    const legacyShape = {
+      aud: fixture.verifiedClaims.aud,
+      grantId: fixture.verifiedClaims.grantId,
+      authorizationId: fixture.verifiedClaims.authorizationId,
+      sessionId: fixture.verifiedClaims.sessionId,
+      kiloSessionId: fixture.verifiedClaims.kiloSessionId,
+      userId: fixture.verifiedClaims.userId,
+      nonce: fixture.verifiedClaims.nonce,
+      iat: fixture.verifiedClaims.iat,
+      exp: fixture.verifiedClaims.exp,
+    } as unknown as RuntimeHandleClaims;
+    try {
+      for (const verifiedClaims of [expired, malformed, legacyShape]) {
+        await expect(
+          resolvePersistedRuntimeProxyCredential({ ...fixture.resolution, verifiedClaims })
+        ).resolves.toBeNull();
+      }
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...fixture.resolution,
+          env: { ...fixture.utsEnv, RUNTIME_HANDLE_ISSUER: 'invalid' } as never,
+          verifiedClaims: fixture.verifiedClaims,
+        })
+      ).resolves.toBeNull();
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...fixture.resolution,
+          issuer: 'legacy',
+          verifiedClaims: fixture.verifiedClaims,
+        })
+      ).resolves.toBeNull();
+      expect(fixture.request).not.toHaveBeenCalled();
+    } finally {
+      fixture.request.mockRestore();
+    }
   });
 
   it('round-trips a delegated-runtime Worker handle through proxy ingress', async () => {

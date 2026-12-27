@@ -35,7 +35,7 @@ import {
   SUCCESS_STATUS_MIN,
   WAF_DENY_ACTION_VALUES,
 } from './noise-filters';
-import type { ExtraRefusalSourceId } from './state-types';
+import { PRIMARY_REFUSAL_SOURCE_ID, type ExtraRefusalSourceId } from './state-types';
 
 export const SIGNAL_DATASET = 'vercel';
 export const SIGNAL_PROJECTS = ['kilocode-app', 'kilocode-ai-gateway'] as const;
@@ -218,7 +218,7 @@ const RefusalRowSchema = z
   })
   .transform((row): RefusalAggregate & { project: SignalProject } => ({
     ...row,
-    source: 'vercel',
+    source: PRIMARY_REFUSAL_SOURCE_ID,
     // The query window is exactly one refusal window: its distinct actors are the peak.
     peakWindowActors: row.distinctActors,
   }));

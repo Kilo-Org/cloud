@@ -1,5 +1,5 @@
 import { timingSafeEqual } from '@kilocode/encryption';
-import { LOCAL_STS_ISSUER, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import { STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
 import {
   USAGE_INGEST_ENKRYPT_USAGE_PATH,
   USAGE_INGEST_EXA_USAGE_PATH,
@@ -96,6 +96,7 @@ const publishReceiver = createInternalServiceReceiver({
   routes: Object.values(RECEIVER_ROUTES),
   resourceOrigins: USAGE_INGEST_RESOURCE_ORIGINS,
   localOrigin: PUBLISH_LOCAL_ORIGIN,
+  resourceName: 'Kilo usage ingest',
 });
 
 /** The receiver reads the loopback issuer under `STS_ISSUER`; this Worker's var is `STS_URL`. */
@@ -126,23 +127,8 @@ function errorResponse(error: string, status: number): Response {
 export function publishResourceMetadata(env: PublishAuthEnv): Response | null {
   const mode = publishAuthMode(env);
   if (mode !== 'dual' && mode !== 'sts') return null;
-  const configured = stsVerifyConfig(env);
-  if (configured === null) return null;
-  if (publishReceiver.stsProtectedResourceMetadata(receiverEnv(env)) === null) return null;
-  const resource =
-    configured.stsUrl === LOCAL_STS_ISSUER
-      ? PUBLISH_LOCAL_ORIGIN
-      : USAGE_INGEST_RESOURCE_ORIGINS[configured.environment];
-  return Response.json(
-    {
-      resource,
-      authorization_servers: [configured.stsUrl],
-      scopes_supported: [STS_USAGE_PUBLISH.scope],
-      bearer_methods_supported: ['header'],
-      resource_name: 'Kilo usage ingest',
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
-  );
+  if (stsVerifyConfig(env) === null) return null;
+  return publishReceiver.stsProtectedResourceMetadata(receiverEnv(env));
 }
 
 /**

@@ -27,3 +27,62 @@ export function normalizeInferenceProviderIds(providerIds: readonly string[]): s
   }
   return canonical;
 }
+
+/**
+ * Prefix of an organization's own upstream private provider, stored as a BYOK key whose provider
+ * id is `private-` plus a random suffix.
+ */
+export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
+
+export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
+
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS = 'a-z0-9';
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH = 10;
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = `[${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS}]{${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH}}`;
+const BYOK_PRIVATE_PROVIDER_ID_PATTERN = new RegExp(
+  `^${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
+);
+
+export function isByokPrivateProviderId(value: unknown): value is ByokPrivateProviderId {
+  return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
+}
+
+/**
+ * Provider ids whose models route to the user's own API key (direct BYOK) and
+ * never bill Kilo credits. A model id is `<providerId>/<model...>` — see
+ * `formatDirectByokModelId` in
+ * packages/web-shared/src/lib/ai-gateway/providers/direct-byok/index.ts.
+ *
+ * This is the source of truth: it lives here so Cloudflare Workers and the web
+ * app share it; `@kilocode/worker-utils/direct-byok-model` and
+ * web-shared derive their direct BYOK schema and display names from it.
+ */
+export const DIRECT_BYOK_PROVIDER_IDS = [
+  'alibaba-token-plan',
+  'byteplus-coding',
+  'chutes-byok',
+  'edenai',
+  'kimi-coding',
+  'inceptron-byok',
+  'morph-byok',
+  'neuralwatt',
+  'nvidia-byok',
+  'ollama-cloud',
+  'opencode-go',
+  'orcarouter',
+  'synthetic',
+  'xiaomi-token-plan-ams',
+  'xiaomi-token-plan-sgp',
+  'zai-coding',
+] as const;
+
+export type DirectByokProviderId = (typeof DIRECT_BYOK_PROVIDER_IDS)[number];
+
+const directByokProviderIds: ReadonlySet<string> = new Set(DIRECT_BYOK_PROVIDER_IDS);
+
+/** Whether `modelId` names a direct BYOK provider or an organization's private provider. */
+export function isDirectByokModelId(modelId: string | undefined | null): boolean {
+  if (!modelId) return false;
+  const providerId = modelId.toLowerCase().split('/')[0] ?? '';
+  return directByokProviderIds.has(providerId) || isByokPrivateProviderId(providerId);
+}

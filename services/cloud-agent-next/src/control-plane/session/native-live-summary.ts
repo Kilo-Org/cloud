@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import {
+  EMPTY_SESSION_LIVE_SUMMARY_STATE,
+  applySessionLiveSummaryStatus,
+  isSettledSessionLiveStatus,
   kilo2ConversationMessageSchema,
   sessionLivePlan,
+  sessionLiveSummaryChanged,
   sessionLiveSummarySchema,
   sessionLiveToolStep,
   type Kilo2Message,
@@ -29,7 +33,7 @@ export type NativeLiveSummaryState = z.infer<typeof nativeLiveSummaryStateSchema
 
 export const EMPTY_NATIVE_LIVE_SUMMARY_STATE: NativeLiveSummaryState = {
   turn: null,
-  summary: { step: null, plan: null, changes: null, failure: null },
+  summary: EMPTY_SESSION_LIVE_SUMMARY_STATE,
 };
 
 const nativeStatusSchema = z.object({
@@ -112,7 +116,7 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
     ): SessionLiveSummary | undefined {
       const state = current();
       if (state === undefined) return undefined;
-      return status === 'idle' || status === 'failed'
+      return isSettledSessionLiveStatus(status)
         ? { ...state.summary, step: null, plan: null }
         : state.summary;
     },
@@ -134,19 +138,9 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
         if (!parsed.success || parsed.data.sessionID !== rootKiloSessionId) return;
         const state = current();
         if (state === undefined) return;
-        const type = parsed.data.status.type;
-        if (type === 'idle') {
-          if (state.summary.step === null && state.summary.plan === null) return;
-          storage.kv.put(NATIVE_LIVE_SUMMARY_KEY, {
-            turn: state.turn,
-            summary: { ...state.summary, step: null, plan: null },
-          });
-        } else if (type === 'busy' && state.summary.failure !== null) {
-          storage.kv.put(NATIVE_LIVE_SUMMARY_KEY, {
-            turn: state.turn,
-            summary: { ...state.summary, failure: null },
-          });
-        }
+        const next = applySessionLiveSummaryStatus(state.summary, parsed.data.status.type);
+        if (!sessionLiveSummaryChanged(state.summary, next)) return;
+        storage.kv.put(NATIVE_LIVE_SUMMARY_KEY, { turn: state.turn, summary: next });
         return;
       }
       if (event.type !== 'conversation.message.updated') return;
@@ -157,7 +151,11 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
         previous ?? EMPTY_NATIVE_LIVE_SUMMARY_STATE,
         parsed.data.message
       );
-      if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(next))
+      if (
+        previous === undefined ||
+        previous.turn !== next.turn ||
+        sessionLiveSummaryChanged(previous.summary, next.summary)
+      )
         storage.kv.put(NATIVE_LIVE_SUMMARY_KEY, next);
     },
   };

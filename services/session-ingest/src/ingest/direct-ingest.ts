@@ -373,10 +373,11 @@ export async function handleDirectIngestRequest(
   // A close is the only record of its turn, and a later close replaces the DO's close row, so
   // the closed-turn write cannot be best-effort. It runs before the response, after the
   // metadata it reads the organization from. The metadata projection stays best-effort, as on
-  // every direct ingest: the DO does not re-emit a committed change on replay, so a fallback
-  // could not restore it. If the turn insert fails, the post-commit tasks still run (their
-  // signals are not re-emitted either) and the batch then goes to the queue, whose consumer
-  // retries the write; the key records each turn once.
+  // every direct ingest: the DO emits extracted metadata on every delivery and Postgres diffs
+  // it against the locked row, so a fallback replay can still converge a failed projection.
+  // Attention signals are not re-emitted for a committed local status transition, so they
+  // dispatch now. If the turn insert fails, the post-commit tasks still run and the batch then
+  // goes to the queue, whose consumer retries the write; the key records each turn once.
   const closedTurns = closedTurnsFromItems(validation.items, request.ingestedAt);
   let closedTurnFailure: { error: unknown } | undefined;
   if (closedTurns.length > 0) {

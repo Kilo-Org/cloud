@@ -11,6 +11,7 @@ import {
 import {
   WRAPPER_DISCONNECTED,
   WRAPPER_NOT_CONNECTED,
+  WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { initialAllocationState, type AllocationState } from './allocation.js';
@@ -99,9 +100,9 @@ function seededShuffle<T>(values: readonly T[], seed: number): T[] {
   return result;
 }
 
-async function createFixture() {
+async function createFixture(timeoutMs = 1_000) {
   const { db, sqlite } = await createSqliteDb();
-  const pending = createPendingRequests(() => 1_000);
+  const pending = createPendingRequests(() => timeoutMs);
   const socket = socketStub();
   const otherSocket = socketStub();
   const fences: Array<{ reason?: string; sessionId?: string }> = [];
@@ -345,6 +346,153 @@ describe('control request disconnect outcomes', () => {
       error: { code: 'operation_outcome_unknown', retryable: false },
     });
     expect(fixture.pending.requests()).toBe(0);
+  });
+});
+
+function holdQueue(platform: Platform) {
+  const tasks: Array<() => void> = [];
+  platform.enqueue = <T>(task: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      tasks.push(() => {
+        void Promise.resolve().then(task).then(resolve, reject);
+      });
+    });
+  return {
+    pending: () => tasks.length,
+    async release() {
+      for (const run of tasks.splice(0)) run();
+      await flushMicrotasks();
+    },
+  };
+}
+
+describe('native live read queue wait', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const kiloInput = {
+    session: { sessionId: 'sess-1', kiloSessionId: 'kilo-1', directory: '/workspace' },
+    operation: { name: 'session.status' },
+  } as const;
+
+  it('returns a retryable queue timeout and fences a late release', async () => {
+    const fixture = await createFixture();
+    const queue = holdQueue(fixture.platform);
+    const resultPromise = requestKilo(fixture.platform, fixture.db, fixture.owners, kiloInput);
+    await flushMicrotasks();
+    expect(queue.pending()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fixture.sent).toHaveLength(0);
+    expect(fixture.pending.requests()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await resultPromise;
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: 'not_ready',
+        message: 'Timed out waiting for the sandbox control queue',
+        retryable: true,
+      },
+    });
+    if (result.ok) throw new Error('expected queue timeout');
+    expect(result.error.message).not.toBe(WRAPPER_REQUEST_TIMED_OUT);
+    expect(result.error.message).not.toBe(WRAPPER_DISCONNECTED);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await queue.release();
+    expect(fixture.sent).toHaveLength(0);
+    expect(fixture.pending.requests()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('caps the queue wait at five seconds when the reply timeout is longer', async () => {
+    const fixture = await createFixture(30_000);
+    const queue = holdQueue(fixture.platform);
+    let settled = false;
+    const requestPromise = requestKilo(fixture.platform, fixture.db, fixture.owners, kiloInput);
+    const resultPromise = requestPromise.then(result => {
+      settled = true;
+      return result;
+    });
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(resultPromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'not_ready', retryable: true },
+    });
+    expect(fixture.sent).toHaveLength(0);
+
+    await queue.release();
+    expect(fixture.sent).toHaveLength(0);
+    expect(fixture.pending.requests()).toBe(0);
+  });
+
+  it('continues with the handoff and clears the queue timer before the deadline', async () => {
+    const fixture = await createFixture(30_000);
+    const queue = holdQueue(fixture.platform);
+    const resultPromise = requestKilo(fixture.platform, fixture.db, fixture.owners, kiloInput);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(500);
+
+    await queue.release();
+    expect(fixture.sent).toHaveLength(1);
+    expect(fixture.sent[0]?.frame.type).toBe('kilo.request');
+    expect(fixture.pending.requests()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const frame = fixture.sent[0]?.frame;
+    if (frame === undefined) throw new Error('expected dispatched kilo frame');
+    replyFrame(
+      fixture.socket,
+      fixture.pending,
+      JSON.stringify({
+        type: 'kilo.result',
+        requestId: requestIdOf(frame),
+        ok: true,
+        result: { status: 'busy' },
+      })
+    );
+
+    await expect(resultPromise).resolves.toEqual({ ok: true, result: { status: 'busy' } });
+    expect(fixture.pending.requests()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('still refuses an unbound wrapper without dispatching a frame', async () => {
+    const fixture = await createFixture();
+    fixture.setBoundSocket(null);
+
+    await expect(
+      requestKilo(fixture.platform, fixture.db, fixture.owners, kiloInput)
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: WRAPPER_NOT_CONNECTED, retryable: true },
+    });
+    expect(fixture.sent).toHaveLength(0);
+    expect(fixture.pending.requests()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('propagates an unexpected queue failure and clears the timer', async () => {
+    const fixture = await createFixture();
+    fixture.platform.enqueue = () => Promise.reject(new Error('queue failed'));
+
+    await expect(
+      requestKilo(fixture.platform, fixture.db, fixture.owners, kiloInput)
+    ).rejects.toThrow('queue failed');
+    expect(fixture.sent).toHaveLength(0);
+    expect(fixture.pending.requests()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

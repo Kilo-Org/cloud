@@ -4124,6 +4124,27 @@
       "when": 1798244000000,
       "tag": "0588_user_deletion_queue_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 589,
+      "version": "7",
+      "when": 1798245000000,
+      "tag": "0589_user_activity_tokens_lower_token_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 590,
+      "version": "7",
+      "when": 1798246000000,
+      "tag": "0590_kilo_pass_store_events_provider_transaction_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 591,
+      "version": "7",
+      "when": 1798247000000,
+      "tag": "0591_app_reported_messages_ownership_retention",
+      "breakpoints": true
     }
   ]
 }

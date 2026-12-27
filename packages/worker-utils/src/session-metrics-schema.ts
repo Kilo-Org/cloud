@@ -1,6 +1,15 @@
 import { z } from 'zod';
+import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 
-export { KNOWN_PLATFORMS as KNOWN_SESSION_PLATFORMS } from '@kilocode/app-shared/platforms';
+export { KNOWN_PLATFORMS as KNOWN_SESSION_PLATFORMS };
+
+export const UNKNOWN_SESSION_PLATFORM = 'unknown';
+const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
+export function normalizeSessionMetricsPlatform(platform: string): string {
+  if (KNOWN_SESSION_PLATFORM_SET.has(platform)) return platform;
+  const normalized = platform.trim().toLowerCase();
+  return KNOWN_SESSION_PLATFORM_SET.has(normalized) ? normalized : UNKNOWN_SESSION_PLATFORM;
+}
 
 export const MAX_SESSION_MODEL_ID_LENGTH = 256;
 

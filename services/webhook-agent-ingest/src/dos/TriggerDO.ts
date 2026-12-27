@@ -7,11 +7,19 @@ import {
   type WebhookBodyIssue,
 } from '@kilocode/worker-utils/webhook-body-validation';
 import {
+  ACTIVE_WEBHOOK_PROCESS_STATUSES,
+  DEDUPLICATING_WEBHOOK_PROCESS_STATUSES,
+  TERMINAL_WEBHOOK_PROCESS_STATUSES,
   hasExistingChatWorkspaceSettings,
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
+  triggerActivationModeSchema,
   triggerChatIdSchema,
+  triggerConfigSchema,
   webhookTriggerTargetSchema,
+  type TriggerActivationMode,
+  type TriggerConfig as SharedTriggerConfig,
+  type TriggerConfigResponse,
   type WebhookTriggerTarget,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { DurableObject } from 'cloudflare:workers';
@@ -61,51 +69,14 @@ import {
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
-const terminalRequestStatuses = ['success', 'failed'] as const;
 // Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
-export const TriggerConfig = z.object({
-  triggerId: z.string(),
-  namespace: z.string(),
-  userId: z.string().nullable(),
-  orgId: z.string().nullable(),
-  executionUserId: z.string().min(1).nullable().optional(),
-  createdAt: z.string(),
-  isActive: z.boolean(),
-  targetType: webhookTriggerTargetSchema.default('cloud_agent'),
-  utsWorkGrantId: z.uuid().nullable().optional(),
-  cloudAgentSessionId: triggerChatIdSchema.nullish(),
-  kiloclawInstanceId: z.string().nullable().optional(),
-  githubRepo: z.string().nullable().optional(),
-  mode: z.string().nullable().optional(),
-  model: z.string().nullable().optional(),
-  variant: z.string().optional(),
-  sandboxAllocation: sandboxAllocationSchema.optional(),
-  environmentId: z.string().uuid().nullable().optional(),
-  promptTemplate: z.string(),
-  profileId: z.string().nullable().optional(),
-  bodySchema: webhookBodySchema.nullable().optional(),
-  autoCommit: z.boolean().optional(),
-  condenseOnComplete: z.boolean().optional(),
-  skipIfRunning: z.boolean().optional(),
-  webhookAuthHeader: z.string().optional(),
-  webhookAuthSecretHash: z.string().optional(),
-  activationMode: z.enum(['webhook', 'scheduled']).default('webhook'),
-  cronExpression: z.string().nullable().optional(),
-  cronTimezone: z.string().nullable().optional().default('UTC'),
-  lastScheduledAt: z.string().nullable().optional(),
-  nextScheduledAt: z.string().nullable().optional(),
-});
+export const TriggerConfig = triggerConfigSchema;
 
-export type TriggerConfig = z.infer<typeof TriggerConfig>;
+export type TriggerConfig = SharedTriggerConfig;
 
-export type TriggerConfigResponse = Omit<
-  TriggerConfig,
-  'webhookAuthSecretHash' | 'utsWorkGrantId'
-> & {
-  webhookAuthConfigured: boolean;
-};
+export type { TriggerConfigResponse };
 
 export type CapturedRequest = {
   id: string;
@@ -208,7 +179,7 @@ type ConfigureInput = {
   condenseOnComplete?: boolean;
   skipIfRunning?: boolean;
   webhookAuth?: WebhookAuthInput;
-  activationMode?: 'webhook' | 'scheduled';
+  activationMode?: TriggerActivationMode;
   cronExpression?: string;
   cronTimezone?: string;
 };
@@ -275,6 +246,15 @@ export class TriggerDO extends DurableObject<Env> {
    * another alarm.
    */
   private generation = 0;
+
+  /**
+   * Monotonic counter bumped whenever a config transition takes ownership of the scheduled alarm
+   * (configure/reschedule/deactivate). An alarm that was suspended at an await compares its
+   * snapshot afterwards and stops before writing `last_scheduled_at`, `next_scheduled_at`, or
+   * arming an alarm, so a stale config snapshot cannot restore a cleared schedule or overwrite a
+   * newer reschedule.
+   */
+  private scheduleVersion = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -345,6 +325,14 @@ export class TriggerDO extends DurableObject<Env> {
   /** True when `deleteTrigger()` ran during an await: nothing left to update or reschedule. */
   private wasDeletedSince(generation: number): boolean {
     return this.schemaDropped || this.generation !== generation;
+  }
+
+  /**
+   * True when a delete or scheduled-config transition ran during an await: the caller's config
+   * snapshot no longer owns the schedule and must not write scheduling state.
+   */
+  private isSchedulingStale(generation: number, scheduleVersion: number): boolean {
+    return this.wasDeletedSince(generation) || this.scheduleVersion !== scheduleVersion;
   }
 
   async configure(
@@ -506,7 +494,13 @@ export class TriggerDO extends DurableObject<Env> {
     invalidateWebhookBodySchemaCache();
 
     if (config.activationMode === 'scheduled' && config.cronExpression) {
-      await this.scheduleNextAlarm(config);
+      const generation = this.generation;
+      const scheduleVersion = ++this.scheduleVersion;
+      await this.ctx.blockConcurrencyWhile(async () => {
+        await this.clearScheduledAlarmState(config.triggerId, generation);
+        if (this.wasDeletedSince(generation)) return;
+        await this.scheduleNextAlarm(config, generation, scheduleVersion);
+      });
     }
 
     logger.info('Trigger configured', {
@@ -571,7 +565,7 @@ export class TriggerDO extends DurableObject<Env> {
       skipIfRunning: record.skip_if_running === 1 && supportsSkipIfRunning(targetType),
       webhookAuthHeader: record.webhook_auth_header ?? undefined,
       webhookAuthSecretHash: record.webhook_auth_secret_hash ?? undefined,
-      activationMode: record.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
+      activationMode: triggerActivationModeSchema.catch('webhook').parse(record.activation_mode),
       cronExpression: record.cron_expression ?? null,
       cronTimezone: record.cron_timezone ?? 'UTC',
       lastScheduledAt: record.last_scheduled_at ?? null,
@@ -707,14 +701,12 @@ export class TriggerDO extends DurableObject<Env> {
     invalidateWebhookBodySchemaCache();
 
     if (updatedConfig.activationMode === 'scheduled') {
+      const generation = this.generation;
       if (!updatedConfig.isActive) {
-        await this.ctx.storage.deleteAlarm();
-        await this.ctx.storage.delete('alarmRetry');
-        this.db
-          .update(triggerConfigTable)
-          .set({ next_scheduled_at: null })
-          .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
-          .run();
+        this.scheduleVersion += 1;
+        await this.ctx.blockConcurrencyWhile(async () => {
+          await this.clearScheduledAlarmState(updatedConfig.triggerId, generation);
+        });
       } else if (
         updates.isActive === true ||
         updates.cronExpression !== undefined ||
@@ -728,9 +720,12 @@ export class TriggerDO extends DurableObject<Env> {
         // scheduleNextAlarm skip past a still-valid, possibly sooner occurrence
         // under the new cron expression/timezone.
         updatedConfig.nextScheduledAt = null;
-        await this.ctx.storage.deleteAlarm();
-        await this.ctx.storage.delete('alarmRetry');
-        await this.scheduleNextAlarm(updatedConfig);
+        const scheduleVersion = ++this.scheduleVersion;
+        await this.ctx.blockConcurrencyWhile(async () => {
+          await this.clearScheduledAlarmState(updatedConfig.triggerId, generation);
+          if (this.wasDeletedSince(generation)) return;
+          await this.scheduleNextAlarm(updatedConfig, generation, scheduleVersion);
+        });
       }
     } else if (updatedConfig.isActive) {
       // Reactivating a webhook trigger must re-arm recovery for pending enqueues left by a crash.
@@ -833,6 +828,10 @@ export class TriggerDO extends DurableObject<Env> {
 
     return {
       ...rest,
+      githubRepo: config.githubRepo ?? null,
+      mode: config.mode ?? null,
+      model: config.model ?? null,
+      cronTimezone: config.cronTimezone ?? 'UTC',
       webhookAuthHeader: webhookAuth.webhookAuthHeader,
       webhookAuthConfigured: webhookAuth.webhookAuthConfigured,
     };
@@ -929,7 +928,7 @@ export class TriggerDO extends DurableObject<Env> {
         .where(
           and(
             eq(requestsTable.idempotency_key, key),
-            inArray(requestsTable.process_status, ['captured', 'inprogress', 'success'])
+            inArray(requestsTable.process_status, DEDUPLICATING_WEBHOOK_PROCESS_STATUSES)
           )
         )
         .limit(1)
@@ -1047,7 +1046,7 @@ export class TriggerDO extends DurableObject<Env> {
           this.db
             .select({ id: requestsTable.id })
             .from(requestsTable)
-            .where(inArray(requestsTable.process_status, terminalRequestStatuses))
+            .where(inArray(requestsTable.process_status, TERMINAL_WEBHOOK_PROCESS_STATUSES))
             .orderBy(desc(requestsTable.created_at))
             .limit(sql.placeholder('unboundedLimit'))
             .offset(MAX_REQUESTS)
@@ -1485,12 +1484,13 @@ export class TriggerDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const generation = this.generation;
+    const scheduleVersion = this.scheduleVersion;
     // A wiped object has no trigger left.
     if (this.schemaDropped) {
       return;
     }
     let config = await this.getConfig();
-    if (!config || this.wasDeletedSince(generation) || !config.isActive) {
+    if (!config || this.isSchedulingStale(generation, scheduleVersion) || !config.isActive) {
       return;
     }
 
@@ -1519,7 +1519,7 @@ export class TriggerDO extends DurableObject<Env> {
         )
         .map(row => row.id);
       await this.recoverPendingEnqueues(config, generation, orphanedEnqueues);
-      if (this.wasDeletedSince(generation)) {
+      if (this.isSchedulingStale(generation, scheduleVersion)) {
         return;
       }
       const refreshedConfig = await this.getConfig();
@@ -1536,12 +1536,12 @@ export class TriggerDO extends DurableObject<Env> {
     // If this is a DST retry alarm (no cron occurrence matched), just try to reschedule
     // without creating a request. The flag is cleared by scheduleNextAlarm on success.
     const isRetry = (await this.ctx.storage.get<boolean>('alarmRetry')) ?? false;
-    if (this.wasDeletedSince(generation)) {
+    if (this.isSchedulingStale(generation, scheduleVersion)) {
       return;
     }
     if (isRetry) {
       await this.ctx.storage.delete('alarmRetry');
-      await this.scheduleNextAlarm(config, generation);
+      await this.scheduleNextAlarm(config, generation, scheduleVersion);
       return;
     }
 
@@ -1557,8 +1557,9 @@ export class TriggerDO extends DurableObject<Env> {
       });
     } else {
       const captureResult = await this.captureScheduledRequest(config, timestamp);
-      // The awaited delivery let a delete land: there is no trigger to mark or reschedule.
-      if (this.wasDeletedSince(generation)) {
+      // The awaited delivery let a delete or config transition land: this alarm no longer owns
+      // the schedule, so it must not mark or re-arm anything.
+      if (this.isSchedulingStale(generation, scheduleVersion)) {
         return;
       }
       if (!captureResult.success && captureResult.error === 'NOT_FOUND') {
@@ -1568,11 +1569,11 @@ export class TriggerDO extends DurableObject<Env> {
         logger.warn('Scheduled run skipped: too many in-flight', {
           triggerId: config.triggerId,
         });
-        await this.scheduleNextAlarm(config, generation);
+        await this.scheduleNextAlarm(config, generation, scheduleVersion);
         return;
       }
       if (!captureResult.success && captureResult.error === 'RUN_IN_PROGRESS') {
-        await this.scheduleNextAlarm(config, generation);
+        await this.scheduleNextAlarm(config, generation, scheduleVersion);
         return;
       }
       requestId = captureResult.success ? captureResult.requestId : undefined;
@@ -1589,7 +1590,7 @@ export class TriggerDO extends DurableObject<Env> {
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
 
-    await this.scheduleNextAlarm(updatedConfig, generation);
+    await this.scheduleNextAlarm(updatedConfig, generation, scheduleVersion);
   }
 
   private async captureScheduledRequest(
@@ -1651,13 +1652,13 @@ export class TriggerDO extends DurableObject<Env> {
       .delete(requestsTable)
       .where(
         and(
-          inArray(requestsTable.process_status, terminalRequestStatuses),
+          inArray(requestsTable.process_status, TERMINAL_WEBHOOK_PROCESS_STATUSES),
           notInArray(
             requestsTable.id,
             this.db
               .select({ id: requestsTable.id })
               .from(requestsTable)
-              .where(inArray(requestsTable.process_status, terminalRequestStatuses))
+              .where(inArray(requestsTable.process_status, TERMINAL_WEBHOOK_PROCESS_STATUSES))
               .orderBy(desc(requestsTable.created_at))
               .limit(MAX_REQUESTS)
           )
@@ -1843,7 +1844,7 @@ export class TriggerDO extends DurableObject<Env> {
     const row = this.db
       .select({ count: sql<number>`count(*)` })
       .from(requestsTable)
-      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
+      .where(inArray(requestsTable.process_status, ACTIVE_WEBHOOK_PROCESS_STATUSES))
       .get();
     return (row?.count ?? 0) >= MAX_INFLIGHT_REQUESTS;
   }
@@ -1856,7 +1857,7 @@ export class TriggerDO extends DurableObject<Env> {
       .from(requestsTable)
       .where(
         and(
-          inArray(requestsTable.process_status, ['captured', 'inprogress']),
+          inArray(requestsTable.process_status, ACTIVE_WEBHOOK_PROCESS_STATUSES),
           gt(requestsTable.created_at, staleBefore)
         )
       )
@@ -1866,13 +1867,34 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   /**
-   * Arms the next cron occurrence. `generation` is the caller's snapshot: a delete during any of
-   * the writes below leaves no alarm and no row update behind.
+   * Clears every scheduled-run record - the SQLite next_scheduled_at timestamp, the Durable Object
+   * alarm, and the alarmRetry flag - so no reader can observe a stale timestamp after teardown.
+   * Callers serialize this with `ctx.blockConcurrencyWhile`; the generation guard stops a delete
+   * that lands mid-await from writing back to the wiped object.
+   */
+  private async clearScheduledAlarmState(triggerId: string, generation: number): Promise<void> {
+    if (this.wasDeletedSince(generation)) return;
+    this.db
+      .update(triggerConfigTable)
+      .set({ next_scheduled_at: null })
+      .where(eq(triggerConfigTable.trigger_id, triggerId))
+      .run();
+    await this.ctx.storage.deleteAlarm();
+    if (this.wasDeletedSince(generation)) return;
+    await this.ctx.storage.delete('alarmRetry');
+  }
+
+  /**
+   * Arms the next cron occurrence. `generation` and `scheduleVersion` are the caller's snapshots:
+   * a delete or scheduled-config transition during any of the writes below leaves no alarm and no
+   * row update behind.
    */
   private async scheduleNextAlarm(
     config: TriggerConfig,
-    generation = this.generation
+    generation = this.generation,
+    scheduleVersion = this.scheduleVersion
   ): Promise<void> {
+    if (this.isSchedulingStale(generation, scheduleVersion)) return;
     if (!config.cronExpression || config.activationMode !== 'scheduled') return;
 
     // Compute strictly after the later of "now" and the occurrence we most recently
@@ -1901,7 +1923,12 @@ export class TriggerDO extends DurableObject<Env> {
         triggerId: config.triggerId,
       });
       await this.ctx.storage.put('alarmRetry', true);
-      if (this.wasDeletedSince(generation)) return;
+      if (this.isSchedulingStale(generation, scheduleVersion)) return;
+      this.db
+        .update(triggerConfigTable)
+        .set({ next_scheduled_at: null })
+        .where(eq(triggerConfigTable.trigger_id, config.triggerId))
+        .run();
       await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
       return;
     }
@@ -1909,7 +1936,7 @@ export class TriggerDO extends DurableObject<Env> {
     // Successfully computed next time — clear any stale retry flag so it doesn't
     // cause alarm() to skip the next real cron fire.
     await this.ctx.storage.delete('alarmRetry');
-    if (this.wasDeletedSince(generation)) return;
+    if (this.isSchedulingStale(generation, scheduleVersion)) return;
 
     // Add jitter to prevent thundering herd on popular cron times. This must be a
     // delay only (0-30s) — never negative — otherwise the alarm could fire before
@@ -1918,7 +1945,7 @@ export class TriggerDO extends DurableObject<Env> {
     const jitterMs = Math.floor(Math.random() * 30_000);
     const alarmTime = Math.max(nextTime.getTime() + jitterMs, Date.now() + 60_000);
     await this.ctx.storage.setAlarm(alarmTime);
-    if (this.wasDeletedSince(generation)) return;
+    if (this.isSchedulingStale(generation, scheduleVersion)) return;
 
     // Persist for UI display (use original cron time, not jittered time)
     const nextScheduledAt = nextTime.toISOString();

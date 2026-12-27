@@ -4937,7 +4937,10 @@
       "myUsageNotice": "คุณกำลังดูการใช้งานของฉันใน {{organization}}",
       "thisOrganization": "องค์กรนี้",
       "viewOrgWide": "ดูการใช้งานทั่วทั้งองค์กร"
-    }
+    },
+    "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
+    "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
+    "unattributed": "ไม่ได้ระบุ"
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

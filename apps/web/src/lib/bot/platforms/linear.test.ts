@@ -31,7 +31,9 @@ import type {
   LinearInstallation,
 } from '@chat-adapter/linear';
 import type { PlatformIntegration } from '@kilocode/db';
+import linearSdkPackage from '@linear/sdk/package.json';
 import type { Message, Thread } from 'chat';
+import webPackageJson from '../../../../package.json';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createLinearBotPlatform } from './linear';
 
@@ -679,5 +681,14 @@ describe('createLinearBotPlatform.getConversationContext', () => {
     });
 
     expect(context).toBe('');
+  });
+});
+
+describe('@linear/sdk dependency', () => {
+  it('keeps the installed SDK aligned with the version pinned by the web app', () => {
+    const pinnedVersion = webPackageJson.dependencies['@linear/sdk'];
+
+    expect(pinnedVersion).toBe('104.2.0');
+    expect(linearSdkPackage.version).toBe(pinnedVersion);
   });
 });

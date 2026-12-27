@@ -4,6 +4,7 @@ import {
   billingOrganization,
   billingOrganizationJoin,
   latestBillingOrganizationSeatPurchaseStatus,
+  resolveOrganizationRootId,
 } from '@kilocode/db/organization-entitlement';
 import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -97,7 +98,10 @@ export async function loadOrganizationEntitlement(
     return { entitlement: null, billingOrganizationId: null };
   }
 
-  const billingOrganizationId = row.parentOrganizationId ?? row.organizationId;
+  const billingOrganizationId = resolveOrganizationRootId({
+    id: row.organizationId,
+    parent_organization_id: row.parentOrganizationId,
+  });
   const billing = row.billingOrganization;
   if (!billing || !billing.id) {
     return {

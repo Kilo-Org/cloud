@@ -58,6 +58,12 @@ import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { lockOrganizationServiceAccountMutations } from './service-account-teardown';
 
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
@@ -1998,6 +2004,23 @@ describe('Organizations', () => {
 
         expect(await roleOf(organization.id, member.id)).toBe('owner');
         await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership update in a caller transaction returns the post-commit connector invalidation', async () => {
+        const { member, organization } = await memberWithRole('member');
+        resetOpenAiChatGptConnectorCacheForTest();
+        writeOpenAiChatGptConnectorCache(member.id, false, openAiChatGptConnectorCacheGeneration());
+
+        let result: Awaited<ReturnType<typeof updateUserRoleInOrganization>> | undefined;
+        await withWebAuthorityWriter(async tx => {
+          result = await updateUserRoleInOrganization(organization.id, member.id, 'admin', { tx });
+          expect(readOpenAiChatGptConnectorCache(member.id)).toBe(false);
+        });
+
+        expect(result?.updated).toBe('membership');
+        expect(readOpenAiChatGptConnectorCache(member.id)).toBe(false);
+        result?.postCommitInvalidation?.();
+        expect(readOpenAiChatGptConnectorCache(member.id)).toBeNull();
       });
 
       test('membership-removed: an enrolled subject promotion succeeds without an authority event', async () => {

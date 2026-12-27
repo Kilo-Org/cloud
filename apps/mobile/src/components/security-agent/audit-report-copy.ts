@@ -1,4 +1,8 @@
-import { SECURITY_SEVERITIES, type SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_SEVERITIES,
+  SecurityAuditLogAction,
+  type SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 import { type TFunction } from 'i18next';
 import { z } from 'zod';
 
@@ -32,8 +36,8 @@ const EVIDENCE_SCHEMA = z.object({
 // Only the two actions whose reason is a dismissal reason. A status change or
 // a supersession records a code too, but neither explains a dismissal.
 const DISMISSAL_EVENT_ACTIONS = {
-  'security.finding.dismissed': true,
-  'security.finding.auto_dismissed': true,
+  [SecurityAuditLogAction.FindingDismissed]: true,
+  [SecurityAuditLogAction.FindingAutoDismissed]: true,
 } satisfies Record<string, true>;
 
 export const SEVERITY_ORDER = SECURITY_SEVERITIES;
@@ -110,7 +114,7 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
   // A change event records both values. A missing or unknown one leaves the row
   // as it was before the app knew how to read the change, rather than printing a
   // raw code or half a comparison.
-  if (event.action === 'security.finding.status_change') {
+  if (event.action === SecurityAuditLogAction.FindingStatusChange) {
     const previous = labelKey(SECURITY_FINDING_STATUS_LABEL_KEYS, beforeState?.status);
     const next = labelKey(SECURITY_FINDING_STATUS_LABEL_KEYS, afterState?.status);
     if (previous === null || next === null) {
@@ -124,7 +128,7 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
     ];
   }
 
-  if (event.action === 'security.finding.severity_changed') {
+  if (event.action === SecurityAuditLogAction.FindingSeverityChanged) {
     const previous = labelKey(SEVERITY_LABEL_KEYS, beforeState?.severity);
     const next = labelKey(SEVERITY_LABEL_KEYS, afterState?.severity);
     if (previous === null || next === null) {
@@ -138,7 +142,7 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
     ];
   }
 
-  if (event.action !== 'security.finding.analysis_completed') {
+  if (event.action !== SecurityAuditLogAction.FindingAnalysisCompleted) {
     return [];
   }
   const confidence = confidenceLine(afterState?.confidence, t);

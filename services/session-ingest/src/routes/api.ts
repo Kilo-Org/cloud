@@ -97,6 +97,13 @@ import {
   revokeSessionShareGenerations,
   signSessionShareToken,
 } from '../services/session-share-token';
+import {
+  CLI_WEBSOCKET_ROUTE,
+  SESSION_RENAME_NOTIFY_ROUTE,
+  WEB_SUBSCRIPTION_TICKET_ROUTE,
+  WEB_TICKET_ROUTE,
+  WEB_WEBSOCKET_ROUTE,
+} from './paths';
 import { requestContext } from '../request-context';
 import {
   SESSION_INGEST_LOCAL_ORIGIN,
@@ -2725,7 +2732,7 @@ api.post('/session/:sessionId/unshare', async c => {
 const RENAME_NOTIFY_BODY_LIMIT_BYTES = 4096;
 
 api.post(
-  '/session/:sessionId/rename-notify',
+  SESSION_RENAME_NOTIFY_ROUTE,
   bodyLimit({ maxSize: RENAME_NOTIFY_BODY_LIMIT_BYTES }),
   async c => {
     const rawSessionId = c.req.param('sessionId');
@@ -3040,7 +3047,7 @@ api.get('/instances/active', async c => {
 });
 
 // CLI connects to /api/user/cli without userId in the path — userId comes from the JWT.
-api.get('/user/cli', async c => {
+api.get(CLI_WEBSOCKET_ROUTE, async c => {
   if (c.req.header('Upgrade') !== 'websocket') {
     return c.json({ success: false, error: 'Expected WebSocket upgrade' }, 426);
   }
@@ -3062,7 +3069,7 @@ api.get('/user/cli', async c => {
 });
 
 // Web UI connects to /api/user/web without userId in the path — the websocket upgrade takes userId from the consumed ticket.
-api.get('/user/web', async c => {
+api.get(WEB_WEBSOCKET_ROUTE, async c => {
   if (c.req.header('Upgrade') !== 'websocket') {
     return c.json({ success: false, error: 'Expected WebSocket upgrade' }, 426);
   }
@@ -3112,8 +3119,8 @@ api.get('/user/web', async c => {
 // attributable response.
 const WEB_TICKET_MINT_BUDGET_MS = 3_000;
 
-api.post('/user/web-ticket', c => mintWebTicket(c, false));
-api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
+api.post(WEB_TICKET_ROUTE, c => mintWebTicket(c, false));
+api.post(WEB_SUBSCRIPTION_TICKET_ROUTE, c => mintWebTicket(c, true));
 
 async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
   const kiloUserId = c.get('user_id');

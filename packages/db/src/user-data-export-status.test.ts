@@ -2,8 +2,11 @@ import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import {
+  isLeasedUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUSES,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUSES,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   USER_DATA_EXPORT_STATUS_SQL,
 } from '@kilocode/app-shared/control-plane';
@@ -26,10 +29,15 @@ describe('user data export schema status contract', () => {
       'expired',
     ]);
     expect(USER_DATA_EXPORT_ACTIVE_STATUSES).toEqual(['queued', 'processing', 'finalizing']);
+    expect(USER_DATA_EXPORT_LEASED_STATUSES).toEqual(['processing', 'finalizing']);
+    expect(isLeasedUserDataExportStatus('processing')).toBe(true);
+    expect(isLeasedUserDataExportStatus('finalizing')).toBe(true);
+    expect(isLeasedUserDataExportStatus('queued')).toBe(false);
     expect(USER_DATA_EXPORT_STATUS_SQL).toBe(
       "'queued', 'processing', 'finalizing', 'ready', 'failed', 'expired'"
     );
     expect(USER_DATA_EXPORT_ACTIVE_STATUS_SQL).toBe("'queued', 'processing', 'finalizing'");
+    expect(USER_DATA_EXPORT_LEASED_STATUS_SQL).toBe("'processing', 'finalizing'");
   });
 
   it('derives the status check constraint from the shared status list', () => {
@@ -58,6 +66,16 @@ describe('user data export schema status contract', () => {
       )
     ).toBe(
       `"user_data_exports"."status" IN (${USER_DATA_EXPORT_ACTIVE_STATUS_SQL}) AND "user_data_exports"."subject_type" = 'organization'`
+    );
+  });
+
+  it('derives the lease-expiry partial-index predicate from the leased status list', () => {
+    const config = getTableConfig(user_data_exports);
+    const index = config.indexes.find(
+      candidate => candidate.config.name === 'IDX_user_data_exports_lease_expiry'
+    );
+    expect(sqlText(index?.config.where as SQL | undefined)).toBe(
+      `"user_data_exports"."status" IN (${USER_DATA_EXPORT_LEASED_STATUS_SQL})`
     );
   });
 });

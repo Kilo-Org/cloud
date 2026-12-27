@@ -552,6 +552,25 @@ describe('protected-resource metadata', () => {
       bearer_methods_supported: ['header'],
       scopes_supported: [ROUTE.scope],
     });
+    expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
+  });
+
+  it('includes resource_name only when configured', async () => {
+    const withoutName = await receiver().stsProtectedResourceMetadata(env())?.json();
+    expect(withoutName).not.toHaveProperty('resource_name');
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      resourceName: 'Kilo notifications',
+    });
+    expect(await r.stsProtectedResourceMetadata(env())?.json()).toEqual({
+      resource: ORIGIN,
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [ROUTE.scope],
+      resource_name: 'Kilo notifications',
+    });
   });
 
   it('serves at the root path and names it in every challenge by default', async () => {

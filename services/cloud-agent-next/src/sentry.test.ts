@@ -1254,6 +1254,49 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     });
   });
 
+  it('captures a detached method rejection started during first construction', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('constructor-detached-failure');
+    class DetachedConstructorProbe {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+        void this.background();
+      }
+
+      async background(): Promise<never> {
+        throw failure;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      DetachedConstructorProbe as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => DetachedConstructorProbe;
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      void Promise.prototype.then.call(promise, undefined, () => {});
+    });
+    const ctx = {
+      id: { name: 'sandbox_detached_constructor' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    new Instrumented(ctx, telemetryEnv as Env);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+    expect(waitUntil).toHaveBeenCalled();
+  });
+
   it('captures synchronous Durable Object construction failures', async () => {
     installInstrumentMock();
     const capture = vi

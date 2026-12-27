@@ -48,6 +48,7 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
+import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -103,7 +104,11 @@ export const CASE_INFERENCE_MAX_OUTPUT_TOKENS = BENCHMARK_CASE_INFERENCE_MAX_OUT
  * one route serves all three native shapes.
  */
 export const CASE_INFERENCE_GATEWAY_PATH = BENCHMARK_CASE_INFERENCE_URL_PATH;
-const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai${BENCHMARK_CASE_INFERENCE_STS_PATH}`;
+const GATEWAY_STS_CASE_INFERENCE_ORIGIN = resourceOriginOf('production', KILO_GATEWAY_AUDIENCE);
+const GATEWAY_STS_CASE_INFERENCE_URL =
+  GATEWAY_STS_CASE_INFERENCE_ORIGIN === null
+    ? null
+    : `${GATEWAY_STS_CASE_INFERENCE_ORIGIN}${BENCHMARK_CASE_INFERENCE_STS_PATH}`;
 
 /** Legacy in-flight refusal reasons absent from the admission refusal contract. */
 type LegacyAdmissionRefusalReason = 'receipt_unconfirmed' | 'admission_busy' | 'not_live';
@@ -589,20 +594,24 @@ export async function forwardCaseInference(
   if ((deps.now?.() ?? Date.now()) >= input.deadline) {
     throw new Error('benchmark dispatch deadline expired');
   }
-  const upstream = await fetchImpl(
-    serviceToken === undefined
-      ? `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`
-      : GATEWAY_STS_CASE_INFERENCE_URL,
-    {
-      method: 'POST',
-      headers:
-        serviceToken === undefined
-          ? input.headers
-          : { ...input.headers, authorization: `Bearer ${serviceToken}` },
-      body,
-      redirect: 'manual',
+  let upstreamUrl: string;
+  if (serviceToken === undefined) {
+    upstreamUrl = `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`;
+  } else {
+    if (GATEWAY_STS_CASE_INFERENCE_URL === null) {
+      throw new Error('production gateway origin is unavailable');
     }
-  );
+    upstreamUrl = GATEWAY_STS_CASE_INFERENCE_URL;
+  }
+  const upstream = await fetchImpl(upstreamUrl, {
+    method: 'POST',
+    headers:
+      serviceToken === undefined
+        ? input.headers
+        : { ...input.headers, authorization: `Bearer ${serviceToken}` },
+    body,
+    redirect: 'manual',
+  });
   const headers: Record<string, string> = {
     'content-type': upstream.headers.get('content-type') ?? 'application/json',
   };

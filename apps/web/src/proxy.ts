@@ -175,10 +175,10 @@ function isForeignOrMalformedRscRequest(request: NextRequest): boolean {
 export function baseProxy(request: NextRequest) {
   // Decoding backslashes, dots or trailing slashes can make the Next launcher
   // look up a missing page module (500). Reject these before routing, along
-  // with leading /%2f and adjacent slashes (%2f%2f or %2f/) that decode to //.
+  // with any /%2f, %2f%2f or %2f/ pair that decodes to //.
   // Keep mid-segment %2F for model slugs (meta%2Fmuse-glimmer-1.5:tee) and
   // legacy admin user IDs (oauth%2Fgoogle%3A123). The admin guard runs first.
-  if (/%(?:5c|2e)|(?:^\/|%2f)%2f|%2f(?:\/|$)/i.test(request.nextUrl.pathname)) {
+  if (/%(?:5c|2e)|(?:\/|%2f)%2f|%2f(?:\/|$)/i.test(request.nextUrl.pathname)) {
     return new NextResponse('Bad Request', {
       status: 400,
       headers: { 'Cache-Control': 'no-store' },

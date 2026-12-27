@@ -315,6 +315,8 @@ describe('baseProxy encoded path rejection', () => {
     '/%2f%2fevil.example',
     '/c/%2F%2Fevil.com',
     '/%2fadmin-like-non-admin',
+    '/api/%2fusers',
+    '/c/%2Fevil.com',
   ])('rejects an encoded slash boundary in %s', async path => {
     const response = await proxy(request(path), event);
     if (!(response instanceof Response)) throw new Error('Expected a response');

@@ -18,7 +18,8 @@
  *
  * `purgeExpired` enforces DEC-01 retention (delivered rows after 7 days,
  * failed rows after 30 days), deletes expired terminal ledger rows across all
- * domains in a bounded oldest-expired batch, and deletes expired `sandbox_v1`
+ * domains in bounded oldest-expired batches per terminal status (except
+ * generation-pinned session teardown rows), and deletes expired `sandbox_v1`
  * receipts without a live claim. The ledger backstop settles other non-terminal
  * ledger rows past `expires_at` as `failed` with `outcome_code:
  * 'expired_unsettled'` (operational residue, never a user outcome event).
@@ -326,8 +327,9 @@ export async function reclaimStaleSendingEvents(
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
  * - deletes expired `sandbox_v1` receipts without a live claim;
- * - deletes up to `limit` expired terminal ledger rows across all domains,
- *   oldest-expired first;
+ * - deletes up to `limit` expired terminal ledger rows per terminal status
+ *   across all domains, oldest-expired first, excluding generation-pinned
+ *   session teardown rows;
  * - settles expired non-terminal ledger rows without a dedicated reconciler
  *   as `failed` with `outcome_code: 'expired_unsettled'` and no outbox event.
  */
@@ -357,14 +359,21 @@ export async function purgeExpired(
   );
 
   // Expired terminal rows in every domain are bounded and oldest-expired first.
-  await database.delete(operation_ledgers).where(sql`${operation_ledgers.id} IN (
-    SELECT ${operation_ledgers.id}
-    FROM ${operation_ledgers}
-    WHERE ${inArray(operation_ledgers.status, OPERATION_TERMINAL_STATUSES)}
-      AND ${operation_ledgers.expires_at} < now()
-    ORDER BY ${operation_ledgers.expires_at} ASC
-    LIMIT ${boundedLimit}
-  )`);
+  // Literal per-status predicates let the (status, expires_at) index supply the
+  // order so each scan stops at the limit. Generation-pinned session teardown
+  // rows are exempt from expiry so the recorded outcome stays replayable.
+  for (const status of OPERATION_TERMINAL_STATUSES) {
+    const statusLiteral = sql.raw(`'${status.replaceAll("'", "''")}'`);
+    await database.delete(operation_ledgers).where(sql`${operation_ledgers.id} IN (
+      SELECT ${operation_ledgers.id}
+      FROM ${operation_ledgers}
+      WHERE ${operation_ledgers.status} = ${statusLiteral}
+        AND ${operation_ledgers.expires_at} < now()
+        AND NOT (${generationPinnedSessionDeleteSql()})
+      ORDER BY ${operation_ledgers.expires_at} ASC
+      LIMIT ${boundedLimit}
+    )`);
+  }
 
   const backstop = await database
     .update(operation_ledgers)

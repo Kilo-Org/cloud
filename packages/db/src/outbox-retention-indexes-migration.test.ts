@@ -20,7 +20,7 @@ import {
   BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
   purgeExpiredBouncerCreditEvents,
 } from './bouncer-credit-event-outbox';
-import type { LedgerDatabase } from './operation-ledger';
+import { OPERATION_TERMINAL_STATUSES, type LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0505_outbox_retention_indexes';
@@ -326,14 +326,14 @@ describe('outbox retention indexes', () => {
   });
 
   it('bounds the analytics purge with literal predicates in timestamp index order', async () => {
-    const recorder = recordingPurgeDb([3, 2, 0, 0]);
+    const recorder = recordingPurgeDb([3, 2, 0, 0, 0, 0, 0, 0]);
     await expect(purgeExpired(recorder.db, 123)).resolves.toEqual({
       outboxDeliveredPurged: 3,
       outboxFailedPurged: 2,
       expiredUnsettledLedgerSettled: 0,
     });
     expect(recorder.returningCalls).toBe(0);
-    expect(recorder.deletes).toHaveLength(4);
+    expect(recorder.deletes).toHaveLength(8);
 
     const delivered = recorder.deletes[0];
     const failed = recorder.deletes[1];
@@ -351,13 +351,18 @@ describe('outbox retention indexes', () => {
     expect(failed.params).toContain(123);
     expect(failed.params).toContain(OUTBOX_FAILED_RETENTION_DAYS);
 
-    const terminalLedger = recorder.deletes[3];
-    if (!terminalLedger) throw new Error('expected cross-domain terminal ledger delete');
-    expect(terminalLedger.sql).toMatch(/"operation_ledgers"\."status" in \(/i);
-    expect(terminalLedger.sql).toContain('"operation_ledgers"."expires_at" < now()');
-    expect(terminalLedger.sql).toMatch(/"operation_ledgers"."expires_at" ASC/);
-    expect(terminalLedger.sql).toMatch(/LIMIT \$\d+/);
-    expect(terminalLedger.params).toContain(123);
+    const terminalLedgers = recorder.deletes.slice(3);
+    expect(terminalLedgers).toHaveLength(OPERATION_TERMINAL_STATUSES.length);
+    for (const [index, status] of OPERATION_TERMINAL_STATUSES.entries()) {
+      const terminalLedger = terminalLedgers[index];
+      if (!terminalLedger) throw new Error('expected cross-domain terminal ledger delete');
+      expect(terminalLedger.sql).toContain(`"operation_ledgers"."status" = '${status}'`);
+      expect(terminalLedger.sql).toContain('"operation_ledgers"."expires_at" < now()');
+      expect(terminalLedger.sql).toMatch(/"operation_ledgers"."expires_at" ASC/);
+      expect(terminalLedger.sql).toMatch(/LIMIT \$\d+/);
+      expect(terminalLedger.params).toContain(123);
+      expect(terminalLedger.sql).toContain('NOT (');
+    }
   });
 
   it('emits literal status predicates in timestamp index order for the bouncer credit purge', async () => {

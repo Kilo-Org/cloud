@@ -687,6 +687,80 @@ describe('analytics outbox (integration)', () => {
     expect(retained?.status).toBe('completed');
   });
 
+  it('retains expired terminal generation-pinned session teardown rows while purging ordinary rows', async () => {
+    const now = new Date();
+    const leaseExpiresAt = new Date(now.getTime() - HOUR_MS).toISOString();
+    const expiredAt = new Date(now.getTime() - DAY_MS).toISOString();
+    const settledAt = new Date(now.getTime() - 2 * DAY_MS).toISOString();
+
+    const [pinned, orgScoped, ordinary] = await db
+      .insert(operation_ledgers)
+      .values([
+        {
+          operation_key: 'expired-pinned-workspace-delete',
+          domain: 'session',
+          intent: 'delete_workspace_session',
+          kilo_user_id: 'retention-user',
+          organization_id: null,
+          taxonomy: 'reconcile-first',
+          status: 'completed',
+          outcome_code: 'deleted',
+          canonical_result: {
+            kiloSessionId: 'ses_pinned',
+            cloudAgentSessionId: 'workspace_pinned',
+            generation: randomUUID(),
+          },
+          settled_at: settledAt,
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+        {
+          operation_key: 'expired-org-scoped-workspace-delete',
+          domain: 'session',
+          intent: 'delete_workspace_session',
+          kilo_user_id: 'retention-user',
+          organization_id: 'org-1',
+          taxonomy: 'reconcile-first',
+          status: 'completed',
+          outcome_code: 'deleted',
+          canonical_result: {
+            kiloSessionId: 'ses_scoped',
+            cloudAgentSessionId: 'workspace_scoped',
+            generation: randomUUID(),
+          },
+          settled_at: settledAt,
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+        {
+          operation_key: 'expired-ordinary-session',
+          domain: 'session',
+          intent: 'create',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'completed',
+          outcome_code: 'ok',
+          settled_at: settledAt,
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+      ])
+      .returning();
+    if (!pinned || !orgScoped || !ordinary) throw new Error('Ledger fixture insert failed');
+
+    const result = await purgeExpired(db);
+    expect(result.expiredUnsettledLedgerSettled).toBe(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, pinned.id))
+    ).toHaveLength(1);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, orgScoped.id))
+    ).toHaveLength(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, ordinary.id))
+    ).toHaveLength(0);
+  });
+
   it('does not settle terminal ledger rows in the backstop', async () => {
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + HOUR_MS).toISOString();

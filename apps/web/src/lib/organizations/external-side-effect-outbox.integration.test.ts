@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, test, expect } from '@jest/globals';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   external_side_effect_outbox,
@@ -349,6 +349,234 @@ describe('cleanupInviteEmailOutbox live failed rows', () => {
         expect(await loadRow(unredactedFailedInvitationId)).toEqual(unredactedAfter);
         expect(await loadRow(alreadyRedactedFailedInvitationId)).toEqual(alreadyRedactedAfter);
         expect(await loadRow(livePendingInvitationId)).toEqual(livePendingBefore);
+
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+  });
+});
+
+describe('cleanupInviteEmailOutbox bounded sweeps', () => {
+  test('bounds delete, redact, and fail sweeps independently to the positive limit', async () => {
+    const rollback = new Error('rollback transaction');
+
+    try {
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`CREATE TEMP TABLE external_side_effect_outbox (LIKE public.external_side_effect_outbox INCLUDING ALL) ON COMMIT DROP`
+        );
+        await tx.execute(
+          sql`CREATE TEMP TABLE organization_invitations (LIKE public.organization_invitations INCLUDING ALL) ON COMMIT DROP`
+        );
+
+        const insertLiveInvitation = async (label: string) => {
+          const invitationId = randomUUID();
+          await tx.insert(organization_invitations).values({
+            id: invitationId,
+            organization_id: randomUUID(),
+            email: `${label}@example.com`,
+            role: 'member',
+            invited_by: 'test',
+            expires_at: LIVE_EXPIRES_AT,
+          });
+          return invitationId;
+        };
+
+        const invitePayload = (invitationId: string, to: string) => ({
+          invitationId,
+          to,
+          organizationName: 'Test Org',
+          inviterName: 'Test Inviter',
+          acceptInviteUrl: `https://example.com/accept/${invitationId}`,
+        });
+
+        const deletableInvitationIds = [randomUUID(), randomUUID(), randomUUID()];
+        const redactableInvitationIds = [
+          await insertLiveInvitation('redactable-one'),
+          await insertLiveInvitation('redactable-two'),
+          await insertLiveInvitation('redactable-three'),
+        ];
+        const failableInvitationIds = [randomUUID(), randomUUID(), randomUUID()];
+
+        const createdAt = (second: number) =>
+          `2020-01-01T00:00:${String(second).padStart(2, '0')}.000Z`;
+
+        const rows: NewExternalSideEffectOutboxRow[] = [
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: deletableInvitationIds[0],
+            payload: { invitationId: deletableInvitationIds[0], redacted: true },
+            status: 'delivered',
+            attempts: 1,
+            created_at: createdAt(1),
+            delivered_at: DELIVERED_AT,
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: redactableInvitationIds[0],
+            payload: invitePayload(redactableInvitationIds[0], 'redactable-one@example.com'),
+            status: 'delivered',
+            attempts: 1,
+            created_at: createdAt(2),
+            delivered_at: DELIVERED_AT,
+            last_error: 'legacy error one',
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: failableInvitationIds[0],
+            payload: invitePayload(failableInvitationIds[0], 'failable-one@example.com'),
+            status: 'pending',
+            attempts: 1,
+            created_at: createdAt(3),
+            next_attempt_at: NEXT_ATTEMPT_AT,
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: deletableInvitationIds[1],
+            payload: { invitationId: deletableInvitationIds[1], redacted: true },
+            status: 'delivered',
+            attempts: 1,
+            created_at: createdAt(4),
+            delivered_at: DELIVERED_AT,
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: redactableInvitationIds[1],
+            payload: invitePayload(redactableInvitationIds[1], 'redactable-two@example.com'),
+            status: 'failed',
+            attempts: 1,
+            created_at: createdAt(5),
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: 'legacy error two',
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: failableInvitationIds[1],
+            payload: invitePayload(failableInvitationIds[1], 'failable-two@example.com'),
+            status: 'pending',
+            attempts: 1,
+            created_at: createdAt(6),
+            next_attempt_at: NEXT_ATTEMPT_AT,
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: deletableInvitationIds[2],
+            payload: { invitationId: deletableInvitationIds[2], redacted: true },
+            status: 'delivered',
+            attempts: 1,
+            created_at: createdAt(7),
+            delivered_at: DELIVERED_AT,
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: redactableInvitationIds[2],
+            payload: invitePayload(redactableInvitationIds[2], 'redactable-three@example.com'),
+            status: 'delivered',
+            attempts: 1,
+            created_at: createdAt(8),
+            delivered_at: DELIVERED_AT,
+            last_error: 'legacy error four',
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: failableInvitationIds[2],
+            payload: invitePayload(failableInvitationIds[2], 'failable-three@example.com'),
+            status: 'pending',
+            attempts: 1,
+            created_at: createdAt(9),
+            next_attempt_at: NEXT_ATTEMPT_AT,
+          },
+        ];
+
+        await tx.insert(external_side_effect_outbox).values(rows);
+
+        const loadRow = async (invitationId: string) => {
+          const [row] = await tx
+            .select()
+            .from(external_side_effect_outbox)
+            .where(eq(external_side_effect_outbox.invitation_id, invitationId));
+          return row;
+        };
+
+        const firstSweep = await cleanupInviteEmailOutbox(tx, 2);
+        expect(firstSweep).toEqual({ deleted: 2, redacted: 2, failed: 2 });
+
+        expect(await loadRow(deletableInvitationIds[0])).toBeUndefined();
+        expect(await loadRow(deletableInvitationIds[1])).toBeUndefined();
+        const remainingDeletable = await loadRow(deletableInvitationIds[2]);
+        expect(remainingDeletable).toMatchObject({
+          status: 'delivered',
+          last_error: null,
+        });
+        expect(new Date(remainingDeletable.delivered_at!).toISOString()).toBe(DELIVERED_AT);
+
+        for (const invitationId of redactableInvitationIds.slice(0, 2)) {
+          const redactedRow = await loadRow(invitationId);
+          expect(redactedRow.payload).toEqual({ invitationId, redacted: true });
+          expect(redactedRow.last_error).toBeNull();
+        }
+        const remainingRedactable = await loadRow(redactableInvitationIds[2]);
+        expect(remainingRedactable.payload).toEqual(
+          invitePayload(redactableInvitationIds[2], 'redactable-three@example.com')
+        );
+        expect(remainingRedactable.last_error).toBe('legacy error four');
+
+        for (const invitationId of failableInvitationIds.slice(0, 2)) {
+          const failedRow = await loadRow(invitationId);
+          expect(failedRow).toMatchObject({
+            status: 'failed',
+            claimed_at: null,
+            next_attempt_at: null,
+            last_error: 'expired_or_accepted',
+            payload: { invitationId, redacted: true },
+          });
+        }
+        const remainingFailable = await loadRow(failableInvitationIds[2]);
+        expect(remainingFailable).toMatchObject({
+          status: 'pending',
+          last_error: null,
+          payload: invitePayload(failableInvitationIds[2], 'failable-three@example.com'),
+        });
+        expect(new Date(remainingFailable.next_attempt_at!).toISOString()).toBe(NEXT_ATTEMPT_AT);
+
+        const secondSweep = await cleanupInviteEmailOutbox(tx, 2);
+        expect(secondSweep).toEqual({ deleted: 2, redacted: 1, failed: 1 });
+
+        expect(await loadRow(failableInvitationIds[0])).toBeUndefined();
+        expect(await loadRow(failableInvitationIds[1])).toBeUndefined();
+        const remainingDeletableAfterSecond = await loadRow(deletableInvitationIds[2]);
+        expect(remainingDeletableAfterSecond).toMatchObject({
+          status: 'delivered',
+          last_error: null,
+        });
+        expect(new Date(remainingDeletableAfterSecond.delivered_at!).toISOString()).toBe(
+          DELIVERED_AT
+        );
+        const redactedLast = await loadRow(redactableInvitationIds[2]);
+        expect(redactedLast.payload).toEqual({
+          invitationId: redactableInvitationIds[2],
+          redacted: true,
+        });
+        expect(redactedLast.last_error).toBeNull();
+        const failedLast = await loadRow(failableInvitationIds[2]);
+        expect(failedLast).toMatchObject({
+          status: 'failed',
+          claimed_at: null,
+          next_attempt_at: null,
+          last_error: 'expired_or_accepted',
+          payload: { invitationId: failableInvitationIds[2], redacted: true },
+        });
+
+        const thirdSweep = await cleanupInviteEmailOutbox(tx, 2);
+        expect(thirdSweep).toEqual({ deleted: 2, redacted: 0, failed: 0 });
+        expect(await loadRow(deletableInvitationIds[2])).toBeUndefined();
+        expect(await loadRow(failableInvitationIds[2])).toBeUndefined();
+
+        const fourthSweep = await cleanupInviteEmailOutbox(tx, 2);
+        expect(fourthSweep).toEqual({ deleted: 0, redacted: 0, failed: 0 });
 
         throw rollback;
       });

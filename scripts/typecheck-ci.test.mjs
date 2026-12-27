@@ -70,6 +70,17 @@ const kiloAppJobs = workflows['kilo-app-ci.yml'].jobs;
 const pnpmCleanup = fileURLToPath(
   new URL('../.github/actions/pnpm-store/cleanup/cleanup.cjs', import.meta.url)
 );
+const runBashStep = (script, env) =>
+  spawnSync('bash', ['-euo', 'pipefail', '-c', script], { encoding: 'utf8', env });
+const stubDfPath = (dir, usage) => {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'df'),
+    `#!/bin/sh\nprintf '%s\\n' 'Filesystem Blocks Used Available Capacity Mounted on' 'fake 100 80 20 ${usage}% /fake'\n`,
+    { mode: 0o755 }
+  );
+  return `${dir}:${process.env.PATH ?? ''}`;
+};
 
 const ghaFunctions = {
   startsWith: (value, prefix) => String(value).startsWith(String(prefix)),
@@ -643,6 +654,7 @@ test('warm-spot pnpm store seeding hardlinks on same filesystem and removes work
       IS_WARM_SPOT: 'true',
       WARM_STORE: warmStore,
       MAIN_CACHE_REFRESH: 'false',
+      PATH: stubDfPath(join(root, 'bin'), 10),
     },
   });
 
@@ -764,6 +776,161 @@ test('every workflow install job restores a pnpm dependency cache', () => {
     }
   }
   assert.deepEqual(uncached, [], 'an install job must restore a pnpm cache before it installs');
+});
+
+test('pnpm store restore skips only when the runner host reports the fast job profile', t => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const warmStore = action.runs.steps.find(step => step.name === 'Check host RAM pnpm store');
+  const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-job-profile-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runnerStore = join(root, 'runner-store');
+  const systemStore = join(root, 'system-store');
+  const fakeBin = join(root, 'bin');
+  const stepRun = warmStore.run
+    .replaceAll('/home/runner/actions-runner/_work/.kwf-pnpm-store', runnerStore)
+    .replaceAll('/run/kwf-warm/pnpm-store', systemStore);
+  const runWarmStore = (profile, warmRunner, usage) => {
+    const githubOutput = join(root, `output-${profile ?? 'absent'}-${usage ?? 'real'}`);
+    writeFileSync(githubOutput, '');
+    const env = { ...process.env, GITHUB_OUTPUT: githubOutput };
+    if (profile === undefined) delete env.KWF_JOB_PROFILE;
+    else env.KWF_JOB_PROFILE = profile;
+    if (warmRunner === undefined) delete env.KWF_WARM_RUNNER;
+    else env.KWF_WARM_RUNNER = warmRunner;
+    if (usage !== undefined) env.PATH = stubDfPath(fakeBin, usage);
+    const result = runBashStep(stepRun, env);
+    assert.equal(result.status, 0, result.stderr);
+    const output = readFileSync(githubOutput, 'utf8').trim().split('\n');
+    return {
+      stdout: result.stdout,
+      outputs: Object.fromEntries(output.map(line => line.split('=', 2))),
+    };
+  };
+  const restoreRuns = (outputs, { runner = 'kwf-spot-7', ...event } = {}) =>
+    evaluateStepCondition(restore.if, {
+      runner: { name: runner },
+      github: {
+        event_name: 'pull_request',
+        ref: 'refs/pull/1/merge',
+        job: 'format-check',
+        ...event,
+      },
+      steps: { warm_store: { outputs } },
+    });
+  const outputsByProfile = new Map();
+  let normal;
+  let fast;
+  for (const profile of ['fast', 'normal', '', undefined, 'FAST', 'fast ']) {
+    const expected = profile === 'fast' ? 'true' : 'false';
+    const { outputs, stdout } = runWarmStore(profile, '1');
+    outputsByProfile.set(profile, outputs);
+    if (profile === 'normal') normal = outputs;
+    if (profile === 'fast') fast = outputs;
+    assert.equal(outputs.fast_lane, expected);
+    assert.equal(
+      stdout,
+      `pnpm-store: warm runner=1 job profile=${profile || 'unset'} archive policy=${expected === 'true' ? 'skip' : 'restore-if-not-ready'}\n`,
+      `decision line for ${JSON.stringify(profile)}`
+    );
+  }
+  assert.equal(
+    runWarmStore('normal').stdout,
+    'pnpm-store: warm runner=unset job profile=normal archive policy=restore-if-not-ready\n'
+  );
+  mkdirSync(join(runnerStore, 'v11/files'), { recursive: true });
+  writeFileSync(join(runnerStore, '.ready'), '');
+  const populated = runWarmStore('normal', '1', 10).outputs;
+  assert.equal(populated.path, runnerStore);
+  assert.equal(populated.available, 'true');
+  assert.equal(populated.populated, 'true', 'ready store is reported populated');
+  const atLimit = runWarmStore('normal', '1', 80).outputs;
+  assert.equal(atLimit.populated, undefined, 'ready store at usage limit is not populated');
+  for (const [name, outputs, context, expected] of [
+    ['all clauses allow restore', normal, {}, true],
+    ['hosted runner', normal, { runner: 'blacksmith-4vcpu-ubuntu-2404' }, false],
+    ['populated store', populated, {}, false],
+    ['store ready at usage limit', atLimit, {}, true],
+    [
+      'main push build',
+      normal,
+      { event_name: 'push', ref: 'refs/heads/main', job: 'build' },
+      false,
+    ],
+    ['fast-lane job', fast, {}, false],
+  ]) {
+    assert.equal(restoreRuns(outputs, context), expected, name);
+  }
+  for (const [profile, outputs] of outputsByProfile) {
+    assert.equal(restoreRuns(outputs), profile !== 'fast', `restore for ${profile}`);
+  }
+});
+
+test('a skipped restore still marks the filtered host store ready for the next job', t => {
+  if (process.platform !== 'linux') return t.skip('GNU stat/cp and flock are Linux-only tools');
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(configure?.run, 'the store configure step exists');
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-skip-ready-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, 'workspace');
+  const warmStore = join(root, 'warm-store');
+  const githubEnv = join(root, 'github.env');
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(warmStore, { recursive: true });
+  writeFileSync(githubEnv, '');
+  const stepEnv = {
+    ...process.env,
+    GITHUB_WORKSPACE: workspace,
+    GITHUB_ENV: githubEnv,
+    IS_WARM_SPOT: 'true',
+    WARM_STORE: warmStore,
+    MAIN_CACHE_REFRESH: 'false',
+    PATH: stubDfPath(join(root, 'bin-low'), 10),
+  };
+  const runConfigure = (env = stepEnv) => runBashStep(configure.run, env);
+  const first = runConfigure();
+  assert.equal(first.status, 0, first.stderr);
+  const firstEnv = readFileSync(githubEnv, 'utf8');
+  assert.ok(existsSync(join(warmStore, '.ready')));
+  assert.ok(firstEnv.includes(`pnpm_config_store_dir=${warmStore}`));
+  const freshWorkspace = () => {
+    writeFileSync(githubEnv, '');
+    rmSync(workspace, { recursive: true, force: true });
+    mkdirSync(workspace, { recursive: true });
+  };
+  freshWorkspace();
+  const emptyNext = runConfigure();
+  assert.equal(emptyNext.status, 0, emptyNext.stderr);
+  assert.equal(readFileSync(githubEnv, 'utf8'), firstEnv);
+  assert.ok(existsSync(join(warmStore, '.ready')));
+  assert.equal(existsSync(join(warmStore, 'v11')), false);
+  writeFileSync(join(warmStore, 'writable-probe'), 'usable store path');
+  rmSync(join(warmStore, 'writable-probe'));
+
+  const limitedWorkspace = join(root, 'limited-workspace');
+  const limitedStore = join(root, 'limited-store');
+  const limitedEnv = join(root, 'limited.env');
+  mkdirSync(limitedWorkspace, { recursive: true });
+  mkdirSync(limitedStore, { recursive: true });
+  writeFileSync(limitedEnv, '');
+  const limited = runConfigure({
+    ...stepEnv,
+    GITHUB_WORKSPACE: limitedWorkspace,
+    GITHUB_ENV: limitedEnv,
+    WARM_STORE: limitedStore,
+    PATH: stubDfPath(join(root, 'bin-high'), 85),
+  });
+  assert.equal(limited.status, 0, limited.stderr);
+  assert.equal(
+    existsSync(join(limitedStore, '.ready')),
+    false,
+    'store at or above usage limit is not marked ready'
+  );
 });
 
 // The apt-get behind `playwright install --with-deps` runs to the job timeout

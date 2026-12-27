@@ -27,10 +27,20 @@ runs:
       if: ${{ startsWith(runner.name, 'kwf-spot-') }}
       shell: bash
       run: |
+        fast_lane=false
+        if [ "${KWF_JOB_PROFILE:-}" = "fast" ]; then
+          fast_lane=true
+        fi
+        echo "fast_lane=$fast_lane" >> "$GITHUB_OUTPUT"
+        archive_policy=restore-if-not-ready
+        if [ "$fast_lane" = "true" ]; then
+          archive_policy=skip
+        fi
+        echo "pnpm-store: warm runner=${KWF_WARM_RUNNER:-unset} job profile=${KWF_JOB_PROFILE:-unset} archive policy=$archive_policy"
         WARM_STORE=""
-        if [ -d /home/runner/actions-runner/_work/.kwf-pnpm-store ] && [ -w /home/runner/actions-runner/_work/.kwf-pnpm-store ]; then
+        if [ -d "/home/runner/actions-runner/_work/.kwf-pnpm-store" ] && [ -w "/home/runner/actions-runner/_work/.kwf-pnpm-store" ]; then
           WARM_STORE="/home/runner/actions-runner/_work/.kwf-pnpm-store"
-        elif [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+        elif [ -d "/run/kwf-warm/pnpm-store" ] && [ -w "/run/kwf-warm/pnpm-store" ]; then
           WARM_STORE="/run/kwf-warm/pnpm-store"
         fi
         if [ -n "$WARM_STORE" ]; then
@@ -45,7 +55,7 @@ runs:
         fi
 
     - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
-      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') && steps.warm_store.outputs.fast_lane != 'true' }}
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ./node_modules/.pnpm-store

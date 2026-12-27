@@ -970,6 +970,8 @@ export const STS_SCOPE_WORKLOADS = {
   [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
   [STS_O11Y_ALERTING_READ.scope]: ['web'],
   [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_READ.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_WRITE.scope]: ['web'],
   [STS_AUTO_ROUTING_ADMIN_READ.scope]: ['web'],
   [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
   [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],

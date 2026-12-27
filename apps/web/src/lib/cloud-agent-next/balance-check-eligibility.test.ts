@@ -317,7 +317,7 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     });
 
     expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
-    expect(mockOpenAiChatGptConnectorGone).toHaveBeenCalledWith(CONNECTED_CHATGPT, fakeDb);
+    expect(mockOpenAiChatGptConnectorGone).toHaveBeenCalledWith(CONNECTED_CHATGPT, 'org-1', fakeDb);
   });
 
   it('counts the shared-services row while its connector is present', async () => {
@@ -335,7 +335,7 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     });
 
     expect(result).toEqual({ isFree: false, hasUserByokAvailable: true });
-    expect(mockOpenAiChatGptConnectorGone).toHaveBeenCalledWith(CONNECTED_CHATGPT, fakeDb);
+    expect(mockOpenAiChatGptConnectorGone).toHaveBeenCalledWith(CONNECTED_CHATGPT, 'org-1', fakeDb);
   });
 
   describe('Claude billing link', () => {

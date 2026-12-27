@@ -631,6 +631,34 @@ export async function clearOpenAiChatGptConnection(
   invalidateOpenAiChatGptConnectionCaches(owner);
 }
 
+/**
+ * Deletes the organization's shared-services row only when this person is
+ * still its recorded connector. A former owner or admin can revoke the
+ * personal OAuth credential they attached without holding a management role;
+ * the conditional delete is atomic, so it cannot remove a row another manager
+ * reconnected in the meantime.
+ */
+export async function clearOwnOpenAiChatGptSharedServicesConnection(
+  organizationId: string,
+  createdBy: string
+): Promise<boolean> {
+  const deleted = await db
+    .delete(openai_chatgpt_connections)
+    .where(
+      and(
+        eq(openai_chatgpt_connections.organization_id, organizationId),
+        eq(openai_chatgpt_connections.is_shared_services, true),
+        eq(openai_chatgpt_connections.created_by, createdBy)
+      )
+    )
+    .returning({ id: openai_chatgpt_connections.id });
+  if (deleted.length === 0) return false;
+  const owner = openAiChatGptSharedServicesOwner(organizationId);
+  invalidateOpenAiChatGptConnectionCaches(owner);
+  invalidateOpenAiChatGptConnectorCache(createdBy);
+  return true;
+}
+
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
 
 /**

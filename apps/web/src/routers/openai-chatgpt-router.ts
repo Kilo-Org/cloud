@@ -10,6 +10,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   clearOpenAiChatGptConnection,
+  clearOwnOpenAiChatGptSharedServicesConnection,
   readOpenAiChatGptUsageLimit,
   getOpenAiChatGptStoredConnectionFromPrimary,
   hasEnabledOpenAiChatGptConnectionRow,
@@ -145,7 +146,7 @@ async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatu
   // absence the organization must fix; a personal or member connection is the
   // caller's own and is never checked for it.
   if (owner.scope === 'shared_services') {
-    if (await openAiChatGptConnectorGone(stored, db)) {
+    if (await openAiChatGptConnectorGone(stored, owner.organizationId, db)) {
       return {
         state: 'reconnect_required',
         ...identity,
@@ -168,6 +169,47 @@ async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatu
   };
 }
 
+/**
+ * Disconnects an organization's shared-services row. An active owner or admin
+ * keeps the existing clear and status flow. A former owner/admin whose
+ * membership was removed or demoted can still revoke the personal credential
+ * they connected, but only while they are its recorded connector, and the
+ * answer never reads the organization row back.
+ */
+async function disconnectSharedServicesConnection(
+  ctx: TRPCContext,
+  organizationId: string | undefined
+): Promise<OpenAiChatGptStatus> {
+  const userId = requireUserId(ctx.user);
+  assertSignedOrganizationScope(ctx, organizationId);
+  if (!organizationId) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'A shared-services connection needs an organization.',
+    });
+  }
+  const owner = openAiChatGptSharedServicesOwner(organizationId);
+  let accessError: unknown;
+  let role: Awaited<ReturnType<typeof ensureOrganizationAccess>> | undefined;
+  try {
+    role = await ensureOrganizationAccess(ctx, organizationId);
+  } catch (error) {
+    accessError = error;
+  }
+  if (!accessError && role !== undefined && canManageOrganization(role)) {
+    await clearOpenAiChatGptConnection(owner);
+    return readStatus(owner);
+  }
+  if (await clearOwnOpenAiChatGptSharedServicesConnection(organizationId, userId)) {
+    return { state: 'disconnected' };
+  }
+  if (accessError) throw accessError;
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Only an organization owner or admin can manage the shared-services connection.',
+  });
+}
+
 export const openAiChatGptRouter = createTRPCRouter({
   status: baseProcedure
     .input(OpenAiChatGptOwnerInputSchema)
@@ -180,6 +222,9 @@ export const openAiChatGptRouter = createTRPCRouter({
     .input(OpenAiChatGptOwnerInputSchema)
     .output(OpenAiChatGptStatusSchema)
     .mutation(async ({ ctx, input }): Promise<OpenAiChatGptStatus> => {
+      if (input.scope === 'shared_services') {
+        return await disconnectSharedServicesConnection(ctx, input.organizationId);
+      }
       const owner = await resolveOwner(ctx, input.organizationId, input.scope);
       await clearOpenAiChatGptConnection(owner);
       return readStatus(owner);

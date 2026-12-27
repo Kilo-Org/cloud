@@ -70,6 +70,7 @@ import {
 } from '@kilocode/web-shared/lib/email-address';
 import { AUTHORITY_HOLD_CHUNK_SIZE, isGmailEmailDomain } from '@kilocode/uts-contracts';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import {
   assertHumanEmailEligibleForOrganizationSso,
   normalizedDomainFromEmail,
@@ -1470,9 +1471,18 @@ export async function updateUserRoleInOrganization(
         return { value, effects };
       },
     });
-    if (demoted) return demoted;
+    if (demoted) {
+      if (demoted.updated === 'membership') {
+        invalidateOpenAiChatGptConnectorCache(userId);
+      }
+      return demoted;
+    }
   }
-  return withWebAuthorityWriter(tx => run(tx));
+  const result = await withWebAuthorityWriter(tx => run(tx));
+  if (result.updated === 'membership') {
+    invalidateOpenAiChatGptConnectorCache(userId);
+  }
+  return result;
 }
 
 /**

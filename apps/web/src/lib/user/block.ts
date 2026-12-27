@@ -22,6 +22,7 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = unblockedAccountSql();
 
@@ -195,6 +196,7 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
     }
     for (const blockedId of blockedIds) {
       evictBotInferenceTokens({ subject: blockedId });
+      invalidateOpenAiChatGptConnectorCache(blockedId);
     }
   }
   return blockedIds;

@@ -1965,7 +1965,7 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
-    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith({ createdBy: CONNECTOR_ID });
+    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith({ createdBy: CONNECTOR_ID }, ORG_ID);
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
   });
 
@@ -2277,7 +2277,8 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
-      expect.objectContaining({ createdBy: 'gone-connector' })
+      expect.objectContaining({ createdBy: 'gone-connector' }),
+      ORG_ID
     );
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
       ORG_OWNER,

@@ -5,9 +5,9 @@
  *
  * The module is a dependency-free leaf so `connector.ts`, `store.ts` and the
  * account deletion paths can all import it without creating a cycle.
- * Mutations invalidate the person's entry and bump a monotonic generation, so
- * a read that started before the mutation cannot write its stale result back
- * after it.
+ * Mutations invalidate the person's bare and organization-scoped entries and
+ * bump a monotonic generation, so a read that started before the mutation
+ * cannot write its stale result back after it.
  */
 
 /** How long one connector check stays fresh. */
@@ -31,6 +31,18 @@ let invalidationGeneration = 0;
  */
 export function openAiChatGptConnectorCacheGeneration(): number {
   return invalidationGeneration;
+}
+
+/**
+ * The cache key of one connector check. Organization-scoped checks are kept
+ * apart so authorization in one organization cannot answer for another; a
+ * check without an organization keeps the bare connector id.
+ */
+export function openAiChatGptConnectorCacheKey(
+  connectorId: string,
+  organizationId?: string
+): string {
+  return organizationId === undefined ? connectorId : `${connectorId}:${organizationId}`;
 }
 
 /**
@@ -76,12 +88,16 @@ export function writeOpenAiChatGptConnectorCache(
 }
 
 /**
- * Drops the person's cached connector check and bumps the generation so any
- * in-flight read for any connector cannot write a stale result.
+ * Drops the person's cached connector checks (bare and every
+ * organization-scoped key) and bumps the generation so any in-flight read for
+ * any connector cannot write a stale result.
  */
 export function invalidateOpenAiChatGptConnectorCache(connectorId: string): void {
   invalidationGeneration += 1;
-  entries.delete(connectorId);
+  const prefix = `${connectorId}:`;
+  for (const key of entries.keys()) {
+    if (key === connectorId || key.startsWith(prefix)) entries.delete(key);
+  }
 }
 
 /** Clears all cache state between tests. */

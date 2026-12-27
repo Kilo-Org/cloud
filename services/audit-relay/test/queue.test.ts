@@ -28,7 +28,7 @@ import {
 import { deadLetterKey, gzipText } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
 import { canonicalJson } from '../src/relay/canonical';
-import { auditBatch, captureLogs, env, listObjectKeys, uniqueStream } from './helpers';
+import { auditBatch, captureLogs, env, listObjectKeys, parseJsonc, uniqueStream } from './helpers';
 
 const AXIOM_PREFIX = 'https://axiom.test/';
 const SYNTHETIC_CANARY = 'SYNTHETIC_CANARY_AUDIT_RELAY_DEAD_LETTER_7a3f';
@@ -47,42 +47,6 @@ function wireWithDiscardedCanary(batch: AuditBatch): Uint8Array {
 
 async function canonicalGzip(batch: AuditBatch): Promise<Uint8Array<ArrayBuffer>> {
   return gzipText(canonicalJson(batch));
-}
-
-/** Parses JSONC (comments and trailing commas) without altering string contents. */
-function parseJsonc(source: string): unknown {
-  let out = '';
-  let inString = false;
-  for (let i = 0; i < source.length; i += 1) {
-    const char = source[i]!;
-    if (inString) {
-      out += char;
-      if (char === '\\') {
-        out += source[i + 1] ?? '';
-        i += 1;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      out += char;
-      continue;
-    }
-    if (char === '/' && source[i + 1] === '/') {
-      while (i < source.length && source[i] !== '\n') i += 1;
-      out += '\n';
-      continue;
-    }
-    if (char === ',') {
-      let next = i + 1;
-      while (next < source.length && /\s/.test(source[next]!)) next += 1;
-      if (source[next] === '}' || source[next] === ']') continue;
-    }
-    out += char;
-  }
-  return JSON.parse(out);
 }
 
 type AxiomPost = { url: string; ids: string[]; events: unknown[] };

@@ -3,6 +3,7 @@ import { env as bindings } from 'cloudflare:workers';
 import { vi } from 'vitest';
 import { z } from 'zod';
 import type { Env } from '../src/env';
+export { parseJsonc } from '../src/jsonc';
 
 export const env = bindings as unknown as Env;
 

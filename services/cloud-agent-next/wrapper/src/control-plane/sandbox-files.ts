@@ -220,6 +220,12 @@ function cstring(value: string): Buffer {
   return Buffer.concat([Buffer.from(value, 'utf8'), Buffer.from([0])]);
 }
 
+function isValidPinnedChildName(name: string): boolean {
+  return (
+    name.length > 0 && name !== '.' && name !== '..' && !name.includes('/') && !name.includes('\0')
+  );
+}
+
 /** A refusal with one stable reason code; the wire error is derived from it. */
 export class SandboxFileError extends Error {
   constructor(
@@ -522,6 +528,71 @@ export function openPinnedFileAtResult(parentFd: number, name: string): PinnedOp
 export function openPinnedFileAt(parentFd: number, name: string): number | null {
   const result = openPinnedFileAtResult(parentFd, name);
   return result.ok ? result.fd : null;
+}
+
+export type PinnedWriteOpenResult =
+  | { ok: true; fd: number; created: boolean }
+  | { ok: false; code: string | null };
+
+/** Creates one child directory relative to a pinned parent without following links. */
+export function createPinnedDirectoryAt(
+  parentFd: number,
+  name: string,
+  mode = 0o777
+): { ok: true } | { ok: false; code: string | null } {
+  if (!isValidPinnedChildName(name)) return { ok: false, code: 'EINVAL' };
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  if (libc.mkdirat(parentFd, cstring(name), mode) === 0) return { ok: true };
+  return { ok: false, code: errnoCode(libc.errno()) };
+}
+
+/** Unlinks one child relative to a pinned parent without following a linked leaf. */
+export function unlinkPinnedEntryAt(
+  parentFd: number,
+  name: string,
+  options: { directory?: boolean } = {}
+): { ok: true } | { ok: false; code: string | null } {
+  if (!isValidPinnedChildName(name)) return { ok: false, code: 'EINVAL' };
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  const flags = flagsForArch();
+  const removedir = options.directory === true ? flags.AT_REMOVEDIR : 0;
+  if (libc.unlinkat(parentFd, cstring(name), removedir) === 0) return { ok: true };
+  return { ok: false, code: errnoCode(libc.errno()) };
+}
+
+/**
+ * Opens a child for writing relative to a pinned parent without following a
+ * linked leaf. A missing entry is created atomically, and an entry that appears
+ * concurrently is re-opened once so the caller can verify its type.
+ */
+export function openPinnedWriteFileAt(
+  parentFd: number,
+  name: string,
+  mode = 0o666
+): PinnedWriteOpenResult {
+  if (!isValidPinnedChildName(name)) return { ok: false, code: 'EINVAL' };
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  const flags = flagsForArch();
+  const writeFlags = O_WRONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC;
+  let fd = libc.openat(parentFd, cstring(name), writeFlags, 0);
+  let created = false;
+  if (fd < 0) {
+    const code = errnoCode(libc.errno());
+    if (code !== 'ENOENT') return { ok: false, code };
+    fd = libc.openat(parentFd, cstring(name), writeFlags | flags.O_CREAT | flags.O_EXCL, mode);
+    if (fd >= 0) {
+      created = true;
+    } else {
+      const createCode = errnoCode(libc.errno());
+      if (createCode !== 'EEXIST') return { ok: false, code: createCode };
+      fd = libc.openat(parentFd, cstring(name), writeFlags, 0);
+    }
+  }
+  if (fd < 0) return { ok: false, code: errnoCode(libc.errno()) };
+  return { ok: true, fd, created };
 }
 
 export type PinnedStatResult = { ok: true; stat: Stats } | { ok: false; code: string | null };

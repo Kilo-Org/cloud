@@ -1,6 +1,7 @@
 import {
   UTS_BOT_KEY_FLAGGED_GRACE_DAYS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  UtsCredentialNoticeKindSchema,
   type UtsNoticeKind,
   type UtsNoticeOutOfBandChannel,
   type UtsOAuthProvider,
@@ -69,7 +70,7 @@ const NoticeDetailsSchema = z.object({
     .catch(undefined),
   /** The city from the network's location (Cloudflare), not from the client. */
   city: z.string().min(1).max(128).optional().catch(undefined),
-  credential: z.enum(['pat', 'bot_key', 'oidc_policy']).optional().catch(undefined),
+  credential: UtsCredentialNoticeKindSchema.optional().catch(undefined),
   /** A sign-in method or passkey change: what changed and how. */
   method: z.string().max(32).optional().catch(undefined),
   /** Some producers store the OAuth provider name instead of `method`. */

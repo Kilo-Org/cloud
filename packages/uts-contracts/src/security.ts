@@ -33,6 +33,32 @@ export const UTS_NOTICE_KINDS = [
 export const UtsNoticeKindSchema = z.enum(UTS_NOTICE_KINDS);
 export type UtsNoticeKind = z.infer<typeof UtsNoticeKindSchema>;
 
+/** The credential kinds a `credential_created` notice and its audit event describe. */
+export const UTS_CREDENTIAL_NOTICE_KINDS = ['pat', 'bot_key', 'oidc_policy'] as const;
+export const UtsCredentialNoticeKindSchema = z.enum(UTS_CREDENTIAL_NOTICE_KINDS);
+export type UtsCredentialNoticeKind = z.infer<typeof UtsCredentialNoticeKindSchema>;
+
+/** The JSON identifier field each credential's audit event and notice details carry. */
+export const UTS_CREDENTIAL_ID_FIELDS = {
+  pat: 'patId',
+  bot_key: 'botKeyId',
+  oidc_policy: 'policyId',
+} as const satisfies Record<UtsCredentialNoticeKind, string>;
+
+/** Each `credential_created` event kind paired with the credential kind it describes. */
+export const UTS_CREDENTIAL_CREATED_NOTICE_KINDS = {
+  pat_created: 'pat',
+  bot_key_created: 'bot_key',
+  oidc_policy_created: 'oidc_policy',
+} as const satisfies Record<`${UtsCredentialNoticeKind}_created`, UtsCredentialNoticeKind>;
+export type UtsCredentialCreatedNoticeKind = keyof typeof UTS_CREDENTIAL_CREATED_NOTICE_KINDS;
+export const UtsCredentialCreatedNoticeKindSchema = z.enum(
+  Object.keys(UTS_CREDENTIAL_CREATED_NOTICE_KINDS) as [
+    UtsCredentialCreatedNoticeKind,
+    ...UtsCredentialCreatedNoticeKind[],
+  ]
+);
+
 const Timestamp = z.iso.datetime();
 
 /** Approximate place of a sign-in or session, derived from its network; never the address. */

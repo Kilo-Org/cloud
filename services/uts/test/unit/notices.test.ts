@@ -1,5 +1,8 @@
 import {
   SecurityNoticeAttemptSchema,
+  UTS_CREDENTIAL_CREATED_NOTICE_KINDS,
+  UTS_CREDENTIAL_ID_FIELDS,
+  UTS_CREDENTIAL_NOTICE_KINDS,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_CHANNELS,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
@@ -55,6 +58,7 @@ import {
 } from '../../src/notices/kinds';
 import {
   type ClaimedNotice,
+  credentialCreatedKey,
   type CredentialCreatedKey,
   type FinishInput,
   type FinishResult,
@@ -1223,6 +1227,29 @@ describe('notice vocabularies and store contracts', () => {
     expect(noticeDelivery.enumValues).toEqual([...UTS_NOTICE_DELIVERY_STATES]);
     expect([...UTS_NOTICE_OUT_OF_BAND_CHANNELS]).toEqual(['push', 'email']);
     expect([...UTS_NOTICE_CHANNELS]).toContain('in_app');
+  });
+
+  it('keeps credential notice kinds, created event kinds and id fields on one exhaustive contract', () => {
+    const expected = [
+      ['pat', 'pat_created', 'patId'],
+      ['bot_key', 'bot_key_created', 'botKeyId'],
+      ['oidc_policy', 'oidc_policy_created', 'policyId'],
+    ] as const;
+    expect([...UTS_CREDENTIAL_NOTICE_KINDS]).toEqual(expected.map(([credential]) => credential));
+    expect(UTS_CREDENTIAL_ID_FIELDS).toEqual(
+      Object.fromEntries(expected.map(([credential, , field]) => [credential, field]))
+    );
+    expect(UTS_CREDENTIAL_CREATED_NOTICE_KINDS).toEqual(
+      Object.fromEntries(expected.map(([credential, createdKind]) => [createdKind, credential]))
+    );
+    for (const [credential, createdKind, field] of expected) {
+      expect(UTS_CREDENTIAL_ID_FIELDS[credential]).toBe(field);
+      expect(UTS_CREDENTIAL_CREATED_NOTICE_KINDS[createdKind]).toBe(credential);
+      expect(credentialCreatedKey(credential, 'credential-1')).toEqual({
+        credential,
+        [field]: 'credential-1',
+      });
+    }
   });
 
   it('partitions attempt outcomes into settled outcomes and retryable_failure', () => {

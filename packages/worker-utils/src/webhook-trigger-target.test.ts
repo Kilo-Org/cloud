@@ -167,6 +167,17 @@ describe('trigger configuration response schema', () => {
     expect(parsed).toMatchObject({ futureField: 'preserved' });
   });
 
+  it('accepts stored body schemas with patterns outside the write policy', () => {
+    const bodySchema = {
+      type: 'object',
+      properties: { event: { type: 'string', pattern: '^(a+)+$' } },
+      required: ['event'],
+      additionalProperties: false,
+    };
+    const parsed = triggerConfigResponseSchema.parse({ ...response, bodySchema });
+    expect(parsed.bodySchema).toEqual(bodySchema);
+  });
+
   it('requires the rolling-deploy contract fields', () => {
     const { targetType: _targetType, ...withoutTarget } = response;
     const { activationMode: _activationMode, ...withoutActivation } = response;

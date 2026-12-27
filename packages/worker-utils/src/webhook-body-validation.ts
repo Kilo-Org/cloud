@@ -234,7 +234,8 @@ export const webhookBodySchema: z.ZodType<WebhookBodySchema> = boundedSchema
   .transform(value => normalizeJsonObjects(value))
   .pipe(createSchemaParser(pattern));
 
-const storedSchemaParser: z.ZodType<WebhookBodySchema> = boundedSchema
+/** Read-path schema that still accepts patterns written before the current write policy. */
+export const storedWebhookBodySchema: z.ZodType<WebhookBodySchema> = boundedSchema
   .transform(value => normalizeJsonObjects(value))
   .pipe(createSchemaParser(storedPattern));
 
@@ -384,7 +385,7 @@ export function parseStoredWebhookBodySchema(value: unknown): WebhookBodySchema 
     const cached = cacheGet(storedSchemaCache, key);
     if (cached) return cached.schema;
   }
-  const parsed = storedSchemaParser.parse(value);
+  const parsed = storedWebhookBodySchema.parse(value);
   if (key !== null) {
     cacheSet(storedSchemaCache, key, { schema: parsed, expiresAt: Date.now() + CACHE_TTL_MS });
   }

@@ -11,7 +11,11 @@ import {
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from './sandbox-allocation';
-import { webhookBodySchema, type WebhookBodySchema } from './webhook-body-validation';
+import {
+  storedWebhookBodySchema,
+  webhookBodySchema,
+  type WebhookBodySchema,
+} from './webhook-body-validation';
 import {
   MIN_CRON_INTERVAL_MS,
   validateCronExpression as validateCronExpressionWithFactory,
@@ -165,7 +169,7 @@ export const triggerConfigResponseSchema: z.ZodType<TriggerConfigResponse> = z
     environmentId: z.string().uuid().nullable().optional(),
     promptTemplate: z.string(),
     profileId: z.string().nullable().optional(),
-    bodySchema: webhookBodySchema.nullable().optional(),
+    bodySchema: storedWebhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
     skipIfRunning: z.boolean().optional(),

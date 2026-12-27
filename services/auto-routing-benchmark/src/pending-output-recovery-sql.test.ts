@@ -5,6 +5,20 @@ import type { CliRunResult } from './cli-runner';
 import { listPendingOutputRecoveries, savePendingDeciderOutput } from './db';
 
 const ENGINE = 'efficient:test';
+const D1_MAX_GLOB_PATTERN_LENGTH = 50;
+const SQL_STRING_LITERAL = /'((?:''|[^'])*)'/g;
+const SQL_GLOB_PATTERN = /GLOB\s*(?:\(\s*)?((?:'(?:''|[^'])*'\s*(?:\|\|\s*)?)+)\)?/gi;
+
+function assertD1GlobPatternLengths(sqlText: string) {
+  for (const match of sqlText.matchAll(SQL_GLOB_PATTERN)) {
+    const pattern = [...match[1].matchAll(SQL_STRING_LITERAL)]
+      .map(part => part[1].replaceAll("''", "'"))
+      .join('');
+    if (pattern.length > D1_MAX_GLOB_PATTERN_LENGTH) {
+      throw new Error('D1_ERROR: LIKE or GLOB pattern too complex');
+    }
+  }
+}
 
 describe('pending output recovery sweep (production migrations and real SQLite)', () => {
   let sqlite: DatabaseSync;
@@ -56,6 +70,17 @@ describe('pending output recovery sweep (production migrations and real SQLite)'
 
   function recoveryKeys(limit = 10) {
     return listPendingOutputRecoveries(sqliteD1(sqlite), 'efficient', ENGINE, limit);
+  }
+
+  function d1WithGlobPatternLimit(): D1Database {
+    const db = sqliteD1(sqlite);
+    return {
+      ...db,
+      prepare(sqlText: string) {
+        assertD1GlobPatternLengths(sqlText);
+        return db.prepare(sqlText);
+      },
+    } as D1Database;
   }
 
   it('does not let retained unavailable-model outputs fill the bounded recovery page', async () => {
@@ -185,6 +210,34 @@ describe('pending output recovery sweep (production migrations and real SQLite)'
     const keys = await recoveryKeys();
 
     expect(keys.map(key => key.case_id)).toEqual(['d-unbilled']);
+  });
+
+  it('classifies legacy catalog diagnostics under the D1 GLOB pattern length limit', async () => {
+    insertPending('a-longest-match', {
+      stderrTail: 'Error: Failed to load the Kilo model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('b-prefix-word', {
+      stderrTail: 'Failed to load the Kilo model catalogx',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('c-wrapped', {
+      stderrTail: 'Provider error: Failed to load the Kilo model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('d-empty-match', {
+      stderrTail: 'No models are currently available',
+      unavailableModelId: 'vendor/model',
+    });
+
+    const keys = await listPendingOutputRecoveries(
+      d1WithGlobPatternLimit(),
+      'efficient',
+      ENGINE,
+      10
+    );
+
+    expect(keys.map(key => key.case_id).sort()).toEqual(['a-longest-match', 'd-empty-match']);
   });
 
   it('treats an explicit catalog-load marker as authoritative over stderr text', async () => {

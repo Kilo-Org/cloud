@@ -19,7 +19,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
   getPlatformMeasurements: jest.fn(),
   lookupCustomRouterBlockedModels: jest.fn(),
   pausePoolBenchmark: jest.fn(),
-  registerOwnerBenchmarkProfiles: jest.fn(),
   requestPaidBenchmarkQuote: jest.fn(),
   startPaidBenchmark: jest.fn(),
 }));

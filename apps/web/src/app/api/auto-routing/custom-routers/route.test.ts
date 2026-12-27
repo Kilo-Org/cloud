@@ -25,7 +25,6 @@ import {
   getPlatformMeasurements,
   lookupCustomRouterBlockedModels,
   pausePoolBenchmark,
-  registerOwnerBenchmarkProfiles,
   requestPaidBenchmarkQuote,
   startPaidBenchmark,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
@@ -75,7 +74,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
   getPaidBenchmarkProgress: jest.fn(),
   lookupCustomRouterBlockedModels: jest.fn(),
   pausePoolBenchmark: jest.fn(),
-  registerOwnerBenchmarkProfiles: jest.fn(),
   requestPaidBenchmarkQuote: jest.fn(),
   startPaidBenchmark: jest.fn(),
 }));
@@ -108,7 +106,6 @@ const mockedPoolPause = jest.mocked(pausePoolBenchmark);
 const mockedQuote = jest.mocked(requestPaidBenchmarkQuote);
 const mockedStart = jest.mocked(startPaidBenchmark);
 const mockedBlocked = jest.mocked(lookupCustomRouterBlockedModels);
-const mockedRegister = jest.mocked(registerOwnerBenchmarkProfiles);
 const mockedGetEnhanced = jest.mocked(getEnhancedOpenRouterModels);
 const mockedGetByokUser = jest.mocked(getDirectByokModelsForUser);
 const mockedGetByokOrg = jest.mocked(getDirectByokOwnerSnapshot);
@@ -774,7 +771,6 @@ describe('/api/auto-routing/custom-routers', () => {
 
       // Benchmarking a user pool now needs the owner's explicit paid confirmation, so a save must
       // never request platform benchmarks on the owner's behalf.
-      expect(mockedRegister).not.toHaveBeenCalled();
     });
 
     test('refuses a newly added model that is permanently unavailable', async () => {
@@ -1228,7 +1224,7 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(updated.status).toBe(200);
       expect(mockedPoolPause).not.toHaveBeenCalled();
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(mockedQuote).not.toHaveBeenCalled();
       expect(mockedStart).not.toHaveBeenCalled();
     });
@@ -1435,7 +1431,7 @@ describe('/api/auto-routing/custom-routers', () => {
         },
       });
       expect(mockedGetPlatformMeasurements).not.toHaveBeenCalled();
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -1465,7 +1461,7 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(created.status).toBe(400);
       expect(created.body).toMatchObject({ error: { code: 'invalid_request' } });
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -1481,7 +1477,7 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(created.status).toBe(500);
       expect(created.body).toMatchObject({ error: { code: 'internal_error' } });
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -1492,7 +1488,6 @@ describe('/api/auto-routing/custom-routers', () => {
       );
 
       expect(created.status).toBe(201);
-      expect(mockedRegister).not.toHaveBeenCalled();
     });
 
     test('preserves an unchanged link when its model disappears from measurements', async () => {
@@ -1539,7 +1534,7 @@ describe('/api/auto-routing/custom-routers', () => {
 
     test('persists an update that changes only the measurement link', async () => {
       await create(routerBody({ entries: [gateway(BYOK)], defaultEntryKey: `gateway:${BYOK}` }));
-      mockedRegister.mockClear();
+
       const entry = { ...gateway(BYOK), measuredAs: SONNET };
       const response = await updateRouter(
         request('/user/coding', {
@@ -1554,7 +1549,6 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(summary.entries.map(item => item.entry)).toEqual([entry]);
       const [row] = await db.select().from(auto_routing_custom_routers);
       expect(row?.entries).toEqual([entry]);
-      expect(mockedRegister).not.toHaveBeenCalled();
     });
   });
   describe('validation and limits', () => {
@@ -1592,7 +1586,7 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(created.status).toBe(400);
       expect(created.body).toMatchObject({ error: { code: 'invalid_request' } });
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -1622,7 +1616,7 @@ describe('/api/auto-routing/custom-routers', () => {
         expect(created.status).toBe(400);
         expect(created.body).toMatchObject({ error: { code: 'invalid_request' } });
       }
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
 
@@ -1630,7 +1624,7 @@ describe('/api/auto-routing/custom-routers', () => {
       'rejects a %s body over the byte limit',
       async route => {
         if (route === 'update') await create(routerBody());
-        mockedRegister.mockClear();
+
         const padding = 'x'.repeat(MAX_CUSTOM_ROUTER_BODY_BYTES + 1);
 
         const result =
@@ -1650,7 +1644,7 @@ describe('/api/auto-routing/custom-routers', () => {
             message: `Request body must be at most ${MAX_CUSTOM_ROUTER_BODY_BYTES} bytes`,
           },
         });
-        expect(mockedRegister).not.toHaveBeenCalled();
+
         const rows = await db.select().from(auto_routing_custom_routers);
         expect(rows.map(row => row.name)).toEqual(route === 'update' ? ['Coding'] : []);
       }
@@ -1721,7 +1715,7 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(eleventh.body).toMatchObject({
         error: { code: 'invalid_request', message: expect.stringContaining('at most 10') },
       });
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(10);
     });
 
@@ -1759,7 +1753,7 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(entriesOnly.status).toBe(400);
       expect(defaultOutsidePool.status).toBe(400);
       expect(unknownModel.status).toBe(400);
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       const moved = await updateRouter(
         request('/user/coding', {
           method: 'PATCH',
@@ -1775,7 +1769,7 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(defaultOutsidePool.status).toBe(400);
       expect(unknownModel.status).toBe(400);
       expect(moved.status).toBe(200);
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       const { router } = (await moved.json()) as CustomRouterResponse;
       expect(router.defaultEntryKey).toBe(customRouterEntryKey(gateway(FLASH)));
       expect(router.entries.map(entry => entry.key)).toEqual([
@@ -1818,7 +1812,6 @@ describe('/api/auto-routing/custom-routers', () => {
 
         expect(results.map(result => result.status).sort()).toEqual([201, 400]);
         // A save never admits platform benchmarks, so the losing save cannot have spent anything.
-        expect(mockedRegister).not.toHaveBeenCalled();
         expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(
           race === 'duplicate slug' ? 1 : 10
         );
@@ -1840,7 +1833,7 @@ describe('/api/auto-routing/custom-routers', () => {
 
       expect(results.map(result => result.status)).toEqual([200, 200]);
       // Neither racing save admitted platform benchmarks or requested an estimate.
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       const [row] = await db.select().from(auto_routing_custom_routers);
       expect(row).toMatchObject({
         name: 'Renamed',
@@ -1867,7 +1860,7 @@ describe('/api/auto-routing/custom-routers', () => {
         body: { error: { code: 'router_not_found' } },
       });
       // A delete previews and pauses the pool's request and never starts work.
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
     });
   });
@@ -2098,7 +2091,7 @@ describe('/api/auto-routing/custom-routers', () => {
         { ...local, variants: ['think'] },
       ]);
       // A client entry is measured by the owner's CLI; the save never enrolls platform benchmarks.
-      expect(mockedRegister).not.toHaveBeenCalled();
+
       expect(removed.status).toBe(200);
       const [row] = await db.select().from(auto_routing_custom_routers);
       expect(row?.entries).toEqual([gateway(SONNET)]);

@@ -57,6 +57,7 @@ import {
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { ARTIFACT_PATH_REFUSED_EVENT } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
+import { encodeCloudAgentRootSessionsCursor } from '@kilocode/session-ingest-contracts';
 import type { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
@@ -4861,6 +4862,76 @@ describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
       expect.objectContaining({ organizationId: ORGANIZATION_ID })
     );
     expect(mockListHostedWorkspaces).toHaveBeenCalledWith({ limit: 25, sessionLimit: 10 });
+  });
+
+  it('mints an organization-bound token and forwards only paging fields when listing hosted sessions', async () => {
+    const kiloSessionId = 'ses_000000000000ABCDEFGHIJKLMN';
+    const cursor = encodeCloudAgentRootSessionsCursor({
+      updatedAt: '2026-01-02T03:04:05.000Z',
+      sessionId: kiloSessionId,
+    });
+    const page = {
+      items: [
+        {
+          kiloSessionId,
+          cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+          workspaceId,
+          userId: user.id,
+          organizationId: ORGANIZATION_ID,
+          title: 'Hosted session',
+          gitUrl: null,
+          gitBranch: null,
+          profileId: null,
+          createdOnPlatform: 'web',
+          created: 1,
+          updated: 2,
+        },
+      ],
+      nextCursor: cursor,
+    };
+    mockListHostedSessions.mockResolvedValueOnce(page);
+
+    await expect(
+      createCaller({ user }).listHostedSessions({ organizationId: ORGANIZATION_ID })
+    ).resolves.toEqual(page);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ organizationId: ORGANIZATION_ID })
+    );
+    expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('org-token');
+    expect(mockListHostedSessions).toHaveBeenCalledWith({ limit: 100 });
+
+    mockListHostedSessions.mockClear();
+    mockListHostedSessions.mockResolvedValueOnce(page);
+    await expect(
+      createCaller({ user }).listHostedSessions({
+        organizationId: ORGANIZATION_ID,
+        limit: 25,
+        cursor,
+      })
+    ).resolves.toEqual(page);
+    expect(mockListHostedSessions).toHaveBeenCalledWith({ limit: 25, cursor });
+  });
+
+  it('denies organization hosted session listing before minting a token or calling the Worker', async () => {
+    mockEnsureOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization membership required' })
+    );
+
+    await expect(
+      createCaller({ user }).listHostedSessions({ organizationId: ORGANIZATION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockListHostedSessions).not.toHaveBeenCalled();
   });
 
   it('lists organization hosted workspace repositories with organizationId', async () => {

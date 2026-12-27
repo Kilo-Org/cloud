@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-type-assertion, vitest/max-expects, vitest/no-conditional-in-test -- real SDK OAuth wire fixture checks the full discovery, finishAuth, and reconnect flow */
+/* eslint-disable @typescript-eslint/no-unsafe-type-assertion, max-lines, vitest/max-expects, vitest/no-conditional-in-test -- real SDK OAuth wire fixture checks the full discovery, finishAuth, and reconnect flow */
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
 import { REMOTE_MCP_STORAGE_KEY } from '../../src/shared/remote-mcp-storage';
@@ -80,10 +80,17 @@ const toRequestUrl = (input: RequestInfo | URL): URL => {
  * `tools/list` with HTTP 401 and RFC 9728 protected-resource metadata.
  */
 const createDeferredAuthMcpFetch = (
-  options: { readonly rejectAuthenticatedToolsList?: boolean } = {}
+  options: {
+    readonly rejectAuthenticatedToolsList?: boolean;
+    readonly rejectGetWith401?: boolean;
+  } = {}
 ) => {
-  const seen: { readonly auth: string | null; readonly method: string; readonly rpc?: string }[] =
-    [];
+  const seen: {
+    readonly auth: string | null;
+    readonly method: string;
+    readonly path: string;
+    readonly rpc?: string;
+  }[] = [];
 
   const handleRequest = (input: RequestInfo | URL, init?: RequestInit): Response => {
     const url = toRequestUrl(input);
@@ -94,7 +101,7 @@ const createDeferredAuthMcpFetch = (
       url.pathname === '/.well-known/oauth-protected-resource/mcp' ||
       url.pathname === '/.well-known/oauth-protected-resource'
     ) {
-      seen.push({ auth, method: 'GET' });
+      seen.push({ auth, method: 'GET', path: url.pathname });
       return jsonResponse({
         authorization_servers: [ORIGIN],
         resource: `${ORIGIN}/mcp`,
@@ -102,7 +109,7 @@ const createDeferredAuthMcpFetch = (
     }
 
     if (url.pathname === '/.well-known/oauth-authorization-server') {
-      seen.push({ auth, method: 'GET' });
+      seen.push({ auth, method: 'GET', path: url.pathname });
       return jsonResponse({
         authorization_endpoint: `${ORIGIN}/authorize`,
         code_challenge_methods_supported: ['S256'],
@@ -116,7 +123,7 @@ const createDeferredAuthMcpFetch = (
     }
 
     if (url.pathname === '/register') {
-      seen.push({ auth, method: 'POST' });
+      seen.push({ auth, method: 'POST', path: url.pathname });
       return jsonResponse(
         {
           client_id: 'registered-client-1',
@@ -128,7 +135,7 @@ const createDeferredAuthMcpFetch = (
     }
 
     if (url.pathname === '/token') {
-      seen.push({ auth, method: 'POST' });
+      seen.push({ auth, method: 'POST', path: url.pathname });
       return jsonResponse({
         access_token: ACCESS_TOKEN,
         expires_in: 3600,
@@ -141,12 +148,24 @@ const createDeferredAuthMcpFetch = (
     }
 
     if ((init?.method ?? 'GET') === 'GET') {
+      if (options.rejectGetWith401 === true && auth !== `Bearer ${ACCESS_TOKEN}`) {
+        seen.push({ auth, method: 'GET', path: url.pathname });
+        return Response.json(
+          { error: 'unauthorized' },
+          {
+            headers: {
+              'WWW-Authenticate': `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`,
+            },
+            status: 401,
+          }
+        );
+      }
       return new Response(null, { status: 405 });
     }
 
     const bodyText = typeof init?.body === 'string' ? init.body : '';
     const rpc = JSON.parse(bodyText) as JsonRpcRequest;
-    seen.push({ auth, method: 'POST', rpc: rpc.method });
+    seen.push({ auth, method: 'POST', path: url.pathname, rpc: rpc.method });
 
     if (rpc.method === 'initialize') {
       const requestedVersion = rpc.params?.['protocolVersion'];
@@ -228,12 +247,17 @@ describe('remote MCP OAuth completion on tools/list 401 (real MCP SDK)', () => {
     expect(mocks.launchWebAuthFlow).toHaveBeenCalledTimes(1);
     const rpcCalls = seen.filter(entry => entry.rpc !== undefined);
     expect(rpcCalls).toStrictEqual([
-      { auth: null, method: 'POST', rpc: 'initialize' },
-      { auth: null, method: 'POST', rpc: 'notifications/initialized' },
-      { auth: null, method: 'POST', rpc: 'tools/list' },
-      { auth: `Bearer ${ACCESS_TOKEN}`, method: 'POST', rpc: 'initialize' },
-      { auth: `Bearer ${ACCESS_TOKEN}`, method: 'POST', rpc: 'notifications/initialized' },
-      { auth: `Bearer ${ACCESS_TOKEN}`, method: 'POST', rpc: 'tools/list' },
+      { auth: null, method: 'POST', path: '/mcp', rpc: 'initialize' },
+      { auth: null, method: 'POST', path: '/mcp', rpc: 'notifications/initialized' },
+      { auth: null, method: 'POST', path: '/mcp', rpc: 'tools/list' },
+      { auth: `Bearer ${ACCESS_TOKEN}`, method: 'POST', path: '/mcp', rpc: 'initialize' },
+      {
+        auth: `Bearer ${ACCESS_TOKEN}`,
+        method: 'POST',
+        path: '/mcp',
+        rpc: 'notifications/initialized',
+      },
+      { auth: `Bearer ${ACCESS_TOKEN}`, method: 'POST', path: '/mcp', rpc: 'tools/list' },
     ]);
   });
 
@@ -271,5 +295,86 @@ describe('remote MCP OAuth completion on tools/list 401 (real MCP SDK)', () => {
     expect(mocks.launchWebAuthFlow).toHaveBeenCalledTimes(1);
     expect(result.status).toBe('needs_auth');
     expect(result.cachedTools).toHaveLength(0);
+  });
+
+  it('does not race a second sign-in when the server would challenge GET /mcp with 401', async () => {
+    mocks.launchWebAuthFlow.mockClear();
+    const server = oauthServer();
+    const storageArea = createStorage(server);
+    const { fetchFn, seen } = createDeferredAuthMcpFetch({ rejectGetWith401: true });
+
+    const result = await connectRemoteMcpServer({
+      fetch: fetchFn,
+      server,
+      storageArea,
+    });
+
+    // eslint-disable-next-line vitest/prefer-called-once -- prefer-called-times requires the explicit count.
+    expect(mocks.launchWebAuthFlow).toHaveBeenCalledTimes(1);
+    expect(seen.some(entry => entry.method === 'GET' && entry.path === '/mcp')).toBe(false);
+    expect(result.status).toBe('connected');
+    expect(result.cachedTools).toHaveLength(1);
+  });
+
+  it('allows interactive OAuth on tools/list to take longer than the 60s SDK default request timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.launchWebAuthFlow.mockClear();
+      const authStarted = Promise.withResolvers<string>();
+      const authFinished = Promise.withResolvers<string | undefined>();
+      mocks.launchWebAuthFlow.mockImplementationOnce(({ url }) => {
+        authStarted.resolve(new URL(url).searchParams.get('state') ?? '');
+        return authFinished.promise;
+      });
+      const server = oauthServer();
+      const storageArea = createStorage(server);
+      const { fetchFn } = createDeferredAuthMcpFetch();
+
+      const connectPromise = connectRemoteMcpServer({
+        fetch: fetchFn,
+        server,
+        storageArea,
+      });
+
+      const state = await authStarted.promise;
+      await vi.advanceTimersByTimeAsync(90_000);
+      authFinished.resolve(
+        `https://abc.chromiumapp.org/remote-mcp?code=slow-auth-code&state=${state}`
+      );
+      const result = await connectPromise;
+
+      expect(result.status).toBe('connected');
+      expect(result.cachedTools).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('classifies an access_denied OAuth callback as needs_auth and clears cached tools', async () => {
+    mocks.launchWebAuthFlow.mockClear();
+    mocks.launchWebAuthFlow.mockImplementationOnce(({ url }) => {
+      const state = new URL(url).searchParams.get('state');
+      // eslint-disable-next-line promise/prefer-await-to-then -- synchronous mock callback response.
+      return Promise.resolve(
+        `https://abc.chromiumapp.org/remote-mcp?error=access_denied&error_description=User+denied&state=${state ?? ''}`
+      );
+    });
+    const server: RemoteMcpServer = {
+      ...oauthServer(),
+      cachedTools: [{ inputSchema: { type: 'object' }, name: 'stale_tool' }],
+      status: 'connected',
+    };
+    const storageArea = createStorage(server);
+    const { fetchFn } = createDeferredAuthMcpFetch();
+
+    const result = await connectRemoteMcpServer({
+      fetch: fetchFn,
+      server,
+      storageArea,
+    });
+
+    expect(result.status).toBe('needs_auth');
+    expect(result.lastError).toBe('Sign-in did not complete. Start it again with Connect.');
+    expect(result.cachedTools).toStrictEqual([]);
   });
 });

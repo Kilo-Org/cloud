@@ -1770,6 +1770,72 @@ describe('db migration client endpoint resolution', () => {
       })
     ).toMatchObject({ clientHost: 'localhost', clientPort: 6543, sslMode: 'disable' });
   });
+
+  it('rejects Supabase pooler hostnames with trailing DNS root dots in every host field', () => {
+    const rejectedHosts = [
+      'aws-0-eu-central-1.pooler.supabase.com.',
+      'aws-0-eu-central-1.pooler.supabase.co.',
+      'pooler.supabase.com.',
+      'pooler.supabase.co.',
+      'AWS-0-EU-CENTRAL-1.POOLER.SUPABASE.COM.',
+      'aws-0-eu-central-1.pooler.supabase.com...',
+    ];
+    for (const poolerHost of rejectedHosts) {
+      expect(() =>
+        DbMigrationTargetConfigSchema.parse({
+          mode: 'hyperdrive',
+          binding: 'DB_MIGRATION_LEASE_APP',
+          clientHost: poolerHost,
+          clientPort: 5432,
+          clientDatabase: 'postgres',
+          sslMode: 'verify-full',
+        })
+      ).toThrow(/must connect directly, not through a Supabase pooler/);
+
+      expect(() =>
+        DbMigrationTargetConfigSchema.parse({
+          ...configuredTarget,
+          ...directInput,
+          host: poolerHost,
+        })
+      ).toThrow(/must connect directly, not through a Supabase pooler/);
+
+      expect(() =>
+        DbMigrationTargetConfigSchema.parse({
+          ...configuredTarget,
+          ...directInput,
+          host: 'db.ngggrkxdmuyzmfcuopql.supabase.co',
+          clientHost: poolerHost,
+        })
+      ).toThrow(/must connect directly, not through a Supabase pooler/);
+    }
+
+    const acceptedHosts = [
+      'db.ngggrkxdmuyzmfcuopql.supabase.co',
+      'db.ngggrkxdmuyzmfcuopql.supabase.co.',
+      'aws-0-eu-central-1.pooler.supabase.com.example.test',
+    ];
+    for (const host of acceptedHosts) {
+      expect(
+        DbMigrationTargetConfigSchema.parse({
+          mode: 'hyperdrive',
+          binding: 'DB_MIGRATION_LEASE_APP',
+          clientHost: host,
+          clientPort: 5432,
+          clientDatabase: 'postgres',
+          sslMode: 'verify-full',
+        }).clientHost
+      ).toBe(host);
+
+      expect(
+        DbMigrationTargetConfigSchema.parse({
+          ...configuredTarget,
+          ...directInput,
+          host,
+        })
+      ).toMatchObject({ host });
+    }
+  });
 });
 
 const leaseRow = () =>

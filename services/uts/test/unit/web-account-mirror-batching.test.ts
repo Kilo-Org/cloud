@@ -53,6 +53,13 @@ type MethodRow = {
   workosConnectionId: string | null;
 };
 
+type FenceRow = {
+  version: string;
+  ref: Buffer;
+  effectiveRef: Buffer | null;
+  legacyClass: string | null;
+};
+
 type KeyRow = {
   id: string;
   accountId: string;
@@ -75,6 +82,7 @@ type Fixture = {
     verifiedEmail?: string | null;
   }[];
   deletedKeys?: Buffer[];
+  fences?: FenceRow[];
   remaining?: { passkey: boolean; method: boolean; sso?: boolean; ssoRequired?: boolean };
 };
 
@@ -147,7 +155,7 @@ function fixture(options: Fixture) {
           const name = tableName(table);
           statements.push(`select:${name}`);
           if (table === accounts) return [account];
-          if (table === credentialRemovalFences) return [];
+          if (table === credentialRemovalFences) return options.fences ?? [];
           if (table === authorityHolds) return [];
           if (table === revocations) return [];
           if (table === signInMethods) {
@@ -354,11 +362,15 @@ function snapshot(
 function identity(
   provider: 'email' | 'github' | 'google',
   providerSubject: string,
-  verifiedEmail: string | null
+  verifiedEmail: string | null,
+  legacyProviderSubject?: string
 ) {
   return {
     provider,
     provider_subject: providerSubject,
+    ...(legacyProviderSubject === undefined
+      ? {}
+      : { legacy_provider_subject: legacyProviderSubject }),
     linked_at: LINKED_AT,
     verified_email: verifiedEmail,
     workos_connection_id: null,
@@ -600,5 +612,128 @@ describe('web account mirror batching', () => {
     ]);
     const operations = result.subjectOperations();
     expect(operations.map(operation => operation.recoveryRequired)).toEqual([false, true]);
+  });
+
+  it('refuses a snapshot carrying a legacy alias when the same-version fence names the canonical subject', async () => {
+    const canonical = 'canonical-subject';
+    const legacy = 'legacy-subject';
+    const email = {
+      id: randomUUID(),
+      accountId: SUBJECT,
+      provider: 'email' as const,
+      providerSubject: EMAIL,
+      legacyCredentialRef: identityRef('email', EMAIL),
+      verifiedEmail: EMAIL,
+      workosConnectionId: null,
+    };
+    for (const fence of [
+      { ref: identityRef('google', canonical), effectiveRef: null },
+      {
+        ref: identityRef('google', 'unrelated-subject'),
+        effectiveRef: identityRef('google', canonical),
+      },
+    ]) {
+      const result = fixture({
+        version: 100,
+        methods: [email],
+        fences: [{ version: '100', legacyClass: null, ...fence }],
+      });
+      const row = await reconcileWebAccount(
+        result.tx,
+        snapshot(100, [
+          identity('email', EMAIL, EMAIL),
+          identity('google', canonical, EMAIL, legacy),
+        ]),
+        'development',
+        RP_ID,
+        AUTHORITY
+      );
+      expect(row).toEqual({ outcome: 'refused', error: 'stale' });
+      expect(result.executesMatching('INSERT INTO "uts"."sign_in_methods"')).toBe(0);
+    }
+  });
+
+  it('still refuses a snapshot when the same-version fence uses its legacy alias', async () => {
+    const canonical = 'canonical-subject';
+    const legacy = 'legacy-subject';
+    const email = {
+      id: randomUUID(),
+      accountId: SUBJECT,
+      provider: 'email' as const,
+      providerSubject: EMAIL,
+      legacyCredentialRef: identityRef('email', EMAIL),
+      verifiedEmail: EMAIL,
+      workosConnectionId: null,
+    };
+    const result = fixture({
+      version: 100,
+      methods: [email],
+      fences: [
+        {
+          version: '100',
+          ref: identityRef('google', legacy),
+          effectiveRef: null,
+          legacyClass: null,
+        },
+      ],
+    });
+    const row = await reconcileWebAccount(
+      result.tx,
+      snapshot(100, [
+        identity('email', EMAIL, EMAIL),
+        identity('google', canonical, EMAIL, legacy),
+      ]),
+      'development',
+      RP_ID,
+      AUTHORITY
+    );
+    expect(row).toEqual({ outcome: 'refused', error: 'stale' });
+  });
+
+  it('imports a snapshot carrying a legacy alias when no same-version fence matches', async () => {
+    const canonical = 'canonical-subject';
+    const legacy = 'legacy-subject';
+    const email = {
+      id: randomUUID(),
+      accountId: SUBJECT,
+      provider: 'email' as const,
+      providerSubject: EMAIL,
+      legacyCredentialRef: identityRef('email', EMAIL),
+      verifiedEmail: EMAIL,
+      workosConnectionId: null,
+    };
+    const cases: FenceRow[][] = [
+      [],
+      [
+        {
+          version: '100',
+          ref: identityRef('google', 'unrelated-subject'),
+          effectiveRef: null,
+          legacyClass: null,
+        },
+      ],
+      [
+        {
+          version: '99',
+          ref: identityRef('google', canonical),
+          effectiveRef: null,
+          legacyClass: null,
+        },
+      ],
+    ];
+    for (const fences of cases) {
+      const result = fixture({ version: 100, methods: [email], fences });
+      const row = await reconcileWebAccount(
+        result.tx,
+        snapshot(100, [
+          identity('email', EMAIL, EMAIL),
+          identity('google', canonical, EMAIL, legacy),
+        ]),
+        'development',
+        RP_ID,
+        AUTHORITY
+      );
+      expect(row.outcome).toBe('imported');
+    }
   });
 });

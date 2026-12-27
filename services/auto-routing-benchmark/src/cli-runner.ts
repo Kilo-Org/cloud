@@ -8,6 +8,7 @@ import {
   BENCHMARK_INFERENCE_APIS,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BenchmarkCaseResultClaimSchema,
+  exceedsUtf8ByteLimit,
   isBenchmarkCaseStopReason,
   resolveVariantIdentity,
   type BenchmarkCaseStopReason,
@@ -1093,7 +1094,7 @@ export async function fetchProbeThroughRunner(
   if (!isProbeGatewayEndpoint(endpoint)) {
     throw invalidProbeParam('endpoint is not a gateway endpoint');
   }
-  if (typeof params.body !== 'string' || params.body.length > PROBE_BODY_MAX_BYTES) {
+  if (typeof params.body !== 'string' || exceedsUtf8ByteLimit(params.body, PROBE_BODY_MAX_BYTES)) {
     throw invalidProbeParam('body is too large');
   }
   const inferenceProblem = caseInferenceProxyProblem(inference);

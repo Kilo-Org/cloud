@@ -13,6 +13,7 @@ import {
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
   BenchmarkInferenceApiSchema,
   benchmarkCaseProtocolConfig,
+  exceedsUtf8ByteLimit,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
@@ -90,7 +91,7 @@ const ProbeRequestSchema = z.object({
   body: z
     .string()
     .max(BENCHMARK_PROBE_BODY_MAX_BYTES)
-    .refine(value => new TextEncoder().encode(value).byteLength <= BENCHMARK_PROBE_BODY_MAX_BYTES),
+    .refine(value => !exceedsUtf8ByteLimit(value, BENCHMARK_PROBE_BODY_MAX_BYTES)),
   timeoutMs: z
     .number()
     .int()

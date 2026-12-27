@@ -35,3 +35,24 @@ export const lengthSuperRefine = z
 export const nested = z.object({
   sql: z.string().max(SQL_MAX_BYTES), // reported
 });
+
+export const utf8InOptionsOnly = z
+  .string()
+  .max(MAX_BYTES) // reported
+  .refine(value => value.length <= MAX_BYTES, {
+    message: `limit is ${new TextEncoder().encode('x').byteLength} bytes`,
+  });
+
+const spreadRefineArgs = [
+  (value: string) => value.length <= MAX_BYTES,
+  { message: 'utf8 byteLength' },
+] as const;
+export const spreadRefine = z
+  .string()
+  .max(MAX_BYTES) // reported
+  .refine(...spreadRefineArgs);
+
+export const nonUtf8BufferLengthRefine = z
+  .string()
+  .max(MAX_BYTES) // reported
+  .refine(value => Buffer.from(value, 'latin1').length <= MAX_BYTES);

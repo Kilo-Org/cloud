@@ -5,7 +5,6 @@ const BYTE_BUDGET_IDENTIFIER = /(?:^BYTES?$|_BYTES?$|Bytes$)/;
 const UTF8_REFINE_METHODS = new Set(['refine', 'superRefine']);
 const UTF8_CHECK_NAME = /utf8|byteLength|byte_length/i;
 
-type VisitorKeys = Readonly<Record<string, readonly string[]>>;
 type ChainAnalysis = {
   readonly isZodString: boolean;
   readonly hasUtf8Check: boolean;
@@ -135,11 +134,65 @@ function callableName(callee: ESTree.Expression): string | null {
   return null;
 }
 
-function expressionContainsUtf8Check(node: unknown, visitorKeys: VisitorKeys): boolean {
+function isTextEncoderInstance(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'NewExpression') {
+    return callableName(target.callee) === 'TextEncoder';
+  }
+  if (target.type !== 'Identifier') return false;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null) return false;
+  return variable.defs.some(definition => {
+    if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator') {
+      return false;
+    }
+    const init = definition.node.init;
+    if (init === null) return false;
+    const value = unwrap(init);
+    return value.type === 'NewExpression' && callableName(value.callee) === 'TextEncoder';
+  });
+}
+
+function isUtf8BufferFromCall(call: ESTree.CallExpression): boolean {
+  const callee = unwrap(call.callee);
+  if (callee.type !== 'MemberExpression') return false;
+  if (memberPropertyName(callee) !== 'from') return false;
+  const receiver = unwrap(callee.object as ESTree.Expression);
+  if (receiver.type !== 'Identifier' || receiver.name !== 'Buffer') return false;
+  const source = call.arguments[0];
+  if (source === undefined || source.type === 'SpreadElement') return false;
+  const encoding = call.arguments[1];
+  if (encoding === undefined) return true;
+  if (encoding.type === 'SpreadElement') return false;
+  const value = unwrap(encoding);
+  if (value.type !== 'Literal' || typeof value.value !== 'string') return false;
+  const normalized = value.value.toLowerCase();
+  return normalized === 'utf8' || normalized === 'utf-8';
+}
+
+function isUtf8EncodedLengthAccess(
+  sourceCode: SourceCode,
+  member: ESTree.MemberExpression
+): boolean {
+  if (memberPropertyName(member) !== 'length') return false;
+  if (member.object.type === 'Super') return false;
+  const object = unwrap(member.object as ESTree.Expression);
+  if (object.type !== 'CallExpression') return false;
+  const callee = unwrap(object.callee);
+  if (callee.type !== 'MemberExpression') return false;
+  if (memberPropertyName(callee) === 'encode') {
+    if (callee.object.type === 'Super') return false;
+    return isTextEncoderInstance(sourceCode, callee.object as ESTree.Expression);
+  }
+  return isUtf8BufferFromCall(object);
+}
+
+function expressionContainsUtf8Check(sourceCode: SourceCode, node: unknown): boolean {
   if (!isNode(node)) return false;
 
-  if (node.type === 'MemberExpression' && memberPropertyName(node) === 'byteLength') {
-    return true;
+  if (node.type === 'MemberExpression') {
+    if (memberPropertyName(node) === 'byteLength') return true;
+    if (isUtf8EncodedLengthAccess(sourceCode, node)) return true;
   }
 
   if (node.type === 'CallExpression' || node.type === 'NewExpression') {
@@ -147,6 +200,7 @@ function expressionContainsUtf8Check(node: unknown, visitorKeys: VisitorKeys): b
     if (name !== null && UTF8_CHECK_NAME.test(name)) return true;
   }
 
+  const visitorKeys = sourceCode.visitorKeys;
   const keys = visitorKeys[node.type] ?? [];
   const record = node as unknown as Record<string, unknown>;
   for (const key of keys) {
@@ -154,17 +208,19 @@ function expressionContainsUtf8Check(node: unknown, visitorKeys: VisitorKeys): b
     const child = record[key];
     if (Array.isArray(child)) {
       for (const item of child) {
-        if (isNode(item) && expressionContainsUtf8Check(item, visitorKeys)) return true;
+        if (isNode(item) && expressionContainsUtf8Check(sourceCode, item)) return true;
       }
-    } else if (isNode(child) && expressionContainsUtf8Check(child, visitorKeys)) {
+    } else if (isNode(child) && expressionContainsUtf8Check(sourceCode, child)) {
       return true;
     }
   }
   return false;
 }
 
-function argumentsContainUtf8Check(call: ESTree.CallExpression, visitorKeys: VisitorKeys): boolean {
-  return call.arguments.some(argument => expressionContainsUtf8Check(argument, visitorKeys));
+function argumentsContainUtf8Check(call: ESTree.CallExpression, sourceCode: SourceCode): boolean {
+  const predicate = call.arguments[0];
+  if (predicate === undefined || predicate.type === 'SpreadElement') return false;
+  return expressionContainsUtf8Check(sourceCode, predicate);
 }
 
 function analyzeSchemaChain(sourceCode: SourceCode, expression: ESTree.Expression): ChainAnalysis {
@@ -189,10 +245,7 @@ function analyzeSchemaChain(sourceCode: SourceCode, expression: ESTree.Expressio
   if (!inner.isZodString) return NOT_STRING_SCHEMA;
   if (inner.hasUtf8Check) return inner;
 
-  if (
-    UTF8_REFINE_METHODS.has(method) &&
-    argumentsContainUtf8Check(target, sourceCode.visitorKeys)
-  ) {
+  if (UTF8_REFINE_METHODS.has(method) && argumentsContainUtf8Check(target, sourceCode)) {
     return { isZodString: true, hasUtf8Check: true };
   }
   return { isZodString: true, hasUtf8Check: false };
@@ -220,7 +273,7 @@ function hasUtf8CheckAfterCall(sourceCode: SourceCode, node: ESTree.CallExpressi
     if (
       method !== null &&
       UTF8_REFINE_METHODS.has(method) &&
-      argumentsContainUtf8Check(call, sourceCode.visitorKeys)
+      argumentsContainUtf8Check(call, sourceCode)
     ) {
       return true;
     }

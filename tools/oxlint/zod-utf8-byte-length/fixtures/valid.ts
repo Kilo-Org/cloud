@@ -53,6 +53,27 @@ export const namespaceCompliant = zod
   .max(MAX_BYTES)
   .refine(value => new TextEncoder().encode(value).byteLength <= MAX_BYTES);
 
+export const textEncoderLengthRefine = z
+  .string()
+  .max(MAX_BYTES)
+  .refine(value => new TextEncoder().encode(value).length <= MAX_BYTES);
+
+const textEncoder = new TextEncoder();
+export const storedTextEncoderLengthRefine = z
+  .string()
+  .max(MAX_BYTES)
+  .refine(value => textEncoder.encode(value).length <= MAX_BYTES);
+
+export const bufferFromLengthRefine = z
+  .string()
+  .max(MAX_BYTES)
+  .refine(value => Buffer.from(value, 'utf8').length <= MAX_BYTES);
+
+export const bufferFromDefaultEncodingLengthRefine = z
+  .string()
+  .max(MAX_BYTES)
+  .refine(value => Buffer.from(value).length <= MAX_BYTES);
+
 export const numberMax = z.number().max(MAX_BYTES);
 export const nonByteLimit = z.string().max(MAX_LENGTH);
 export const nonByteLimitWithLengthRefine = z

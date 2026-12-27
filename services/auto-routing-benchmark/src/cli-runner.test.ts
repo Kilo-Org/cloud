@@ -3,6 +3,7 @@ import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
 import {
   BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
+  PROBE_BODY_MAX_BYTES,
   PROBE_GATEWAY_ENDPOINTS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
@@ -1353,6 +1354,28 @@ describe('fetchProbeThroughRunner', () => {
       expect(failure.reason).toBe(reason);
     }
   );
+
+  it('refuses a multibyte body whose UTF-8 bytes exceed the budget', async () => {
+    const fetch = vi.fn();
+    const { env } = createEnv(fetch);
+    const body = '\u00e9'.repeat(PROBE_BODY_MAX_BYTES / 2 + 1);
+
+    await expect(fetchProbeThroughRunner(env, { ...probeParams, body })).rejects.toThrow(
+      'probe request rejected'
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts a multibyte body whose UTF-8 bytes exactly meet the budget', async () => {
+    const fetch = vi.fn(async (_request: Request) => new Response('event: done\n'));
+    const { env } = createEnv(fetch);
+    const body = '\u00e9'.repeat(PROBE_BODY_MAX_BYTES / 2);
+
+    await expect(fetchProbeThroughRunner(env, { ...probeParams, body })).resolves.toBeInstanceOf(
+      Response
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ['an endpoint outside the case route', { endpoint: 'https://evil.test/x' as 'responses' }],

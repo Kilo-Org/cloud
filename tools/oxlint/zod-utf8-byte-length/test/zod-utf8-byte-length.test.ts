@@ -68,7 +68,7 @@ test('reports byte-bounded Zod string schemas without a UTF-8 byte-length check'
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 10);
+  assert.equal(expected.length, 13);
   assert.equal(exitCode, 1);
 });
 

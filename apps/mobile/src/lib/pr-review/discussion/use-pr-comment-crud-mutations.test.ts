@@ -197,6 +197,38 @@ describe('useUpdatePrCommentMutation', () => {
     );
   });
 
+  it('does not restore a stale snapshot when a newer edit owns the PR cache', async () => {
+    useUpdatePrCommentMutation();
+    const olderCache = makeCache();
+    const newerCache = makeCache();
+    const newerComment = newerCache.pages[0]?.threads[0]?.comments[1];
+    if (!newerComment) {
+      throw new Error('fixture is missing the edited comment');
+    }
+    newerComment.bodyMarkdown = 'newer body';
+    getQueriesDataMock
+      .mockReturnValueOnce([['k1', olderCache]])
+      .mockReturnValueOnce([['k1', newerCache]]);
+
+    const olderContext = await lastCapturedOptions?.onMutate?.(UPDATE_INPUT);
+    const newerInput = { ...UPDATE_INPUT, body: 'newer body' };
+    const newerContext = await lastCapturedOptions?.onMutate?.(newerInput);
+
+    lastCapturedOptions?.onError?.(new Error('boom'), UPDATE_INPUT, olderContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(hoistedToast.error).toHaveBeenCalledWith(
+      "Couldn't save your comment. Check your connection and try again."
+    );
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(UPDATE_INPUT),
+      refetchType: 'none',
+    });
+
+    lastCapturedOptions?.onError?.(new Error('boom'), newerInput, newerContext);
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', newerCache);
+  });
+
   it('toasts the terminal edit copy for a bad-request failure', () => {
     useUpdatePrCommentMutation();
     const badRequest = new Error('Comment is too long');
@@ -291,6 +323,37 @@ describe('useDeletePrCommentMutation', () => {
     expect(retry).toBeDefined();
     retry?.onPress?.();
     expect(deleteMutation.mutate).toHaveBeenCalledWith(DELETE_INPUT);
+  });
+
+  it('does not restore a stale snapshot when a newer mutation owns the PR cache', async () => {
+    useDeletePrCommentMutation();
+    const olderCache = makeCache();
+    const newerCache = makeCache();
+    const newerThread = newerCache.pages[0]?.threads[0];
+    const firstComment = newerThread?.comments[0];
+    if (!newerThread || !firstComment) {
+      throw new Error('fixture is missing the thread');
+    }
+    newerThread.comments = [firstComment];
+    getQueriesDataMock
+      .mockReturnValueOnce([['k1', olderCache]])
+      .mockReturnValueOnce([['k1', newerCache]]);
+
+    const olderContext = await lastCapturedOptions?.onMutate?.(DELETE_INPUT);
+    const newerInput = { ...DELETE_INPUT, commentId: 1 };
+    const newerContext = await lastCapturedOptions?.onMutate?.(newerInput);
+
+    lastCapturedOptions?.onError?.(new Error('boom'), DELETE_INPUT, olderContext);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(hoistedAlert.alert).toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(DELETE_INPUT),
+      refetchType: 'none',
+    });
+
+    lastCapturedOptions?.onError?.(new Error('boom'), newerInput, newerContext);
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', newerCache);
   });
 
   it('toasts the terminal delete copy for a forbidden failure', () => {

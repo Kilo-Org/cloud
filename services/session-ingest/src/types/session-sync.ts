@@ -16,6 +16,7 @@ import {
   prPlatformSchema,
   prUrlSchema,
   sessionStatusValueSchema,
+  statusTransitionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 
 import { isReservedItemIdRoot } from '../util/compaction';
@@ -171,10 +172,7 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       scheduledAt: z.string().max(SESSION_STATUS_TIMESTAMP_MAX_CHARS).nullable().optional(),
       occurredAt: z.string().datetime().optional(),
       previousStatus: sessionStatusValueSchema.nullable().optional(),
-      transitionId: z
-        .string()
-        .regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/)
-        .optional(),
+      transitionId: statusTransitionIdSchema.optional(),
     }),
   }),
   z.object({

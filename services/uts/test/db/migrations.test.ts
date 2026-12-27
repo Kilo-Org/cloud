@@ -181,13 +181,13 @@ describe('identity-store migrations', () => {
       expect(await applyMigrations(admin, pending)).toMatchObject({
         applied: [migrations[addIndex].name],
       });
+      const owner = await empty.connectAsOwner();
       const checkCatalog = `SELECT convalidated FROM pg_constraint
         WHERE conrelid = 'uts.authority_holds'::regclass
           AND conname = 'authority_holds_recovery_required_check'`;
-      expect((await admin.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
+      expect((await owner.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
         { convalidated: false },
       ]);
-      const owner = await empty.connectAsOwner();
       await owner.query('BEGIN; SELECT count(*) FROM uts.authority_holds');
       try {
         expect(await applyMigrations(admin, migrations.slice(0, validateIndex + 1))).toMatchObject({
@@ -196,7 +196,7 @@ describe('identity-store migrations', () => {
       } finally {
         await owner.query('ROLLBACK');
       }
-      expect((await admin.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
+      expect((await owner.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
         { convalidated: true },
       ]);
       const account = await insertAccount(owner);

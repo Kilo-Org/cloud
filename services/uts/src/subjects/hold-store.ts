@@ -276,10 +276,12 @@ export async function authorityHold(
             `);
             recoveryRequired = recovery.required;
             if (recoveryRequired) {
+              // Mask the held account before the quarantine writes so the revocation cutoff
+              // advance and the account block land on the held row, then keep the mask consistent
+              // with the quarantined account so the hold resolves cleanly while clearing its mask
+              // restores the quarantine rather than the pre-hold active status.
+              await maskHeldAccount(tx, subject, intentId);
               await containCredentialRecovery(tx, subject, 'credential_change', environment);
-              // Keep the mask consistent with the now-blocked quarantined account so the hold
-              // resolves cleanly, while clearing its mask restores the quarantine rather than the
-              // pre-hold active status.
               await maskHeldAccount(tx, subject, intentId);
             }
           }

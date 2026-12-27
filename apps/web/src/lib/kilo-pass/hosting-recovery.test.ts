@@ -51,6 +51,31 @@ describe('Kilo Pass hosting recovery', () => {
     expect(getKiloPassHostingRecoveryCopy(reason).canRetry).toBe(expectedCanRetry);
   });
 
+  it.each([
+    ['credits_not_settled', true, null, null, false],
+    ['enrollment_failed', true, '/claw/subscription', 'Choose hosting plan', true],
+    ['requires_reprovision', false, null, null, true],
+    ['signup_unavailable', false, '/profile', 'Go to profile', false],
+    ['hosting_ended', false, '/profile', 'Go to profile', false],
+    ['missing_instance', false, null, null, true],
+    ['destroyed_instance', false, null, null, true],
+    ['stale_intent', false, '/claw/subscription', 'Choose hosting plan', true],
+    ['invalid_intent', false, '/claw/subscription', 'Choose hosting plan', true],
+    ['insufficient_credits', false, '/claw/subscription', 'Review hosting options', true],
+    ['expired_commit', false, '/claw/subscription', 'Choose Standard hosting', false],
+    ['unexpected_error', false, null, null, true],
+  ] as const)(
+    'maps %s to the correct recovery copy policy',
+    (reason, canRetry, destination, destinationLabel, showSupport) => {
+      expect(getKiloPassHostingRecoveryCopy(reason)).toMatchObject({
+        canRetry,
+        destination,
+        destinationLabel,
+        showSupport,
+      });
+    }
+  );
+
   it('returns complete recovery copy for each reason', () => {
     for (const reason of ALL_REASONS) {
       const copy = getKiloPassHostingRecoveryCopy(reason);

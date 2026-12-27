@@ -6,7 +6,7 @@ import {
   isOidcScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
@@ -23,7 +23,7 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import type { JtiUse } from '../bff/client-auth';
-import type { DpopProof } from '../oauth/dpop';
+import { DPOP_REPLAY_LIFETIME_SECONDS, type DpopProof } from '../oauth/dpop';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { preparedHoldAccountMaskSql, refreshGrantLivenessSql } from '../subjects/predicates';
@@ -135,34 +135,63 @@ export function roleAllowsScopes(scopes: readonly string[], role: UtsOrgRole | n
   });
 }
 
-export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Promise<boolean> {
+/**
+ * The replay-ledger expiry for a proof issued at `iat`, always extending past one clock-skew
+ * window.
+ */
+export function dpopReplayExpirySql(iat: number): SQL {
+  const lifetime = sql.raw(`interval '${DPOP_REPLAY_LIFETIME_SECONDS} seconds'`);
+  return sql`greatest(to_timestamp(${iat}) + ${lifetime}, now() + ${lifetime})`;
+}
+
+function dpopProofBytes(jkt: Uint8Array): Buffer {
+  return Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength);
+}
+
+/**
+ * A guarded `uts.dpop_proofs` insert for CTE replay checks: `where` gates the insert on the
+ * statement's liveness CTE and a conflict consumes nothing.
+ */
+export function insertDpopProofSql(
+  jkt: Uint8Array,
+  jti: string,
+  expiresAt: SQL | string,
+  where?: SQL
+): SQL {
+  const expiry = typeof expiresAt === 'string' ? sql`${expiresAt}::timestamptz` : expiresAt;
+  return sql`insert into ${dpopProofs} (jkt, jti, expires_at)
+    select
+      ${dpopProofBytes(jkt)}::bytea,
+      ${jti}::text,
+      ${expiry}
+    ${where === undefined ? sql`` : sql`where ${where}`}
+    on conflict (jkt, jti) do nothing
+    returning jti`;
+}
+
+async function consumeDpopProofRow(
+  tx: UtsDb,
+  values: { jkt: Uint8Array; jti: string; expiresAt: SQL | string }
+): Promise<boolean> {
   const rows = await tx
     .insert(dpopProofs)
     .values({
-      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
-      jti,
-      expiresAt: sql`greatest(
-        to_timestamp(${iat}) + interval '121 seconds',
-        now() + interval '121 seconds'
-      )`,
+      jkt: dpopProofBytes(values.jkt),
+      jti: values.jti,
+      expiresAt: values.expiresAt,
     })
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });
   return rows.length !== 0;
 }
 
+export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Promise<boolean> {
+  return consumeDpopProofRow(tx, { jkt, jti, expiresAt: dpopReplayExpirySql(iat) });
+}
+
 /** Records `use` in the single-use ledger; false when its `jti` was recorded under `jkt` before. */
 export async function consumeJtiUse(tx: UtsDb, { jkt, jti, expiresAt }: JtiUse): Promise<boolean> {
-  const rows = await tx
-    .insert(dpopProofs)
-    .values({
-      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
-      jti,
-      expiresAt: expiresAt.toISOString(),
-    })
-    .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
-    .returning({ jti: dpopProofs.jti });
-  return rows.length !== 0;
+  return consumeDpopProofRow(tx, { jkt, jti, expiresAt: expiresAt.toISOString() });
 }
 
 export type StorePushedRequestInput = {

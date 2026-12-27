@@ -1,3 +1,4 @@
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -3477,6 +3478,38 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     expect(statement).toContain('on conflict (jkt, jti) do nothing');
     expect(statement).toContain('to_timestamp(');
     expect(statement).toContain("interval '121 seconds'");
+  });
+
+  it('derives the replay insert interval from TOKEN_CLOCK_SKEW_SECONDS', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
+    });
+    try {
+      const storeModule = await import('../../src/oidc-exchange/store');
+      const touchWithSkew = storeModule.touchOidcPolicyAndConsumeReplay;
+      const statements: string[] = [];
+      const result = await touchWithSkew(
+        mockStore(statements, [{ active: true, dpop_consumed: true, assertion_consumed: true }]),
+        'pol-cte-skew',
+        {
+          botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
+          lastUsedAt: null,
+          dpopProof: {
+            jkt: new Uint8Array(32).fill(1),
+            jti: 'dpop-proof-jti-0001',
+            iat: 1_700_000_000,
+          },
+        }
+      );
+      expect(result.active).toBe(true);
+      expect(statements[2]).toContain("interval '85 seconds'");
+      expect(statements[2]).not.toContain("interval '121 seconds'");
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('re-checks liveness in a fresh statement when the guarded touch updates no row', async () => {

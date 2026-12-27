@@ -28,7 +28,7 @@ export const forbiddenHyperdriveIDs = Object.freeze([
   '2dd5d842a72e432c96b83f8757585ddc',
 ]);
 export const requiredStagingSecretBindings = Object.freeze([
-  'INTERNAL_API_SECRET_PROD',
+  'CLIENT_GEO_HASH_KEY',
   'NEXTAUTH_SECRET',
   'SESSION_SYNC_SECRET',
 ]);

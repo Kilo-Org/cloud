@@ -5,6 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'jsonc-parser';
 import { rateLimitPolicies } from './perf-common.mjs';
+import { requiredStagingSecretBindings } from './perf-identity.mjs';
 
 const packageDir = fileURLToPath(new URL('..', import.meta.url));
 const TENANT_QUOTA_VARS = [
@@ -390,6 +391,25 @@ test('runtime settings and bindings align across production, local, and test con
     added: ['STS_BROKER_CALLER_HMAC_KEY'],
     overridden: { ENVIRONMENT: 'development' },
   });
+});
+
+function readCompiledSessionSyncPolicySecrets() {
+  const path = join(packageDir, '../sts/src/policy/compiled.generated.json');
+  return parse(readFileSync(path, 'utf8'))['session-sync.yaml'].secrets;
+}
+
+function readDevVarsExampleNames() {
+  return readFileSync(join(packageDir, '.dev.vars.example'), 'utf8')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line && !line.startsWith('#'))
+    .map(line => line.split('=')[0]);
+}
+
+test('staging secret bindings, dev vars example, and STS policy share canonical secrets', () => {
+  const canonical = [...readCompiledSessionSyncPolicySecrets()].sort();
+  assert.deepEqual([...requiredStagingSecretBindings].sort(), canonical);
+  assert.deepEqual(readDevVarsExampleNames().sort(), canonical);
 });
 
 test('tenant quota defaults are not duplicated into Wrangler configs', () => {

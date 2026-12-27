@@ -29,9 +29,10 @@ for (const scenario of [
       hyperdriveCaching: false,
       hyperdriveID: 'bb58259a7dd9454487b333b6b10dfafe',
       secretsStoreID: '342a86d9e3a94da698e82d0c6e2a36f0',
-      secrets: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'INTERNAL_API_SECRET_PROD'].map(
-        binding => ({ binding, name: binding + '_RENDER_CHECK_STAGING_LOADTEST' })
-      ),
+      secrets: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'].map(binding => ({
+        binding,
+        name: binding + '_RENDER_CHECK_STAGING_LOADTEST',
+      })),
     };
     if (scenario === 'shared-name') manifest.workerName = 'session-sync-loadtest';
     if (scenario === 'production-origin')

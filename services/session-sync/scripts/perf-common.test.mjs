@@ -302,15 +302,13 @@ function targetFixture() {
         { name: 'SESSION_NOTIFICATIONS_DO', class_name: 'SessionNotificationsDO' },
       ],
     },
-    secrets_store_secrets: [
-      'NEXTAUTH_SECRET',
-      'SESSION_SYNC_SECRET',
-      'INTERNAL_API_SECRET_PROD',
-    ].map(binding => ({
-      binding,
-      store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-      secret_name: binding + '_STAGING_LOADTEST',
-    })),
+    secrets_store_secrets: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'].map(
+      binding => ({
+        binding,
+        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
+        secret_name: binding + '_STAGING_LOADTEST',
+      })
+    ),
   };
   const inventory = {
     runID,

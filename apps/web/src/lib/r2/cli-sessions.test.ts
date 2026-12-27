@@ -523,7 +523,7 @@ describe('cli-sessions', () => {
 
     test('counts a missing source as zero bytes', async () => {
       mockSend
-        .mockRejectedValueOnce(new Error('Not Found'))
+        .mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NotFound' }))
         .mockResolvedValueOnce({ ContentLength: 1024 })
         .mockResolvedValueOnce({});
 
@@ -543,7 +543,11 @@ describe('cli-sessions', () => {
 
     test('skips blobs that do not exist (HeadObject throws)', async () => {
       mockSend
-        .mockRejectedValueOnce(new Error('Not Found'))
+        .mockRejectedValueOnce(
+          Object.assign(new Error('missing'), {
+            $metadata: { httpStatusCode: 404 },
+          })
+        )
         .mockResolvedValueOnce({})
         .mockResolvedValueOnce({});
 
@@ -578,8 +582,8 @@ describe('cli-sessions', () => {
 
     test('returns empty object when all blobs fail to copy', async () => {
       mockSend
-        .mockRejectedValueOnce(new Error('Not Found'))
-        .mockRejectedValueOnce(new Error('Not Found'));
+        .mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'NoSuchKey' }))
+        .mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NoSuchKey' }));
 
       const result = await copyBlobs('source-session', 'sessions', 'dest-session', 'sessions', [
         'api_conversation_history',
@@ -595,6 +599,20 @@ describe('cli-sessions', () => {
 
       expect(mockSend).not.toHaveBeenCalled();
       expect(result).toEqual({});
+    });
+
+    test('rethrows unexpected HeadObject errors without copying', async () => {
+      mockSend.mockRejectedValueOnce(new Error('Access Denied'));
+
+      await expect(
+        copyBlobs('source-session', 'sessions', 'dest-session', 'sessions', [
+          'api_conversation_history',
+        ])
+      ).rejects.toThrow('Access Denied');
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const command = mockSend.mock.calls[0]?.[0] as { name: string };
+      expect(command.name).toBe('HeadObjectCommand');
     });
   });
 });

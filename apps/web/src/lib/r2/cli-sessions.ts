@@ -171,6 +171,22 @@ function isMissingDeleteError(code: string | undefined): boolean {
   return code === 'NoSuchKey' || code === 'NotFound';
 }
 
+function isMissingObjectError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { name, code, Code, $metadata } = error as {
+    name?: string;
+    code?: string;
+    Code?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  return (
+    isMissingDeleteError(name) ||
+    isMissingDeleteError(code) ||
+    isMissingDeleteError(Code) ||
+    $metadata?.httpStatusCode === 404
+  );
+}
+
 export async function deleteBlobsBatch(keys: string[], options?: { signal?: AbortSignal }) {
   if (keys.length === 0) return;
   const r2Client = await getR2Client();
@@ -243,8 +259,9 @@ export async function copyBlobs(
         );
 
         return { blobName, sourceKey, contentLength: Number(head.ContentLength ?? 0) };
-      } catch {
-        return null;
+      } catch (error) {
+        if (isMissingObjectError(error)) return null;
+        throw error;
       }
     })
   );

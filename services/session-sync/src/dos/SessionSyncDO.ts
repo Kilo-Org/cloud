@@ -1525,15 +1525,14 @@ export class SessionSyncDO extends DurableObject<Env> {
     meta: session.Meta,
     status: SessionStatus | null,
     deletedAt: number | null,
-    intent: number,
-    now: number
+    intent: number
   ): Promise<boolean> {
     const delivered = await this.deliverSummary(meta, status, deletedAt);
     if (delivered) {
       await this.clearSummaryDue(intent);
       return false;
     }
-    await this.retrySummary(now + SUMMARY_RETRY_MS);
+    await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
     return true;
   }
 
@@ -1553,20 +1552,24 @@ export class SessionSyncDO extends DurableObject<Env> {
       return this.deferSummary(now + SUMMARY_ACTIVITY_MS);
     }
     this.summaryActivityAt = now;
-    // Only an intent recorded before this delivery started is covered by its snapshot.
-    const intent = this.summaryIntent;
     const deletedAt = options.deletedAt ?? null;
     if (options.force !== true) {
-      // The background link shares the chain so a later forced summary waits for it.
+      // Persist the retry deadline and arm the wakeup before returning, so an eviction after the
+      // success response cannot strand the background delivery without a stored due time.
+      // Start deferral and enqueue on summarySerial synchronously so a later forced summary cannot
+      // overtake this snapshot or steal its intent while storage writes are in flight.
+      const deferred = this.deferSummary(now + SUMMARY_RETRY_MS);
+      const intent = this.summaryIntent;
       const delivery = this.summarySerial(async () => {
-        await this.recordSummaryDelivery(meta, status, deletedAt, intent, now);
+        await deferred;
+        await this.recordSummaryDelivery(meta, status, deletedAt, intent);
       });
       this.ctx.waitUntil(delivery.catch(() => undefined));
-      return false;
+      return deferred;
     }
-    return this.summarySerial(() =>
-      this.recordSummaryDelivery(meta, status, deletedAt, intent, now)
-    );
+    // Only an intent recorded before this delivery started is covered by its snapshot.
+    const intent = this.summaryIntent;
+    return this.summarySerial(() => this.recordSummaryDelivery(meta, status, deletedAt, intent));
   }
 
   private async pushSummary(meta: session.Meta, status: SessionStatus | null): Promise<void> {

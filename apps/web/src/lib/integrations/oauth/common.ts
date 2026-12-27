@@ -432,7 +432,9 @@ function oauthConnectFailure(
   error: unknown,
   source: string
 ): Response {
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
   const errorCode =
     reportOAuthConnectFailure(platform, error, source, organizationId) ?? 'oauth_init_failed';
 
@@ -457,7 +459,9 @@ export function respondToAppShellOAuthConnectFailure(
   error: unknown,
   source: string
 ): Response {
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
   const errorCode =
     reportOAuthConnectFailure(platform, error, source, organizationId) ?? 'oauth_init_failed';
   return appShellConnectFailureRedirect(platform, organizationId, errorCode);

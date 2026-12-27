@@ -107,7 +107,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
     '//evil.example',
     '../..//evil.example',
     'de96a4cb-f8ee-4597-9b27-c8acdf818b14/../../evil',
-  ])('POST rejects malformed organization ID %s before authentication', async organizationId => {
+  ])('POST rejects malformed organization ID %s after authentication', async organizationId => {
     const response = await callGitLabConnectPost(
       makeJsonRequest('/api/integrations/gitlab/connect', { organizationId })
     );
@@ -115,7 +115,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
     expect(response.status).toBe(400);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
-    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
     expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
   });
 
@@ -304,18 +304,24 @@ describe('GET /api/integrations/gitlab/connect', () => {
     expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
   });
 
-  test('answers a valid unauthenticated POST with 401', async () => {
+  test('answers an unauthenticated POST with 401 before reading the body', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,
       authFailedResponse: new Response(null, { status: 401 }),
     } as never);
 
-    const response = await callGitLabConnectPost(
-      makeJsonRequest('/api/integrations/gitlab/connect', {})
-    );
+    const request = new NextRequest('http://localhost:3000/api/integrations/gitlab/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"instanceUrl":',
+    });
+    const readBody = jest.spyOn(request, 'json');
+
+    const response = await callGitLabConnectPost(request);
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(readBody).not.toHaveBeenCalled();
     expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
     expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
     expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();

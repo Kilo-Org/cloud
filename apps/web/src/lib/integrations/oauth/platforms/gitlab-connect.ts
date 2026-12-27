@@ -191,12 +191,29 @@ function gitLabConnectFailure(request: NextRequest, error: unknown): Response {
 }
 
 export async function handleGitLabOAuthConnectPost(request: NextRequest): Promise<Response> {
-  return startGitLabOAuthConnectPost(request);
+  try {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    return await startGitLabOAuthConnectPost(request, {
+      user: auth.user,
+      credential: auth,
+      ssoContext: buildInteractiveOrganizationSsoContext(auth),
+    });
+  } catch (error) {
+    return gitLabConnectPostFailure(error, { organizationId: null, hasCustomCredentials: false });
+  }
 }
 
+/**
+ * The self-hosted GitLab connect the shell can call: same body, but the caller
+ * is the shell session and the state it mints stays inside the shell.
+ */
 export async function startGitLabOAuthConnectPost(
   request: NextRequest,
-  caller?: GitLabConnectCaller
+  { user, credential, shellSession, ssoContext }: GitLabConnectCaller
 ): Promise<Response> {
   let organizationId: string | null = null;
   let hasCustomCredentials = false;
@@ -212,18 +229,6 @@ export async function startGitLabOAuthConnectPost(
       return NextResponse.json({ error: 'Invalid GitLab OAuth request' }, { status: 400 });
     }
 
-    if (!caller) {
-      const auth = await getUserFromAuth({ adminOnly: false });
-      if (auth.authFailedResponse) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-      caller = {
-        user: auth.user,
-        credential: auth,
-        ssoContext: buildInteractiveOrganizationSsoContext(auth),
-      };
-    }
-    const { user, credential, shellSession, ssoContext } = caller;
     const { instanceUrl, clientId, clientSecret, returnTo: rawReturnTo } = parsedBody.data;
     organizationId = parsedBody.data.organizationId ?? null;
     hasCustomCredentials = Boolean(clientId && clientSecret);

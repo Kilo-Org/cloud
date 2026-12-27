@@ -189,6 +189,37 @@ describe('windowRetryAfter pruning order', () => {
     expect(peekWindowRetryAfter(map, maximum, 'spent-first', now + 3)).toBe(60);
   });
 
+  it('evicts the oldest released unspent window before newer unspent windows', () => {
+    const { map } = trackedMap();
+    const base = 11_000_000;
+    const maximum = 2;
+    // Keep an older spent window first so eviction must consult `unspent` rather than the
+    // oldest live window shortcut, and materialize `unspent` with newer keys already present.
+    expect(windowRetryAfter(map, maximum, 'spent-first', base)).toBeNull();
+    expect(windowRetryAfter(map, maximum, 'spent-first', base)).toBeNull();
+    expect(windowRetryAfter(map, maximum, 'released', base + 1)).toBeNull();
+    expect(windowRetryAfter(map, maximum, 'released', base + 1)).toBeNull();
+    for (let i = 1; i < MAX_WINDOWS - 1; i++) {
+      expect(windowRetryAfter(map, maximum, `key-${i}`, base + 1 + i)).toBeNull();
+    }
+    // The first insertion at capacity materializes unspent while `released` is spent.
+    expect(windowRetryAfter(map, maximum, 'trigger', base + MAX_WINDOWS)).toBeNull();
+    expect(map.has('key-1')).toBe(false);
+    const released = map.get('released');
+    if (released === undefined) throw new Error('expected the released window to exist');
+    releaseWindow(map, maximum, 'released', released);
+    expect(released.count).toBe(1);
+
+    expect(windowRetryAfter(map, maximum, 'new-key', base + MAX_WINDOWS + 1)).toBeNull();
+    expect(map.has('released')).toBe(false);
+    expect(map.has('key-2')).toBe(true);
+    expect(peekWindowRetryAfter(map, maximum, 'spent-first', base + MAX_WINDOWS + 1)).toBe(50);
+
+    expect(windowRetryAfter(map, maximum, 'new-key-2', base + MAX_WINDOWS + 2)).toBeNull();
+    expect(map.has('key-2')).toBe(false);
+    expect(map.has('key-3')).toBe(true);
+  });
+
   it('drops a window deleted at zero from unspent bookkeeping', () => {
     const { map } = trackedMap();
     const now = 10_000_000;

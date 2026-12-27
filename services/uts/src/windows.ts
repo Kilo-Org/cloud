@@ -7,9 +7,14 @@ export type Window = { startedAt: number; count: number };
  * Per-map bookkeeping: the last `startedAt` inserted at the tail, or NaN once entries are not known
  * to be in non-decreasing `startedAt` order. `unspent` holds the live keys below `maximum`; it is
  * allocated lazily once an ordered map at capacity meets a spent first live entry, and cleared
- * whenever order becomes unknown.
+ * whenever order becomes unknown. `unspentSorted` is false while `unspent` iteration may not follow
+ * `startedAt` order after a released window was re-added.
  */
-type MapState = { lastStartedAt: number; unspent?: Set<string> };
+type MapState = {
+  lastStartedAt: number;
+  unspent?: Set<string>;
+  unspentSorted?: boolean;
+};
 
 const mapStates = new WeakMap<Map<string, Window>, MapState>();
 
@@ -36,8 +41,15 @@ export function releaseWindow(
     deleteUnspent(open, key);
     return;
   }
-  const unspent = mapStates.get(open)?.unspent;
-  if (unspent !== undefined && window.count < maximum) unspent.add(key);
+  const state = mapStates.get(open);
+  const unspent = state?.unspent;
+  if (state === undefined || unspent === undefined || window.count >= maximum) return;
+  if (!unspent.has(key)) {
+    unspent.add(key);
+    // A released window keeps its original map position, so appending it to `unspent` can place
+    // it behind newer unspent windows. Re-sort `unspent` by `startedAt` before the next eviction.
+    state.unspentSorted = false;
+  }
 }
 
 /**
@@ -99,14 +111,33 @@ export function windowRetryAfter(
                 if (other.count < maximum) unspent.add(otherKey);
               }
               state.unspent = unspent;
+              state.unspentSorted = true;
             }
             let victimKey: string | undefined;
-            for (const candidate of unspent) {
-              if (open.has(candidate)) {
-                victimKey = candidate;
-                break;
+            if (state.unspentSorted === true) {
+              for (const candidate of unspent) {
+                if (open.has(candidate)) {
+                  victimKey = candidate;
+                  break;
+                }
+                unspent.delete(candidate);
               }
-              unspent.delete(candidate);
+            } else {
+              const live: Array<{ key: string; startedAt: number }> = [];
+              for (const candidate of unspent) {
+                const other = open.get(candidate);
+                if (other === undefined || other.count >= maximum) {
+                  unspent.delete(candidate);
+                  continue;
+                }
+                live.push({ key: candidate, startedAt: other.startedAt });
+              }
+              live.sort((a, b) => a.startedAt - b.startedAt);
+              unspent.clear();
+              for (const entry of live) unspent.add(entry.key);
+              state.unspentSorted = true;
+              const oldest = live[0];
+              if (oldest !== undefined) victimKey = oldest.key;
             }
             if (victimKey === undefined) {
               // Every remaining live window is spent: fall back to the oldest live window so
@@ -158,6 +189,7 @@ export function windowRetryAfter(
           mapStates.set(open, {
             lastStartedAt: lastStartedAt ?? Number.NEGATIVE_INFINITY,
             unspent: unspentKeys ?? new Set(),
+            unspentSorted: true,
           });
         } else {
           mapStates.set(open, { lastStartedAt: Number.NaN });

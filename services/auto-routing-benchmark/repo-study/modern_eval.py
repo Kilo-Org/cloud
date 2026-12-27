@@ -63,7 +63,7 @@ def solver_environment(out, task, cfg, run_dir):
         attrs = container.attrs
         isolation_path = run_dir / "isolation" / "isolation.json"
         isolation = {**study.load(isolation_path), "user": attrs["Config"]["User"], "memory": attrs["HostConfig"]["Memory"], "nano_cpus": attrs["HostConfig"]["NanoCpus"], "pids_limit": attrs["HostConfig"]["PidsLimit"], "snapshot": snapshot}
-        if not modern_panel.isolation_valid(isolation, image.id) or attrs["HostConfig"]["Privileged"] is not False or any(re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I) for value in attrs["Config"].get("Env", [])):
+        if not modern_panel.isolation_valid(isolation, image.id) or attrs["HostConfig"]["Privileged"] is not False or study.credential_environment_variables(attrs["Config"].get("Env", [])):
             raise RuntimeError("Solver container isolation differs from the proven runtime contract")
         study.save(isolation_path, isolation)
     except BaseException:

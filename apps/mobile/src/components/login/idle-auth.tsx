@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- the idle login screen owns every provider control, the SSO recovery block, the pending-link switch, and the email/OTP switch in one surface */
 import { isAvailableAsync as isAppleAuthAvailableAsync } from 'expo-apple-authentication';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -43,6 +43,7 @@ export function IdleAuth({
   initialEmail = '',
   initialSsoRecovery = null,
   compact = false,
+  header,
   onBusyChange,
   onSignInStart,
   pendingLink = null,
@@ -56,6 +57,8 @@ export function IdleAuth({
   initialSsoRecovery?: SsoRecoveryDraft | null;
   /** Tightens the vertical rhythm on short viewports so the legal footer stays in view. */
   compact?: boolean;
+  /** The brand lockup (and any shell notice) shown above the sign-in step. */
+  header?: ReactNode;
   onBusyChange?: (busy: boolean) => void;
   /** Fires as a user-initiated sign-in attempt begins, before any request, so
    *  the shell can dismiss a stale error from the previous attempt. */
@@ -288,7 +291,7 @@ export function IdleAuth({
   };
 
   if (view === 'otp') {
-    return (
+    const form = (
       <EmailOtpForm
         email={otpEmail.trim().toLowerCase()}
         busy={busy}
@@ -351,6 +354,15 @@ export function IdleAuth({
         onBelowFieldHeightChange={onBelowFieldHeightChange}
       />
     );
+    if (!header) {
+      return form;
+    }
+    return (
+      <View className={compact ? 'gap-3' : 'flex-1 justify-center gap-5'}>
+        {header}
+        {form}
+      </View>
+    );
   }
 
   const ssoBlock = ssoRecovery && (
@@ -394,7 +406,7 @@ export function IdleAuth({
   };
 
   if (pendingLink) {
-    return (
+    const pendingLinkContent = (
       <View className="gap-3">
         {ssoBlock}
         <PendingLinkAuth
@@ -420,157 +432,175 @@ export function IdleAuth({
         />
       </View>
     );
+    if (!header) {
+      return pendingLinkContent;
+    }
+    return (
+      <View className={compact ? 'gap-3' : 'flex-1 justify-center gap-5'}>
+        {header}
+        {pendingLinkContent}
+      </View>
+    );
   }
 
   return (
     <View className={compact ? 'gap-3' : 'flex-1 gap-6'}>
-      {/* The controls split into a tight provider section and a roomier email
-          form, with the 'or' divider between them, so the provider actions and
-          the field read as distinct steps instead of one flat stack. */}
-      <View className={compact ? 'gap-3' : 'gap-4'}>
-        {ssoBlock}
+      {/* On tall viewports the brand lockup and sign-in controls share one
+          flex-1 group centered between the language header and legal footer,
+          so the slack sits evenly above and below instead of pooling above the
+          footer. Compact viewports keep the top-down flow and scrolling. */}
+      <View className={compact ? 'gap-3' : 'flex-1 justify-center gap-5'}>
+        {header}
+        {/* The controls split into a tight provider section and a roomier email
+            form, with the 'or' divider between them, so the provider actions and
+            the field read as distinct steps instead of one flat stack. */}
+        <View className={compact ? 'gap-3' : 'gap-4'}>
+          {ssoBlock}
 
-        {showDivider && (
-          <View className={compact ? 'gap-2' : 'gap-2.5'}>
-            <ProviderButtons
-              showApple={showApple}
-              showGoogle={googleConfigured}
-              showPasskey={showPasskey}
-              busy={busy}
-              disabled={authBusy}
-              {...providerHandlers}
-            />
-          </View>
-        )}
+          {showDivider && (
+            <View className={compact ? 'gap-2' : 'gap-2.5'}>
+              <ProviderButtons
+                showApple={showApple}
+                showGoogle={googleConfigured}
+                showPasskey={showPasskey}
+                busy={busy}
+                disabled={authBusy}
+                {...providerHandlers}
+              />
+            </View>
+          )}
 
-        {showDivider && (
-          // The default border token vanishes into the warm light canvas and
-          // the near-black dark surface, so the rule takes a concrete neutral
-          // hairline that keeps the same readable weight in both schemes.
-          <View className="flex-row items-center gap-3">
-            <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
-            <Text variant="muted" className="text-xs">
-              {t('login.or')}
-            </Text>
-            <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
-          </View>
-        )}
-
-        <View className={compact ? 'gap-2' : 'gap-3'}>
-          <FormField
-            label={t('login.emailAddress')}
-            // The hook stores a catalog key, not a message: translating here keeps
-            // the inline error in the active language after the picker switches it.
-            error={emailErrorKey ? t(emailErrorKey) : undefined}
-            placeholder={t('login.emailPlaceholder')}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="email"
-            textContentType="emailAddress"
-            // Seed from the live ref, not the mount-time draft: the field remounts
-            // when an address error (or SSO recovery) returns the view from OTP, and
-            // an uncontrolled field reads `defaultValue` only on mount. Using the
-            // ref keeps the rejected address visible under its own error instead of
-            // blanking the field while `emailRef` still holds it.
-            defaultValue={emailRef.current || undefined}
-            // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
-            // the same way the "Continue" button does, instead of only
-            // dismissing the keyboard as `actionDone` previously did.
-            returnKeyType="go"
-            onSubmitEditing={() => {
-              if (!authBusy) {
-                void handleSendCode(emailRef.current);
-              }
-            }}
-            onChangeText={value => {
-              emailRef.current = value;
-              setHasEmail(/\S/.test(value));
-              // Clear the validation message as soon as the user starts fixing it.
-              clearEmailError();
-              beginLoginEmail(value);
-            }}
-            // The field block grows when it renders a message under the input, and
-            // the input's own frame says where that message starts.
-            containerOnLayout={event => {
-              setEmailBlockHeight(event.nativeEvent.layout.height);
-            }}
-            onLayout={event => {
-              const { height, y } = event.nativeEvent.layout;
-              setEmailInputBottom(y + height);
-            }}
-            className="bg-card dark:bg-card"
-          />
-          {/* The action's own box, so what the keyboard can cover below the input is
-              the message (the field block past the input) plus this action. The
-              legal row and the remaining options stay out of it, so they never lift
-              the field. */}
-          <View
-            onLayout={event => {
-              setEmailActionHeight(event.nativeEvent.layout.height);
-            }}
-          >
-            <Button
-              // Continue stays on the primary Button chrome in every state, so
-              // its action role never changes. While the field is empty it
-              // recedes onto Focus's disabled primary pair (bg-primary-disabled
-              // with primary-foreground ink), which clears 4.5:1 label contrast
-              // and 3:1 fill separation from the page in both schemes. Entering
-              // an address or starting an OTP send promotes it to the full
-              // Focus primary fill (bg-primary with primary-foreground ink).
-              variant="default"
-              size="lg"
-              className={
-                hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
-              }
-              disabled={authBusy}
-              loading={busy === 'otp-send'}
-              onPress={() => void handleSendCode(emailRef.current)}
-              accessibilityLabel={t('login.continueWithEmail')}
-            >
-              <Text
-                // The empty-field state pairs its disabled primary fill with
-                // the primary foreground ink so the label stays legible in both
-                // light and dark schemes.
-                className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
-              >
-                {t('common.continue')}
+          {showDivider && (
+            // The default border token vanishes into the warm light canvas and
+            // the near-black dark surface, so the rule takes a concrete neutral
+            // hairline that keeps the same readable weight in both schemes.
+            <View className="flex-row items-center gap-3">
+              <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+              <Text variant="muted" className="text-xs">
+                {t('login.or')}
               </Text>
+              <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+            </View>
+          )}
+
+          <View className={compact ? 'gap-2' : 'gap-3'}>
+            <FormField
+              label={t('login.emailAddress')}
+              // The hook stores a catalog key, not a message: translating here keeps
+              // the inline error in the active language after the picker switches it.
+              error={emailErrorKey ? t(emailErrorKey) : undefined}
+              placeholder={t('login.emailPlaceholder')}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              textContentType="emailAddress"
+              // Seed from the live ref, not the mount-time draft: the field remounts
+              // when an address error (or SSO recovery) returns the view from OTP, and
+              // an uncontrolled field reads `defaultValue` only on mount. Using the
+              // ref keeps the rejected address visible under its own error instead of
+              // blanking the field while `emailRef` still holds it.
+              defaultValue={emailRef.current || undefined}
+              // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
+              // the same way the "Continue" button does, instead of only
+              // dismissing the keyboard as `actionDone` previously did.
+              returnKeyType="go"
+              onSubmitEditing={() => {
+                if (!authBusy) {
+                  void handleSendCode(emailRef.current);
+                }
+              }}
+              onChangeText={value => {
+                emailRef.current = value;
+                setHasEmail(/\S/.test(value));
+                // Clear the validation message as soon as the user starts fixing it.
+                clearEmailError();
+                beginLoginEmail(value);
+              }}
+              // The field block grows when it renders a message under the input, and
+              // the input's own frame says where that message starts.
+              containerOnLayout={event => {
+                setEmailBlockHeight(event.nativeEvent.layout.height);
+              }}
+              onLayout={event => {
+                const { height, y } = event.nativeEvent.layout;
+                setEmailInputBottom(y + height);
+              }}
+              className="bg-card dark:bg-card"
+            />
+            {/* The action's own box, so what the keyboard can cover below the input is
+                the message (the field block past the input) plus this action. The
+                legal row and the remaining options stay out of it, so they never lift
+                the field. */}
+            <View
+              onLayout={event => {
+                setEmailActionHeight(event.nativeEvent.layout.height);
+              }}
+            >
+              <Button
+                // Continue stays on the primary Button chrome in every state, so
+                // its action role never changes. While the field is empty it
+                // recedes onto Focus's disabled primary pair (bg-primary-disabled
+                // with primary-foreground ink), which clears 4.5:1 label contrast
+                // and 3:1 fill separation from the page in both schemes. Entering
+                // an address or starting an OTP send promotes it to the full
+                // Focus primary fill (bg-primary with primary-foreground ink).
+                variant="default"
+                size="lg"
+                className={
+                  hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
+                }
+                disabled={authBusy}
+                loading={busy === 'otp-send'}
+                onPress={() => void handleSendCode(emailRef.current)}
+                accessibilityLabel={t('login.continueWithEmail')}
+              >
+                <Text
+                  // The empty-field state pairs its disabled primary fill with
+                  // the primary foreground ink so the label stays legible in both
+                  // light and dark schemes.
+                  className={
+                    hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'
+                  }
+                >
+                  {t('common.continue')}
+                </Text>
+              </Button>
+            </View>
+            <Button
+              // A secondary disclosure that opens the browser sign-in options.
+              // The transparent bordered surface and direction-aware chevron
+              // give it a tappable affordance without an underline that clips
+              // RTL diacritics, while its secondary ink keeps it quieter than
+              // the primary Continue action and distinct from the receded
+              // disabled-primary Continue fill. Button's default size carries the 44px
+              // minimum touch target.
+              variant="ghost"
+              className={cn(
+                // The extra top margin separates the secondary disclosure from
+                // the primary Continue action, so it no longer shares the tight
+                // field-to-submit rhythm.
+                'border border-neutral-300 bg-transparent active:opacity-80 dark:border-neutral-700',
+                compact ? 'mt-1' : 'mt-2'
+              )}
+              disabled={authBusy}
+              onPress={() => {
+                void startBrowserAuth();
+              }}
+              accessibilityLabel={t('login.moreSignInOptions')}
+            >
+              <Text className="text-ink2">{t('login.moreSignInOptions')}</Text>
+              <RowChevron />
             </Button>
           </View>
-          <Button
-            // A secondary disclosure that opens the browser sign-in options.
-            // The transparent bordered surface and direction-aware chevron
-            // give it a tappable affordance without an underline that clips
-            // RTL diacritics, while its secondary ink keeps it quieter than
-            // the primary Continue action and distinct from the receded
-            // disabled-primary Continue fill. Button's default size carries the 44px
-            // minimum touch target.
-            variant="ghost"
-            className={cn(
-              // The extra top margin separates the secondary disclosure from
-              // the primary Continue action, so it no longer shares the tight
-              // field-to-submit rhythm.
-              'border border-neutral-300 bg-transparent active:opacity-80 dark:border-neutral-700',
-              compact ? 'mt-1' : 'mt-2'
-            )}
-            disabled={authBusy}
-            onPress={() => {
-              void startBrowserAuth();
-            }}
-            accessibilityLabel={t('login.moreSignInOptions')}
-          >
-            <Text className="text-ink2">{t('login.moreSignInOptions')}</Text>
-            <RowChevron />
-          </Button>
         </View>
       </View>
       {/* The legal notice is its own trailing group below a hairline divider
           that separates it from the sign-in controls, scrolling clear of the
           form on compact screens and when the keyboard is open. On tall
-          viewports the flex-1 column and mt-auto anchor it near the bottom
-          safe area instead of leaving it floating below the form. */}
-      <View className={cn('gap-1 border-t-[0.5px] border-hair-soft pt-3', !compact && 'mt-auto')}>
+          viewports the centered flex-1 group above absorbs the remaining
+          height, so the footer stays in flow at the bottom safe area. */}
+      <View className="gap-1 border-t-[0.5px] border-hair-soft pt-3">
         {/* A concise consent lead-in sits above the two standalone legal links,
             so the document names appear once, on the controls that open them.
             One `Text` lets the platform lay out LTR, RTL, and unspaced scripts

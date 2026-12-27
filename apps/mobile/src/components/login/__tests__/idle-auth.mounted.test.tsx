@@ -252,15 +252,21 @@ function legalLinkRow(root: I): I {
   );
 }
 
-function mainColumn(root: I): I {
+function mainColumn(root: I, className = 'flex-1 gap-6'): I {
   const columns = root.findAll(
     n =>
-      typeof n.type === 'string' &&
-      (n.type as string) === 'View' &&
-      n.props.className === 'flex-1 gap-6'
+      typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === className
   );
   expect(columns).toHaveLength(1);
   return columns[0] as I;
+}
+
+function compactFooterColumn(root: I): I {
+  const footer = legalCaption(root).parent;
+  if (!footer || typeof footer.parent === 'string' || !footer.parent) {
+    throw new Error('expected the legal footer parent column');
+  }
+  return footer.parent;
 }
 
 function directViewChildren(node: I): I[] {
@@ -1488,9 +1494,13 @@ describe('IdleAuth sign-in hierarchy', () => {
     const column = mainColumn(renderer.root);
     const groups = directViewChildren(column);
     expect(groups).toHaveLength(2);
-    const [controls, footer] = groups;
-    if (!controls || !footer) {
-      throw new Error('expected sign-in controls and legal footer groups');
+    const [centered, footer] = groups;
+    if (!centered || !footer) {
+      throw new Error('expected centered sign-in group and legal footer groups');
+    }
+    const controls = directViewChildren(centered)[0];
+    if (!controls) {
+      throw new Error('expected the sign-in controls group');
     }
 
     const more = findButton(renderer.root, 'More sign-in options');
@@ -1563,12 +1573,13 @@ describe('IdleAuth sign-in hierarchy', () => {
 
   it('grounds the legal footer on tall viewports, leaves it in flow when compact, and underlines both links', async () => {
     const tall = await mountIdleAuth(vi.fn<StartFn>());
-    expect(mainColumn(tall.root).props.className).toBe('flex-1 gap-6');
+    const tallColumn = mainColumn(tall.root);
+    expect(tallColumn.props.className).toBe('flex-1 gap-6');
+    const tallCentered = directViewChildren(tallColumn)[0];
+    expect(tallCentered?.props.className).toBe('flex-1 justify-center gap-5');
     const tallFooter = legalCaption(tall.root).parent;
-    expect(tallFooter?.props.className).toBe(
-      'gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto'
-    );
-    expect(tallFooter?.parent?.props.className).toBe('flex-1 gap-6');
+    expect(tallFooter?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(tallFooter?.parent).toBe(tallColumn);
     for (const link of linkPressables(tall.root)) {
       expect(String(labelText(link).props.className)).toContain('underline');
     }
@@ -1576,9 +1587,15 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(String(moreLabel.props.className)).not.toContain('underline');
 
     const compact = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
+    const compactColumn = compactFooterColumn(compact.root);
+    const compactCentered = directViewChildren(compactColumn)[0];
+    expect(compactColumn.props.className).toBe('gap-3');
+    expect(compactCentered?.props.className).toBe('gap-3');
+    expect(String(compactCentered?.props.className)).not.toContain('flex-1');
+    expect(String(compactCentered?.props.className)).not.toContain('justify-center');
     const compactFooter = legalCaption(compact.root).parent;
     expect(compactFooter?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
-    expect(compactFooter?.parent?.props.className).toBe('gap-3');
+    expect(compactFooter?.parent).toBe(compactColumn);
     for (const link of linkPressables(compact.root)) {
       expect(String(labelText(link).props.className)).toContain('underline');
     }
@@ -1592,14 +1609,19 @@ describe('IdleAuth sign-in hierarchy', () => {
   it('groups the legal footer below the sign-in controls while keeping field-to-Continue spacing intact', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const column = mainColumn(renderer.root);
-    const [controls, footer] = directViewChildren(column);
-    if (!controls || !footer) {
-      throw new Error('expected sign-in controls and legal footer groups');
+    const [centered, footer] = directViewChildren(column);
+    if (!centered || !footer) {
+      throw new Error('expected centered sign-in group and legal footer groups');
+    }
+    const controls = directViewChildren(centered)[0];
+    if (!controls) {
+      throw new Error('expected the sign-in controls group');
     }
 
     expect(column.props.className).toBe('flex-1 gap-6');
+    expect(centered.props.className).toBe('flex-1 justify-center gap-5');
     expect(controls.props.className).toBe('gap-4');
-    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto');
+    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
 
     const field = renderer.root.findByType('FormField');
     const below = belowFieldBlock(renderer.root);
@@ -1629,7 +1651,8 @@ describe('IdleAuth sign-in hierarchy', () => {
     providers.googleConfigured = true;
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const column = mainColumn(renderer.root);
-    const [controls] = directViewChildren(column);
+    const centered = directViewChildren(column)[0];
+    const controls = centered ? directViewChildren(centered)[0] : undefined;
     if (!controls) {
       throw new Error('expected the sign-in controls group');
     }
@@ -1695,12 +1718,19 @@ describe('IdleAuth sign-in hierarchy', () => {
     if (!controls) {
       throw new Error('expected the sign-in controls group');
     }
-    const column = controls.parent;
+    const centered = controls.parent;
+    if (!centered) {
+      throw new Error('expected the centered sign-in wrapper');
+    }
+    const column = centered.parent;
     if (!column) {
       throw new Error('expected the sign-in column');
     }
 
     expect(column.props.className).toBe('gap-3');
+    expect(centered.props.className).toBe('gap-3');
+    expect(String(centered.props.className)).not.toContain('flex-1');
+    expect(String(centered.props.className)).not.toContain('justify-center');
     expect(controls.props.className).toBe('gap-3');
     expect(emailForm.props.className).toBe('gap-2');
 
@@ -1717,6 +1747,34 @@ describe('IdleAuth sign-in hierarchy', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('centers the provided header and sign-in controls together on tall viewports and keeps compact flow top-down', async () => {
+    const header = createElement('View', { className: 'brand-header' }, 'Brand header');
+    const tall = await mountIdleAuth(vi.fn<StartFn>(), undefined, { header });
+    const tallColumn = mainColumn(tall.root);
+    const tallCentered = directViewChildren(tallColumn)[0];
+    if (!tallCentered) {
+      throw new Error('expected the tall centered wrapper');
+    }
+    expect(tallCentered.props.className).toBe('flex-1 justify-center gap-5');
+    const tallChildren = directViewChildren(tallCentered);
+    expect(tallChildren).toHaveLength(2);
+    expect(tallChildren[0]?.props.className).toBe('brand-header');
+    expect(tallChildren[1]?.props.className).toBe('gap-4');
+
+    const compact = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true, header });
+    const compactColumn = compactFooterColumn(compact.root);
+    expect(compactColumn.props.className).toBe('gap-3');
+    const compactCentered = directViewChildren(compactColumn)[0];
+    if (!compactCentered) {
+      throw new Error('expected the compact centered wrapper');
+    }
+    expect(compactCentered.props.className).toBe('gap-3');
+    const compactChildren = directViewChildren(compactCentered);
+    expect(compactChildren).toHaveLength(2);
+    expect(compactChildren[0]?.props.className).toBe('brand-header');
+    expect(compactChildren[1]?.props.className).toBe('gap-3');
   });
 
   it('keeps the disclosure surface and legal footer divider in RTL and compact layouts', async () => {

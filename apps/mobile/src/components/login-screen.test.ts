@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- The mounted tests keep the refresh boundary, error mapping, globe, and draft-restore contracts together. */
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -78,7 +78,13 @@ vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }
 vi.mock('@/components/bootstrap-loading-surface', () => ({
   BootstrapLoadingSurface: 'BootstrapLoadingSurface',
 }));
-vi.mock('@/components/login/idle-auth', () => ({ IdleAuth: 'IdleAuth' }));
+vi.mock('@/components/login/idle-auth', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    IdleAuth: (props: { header?: ReactNode } & Record<string, unknown>) =>
+      h('IdleAuth', props, props.header),
+  };
+});
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -509,7 +515,7 @@ describe('login-screen idle form', () => {
     expect(content).toContain('pb-4');
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
-    expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
+    expect(idle?.parent?.parent?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
 
     renderer.unmount();
   });
@@ -753,7 +759,7 @@ describe('login-screen sign-in layout hierarchy', () => {
 
     const idle = findByType(renderer.root, 'IdleAuth');
     expect(idle).toHaveLength(1);
-    const formWrapper = idle[0]?.parent;
+    const formWrapper = idle[0]?.parent?.parent;
     expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
     expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
 
@@ -785,6 +791,11 @@ describe('login-screen sign-in layout hierarchy', () => {
     const hero = logo.parent;
     expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3 pt-2');
     expect(hero?.props.className).not.toMatch(/\bflex-row\b/);
+
+    const idle = findByType(renderer.root, 'IdleAuth');
+    expect(idle).toHaveLength(1);
+    expect(idle[0]?.props.header).toBeDefined();
+    expect(idle[0]?.findAll(node => node === logo)).toHaveLength(1);
 
     const texts = findByType(renderer.root, 'Text');
     const heading = texts.find(node => node.props.variant === 'h3');
@@ -826,8 +837,9 @@ describe('login-screen sign-in layout hierarchy', () => {
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
     expect(idle?.props.compact).toBe(true);
-    expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3');
-    expect(String(idle?.parent?.props.className)).not.toContain('flex-1');
+    expect(idle?.parent?.parent?.props.className).toBe('w-full max-w-sm gap-3');
+    expect(String(idle?.parent?.parent?.props.className)).not.toContain('flex-1');
+    expect(idle?.props.header).toBeDefined();
 
     renderer.unmount();
   });

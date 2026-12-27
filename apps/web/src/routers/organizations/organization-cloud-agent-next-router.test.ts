@@ -1238,6 +1238,17 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
       expect(thrown).toMatchObject({ code: 'BAD_REQUEST' });
       expect(readMock()).not.toHaveBeenCalled();
     });
+
+    it('accepts a hex UUID workspace session id that fails RFC version/variant checks', async () => {
+      readMock().mockResolvedValueOnce(null);
+      await expect(
+        createCaller({ user })[procedure]({
+          ...input,
+          cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        })
+      ).resolves.toBeNull();
+      expect(readMock()).toHaveBeenCalled();
+    });
   });
 
   it('answers a Worker outage on getWakeup as the typed retryable error', async () => {

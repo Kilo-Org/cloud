@@ -136,6 +136,7 @@ import {
   organizationListHostedSessionsNextSchema,
   baseListHostedWorkspaceRepositoriesNextSchema,
   baseListHostedWorkspaceRepositoriesNextOutputSchema,
+  controlPlaneSessionIdSchema,
 } from '../cloud-agent-next-schemas';
 import { generateCloudAgentAttachmentUploadUrl } from '@/lib/r2/cloud-agent-attachments';
 import {
@@ -174,7 +175,6 @@ import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-
 import {
   agentBoardSchema,
   backgroundActivityInventorySchema,
-  cloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { buildCloudAgentNextEligibility } from '../cloud-agent-next-eligibility';
 import {
@@ -2015,7 +2015,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(
       z
         .object({
-          cloudAgentSessionId: cloudAgentSessionIdSchema,
+          cloudAgentSessionId: controlPlaneSessionIdSchema(),
           organizationId: z.string().uuid(),
         })
         .strict()
@@ -2065,7 +2065,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(
       z
         .object({
-          cloudAgentSessionId: cloudAgentSessionIdSchema,
+          cloudAgentSessionId: controlPlaneSessionIdSchema(),
           organizationId: z.string().uuid(),
         })
         .strict()

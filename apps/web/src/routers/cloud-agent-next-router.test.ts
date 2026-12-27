@@ -1284,6 +1284,14 @@ describe('cloudAgentNextRouter session read failures', () => {
       expect(thrown).toMatchObject({ code: 'BAD_REQUEST' });
       expect(readMock()).not.toHaveBeenCalled();
     });
+
+    it('accepts a hex UUID workspace session id that fails RFC version/variant checks', async () => {
+      readMock().mockResolvedValueOnce(null);
+      await expect(
+        read({ cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111' })
+      ).resolves.toBeNull();
+      expect(readMock()).toHaveBeenCalled();
+    });
   });
 
   it('answers a Worker outage on getWakeup as the typed retryable error', async () => {

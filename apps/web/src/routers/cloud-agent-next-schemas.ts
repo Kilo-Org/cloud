@@ -580,7 +580,7 @@ export const baseStackedWorkspaceSourceNextOutputSchema = z
  * boundary that has its own wording passes `message`; the default keeps the
  * validation message out of the user's way instead of echoing the pattern.
  */
-function controlPlaneSessionIdSchema(message = 'Invalid session ID format') {
+export function controlPlaneSessionIdSchema(message = 'Invalid session ID format') {
   return z.string().regex(SESSION_ID_RE, message);
 }
 

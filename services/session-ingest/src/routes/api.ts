@@ -3096,6 +3096,13 @@ api.get(WEB_WEBSOCKET_ROUTE, async c => {
     wsUrl.searchParams.set('sessionExpiresAt', String(ticketSession.expiresAt));
     wsUrl.searchParams.set('sessionConfirmedAt', String(ticketSession.confirmedAt));
     if (ticketSession.kid !== undefined) wsUrl.searchParams.set('sessionKid', ticketSession.kid);
+    if (c.get('grantSsoAuthenticated') === true) {
+      wsUrl.searchParams.set('sessionSsoAuthenticated', 'true');
+      const grantSsoOrganizationId = c.get('grantSsoOrganizationId');
+      if (grantSsoOrganizationId !== undefined) {
+        wsUrl.searchParams.set('sessionSsoOrganizationId', grantSsoOrganizationId);
+      }
+    }
   }
   if (c.get('legacyInteractive') === true) {
     wsUrl.searchParams.set('legacyInteractive', 'true');
@@ -3128,6 +3135,8 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
   const utsSession = c.get('utsSession');
   const legacyInteractive = c.get('legacyInteractive') === true;
   const legacySsoOrganizationId = c.get('legacySsoOrganizationId');
+  const grantSsoAuthenticated = c.get('grantSsoAuthenticated') === true;
+  const grantSsoOrganizationId = c.get('grantSsoOrganizationId');
   const now = Date.now();
   // The one-use ticket can never outlive the access token that authorized its issue.
   const expiresAt = utsSession
@@ -3188,6 +3197,12 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
                     sub: kiloUserId,
                     ...utsSession,
                   },
+                  ...(grantSsoAuthenticated
+                    ? {
+                        grantSsoAuthenticated: true,
+                        ...(grantSsoOrganizationId !== undefined && { grantSsoOrganizationId }),
+                      }
+                    : {}),
                 }
               : {}),
             ...(legacyInteractive && c.get('legacyOrganizationId') === undefined

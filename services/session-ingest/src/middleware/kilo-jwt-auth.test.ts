@@ -259,7 +259,14 @@ function makeApp() {
     });
   });
   app.on('POST', ['/api/user/web-ticket', '/api/user/web-subscription-ticket'], c =>
-    c.json({ user_id: c.get('user_id'), utsSession: c.get('utsSession') ?? null })
+    c.json({
+      user_id: c.get('user_id'),
+      utsSession: c.get('utsSession') ?? null,
+      ...(c.get('grantSsoAuthenticated') === true && { grantSsoAuthenticated: true }),
+      ...(c.get('grantSsoOrganizationId') !== undefined && {
+        grantSsoOrganizationId: c.get('grantSsoOrganizationId'),
+      }),
+    })
   );
   app.get('/api/instances/active', c => {
     dbState.downstreamCalls++;
@@ -1014,6 +1021,119 @@ describe('kiloJwtAuthMiddleware', () => {
       expect(legacyTicket.status).toBe(200);
     }
   );
+
+  it('records interactive SSO proof on a live.connect ticket mint only with SSO amr', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET),
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const baseClaims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      client_id: 'kilo-web',
+      scope: 'session-ingest:live.connect',
+    };
+
+    const authenticated = await request(
+      await fixture.mint({ ...baseClaims, amr: ['sso'], sso_org: 'org_workos_match' }),
+      { env, path: '/api/user/web-ticket', method: 'POST' }
+    ).response;
+    expect(authenticated.status).toBe(200);
+    expect(await authenticated.json()).toMatchObject({
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    });
+
+    const plain = await request(await fixture.mint(baseClaims), {
+      env,
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
+    const plainBody = (await plain.json()) as Record<string, unknown>;
+    expect(plainBody).not.toHaveProperty('grantSsoAuthenticated');
+    expect(plainBody).not.toHaveProperty('grantSsoOrganizationId');
+
+    const withoutSso = await request(
+      await fixture.mint({ ...baseClaims, amr: ['pwd'], sso_org: 'org_workos_other' }),
+      { env, path: '/api/user/web-ticket', method: 'POST' }
+    ).response;
+    const withoutSsoBody = (await withoutSso.json()) as Record<string, unknown>;
+    expect(withoutSsoBody).not.toHaveProperty('grantSsoAuthenticated');
+    expect(withoutSsoBody).not.toHaveProperty('grantSsoOrganizationId');
+  });
+
+  it('records relay grant SSO sibling claims on an internal-service mint credential', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const now = Math.floor(Date.now() / 1000);
+    const relayGrant = { sid: crypto.randomUUID(), issuedAt: now - 5, expiresAt: now + 300 };
+    const { token } = await signModernKiloToken({
+      userId: 'usr_123',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 300,
+      audience: SESSION_INGEST_AUDIENCE,
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
+      extra: {
+        relayGrant,
+        relayGrantKid: 'uts-token-00-fixture',
+        relayGrantSsoAuthenticated: true,
+        relayGrantSsoOrganizationId: 'org_workos_match',
+      },
+    });
+    const minted = await request(token, {
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
+    expect(minted.status).toBe(200);
+    expect(await minted.json()).toMatchObject({
+      utsSession: { ...relayGrant, kid: 'uts-token-00-fixture' },
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    });
+
+    const misplacedOrg = await new SignJWT({
+      version: 3,
+      kiloUserId: 'usr_123',
+      aud: SESSION_INGEST_AUDIENCE,
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
+      relayGrant,
+      relayGrantSsoOrganizationId: 'org_workos_match',
+    })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt(now)
+      .setExpirationTime(now + 300)
+      .sign(new TextEncoder().encode(TEST_JWT_SECRET));
+    expect(
+      (
+        await request(misplacedOrg, {
+          path: '/api/user/web-ticket',
+          method: 'POST',
+        }).response
+      ).status
+    ).toBe(401);
+
+    const nonInternal = await new SignJWT({
+      version: 3,
+      kiloUserId: 'usr_123',
+      relayGrantSsoAuthenticated: true,
+    })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt(now)
+      .setExpirationTime(now + 300)
+      .sign(new TextEncoder().encode(TEST_JWT_SECRET));
+    expect(
+      (
+        await request(nonInternal, {
+          path: '/api/user/web-ticket',
+          method: 'POST',
+        }).response
+      ).status
+    ).toBe(401);
+  });
 
   it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(
     'records the verified grant a signed Web mint credential names on %s, and refuses one without that purpose',

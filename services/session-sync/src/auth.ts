@@ -108,7 +108,10 @@ export const AUTH_CLOCK_SKEW_SECONDS = grantContract.clockSkewSeconds;
  * (design 5.8, Q17), and the membership check still runs as for a legacy credential.
  */
 const userGateConfig: UtsUserGateConfig<SessionSyncUserRoute> = {
-  audience: GRANT_AUDIENCE,
+  audience: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE.slice(
+    0,
+    SESSION_SYNC_GRANTS_EXCHANGE_SCOPE.indexOf(':')
+  ),
   routes: {
     exchange: {
       scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { grant, session } from './perf-common.mjs';
 import { assertGeneratorExits } from './perf-control.mjs';
-import { signSessionGrant } from './session-grant.mjs';
+import { sessionGrantClockSkewSeconds, signSessionGrant } from './session-grant.mjs';
 
 test('controller reports child exit codes and signals before summary reads', () => {
   assert.doesNotThrow(() => assertGeneratorExits([{ role: 'sdk', code: 0 }]));
@@ -156,13 +156,27 @@ test(
           now: now + offset,
         });
       assert.equal(
-        (await request(a, `/v1/sessions/${a.id}`, { sourceID: a.source }, futureIat(5), 'PUT'))
-          .status,
+        (
+          await request(
+            a,
+            `/v1/sessions/${a.id}`,
+            { sourceID: a.source },
+            futureIat(sessionGrantClockSkewSeconds),
+            'PUT'
+          )
+        ).status,
         200
       );
       assert.equal(
-        (await request(a, `/v1/sessions/${a.id}`, { sourceID: a.source }, futureIat(6), 'PUT'))
-          .status,
+        (
+          await request(
+            a,
+            `/v1/sessions/${a.id}`,
+            { sourceID: a.source },
+            futureIat(sessionGrantClockSkewSeconds + 30),
+            'PUT'
+          )
+        ).status,
         401
       );
       const runner = await connect(a, await mint(a));

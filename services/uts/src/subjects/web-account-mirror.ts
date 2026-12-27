@@ -450,7 +450,12 @@ export async function reconcileWebAccount(
     })
   );
   if (wantedKeys.size !== passkeys.length) return conflict;
-  const refs = [...wantedMethods.values()].map(row => row.legacyCredentialRef);
+  const refs = [...wantedMethods.values()].flatMap(row => {
+    const canonical = identityRef(row.provider, row.providerSubject);
+    return canonical.equals(row.legacyCredentialRef)
+      ? [row.legacyCredentialRef]
+      : [row.legacyCredentialRef, canonical];
+  });
   for (const row of wantedKeys.values()) refs.push(passkeyRef(row.credentialId));
   const f = credentialRemovalFences;
   const fences = await tx
@@ -466,8 +471,8 @@ export async function reconcileWebAccount(
     fences.some(
       fence =>
         BigInt(fence.version) > BigInt(version) ||
-        // A removal recorded under a legacy alias fences the canonical row it actually deleted
-        // too: a same-version snapshot presenting the canonical subject without the alias must
+        // A removal recorded under either a legacy alias or the canonical subject fences the
+        // canonical row it actually deleted: a same-version snapshot presenting either one must
         // not re-insert the removed method.
         (fence.version === version &&
           refs.some(

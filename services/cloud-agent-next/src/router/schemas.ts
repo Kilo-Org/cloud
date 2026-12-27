@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   CloudAgentExecutionStatusProjectionSchema,
   CloudAgentExecutionStatusSchema,
@@ -785,7 +786,7 @@ export const PrepareSessionInput = z
       data.githubRepositoryId !== undefined &&
       (data.githubRepo === undefined ||
         data.githubIntegrationId === undefined ||
-        (data.createdOnPlatform !== 'security-agent' &&
+        (data.createdOnPlatform !== SECURITY_AGENT_PLATFORM &&
           data.createdOnPlatform !== 'security-remediation'))
     ) {
       ctx.addIssue({

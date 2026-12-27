@@ -39,6 +39,7 @@ export {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
   MANUAL_ANALYSIS_START_ROUTE_PATH,
   MANUAL_ANALYSIS_START_SCHEMA_VERSION,
+  SECURITY_AGENT_PLATFORM,
   ManualAnalysisStartCommandSchema,
   ManualAnalysisStartRequestSchema,
   ManualAnalysisStartSuccessResponseSchema,

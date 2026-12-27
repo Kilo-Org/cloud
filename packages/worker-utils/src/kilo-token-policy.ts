@@ -1,6 +1,7 @@
 import { SignJWT } from 'jose';
 import { z } from 'zod';
 import { KILO_API_AUDIENCE } from './internal-service-token-audiences';
+import { SECURITY_AGENT_PLATFORM } from './security-auto-analysis-contracts';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
@@ -359,6 +360,17 @@ export function readVerifiedControlTokenSsoOrganizationId(
     ? parsed.data.ssoOrganizationId
     : undefined;
 }
+
+export const NON_INTERACTIVE_LEGACY_TOKEN_SOURCES: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  SECURITY_AGENT_PLATFORM,
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
 
 function hasExchangeSafeCredentialClaims(
   claims: { apiTokenPepper?: unknown },

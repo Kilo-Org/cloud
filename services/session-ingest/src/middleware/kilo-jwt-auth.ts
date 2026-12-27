@@ -2,7 +2,10 @@ import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-a
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
-import { readVerifiedControlTokenSsoOrganizationId } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  NON_INTERACTIVE_LEGACY_TOKEN_SOURCES,
+  readVerifiedControlTokenSsoOrganizationId,
+} from '@kilocode/worker-utils/kilo-token-policy';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   SESSION_INGEST_AUDIENCE,
@@ -296,22 +299,6 @@ function isUtsFamily(token: string | null | undefined): boolean {
 
 const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Token sources minted by a service or automation workflow rather than an interactive user
- * client. A legacy credential that names one of these carries its own admission and does not
- * follow the organization's live SSO policy.
- */
-const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
-  'cloud-agent',
-  'webhook-trigger',
-  'code-review',
-  'security-agent',
-  'kilo-bot',
-  'mcp-catalog',
-  'internal-bot',
-  'discord-bot',
-]);
-
 function readLegacyRuntimeAdmissionSource(value: unknown): 'user' | 'automation' | undefined {
   if (typeof value !== 'object' || value === null || !('source' in value)) return undefined;
   const { source } = value as { source?: unknown };
@@ -341,7 +328,7 @@ function isInteractiveLegacyCredential(params: {
   if (runtimeAdmissionSource === 'automation') return false;
   if (runtimeAdmissionSource === 'user') return true;
   if (typeof params.claims.tokenSource === 'string') {
-    return !nonInteractiveLegacyTokenSources.has(params.claims.tokenSource);
+    return !NON_INTERACTIVE_LEGACY_TOKEN_SOURCES.has(params.claims.tokenSource);
   }
   return true;
 }

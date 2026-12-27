@@ -1,4 +1,5 @@
 import { initTRPC, TRPCError } from '@trpc/server';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   INTERNAL_CALLER_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
@@ -86,7 +87,8 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
     if (
-      (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent') ||
+      (path === 'getAnalysisCreditAdmission' &&
+        ctx.botWorkGrant?.platform === SECURITY_AGENT_PLATFORM) ||
       (path === 'getSessionHealth' && ctx.botWorkGrant?.platform === 'code-review')
     )
       return next({ ctx });
@@ -281,7 +283,7 @@ export const internalApiProtectedProcedure = t.procedure.use(
       const { binding, platform } = ctx.botWorkGrant;
       if ('scope' in binding) {
         const workload =
-          platform === 'security-agent'
+          platform === SECURITY_AGENT_PLATFORM
             ? 'security-auto-analysis'
             : platform === 'webhook'
               ? 'cloudflare-webhook-agent-ingest'

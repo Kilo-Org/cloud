@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { TRPCError } from '@trpc/server';
 import { analysisCreditAdmissionResultSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
@@ -39,7 +40,7 @@ export const getAnalysisCreditAdmission = protectedProcedure
     const grant = ctx.botWorkGrant;
     if (grant) {
       if (
-        grant.platform !== 'security-agent' ||
+        grant.platform !== SECURITY_AGENT_PLATFORM ||
         !grant.launch ||
         !sameOrganizationId(input.organizationId, grant.binding.organizationId)
       )

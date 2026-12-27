@@ -1,4 +1,5 @@
 import { computeMemberMetadata } from '@kilocode/worker-utils/compute-member';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   billingActorSchema,
@@ -152,7 +153,7 @@ const KNOWN_ORIGINS = new Set([
   'linear',
   'scheduled',
   'sandbox-v1',
-  'security-agent',
+  SECURITY_AGENT_PLATFORM,
   'security-remediation',
   'slack',
   'webhook',

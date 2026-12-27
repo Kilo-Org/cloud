@@ -14,6 +14,7 @@
  * execution-scoped callback target override on `send`.
  */
 import { TRPCError } from '@trpc/server';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   isWorkspaceCallbackTargetUrl,
   parseWorkspaceSessionCallbackTarget,
@@ -323,7 +324,7 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
 /** Origins that select a specialized sandbox or billing, and the one Worker that owns each. */
 const SERVICE_OWNED_ORIGINS: ReadonlyMap<string, string> = new Map([
   [CODE_REVIEW_PLATFORM, CODE_REVIEW_WORKLOAD],
-  ['security-agent', 'security-auto-analysis'],
+  [SECURITY_AGENT_PLATFORM, 'security-auto-analysis'],
   ['security-remediation', 'security-auto-analysis'],
   ['webhook', WEBHOOK_WORKLOAD],
   ['scheduled', WEBHOOK_WORKLOAD],

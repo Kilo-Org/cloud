@@ -6,6 +6,7 @@ import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { NON_INTERACTIVE_LEGACY_TOKEN_SOURCES } from '@kilocode/worker-utils/kilo-token-policy';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
@@ -400,22 +401,6 @@ function interactiveSessionSso(
 }
 
 /**
- * Token sources minted by a service or automation workflow rather than an interactive user
- * client. A legacy credential that names one of these carries its own admission and does not
- * follow the organization's live SSO policy.
- */
-const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
-  'cloud-agent',
-  'webhook-trigger',
-  'code-review',
-  'security-agent',
-  'kilo-bot',
-  'mcp-catalog',
-  'internal-bot',
-  'discord-bot',
-]);
-
-/**
  * Whether a verified legacy Kilo credential represents an interactive user rather than a
  * service, automation or delegated workload. Only those credentials follow the organization's
  * live SSO policy; every other credential carries its own admission.
@@ -431,7 +416,7 @@ function isInteractiveLegacyCredential(
   if (result.runtimeAdmissionSource === 'automation') return false;
   if (result.runtimeAdmissionSource === 'user') return true;
   if (result.tokenSource !== undefined) {
-    return !nonInteractiveLegacyTokenSources.has(result.tokenSource);
+    return !NON_INTERACTIVE_LEGACY_TOKEN_SOURCES.has(result.tokenSource);
   }
   return true;
 }

@@ -9,7 +9,10 @@ import {
 } from '@kilocode/db/organization-entitlement';
 import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
 import { TRPCError } from '@trpc/server';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { and, eq, isNull } from 'drizzle-orm';
+
+type SecurityPlatform = typeof SECURITY_AGENT_PLATFORM;
 
 /**
  * One countable line per automation session creation the Worker refuses before
@@ -43,13 +46,13 @@ export type AutomationAdmissionOrigin =
  */
 export function automationAdmissionOrigin(input: {
   internalServiceWorkload?: string;
-  botGrantPlatform?: 'slack' | 'github' | 'discord' | 'security-agent' | 'code-review' | 'webhook';
+  botGrantPlatform?: 'slack' | 'github' | 'discord' | SecurityPlatform | 'code-review' | 'webhook';
   /** The session's creation label, which also names a legacy caller with no STS workload. */
   createdOnPlatform?: string;
 }): AutomationAdmissionOrigin | null {
   if (input.botGrantPlatform !== undefined) {
     if (input.botGrantPlatform === 'code-review') return 'code-review';
-    if (input.botGrantPlatform === 'security-agent') return 'security-analysis';
+    if (input.botGrantPlatform === SECURITY_AGENT_PLATFORM) return 'security-analysis';
     if (input.botGrantPlatform === 'webhook') return 'webhook';
     // A Slack, GitHub or Discord bot session is still an automated Cloud Agent
     // start for an organization, so it takes the same entitlement gate.
@@ -72,7 +75,7 @@ export function automationAdmissionOrigin(input: {
   // map; a web or CLI create keeps its existing path.
   const platform = input.createdOnPlatform;
   if (platform === 'code-review') return 'code-review';
-  if (platform === 'security-agent') return 'security-analysis';
+  if (platform === SECURITY_AGENT_PLATFORM) return 'security-analysis';
   if (platform === 'webhook' || platform === 'scheduled') return 'webhook';
   return null;
 }

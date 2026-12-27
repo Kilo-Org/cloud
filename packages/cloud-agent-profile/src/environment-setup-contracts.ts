@@ -243,5 +243,13 @@ export function evaluateCompletionGate(
     }
   }
 
+  if (verification.resultsAttested !== true) {
+    return {
+      ok: false,
+      reason:
+        'Verification results were not attested by the server. An owner must review and publish the draft explicitly.',
+    };
+  }
+
   return { ok: true };
 }

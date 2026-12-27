@@ -1,5 +1,9 @@
-import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
-import type { WebhookTriggerTarget } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  triggerConfigResponseSchema,
+  type TriggerConfigCreateInput,
+  type TriggerConfigResponse as SharedTriggerConfigResponse,
+  type TriggerConfigUpdateInput,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import 'server-only';
 import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
@@ -13,7 +17,6 @@ import {
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
-import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { TRPCError } from '@trpc/server';
 import pLimit from 'p-limit';
 import * as z from 'zod';
@@ -25,40 +28,8 @@ import {
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 
-/**
- * Response type for trigger config from the worker.
- */
-export type TriggerConfigResponse = {
-  triggerId: string;
-  namespace: string;
-  userId: string | null;
-  orgId: string | null;
-  executionUserId?: string | null;
-  createdAt: string;
-  isActive: boolean;
-  targetType: WebhookTriggerTarget;
-  cloudAgentSessionId?: string | null;
-  kiloclawInstanceId?: string | null;
-  githubRepo: string | null;
-  mode: string | null;
-  model: string | null;
-  variant?: string | null;
-  sandboxAllocation?: SandboxAllocation;
-  environmentId?: string | null;
-  promptTemplate: string;
-  profileId?: string | null;
-  bodySchema?: WebhookBodySchema | null;
-  autoCommit?: boolean;
-  condenseOnComplete?: boolean;
-  skipIfRunning?: boolean;
-  webhookAuthHeader?: string;
-  webhookAuthConfigured: boolean;
-  activationMode: 'webhook' | 'scheduled';
-  cronExpression?: string | null;
-  cronTimezone?: string | null;
-  lastScheduledAt?: string | null;
-  nextScheduledAt?: string | null;
-};
+/** Response type for trigger config from the worker. */
+export type TriggerConfigResponse = SharedTriggerConfigResponse;
 
 export type WorkerRequestOptions = {
   budgetMs?: number;
@@ -70,24 +41,6 @@ export type WorkerRequestOptions = {
   tolerateNonJsonNotFound?: boolean;
 };
 
-const triggerConfigResponseSchema = z
-  .object({
-    triggerId: z.string(),
-    namespace: z.string(),
-    userId: z.string().nullable(),
-    orgId: z.string().nullable(),
-    createdAt: z.string(),
-    isActive: z.boolean(),
-    targetType: z.enum(['cloud_agent', 'cloud_agent_chat', 'kiloclaw_chat']),
-    githubRepo: z.string().nullable(),
-    mode: z.string().nullable(),
-    model: z.string().nullable(),
-    promptTemplate: z.string(),
-    webhookAuthConfigured: z.boolean(),
-    activationMode: z.enum(['webhook', 'scheduled']),
-  })
-  .passthrough();
-
 function parseTriggerConfigResponse(value: unknown): TriggerConfigResponse | null {
   const parsed = triggerConfigResponseSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
@@ -97,57 +50,14 @@ function parseTriggerConfigResponse(value: unknown): TriggerConfigResponse | nul
  * Input for creating a new trigger.
  * Profile is referenced by ID - resolved at runtime in the worker.
  */
-export type CreateTriggerInput = {
-  executionUserId?: string;
-  targetType?: WebhookTriggerTarget;
-  cloudAgentSessionId?: string;
-  kiloclawInstanceId?: string;
-  githubRepo?: string;
-  mode?: string;
-  model?: string;
-  variant?: string;
-  sandboxAllocation?: SandboxAllocation;
-  environmentId?: string | null;
-  promptTemplate: string;
-  profileId?: string | null;
-  bodySchema?: WebhookBodySchema | null;
-  autoCommit?: boolean;
-  condenseOnComplete?: boolean;
-  skipIfRunning?: boolean;
-  webhookAuth?: {
-    header: string;
-    secret: string;
-  };
-  activationMode?: 'webhook' | 'scheduled';
-  cronExpression?: string;
-  cronTimezone?: string;
-};
+export type CreateTriggerInput = TriggerConfigCreateInput;
 
 /**
  * Input for updating an existing trigger.
  * Note: githubRepo and triggerId cannot be changed after creation.
  * Use null to explicitly clear a field, undefined to leave unchanged.
  */
-export type UpdateTriggerInput = {
-  mode?: string;
-  model?: string;
-  variant?: string | null;
-  sandboxAllocation?: SandboxAllocation | null;
-  environmentId?: string | null;
-  promptTemplate?: string;
-  isActive?: boolean;
-  profileId?: string | null;
-  bodySchema?: WebhookBodySchema | null;
-  autoCommit?: boolean | null;
-  condenseOnComplete?: boolean | null;
-  skipIfRunning?: boolean;
-  webhookAuth?: {
-    header?: string | null;
-    secret?: string | null;
-  };
-  cronExpression?: string;
-  cronTimezone?: string;
-};
+export type UpdateTriggerInput = TriggerConfigUpdateInput;
 
 /**
  * Captured request from the worker.

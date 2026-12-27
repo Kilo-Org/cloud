@@ -1135,7 +1135,7 @@ describe('webhook trigger variant inputs', () => {
   it('allows the creator to edit without changing execution identity', async () => {
     mockGetWorkerTrigger.mockResolvedValue({
       found: true,
-      config: { ...triggerConfig, executionUserId: user.id },
+      config: { ...triggerConfig, executionUserId: user.id, webhookAuthConfigured: true },
     });
     const organizationId = '00000000-0000-4000-8000-000000000001';
     await createCaller({ user }).update({
@@ -2132,7 +2132,7 @@ describe('webhook trigger environment selection', () => {
     mockSelectWhere.mockResolvedValueOnce([triggerRow]);
     mockGetWorkerTrigger.mockResolvedValue({
       found: true,
-      config: { ...triggerConfig, executionUserId: user.id },
+      config: { ...triggerConfig, executionUserId: user.id, webhookAuthConfigured: true },
     });
 
     await createCaller({ user }).update({
@@ -2763,7 +2763,12 @@ describe('optional profiles and body validation', () => {
   it('preserves a saved creator profile when no new profile is selected', async () => {
     mockGetWorkerTrigger.mockResolvedValue({
       found: true,
-      config: { ...triggerConfig, executionUserId: user.id, profileId: createInput.profileId },
+      config: {
+        ...triggerConfig,
+        executionUserId: user.id,
+        profileId: createInput.profileId,
+        webhookAuthConfigured: true,
+      },
     });
     await createCaller({ user }).update({
       triggerId: 'trigger-id',
@@ -2803,7 +2808,11 @@ describe('optional profiles and body validation', () => {
     async creator => {
       mockGetWorkerTrigger.mockResolvedValue({
         found: true,
-        config: { ...triggerConfig, executionUserId: creator ? user.id : null },
+        config: {
+          ...triggerConfig,
+          executionUserId: creator ? user.id : null,
+          webhookAuthConfigured: creator,
+        },
       });
       await createCaller({ user }).update({
         triggerId: 'trigger-id',

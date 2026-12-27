@@ -62,12 +62,13 @@ import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   triggerIdSchema,
   triggerIdCreateSchema,
-  WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
 import {
   supportsSkipIfRunning,
+  TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH,
   triggerChatIdSchema,
+  WEBHOOK_SECRET_LENGTH_MESSAGE,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { ExistingChatField } from './ExistingChatField';
 import { TimezoneSelector } from './TimezoneSelector';
@@ -1601,7 +1602,7 @@ const PromptTemplateField = memo(function PromptTemplateField({
         rows={6}
         className="resize-y font-mono text-sm"
         disabled={disabled}
-        maxLength={10000}
+        maxLength={TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH}
       />
       <div className="text-muted-foreground space-y-1 text-xs">
         <p>Available variables:</p>

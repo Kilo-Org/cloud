@@ -11,7 +11,10 @@ import {
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
   triggerChatIdSchema,
+  triggerConfigSchema,
   webhookTriggerTargetSchema,
+  type TriggerConfig as SharedTriggerConfig,
+  type TriggerConfigResponse,
   type WebhookTriggerTarget,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { DurableObject } from 'cloudflare:workers';
@@ -65,47 +68,11 @@ const terminalRequestStatuses = ['success', 'failed'] as const;
 // Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
-export const TriggerConfig = z.object({
-  triggerId: z.string(),
-  namespace: z.string(),
-  userId: z.string().nullable(),
-  orgId: z.string().nullable(),
-  executionUserId: z.string().min(1).nullable().optional(),
-  createdAt: z.string(),
-  isActive: z.boolean(),
-  targetType: webhookTriggerTargetSchema.default('cloud_agent'),
-  utsWorkGrantId: z.uuid().nullable().optional(),
-  cloudAgentSessionId: triggerChatIdSchema.nullish(),
-  kiloclawInstanceId: z.string().nullable().optional(),
-  githubRepo: z.string().nullable().optional(),
-  mode: z.string().nullable().optional(),
-  model: z.string().nullable().optional(),
-  variant: z.string().optional(),
-  sandboxAllocation: sandboxAllocationSchema.optional(),
-  environmentId: z.string().uuid().nullable().optional(),
-  promptTemplate: z.string(),
-  profileId: z.string().nullable().optional(),
-  bodySchema: webhookBodySchema.nullable().optional(),
-  autoCommit: z.boolean().optional(),
-  condenseOnComplete: z.boolean().optional(),
-  skipIfRunning: z.boolean().optional(),
-  webhookAuthHeader: z.string().optional(),
-  webhookAuthSecretHash: z.string().optional(),
-  activationMode: z.enum(['webhook', 'scheduled']).default('webhook'),
-  cronExpression: z.string().nullable().optional(),
-  cronTimezone: z.string().nullable().optional().default('UTC'),
-  lastScheduledAt: z.string().nullable().optional(),
-  nextScheduledAt: z.string().nullable().optional(),
-});
+export const TriggerConfig = triggerConfigSchema;
 
-export type TriggerConfig = z.infer<typeof TriggerConfig>;
+export type TriggerConfig = SharedTriggerConfig;
 
-export type TriggerConfigResponse = Omit<
-  TriggerConfig,
-  'webhookAuthSecretHash' | 'utsWorkGrantId'
-> & {
-  webhookAuthConfigured: boolean;
-};
+export type { TriggerConfigResponse };
 
 export type CapturedRequest = {
   id: string;
@@ -833,6 +800,10 @@ export class TriggerDO extends DurableObject<Env> {
 
     return {
       ...rest,
+      githubRepo: config.githubRepo ?? null,
+      mode: config.mode ?? null,
+      model: config.model ?? null,
+      cronTimezone: config.cronTimezone ?? 'UTC',
       webhookAuthHeader: webhookAuth.webhookAuthHeader,
       webhookAuthConfigured: webhookAuth.webhookAuthConfigured,
     };

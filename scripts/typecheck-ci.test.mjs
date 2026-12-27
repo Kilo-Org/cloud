@@ -3830,91 +3830,143 @@ test('warm check misses retain install and check', () => {
   }
 });
 
-test('trpc mounts only for selected misses', () => {
+test('trpc mounts only for selected misses', t => {
+  const work = mkdtempSync(join(tmpdir(), 'trpc-plan-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const output = join(work, 'github-output');
   const trpc = ciJobs['trpc-checks'];
+  const plan = trpc.steps.find(step => step.id === 'plan');
+  assert.ok(plan, 'trpc-checks exposes the plan step');
   const rows = [
     {
       label: 'neither check selected',
       typecheckSelected: false,
       lintSelected: false,
-      typecheckHit: false,
-      lintHit: false,
-      plan: { typecheck: 'false', lint: 'false', any: 'false' },
-      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'typecheck selected and hit',
       typecheckSelected: true,
       lintSelected: false,
-      typecheckHit: true,
-      lintHit: false,
-      plan: { typecheck: 'false', lint: 'false', any: 'false' },
-      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'typecheck selected and miss',
       typecheckSelected: true,
       lintSelected: false,
-      typecheckHit: false,
-      lintHit: false,
-      plan: { typecheck: 'true', lint: 'false', any: 'true' },
-      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck selected with cache-hit false',
+      typecheckSelected: true,
+      lintSelected: false,
+      typecheckCache: 'false',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck selected but cache-hit output missing',
+      typecheckSelected: true,
+      lintSelected: false,
+      typecheckCache: 'missing',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'lint selected and hit',
       typecheckSelected: false,
       lintSelected: true,
-      typecheckHit: false,
-      lintHit: true,
-      plan: { typecheck: 'false', lint: 'false', any: 'false' },
-      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'lint selected and miss',
       typecheckSelected: false,
       lintSelected: true,
-      typecheckHit: false,
-      lintHit: false,
-      plan: { typecheck: 'false', lint: 'true', any: 'true' },
-      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected with cache-hit false',
+      typecheckSelected: false,
+      lintSelected: true,
+      typecheckCache: 'miss',
+      lintCache: 'false',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected but cache-hit output missing',
+      typecheckSelected: false,
+      lintSelected: true,
+      typecheckCache: 'miss',
+      lintCache: 'missing',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'both selected and hit',
       typecheckSelected: true,
       lintSelected: true,
-      typecheckHit: true,
-      lintHit: true,
-      plan: { typecheck: 'false', lint: 'false', any: 'false' },
-      expected: { any: 'false', pnpm: 0, store: 0, install: 0 },
+      typecheckCache: 'hit',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
     },
     {
       label: 'both selected, typecheck miss and lint hit',
       typecheckSelected: true,
       lintSelected: true,
-      typecheckHit: false,
-      lintHit: true,
-      plan: { typecheck: 'true', lint: 'false', any: 'true' },
-      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'both selected, typecheck hit and lint miss',
       typecheckSelected: true,
       lintSelected: true,
-      typecheckHit: true,
-      lintHit: false,
-      plan: { typecheck: 'false', lint: 'true', any: 'true' },
-      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
       label: 'both selected and miss',
       typecheckSelected: true,
       lintSelected: true,
-      typecheckHit: false,
-      lintHit: false,
-      plan: { typecheck: 'true', lint: 'true', any: 'true' },
-      expected: { any: 'true', pnpm: 1, store: 1, install: 1 },
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected but cache-hit outputs missing',
+      typecheckSelected: true,
+      lintSelected: true,
+      typecheckCache: 'missing',
+      lintCache: 'missing',
+      expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
   ];
+  const cacheStep = cache => {
+    if (cache === 'missing') return { outputs: {} };
+    if (cache === 'hit') return { outputs: { 'cache-hit': 'true' } };
+    return { outputs: { 'cache-hit': cache === 'false' ? 'false' : '' } };
+  };
+  const readOutputs = file =>
+    Object.fromEntries(
+      readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        })
+    );
   for (const row of rows) {
     const context = ciJobContext({
       runner: 'kwf-spot-7',
@@ -3926,16 +3978,37 @@ test('trpc mounts only for selected misses', () => {
       steps: {
         typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
         lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
-        typecheck_cache: { outputs: { 'cache-hit': row.typecheckHit ? 'true' : '' } },
-        lint_cache: { outputs: { 'cache-hit': row.lintHit ? 'true' : '' } },
-        plan: { outputs: row.plan },
+        typecheck_cache: cacheStep(row.typecheckCache),
+        lint_cache: cacheStep(row.lintCache),
       },
     });
-    const setups = pnpmActionSetups(trpc, context);
-    const mounts = pnpmStoreMounts(trpc, context);
-    const installs = dependencyInstalls(trpc, context);
+    const env = Object.fromEntries(
+      Object.entries(plan.env).map(([key, value]) => [key, renderGha(value, context)])
+    );
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', plan.run], {
+      cwd: work,
+      encoding: 'utf8',
+      env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, `${row.label}: ${result.stderr}`);
+    const planOutputs = readOutputs(output);
+    const stepContext = {
+      ...context,
+      steps: { ...context.steps, plan: { outputs: planOutputs } },
+    };
+    const setups = pnpmActionSetups(trpc, stepContext);
+    const mounts = pnpmStoreMounts(trpc, stepContext);
+    const installs = dependencyInstalls(trpc, stepContext);
     assert.deepEqual(
-      { any: row.plan.any, pnpm: setups.length, store: mounts.length, install: installs.length },
+      {
+        typecheck: planOutputs.typecheck,
+        lint: planOutputs.lint,
+        any: planOutputs.any,
+        pnpm: setups.length,
+        store: mounts.length,
+        install: installs.length,
+      },
       row.expected,
       row.label
     );

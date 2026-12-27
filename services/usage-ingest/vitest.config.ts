@@ -11,9 +11,11 @@ export default defineConfig({
         blacksmith({
           dependencies: {
             // Globs resolve from this config root; map repo-root pnpm patches
-            // and fs-read wrangler config and sibling o11y alert source.
+            // and fs-read wrangler config, workers.yaml env parity, and sibling
+            // o11y alert source.
             '**': [
               '../../patches/**',
+              '../../config/env/workers.yaml',
               'wrangler.jsonc',
               '../o11y/src/alerting/dead-letter-queue.ts',
             ],

@@ -233,6 +233,14 @@ describe('audit outbox relay against the identity store', () => {
   });
 
   it('runs partition and OAuth maintenance through the app login', async () => {
+    const at = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
+    for (;;) {
+      const step = await owner.query(
+        `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 8) WHERE action = 'created'`,
+        [at]
+      );
+      if (step.rowCount !== 1) break;
+    }
     await withStore(async store => {
       const steps = await maintainAuditPartitions(store);
       expect(steps.filter(step => step.action !== 'kept_unrelayed')).toEqual([]);

@@ -30,6 +30,19 @@ import {
 
 usePrivilegesDatabase();
 
+/** Covers today and tomorrow's partition runway so maintenance has no CREATE to make. */
+async function ensureAuditPartitions(): Promise<void> {
+  const owner = await db.connectAsOwner();
+  const at = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
+  for (;;) {
+    const step = await owner.query(
+      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 8) WHERE action = 'created'`,
+      [at]
+    );
+    if (step.rowCount !== 1) return;
+  }
+}
+
 describe('role attributes', () => {
   it('cancel a statement that runs for 5 seconds', async () => {
     const client = await db.connect('uts_pat_a');
@@ -167,6 +180,7 @@ describe('app login uts_app_a', () => {
   });
 
   it('inserts audit rows and runs partition maintenance', async () => {
+    await ensureAuditPartitions();
     const app = await db.connect(login);
     await insertAudit(app);
     const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
@@ -318,6 +332,7 @@ describe('app login uts_app_b', () => {
   });
 
   it('inserts audit rows and runs partition maintenance', async () => {
+    await ensureAuditPartitions();
     const app = await db.connect(login);
     await insertAudit(app);
     const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');

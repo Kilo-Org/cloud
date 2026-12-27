@@ -373,7 +373,18 @@ export let todayPartition: string;
 export function usePrivilegesDatabase() {
   beforeAll(async () => {
     db = await TestDatabase.create();
-    todayPartition = `audit_events_${new Date().toISOString().slice(0, 10).replaceAll('-', '')}`;
+    const client = await db.connect();
+    try {
+      const result = await client.query<{ partition: string }>(
+        `SELECT 'audit_events_' ||
+                to_char((now() AT TIME ZONE 'UTC')::date, 'YYYYMMDD') AS partition`
+      );
+      const partition = result.rows[0]?.partition;
+      if (partition === undefined) throw new Error('no audit partition for today');
+      todayPartition = partition;
+    } finally {
+      await client.end();
+    }
   });
   afterEach(() => db.endConnections());
   afterAll(() => db.drop());

@@ -3912,10 +3912,18 @@ describe('privileges and maintenance', () => {
        VALUES ('198.51.100.0/24', 3, now() - interval '2 hours'),
               ('203.0.113.0/24', 3, now() - interval '10 minutes')`
     );
-    await owner.query(
-      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'utc')::date - 8, 5), ((now() at time zone 'utc')::date, 5)`
+    const seeded = await owner.query<{ today: string }>(
+      `WITH days AS (SELECT (now() AT TIME ZONE 'utc')::date AS today),
+            inserted AS (
+              INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+              SELECT days.today - 8, 5 FROM days
+              UNION ALL
+              SELECT days.today, 5 FROM days
+            )
+       SELECT days.today::text AS today FROM days`
     );
+    const today = seeded.rows[0]?.today;
+    if (today === undefined) throw new Error('expected the seeded budget day');
     const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.map(row => row.kind)).toEqual([
       'sign_in_flows',
@@ -3947,8 +3955,7 @@ describe('privileges and maintenance', () => {
     const budget = await owner.query(
       `SELECT budget_day::text AS day FROM uts.email_start_play_decode_budget`
     );
-    const today = await owner.query(`SELECT ((now() at time zone 'utc')::date)::text AS day`);
-    expect(budget.rows).toEqual(today.rows);
+    expect(budget.rows).toEqual([{ day: today }]);
   });
 
   it('B3-29 and B3-30: keeps a device-proof row while its day is live and a Play decode day for a week', async () => {

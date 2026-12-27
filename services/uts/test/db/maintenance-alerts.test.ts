@@ -50,44 +50,50 @@ async function withPartitionDdlBlocked(work: () => Promise<void>): Promise<void>
   }
 }
 
-async function insertAt(daysAgo: number) {
+const DAY_MS = 86_400_000;
+
+function partitionFor(at: Date, daysFromToday: number): string {
+  const day = new Date(at.getTime() + daysFromToday * DAY_MS);
+  return `audit_events_${day.toISOString().slice(0, 10).replaceAll('-', '')}`;
+}
+
+async function ensurePartitions(at: Date, daysAhead: number): Promise<void> {
+  for (;;) {
+    const step = await owner.query(
+      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, $2) WHERE action = 'created'`,
+      [at, daysAhead]
+    );
+    if (step.rowCount !== 1) return;
+  }
+}
+
+async function insertAt(at: Date, daysAgo: number) {
   const event = auditEvent();
+  const createdAt = new Date(at.getTime() - daysAgo * DAY_MS);
   const result = await owner.query<{ shard: number; txid: bigint; id: bigint }>(
     `INSERT INTO uts.audit_events (created_at, event_id, event_type, event)
-     VALUES (now() - $1 * interval '1 day', $2, $3, $4) RETURNING shard, txid, id`,
-    [daysAgo, event.id, event.type, event]
+     VALUES ($1, $2, $3, $4) RETURNING shard, txid, id`,
+    [createdAt, event.id, event.type, event]
   );
   return result.rows[0];
 }
 
-const partitionDaysAgo = async (days: number) =>
-  (
-    await owner.query<{ name: string }>(
-      `SELECT 'audit_events_' || to_char((now() AT TIME ZONE 'UTC')::date - $1::integer, 'YYYYMMDD') AS name`,
-      [days]
-    )
-  ).rows[0].name;
-
 describe('cron maintenance alerts', () => {
   it('logs kept partitions, the lag and the failed step when a partition drop gives up', async () => {
+    const at = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
+    // Cover the coming runway through tomorrow's last day before creating the old partitions.
+    await ensurePartitions(at, 8);
     // Partitions 10 and 9 days old, both past the 7-day tier.
-    while (
-      (
-        await owner.query(
-          `SELECT 1 FROM uts.audit_partition_maintenance_at(now() - interval '10 days', 1)
-           WHERE action = 'created'`
-        )
-      ).rowCount === 1
-    );
+    await ensurePartitions(new Date(at.getTime() - 10 * DAY_MS), 1);
     // The 9-day-old row is relayed; the 10-day-old row, written later, is not.
-    const relayed = await insertAt(9);
+    const relayed = await insertAt(at, 9);
     await owner.query(
       'UPDATE uts.audit_relay_watermarks SET last_txid = $1::text::xid8, last_id = $2 WHERE shard = $3',
       [relayed.txid.toString(), relayed.id, relayed.shard]
     );
-    const unrelayed = await insertAt(10);
-    const kept = await partitionDaysAgo(10);
-    const truncated = await partitionDaysAgo(9);
+    const unrelayed = await insertAt(at, 10);
+    const kept = partitionFor(at, -10);
+    const truncated = partitionFor(at, -9);
 
     // The first call truncates the relayed partition; the second call's DROP cannot get its lock.
     const lines = await logLines(() =>
@@ -115,12 +121,10 @@ describe('cron maintenance alerts', () => {
   });
 
   it('logs a short runway when a partition create gives up', async () => {
-    await owner.query(
-      `DO $drop$ BEGIN
-         EXECUTE format('DROP TABLE uts.%I', 'audit_events_' ||
-           to_char((now() AT TIME ZONE 'UTC')::date + 7, 'YYYYMMDD'));
-       END $drop$`
-    );
+    const at = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
+    // Cover today and tomorrow's runway, then remove one partition from it.
+    await ensurePartitions(at, 8);
+    await owner.query(`DROP TABLE uts.${partitionFor(at, 7)}`);
 
     const lines = await logLines(() =>
       withPartitionDdlBlocked(() => withStore(store => runMaintenance(store)))

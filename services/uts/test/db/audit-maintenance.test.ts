@@ -40,15 +40,14 @@ async function inBatches(total: number, insert: (from: number, to: number) => Pr
 const DROP_WAIT_SLACK_MS = 50;
 const QUEUED_INSERT_SLACK_MS = 250;
 
-const now = new Date();
+let now: Date;
+let OLD_PARTITION: string;
+let TODAY_PARTITION: string;
 
 function partitionFor(daysFromToday: number): string {
   const day = new Date(now.getTime() + daysFromToday * DAY_MS);
   return `audit_events_${day.toISOString().slice(0, 10).replaceAll('-', '')}`;
 }
-
-const OLD_PARTITION = partitionFor(-9);
-const TODAY_PARTITION = partitionFor(0);
 
 /** `(txid, id) > (last_txid, last_id)`, as EXPLAIN prints it inside an index condition. */
 const ROW_COMPARISON =
@@ -110,17 +109,30 @@ function milliseconds(values: number[]): string {
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  // The two old partitions, created the way the cron creates partitions: one call per partition.
+  now = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
+  OLD_PARTITION = partitionFor(-9);
+  TODAY_PARTITION = partitionFor(0);
+  // Create the coming partitions the way the cron does, so maintenance reaches the old ones.
   let created = true;
   while (created) {
     const step = await owner.query(
-      `SELECT 1 FROM uts.audit_partition_maintenance_at(now() - interval '9 days', 1)
-       WHERE action = 'created'`
+      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 7) WHERE action = 'created'`,
+      [now]
+    );
+    created = step.rowCount === 1;
+  }
+  // The two old partitions, created the way the cron creates partitions: one call per partition.
+  created = true;
+  const oldAt = new Date(now.getTime() - 9 * DAY_MS);
+  while (created) {
+    const step = await owner.query(
+      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 1) WHERE action = 'created'`,
+      [oldAt]
     );
     created = step.rowCount === 1;
   }
   const event = auditEvent();
-  const oldCreatedAt = new Date(now.getTime() - 9 * DAY_MS).toISOString();
+  const oldCreatedAt = oldAt.toISOString();
   await inBatches(OLD_ROWS, (from, to) =>
     owner.query(
       `INSERT INTO uts.audit_events (created_at, event_id, event_type, event)
@@ -391,7 +403,8 @@ describe('partition maintenance under insert load', () => {
     try {
       const started = performance.now();
       const result = await maintainer.query(
-        'SELECT * FROM uts.audit_partition_maintenance_at(now(), 7)'
+        'SELECT * FROM uts.audit_partition_maintenance_at($1, 7)',
+        [now]
       );
       const callMs = performance.now() - started;
       expect(result.rows).toEqual([{ action: 'truncated', partition_name: OLD_PARTITION }]);
@@ -438,7 +451,7 @@ describe('partition maintenance under insert load', () => {
     try {
       const started = performance.now();
       const call = sqlStateOf(() =>
-        maintainer.query('SELECT * FROM uts.audit_partition_maintenance_at(now(), 7)')
+        maintainer.query('SELECT * FROM uts.audit_partition_maintenance_at($1, 7)', [now])
       );
       // The DROP now waits for the parent's lock, and every new insert queues behind it.
       await vi.waitFor(
@@ -489,7 +502,10 @@ describe('partition maintenance under insert load', () => {
     await vi.waitFor(() => expect(during.length).toBeGreaterThan(20));
 
     const started = performance.now();
-    const result = await owner.query('SELECT * FROM uts.audit_partition_maintenance_at(now(), 7)');
+    const result = await owner.query(
+      'SELECT * FROM uts.audit_partition_maintenance_at($1, 7)',
+      [now]
+    );
     const callMs = performance.now() - started;
     const settled = during.length + 20;
     await vi.waitFor(() => expect(during.length).toBeGreaterThan(settled));

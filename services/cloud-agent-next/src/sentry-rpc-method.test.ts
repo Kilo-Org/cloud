@@ -208,6 +208,116 @@ class NestedCustomThenableProbe {
   }
 }
 
+function makeSharedNestedPromiseProbeClass() {
+  return class SharedNestedPromiseProbe {
+    readonly failure = new TypeError('shared-nested-failure');
+    readonly rejection = Promise.withResolvers<never>();
+    readonly caught = Promise.withResolvers<void>();
+    readonly finish = Promise.withResolvers<void>();
+
+    first(): Promise<never> {
+      return this.rejection.promise;
+    }
+
+    second(): Promise<never> {
+      return this.rejection.promise;
+    }
+
+    async catchFirst(): Promise<string> {
+      const handled = this.first();
+      void this.second();
+      try {
+        await handled;
+      } catch {
+        this.caught.resolve();
+      }
+      await this.finish.promise;
+      return 'caught';
+    }
+
+    async catchSecond(): Promise<string> {
+      void this.first();
+      const handled = this.second();
+      try {
+        await handled;
+      } catch {
+        this.caught.resolve();
+      }
+      await this.finish.promise;
+      return 'caught';
+    }
+
+    async ignoreBoth(): Promise<string> {
+      void this.first();
+      void this.second();
+      return 'value';
+    }
+  };
+}
+
+class DistinctPromiseSameErrorProbe {
+  readonly failure = new TypeError('distinct-promise-failure');
+  readonly firstGate = Promise.withResolvers<never>();
+  readonly secondGate = Promise.withResolvers<never>();
+  readonly caught = Promise.withResolvers<void>();
+  readonly finish = Promise.withResolvers<void>();
+
+  first(): Promise<never> {
+    return this.firstGate.promise;
+  }
+
+  second(): Promise<never> {
+    return this.secondGate.promise;
+  }
+
+  async catchFirstIgnoreSecond(): Promise<string> {
+    const handled = this.first();
+    void this.second();
+    try {
+      await handled;
+    } catch {
+      this.caught.resolve();
+    }
+    await this.finish.promise;
+    return 'caught';
+  }
+
+  async catchBoth(): Promise<string> {
+    const first = this.first();
+    const second = this.second();
+    await Promise.allSettled([first, second]);
+    return 'caught';
+  }
+}
+
+class OverlappingSharedPromiseProbe {
+  readonly failure = new TypeError('overlapping-shared-failure');
+  readonly rejection = Promise.withResolvers<never>();
+  readonly caught = Promise.withResolvers<void>();
+  readonly finish = Promise.withResolvers<void>();
+
+  shared(): Promise<never> {
+    return this.rejection.promise;
+  }
+
+  async handleShared(): Promise<string> {
+    const pending = this.shared();
+    try {
+      await pending;
+    } catch {
+      this.caught.resolve();
+    }
+    await this.finish.promise;
+    return 'caught';
+  }
+
+  async leaveSharedDetached(): Promise<string> {
+    void this.shared();
+    await this.finish.promise;
+    return 'value';
+  }
+}
+
 class SharedDetachedErrorProbe {
   readonly failure = new TypeError('shared-detached-failure');
 
@@ -684,6 +794,91 @@ describe('Durable Object error-only method wrapper', () => {
     const error = await first;
     expect(await second).toBe(error);
     expect(rpcMethodForError(error)).toBe('first');
+  });
+
+  it.each(['catchFirst', 'catchSecond'] as const)(
+    'does not report a handled shared nested promise when catching %s',
+    async methodName => {
+      const onError = vi.fn();
+      const SharedNestedPromiseProbe = makeSharedNestedPromiseProbeClass();
+      wrapDurableObjectPrototype(SharedNestedPromiseProbe.prototype, onError);
+      const probe = new SharedNestedPromiseProbe();
+      registerDurableObjectSentryContext(probe, context);
+
+      const outer = probe[methodName]();
+      probe.rejection.reject(probe.failure);
+      await probe.caught.promise;
+      expect(onError).not.toHaveBeenCalled();
+
+      probe.finish.resolve();
+      await expect(outer).resolves.toBe('caught');
+      await Promise.resolve();
+      expect(onError).not.toHaveBeenCalled();
+    }
+  );
+
+  it('reports an unhandled shared nested rejection once', async () => {
+    const onError = vi.fn();
+    const SharedNestedPromiseProbe = makeSharedNestedPromiseProbeClass();
+    wrapDurableObjectPrototype(SharedNestedPromiseProbe.prototype, onError);
+    const probe = new SharedNestedPromiseProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    await expect(probe.ignoreBoth()).resolves.toBe('value');
+    probe.rejection.reject(probe.failure);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
+  });
+
+  it('keeps distinct promises rejecting with the same error independently observable', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(DistinctPromiseSameErrorProbe.prototype, onError);
+    const probe = new DistinctPromiseSameErrorProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const outer = probe.catchFirstIgnoreSecond();
+    probe.firstGate.reject(probe.failure);
+    probe.secondGate.reject(probe.failure);
+    await probe.caught.promise;
+    expect(onError).not.toHaveBeenCalled();
+
+    probe.finish.resolve();
+    await expect(outer).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
+
+    onError.mockClear();
+    const bothProbe = new DistinctPromiseSameErrorProbe();
+    registerDurableObjectSentryContext(bothProbe, context);
+    const bothCall = bothProbe.catchBoth();
+    bothProbe.firstGate.reject(bothProbe.failure);
+    bothProbe.secondGate.reject(bothProbe.failure);
+    await expect(bothCall).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('keeps shared promise observations scoped to overlapping invocations', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(OverlappingSharedPromiseProbe.prototype, onError);
+    const probe = new OverlappingSharedPromiseProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const handling = probe.handleShared();
+    const detached = probe.leaveSharedDetached();
+    probe.rejection.reject(probe.failure);
+    await probe.caught.promise;
+    expect(onError).not.toHaveBeenCalled();
+
+    probe.finish.resolve();
+    await expect(handling).resolves.toBe('caught');
+    await expect(detached).resolves.toBe('value');
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
   });
 
   it('isolates overlapping calls to the same instance', async () => {

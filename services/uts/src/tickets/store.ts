@@ -4,7 +4,7 @@ import { byteaParameter } from '../bff/session-queries';
 import {
   createIdentityStoreSession,
   type IdentityStore,
-  type IdentityStoreTransactionOptions,
+  identityStoreForSession,
   type UtsDb,
   type WaitUntil,
 } from '../db/client';
@@ -98,14 +98,7 @@ export function ticketAccess(
 ): TicketAccess {
   return work => {
     const session = createIdentityStoreSession(connectionString, context);
-    const store = {
-      drizzle: <Result>(run: (db: UtsDb) => PromiseLike<Result>) =>
-        session.access(inner => inner.drizzle(run)),
-      transaction: <Result>(
-        run: (tx: UtsDb) => PromiseLike<Result>,
-        options?: IdentityStoreTransactionOptions
-      ) => session.access(inner => inner.transaction(run, options)),
-    } as unknown as IdentityStore;
+    const store = identityStoreForSession(session);
     return session.scope(() =>
       work(identityStoreTickets(store, ports, mode, () => session.release()))
     );

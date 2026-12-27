@@ -7,6 +7,7 @@ import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/
 import {
   createIdentityStoreSession,
   type IdentityStore,
+  identityStoreForSession,
   type IdentityStoreSession,
   type UtsDb,
   type WaitUntil,
@@ -571,14 +572,7 @@ export function providerSignInAccess(
 ): ProviderSignInAccess {
   return async work => {
     const scopedSession = session ?? createIdentityStoreSession(connectionString, context);
-    const store = {
-      drizzle: <Result>(statement: (db: UtsDb) => PromiseLike<Result>) =>
-        scopedSession.access(inner => inner.drizzle(statement)),
-      transaction: <Result>(
-        statement: (tx: UtsDb) => PromiseLike<Result>,
-        options?: Parameters<IdentityStore['transaction']>[1]
-      ) => scopedSession.access(inner => inner.transaction(statement, options)),
-    } as unknown as IdentityStore;
+    const store = identityStoreForSession(scopedSession);
     return await scopedSession.scope(() =>
       work(identityStoreProviderSignIn(store, sso, ports, () => scopedSession.release()))
     );

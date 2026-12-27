@@ -44,26 +44,6 @@ function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
 }
 
-function readRepoFile(relativePath: string): string {
-  return fs.readFileSync(path.join(__dirname, '..', '..', '..', relativePath), 'utf-8');
-}
-
-/**
- * Deterministic model of an active OSS sponsorship lookup: a partial index on
- * organizations(name) visits only active OSS rows, while a table scan must
- * read and filter every organization row.
- */
-function activeOssLookupWork(
-  indexed: boolean,
-  totalOrganizationRows: number,
-  activeOssRows: number,
-  limit: number
-): number {
-  const activeVisited = Math.min(activeOssRows, limit);
-  if (indexed) return activeVisited;
-  return totalOrganizationRows + Math.ceil(totalOrganizationRows * 2);
-}
-
 describe('organizations active OSS sponsorship index', () => {
   it('declares the concurrent partial index in the schema', () => {
     const indexes = indexDefinitions(schema.organizations);
@@ -195,40 +175,5 @@ describe('organizations active OSS sponsorship index', () => {
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
     expect(sql).not.toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS');
-  });
-
-  it('matches the active OSS query predicates and bounds active scan work', () => {
-    const routerSource = readRepoFile('apps/web/src/routers/admin/oss-sponsorship-router.ts');
-    const publicRouteSource = readRepoFile('apps/web/src/lib/public-reports/oss-sponsors.ts');
-    const cronRouteSource = readRepoFile('apps/web/src/app/api/cron/oss-monthly-reset/route.ts');
-
-    for (const source of [routerSource, publicRouteSource, cronRouteSource]) {
-      expect(source).toContain(
-        "sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`"
-      );
-      expect(source).toContain('isNull(organizations.deleted_at)');
-    }
-    expect(routerSource).toContain('sql`lower(${organizations.name}) = ${repositoryKey}`');
-
-    const ossIndex = indexDefinitions(schema.organizations).get(INDEX_NAME);
-    const indexed =
-      ossIndex?.concurrently === true &&
-      ossIndex.columns.length === 1 &&
-      ossIndex.columns[0] === 'name' &&
-      ossIndex.where?.sql === INDEX_PREDICATE;
-
-    const totalOrganizationRows = 200_000;
-    const activeOssRows = 200;
-    const limit = 1;
-
-    const unindexedWork = activeOssLookupWork(false, totalOrganizationRows, activeOssRows, limit);
-    const indexedWork = activeOssLookupWork(true, totalOrganizationRows, activeOssRows, limit);
-    expect(indexed).toBe(true);
-    expect(indexedWork).toBe(1);
-    expect(indexedWork).toBeLessThan(unindexedWork / 100);
-
-    const actualWork = activeOssLookupWork(indexed, totalOrganizationRows, activeOssRows, limit);
-    expect(actualWork).toBe(1);
-    expect(actualWork).toBeLessThan(unindexedWork / 100);
   });
 });

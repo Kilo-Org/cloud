@@ -599,7 +599,10 @@ function matchesPin(policy: Policy, identity: GithubIdentity, pin: PinnedPolicy)
  * environment grant.
  */
 function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean {
-  return PINNED_POLICIES.some(pin => matchesPin(policy, identity, pin));
+  return (
+    isPinnedKwfWarmImageBake(policy, identity) ||
+    PINNED_POLICIES.some(pin => matchesPin(policy, identity, pin))
+  );
 }
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
@@ -1115,6 +1118,38 @@ export function isPinnedKwfDepsBumpIdentity(
     ) &&
     identity.jobWorkflowEvents === undefined &&
     identity.callerWorkflowRefs === undefined
+  );
+}
+
+// STS cannot see the upstream workflow_run. Only the protected, direct bake job can
+// publish, and its policy must contain exactly this grant and no other capability.
+const KWF_WARM_IMAGE_BAKE = {
+  workload: 'ci-kwf-warm-image-bake',
+  repository: KWF_DEPS_BUMP_REPOSITORY,
+  repositoryId: KWF_DEPS_BUMP_REPOSITORY_ID,
+  repositoryOwnerId: KWF_DEPS_BUMP_OWNER_ID,
+  environment: 'kwf-warm-image-bake',
+  refs: [GITHUB_PRODUCTION_REF],
+  requireRefProtected: true,
+  jobWorkflowRefs: [
+    'Kilo-Org/kilo-workflow/.github/workflows/bake-warm-runner-image.yml@refs/heads/main',
+  ],
+  events: ['workflow_run', 'workflow_dispatch'],
+  environments: ['production'],
+  secrets: [],
+  githubAppToken: {
+    installation: 'kwf-publisher',
+    repositories: [KWF_DEPS_BUMP_REPOSITORY],
+    permissions: { contents: 'write', pull_requests: 'write' },
+    maxPerHour: KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING,
+  },
+} as const satisfies PinnedPolicy;
+
+function isPinnedKwfWarmImageBake(policy: Policy, identity: GithubIdentity): boolean {
+  return (
+    identity.directWorkflow === true &&
+    identity.callerWorkflowRefs === undefined &&
+    matchesPin(policy, identity, KWF_WARM_IMAGE_BAKE)
   );
 }
 
@@ -1676,15 +1711,23 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
   }
   const isKwfPublisherGrant =
     entry.installation === 'kwf-publisher' && isPinnedKwfPublisherIdentity(policy);
-  const isKwfDepsBumpGrant =
-    entry.installation === 'kwf-publisher' && isPinnedKwfDepsBumpIdentity(policy);
+  const isKwfGithubPublisherGrant =
+    entry.installation === 'kwf-publisher' &&
+    (isPinnedKwfDepsBumpIdentity(policy) ||
+      (identity.kind === 'github-oidc' &&
+        isPinnedKwfWarmImageBake(policy, identity) &&
+        matchesGithubAppGrant(entry, KWF_WARM_IMAGE_BAKE.githubAppToken)));
   const isKwfReadonlyFleetGrant =
     entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
   const isKwfGhRunnerGrant =
     entry.installation === 'kilo-kwf-gh-runner' && isPinnedKwfGhRunnerIdentity(policy);
-  if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
+  if (
+    entry.installation === 'kwf-publisher' &&
+    !isKwfPublisherGrant &&
+    !isKwfGithubPublisherGrant
+  ) {
     problems.push(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc or ${KWF_DEPS_BUMP_WORKLOAD} github-oidc workloads`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc or ${KWF_DEPS_BUMP_WORKLOAD}/${KWF_WARM_IMAGE_BAKE.workload} github-oidc workloads`
     );
   }
   const isKilocodeReleaseCommitterGrant =
@@ -1802,28 +1845,26 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
       }
     }
   }
-  if (isKwfDepsBumpGrant) {
+  if (isKwfGithubPublisherGrant) {
     if (entry.repositories.length !== 1 || entry.repositories[0] !== KWF_DEPS_BUMP_REPOSITORY) {
       problems.push(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} is limited to ${KWF_DEPS_BUMP_REPOSITORY}`
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${policy.workload} is limited to ${KWF_DEPS_BUMP_REPOSITORY}`
       );
     }
     for (const name of Object.keys(entry.permissions)) {
       if (name !== 'contents' && name !== 'pull_requests') {
         problems.push(
-          `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} holds ${name} at no access only`
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${policy.workload} holds ${name} at no access only`
         );
       }
     }
     if (entry.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING) {
       problems.push(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} allows at most ${String(KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING)} mints per hour`
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${policy.workload} allows at most ${String(KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING)} mints per hour`
       );
     }
     if (entry.maxPerRun !== undefined) {
-      problems.push(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} must not set maxPerRun`
-      );
+      problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: ${policy.workload} must not set maxPerRun`);
     }
   }
   if (

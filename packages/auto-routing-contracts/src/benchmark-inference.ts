@@ -357,6 +357,22 @@ export const BENCHMARK_CASE_RESULT_SCOPE = 'auto-routing-benchmark:case-result';
 export const BENCHMARK_CASE_PROTOCOL_ENV = 'KILO_BENCHMARK_CASE_PROTOCOL';
 export const BENCHMARK_CASE_PROTOCOL_VERSION = 1;
 
+/**
+ * Canonical container result-delivery timing. The retry schedule and per-attempt timeout are
+ * injected into the container through the protocol snapshot; the delivery window derives from
+ * them so the worker/DO wait and recycle windows can never fall behind the retry schedule.
+ */
+export const BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS = [
+  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
+] as const;
+export const BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = 10_000;
+export const BENCHMARK_RESULT_DELIVERY_HEADROOM_MS = 95_000;
+export const BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS =
+  (BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.length + 1) *
+    BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS +
+  BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) +
+  BENCHMARK_RESULT_DELIVERY_HEADROOM_MS;
+
 export type BenchmarkCaseProtocolConfig = {
   version: typeof BENCHMARK_CASE_PROTOCOL_VERSION;
   caseCapabilityTtlMs: number;
@@ -364,6 +380,10 @@ export type BenchmarkCaseProtocolConfig = {
   bodyMaxBytes: number;
   probeBodyMaxBytes: number;
   probeResponseMaxBytes: number;
+  resultDelivery: {
+    retryDelaysMs: number[];
+    attemptTimeoutMs: number;
+  };
   headers: {
     admission: string;
     usageId: string;
@@ -389,6 +409,10 @@ export function benchmarkCaseProtocolConfig(): BenchmarkCaseProtocolConfig {
     bodyMaxBytes: BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
     probeBodyMaxBytes: BENCHMARK_PROBE_BODY_MAX_BYTES,
     probeResponseMaxBytes: BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+    resultDelivery: {
+      retryDelaysMs: [...BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS],
+      attemptTimeoutMs: BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+    },
     headers: {
       admission: BENCHMARK_ADMISSION_HEADER,
       usageId: BENCHMARK_USAGE_ID_HEADER,

@@ -5,14 +5,25 @@ import type { StsFailureCode } from '@kilocode/sts-contracts';
  * last good value (or retrying later) can help; a non-retryable read needs an identity or
  * policy change first.
  */
-export type SecretUnavailableReason = 'missing' | 'not_granted' | 'denied' | 'unavailable';
+export const SECRET_UNAVAILABLE_REASONS = [
+  'missing',
+  'not_granted',
+  'denied',
+  'unavailable',
+] as const;
 
-const RETRYABLE: Record<SecretUnavailableReason, boolean> = {
+export type SecretUnavailableReason = (typeof SECRET_UNAVAILABLE_REASONS)[number];
+
+export const SECRET_UNAVAILABLE_RETRYABLE: Readonly<Record<SecretUnavailableReason, boolean>> = {
   missing: false,
   not_granted: false,
   denied: false,
   unavailable: true,
 };
+
+export function isSecretUnavailableReason(value: unknown): value is SecretUnavailableReason {
+  return typeof value === 'string' && Object.hasOwn(SECRET_UNAVAILABLE_RETRYABLE, value);
+}
 
 function describe(reason: SecretUnavailableReason, secretName: string | undefined): string {
   const named = secretName === undefined ? 'Secret' : `Secret "${secretName}"`;
@@ -73,7 +84,7 @@ export class SecretUnavailableError extends Error {
     );
     this.name = 'SecretUnavailableError';
     this.reason = reason;
-    this.retryable = RETRYABLE[reason];
+    this.retryable = SECRET_UNAVAILABLE_RETRYABLE[reason];
     this.code = codeFor(reason, options.code);
     this.retryAfterSeconds = options.retryAfterSeconds;
   }

@@ -785,15 +785,6 @@ def load_financing(out, batch, manifest):
     return financing
 
 
-def accounting_tables(db):
-    db.execute("CREATE TABLE IF NOT EXISTS router_accounting (request_id TEXT PRIMARY KEY,old_row_json TEXT NOT NULL,new_row_json TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,at REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS router_stop_cleared (stop_reason_rowids TEXT NOT NULL,reason TEXT NOT NULL,at REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS router_dispatches (request_id TEXT PRIMARY KEY,run TEXT NOT NULL,request_sha256 TEXT NOT NULL,created REAL NOT NULL)")
-    for table in ("router_accounting", "router_stop_cleared", "router_dispatches"):
-        for operation in ("UPDATE", "DELETE"):
-            db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
-
-
 def active_stops(db, phase=None):
     cleared = {}
     for rowids, at in db.execute("SELECT stop_reason_rowids,at FROM router_stop_cleared"):
@@ -835,7 +826,7 @@ def account_unknown(out, request_id, evidence_path, modules):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with sqlite3.connect(out / "budget.sqlite", timeout=60) as db:
             db.execute("BEGIN IMMEDIATE")
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             row = next((row for row in modules["study"].request_rows(db) if row["id"] == request_id), None)
             if row is None or row["state"] != "unknown" or row["actual"] is not None:
                 raise ValueError("Accounting requires an unknown request with no known actual charge")
@@ -869,7 +860,7 @@ def clear_stop(out, reason, modules):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with sqlite3.connect(out / "budget.sqlite", timeout=60) as db:
             db.execute("BEGIN IMMEDIATE")
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             rows = modules["study"].request_rows(db)
             if any(row["state"] != "settled" and not accounted_row_valid(db, row) and not CAMPAIGN.historical_commitment(db, row) for row in rows):
                 raise ValueError("Stop clearing requires all charges settled or append-audited at their full unknown bounds")
@@ -907,7 +898,7 @@ class Budget:
         self._admitted_rows = {}
         with self.connect() as db:
             CAMPAIGN.metadata(db)
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             self.authorization = CAMPAIGN.effective_authorization(db)
             self.grant = CAMPAIGN.prospective_grant(db)
             if self.grant is not None and (auto_run is not None or self.pilot_cap <= 0 or self.pilot_cap > PILOT_CAP_USD):

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { MAX_FINDINGS_PER_DETECTOR } from './detectors';
@@ -88,6 +88,7 @@ describe('stuck-job invariant', () => {
     const apl = stuckJobApl(NOW);
     expect(apl).toContain('parse_json(message)');
     expect(apl).toContain("eventName == 'scheduled_job.completed'");
+    expect(apl).toContain('eventVersion == 1');
     expect(apl).toContain('by jobName=parsedJobName');
     expect(apl).not.toContain('by jobName=job_name');
     expect(apl).toContain(`datetime(${new Date(NOW).toISOString()})`);
@@ -97,6 +98,23 @@ describe('stuck-job invariant', () => {
     expect(STUCK_JOB_LOOKBACK_MINUTES).toBeGreaterThan(
       Math.max(...MONITORED_JOBS.map(job => job.maxGapMinutes))
     );
+  });
+
+  it('derives the event name and version from the shared contract constants', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/worker-utils/scheduled-job-observability', () => ({
+      SCHEDULED_JOB_COMPLETED_EVENT: 'contract.probe.completed',
+      SCHEDULED_JOB_EVENT_VERSION: 99,
+    }));
+    try {
+      const { stuckJobApl: mockedStuckJobApl } = await import('./invariants');
+      const apl = mockedStuckJobApl(NOW);
+      expect(apl).toContain("message has 'contract.probe.completed'");
+      expect(apl).toContain("eventName == 'contract.probe.completed' and eventVersion == 99");
+    } finally {
+      vi.doUnmock('@kilocode/worker-utils/scheduled-job-observability');
+      vi.resetModules();
+    }
   });
 
   it('keeps the monitored list sorted, unique, and under the findings cap', () => {

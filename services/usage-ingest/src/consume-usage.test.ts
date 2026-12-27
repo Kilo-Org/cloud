@@ -1,7 +1,9 @@
-import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
+import { RoutingUsageMetadataSchema, TAGGED_USAGE_QUEUE_KINDS } from '@kilocode/usage-contracts';
+import type * as UsageContracts from '@kilocode/usage-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from './index';
+import { parseQueuedUsage } from './queued-usage';
 import type { Env } from './publish-usage';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage, wireUsage } from './usage.test-fixture';
@@ -2673,5 +2675,51 @@ describe('writer destination pin', () => {
     expect(processingLogs().filter(log => log.event === 'usage_ingest_processing')).toEqual([
       expect.objectContaining({ reason: 'missing_config', queue_action: 'retry' }),
     ]);
+  });
+});
+
+describe('tagged queue kind dispatch', () => {
+  it.each(TAGGED_USAGE_QUEUE_KINDS)(
+    'validates %s payloads instead of falling through to another kind schema',
+    kind => {
+      expect(parseQueuedUsage({ kind, v: 1 })).toEqual({
+        kind: 'invalid',
+        usageKind: kind,
+        reason: 'invalid_event',
+      });
+    }
+  );
+
+  it('dispatches enkrypt usage with the canonical queue kind constant', async () => {
+    const probeKind = 'enkrypt_usage_canonical_probe';
+    vi.resetModules();
+    vi.doMock('@kilocode/usage-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UsageContracts>();
+      const kinds = [
+        probeKind,
+        actual.ENKRYPT_USAGE_BATCH_QUEUE_KIND,
+        actual.EXA_USAGE_QUEUE_KIND,
+      ] as const;
+      return {
+        ...actual,
+        ENKRYPT_USAGE_QUEUE_KIND: probeKind,
+        TAGGED_USAGE_QUEUE_KINDS: kinds,
+        isTaggedUsageQueueKind: (value: unknown) => kinds.some(kind => kind === value),
+        EnkryptUsageQueueMessageSchema: actual.taggedQueueMessageSchema(
+          probeKind as never,
+          actual.EnkryptUsageWriteSchema
+        ),
+      };
+    });
+    try {
+      const { parseQueuedUsage: parseWithProbeKind } = await import('./queued-usage');
+      expect(parseWithProbeKind({ kind: probeKind, v: 1, record: enkryptRecord })).toEqual({
+        kind: probeKind,
+        record: enkryptRecord,
+      });
+    } finally {
+      vi.doUnmock('@kilocode/usage-contracts');
+      vi.resetModules();
+    }
   });
 });

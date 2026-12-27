@@ -10,7 +10,7 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
-import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
+import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
 import {
   OPERATION_IN_PROGRESS_MESSAGE,
   OPERATION_KEY_REUSE_MISMATCH_MESSAGE as PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
@@ -31,7 +31,6 @@ import {
   markReconcilePending,
   recordOperationAcceptance,
   settleOperation,
-  type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
@@ -1462,7 +1461,7 @@ async function settleCompletedPrRow(args: {
       status: 'completed',
       outcomeCode: 'ok',
       canonicalResult: args.canonicalResult,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'completed',
@@ -1503,7 +1502,7 @@ async function settleFailedPrRow(args: {
       rowId: args.row.id,
       status: 'failed',
       outcomeCode: args.outcomeCode,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'failed',
@@ -1533,7 +1532,7 @@ async function failPrRowAmbiguous(args: {
   try {
     const updated = await markReconcilePending(db, {
       rowId: args.row.id,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'ambiguous',
@@ -1555,29 +1554,6 @@ async function failPrRowAmbiguous(args: {
     });
   }
   throw ambiguousPrError();
-}
-
-/** `pr_operation_settled` outbox payload (DEC-05): no free text, no resource keys. */
-function prSettledOutboxEvent(params: {
-  distinctId: string;
-  intent: PrLedgerIntent;
-  outcome: 'completed' | 'failed' | 'ambiguous';
-  reconcileResult?: 'confirmed_completed' | 'confirmed_absent' | 'unresolved';
-  startedAt: number;
-}): OutboxEventInput {
-  return {
-    eventName: PR_OPERATION_SETTLED_EVENT,
-    distinctId: params.distinctId,
-    properties: {
-      source: 'web',
-      surface: 'pr',
-      phase: 'terminal',
-      intent: params.intent,
-      outcome: params.outcome,
-      ...(params.reconcileResult !== undefined ? { reconcile_result: params.reconcileResult } : {}),
-      duration_ms: Math.max(0, Date.now() - params.startedAt),
-    },
-  };
 }
 
 /**

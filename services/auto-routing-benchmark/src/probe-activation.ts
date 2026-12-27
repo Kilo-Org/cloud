@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import { ACTIVE_MEASUREMENT_REVISION, PROBE_REMEASURE_CASE_IDS } from './measurement-revision';
 import { benchmarkProfiles, probeActivations, profileRemeasures } from './db-schema';
 import { profileFailureResetAssignments } from './profile-failure';
+import { readyProfileSql } from './profile-readiness';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import { dispatchLockHeld } from './scheduler';
 
@@ -161,8 +162,7 @@ export async function applyProbeActivations(
         WHERE ${probeActivations.router} = ${router}
           AND ${probeActivations.required_revision} <= ${revision}
           AND ${probeActivations.action} = 'remeasure'
-          AND ${benchmarkProfiles.status} = 'ready'
-          AND ${benchmarkProfiles.run_id} IS NOT NULL
+          AND ${sql.raw(readyProfileSql('benchmark_profiles'))}
           AND EXISTS (
             SELECT 1 FROM json_each(${caseIds}) AS probe
             WHERE NOT EXISTS (

@@ -36,6 +36,10 @@ export const requests = sqliteTable(
     callback_capability_expires_at: integer('callback_capability_expires_at'),
     uts_work_grant_id: text('uts_work_grant_id'),
     idempotency_key: text('idempotency_key'),
+    /** 1 = enqueue unconfirmed, 0 = confirmed/resolved, null = legacy row assumed enqueued. */
+    enqueue_pending: integer('enqueue_pending'),
+    /** 1 = manually invoked scheduled request, null = alarm/webhook or legacy row. */
+    manual_invocation: integer('manual_invocation'),
   },
   table => [
     index('idx_requests_timestamp').on(sql`${table.timestamp} desc`),

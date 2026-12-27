@@ -191,6 +191,7 @@ import {
   assertTombstoneSettled,
   tombstoneSessionSyncSession,
 } from './services/session-sync-hosted-lifecycle';
+import { sqlStateOf } from './util/db-failure';
 import { errorClass } from './util/error-class';
 
 const MAX_CLOUD_AGENT_ROOT_SESSION_TITLE_CHARACTERS = 512;
@@ -344,16 +345,6 @@ function destinationIdentityConflicts(
   );
 }
 
-function worktreeDeletionSqlState(error: unknown): string | null {
-  let current = error;
-  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
-    const code = 'code' in current ? current.code : undefined;
-    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
-    current = 'cause' in current ? current.cause : undefined;
-  }
-  return null;
-}
-
 async function withWorktreeDeletionDiagnostic<T>(
   method: keyof SessionIngestRpcMethods,
   worktreeId: string,
@@ -368,7 +359,7 @@ async function withWorktreeDeletionDiagnostic<T>(
         method,
         worktreeId,
         errorClass: errorClass(error),
-        sqlState: worktreeDeletionSqlState(error),
+        sqlState: sqlStateOf(error),
       });
     } catch {
       // A thrown value can have getters that throw. Do not replace the RPC failure.

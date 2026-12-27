@@ -10,8 +10,7 @@ import {
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
   MAX_SESSION_DIFF_READ_BYTES,
   messageIdSchema,
-  sdkPartIdMatchesMessage,
-  sdkPartIdSchema,
+  persistedSdkPartIdentitySchema,
   sessionDiffFileSchema,
   type KiloSdkMessagesCursor,
   type SessionDiffFile,
@@ -20,10 +19,14 @@ import {
 
 import { ingestItems } from '../db/sqlite-schema';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
   comparePartIngestOrder,
+  getMessageItemIdentity,
+  getMessageItemIdentityRange,
   getPartItemIdentityPrefixRange,
   getPartItemIdentityRange,
   getPartItemIdentityRanges,
+  parseMessageItemIdentity,
   parsePartItemIdentity,
   previousPartLayoutOverlapsPartPrefix,
   streamMessagePartRows,
@@ -371,7 +374,9 @@ export async function readLatestAssistantResult(
 
     let textBytes = 0;
     const textParts: Array<{ id: number; ingested_at: number | null; text: string }> = [];
-    const messageId = message.itemId.slice('message/'.length);
+    const messageId =
+      parseMessageItemIdentity(message.itemId) ??
+      message.itemId.slice(MESSAGE_ITEM_ID_PREFIX.length);
     for (const row of streamMessagePartRows<AssistantResultPartRow>({
       messageId,
       order: 'row-id',
@@ -439,20 +444,15 @@ export async function readLatestAssistantResult(
 // Message rows use `message/<id>` item ids. Part rows (`msg_…/prt_…`) and the
 // singleton rows (`session`, `session_diff`, …) sort after them, so a
 // newest-first scan without an upper bound walks every part row before it
-// reaches a message. Under SQLite's BINARY collation '/' sorts just before '0'.
-const MESSAGE_ITEM_ID_RANGE = { start: 'message/', end: 'message0' };
-
-function messageItemId(messageId: string): string {
-  return `${MESSAGE_ITEM_ID_RANGE.start}${messageId}`;
-}
-
+// reaches a message. Under SQLite's BINARY collation '/' sorts just before '0',
+// which `getMessageItemIdentityRange()` relies on.
 function parsePersistedKiloSdkMessageStorageIdentity(
   itemId: string
 ): PersistedKiloSdkMessageStorageIdentity | null {
-  const prefix = MESSAGE_ITEM_ID_RANGE.start;
-  if (!itemId.startsWith(prefix)) return null;
-  const parsed = messageIdSchema.safeParse(itemId.slice(prefix.length));
-  return parsed.success && !parsed.data.includes('/') ? { itemId, messageId: parsed.data } : null;
+  const messageId = parseMessageItemIdentity(itemId);
+  if (messageId === null) return null;
+  const parsed = messageIdSchema.safeParse(messageId);
+  return parsed.success ? { itemId, messageId: parsed.data } : null;
 }
 
 function readItemReference(db: DrizzleSqliteDODatabase, rowId: number): ItemDataRef | undefined {
@@ -486,6 +486,7 @@ function resolveKiloSdkHistoryCandidateOutcome(
 }
 
 function hasOlderKiloSdkMessageRows(db: DrizzleSqliteDODatabase, beforeRowId: number): boolean {
+  const messageRange = getMessageItemIdentityRange();
   return Boolean(
     db
       .select({ id: ingestItems.id })
@@ -493,8 +494,8 @@ function hasOlderKiloSdkMessageRows(db: DrizzleSqliteDODatabase, beforeRowId: nu
       .where(
         and(
           eq(ingestItems.item_type, 'message'),
-          gte(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.start),
-          lt(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.end),
+          gte(ingestItems.item_id, messageRange.start),
+          lt(ingestItems.item_id, messageRange.end),
           lt(ingestItems.id, beforeRowId)
         )
       )
@@ -515,7 +516,7 @@ function messageRowIdForCursor(
   return db
     .select({ id: ingestItems.id })
     .from(ingestItems)
-    .where(eq(ingestItems.item_id, messageItemId(cursor.id)))
+    .where(eq(ingestItems.item_id, getMessageItemIdentity(cursor.id)))
     .get()?.id;
 }
 
@@ -569,6 +570,7 @@ async function enumerateBoundedKiloSdkMessageInfos(
   before: KiloSdkMessagesCursor | undefined,
   includePreviousLayout: PreviousPartLayoutChecker
 ): Promise<KiloSdkMessageInfoEnumeration | KiloSdkHistoryReadFailure> {
+  const messageRange = getMessageItemIdentityRange();
   const pageNewestFirst: MaterializedKiloSdkMessage[] = [];
   let omittedItemCount = 0;
   let consumedRowCount = 0;
@@ -598,8 +600,8 @@ async function enumerateBoundedKiloSdkMessageInfos(
       .where(
         and(
           eq(ingestItems.item_type, 'message'),
-          gte(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.start),
-          lt(ingestItems.item_id, MESSAGE_ITEM_ID_RANGE.end),
+          gte(ingestItems.item_id, messageRange.start),
+          lt(ingestItems.item_id, messageRange.end),
           scanBeforeRowId === undefined ? undefined : lt(ingestItems.id, scanBeforeRowId)
         )
       )
@@ -827,28 +829,21 @@ type PersistedKiloSdkPartStorageIdentity = {
 };
 
 /**
- * Whether an item id is one direct, well-formed part id of `messageId`: the shared
- * `sdkPartIdSchema` accepts the part segment, its native form names this message, and the
- * id carries neither a nested segment past the part nor a U+0000.
+ * Parses one direct part row item id (`part/<messageId>/<partId>` or the legacy
+ * `<messageId>/<partId>`) for `expectedMessageId` through the shared persisted
+ * part identity contract, including native part-to-message ownership.
  */
-function isDirectPartItemId(itemId: string, messageId: string): boolean {
-  if (itemId.includes('\u0000')) return false;
-  const identity = parsePartItemIdentity(itemId);
-  if (identity === null || identity.messageId !== messageId) return false;
-  const parsed = sdkPartIdSchema.safeParse(identity.partId);
-  return parsed.success && sdkPartIdMatchesMessage({ id: parsed.data, messageID: messageId });
-}
-
 function parsePersistedKiloSdkPartStorageIdentity(
   itemId: string,
   expectedMessageId: string
 ): PersistedKiloSdkPartStorageIdentity | null {
   const identity = parsePartItemIdentity(itemId);
-  if (identity === null) return null;
-  const parsed = z
-    .object({ messageId: messageIdSchema, partId: sdkPartIdSchema })
-    .safeParse(identity);
-  return parsed.success && parsed.data.messageId === expectedMessageId ? parsed.data : null;
+  if (identity === null || identity.messageId !== expectedMessageId) return null;
+  const parsed = persistedSdkPartIdentitySchema.safeParse({
+    id: identity.partId,
+    messageID: identity.messageId,
+  });
+  return parsed.success ? { messageId: parsed.data.messageID, partId: parsed.data.id } : null;
 }
 
 /**
@@ -894,7 +889,9 @@ function countKiloSdkMessagePartRowsByMessageId(
         .limit(limit)
         .all(),
   })) {
-    if (!isDirectPartItemId(row.item_id, messageId)) return { kind: 'invalid_data' };
+    if (!parsePersistedKiloSdkPartStorageIdentity(row.item_id, messageId)) {
+      return { kind: 'invalid_data' };
+    }
     count += 1;
   }
   return { kind: 'count', count };
@@ -1603,17 +1600,8 @@ function readMessageIdentity(message: Record<string, unknown>): KiloSdkMessagesC
 function readPartIdentity(
   part: Record<string, unknown>
 ): PersistedKiloSdkPartStorageIdentity | null {
-  const parsed = z
-    .object({ id: sdkPartIdSchema, messageID: messageIdSchema })
-    .transform(value => ({ partId: value.id, messageId: value.messageID }))
-    .safeParse(part);
-  if (!parsed.success) return null;
-  // A native display part id names its own message. The client contract rejects one that
-  // names another (`persistedSdkPartIdentitySchema`), so the DO refuses it here instead of
-  // serving a transcript the client would drop.
-  return sdkPartIdMatchesMessage({ id: parsed.data.partId, messageID: parsed.data.messageId })
-    ? parsed.data
-    : null;
+  const parsed = persistedSdkPartIdentitySchema.safeParse(part);
+  return parsed.success ? { partId: parsed.data.id, messageId: parsed.data.messageID } : null;
 }
 
 function compareKiloSdkMessageInfo(

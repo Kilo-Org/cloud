@@ -15,6 +15,14 @@ export type BoundedBodyReadResult =
 
 type InternalReadResult = BoundedBodyReadResult | { ok: false; reason: 'failed'; error: unknown };
 
+/** Thrown when a stream yields a chunk that is not a byte array. */
+export class NonByteStreamChunkError extends TypeError {
+  constructor() {
+    super('Expected a byte stream');
+    this.name = 'NonByteStreamChunkError';
+  }
+}
+
 /**
  * Reads a byte stream to its cap. This is the throwing form the existing callers were built on:
  * a read failure (including a non-byte chunk) rejects with the original error, and an overflow
@@ -142,7 +150,7 @@ async function readBounded(
       }
       if (!(value instanceof Uint8Array)) {
         void cancelReader(reader, 'stream yielded non-byte chunk');
-        return { ok: false, reason: 'failed', error: new TypeError('Expected a byte stream') };
+        return { ok: false, reason: 'failed', error: new NonByteStreamChunkError() };
       }
 
       if (value.byteLength === 0) continue;

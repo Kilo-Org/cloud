@@ -597,6 +597,73 @@ describe('worktree deletion RPC diagnostics', () => {
     kiloUserId: 'user-1',
   } as const;
 
+  it('does not report an E-prefixed errno chain as a SQLSTATE', async () => {
+    const cause = Object.assign(new Error('fixture socket message'), { code: 'EPIPE' });
+    const failure = new DrizzleQueryError('select $1 as fixture', ['fixture-param'], cause);
+    const transaction = vi.fn().mockRejectedValueOnce(failure);
+    vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
+    const rpc = cloudAgentRpc(
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+      } as never
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toBe(failure);
+      expect(errorLog.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'cloud_agent_worktree_deletion_failed',
+            method: 'beginCloudAgentWorktreeDeletion',
+            worktreeId: params.worktreeId,
+            errorClass: 'DrizzleQueryError',
+            sqlState: null,
+          },
+        ],
+      ]);
+    } finally {
+      errorLog.mockRestore();
+      warnLog.mockRestore();
+    }
+  });
+
+  it('reports a SQLSTATE reached through an originalError wrapper', async () => {
+    const failure = Object.assign(new Error('fixture database message'), {
+      originalError: { code: '57P01' },
+    });
+    const transaction = vi.fn().mockRejectedValueOnce(failure);
+    vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
+    const rpc = cloudAgentRpc(
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+      } as never
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toBe(failure);
+      expect(errorLog.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'cloud_agent_worktree_deletion_failed',
+            method: 'beginCloudAgentWorktreeDeletion',
+            worktreeId: params.worktreeId,
+            errorClass: 'Error',
+            sqlState: '57P01',
+          },
+        ],
+      ]);
+    } finally {
+      errorLog.mockRestore();
+      warnLog.mockRestore();
+    }
+  });
+
   it('logs only safe database diagnostics and rethrows the original failure', async () => {
     const cause = Object.assign(new Error('fixture database message'), {
       code: '57P01',

@@ -17,6 +17,23 @@ export const ORGANIZATION_SESSION_ACCESS_ROLES = [
   'member',
 ] as const satisfies readonly OrganizationRole[];
 
+/**
+ * Organization roles permitted to act in an AI attribution organization. Narrower
+ * than {@link ORGANIZATION_SESSION_ACCESS_ROLES}: non-member staff roles such as
+ * `admin` and `billing_manager` never stand in for the attribution Worker's own check.
+ */
+export const ATTRIBUTION_ORGANIZATION_ROLES = [
+  'owner',
+  'member',
+] as const satisfies readonly OrganizationRole[];
+export type AttributionOrganizationRole = (typeof ATTRIBUTION_ORGANIZATION_ROLES)[number];
+
+export function isAttributionOrganizationRole(
+  role: OrganizationRole | undefined
+): role is AttributionOrganizationRole {
+  return ATTRIBUTION_ORGANIZATION_ROLES.some(allowed => allowed === role);
+}
+
 /** Rank of each role in the precedence below; a canonical role with no rank fails typecheck. */
 const ORGANIZATION_ROLE_RANK = {
   owner: 0,

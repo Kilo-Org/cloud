@@ -1,4 +1,12 @@
+import {
+  ATTRIBUTION_ORGANIZATION_ROLES,
+  isAttributionOrganizationRole,
+  type AttributionOrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import { z } from 'zod';
+
+export { ATTRIBUTION_ORGANIZATION_ROLES, isAttributionOrganizationRole };
+export type { AttributionOrganizationRole };
 
 // Named limits for attribution tracking request validation, sized from the
 // real client payloads: one entry per diff line, up to a whole rewritten file.
@@ -97,7 +105,7 @@ export const OrganizationJWTPayload = z.object({
   version: z.literal(3),
   kiloUserId: z.string(),
   organizationId: z.string(),
-  organizationRole: z.enum(['owner', 'member']),
+  organizationRole: z.enum(ATTRIBUTION_ORGANIZATION_ROLES),
   // Present on every organization and delegated token, as a string or an explicit null.
   // Absent only on internal service tokens, which carry no organization role.
   apiTokenPepper: z.string().nullable().optional(),

@@ -7,6 +7,7 @@ import {
   UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
   UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
+  utsSocketLivenessSchema,
   type UtsSocketRecord,
   type UtsSocketRevocationOutcome,
 } from '../uts-session';
@@ -756,6 +757,52 @@ describe('UserSessionDO UTS socket liveness', () => {
           context: 'project:uts',
           seq: 1,
         });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('persists every canonical UTS liveness field on saveState without leaking extras', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-liveness-picker';
+      const sid = crypto.randomUUID();
+      const { ws, stub } = await connectUtsWs(userId, { sid });
+      try {
+        const now = Date.now();
+        const nowSeconds = Math.floor(now / 1000);
+        const expected = {
+          utsSid: sid,
+          utsSub: userId,
+          utsOrg: 'org_liveness',
+          utsIssuedAt: nowSeconds - 10,
+          utsExpiresAt: nowSeconds + 600,
+          utsKid: 'uts-token-00-test',
+          utsAuthorizedAt: now,
+          utsRevocationCheckedAt: now,
+        };
+        expect(Object.keys(expected).sort()).toEqual(
+          Object.keys(utsSocketLivenessSchema.shape).sort()
+        );
+        await mutateServerAttachment(stub, { ...expected, unrelatedExtra: 'must-not-persist' });
+
+        ws.send(JSON.stringify({ type: 'context.subscribe', contexts: ['project:uts-pick'] }));
+        const attachment = await vi.waitFor(async () => {
+          const current = await runInDurableObject(stub, async (_instance, state) => {
+            return state.getWebSockets()[0]?.deserializeAttachment() as Record<string, unknown>;
+          });
+          expect(current.contexts).toContain('project:uts-pick');
+          return current;
+        });
+        for (const key of Object.keys(utsSocketLivenessSchema.shape)) {
+          expect(attachment[key]).toEqual(expected[key as keyof typeof expected]);
+        }
+        expect(attachment).not.toHaveProperty('unrelatedExtra');
       } finally {
         ws.close();
       }

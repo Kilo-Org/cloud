@@ -12,6 +12,7 @@ import {
 } from './tests/kfactory-viewer/env';
 
 const e2eEnvKeys = new Set<string>();
+const vercelRuntimeEnvKeys = new Set(['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV']);
 
 function loadE2eEnvFile(path: string, override = false) {
   const result = loadEnv({ path, override });
@@ -26,10 +27,12 @@ loadE2eEnvFile('.env.test.local', true);
 
 const e2eEnv = Object.fromEntries(
   [...e2eEnvKeys].flatMap(key => {
+    if (vercelRuntimeEnvKeys.has(key)) return [];
     const value = process.env[key];
     return value === undefined ? [] : [[key, value]];
   })
 );
+for (const key of vercelRuntimeEnvKeys) delete process.env[key];
 
 const mode = kfactoryViewerMode();
 const postgresUrl = requiredPostgresUrl();
@@ -85,9 +88,6 @@ export default defineConfig({
       APP_URL_OVERRIDE: baseUrl,
       NEXTAUTH_URL: baseUrl,
       PORT: String(port),
-      VERCEL_ENV: '',
-      VERCEL_TARGET_ENV: '',
-      VERCEL: '',
       LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST: '1',
       LOCAL_EMAIL_OPEN_BROWSER: 'false',
       ...modeFactoryEnv,

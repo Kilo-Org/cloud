@@ -1,5 +1,6 @@
 import { afterEach, beforeEach } from '@jest/globals';
 import {
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   SESSION_INGEST_PRODUCTION_ORIGIN,
   type MintRequest,
   type MintResult,
@@ -28,7 +29,7 @@ export const PRODUCTION_STS: Record<string, true> = {
 export const URLS = {
   SECURITY_SYNC_WORKER_URL: 'https://security-sync.kilosessions.ai',
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.kilosessions.ai',
-  MODEL_EVAL_INGEST_URL: 'https://model-eval-ingest.engineering-e11.workers.dev',
+  MODEL_EVAL_INGEST_URL: MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.kiloapps.io',
   SESSION_INGEST_WORKER_URL: SESSION_INGEST_PRODUCTION_ORIGIN,

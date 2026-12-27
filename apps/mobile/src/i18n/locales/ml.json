@@ -5023,7 +5023,10 @@
       "myUsageNotice": "{{organization}}-ലെ എന്റെ ഉപയോഗം നിങ്ങൾ കാണുന്നു.",
       "thisOrganization": "ഈ ഓർഗനൈസേഷൻ",
       "viewOrgWide": "ഓർഗനൈസേഷൻ-വ്യാപക ഉപയോഗം കാണുക"
-    }
+    },
+    "topProjects": "മുൻനിര പ്രോജക്റ്റുകൾ",
+    "topUsers": "മുൻനിര ഉപയോക്താക്കൾ",
+    "unattributed": "ആരോപിക്കപ്പെടാത്തത്"
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

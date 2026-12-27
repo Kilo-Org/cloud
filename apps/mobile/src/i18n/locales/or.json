@@ -5023,7 +5023,10 @@
       "myUsageNotice": "ଆପଣ {{organization}}ରେ ମୋର ବ୍ୟବହାର ଦେଖୁଛନ୍ତି।",
       "thisOrganization": "ଏହି ସଂସ୍ଥା",
       "viewOrgWide": "ସଂସ୍ଥା-ବ୍ୟାପୀ ବ୍ୟବହାର ଦେଖନ୍ତୁ"
-    }
+    },
+    "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
+    "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
+    "unattributed": "ଅଣ-ଆରୋପିତ"
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

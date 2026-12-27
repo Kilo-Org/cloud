@@ -5023,7 +5023,10 @@
       "myUsageNotice": "تاسو په {{organization}} کې خپله کارونه وینئ.",
       "thisOrganization": "دا سازمان",
       "viewOrgWide": "د ټول سازمان کارونه وګورئ"
-    }
+    },
+    "topProjects": "مخکښ پروژې",
+    "topUsers": "مخکښ کاروونکي",
+    "unattributed": "نه منسوب شوی"
   },
   "integrations": {
     "title": "ادغامونه",

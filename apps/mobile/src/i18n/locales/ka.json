@@ -5023,7 +5023,10 @@
       "myUsageNotice": "თქვენ ხედავთ ჩემს გამოყენებას {{organization}} ფარგლებში.",
       "thisOrganization": "ამ ორგანიზაციის",
       "viewOrgWide": "ორგანიზაციის მასშტაბით გამოყენების ნახვა"
-    }
+    },
+    "topProjects": "ტოპ პროექტები",
+    "topUsers": "ტოპ მომხმარებლები",
+    "unattributed": "მიუკუთვნებელი"
   },
   "integrations": {
     "title": "ინტეგრაციები",

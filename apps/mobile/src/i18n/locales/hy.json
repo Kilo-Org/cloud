@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Դուք դիտում եք «Իմ օգտագործումը» {{organization}}-ում։",
       "thisOrganization": "այս կազմակերպությունը",
       "viewOrgWide": "Դիտել կազմակերպության ողջ օգտագործումը"
-    }
+    },
+    "topProjects": "Առաջատար նախագծեր",
+    "topUsers": "Առաջատար օգտատերեր",
+    "unattributed": "Չվերագրված"
   },
   "integrations": {
     "title": "Ինտեգրումներ",

@@ -4936,7 +4936,10 @@
       "myUsageNotice": "你正在檢視 {{organization}} 中的「我的用量」。",
       "thisOrganization": "此組織",
       "viewOrgWide": "檢視整個組織的用量"
-    }
+    },
+    "topProjects": "最常用專案",
+    "topUsers": "最常使用者",
+    "unattributed": "未歸屬"
   },
   "integrations": {
     "title": "整合",

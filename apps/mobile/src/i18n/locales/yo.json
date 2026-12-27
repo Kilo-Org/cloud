@@ -4943,7 +4943,10 @@
       "myUsageNotice": "Ìlò tìrẹ nínú {{organization}} ni ò ń rí.",
       "thisOrganization": "àjọ yìí",
       "viewOrgWide": "Wo ìlò jákèjádò àjọ"
-    }
+    },
+    "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
+    "topUsers": "Àwọn olùlò tó ga jù",
+    "unattributed": "A kò fi mọ́"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

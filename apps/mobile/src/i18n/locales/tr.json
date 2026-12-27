@@ -5023,7 +5023,10 @@
       "myUsageNotice": "{{organization}} organizasyonunda Kendi kullanımım görünümünü görüntülüyorsunuz.",
       "thisOrganization": "bu organizasyon",
       "viewOrgWide": "Organizasyon genelindeki kullanımı görüntüle"
-    }
+    },
+    "topProjects": "En çok kullanılan projeler",
+    "topUsers": "En çok kullanılan kullanıcılar",
+    "unattributed": "Atfedilmemiş"
   },
   "integrations": {
     "title": "Entegrasyonlar",

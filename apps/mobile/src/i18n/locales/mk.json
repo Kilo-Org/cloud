@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Го гледате моето користење во {{organization}}.",
       "thisOrganization": "оваа организација",
       "viewOrgWide": "Прикажи го користењето на целата организација"
-    }
+    },
+    "topProjects": "Најкористени проекти",
+    "topUsers": "Најкористени корисници",
+    "unattributed": "Недоделено"
   },
   "integrations": {
     "title": "Интеграции",

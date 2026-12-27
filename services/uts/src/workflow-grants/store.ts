@@ -22,7 +22,10 @@ import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
-import { lockWebSessionForWriteWithAssertion } from '../bff/session-queries';
+import {
+  classifyBrowserSession,
+  lockWebSessionForWriteWithAssertion,
+} from '../bff/session-queries';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -312,9 +315,10 @@ export async function admitWorkflowAuthorizer(
     input.handleHash,
     input.assertion
   );
-  if (state?.sessionLive && state.accountHeld) return { outcome: 'account_held' };
+  const admission = classifyBrowserSession(state);
+  if (admission === 'held') return { outcome: 'account_held' };
   if (!proofAccepted) return { outcome: 'assertion_replay' };
-  if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
+  if (admission !== 'active' || state === undefined) return { outcome: 'invalid_session' };
   const live = state.session;
   if (input.purpose === UTS_FACTORY_WORKFLOW_PURPOSE) {
     if (!input.idempotencyKey || !factoryWorkflowBinding({ ...input, accountId: live.accountId }))

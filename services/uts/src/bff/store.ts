@@ -40,7 +40,7 @@ import { openWebMethodAdd } from './method-add';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
 import { codeSessionTarget, liveHandleAuthorityTarget } from '../sso-authority/prefetch';
-import { readWebSessionWithAssertion } from './session-queries';
+import { classifyBrowserSession, readWebSessionWithAssertion } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
 /** Browser-session operations record the proof JTI and related writes atomically. */
@@ -349,11 +349,12 @@ export function identityStoreWebSessions(
       const { state, proofAccepted, connectionLive } = await store.transaction(tx =>
         readWebSessionWithAssertion(tx, input.handleHash, input.assertion, sessionSso)
       );
-      if (state?.sessionLive && !state.accountActive && state.accountHeld) {
+      const admission = classifyBrowserSession(state);
+      if (admission === 'held') {
         return { outcome: 'temporarily_unavailable' };
       }
       if (!proofAccepted) return { outcome: 'assertion_replay' };
-      if (state === undefined || !state.sessionLive || !state.accountActive || !connectionLive) {
+      if (admission !== 'active' || state === undefined || !connectionLive) {
         return { outcome: 'invalid_session' };
       }
       return { outcome: 'active', session: currentHandleSession(state.session) };

@@ -441,12 +441,28 @@ describe('resolveBenchmarkIdentity', () => {
     });
   });
 
-  it.each(['override-user', 'bot-code-review-org-1', 'xbot-internal-x'])(
-    'rejects a %s override instead of falling back to the default user',
+  it.each([
+    'bot-internal-',
+    'bot-internal--bad',
+    'bot-internal-Upper',
+    'bot-internal-a_b',
+    `bot-internal-${'a'.repeat(42)}`,
+    'override-user',
+    'bot-code-review-org-1',
+    'xbot-internal-x',
+  ])('rejects a %s override instead of falling back to the default user', benchmarkUserId => {
+    expect(() => resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toThrow(
+      /is not an internal bot user/
+    );
+  });
+
+  it.each(['bot-internal-a', 'bot-internal-a-b-', `bot-internal-${'a'.repeat(41)}`])(
+    'accepts canonical internal bot id %s',
     benchmarkUserId => {
-      expect(() => resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toThrow(
-        /is not an internal bot user/
-      );
+      expect(resolveBenchmarkIdentity({ benchmarkUserId, benchmarkOrgId: null })).toEqual({
+        benchmarkUserId,
+        benchmarkOrgId: DEFAULT_BENCHMARK_ORG_ID,
+      });
     }
   );
 });

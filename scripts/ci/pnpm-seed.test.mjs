@@ -671,7 +671,7 @@ test('the publisher CLI publishes a verified archive against the HTTP stand-in',
       P.CURRENT_POINTER_PATH,
     ]
   );
-  const unseen = validSeed('cli-unseen', '0');
+  const unseen = validSeed('cli-unseen', '78');
   writeFileSync(manifestPath, P.serializePnpmSeedManifest(unseen.manifest));
   writeFileSync(archivePath, unseen.archive);
   const staleUnseen = await promisify(execFile)(

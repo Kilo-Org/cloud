@@ -112,11 +112,40 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
         run: |
-          trufflehog git file://. \
-            --no-update \
-            --results=verified,unknown \
-            --fail \
-            --exclude-paths=.github/trufflehog-exclude-paths.txt
+          set -euo pipefail
+
+          [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]] ||
+            { echo '::error::Incomplete history checkout'; exit 1; }
+
+          # Pipe diagnostic summaries to jq, discarding finding stdout at source.
+          if ! counts=$(
+            trufflehog git file://. \
+              --no-update \
+              --json \
+              --results=verified,unknown \
+              --fail-on-scan-errors \
+              --exclude-paths=.github/trufflehog-exclude-paths.txt \
+              2>&1 >/dev/null |
+            jq -neRr '
+              def count: type == "number" and . >= 0 and isfinite and . == floor;
+              [inputs | fromjson? | select(type == "object" and .msg == "finished scanning")]
+              | select(length == 1)
+              | .[0]
+              | select((.chunks | count) and .chunks > 0)
+              | select((.verified_secrets | count) and (.unverified_secrets | count))
+              | [(.verified_secrets > 0), .unverified_secrets] | @tsv
+            ' 2>/dev/null
+          ); then
+            echo '::error::History scan failed or did not complete'
+            exit 1
+          fi
+
+          IFS=$'\t' read -r verified unknown <<< "$counts"
+          printf 'Unknown results: %s\n' "$unknown"
+          if [[ "$verified" == true ]]; then
+            echo '::error::Verified secret found in repository history'
+            exit 183
+          fi
 
       - name: Secret Scanning (commit range diff)
         if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true'

@@ -22,10 +22,8 @@ permissions: {}
 
 jobs:
   notify:
-    # The mobile release runs on a schedule and a manual dispatch, not on push,
-    # so its failed scheduled run alerts. Its manual dispatch does not: a
-    # failure is already in front of the person who started it. Every other
-    # watched workflow alerts on its push run only.
+    # Alert on watched pushes and scheduled mobile releases, variable syncs
+    # and secret scans. Manual failures are visible to the person who started them.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
@@ -34,7 +32,8 @@ jobs:
         github.event.workflow_run.event == 'push' ||
         (github.event.workflow_run.event == 'schedule' &&
         (github.event.workflow_run.name == 'kilo-app Release' ||
-        github.event.workflow_run.name == 'Sync Non-Secret Env Vars'))
+        github.event.workflow_run.name == 'Sync Non-Secret Env Vars' ||
+        github.event.workflow_run.name == 'Secret Scanning'))
       ) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository

@@ -14623,6 +14623,11 @@ export const analytics_event_outbox = pgTable(
 export type AnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferSelect;
 export type NewAnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferInsert;
 
+/** Receivers a realtime close is delivered to. Mirrors the CHECK constraint. */
+export const DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS = ['session-ingest', 'event-service'] as const;
+export type DeviceSessionRealtimeCloseReceiver =
+  (typeof DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS)[number];
+
 /**
  * Durable outbox for device-session realtime socket closes (T4-4). A row is
  * enqueued whenever a device session is revoked (single-session, user-wide
@@ -14709,7 +14714,11 @@ export const device_session_realtime_closes = pgTable(
       .concurrently(),
     check(
       'device_session_realtime_closes_receiver_check',
-      sql`${table.receiver} IN ('session-ingest', 'event-service')`
+      sql`${table.receiver} IN (${sql.raw(
+        DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS.map(
+          receiver => `'${receiver.replaceAll("'", "''")}'`
+        ).join(', ')
+      )})`
     ),
     check(
       'device_session_realtime_closes_status_check',

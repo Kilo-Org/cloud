@@ -93,6 +93,22 @@ export const BenchmarkCaseIdentitySchema = z.object({
   repetition: z.int().nonnegative(),
 });
 
+const { runId, model, variant, caseId, repetition, ...extraIdentityShape } =
+  BenchmarkCaseIdentitySchema.shape;
+
+export const BenchmarkCaseResultClaimSchema = z.object({
+  // The encoded header preserves the original field order for stored claims.
+  runId,
+  model,
+  variant,
+  rep: repetition,
+  caseId,
+  ...extraIdentityShape,
+  token: z.string().min(1).max(4096),
+  attemptStartedAt: z.int().nonnegative(),
+});
+export type BenchmarkCaseResultClaim = z.infer<typeof BenchmarkCaseResultClaimSchema>;
+
 export const BenchmarkCaseInvocationSchema = z.object({
   // The encoded header and capability parts preserve the original field order.
   engineIdentity: z.string().min(1).max(128),

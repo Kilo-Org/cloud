@@ -1,4 +1,3 @@
-import * as z from 'zod';
 import {
   BENCHMARK_CASE_CAPABILITY_SCOPE,
   BENCHMARK_CASE_CLOCK_SKEW_MS,
@@ -7,15 +6,22 @@ import {
   BENCHMARK_CASE_RESULT_HEADER,
   BENCHMARK_CASE_RESULT_SCOPE,
   BENCHMARK_CASE_TTL_MS,
-  BenchmarkCaseIdentitySchema,
   BenchmarkCaseInvocationSchema,
+  BenchmarkCaseResultClaimSchema,
   benchmarkCaseCapabilityParts,
   type BenchmarkCaseInvocation,
+  type BenchmarkCaseResultClaim,
 } from '@kilocode/auto-routing-contracts';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 
-export { BENCHMARK_CASE_HEADER, BENCHMARK_CASE_RESULT_HEADER, BENCHMARK_CASE_RESULT_SCOPE };
+export {
+  BENCHMARK_CASE_HEADER,
+  BENCHMARK_CASE_RESULT_HEADER,
+  BENCHMARK_CASE_RESULT_SCOPE,
+  BenchmarkCaseResultClaimSchema,
+  type BenchmarkCaseResultClaim,
+};
 export const BENCHMARK_CASE_CAPABILITY_TTL_MS = BENCHMARK_CASE_TTL_MS;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const AUTHORIZATION_SCHEME = 'Bearer';
@@ -94,22 +100,6 @@ export async function verifyCaseInferenceCapability(
   }
   return null;
 }
-
-const { runId, model, variant, caseId, repetition, ...extraIdentityShape } =
-  BenchmarkCaseIdentitySchema.shape;
-
-export const BenchmarkCaseResultClaimSchema = z.object({
-  // The encoded header preserves the original field order for stored claims.
-  runId,
-  model,
-  variant,
-  rep: repetition,
-  caseId,
-  ...extraIdentityShape,
-  token: z.string().min(1).max(4096),
-  attemptStartedAt: z.int().nonnegative(),
-});
-export type BenchmarkCaseResultClaim = z.infer<typeof BenchmarkCaseResultClaimSchema>;
 
 export function benchmarkCaseResultCapabilityParts(claim: BenchmarkCaseResultClaim): string[] {
   return [

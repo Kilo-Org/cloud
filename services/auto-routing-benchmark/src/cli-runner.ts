@@ -7,6 +7,7 @@ import {
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
+  BenchmarkCaseResultClaimSchema,
   isBenchmarkCaseStopReason,
   resolveVariantIdentity,
   type BenchmarkCaseStopReason,
@@ -853,16 +854,7 @@ export function decodeContainerScopeHeader(value: string | null): string | null 
   }
 }
 
-export const PaidCaseGenerationSchema = z.object({
-  runId: z.string().min(1),
-  // The claim token that admitted this paid start; the canonical row stores it as
-  // `executor_token`, so a re-claim is a different generation, not the same one.
-  token: z.string().min(1),
-  model: z.string().min(1),
-  variant: z.string(),
-  rep: z.number().int(),
-  caseId: z.string().min(1),
-  attemptStartedAt: z.number().int().nonnegative(),
+export const PaidCaseGenerationSchema = BenchmarkCaseResultClaimSchema.extend({
   // Present when the scheduler knows the canonical fence row it claimed; the admission
   // check then also compares this exact generation.
   canonicalGeneration: z.number().int().nonnegative().optional(),

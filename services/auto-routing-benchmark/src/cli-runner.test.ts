@@ -1084,6 +1084,13 @@ describe('paid generation header', () => {
     }
   );
 
+  it('rejects generations outside the canonical callback identity bounds', () => {
+    expect(encodePaidGenerationHeader({ ...generation, token: 'claim-token', rep: -1 })).toBeNull();
+    expect(
+      encodePaidGenerationHeader({ ...generation, token: 'claim-token', runId: 'r'.repeat(257) })
+    ).toBeNull();
+  });
+
   it('is sent with a decider run that has a ledgered start', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })

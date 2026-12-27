@@ -49,6 +49,8 @@ import {
   listCodeReviews,
   supersedeActivePublisherAndCreateReview,
   updateCodeReviewAttemptForCallback,
+  updateCodeReviewAttemptAndStatusIfNonTerminal,
+  transitionCodeReviewCallback,
   findPreviousCompletedReview,
   updateCodeReviewStatus,
   updateCodeReviewStatusIfNonTerminal,
@@ -4069,7 +4071,9 @@ describe('code review status writes', () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function insertReview(overrides: Record<string, unknown> = {}) {
+  async function insertReview(
+    overrides: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {}
+  ) {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values({
@@ -4205,6 +4209,439 @@ describe('code review status writes', () => {
     const unchanged = await readReview(reviewId);
     expect(unchanged.status).toBe('completed');
   });
+
+  it('updates the attempt and parent together only while both are claimable', async () => {
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: 'reservation-1',
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-atomic',
+    });
+    const otherReviewId = await insertReview({ status: 'running' });
+    const wrongReviewAttempt = await createCodeReviewAttempt({
+      codeReviewId: otherReviewId,
+      status: 'running',
+      sessionId: 'agent-other',
+    });
+    const terminalAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      errorMessage: 'already terminal',
+      terminalReason: 'sandbox_error',
+    });
+
+    await expect(
+      updateCodeReviewAttemptAndStatusIfNonTerminal({
+        codeReviewId: reviewId,
+        attemptId: wrongReviewAttempt.id,
+        status: 'failed',
+        updates: { errorMessage: 'wrong review', terminalReason: 'sandbox_error' },
+        dispatchReservationId: 'reservation-1',
+      })
+    ).resolves.toBe(false);
+    await expect(
+      updateCodeReviewAttemptAndStatusIfNonTerminal({
+        codeReviewId: reviewId,
+        attemptId: terminalAttempt.id,
+        status: 'failed',
+        updates: { errorMessage: 'terminal', terminalReason: 'sandbox_error' },
+        dispatchReservationId: 'reservation-1',
+      })
+    ).resolves.toBe(false);
+    await expect(
+      updateCodeReviewAttemptAndStatusIfNonTerminal({
+        codeReviewId: reviewId,
+        attemptId: attempt.id,
+        status: 'failed',
+        updates: { errorMessage: 'lost reservation', terminalReason: 'sandbox_error' },
+        dispatchReservationId: 'wrong-reservation',
+      })
+    ).resolves.toBe(false);
+
+    const unchangedReview = await readReview(reviewId);
+    expect(unchangedReview.status).toBe('queued');
+    expect(unchangedReview.session_id).toBeNull();
+    expect(unchangedReview.terminal_reason).toBeNull();
+    const unchangedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(unchangedAttempt?.status).toBe('running');
+    expect(unchangedAttempt?.error_message).toBeNull();
+    const unchangedWrong = await getCodeReviewAttemptForReview(
+      otherReviewId,
+      wrongReviewAttempt.id
+    );
+    expect(unchangedWrong?.status).toBe('running');
+    const unchangedTerminal = await getCodeReviewAttemptForReview(reviewId, terminalAttempt.id);
+    expect(unchangedTerminal?.status).toBe('failed');
+    expect(unchangedTerminal?.error_message).toBe('already terminal');
+
+    await expect(
+      updateCodeReviewAttemptAndStatusIfNonTerminal({
+        codeReviewId: reviewId,
+        attemptId: attempt.id,
+        status: 'failed',
+        updates: {
+          sessionId: 'agent-atomic',
+          cliSessionId: 'ses-atomic',
+          errorMessage: 'shared transition',
+          terminalReason: 'sandbox_error',
+        },
+        dispatchReservationId: 'reservation-1',
+      })
+    ).resolves.toBe(true);
+
+    const failedReview = await readReview(reviewId);
+    expect(failedReview.status).toBe('failed');
+    expect(failedReview.session_id).toBe('agent-atomic');
+    expect(failedReview.cli_session_id).toBe('ses-atomic');
+    expect(failedReview.error_message).toBe('shared transition');
+    expect(failedReview.terminal_reason).toBe('sandbox_error');
+    const failedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(failedAttempt?.status).toBe('failed');
+    expect(failedAttempt?.session_id).toBe('agent-atomic');
+    expect(failedAttempt?.cli_session_id).toBe('ses-atomic');
+    expect(failedAttempt?.error_message).toBe('shared transition');
+    expect(failedAttempt?.terminal_reason).toBe('sandbox_error');
+    expect(failedAttempt?.completed_at).not.toBeNull();
+  });
+
+  it('commits callback attempt and parent updates atomically and rolls back a lost attempt CAS', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-callback',
+    });
+
+    const transitioned = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      sessionId: 'agent-callback',
+      cliSessionId: 'ses-callback',
+      completedAt: new Date('2026-02-03T04:05:06.000Z'),
+      parent: {
+        updates: {
+          sessionId: 'agent-callback',
+          cliSessionId: 'ses-callback',
+          completedAt: new Date('2026-02-03T04:05:06.000Z'),
+        },
+      },
+    });
+    expect(transitioned.outcome).toBe('updated');
+    expect(transitioned.committedUsage?.cli_session_id).toBe('ses-callback');
+
+    const completedReview = await readReview(reviewId);
+    expect(completedReview.status).toBe('completed');
+    expect(completedReview.cli_session_id).toBe('ses-callback');
+    const completedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(completedAttempt?.status).toBe('completed');
+    expect(completedAttempt?.cli_session_id).toBe('ses-callback');
+
+    const secondReviewId = await insertReview({ status: 'running' });
+    const failedAttempt = await createCodeReviewAttempt({
+      codeReviewId: secondReviewId,
+      status: 'failed',
+      errorMessage: 'already terminal',
+      terminalReason: 'sandbox_error',
+    });
+    const runningAttempt = await createCodeReviewAttempt({
+      codeReviewId: secondReviewId,
+      status: 'running',
+      sessionId: 'agent-second',
+    });
+
+    const staleSuperseded = await transitionCodeReviewCallback({
+      codeReviewId: secondReviewId,
+      attemptId: failedAttempt.id,
+      status: 'failed',
+      errorMessage: 'late callback',
+      terminalReason: 'superseded',
+      parent: { updates: { errorMessage: 'late callback', terminalReason: 'superseded' } },
+    });
+    expect(staleSuperseded.outcome).toBe('stale-attempt');
+
+    const rolledBack = await transitionCodeReviewCallback({
+      codeReviewId: secondReviewId,
+      attemptId: runningAttempt.id,
+      status: 'failed',
+      errorMessage: 'lost reservation',
+      terminalReason: 'sandbox_error',
+      parent: {
+        updates: { errorMessage: 'lost reservation', terminalReason: 'sandbox_error' },
+        dispatchReservationId: 'reservation-missing',
+      },
+    });
+    expect(rolledBack.outcome).toBe('parent-not-claimed');
+
+    const unchangedReview = await readReview(secondReviewId);
+    expect(unchangedReview.status).toBe('running');
+    expect(unchangedReview.error_message).toBeNull();
+    const unchangedRunningAttempt = await getCodeReviewAttemptForReview(
+      secondReviewId,
+      runningAttempt.id
+    );
+    expect(unchangedRunningAttempt?.status).toBe('running');
+    expect(unchangedRunningAttempt?.error_message).toBeNull();
+    const unchangedFailedAttempt = await getCodeReviewAttemptForReview(
+      secondReviewId,
+      failedAttempt.id
+    );
+    expect(unchangedFailedAttempt?.status).toBe('failed');
+    expect(unchangedFailedAttempt?.error_message).toBe('already terminal');
+  });
+
+  it('rejects a wrong-review attempt id without changing either review or attempt', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-own',
+    });
+    const otherReviewId = await insertReview({ status: 'running' });
+    const otherAttempt = await createCodeReviewAttempt({
+      codeReviewId: otherReviewId,
+      status: 'running',
+      sessionId: 'agent-other',
+    });
+
+    await expect(
+      transitionCodeReviewCallback({
+        codeReviewId: reviewId,
+        attemptId: otherAttempt.id,
+        status: 'failed',
+        errorMessage: 'wrong review',
+        terminalReason: 'sandbox_error',
+        parent: { updates: { errorMessage: 'wrong review', terminalReason: 'sandbox_error' } },
+      })
+    ).rejects.toThrow(/not found for review/);
+
+    expect((await readReview(reviewId)).status).toBe('running');
+    expect((await readReview(otherReviewId)).status).toBe('running');
+    const unchangedOther = await getCodeReviewAttemptForReview(otherReviewId, otherAttempt.id);
+    expect(unchangedOther?.status).toBe('running');
+    expect(unchangedOther?.error_message).toBeNull();
+  });
+
+  it('rolls back the attempt update when a stale session is detected', async () => {
+    const reviewId = await insertReview({ status: 'running', session_id: 'agent-new' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-new',
+    });
+
+    const stale = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      sessionId: 'agent-old',
+      parent: { updates: { sessionId: 'agent-old' } },
+    });
+
+    expect(stale.outcome).toBe('stale-session');
+    const review = await readReview(reviewId);
+    expect(review.status).toBe('running');
+    expect(review.session_id).toBe('agent-new');
+    const storedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(storedAttempt?.status).toBe('running');
+    expect(storedAttempt?.session_id).toBe('agent-new');
+  });
+
+  it('defers an infra retry attempt without mutating it or the parent', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const source = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+    });
+    const retryAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-retry',
+      retryOfAttemptId: source.id,
+      retryReason: 'infra_failure',
+    });
+
+    const deferred = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: retryAttempt.id,
+      status: 'failed',
+      terminalReason: 'sandbox_error',
+      deferInfraRetryAttempt: true,
+    });
+
+    expect(deferred.outcome).toBe('retry-attempt');
+    expect((await readReview(reviewId)).status).toBe('running');
+    const storedAttempt = await getCodeReviewAttemptForReview(reviewId, retryAttempt.id);
+    expect(storedAttempt?.status).toBe('running');
+    expect(storedAttempt?.terminal_reason).toBeNull();
+  });
+
+  it('rejects deferred retry attempts that are superseded, terminal, or from a stale session', async () => {
+    const supersededReviewId = await insertReview({ status: 'running' });
+    const supersededSource = await createCodeReviewAttempt({
+      codeReviewId: supersededReviewId,
+      status: 'failed',
+    });
+    const supersededRetry = await createCodeReviewAttempt({
+      codeReviewId: supersededReviewId,
+      status: 'running',
+      sessionId: 'agent-retry-old',
+      retryOfAttemptId: supersededSource.id,
+      retryReason: 'infra_failure',
+    });
+    await createCodeReviewAttempt({
+      codeReviewId: supersededReviewId,
+      status: 'running',
+      sessionId: 'agent-retry-new',
+    });
+
+    const superseded = await transitionCodeReviewCallback({
+      codeReviewId: supersededReviewId,
+      attemptId: supersededRetry.id,
+      status: 'failed',
+      terminalReason: 'sandbox_error',
+      deferInfraRetryAttempt: true,
+      dryRun: true,
+    });
+    expect(superseded.outcome).toBe('stale-attempt');
+
+    const terminalReviewId = await insertReview({ status: 'running' });
+    const terminalSource = await createCodeReviewAttempt({
+      codeReviewId: terminalReviewId,
+      status: 'failed',
+    });
+    const terminalRetry = await createCodeReviewAttempt({
+      codeReviewId: terminalReviewId,
+      status: 'failed',
+      retryOfAttemptId: terminalSource.id,
+      retryReason: 'infra_failure',
+      terminalReason: 'sandbox_error',
+    });
+
+    const terminal = await transitionCodeReviewCallback({
+      codeReviewId: terminalReviewId,
+      attemptId: terminalRetry.id,
+      status: 'failed',
+      terminalReason: 'sandbox_error',
+      deferInfraRetryAttempt: true,
+      dryRun: true,
+    });
+    expect(terminal.outcome).toBe('attempt-not-claimed');
+    expect((await readReview(terminalReviewId)).status).toBe('running');
+
+    const staleSessionReviewId = await insertReview({
+      status: 'running',
+      session_id: 'agent-new',
+    });
+    const staleSessionSource = await createCodeReviewAttempt({
+      codeReviewId: staleSessionReviewId,
+      status: 'failed',
+    });
+    const staleSessionRetry = await createCodeReviewAttempt({
+      codeReviewId: staleSessionReviewId,
+      status: 'running',
+      sessionId: 'agent-new',
+      retryOfAttemptId: staleSessionSource.id,
+      retryReason: 'infra_failure',
+    });
+
+    const staleSession = await transitionCodeReviewCallback({
+      codeReviewId: staleSessionReviewId,
+      attemptId: staleSessionRetry.id,
+      status: 'failed',
+      sessionId: 'agent-old',
+      terminalReason: 'sandbox_error',
+      deferInfraRetryAttempt: true,
+      dryRun: true,
+    });
+    expect(staleSession.outcome).toBe('stale-session');
+    const storedStaleRetry = await getCodeReviewAttemptForReview(
+      staleSessionReviewId,
+      staleSessionRetry.id
+    );
+    expect(storedStaleRetry?.status).toBe('running');
+    expect(storedStaleRetry?.session_id).toBe('agent-new');
+  });
+
+  it('queues the infra retry attempt in the same transaction as the source attempt failure', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const source = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-source',
+    });
+
+    const transitioned = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: source.id,
+      status: 'failed',
+      sessionId: 'agent-source',
+      errorMessage: 'source attempt failed',
+      terminalReason: 'sandbox_error',
+      retryAttempt: { retryReason: 'infra_failure' },
+    });
+
+    expect(transitioned.outcome).toBe('attempt-updated');
+    expect(transitioned.retryAttemptResult?.outcome).toBe('created');
+    if (transitioned.retryAttemptResult?.outcome !== 'created') {
+      throw new Error('Expected the retry attempt to be created');
+    }
+    expect(transitioned.retryAttemptResult.attempt.retry_of_attempt_id).toBe(source.id);
+    expect(transitioned.retryAttemptResult.attempt.status).toBe('pending');
+    expect((await readReview(reviewId)).status).toBe('running');
+    const storedSource = await getCodeReviewAttemptForReview(reviewId, source.id);
+    expect(storedSource?.status).toBe('failed');
+    expect(storedSource?.error_message).toBe('source attempt failed');
+  });
+
+  it('does not advance a running callback past a terminal latest attempt', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      terminalReason: 'sandbox_error',
+    });
+
+    const unclaimed = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-new',
+      parent: { updates: { sessionId: 'agent-new' } },
+    });
+
+    expect(unclaimed.outcome).toBe('attempt-not-claimed');
+    const review = await readReview(reviewId);
+    expect(review.status).toBe('running');
+    expect(review.session_id).toBeNull();
+  });
+
+  it('rejects a stale session on a terminal review without mutating the attempt', async () => {
+    const reviewId = await insertReview({
+      status: 'failed',
+      session_id: 'agent-new',
+      terminal_reason: 'sandbox_error',
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-new',
+    });
+
+    const stale = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      sessionId: 'agent-old',
+    });
+
+    expect(stale.outcome).toBe('stale-session');
+    const storedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(storedAttempt?.status).toBe('running');
+    expect(storedAttempt?.session_id).toBe('agent-new');
+  });
 });
 
 describe('code review usage writes', () => {
@@ -4227,7 +4664,9 @@ describe('code review usage writes', () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function insertReview(overrides: Record<string, unknown> = {}) {
+  async function insertReview(
+    overrides: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {}
+  ) {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values({
@@ -4296,7 +4735,9 @@ describe('ensureCurrentCodeReviewAttemptFromReview', () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function insertReview(overrides: Record<string, unknown> = {}) {
+  async function insertReview(
+    overrides: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {}
+  ) {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values({
@@ -4509,7 +4950,9 @@ describe('single review cancel', () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function insertReview(overrides: Record<string, unknown> = {}) {
+  async function insertReview(
+    overrides: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {}
+  ) {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values({

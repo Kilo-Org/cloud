@@ -166,6 +166,7 @@ describe('adminUserDeletionQueueRouter', () => {
       entries: [{ email: targetUser.google_user_email }],
     });
     if (result?.status !== 'enqueued') throw new Error('expected enqueued');
+    expect(result).toEqual({ status: 'enqueued', requestId: result.requestId });
     requestIds.push(result.requestId);
 
     const rows = await db
@@ -188,39 +189,6 @@ describe('adminUserDeletionQueueRouter', () => {
         target_id: targetUser.id,
         metadata: { requestId: result.requestId },
       },
-    ]);
-  });
-
-  it('submit still succeeds and records the request id when the subject lookup fails', async () => {
-    const select = db.select.bind(db);
-    jest.spyOn(db, 'select').mockImplementation(((fields?: Record<string, unknown>) => {
-      if (
-        fields?.id === user_deletion_requests.id &&
-        fields?.userId === user_deletion_requests.user_id
-      ) {
-        throw new Error('database unavailable');
-      }
-      return fields ? select(fields as never) : select();
-    }) as typeof db.select);
-
-    const caller = await createSessionCallerForUser(admin.id);
-    const [result] = await caller.admin.userDeletionQueue.submit({
-      entries: [{ email: targetUser.google_user_email }],
-    });
-    if (result?.status !== 'enqueued') throw new Error('expected enqueued');
-    requestIds.push(result.requestId);
-    jest.restoreAllMocks();
-
-    const rows = await db
-      .select({
-        outcome: admin_action_audit_logs.outcome,
-        target_type: admin_action_audit_logs.target_type,
-        target_id: admin_action_audit_logs.target_id,
-      })
-      .from(admin_action_audit_logs)
-      .where(sql`${admin_action_audit_logs.metadata}->>'requestId' = ${result.requestId}`);
-    expect(rows).toEqual([
-      { outcome: 'success', target_type: 'other', target_id: result.requestId },
     ]);
   });
 

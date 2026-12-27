@@ -14,6 +14,11 @@ import { type DpopNonceConfig, dpopNonceIsValid } from './dpop-nonce';
 const DPOP_TYPE = 'dpop+jwt';
 /** A proof holds one public key and a few claims; anything larger is refused unread. */
 const MAX_PROOF_LENGTH = 4096;
+/**
+ * How long a proof's `jti` stays in `uts.dpop_proofs`: past the latest instant its `iat` window
+ * accepts, so a replay can never fall outside the retention ledger while still verifying.
+ */
+export const DPOP_REPLAY_LIFETIME_SECONDS = 2 * TOKEN_CLOCK_SKEW_SECONDS + 1;
 
 const Base64Url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const Base64Url48 = z.string().regex(/^[A-Za-z0-9_-]{64}$/);

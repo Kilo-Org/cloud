@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, or, sql, type SQL } from 'drizzle-orm';
 import {
@@ -16,13 +15,8 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import { advisoryHashLockSql } from '../db/advisory-locks';
 import type { IdentityStore, UtsDb } from '../db/client';
-import {
-  accounts,
-  dpopProofs,
-  oidcTrustPolicies,
-  revocations,
-  subjectTombstones,
-} from '../db/tables';
+import { accounts, oidcTrustPolicies, revocations, subjectTombstones } from '../db/tables';
+import { dpopReplayExpirySql, insertDpopProofSql } from '../grants/refresh-queries';
 import type { DpopProof } from '../oauth/dpop';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import { serviceAccountRevokingTombstone } from '../subjects/service-account';
@@ -712,37 +706,22 @@ function buildOidcPolicyReplayQuery(
   const { dpopProof, jtiUse } = input;
   const replayCtes: SQL[] = [];
   if (dpopProof) {
-    const jkt = Buffer.from(
-      dpopProof.jkt.buffer,
-      dpopProof.jkt.byteOffset,
-      dpopProof.jkt.byteLength
-    );
     replayCtes.push(sql`dpop_consumed as (
-      insert into ${dpopProofs} (jkt, jti, expires_at)
-      select
-        ${jkt}::bytea,
-        ${dpopProof.jti}::text,
-        greatest(
-          to_timestamp(${dpopProof.iat}) + interval '121 seconds',
-          now() + interval '121 seconds'
-        )
-      where exists (select 1 from policy_active)
-      on conflict (jkt, jti) do nothing
-      returning jti
+      ${insertDpopProofSql(
+        dpopProof.jkt,
+        dpopProof.jti,
+        dpopReplayExpirySql(dpopProof.iat),
+        sql`exists (select 1 from policy_active)`
+      )}
     )`);
   }
   if (jtiUse) {
-    const jkt = Buffer.from(jtiUse.jkt.buffer, jtiUse.jkt.byteOffset, jtiUse.jkt.byteLength);
+    const active = sql`exists (select 1 from policy_active)`;
+    const consumeWhere = dpopProof
+      ? sql`${active} and exists (select 1 from dpop_consumed)`
+      : active;
     replayCtes.push(sql`assertion_consumed as (
-      insert into ${dpopProofs} (jkt, jti, expires_at)
-      select
-        ${jkt}::bytea,
-        ${jtiUse.jti}::text,
-        ${jtiUse.expiresAt.toISOString()}::timestamptz
-      where exists (select 1 from policy_active)
-        ${dpopProof ? sql`and exists (select 1 from dpop_consumed)` : sql``}
-      on conflict (jkt, jti) do nothing
-      returning jti
+      ${insertDpopProofSql(jtiUse.jkt, jtiUse.jti, jtiUse.expiresAt.toISOString(), consumeWhere)}
     )`);
   }
   const replayCteList = replayCtes.length > 0 ? sql`, ${sql.join(replayCtes, sql`, `)}` : sql``;

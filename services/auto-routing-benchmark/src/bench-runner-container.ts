@@ -46,6 +46,7 @@ const CASE_PROTOCOL_ENV = JSON.stringify(benchmarkCaseProtocolConfig());
 // margin only bounds a request whose caller vanished before its signal fired.
 const PROBE_TIMEOUT_MARGIN_MS = 5_000;
 const INTERNAL_HOST = 'container';
+const CONTAINER_PORT = 3000;
 // A clean synchronous `/run` leaves no callback delivery pending in the container, so a short
 // post-run grace replaces the full `sleepAfter` fallback for that case.
 const POST_RUN_IDLE_STOP_DELAY_SECONDS = 30;
@@ -152,7 +153,7 @@ async function readCapped(response: Response, signal: AbortSignal): Promise<Capp
 }
 
 export class BenchRunnerContainer extends Container<Env> {
-  defaultPort = 3000;
+  defaultPort = CONTAINER_PORT;
   // Only requests into the container renew this timer; the container's own result posts do
   // not. It covers the CLI timeout plus the whole result-delivery schedule in server.mjs.
   sleepAfter = `${(DECIDER_CLI_TIMEOUT_MS + BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`;
@@ -160,6 +161,7 @@ export class BenchRunnerContainer extends Container<Env> {
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.
   envVars: Record<string, string> = {
+    PORT: String(CONTAINER_PORT),
     KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
     KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
     [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,
@@ -532,6 +534,7 @@ export class BenchRunnerContainer extends Container<Env> {
     this.controlToken = null;
     for (const release of [...this.activeResponseStreams]) release();
     this.envVars = {
+      PORT: String(CONTAINER_PORT),
       KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
       KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
       [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,

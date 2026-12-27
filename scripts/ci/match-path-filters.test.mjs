@@ -505,6 +505,23 @@ test('browser ACL and firewall rule filters match their inputs and not docs', ()
   }
 });
 
+test('the UTS helper files select the uts jobs', () => {
+  for (const file of ['services/uts/scripts/ci-postgres.ts', 'scripts/ci/private-postgres.mjs']) {
+    const out = evaluateFilters({
+      changedFiles: [file],
+      baseValid: true,
+      eventName: 'pull_request',
+    });
+    assert.equal(out.uts, 'true', file);
+  }
+  const unrelated = evaluateFilters({
+    changedFiles: ['scripts/ci/match-path-filters.mjs'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(unrelated.uts, 'false');
+});
+
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {
   assert.equal(matchesFilterPattern('package.json', '**/package.json'), true);
   assert.equal(matchesFilterPattern('apps/web/package.json', '**/package.json'), true);

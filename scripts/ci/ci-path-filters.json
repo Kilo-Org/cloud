@@ -90,6 +90,7 @@
   ],
   "uts": [
     "services/uts/**",
+    "scripts/ci/private-postgres.mjs",
     "packages/sts-contracts/**",
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml"

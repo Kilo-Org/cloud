@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import test from 'node:test';
@@ -25,6 +29,14 @@ import {
   packageTypecheckGroupsForRepository,
   selectGroups,
 } from './affected-workspaces.mjs';
+import {
+  POSTGRES_ARCHIVE_INTEGRITY,
+  POSTGRES_ARCHIVE_URL,
+  POSTGRES_VERSION,
+  preflightPrivatePostgres,
+  stopPrivatePostgres,
+  verifyArchiveIntegrity,
+} from './ci/private-postgres.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -3097,10 +3109,46 @@ test('the session-sync Postgres job installs the closure its steps read', () => 
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
 // and the service's one workspace import, @kilocode/sts-contracts, is declared,
-// so its closure is the whole install. The job bootstraps the service container
-// with the local script and points the suite at a loopback admin URL, which the
-// suite requires before it changes roles or drops databases.
-test('the UTS Postgres job installs the UTS closure and tests against its service', () => {
+// so its closure is the whole install. The five non-migration rows run their
+// own PostgreSQL 17.12 on warm hosts; every other runner and migration-gate
+// keep the service container and its local bootstrap.
+const utsPgImage =
+  'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
+const utsWarmRows = [
+  'identity-store-1',
+  'identity-store-2',
+  'identity-store-3',
+  'identity-store-4',
+  'issuance-receipts',
+];
+const utsRunnerFallback = 'runner-large-fallback';
+const utsWarmVars = {
+  KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
+  KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
+  RUNNER_LARGE_LABEL: utsRunnerFallback,
+  BLACKSMITH_TEST_SELECTION: '1',
+};
+const utsContext = (
+  suite,
+  eventName,
+  {
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/pull/1/merge',
+    headRepo = 'Kilo-Org/cloud',
+    vars = utsWarmVars,
+  } = {}
+) => ({
+  matrix: { suite },
+  github: {
+    event_name: eventName,
+    repository,
+    ref,
+    event: { pull_request: { head: { repo: { full_name: headRepo } } } },
+  },
+  vars,
+});
+
+test('the UTS Postgres job installs the UTS closure and routes warm rows to a private server', () => {
   const job = ciJobs['uts-postgres'];
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
@@ -3122,9 +3170,6 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     ["pnpm install --frozen-lockfile --filter 'cloudflare-uts...'"],
     'one install links the UTS closure'
   );
-  const utsPgImage =
-    'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
-  assert.equal(job.services.postgres.image, utsPgImage, 'the pinned local container release');
   const localDbScript = readFileSync(
     new URL('../services/uts/scripts/local-db.sh', import.meta.url),
     'utf8'
@@ -3138,32 +3183,35 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     '-c max_connections=200',
     'the connection limit services/uts/scripts/local-db.sh starts its container with'
   );
-  const bootstrap = job.steps.find(step => step.name === 'Create the identity-store admin login');
-  assert.equal(bootstrap.run, 'pnpm --filter cloudflare-uts db:up');
-  assert.equal(bootstrap.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
-  assert.equal(bootstrap.if, undefined, 'both matrix rows bootstrap the service container');
-  const adminUrl = new URL(job.env.UTS_TEST_ADMIN_URL);
-  assert.equal(adminUrl.hostname, '127.0.0.1', 'the suite accepts only a loopback host');
-  assert.deepEqual(
-    job.services.postgres.ports,
-    [`127.0.0.1:${adminUrl.port}:5432`],
-    'the service publishes the admin URL port on loopback only'
-  );
-  const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
-  assert.equal(run.if, "startsWith(matrix.suite, 'identity-store-')");
-  assert.equal(run.env.SUITE, '${{ matrix.suite }}');
+  const stepNamed = name => {
+    const step = job.steps.find(candidate => candidate.name === name);
+    assert.ok(step, `missing step ${name}`);
+    return step;
+  };
+  const runsStep = (name, context) => evaluateStepCondition(stepNamed(name).if, context);
+  const bootstrapStep = stepNamed('Create the identity-store admin login');
+  assert.equal(bootstrapStep.run, 'pnpm --filter cloudflare-uts db:up');
+  assert.equal(bootstrapStep.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
+  const oldIdentityStep = stepNamed('Run UTS identity-store tests');
+  assert.equal(oldIdentityStep.env.SUITE, '${{ matrix.suite }}');
   assert.match(
-    run.run,
+    oldIdentityStep.run,
     /SHARD="\$\{SUITE#identity-store-\}"\s+pnpm --filter cloudflare-uts run test:postgres --shard="\$SHARD\/4"/
   );
-  const migrationGate = job.steps.find(
-    step => step.name === 'Exercise the UTS migration gate over local TLS'
+  const warmIdentityStep = stepNamed('Run UTS identity-store tests against private Postgres');
+  assert.equal(warmIdentityStep.env.SUITE, '${{ matrix.suite }}');
+  assert.equal(
+    warmIdentityStep.run,
+    'pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts "$SUITE"'
   );
+  const oldIssuanceStep = stepNamed('Exercise UTS issuance receipts over local HTTP');
+  const warmIssuanceStep = stepNamed('Exercise UTS issuance receipts against private Postgres');
+  assert.equal(
+    warmIssuanceStep.run,
+    'pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts issuance-receipts'
+  );
+  const migrationGate = stepNamed('Exercise the UTS migration gate over local TLS');
   assert.equal(migrationGate.if, "matrix.suite == 'migration-gate'");
-  const issuance = job.steps.find(
-    step => step.name === 'Exercise UTS issuance receipts over local HTTP'
-  );
-  assert.equal(issuance.if, "matrix.suite == 'issuance-receipts'");
   assert.equal(
     migrationGate.env.UTS_PG_CONTAINER,
     '${{ job.services.postgres.id }}',
@@ -3178,10 +3226,391 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
       migrationGateScript.includes('UTS_PG_IMAGE="$image" bash scripts/local-db.sh up'),
     'migration-gate.sh must resolve the CI service container image and forward it to local-db.sh'
   );
+  assert.deepEqual(
+    job.services.postgres.ports,
+    ['127.0.0.1:5432:5432'],
+    'the off-warm service publishes the admin URL port on loopback only'
+  );
   assert.ok(
     ciJobs.test.needs.includes('uts-postgres'),
     'the required test job fails when the suite fails'
   );
+
+  const warmContexts = [
+    utsContext('identity-store-1', 'merge_group', { ref: 'refs/heads/main' }),
+    utsContext('identity-store-1', 'push', { ref: 'refs/heads/main' }),
+    utsContext('identity-store-1', 'pull_request', { headRepo: 'Kilo-Org/cloud' }),
+  ];
+  const warmRunsOn = [
+    utsWarmVars.KWF_WARM_RUNNER_LABEL,
+    utsWarmVars.KWF_WARM_RUNNER_LABEL,
+    utsWarmVars.KWF_PR_WARM_RUNNER_LABEL,
+  ];
+  for (const suite of utsWarmRows) {
+    for (const [index, baseContext] of warmContexts.entries()) {
+      const context = { ...baseContext, matrix: { suite } };
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context),
+        warmRunsOn[index],
+        `${suite} warm runner on ${context.github.event_name}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context),
+        '',
+        `${suite} starts no service container on warm`
+      );
+      assert.equal(runsStep('Create the identity-store admin login', context), false);
+      assert.equal(runsStep('Run UTS identity-store tests', context), false);
+      assert.equal(evaluateTemplate(job.env.UTS_PG_PORT, context), '55432');
+      assert.match(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context),
+        /^postgres:\/\/uts_admin:uts-local-admin@127\.0\.0\.1:55432\/uts$/
+      );
+      assert.equal(evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context), '0');
+      assert.equal(
+        runsStep('Run UTS identity-store tests against private Postgres', context),
+        suite.startsWith('identity-store-')
+      );
+      assert.equal(runsStep('Exercise UTS issuance receipts over local HTTP', context), false);
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts against private Postgres', context),
+        suite === 'issuance-receipts'
+      );
+      assert.equal(runsStep('Exercise the UTS migration gate over local TLS', context), false);
+    }
+  }
+  for (const suite of utsWarmRows) {
+    const contexts = [
+      utsContext(suite, 'pull_request', { headRepo: 'fork/cloud' }),
+      utsContext(suite, 'push', { ref: 'refs/heads/feature' }),
+      utsContext(suite, 'workflow_dispatch'),
+      utsContext(suite, 'merge_group', { repository: 'other/cloud', ref: 'refs/heads/main' }),
+      utsContext(suite, 'pull_request', { vars: { ...utsWarmVars, KWF_PR_WARM_RUNNER_LABEL: '' } }),
+      utsContext(suite, 'merge_group', {
+        ref: 'refs/heads/main',
+        vars: { RUNNER_LARGE_LABEL: utsRunnerFallback, BLACKSMITH_TEST_SELECTION: '1' },
+      }),
+    ];
+    for (const context of contexts) {
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context),
+        utsRunnerFallback,
+        `${suite} off-warm runner on ${context.github.event_name}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context),
+        utsPgImage,
+        `${suite} keeps the pinned service on the off-warm path`
+      );
+      assert.equal(runsStep('Create the identity-store admin login', context), true);
+      assert.equal(
+        runsStep('Run UTS identity-store tests', context),
+        suite.startsWith('identity-store-')
+      );
+      assert.equal(
+        runsStep('Run UTS identity-store tests against private Postgres', context),
+        false
+      );
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts over local HTTP', context),
+        suite === 'issuance-receipts'
+      );
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts against private Postgres', context),
+        false
+      );
+      assert.equal(evaluateTemplate(job.env.UTS_PG_PORT, context), '5432');
+      assert.match(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context),
+        /^postgres:\/\/uts_admin:uts-local-admin@127\.0\.0\.1:5432\/uts$/
+      );
+      assert.equal(
+        evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context),
+        utsWarmVars.BLACKSMITH_TEST_SELECTION
+      );
+    }
+  }
+  for (const [eventName, ref] of [
+    ['merge_group', 'refs/heads/main'],
+    ['push', 'refs/heads/main'],
+    ['pull_request', 'refs/pull/1/merge'],
+  ]) {
+    const context = utsContext('migration-gate', eventName, { ref });
+    assert.equal(
+      evaluateTemplate(job['runs-on'], context),
+      utsRunnerFallback,
+      `migration-gate stays on its runner for ${eventName}`
+    );
+    assert.equal(
+      evaluateTemplate(job.services.postgres.image, context),
+      utsPgImage,
+      `migration-gate keeps its service container for ${eventName}`
+    );
+    assert.equal(runsStep('Create the identity-store admin login', context), true);
+    assert.equal(runsStep('Run UTS identity-store tests', context), false);
+    assert.equal(runsStep('Run UTS identity-store tests against private Postgres', context), false);
+    assert.equal(runsStep('Exercise UTS issuance receipts over local HTTP', context), false);
+    assert.equal(
+      runsStep('Exercise UTS issuance receipts against private Postgres', context),
+      false
+    );
+    assert.equal(runsStep('Exercise the UTS migration gate over local TLS', context), true);
+  }
+  assert.ok(oldIdentityStep.if !== undefined && oldIdentityStep.if.includes('identity-store-'));
+  assert.ok(oldIssuanceStep.if !== undefined && oldIssuanceStep.if.includes('issuance-receipts'));
+  assert.match(oldIssuanceStep.run, /docker exec -i "\$UTS_PG_CONTAINER" psql/);
+});
+
+const pgInt16 = value => {
+  const buffer = Buffer.alloc(2);
+  buffer.writeInt16BE(value, 0);
+  return buffer;
+};
+const pgInt32 = value => {
+  const buffer = Buffer.alloc(4);
+  buffer.writeInt32BE(value, 0);
+  return buffer;
+};
+const pgCString = value => Buffer.from(`${value}\0`, 'utf8');
+const pgMessage = (type, body) =>
+  Buffer.concat([Buffer.from(type, 'ascii'), pgInt32(body.length + 4), body]);
+const pgErrorResponse = (code, message) =>
+  pgMessage(
+    'E',
+    Buffer.concat([
+      Buffer.from('S'),
+      pgCString('FATAL'),
+      Buffer.from('C'),
+      pgCString(code),
+      Buffer.from('M'),
+      pgCString(message),
+      Buffer.from([0]),
+    ])
+  );
+const pgDataRow = values =>
+  pgMessage(
+    'D',
+    Buffer.concat([
+      pgInt16(values.length),
+      ...values.flatMap(value => {
+        if (value === null || value === undefined) return [pgInt32(-1)];
+        const data = Buffer.from(String(value), 'utf8');
+        return [pgInt32(data.length), data];
+      }),
+    ])
+  );
+const parseScramMessage = text =>
+  Object.fromEntries(
+    text.split(',').map(part => {
+      const index = part.indexOf('=');
+      return [part.slice(0, index), part.slice(index + 1)];
+    })
+  );
+
+async function withFakePostgresServer(options, callback) {
+  const {
+    password = 'correct-password',
+    versionNum = '170012',
+    maxConnections = '200',
+    dataDirectory,
+    passwordEncryption = 'scram-sha-256',
+    trust = false,
+    acceptAnyPassword = false,
+  } = options;
+  const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    let buffer = Buffer.alloc(0);
+    let stage = 'startup';
+    let clientFirstBare = '';
+    let serverFirst = '';
+    let serverNonce = '';
+    let salt = randomBytes(16);
+    const write = message => socket.write(message);
+    const writeQueryResult = () => {
+      write(pgDataRow([versionNum, maxConnections, dataDirectory, passwordEncryption]));
+      write(pgMessage('C', pgCString('SELECT 1')));
+      write(pgMessage('Z', Buffer.from('I')));
+    };
+    socket.on('data', chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (stage === 'startup') {
+        if (buffer.length < 4) return;
+        const length = buffer.readInt32BE(0);
+        if (buffer.length < length) return;
+        buffer = buffer.subarray(length);
+        if (trust) {
+          write(pgMessage('R', pgInt32(0)));
+          write(pgMessage('Z', Buffer.from('I')));
+          stage = 'query';
+        } else {
+          stage = 'auth';
+          write(
+            pgMessage(
+              'R',
+              Buffer.concat([pgInt32(10), pgCString('SCRAM-SHA-256'), Buffer.from([0])])
+            )
+          );
+        }
+      }
+      while (stage !== 'startup' && buffer.length >= 5) {
+        const type = String.fromCharCode(buffer[0]);
+        const length = buffer.readInt32BE(1);
+        if (buffer.length < 1 + length) break;
+        const body = buffer.subarray(5, 1 + length);
+        buffer = buffer.subarray(1 + length);
+        if (type === 'X') {
+          socket.end();
+          continue;
+        }
+        if (type === 'Q') {
+          writeQueryResult();
+          continue;
+        }
+        if (type !== 'p') continue;
+        if (stage === 'auth') {
+          const mechanismEnd = body.indexOf(0);
+          const responseLength = body.readInt32BE(mechanismEnd + 1);
+          const response = body
+            .subarray(mechanismEnd + 5, mechanismEnd + 5 + responseLength)
+            .toString('utf8');
+          clientFirstBare = response.slice(3);
+          const clientNonce = parseScramMessage(clientFirstBare).r;
+          serverNonce = `${clientNonce}${randomBytes(9).toString('base64')}`;
+          salt = randomBytes(16);
+          serverFirst = `r=${serverNonce},s=${salt.toString('base64')},i=4096`;
+          write(pgMessage('R', Buffer.concat([pgInt32(11), Buffer.from(serverFirst, 'utf8')])));
+          stage = 'scram-final';
+        } else if (stage === 'scram-final') {
+          const finalMessage = body.toString('utf8');
+          const finalAttributes = parseScramMessage(finalMessage);
+          const salted = pbkdf2Sync(password, salt, 4096, 32, 'sha256');
+          const clientKey = createHmac('sha256', salted).update('Client Key').digest();
+          const storedKey = createHash('sha256').update(clientKey).digest();
+          const finalWithoutProof = `c=biws,r=${serverNonce}`;
+          const authMessage = `${clientFirstBare},${serverFirst},${finalWithoutProof}`;
+          const clientSignature = createHmac('sha256', storedKey).update(authMessage).digest();
+          const proof = Buffer.alloc(clientKey.length);
+          for (let index = 0; index < clientKey.length; index += 1) {
+            proof[index] = clientKey[index] ^ clientSignature[index];
+          }
+          if (!acceptAnyPassword && finalAttributes.p !== proof.toString('base64')) {
+            write(pgErrorResponse('28P01', 'password authentication failed'));
+            socket.end();
+            continue;
+          }
+          if (!acceptAnyPassword) {
+            const serverKey = createHmac('sha256', salted).update('Server Key').digest();
+            const serverSignature = createHmac('sha256', serverKey)
+              .update(authMessage)
+              .digest('base64');
+            write(
+              pgMessage('R', Buffer.concat([pgInt32(12), Buffer.from(`v=${serverSignature}`)]))
+            );
+          }
+          write(pgMessage('R', pgInt32(0)));
+          write(pgMessage('Z', Buffer.from('I')));
+          stage = 'query';
+        }
+      }
+    });
+  });
+  const listening = Promise.withResolvers();
+  server.once('error', listening.reject);
+  server.listen({ host: '127.0.0.1', port: 0 }, listening.resolve);
+  await listening.promise;
+  try {
+    await callback(server.address().port);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    const closed = Promise.withResolvers();
+    server.close(closed.resolve);
+    await closed.promise;
+  }
+}
+
+function privateDirs(t) {
+  const root = mkdtempSync(join(tmpdir(), 'private-postgres-'));
+  chmodSync(root, 0o700);
+  const data = join(root, 'data');
+  mkdirSync(data, { mode: 0o700 });
+  chmodSync(data, 0o700);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, data };
+}
+
+test('the private postgres preflight rejects a wrong version, limit, data directory, trust auth and accepted wrong password', async t => {
+  const { root, data } = privateDirs(t);
+  const dataDirectory = realpathSync(data);
+  const otherRoot = mkdtempSync(join(tmpdir(), 'private-postgres-other-'));
+  chmodSync(otherRoot, 0o700);
+  t.after(() => rmSync(otherRoot, { recursive: true, force: true }));
+  const preflight = port =>
+    preflightPrivatePostgres({ port, password: 'correct-password', rootDir: root, dataDir: data });
+
+  await withFakePostgresServer({ versionNum: '160000', dataDirectory }, async port => {
+    await assert.rejects(
+      preflight(port),
+      /expected PostgreSQL 17\.12\.0-beta\.19 \(server_version_num 170012\), server reported 160000/
+    );
+  });
+  await withFakePostgresServer({ maxConnections: '100', dataDirectory }, async port => {
+    await assert.rejects(preflight(port), /expected max_connections 200, server reported 100/);
+  });
+  await withFakePostgresServer({ dataDirectory: realpathSync(otherRoot) }, async port => {
+    await assert.rejects(preflight(port), /is not the private directory/);
+  });
+  await withFakePostgresServer({ passwordEncryption: 'md5', dataDirectory }, async port => {
+    await assert.rejects(preflight(port), /password_encryption is md5, expected scram-sha-256/);
+  });
+  await withFakePostgresServer({ trust: true, dataDirectory }, async port => {
+    await assert.rejects(preflight(port), /trust authentication/);
+  });
+  await withFakePostgresServer({ acceptAnyPassword: true, dataDirectory }, async port => {
+    await assert.rejects(preflight(port), /wrong password was accepted/);
+  });
+  await withFakePostgresServer({ dataDirectory }, async port => {
+    await preflight(port);
+  });
+});
+
+test('the private postgres archive integrity check rejects a changed expected value', () => {
+  const archive = Buffer.from('pinned archive bytes');
+  const actual = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+  assert.equal(verifyArchiveIntegrity(archive, actual), actual);
+  assert.throws(
+    () => verifyArchiveIntegrity(archive, `${actual.slice(0, -2)}AA`),
+    /archive integrity mismatch/
+  );
+  assert.match(POSTGRES_ARCHIVE_INTEGRITY, /^sha512-[A-Za-z0-9+/]+=*$/);
+  assert.ok(POSTGRES_ARCHIVE_URL.endsWith(`linux-x64-${POSTGRES_VERSION}.tgz`));
+});
+
+test('the private postgres teardown removes the private directory with no postmaster left', async t => {
+  const { root, data } = privateDirs(t);
+  mkdirSync(join(root, 'native', 'bin'), { recursive: true });
+  writeFileSync(join(root, 'marker'), 'temporary');
+  await stopPrivatePostgres({
+    dir: root,
+    dataDir: data,
+    binDir: join(root, 'native', 'bin'),
+    libDir: join(root, 'native', 'lib'),
+    logPath: join(root, 'postgres.log'),
+    port: 55432,
+    user: 'postgres',
+    password: 'unused',
+    binaryEnv: process.env,
+    timings: {
+      fetchMs: 0,
+      extractMs: 0,
+      initdbMs: 0,
+      startMs: 0,
+      readinessMs: 0,
+      preflightMs: 0,
+    },
+  });
+  assert.equal(existsSync(root), false, 'teardown removes the private directory');
 });
 
 test('the STS db-lease job runs psql through the already-pulled Postgres image', () => {

@@ -3149,11 +3149,14 @@ pnpm db:down
 changes cluster-wide roles and drops databases, so it refuses any host other than 127.0.0.1,
 localhost and ::1.
 
-In CI, the `test (cloudflare-uts)` job runs `pnpm test`, and the `uts-postgres` job runs
-`pnpm test:postgres` against a `postgres:17.12` service container. That job runs `pnpm db:up`
-with `UTS_PG_CONTAINER` set to the service container, so the container gets the same admin login
-and `uts` database as the local one, and it sets `UTS_TEST_ADMIN_URL` to the container's loopback
-port.
+In CI, the `test (cloudflare-uts)` job runs `pnpm test`. For the `uts-postgres` job, the four
+identity-store shards and issuance receipts run on trusted merge-group, main push and same-repo
+pull-request events on the warm pool: `services/uts/scripts/ci-postgres.ts` starts a job-private
+PostgreSQL 17.12 from the pinned, integrity-checked archive in `scripts/ci/private-postgres.mjs`
+on `127.0.0.1:55432`, bootstraps the same non-superuser admin login and `uts` database with the
+`pg` client, and runs the suite. Everywhere else, and for `migration-gate`, the job keeps its
+runner and `postgres:17.12` service container: it runs `pnpm db:up` with `UTS_PG_CONTAINER` set to
+the service container and sets `UTS_TEST_ADMIN_URL` to the container's loopback port.
 
 ### Migrations
 

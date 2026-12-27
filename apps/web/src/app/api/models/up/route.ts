@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
-import { MODELS_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
+import { MODELS_HEALTH_OUTCOME_HEADER, O11Y_API_METRICS_DATASET } from '@kilocode/sts-contracts';
 import { API_METRICS_BLOB_COLUMNS } from '@kilocode/app-shared/observability';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
@@ -84,7 +84,7 @@ function buildHealthQuery(anchorMs: number, modelIds: readonly string[]): string
         if(timestamp >= ${previousStart}, 'previous', 'baseline')) AS bucket,
       SUM(_sample_interval) AS requests,
       count(DISTINCT ${API_METRICS_BLOB_COLUMNS.kiloUserId}) AS unique_users
-    FROM o11y_api_metrics
+    FROM ${O11Y_API_METRICS_DATASET}
     WHERE timestamp >= ${baselineStart}
       AND timestamp <= ${end}
       AND ${API_METRICS_BLOB_COLUMNS.isError} = '0'

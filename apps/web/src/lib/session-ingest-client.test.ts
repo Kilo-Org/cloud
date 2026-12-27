@@ -158,6 +158,62 @@ describe('fetchSessionSnapshot', () => {
     await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual(snapshot);
   });
 
+  it('accepts stored parts missing an id while preserving other fields', async () => {
+    const snapshot = {
+      info: { id: 'ses_abc123' },
+      messages: [
+        {
+          info: { id: 'msg_0', role: 'assistant' },
+          parts: [
+            { type: 'text', text: 'hello', extra: 'kept' },
+            { id: 'part_with_id', type: 'text', text: 'world' },
+          ],
+        },
+      ],
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(snapshot),
+    });
+
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual(snapshot);
+  });
+
+  it('rejects non-string part ids and missing message ids', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          info: {},
+          messages: [
+            {
+              info: { id: 'msg_0' },
+              parts: [{ id: 42, type: 'text', text: 'bad id' }],
+            },
+          ],
+        }),
+    });
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).rejects.toThrow();
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          info: {},
+          messages: [
+            {
+              info: {},
+              parts: [{ type: 'text', text: 'missing message id' }],
+            },
+          ],
+        }),
+    });
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).rejects.toThrow();
+  });
+
   it('reads malformed optional message and part metadata as absent', async () => {
     const snapshot = {
       info: {},

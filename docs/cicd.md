@@ -107,9 +107,12 @@ starts web tests only when the path filter or the affected-workspace detector
 selects `web`. The gap is real for `services/auto-routing`, `services/event-service`,
 `services/kilo-chat`, `services/kilo-mcp`, `services/kiloclaw`,
 `services/notifications`, `services/session-sync` and
-`services/webhook-agent-ingest` (their non-test source changes start no web run),
-while the detector selects `web` for `services/ai-attribution` and
-`services/session-ingest` sources and most of `services/cloud-agent-next`. The
+`services/webhook-agent-ingest` (their non-test source changes start no web run).
+The gate filter itself lists `services/session-ingest/**`; the detector selects
+`web` for `services/ai-attribution` sources and for most, not all, of the
+`services/cloud-agent-next` sources, so the rest of those belong to the same gap.
+The wiring filter lists `apps/web/jest.config.ts`, so a change to the Jest
+configuration alone runs the list test. The
 list test covers the `dependencies['**']` list of `apps/web/jest.config.ts`,
 every positive `testMatch` entry that points outside `apps/web`, and every `**/`
 pattern under every `roots` directory outside `apps/web` for its direct

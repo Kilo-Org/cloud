@@ -625,6 +625,20 @@ test('every positive Jest testMatch entry has a checked form', () => {
   }
 });
 
+test('a change to the web Jest config alone runs the wiring suites that hold these guards', () => {
+  for (const eventName of ['pull_request', 'merge_group', 'push']) {
+    assert.equal(
+      evaluateFilters({
+        changedFiles: ['apps/web/jest.config.ts'],
+        baseValid: true,
+        eventName,
+      }).wiring,
+      'true',
+      eventName
+    );
+  }
+});
+
 test('browser ACL and firewall rule filters match their inputs and not docs', () => {
   const cases = [
     [

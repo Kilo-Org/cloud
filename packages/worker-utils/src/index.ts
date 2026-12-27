@@ -431,3 +431,4 @@ export {
 export type { FeatureValue } from '@kilocode/app-shared/platforms';
 
 export { KILO_WEB_ORIGIN } from '@kilocode/app-shared/universal-links';
+export * from './user-data-export-transcript-contract.js';

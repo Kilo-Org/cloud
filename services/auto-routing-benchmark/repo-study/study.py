@@ -25,6 +25,7 @@ os.environ["MSWEA_SILENT_STARTUP"] = "1"
 
 HERE = Path(__file__).resolve().parent
 RUNTIME_MODULES = ("study.py", "text_tariffs.py", "modern_panel.py", "modern_eval.py", "census_panel.py", "census.py")
+FORBIDDEN_IMAGE_FILENAMES = frozenset({"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"})
 CONTAINER_MEMORY_BYTES = 6 * 1024 ** 3
 CONTAINER_CPUS = 2
 CONTAINER_ISOLATION = {
@@ -663,11 +664,10 @@ def audit_images(out):
     for task in private:
         record = load(out / "images" / f"{task['instance_id']}.json")
         container = client.containers.create(image=record["id"], command="sleep 1800", **container_create_kwargs())
-        needles = [task["patch"], task["test_patch"], task["FAIL_TO_PASS"]]
+        needles = {"needles": [task["patch"], task["test_patch"], task["FAIL_TO_PASS"]], "forbidden": sorted(FORBIDDEN_IMAGE_FILENAMES)}
         script = """import json,os,pathlib
-needles = [s.encode() for s in json.loads(NEEDLES) if isinstance(s,str) and len(s)>16]
-hits=[]
-scanned=0
+config=json.loads(NEEDLES);needles=[s.encode() for s in config['needles'] if isinstance(s,str) and len(s)>16];forbidden=set(config['forbidden'])
+hits=[];scanned=0
 for root,dirs,files in os.walk('/'):
     if root=='/':
         dirs[:]=[d for d in dirs if d not in {'proc','sys','dev','testbed'}]
@@ -678,7 +678,7 @@ for root,dirs,files in os.walk('/'):
                 continue
             data=path.read_bytes()
             scanned+=1
-            if any(needle in data for needle in needles) or name in {'test.patch','gold.patch','eval.sh','.git-credentials','.netrc','id_rsa','id_ed25519'}:
+            if any(needle in data for needle in needles) or name in forbidden:
                 hits.append(str(path))
         except (PermissionError,OSError):
             continue

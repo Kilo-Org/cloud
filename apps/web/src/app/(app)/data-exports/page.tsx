@@ -18,7 +18,7 @@ export default async function DataExportsPage() {
       }
     >
       {exportUIEnabled && <DataExportsClient />}
-      <RequestDataDeletionCard />
+      <RequestDataDeletionCard exportUIEnabled={exportUIEnabled} />
     </PageLayout>
   );
 }

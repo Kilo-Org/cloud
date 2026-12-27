@@ -585,9 +585,17 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           ...(decision.kid !== undefined && { kid: decision.kid }),
         });
         if (isInteractiveUserUtsGrant(decision.claims) && amrSatisfiesSso(decision.claims.amr)) {
+          const ssoOrganizationId =
+            decision.claims.sso_org === undefined
+              ? undefined
+              : ssoOrganizationIdSchema.safeParse(decision.claims.sso_org);
+          if (ssoOrganizationId !== undefined && !ssoOrganizationId.success) {
+            return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+              'cache-control': 'no-store',
+            });
+          }
           c.set('grantSsoAuthenticated', true);
-          const ssoOrganizationId = ssoOrganizationIdSchema.safeParse(decision.claims.sso_org);
-          if (ssoOrganizationId.success) {
+          if (ssoOrganizationId?.success) {
             c.set('grantSsoOrganizationId', ssoOrganizationId.data);
           }
         }

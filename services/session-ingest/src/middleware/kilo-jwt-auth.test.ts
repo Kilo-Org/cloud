@@ -1063,6 +1063,23 @@ describe('kiloJwtAuthMiddleware', () => {
     const withoutSsoBody = (await withoutSso.json()) as Record<string, unknown>;
     expect(withoutSsoBody).not.toHaveProperty('grantSsoAuthenticated');
     expect(withoutSsoBody).not.toHaveProperty('grantSsoOrganizationId');
+
+    const legacyAmr = await request(await fixture.mint({ ...baseClaims, amr: ['sso'] }), {
+      env,
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
+    expect(legacyAmr.status).toBe(200);
+    const legacyAmrBody = (await legacyAmr.json()) as Record<string, unknown>;
+    expect(legacyAmrBody).toMatchObject({ grantSsoAuthenticated: true });
+    expect(legacyAmrBody).not.toHaveProperty('grantSsoOrganizationId');
+
+    const malformedOrg = await request(
+      await fixture.mint({ ...baseClaims, amr: ['sso'], sso_org: ' org_workos_match ' }),
+      { env, path: '/api/user/web-ticket', method: 'POST' }
+    ).response;
+    expect(malformedOrg.status).toBe(401);
+    expect(malformedOrg.headers.get('cache-control')).toBe('no-store');
   });
 
   it('records relay grant SSO sibling claims on an internal-service mint credential', async () => {

@@ -14,6 +14,7 @@ import {
   type OrganizationUserLimitType,
 } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
+import { organizationRootIdSql } from '@kilocode/db/organization-entitlement';
 import {
   ORGANIZATION_TRIAL_DURATION_DAYS,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
@@ -148,7 +149,7 @@ const organizationFamily = sql`(
   from organizations root
   join organizations member
     on member.id = root.id or member.parent_organization_id = root.id
-  where root.id = coalesce(${organizations.parent_organization_id}, ${organizations.id})
+  where root.id = ${organizationRootIdSql()}
   group by root.id
 ) as organization_family`;
 

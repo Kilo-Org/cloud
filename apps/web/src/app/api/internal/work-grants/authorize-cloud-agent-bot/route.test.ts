@@ -355,6 +355,15 @@ it('refuses an installation that no longer owns the live grant', async () => {
   }
 });
 
+it('refuses an eligible model that requires a billing reconnect', async () => {
+  jest.mocked(computeCloudAgentNextBalanceCheckEligibility).mockResolvedValueOnce({
+    isFree: true,
+    hasUserByokAvailable: false,
+    reconnectRequired: 'claude_billing',
+  });
+  expect(await check()).toBe(403);
+});
+
 it('refuses an organization-blocked model even when the model is free', async () => {
   await db
     .update(platform_integrations)

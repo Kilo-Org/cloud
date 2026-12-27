@@ -120,7 +120,6 @@ beforeAll(async () => {
   await assertMigrationSeededAuditRunway(ledger);
   now = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
   OLD_PARTITION = partitionFor(-9);
-  TODAY_PARTITION = partitionFor(0);
   // Create the coming partitions the way the cron does, so maintenance reaches the old ones.
   let created = true;
   while (created) {
@@ -168,6 +167,22 @@ beforeAll(async () => {
       [event.type, event, from, to]
     )
   );
+  const seeded = await owner.query<{ partition: string; rows: number }>(
+    `SELECT partition.relname AS partition, count(*)::int AS rows
+     FROM uts.audit_events AS event
+     JOIN pg_class AS partition ON partition.oid = event.tableoid
+     WHERE event.created_at >= $1::timestamptz
+     GROUP BY partition.relname
+     ORDER BY partition.relname`,
+    [now]
+  );
+  const [only] = seeded.rows;
+  if (only === undefined || seeded.rows.length !== 1 || only.rows !== NEW_ROWS) {
+    throw new Error(
+      `the ${NEW_ROWS} new audit rows must fall in one partition, got ${JSON.stringify(seeded.rows)}`
+    );
+  }
+  TODAY_PARTITION = only.partition;
   await owner.query(`ANALYZE uts.${TODAY_PARTITION}`);
 }, 180_000);
 afterAll(() => db.drop());

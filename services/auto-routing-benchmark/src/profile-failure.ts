@@ -8,6 +8,7 @@ import {
 import { sql, type SQL } from 'drizzle-orm';
 import { stripVTControlCharacters } from 'node:util';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
+import { TRANSIENT_PROVIDER_DIAGNOSTIC } from './provider-diagnostics';
 
 export type ProfileFailure = { failureClass: BenchmarkProfileFailureClass; reason: string };
 export type BenchmarkLaneFailureClass = BenchmarkProfileFailureClass | 'server_misconfigured';
@@ -383,8 +384,10 @@ export const UNSUPPORTED_REJECTION_SHARE = 0.95;
  * rejection: content filters, throttles, provider 5xx, empty output, timeouts, dropped
  * connections. Matched against the raw error, before numbers are normalized away.
  */
-const NOT_A_REJECTION =
-  /content filter|too many requests|rate.?limit|throttl|\b429\b|\b(?:HTTP|status|code)\s*:?\s*5\d\d\b|internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|no output|time ?out|timed out|connection lost|try again|overloaded/i;
+const NOT_A_REJECTION = new RegExp(
+  `${TRANSIENT_PROVIDER_DIAGNOSTIC.source}|content filter|no output|time ?out|timed out|connection lost|try again`,
+  'i'
+);
 
 /**
  * An entry whose cases nearly all failed with the same provider rejection (tool use

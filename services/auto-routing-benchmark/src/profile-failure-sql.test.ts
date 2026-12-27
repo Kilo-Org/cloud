@@ -983,7 +983,9 @@ describe('a throttled or failing provider is never unsupported', () => {
     'Error: Too Many Requests',
     'Error: Upstream error: HTTP 503 Service Unavailable',
     'Error: Provider returned error status: 502',
+    'Error: Provider returned code 503',
     'Error: Internal Server Error',
+    'Error: Upstream provider overloaded, retry later',
   ])('%s', error => {
     const failing = Array.from({ length: 100 }, () => ({ error, timed_out: 0 }));
     expect(unsupportedRejection(failing)).toBeNull();

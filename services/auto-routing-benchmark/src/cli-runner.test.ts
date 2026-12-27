@@ -22,8 +22,10 @@ import {
   encodeContainerScopeHeader,
   encodePaidGenerationHeader,
   fetchProbeThroughRunner,
+  hasThrottleDiagnostic,
   isCatalogLoadFailureResult,
   isExactModelUnavailableResult,
+  isUnbilledTransientProviderResult,
   isUnsupportedModelResult,
   recordedCaseError,
   parseContainerRunResponse,
@@ -1248,6 +1250,63 @@ describe('trusted case stop', () => {
     expect(failure).toBeInstanceOf(BenchmarkCaseCancelledError);
     if (!(failure instanceof BenchmarkCaseCancelledError)) throw new Error('wrong error');
     expect(failure.stop).toEqual({ reason: 'paused', status: 409 });
+  });
+});
+
+describe('transient provider diagnostics', () => {
+  const unbilled = (stderrTail: string) => ({
+    text: '',
+    stderrTail,
+    costUsd: 0,
+    exitCode: 1,
+    lastEventTypes: ['error'],
+    timedOut: false,
+  });
+
+  it.each([
+    'Error: Too Many Requests',
+    'Error: rate limited by provider',
+    'Error: 429 Too Many Requests',
+    'Error: request throttled',
+  ])('classifies %s as a throttle', stderrTail => {
+    expect(hasThrottleDiagnostic({ stderrTail })).toBe(true);
+    expect(isUnbilledTransientProviderResult(unbilled(stderrTail))).toBe(true);
+  });
+
+  it.each([
+    'Error: upstream overloaded',
+    'Error: provider returned status: 502',
+    'Error: provider code 503',
+    'Error: HTTP 504',
+    'Error: Internal Server Error',
+    'Error: service unavailable',
+  ])('classifies %s as a provider outage', stderrTail => {
+    expect(isUnbilledTransientProviderResult(unbilled(stderrTail))).toBe(true);
+  });
+
+  it('keeps billed, timed-out, non-empty and non-diagnostic results non-transient', () => {
+    const diagnostic = 'Error: Too Many Requests';
+    expect(isUnbilledTransientProviderResult({ ...unbilled(diagnostic), costUsd: 0.001 })).toBe(
+      false
+    );
+    expect(isUnbilledTransientProviderResult({ ...unbilled(diagnostic), timedOut: true })).toBe(
+      false
+    );
+    expect(
+      isUnbilledTransientProviderResult({
+        text: 'partial answer',
+        stderrTail: diagnostic,
+        costUsd: 0,
+        exitCode: 0,
+        lastEventTypes: ['text'],
+        timedOut: false,
+      })
+    ).toBe(false);
+    expect(
+      isUnbilledTransientProviderResult(
+        unbilled("Error: This model doesn't support tool use in streaming mode")
+      )
+    ).toBe(false);
   });
 });
 

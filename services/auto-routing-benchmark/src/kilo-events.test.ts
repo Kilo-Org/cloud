@@ -165,4 +165,11 @@ describe('parseKiloRunEvents', () => {
     expect(result.hasThrottleError).toBe(true);
     expect(result.notFoundModels).toEqual(['kilo/other/model', 'kilo/candidate/model']);
   });
+
+  it('recognizes a too many requests error event as a throttle', () => {
+    const result = parseKiloRunEvents([
+      JSON.stringify({ type: 'error', error: { data: { message: 'Too Many Requests' } } }),
+    ]);
+    expect(result.hasThrottleError).toBe(true);
+  });
 });

@@ -1,4 +1,7 @@
 import * as z from 'zod';
+import { THROTTLE_DIAGNOSTIC } from './provider-diagnostics';
+
+export { THROTTLE_DIAGNOSTIC };
 
 /**
  * What the measured turn did with tools. Only events of the run itself count: a continuation
@@ -33,8 +36,6 @@ export type ParsedKiloRun = {
   /** Ordered `providerID/modelID` identities from `ProviderModelNotFoundError` events. */
   notFoundModels: string[];
 };
-
-export const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl)/i;
 
 type LooseEvent = {
   type?: unknown;

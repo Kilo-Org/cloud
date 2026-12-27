@@ -2684,6 +2684,12 @@ export const kilo_pass_store_events = pgTable(
       table.provider_subscription_id
     ),
     index('IDX_kilo_pass_store_events_app_account_token').on(table.app_account_token),
+    index('IDX_kilo_pass_store_events_provider_transaction')
+      .on(table.payment_provider, table.provider_transaction_id)
+      .concurrently()
+      .where(
+        sql`${table.provider_transaction_id} IS NOT NULL AND ${table.processed_at} IS NOT NULL`
+      ),
     enumCheck(
       'kilo_pass_store_events_payment_provider_check',
       table.payment_provider,

@@ -16,6 +16,7 @@ import {
   signerOfTokenKid as canonicalSignerOfTokenKid,
   StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  PAGES_DEPLOYMENTS,
   SESSION_SYNC_PRODUCTION_ORIGIN,
   StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
@@ -102,6 +103,8 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  PAGES_DEV_TOOLS_USE_SCOPE,
+  PAGES_TOOLS_USE_SCOPE,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
   utsGrantScopesForAudience,
@@ -638,6 +641,13 @@ describe('the canonical service audiences', () => {
     expect(KILO_GATEWAY_AUDIENCE).toBe('kilo-gateway');
     expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe(CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE);
     expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe('cloud-agent-next');
+  });
+
+  it('derives the Pages UTS scopes from the canonical Pages deployment registry', () => {
+    expect(PAGES_TOOLS_USE_SCOPE).toBe(PAGES_DEPLOYMENTS.pages.utsScope);
+    expect(PAGES_DEV_TOOLS_USE_SCOPE).toBe(PAGES_DEPLOYMENTS['pages-dev'].utsScope);
+    expect(PAGES_TOOLS_USE_SCOPE).toBe('pages:tools.use');
+    expect(PAGES_DEV_TOOLS_USE_SCOPE).toBe('pages-dev:tools.use');
   });
 });
 

@@ -13,6 +13,8 @@ import {
 } from './internal-read-proxy';
 import {
   AI_ATTRIBUTION_AUDIENCE,
+  PAGES_AUDIENCE,
+  PAGES_DEV_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_SCOPES,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
@@ -609,6 +611,35 @@ export const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io'
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
 export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
+export const PAGES_PRODUCTION_ORIGIN = 'https://pages.kiloapps.io';
+export const PAGES_DEV_PRODUCTION_ORIGIN = 'https://pages-dev.kiloapps.io';
+
+/** One Pages deployment's canonical audience, public origin, workload identity and UTS scope. */
+export type PagesDeployment = {
+  readonly audience: string;
+  readonly origin: string;
+  readonly workload: string;
+  readonly utsScope: string;
+};
+
+/**
+ * The Pages deployments that may sign people in with their Kilo session, keyed by audience. Each
+ * deployment's public origin, STS workload identity and UTS scope live here once.
+ */
+export const PAGES_DEPLOYMENTS = {
+  [PAGES_AUDIENCE]: {
+    audience: PAGES_AUDIENCE,
+    origin: PAGES_PRODUCTION_ORIGIN,
+    workload: PAGES_AUDIENCE,
+    utsScope: `${PAGES_AUDIENCE}:tools.use`,
+  },
+  [PAGES_DEV_AUDIENCE]: {
+    audience: PAGES_DEV_AUDIENCE,
+    origin: PAGES_DEV_PRODUCTION_ORIGIN,
+    workload: PAGES_DEV_AUDIENCE,
+    utsScope: `${PAGES_DEV_AUDIENCE}:tools.use`,
+  },
+} as const satisfies Readonly<Record<string, PagesDeployment>>;
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes. The Cloud Agent
@@ -960,14 +991,15 @@ export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
 export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
 
 /**
- * The pages-dev Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
- * scoped token instead of the shared deployment secret. Only the `pages-dev` workload may send it.
+ * The Pages Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
+ * scoped token instead of the shared deployment secret. Only the `pages` and `pages-dev`
+ * workloads may send it.
  */
 export const STS_WEB_PAGES_AUTH_EXCHANGE = stsScope('web', 'pages-auth.exchange');
 
 /**
  * The same Worker searches or resolves one organization member at
- * `/api/pages-auth/organization-members`. Only `pages-dev` may send it.
+ * `/api/pages-auth/organization-members`. Only the `pages` and `pages-dev` workloads may send it.
  */
 export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = stsScope(
   'web',

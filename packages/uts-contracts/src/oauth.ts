@@ -2,6 +2,7 @@ import {
   CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  PAGES_DEPLOYMENTS,
   SESSION_SYNC_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_AUDIENCE,
 } from '@kilocode/sts-contracts';
@@ -153,8 +154,9 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     [GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
-    'https://pages.kiloapps.io': 'pages',
-    'https://pages-dev.kiloapps.io': 'pages-dev',
+    ...Object.fromEntries(
+      Object.values(PAGES_DEPLOYMENTS).map(deployment => [deployment.origin, deployment.audience])
+    ),
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
     'https://sts.kilo-sts.dev': 'sts',
     'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,

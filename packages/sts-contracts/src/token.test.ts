@@ -93,10 +93,14 @@ import {
   STS_WEB_USER_DATA_EXPORT_READY,
   USAGE_INGEST_PRODUCTION_ORIGIN,
   SESSION_SYNC_PRODUCTION_ORIGIN,
+  PAGES_DEPLOYMENTS,
+  PAGES_DEV_PRODUCTION_ORIGIN,
+  PAGES_PRODUCTION_ORIGIN,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
 } from './scopes';
+import { PAGES_AUDIENCE, PAGES_DEV_AUDIENCE } from './service-names';
 import { StsEnvironmentSchema } from './bundle';
 import {
   AccessTokenClaimsSchema,
@@ -1092,5 +1096,24 @@ describe('production origins', () => {
     expect(origin.protocol).toBe('https:');
     expect(origin.origin).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
     expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+  });
+
+  it('defines every Pages deployment once in the canonical registry', () => {
+    expect(PAGES_DEPLOYMENTS).toEqual({
+      [PAGES_AUDIENCE]: {
+        audience: PAGES_AUDIENCE,
+        origin: PAGES_PRODUCTION_ORIGIN,
+        workload: PAGES_AUDIENCE,
+        utsScope: 'pages:tools.use',
+      },
+      [PAGES_DEV_AUDIENCE]: {
+        audience: PAGES_DEV_AUDIENCE,
+        origin: PAGES_DEV_PRODUCTION_ORIGIN,
+        workload: PAGES_DEV_AUDIENCE,
+        utsScope: 'pages-dev:tools.use',
+      },
+    });
+    expect(PAGES_PRODUCTION_ORIGIN).toBe('https://pages.kiloapps.io');
+    expect(PAGES_DEV_PRODUCTION_ORIGIN).toBe('https://pages-dev.kiloapps.io');
   });
 });

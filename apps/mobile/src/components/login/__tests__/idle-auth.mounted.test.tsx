@@ -508,24 +508,21 @@ describe('IdleAuth text action affordance', () => {
     providers.googleConfigured = false;
   });
 
-  it('draws "More sign-in options" as a bordered Focus surface disclosure with a direction-aware chevron', async () => {
+  it('draws "More sign-in options" as a borderless disclosure with a direction-aware chevron', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const more = findButton(renderer.root, 'More sign-in options');
 
-    // The bordered Focus surface and chevron give the disclosure a tappable
-    // affordance without an underline that clips Arabic diacritics, while the
-    // secondary ink keeps it behind the primary Continue action. Button's
-    // default size supplies the 44px minimum height.
+    // The borderless transparent surface and chevron give the disclosure a
+    // tappable affordance without an underline that clips Arabic diacritics,
+    // while the secondary ink keeps it behind the primary Continue action and
+    // distinct from the bordered provider rows. Button's default size supplies
+    // the 44px minimum height.
     expect(more.props.variant).toBe('ghost');
-    expect(String(more.props.className).split(/\s+/)).toEqual(
-      expect.arrayContaining([
-        'border',
-        'border-neutral-300',
-        'dark:border-neutral-700',
-        'bg-transparent',
-        'active:opacity-80',
-      ])
-    );
+    const moreClasses = String(more.props.className).split(/\s+/);
+    expect(moreClasses).toEqual(expect.arrayContaining(['bg-transparent', 'active:opacity-80']));
+    expect(moreClasses).not.toContain('border');
+    expect(moreClasses).not.toContain('border-neutral-300');
+    expect(moreClasses).not.toContain('dark:border-neutral-700');
     expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
     expect(String(more.props.className).split(/\s+/)).toContain('mt-2');
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
@@ -1849,16 +1846,12 @@ describe('IdleAuth sign-in hierarchy', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
 
     const more = findButton(renderer.root, 'More sign-in options');
-    expect(String(more.props.className).split(/\s+/)).toEqual(
-      expect.arrayContaining([
-        'border',
-        'border-neutral-300',
-        'dark:border-neutral-700',
-        'bg-transparent',
-        'mt-1',
-      ])
-    );
-    expect(String(more.props.className).split(/\s+/)).not.toContain('mt-2');
+    const moreClasses = String(more.props.className).split(/\s+/);
+    expect(moreClasses).toEqual(expect.arrayContaining(['bg-transparent', 'mt-1']));
+    expect(moreClasses).not.toContain('border');
+    expect(moreClasses).not.toContain('border-neutral-300');
+    expect(moreClasses).not.toContain('dark:border-neutral-700');
+    expect(moreClasses).not.toContain('mt-2');
     expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
     expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);
 

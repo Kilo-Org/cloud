@@ -469,6 +469,7 @@ export async function manageAccountCredential(
       await boundedJson(request.body, CREATE_BODY_BYTES)
     );
     if (!input.success) return credentialError(400, 'invalid_credential');
+    const requestedOrg = input.data.org?.toLowerCase();
     const rawScopes =
       input.data.scopes !== undefined
         ? input.data.scopes
@@ -483,22 +484,19 @@ export async function manageAccountCredential(
     ) {
       return credentialError(403, 'credential_access_denied');
     }
-    if (input.data.org !== undefined) {
+    if (requestedOrg !== undefined) {
       if (target.kind !== 'pat') {
         return credentialError(403, 'credential_access_denied');
       }
       if (hasSandboxScope) {
         const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
-        if (!sandboxV1AllowlistAdmits(allowlist, session.userId, input.data.org)) {
+        if (!sandboxV1AllowlistAdmits(allowlist, session.userId, requestedOrg)) {
           return credentialError(403, 'credential_access_denied');
         }
       }
-      const rows = await loadEffectiveMembershipRowsWithOrganization(
-        session.userId,
-        input.data.org
-      );
+      const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, requestedOrg);
       if (rows.length === 0) return credentialError(403, 'credential_access_denied');
-      expectedOrg = input.data.org;
+      expectedOrg = requestedOrg;
     } else if (target.kind === 'pat' && hasSandboxScope && !sandboxV1Enabled(session.userId)) {
       console.error(
         JSON.stringify({
@@ -508,13 +506,14 @@ export async function manageAccountCredential(
       );
       return credentialError(403, 'credential_access_denied');
     }
-    const { scope: _s, scopes: _ss, ...baseInput } = input.data;
+    const { scope: _s, scopes: _ss, org: _org, ...baseInput } = input.data;
+    const orgField = requestedOrg === undefined ? {} : { org: requestedOrg };
     const payload =
       target.kind === 'pat'
         ? expectedScopes.length === 1
-          ? { ...baseInput, scope: expectedScopes[0] }
-          : { ...baseInput, scopes: expectedScopes }
-        : { ...baseInput, scope: expectedScopes[0] };
+          ? { ...baseInput, ...orgField, scope: expectedScopes[0] }
+          : { ...baseInput, ...orgField, scopes: expectedScopes }
+        : { ...baseInput, ...orgField, scope: expectedScopes[0] };
     const schema =
       target.kind === 'pat'
         ? CreatePatRequestSchema

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import {
@@ -107,8 +108,8 @@ describe('sql-sanitize', () => {
       const preview = redactSqlPreview(sql);
       return { elapsed: performance.now() - started, preview };
     };
-    const smallParens = parenSql(1_000);
-    const largeParens = parenSql(8_000);
+    const smallParens = parenSql(2_000);
+    const largeParens = parenSql(16_000);
     measureParens(smallParens);
     measureParens(largeParens);
     let parenBaseline = Number.POSITIVE_INFINITY;
@@ -116,15 +117,18 @@ describe('sql-sanitize', () => {
     for (let attempt = 0; attempt < 12; attempt += 1) {
       parenBaseline = Math.min(parenBaseline, measureParens(smallParens).elapsed);
       parenScaled = Math.min(parenScaled, measureParens(largeParens).elapsed);
+      await setImmediate();
     }
     // Linear tokenization/relation extraction grows 8x for an 8x input; a rescan per paren
     // grows ~64x.
     const parenBound = parenBaseline * 24;
-    const parenRatio =
-      parenBaseline > 0 ? parenScaled / parenBaseline : Number.POSITIVE_INFINITY;
+    const parenRatio = parenBaseline > 0 ? parenScaled / parenBaseline : Number.POSITIVE_INFINITY;
     console.info(
       `growth sql-preview-nested-parens: small=${parenBaseline.toFixed(3)} large=${parenScaled.toFixed(3)} ratio=${parenRatio.toFixed(3)} bound=${parenBound.toFixed(3)}`
     );
+    if (parenBaseline < 0.5) {
+      throw new Error('baseline too small to compare: raise the input sizes');
+    }
     expect(parenScaled).toBeLessThan(parenBound);
     const nestedPreview = measureParens(largeParens).preview;
     expect(nestedPreview).not.toContain('nested_target');

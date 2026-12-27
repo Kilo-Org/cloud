@@ -763,18 +763,20 @@ describe('Sentry internal read proxy', () => {
     expect(unterminated).toBe('keep [secret]');
   });
 
-  it('scans an unterminated quoted array in linear time', { timeout: 10_000 }, async () => {
-    const message = (pairs: number) => `"cookie":[${'"a'.repeat(pairs)}`;
-    // Workerd updates its clock after yielding, so every sample yields once before reading it.
-    const measureOnce = async (pairs: number) => {
-      const input = message(pairs);
+  it('scans an unterminated quoted array in linear time', { timeout: 15_000 }, async () => {
+    type QuotedArrayInput = { pairs: number; tail: number };
+    const message = (input: QuotedArrayInput) =>
+      `"cookie":[${'"a'.repeat(input.pairs)}${'x'.repeat(input.tail)}`;
+    // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
+    const measureOnce = async (input: QuotedArrayInput) => {
+      const text = message(input);
       const started = performance.now();
-      Event.parse({ eventID: EVENT_ID, message: input });
-      await scheduler.wait(0);
+      Event.parse({ eventID: EVENT_ID, message: text });
+      await scheduler.wait(1);
       return performance.now() - started;
     };
-    const small = 3_000;
-    const large = 24_000;
+    const small = { pairs: 200, tail: 125_000 };
+    const large = { pairs: 1_600, tail: 1_000_000 };
     await measureOnce(small);
     await measureOnce(large);
     let baseline = Number.POSITIVE_INFINITY;
@@ -789,6 +791,7 @@ describe('Sentry internal read proxy', () => {
     console.info(
       `growth sentry-quoted-array: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
     );
+    if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
     expect(scaled).toBeLessThan(bound);
     expect(Event.parse({ eventID: EVENT_ID, message: message(small) }).message).toBe(
       '"[redacted-header]":"[secret]"'

@@ -227,6 +227,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       console.info(
         `growth sql-preview-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
+      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       expect(measureOnce(large).preview.length).toBeGreaterThan(0);
     }

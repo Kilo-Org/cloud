@@ -515,8 +515,8 @@ describe('Pylon HTML-to-text projection', () => {
       const started = performance.now();
       for (const input of inputs.html) htmlToText(input);
       scrubPylonText(inputs.scrub);
-      // Workerd updates its clock after yielding.
-      await scheduler.wait(0);
+      // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
+      await scheduler.wait(1);
       return performance.now() - started;
     };
     const small = makeInputs(1);
@@ -535,6 +535,7 @@ describe('Pylon HTML-to-text projection', () => {
     console.info(
       `growth pylon-html-tag-entity: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
     );
+    if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
     expect(scaled).toBeLessThan(bound);
   });
 });

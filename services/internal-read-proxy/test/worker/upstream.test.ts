@@ -664,7 +664,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads',
-    { timeout: 10_000 },
+    { timeout: 15_000 },
     async () => {
       const adversarialInputs = (scale: number) => [
         'eyJ'.repeat(25_000 * scale),
@@ -676,8 +676,8 @@ describe('redactSensitive', () => {
       const measureOnce = async (inputs: string[]) => {
         const started = performance.now();
         for (const input of inputs) redactSensitive(input);
-        // Workerd updates its clock after yielding.
-        await scheduler.wait(0);
+        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
+        await scheduler.wait(1);
         return performance.now() - started;
       };
       const small = adversarialInputs(1);
@@ -698,6 +698,7 @@ describe('redactSensitive', () => {
       console.info(
         `growth upstream-jwt-hyphen-runs: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
+      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
       expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
@@ -729,21 +730,21 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs',
-    { timeout: 10_000 },
+    { timeout: 15_000 },
     async () => {
       type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
       const makeInputs = (scale: number): RedactionInputs => ({
-        bareKey: `${'a-'.repeat(500 * scale)}: value token: x`,
-        quotedEmail: `"${'\\\\"'.repeat(10_000 * scale)}"@example.com `,
-        email: `"${'x\\"'.repeat(10_000 * scale)}"@example.com`,
+        bareKey: `${'a-'.repeat(1_000 * scale)}: value token: x`,
+        quotedEmail: `"${'\\\\"'.repeat(50_000 * scale)}"@example.com `,
+        email: `"${'x\\"'.repeat(50_000 * scale)}"@example.com`,
       });
       const measureOnce = async (inputs: RedactionInputs) => {
         const started = performance.now();
         redactSensitive(inputs.bareKey);
         redactSensitive(inputs.quotedEmail);
         redactEmailAddresses(inputs.email);
-        // Workerd updates its clock after yielding.
-        await scheduler.wait(0);
+        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
+        await scheduler.wait(1);
         return performance.now() - started;
       };
       const small = makeInputs(1);
@@ -762,13 +763,14 @@ describe('redactSensitive', () => {
       console.info(
         `growth upstream-bare-key-quoted-email: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
+      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
     }
   );
 
   it(
     'stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs',
-    { timeout: 10_000 },
+    { timeout: 15_000 },
     async () => {
       type SecretInputs = {
         quotedToken: string;
@@ -779,12 +781,12 @@ describe('redactSensitive', () => {
         unclosedBrackets: string;
       };
       const makeInputs = (scale: number): SecretInputs => ({
-        quotedToken: `"${'token'.repeat(1_250 * scale)}":1`,
-        escapedQuotedToken: `\\"${'token'.repeat(1_250 * scale)}\\":1`,
-        bareToken: `${'token'.repeat(1_250 * scale)} x:y`,
+        quotedToken: `"${'token'.repeat(10_000 * scale)}":1`,
+        escapedQuotedToken: `\\"${'token'.repeat(10_000 * scale)}\\":1`,
+        bareToken: `${'token'.repeat(10_000 * scale)} x:y`,
         tokenSpaces: `token:${' '.repeat(2_000 * scale)}Bearer x`,
         authorizationSpaces: `Authorization:${' '.repeat(2_000 * scale)}Bearer x`,
-        unclosedBrackets: 'token: ['.repeat(1_250 * scale),
+        unclosedBrackets: 'token: ['.repeat(10_000 * scale),
       });
       const measureOnce = async (inputs: SecretInputs) => {
         const started = performance.now();
@@ -794,8 +796,8 @@ describe('redactSensitive', () => {
         redactSensitive(inputs.tokenSpaces);
         redactSensitive(inputs.authorizationSpaces);
         redactSensitive(inputs.unclosedBrackets);
-        // Workerd updates its clock after yielding.
-        await scheduler.wait(0);
+        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
+        await scheduler.wait(1);
         return performance.now() - started;
       };
       const small = makeInputs(1);
@@ -814,6 +816,7 @@ describe('redactSensitive', () => {
       console.info(
         `growth upstream-secret-key-whitespace: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
+      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
     }
   );
@@ -878,7 +881,7 @@ describe('redactSensitive', () => {
 
   it(
     'preserves colliding redacted keys in linear time without overwriting',
-    { timeout: 10_000 },
+    { timeout: 15_000 },
     async () => {
       expect(
         redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
@@ -896,8 +899,8 @@ describe('redactSensitive', () => {
         const input = makeColliding(count);
         const started = performance.now();
         redactSensitiveDeep(input);
-        // Workerd updates its clock after yielding.
-        await scheduler.wait(0);
+        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
+        await scheduler.wait(1);
         return performance.now() - started;
       };
       // Timing on a shared CI runner is noisy: samples of both sizes alternate, so a busy
@@ -916,6 +919,7 @@ describe('redactSensitive', () => {
       console.info(
         `growth upstream-colliding-keys: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
+      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       const redacted = redactSensitiveDeep(makeColliding(4000));
       if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
@@ -1039,19 +1043,19 @@ describe('mapUpstreamStatus', () => {
 
   it(
     'redacts URL userinfo in linear time on repeated :// inputs without @',
-    { timeout: 10_000 },
+    { timeout: 15_000 },
     async () => {
       type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
       const makeInputs = (scale: number): UrlInputs => ({
         repeatedScheme: 'a://'.repeat(2_500 * scale),
-        repeatedColonSlash: 'h://x:1/'.repeat(1_250 * scale),
+        repeatedColonSlash: 'h://x:1/'.repeat(25_000 * scale),
       });
       const measureOnce = async (inputs: UrlInputs) => {
         const started = performance.now();
         redactSensitive(inputs.repeatedScheme);
         redactSensitive(inputs.repeatedColonSlash);
-        // Workerd updates its clock after yielding.
-        await scheduler.wait(0);
+        // A 1 ms timer turn crosses an I/O boundary so workerd advances its clock.
+        await scheduler.wait(1);
         return performance.now() - started;
       };
       const small = makeInputs(1);
@@ -1070,6 +1074,7 @@ describe('mapUpstreamStatus', () => {
       console.info(
         `growth upstream-url-userinfo: small=${baseline.toFixed(3)} large=${scaled.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
       );
+      if (baseline < 0.5) throw new Error('baseline too small to compare: raise the input sizes');
       expect(scaled).toBeLessThan(bound);
       expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);
       expect(redactSensitive(large.repeatedColonSlash)).toBe(large.repeatedColonSlash);

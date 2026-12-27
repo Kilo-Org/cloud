@@ -44,9 +44,13 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { EMBEDDING_DIMENSIONS, EMBEDDING_METRIC, EMBEDDING_MODEL } from '../src/embedding.ts';
+import {
+  EMBEDDING_DIMENSIONS,
+  EMBEDDING_METRIC,
+  EMBEDDING_MODEL,
+  parseCatalogRow,
+} from '../src/embedding.ts';
 import type { Catalog } from '../../../packages/uts-contracts/src/mcp-catalog.ts';
-import { parseCatalogRow } from '../../../packages/uts-contracts/src/mcp-catalog-row.ts';
 
 /** Cloudflare REST API root. */
 const API_ROOT = 'https://api.cloudflare.com/client/v4';

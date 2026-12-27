@@ -1,10 +1,5 @@
 import { z } from 'zod';
 
-import { parseCatalogRow, type Catalog, type CatalogRow } from './mcp-catalog-row';
-
-export { parseCatalogRow };
-export type { Catalog, CatalogRow };
-
 /**
  * One published tRPC procedure, as recorded in services/kilo-mcp/catalog.json.
  * `kind` is the procedure's own kind: a `query` reads data, a `mutation`
@@ -33,5 +28,9 @@ export const CatalogRowSchema = z.object({
   debug: z.literal(true).optional(),
 });
 
+export type CatalogRow = z.infer<typeof CatalogRowSchema>;
+
 /** The whole catalog: keyed by procedure path. */
 export const CatalogSchema = z.record(z.string(), CatalogRowSchema);
+
+export type Catalog = z.infer<typeof CatalogSchema>;

@@ -404,6 +404,45 @@ function resolveSpecifier(specifier, fromFile, byName) {
 }
 
 /**
+ * Every repo-local module the bare-checkout embed script imports at runtime,
+ * resolved relative to the repository root. `import type` declarations are
+ * erased by Node's type stripping, so they do not select the Vectorize upsert.
+ */
+function embedRuntimeInputs() {
+  const inputs = new Set();
+  const visit = file => {
+    if (inputs.has(file)) return;
+    inputs.add(file);
+    const source = readFileSync(join(repoRoot, file), 'utf8').replace(
+      /^[ \t]*import\s+type\b[\s\S]*?\bfrom\s*['"][^'"]+['"]\s*;?/gm,
+      ''
+    );
+    for (const match of source.matchAll(/(?:from|import\()\s*['"]([^'"]+)['"]/g)) {
+      if (!match[1].startsWith('.')) continue;
+      const target = resolveSpecifier(match[1], join(repoRoot, file), new Map());
+      assert.ok(target, `${file}: could not resolve runtime import ${match[1]}`);
+      visit(relative(repoRoot, target).split('\\').join('/'));
+    }
+  };
+  visit('services/kilo-mcp/scripts/embed-catalog.ts');
+  return [...inputs].sort();
+}
+
+/**
+ * The files listed in the Vectorize index gate's `inputs=(...)` diff.
+ */
+function indexGateInputs(workflow) {
+  const step = findStep(
+    workflow.jobs[stsIndexJobName],
+    candidate => candidate.id === 'index_gate',
+    `${stsIndexJobName} index gate`
+  );
+  const match = /(?:^|\s)inputs=\(([^)]*)\)/.exec(step.run ?? '');
+  assert.ok(match, `${stsIndexJobName}: index gate declares its watched inputs`);
+  return match[1].trim().split(/\s+/);
+}
+
+/**
  * The `kilocode_backend` filter of ci.yml. A change that matches it runs
  * `web-test`, whose `apps/web/src/scripts/mcp-catalog/catalog.test.ts` re-dumps
  * the catalog and fails when the committed artifact is stale — so the author
@@ -1130,6 +1169,16 @@ test('change detection covers every workspace a catalog source reads', () => {
     uncoveredCatalogInputs(readWorkflow()),
     [],
     'add the workspace to both change-detection patterns in kilo-mcp-catalog.yml: a schema change there alters catalog.json on main with no regenerate and no Vectorize upsert'
+  );
+});
+
+test('the index gate covers every repo-local runtime import of the embed script', () => {
+  const gateInputs = new Set(indexGateInputs(readWorkflow()));
+  const uncovered = embedRuntimeInputs().filter(input => !gateInputs.has(input));
+  assert.deepEqual(
+    uncovered,
+    [],
+    'every repo-local runtime import of services/kilo-mcp/scripts/embed-catalog.ts must be an index gate input, or a change there skips the Vectorize upsert'
   );
 });
 

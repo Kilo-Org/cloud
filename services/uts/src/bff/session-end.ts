@@ -526,9 +526,7 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
   // Lock the subject advisory lock first, matching `endWebSession`, `endAllWebSessions`, and
   // `endBrowserSessionsOf`, so concurrent session-end paths serialize without deadlocking.
   const { rows: locked } = await tx.execute<{ account_id: string }>(sql`
-    SELECT bs.account_id, pg_advisory_xact_lock(
-      hashtextextended('uts.subject:' || bs.account_id::text, 0)
-    ) AS locked
+    SELECT bs.account_id, ${advisoryLockSql('subject', sql`bs.account_id::text`, 'exclusive')} AS locked
     FROM uts.browser_sessions AS bs
     WHERE bs.token_hash = ${tokenBytes}
   `);

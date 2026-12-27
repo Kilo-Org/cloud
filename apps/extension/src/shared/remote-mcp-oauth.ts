@@ -20,6 +20,14 @@ export const generateOAuthState = (): string => {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
 };
 
+/** Thrown when the OAuth authorization callback fails, denies access, or returns an invalid payload. */
+export class RemoteMcpOAuthRedirectError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RemoteMcpOAuthRedirectError';
+  }
+}
+
 /**
  * Parses the redirect URL the auth flow returns and extracts the `code`.
  * Throws if the URL is malformed, carries an OAuth `error`, lacks a `code`, or
@@ -27,38 +35,44 @@ export const generateOAuthState = (): string => {
  */
 export const parseAuthorizationRedirect = (redirectUrl: string, expectedState: string): string => {
   if (expectedState.length === 0) {
-    throw new Error('Expected OAuth state must not be empty.');
+    throw new RemoteMcpOAuthRedirectError('Expected OAuth state must not be empty.');
   }
 
   const params = new URL(redirectUrl).searchParams;
 
   const states = params.getAll('state');
   if (states.length === 0) {
-    throw new Error('Authorization redirect did not include a state.');
+    throw new RemoteMcpOAuthRedirectError('Authorization redirect did not include a state.');
   }
   if (states.length > 1) {
-    throw new Error('Authorization redirect included multiple state parameters.');
+    throw new RemoteMcpOAuthRedirectError(
+      'Authorization redirect included multiple state parameters.'
+    );
   }
   if (states[0] !== expectedState) {
-    throw new Error('Authorization redirect state did not match.');
+    throw new RemoteMcpOAuthRedirectError('Authorization redirect state did not match.');
   }
 
   const error = params.get('error');
   if (error !== null) {
     const description = params.get('error_description');
-    throw new Error(description === null ? error : `${error}: ${description}`);
+    throw new RemoteMcpOAuthRedirectError(
+      description === null ? error : `${error}: ${description}`
+    );
   }
 
   const codes = params.getAll('code');
   if (codes.length === 0) {
-    throw new Error('Authorization redirect did not include a code.');
+    throw new RemoteMcpOAuthRedirectError('Authorization redirect did not include a code.');
   }
   if (codes.length > 1) {
-    throw new Error('Authorization redirect included multiple code parameters.');
+    throw new RemoteMcpOAuthRedirectError(
+      'Authorization redirect included multiple code parameters.'
+    );
   }
   const [code] = codes;
   if (code === undefined || code === '') {
-    throw new Error('Authorization redirect included an empty code.');
+    throw new RemoteMcpOAuthRedirectError('Authorization redirect included an empty code.');
   }
 
   return code;

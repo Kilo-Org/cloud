@@ -151,7 +151,7 @@ export function OrganizationSwitcherView({
     );
   }
 
-  if (isError) {
+  if (isError && !hasOrganizations) {
     return (
       <div>
         <Button

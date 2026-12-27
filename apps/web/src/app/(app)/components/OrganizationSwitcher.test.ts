@@ -20,15 +20,18 @@ beforeAll(async () => {
 
 let mockOrganizations: OrganizationSwitcherOrganization[] = [];
 let mockCurrentOrganizationId: string | null = null;
+let mockPersonalAccountDisabled = false;
+let mockPathname = '/profile';
 const mockToggleSidebar = jest.fn();
 const mockRefetch = jest.fn();
 const mockPush = jest.fn();
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
-  usePathname: () => '/profile',
+  usePathname: () => mockPathname,
 }));
 jest.mock('@tanstack/react-query', () => ({
+  QueryClientContext: React.createContext(undefined),
   useQuery: () => ({
     data: mockOrganizations,
     isPending: false,
@@ -40,12 +43,13 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: { list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) } },
   }),
+  useRawTRPCClient: () => ({ kfactory: { uiAccess: { query: jest.fn() } } }),
 }));
 jest.mock('@/hooks/useUrlOrganizationId', () => ({
   useUrlOrganizationId: () => mockCurrentOrganizationId,
 }));
 jest.mock('@/hooks/useUser', () => ({
-  useUser: () => ({ data: { personal_account_disabled: false } }),
+  useUser: () => ({ data: { personal_account_disabled: mockPersonalAccountDisabled } }),
 }));
 jest.mock('@/components/ui/sidebar', () => ({
   useSidebar: () => ({ toggleSidebar: mockToggleSidebar }),
@@ -137,6 +141,8 @@ describe('OrganizationSwitcherView', () => {
   beforeEach(() => {
     mockOrganizations = [];
     mockCurrentOrganizationId = null;
+    mockPersonalAccountDisabled = false;
+    mockPathname = '/profile';
     mockToggleSidebar.mockReset();
     mockRefetch.mockReset();
     mockPush.mockReset();
@@ -208,6 +214,19 @@ describe('OrganizationSwitcherView', () => {
 
     act(() => retry?.click());
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps cached organizations visible when a background refetch fails', async () => {
+    await render(
+      createElement(OrganizationSwitcherView, {
+        organizations,
+        isError: true,
+        onOrganizationSwitch: jest.fn(),
+      })
+    );
+
+    expect(container.querySelector('[data-workspace-error]')).toBeNull();
+    expect(container.textContent).toContain('Acme');
   });
 
   it('anchors personal and organization rows with icons and non-redundant scope copy', async () => {
@@ -295,6 +314,7 @@ describe('OrganizationSwitcherView', () => {
     const iconAnchors = Array.from(
       container.querySelectorAll<HTMLElement>('[data-workspace-icon]')
     );
+    expect(iconAnchors).toHaveLength(3);
     expect(
       iconAnchors.every(anchor => anchor.getAttribute('data-workspace-icon') === 'organization')
     ).toBe(true);
@@ -313,6 +333,8 @@ describe('MobileWorkspaceIndicator', () => {
   beforeEach(() => {
     mockOrganizations = [];
     mockCurrentOrganizationId = null;
+    mockPersonalAccountDisabled = false;
+    mockPathname = '/profile';
     mockToggleSidebar.mockReset();
   });
 
@@ -379,5 +401,31 @@ describe('MobileWorkspaceIndicator', () => {
       'Switch workspace, current workspace: Personal'
     );
     expect(container.querySelector('[data-workspace-icon="personal"]')).not.toBeNull();
+  });
+
+  it('does not label an unresolved organization URL as Personal', async () => {
+    mockOrganizations = organizations;
+    mockCurrentOrganizationId = '00000000-0000-4000-8000-000000000099';
+    await render();
+
+    const button = container.querySelector<HTMLButtonElement>('button');
+    expect(button?.getAttribute('aria-label')).toBe(
+      'Switch workspace, current workspace: Organization'
+    );
+    expect(button?.textContent).toContain('Organization');
+    expect(button?.textContent).not.toContain('Personal');
+    expect(button?.querySelector('[data-workspace-icon="organization"]')).not.toBeNull();
+  });
+
+  it('uses the default organization on footer routes when the personal account is disabled', async () => {
+    mockOrganizations = organizations;
+    mockCurrentOrganizationId = null;
+    mockPersonalAccountDisabled = true;
+    mockPathname = '/profile';
+    await render();
+
+    const button = container.querySelector<HTMLButtonElement>('button');
+    expect(button?.getAttribute('aria-label')).toBe('Switch workspace, current workspace: Acme');
+    expect(button?.querySelector('[data-workspace-icon="organization"]')).not.toBeNull();
   });
 });

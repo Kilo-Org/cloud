@@ -15,9 +15,14 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: { list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) } },
   }),
+  useRawTRPCClient: () => ({ kfactory: { uiAccess: { query: jest.fn() } } }),
 }));
 jest.mock('@tanstack/react-query', () => ({
+  QueryClientContext: React.createContext(undefined),
   useQuery: () => ({ data: [] }),
+}));
+jest.mock('next/navigation', () => ({
+  usePathname: () => '/profile',
 }));
 jest.mock('@/hooks/useUrlOrganizationId', () => ({
   useUrlOrganizationId: () => null,

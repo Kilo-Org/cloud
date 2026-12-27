@@ -2,14 +2,27 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Building2, ChevronDown, User } from 'lucide-react';
+import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/components/ui/sidebar';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
+import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isSidebarFooterRoute } from './sidebar-footer-routes';
+import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 
-export function MobileWorkspaceIndicator() {
+type MobileWorkspaceIndicatorProps = {
+  kfactoryAvailable?: boolean;
+};
+
+export function MobileWorkspaceIndicator({
+  kfactoryAvailable = false,
+}: MobileWorkspaceIndicatorProps) {
   const trpc = useTRPC();
   const currentOrganizationId = useUrlOrganizationId();
+  const pathname = usePathname();
+  const { data: user } = useUser();
   const { toggleSidebar } = useSidebar();
+  const kfactoryVisible = useKFactorySidebarAccess({ user, kfactoryAvailable });
   const { data: organizations } = useQuery(
     trpc.organizations.list.queryOptions(undefined, {
       trpc: {
@@ -22,14 +35,26 @@ export function MobileWorkspaceIndicator() {
 
   if (!organizations || organizations.length === 0) return null;
 
+  const personalAccountDisabled = Boolean(user?.personal_account_disabled);
+  // Mirror AppSidebar: on footer routes, users with a disabled personal account
+  // stay in their default organization's sidebar even without an org URL segment.
+  const defaultOrganizationForFooterRoute =
+    personalAccountDisabled &&
+    !currentOrganizationId &&
+    isSidebarFooterRoute(pathname, kfactoryVisible)
+      ? organizations[0]
+      : undefined;
   const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);
   const currentOrg =
     inheritedChildren.find(org => org.organizationId === currentOrganizationId) ??
-    organizations.find(org => org.organizationId === currentOrganizationId);
-  const label = currentOrg ? currentOrg.organizationName : 'Personal';
+    organizations.find(org => org.organizationId === currentOrganizationId) ??
+    defaultOrganizationForFooterRoute;
+  const isOrganizationWorkspace = currentOrganizationId !== null || currentOrg !== undefined;
+  const label =
+    currentOrg?.organizationName ?? (isOrganizationWorkspace ? 'Organization' : 'Personal');
 
   return (
-    <div className="ml-auto flex shrink-0 items-center pr-2 md:hidden">
+    <div className="flex shrink-0 items-center pr-2 md:hidden">
       <button
         type="button"
         onClick={toggleSidebar}
@@ -38,10 +63,10 @@ export function MobileWorkspaceIndicator() {
       >
         <span
           className="border-border bg-background text-muted-foreground flex size-6 shrink-0 items-center justify-center rounded-md border"
-          data-workspace-icon={currentOrg ? 'organization' : 'personal'}
+          data-workspace-icon={isOrganizationWorkspace ? 'organization' : 'personal'}
           aria-hidden="true"
         >
-          {currentOrg ? (
+          {isOrganizationWorkspace ? (
             <Building2 className="size-3.5" aria-hidden="true" />
           ) : (
             <User className="size-3.5" aria-hidden="true" />

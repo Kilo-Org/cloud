@@ -578,11 +578,22 @@ describe('environment setup user procedures', () => {
       const user = await insertTestUser();
       const run = await runFor(user);
       const draft = await getEnvironment(db, run.draftEnvironmentId, run.owner);
+      const pendingVerification = {
+        operationKey: '11111111-1111-4111-8111-111111111111',
+        childSessionId,
+        childKiloSessionId: kiloSessionId,
+        configurationRevision: draft.configurationRevision,
+        checks,
+        startedAt: new Date().toISOString(),
+        sandboxAllocation: draft.sandboxAllocation,
+        egressAllowlist: draft.egressAllowlist,
+      };
       await db
         .update(runs)
         .set({
           status,
           data: sql`${runs.data} || ${JSON.stringify({
+            pending_verification: pendingVerification,
             last_verification: {
               childSessionId,
               childKiloSessionId: kiloSessionId,
@@ -609,9 +620,80 @@ describe('environment setup user procedures', () => {
       });
       expect(await getSetupRun(db, run.runId, run.owner)).toMatchObject({
         status: 'published',
+        data: { pending_verification: null },
       });
+      expect(mockClient.interruptSession).toHaveBeenCalledWith(setupSessionId);
+      expect(mockClient.interruptSession).toHaveBeenCalledWith(childSessionId);
     }
   );
+  test('owner publish that ends in a conflict stops active sessions', async () => {
+    const user = await insertTestUser();
+    const owner: EnvironmentOwner = { type: 'user', id: user.id };
+    const target = await db.transaction(tx =>
+      createEnvironment(tx, '', {
+        owner,
+        createdByUserId: user.id,
+        name: 'target',
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+      })
+    );
+    const created = await db.transaction(tx =>
+      createSetupRunWithDraft(tx, '', {
+        owner,
+        createdByUserId: user.id,
+        targetEnvironmentId: target.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['cloudflare-containers-standard-3'],
+      })
+    );
+    await db.transaction(tx =>
+      attachSetupSession(tx, {
+        runId: created.runId,
+        owner,
+        cloudAgentSessionId: setupSessionId,
+        kiloSessionId,
+      })
+    );
+    const draft = await getEnvironment(db, created.draftEnvironmentId, owner);
+    await db
+      .update(runs)
+      .set({
+        status: 'verifying',
+        data: sql`${runs.data} || ${JSON.stringify({
+          pending_verification: {
+            operationKey: '22222222-2222-4222-8222-222222222222',
+            childSessionId,
+            childKiloSessionId: kiloSessionId,
+            configurationRevision: draft.configurationRevision,
+            checks,
+            startedAt: new Date().toISOString(),
+            sandboxAllocation: draft.sandboxAllocation,
+            egressAllowlist: draft.egressAllowlist,
+          },
+        })}::jsonb`,
+      })
+      .where(eq(runs.id, created.runId));
+    await db.transaction(tx =>
+      updateEnvironment(tx, '', {
+        environmentId: target.id,
+        owner,
+        commands: ['echo user edit'],
+      })
+    );
+
+    await expect(caller(user).publish({ runId: created.runId })).resolves.toEqual({
+      status: 'publish_conflict',
+    });
+    expect(await getSetupRun(db, created.runId, owner)).toMatchObject({
+      status: 'publish_conflict',
+      data: { pending_verification: null },
+    });
+    expect(mockClient.interruptSession).toHaveBeenCalledWith(setupSessionId);
+    expect(mockClient.interruptSession).toHaveBeenCalledWith(childSessionId);
+  });
 });
 
 describe('environment setup agent procedures', () => {

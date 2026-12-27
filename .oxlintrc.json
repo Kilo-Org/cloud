@@ -276,9 +276,10 @@
     {
       // HTTP status classifiers that treat 4xx responses as permanent while
       // excluding 429 (Too Many Requests) must also exclude 408 (Request
-      // Timeout) so clients can retry timed-out requests. Tests and fixtures
-      // exercise both shapes, and the pre-existing production sites below are
-      // deferred for separate review.
+      // Timeout) so clients can retry timed-out requests. The rule matches
+      // conjunctive permanent-classifier chains; disjunctive retryable
+      // classifiers are deferred, as are the pre-existing production sites
+      // below.
       "files": ["services/**/*.ts", "apps/web/src/**/*.ts", "packages/**/*.ts"],
       "excludeFiles": [
         // Pre-existing production classifiers deferred for separate review.

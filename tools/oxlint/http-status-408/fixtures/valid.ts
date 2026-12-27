@@ -15,7 +15,8 @@ export function excludes408WithNegatedLooseEquality(status: number) {
 }
 
 export function excludes408InNestedGroup(status: number) {
-  return status < 500 && status !== 408 && status !== 429;
+  // prettier-ignore
+  return status !== 408 && (status < 500 && status !== 429);
 }
 
 export function excludes408WithTypeAssertion(response: Response) {
@@ -71,4 +72,8 @@ export function equalityInsteadOfInequality(status: number) {
 
 export function upperStatusCodeBound(statusLength: number) {
   return statusLength < 500 && statusLength !== 429;
+}
+
+export function negatedInequalityIsNotExclusion(status: number) {
+  return status < 500 && !(status !== 429);
 }

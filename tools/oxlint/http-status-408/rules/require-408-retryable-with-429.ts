@@ -192,6 +192,11 @@ function collectConjuncts(expression: ESTree.Expression, out: ESTree.Expression[
 /**
  * Require HTTP status classifiers that treat 4xx responses as permanent while
  * excluding 429 (Too Many Requests) to also exclude 408 (Request Timeout).
+ *
+ * Only conjunctive permanent-classifier chains are matched (for example,
+ * `status < 500 && status !== 429`). Their disjunctive retryable complement
+ * (`status === 429 || status >= 500`) is not matched yet; existing production
+ * classifiers in that shape are deferred for separate review.
  */
 export const require408RetryableWith429Rule = defineRule({
   meta: {

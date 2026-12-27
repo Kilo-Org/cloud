@@ -375,6 +375,11 @@ export const AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH = '/admin/classifier-model
 export const AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH = '/admin/routing-mode';
 export const AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH = '/admin/classifier-analytics';
 
+/** Internal auto-routing route paths shared by the gateway client, router, and auth guard. */
+export const AUTO_ROUTING_DECIDE_PATH = '/decide';
+export const AUTO_ROUTING_CLASSIFY_PATH = '/classify';
+export const AUTO_ROUTING_PREVIEW_PATH = '/preview';
+
 // model: null clears the admin override (benchmark winner takes effect).
 // regionalModel: the classifier for inference regions that do not serve `model`; null unsets it.
 export const UpdateClassifierModelRequestSchema = z.union([

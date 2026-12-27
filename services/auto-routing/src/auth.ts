@@ -2,6 +2,9 @@ import {
   AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH,
   AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
   AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
+  AUTO_ROUTING_CLASSIFY_PATH,
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
   AUTO_ROUTING_PRODUCTION_ORIGIN,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -63,16 +66,26 @@ const RECEIVER_ROUTES = {
 } as const satisfies Record<RouteFamily, InternalRouteContract>;
 
 /** Every route this guard governs, method and path exactly as `src/index.ts` registers them. */
-export const GOVERNED_ROUTES: readonly { method: string; path: string; family: RouteFamily }[] = [
+export const GOVERNED_ROUTES = [
   { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, family: 'adminRead' },
   { method: 'PUT', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, family: 'adminWrite' },
   { method: 'GET', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, family: 'adminRead' },
   { method: 'PUT', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, family: 'adminWrite' },
   { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH, family: 'adminRead' },
-  { method: 'POST', path: '/decide', family: 'decide' },
-  { method: 'POST', path: '/preview', family: 'decide' },
-  { method: 'POST', path: '/classify', family: 'classify' },
-];
+  { method: 'POST', path: AUTO_ROUTING_DECIDE_PATH, family: 'decide' },
+  { method: 'POST', path: AUTO_ROUTING_PREVIEW_PATH, family: 'decide' },
+  { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH, family: 'classify' },
+] as const satisfies readonly { method: string; path: string; family: RouteFamily }[];
+
+/** Stable `METHOD /path` key for each governed route, used to key handlers exhaustively. */
+export type GovernedRouteKey = (typeof GOVERNED_ROUTES)[number] extends infer Route
+  ? Route extends {
+      readonly method: infer Method extends string;
+      readonly path: infer Path extends string;
+    }
+    ? `${Method} ${Path}`
+    : never
+  : never;
 
 /** The family of a request, or null; HEAD reaches the GET handler. */
 export function routeFamily(method: string, path: string): RouteFamily | null {

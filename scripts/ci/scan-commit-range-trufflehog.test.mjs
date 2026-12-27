@@ -182,7 +182,11 @@ exit "$RESULT"
       unverified_secrets: unknown,
     }) + '\n';
   const noise = `${sentinel}: not JSON\n`;
-  const malformedOutput = '::error::the scanner emitted malformed diagnostics\n';
+  const hidden = count =>
+    `::error::Malformed scanner diagnostics: ${count}; contents intentionally omitted\n`;
+  const malformedOutput =
+    `malformed diagnostic: length=${noise.length - 1} kind=plain-text first=letter\n` + hidden(1);
+  const wrongMessage = JSON.stringify({ msg: 7, data: sentinel });
   const diagnostic = (level, msg, error = sentinel) => JSON.stringify({ level, msg, error }) + '\n';
   const binary = error => diagnostic('error', 'error handling binary file', error);
   const parse = diagnostic('error', gitParseFailures[0]);
@@ -284,14 +288,21 @@ exit "$RESULT"
     ['negative verified', summary(-1), 1, invalid],
     ['string unknown', summary(0, '3'), 1, invalid],
     ['missing counts', '{"msg":"finished scanning","chunks":1}\n', 1, invalid],
+    ['blank lines', '\n   \n\t \r\n' + summary() + ' \n', 0, clean],
     ['noise before summary', noise + summary(), 1, malformedOutput, { malformed: 1 }],
     ['noise alone', noise, 1, malformedOutput, { malformed: 1 }],
     [
-      'invalid diagnostic types',
-      'false\n[]\n{}\n' + summary(),
+      'only lengths, kinds and first-character classes survive malformed diagnostics',
+      `${wrongMessage}\n[]\nfalse\n7\n::error::${sentinel}\n{bad\n` + summary(),
       1,
-      malformedOutput,
-      { malformed: 3 },
+      `malformed diagnostic: length=${wrongMessage.length} kind=json-without-string-msg first=object-open\n` +
+        'malformed diagnostic: length=2 kind=json-without-string-msg first=array-open\n' +
+        'malformed diagnostic: length=5 kind=json-without-string-msg first=letter\n' +
+        'malformed diagnostic: length=1 kind=json-without-string-msg first=digit\n' +
+        `malformed diagnostic: length=${9 + sentinel.length} kind=plain-text first=other\n` +
+        'malformed diagnostic: length=4 kind=plain-text first=object-open\n' +
+        hidden(6),
+      { malformed: 6 },
     ],
     [
       'verified before noise',
@@ -366,16 +377,18 @@ test('scheduled history scan with pinned TruffleHog', async t => {
     const pathFile = join(temp, 'path');
     mkdirSync(tools, { recursive: true });
     mkdirSync(cache);
-    const tampered = '#!/bin/sh\ntouch "$RUNNER_TEMP/executed"\necho "trufflehog 3.93.0"\n';
+    const tampered = '#!/bin/sh\n: > "$RUNNER_TEMP/executed"\necho "trufflehog 3.93.0"\n';
+    const warning =
+      '::warning::Cached TruffleHog executable checksum mismatch; removing the local copy\n';
     writeFileSync(installed, tampered, { mode: 0o755 });
     writeFileSync(cached, tampered, { mode: 0o755 });
     writeFileSync(join(tools, 'curl'), '#!/bin/bash\ncp "$ARCHIVE" "${@: -1}"\n', { mode: 0o755 });
-    const install = (archive = '') => {
+    const install = (archive = '', path = `${tools}:/usr/bin:/bin`) => {
       writeFileSync(pathFile, '');
-      const result = spawnSync('bash', ['-c', installer.run], {
+      const result = spawnSync('/bin/bash', ['-c', installer.run], {
         encoding: 'utf8',
         env: {
-          PATH: `${tools}:/usr/bin:/bin`,
+          PATH: path,
           RUNNER_TEMP: temp,
           GITHUB_PATH: pathFile,
           ARCHIVE: archive,
@@ -385,10 +398,29 @@ test('scheduled history scan with pinned TruffleHog', async t => {
       return result;
     };
     const archive = join(bin, PINNED_TRUFFLEHOG_ASSETS[process.arch].asset);
-    assert.equal(install(archive).status, 0);
+    const replaced = install(archive);
+    assert.equal(replaced.status, 0);
+    assert.equal(replaced.stderr, warning);
     assert.equal(readFileSync(pathFile, 'utf8'), `${cache}\n`);
     assert.equal(spawnSync('cmp', ['-s', cached, binary]).status, 0);
-    assert.equal(install().status, 0, 'a verified cache hit must not download');
+
+    const missingTool = install('', tools);
+    assert.equal(missingTool.status, 1);
+    assert.equal(missingTool.stderr, '::error::sha256sum is required to verify TruffleHog\n');
+    assert.equal(readFileSync(pathFile, 'utf8'), '');
+    assert.equal(spawnSync('cmp', ['-s', cached, binary]).status, 0);
+
+    const uname = join(tools, 'uname');
+    writeFileSync(uname, '#!/bin/sh\necho unsupported\n', { mode: 0o755 });
+    const unsupported = install();
+    assert.equal(unsupported.status, 1);
+    assert.equal(unsupported.stderr, '::error::Unsupported architecture: unsupported\n');
+    assert.equal(readFileSync(pathFile, 'utf8'), '');
+    rmSync(uname);
+
+    const hit = install();
+    assert.equal(hit.status, 0, 'a verified cache hit must not download');
+    assert.equal(hit.stderr, '');
     assert.equal(readFileSync(pathFile, 'utf8'), `${cache}\n`);
 
     writeFileSync(cached, tampered);
@@ -398,6 +430,12 @@ test('scheduled history scan with pinned TruffleHog', async t => {
     assert.equal(readFileSync(pathFile, 'utf8'), '');
 
     writeFileSync(installed, tampered);
+    const failedDownload = install();
+    assert.equal(failedDownload.status, 1);
+    assert.equal(failedDownload.stderr, '::error::TruffleHog release archive download failed\n');
+    assert.equal(existsSync(cached), false);
+    assert.equal(readFileSync(pathFile, 'utf8'), '');
+
     const changedArchive = join(temp, 'changed.tar.gz');
     copyFileSync(archive, changedArchive);
     appendFileSync(changedArchive, Buffer.alloc(1));
@@ -421,7 +459,7 @@ test('scheduled history scan with pinned TruffleHog', async t => {
       mismatch.stdout,
       /^[^\n]+: OK\n::error::TruffleHog executable checksum mismatch\n$/
     );
-    assert.equal(mismatch.stderr, '');
+    assert.equal(mismatch.stderr, warning);
     assert.equal(existsSync(cached), false);
     assert.equal(readFileSync(pathFile, 'utf8'), '');
   });

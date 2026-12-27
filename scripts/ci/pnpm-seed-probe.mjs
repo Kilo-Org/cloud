@@ -122,25 +122,30 @@ function decide({ root, manifestPath, storePath, runnerName, args }) {
   if (!toolchainMatches(manifest, expected, facts)) {
     return { source: 'legacy', reason: 'unsupported-toolchain' };
   }
-  const computed = computePnpmSeedKey({
-    root,
-    platform: facts.platform,
-    arch: facts.arch,
-    libc: facts.libc,
-    nodeVersion: expected.nodeVersion,
-    pnpmVersion: expected.pnpmVersion,
-  });
-  if (computed.status !== 'valid') {
-    return { source: 'legacy', reason: 'unsupported-checkout' };
+  let computed;
+  try {
+    computed = computePnpmSeedKey({
+      root,
+      platform: facts.platform,
+      arch: facts.arch,
+      libc: facts.libc,
+      nodeVersion: expected.nodeVersion,
+      pnpmVersion: expected.pnpmVersion,
+    });
+  } catch {
+    return { source: 'legacy', reason: 'key-error' };
   }
-  if (computed.key !== manifest.key) {
-    return { source: 'legacy', reason: 'key-differs', seed_key: computed.key };
+  if (typeof computed !== 'string' || !/^[0-9a-f]{64}$/.test(computed)) {
+    return { source: 'legacy', reason: 'key-error' };
+  }
+  if (computed !== manifest.key) {
+    return { source: 'legacy', reason: 'key-differs', seed_key: computed };
   }
   const storeIssue = storeView(storePath, manifest.storeVersion);
   if (storeIssue) {
-    return { source: 'legacy', reason: storeIssue, seed_key: computed.key };
+    return { source: 'legacy', reason: storeIssue, seed_key: computed };
   }
-  return { source: 'seed', reason: 'ok', seed_key: computed.key, path: storePath };
+  return { source: 'seed', reason: 'ok', seed_key: computed, path: storePath };
 }
 
 function main() {

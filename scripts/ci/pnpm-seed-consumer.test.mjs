@@ -354,6 +354,14 @@ test('a changed platform selects the legacy path', async t => {
   assert.equal(outputs.reason, 'invalid-manifest');
 });
 
+test('a key function error selects the legacy path as key-error', async t => {
+  const paths = await seedFixture(t);
+  rmSync(join(paths.repo, 'pnpm-lock.yaml'));
+  const outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'key-error');
+});
+
 test('a changed Node or pnpm version selects the legacy path', async t => {
   for (const change of [{ nodeVersion: '24.24.1' }, { pnpmVersion: '11.1.3' }]) {
     const paths = await seedFixture(t, change);

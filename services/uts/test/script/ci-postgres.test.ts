@@ -1,14 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -84,11 +76,12 @@ function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions =
   const configs: ClientConfig[] = [];
   const connect: PreflightConnect = config => {
     configs.push(config);
-    passwords.push(config.password);
+    const password = typeof config.password === 'string' ? config.password : undefined;
+    passwords.push(password);
     const isAdminLogin = config.user === 'uts_admin';
     const isWrongPreflight =
-      !isAdminLogin && config.database === 'postgres' && config.password !== session.password;
-    if (isAdminLogin && adminPassword !== undefined && config.password !== adminPassword) {
+      !isAdminLogin && config.database === 'postgres' && password !== session.password;
+    if (isAdminLogin && adminPassword !== undefined && password !== adminPassword) {
       throw new Error('unexpected admin password');
     }
     const client = {
@@ -367,7 +360,7 @@ it('exits 143 and stops the server when the wrapper receives SIGTERM', async () 
   const script = `
 import fs from 'node:fs';
 import { registerSignalHandlers, runSuite } from ${JSON.stringify(
-    pathToFileURL(fileURLToPath(new URL('../../scripts/ci-postgres.ts', import.meta.url))).href
+    pathToFileURL(fileURLToPath(new URL('../../scripts/ci-postgres.ts', import.meta.url).href)).href
   )};
 const root = ${JSON.stringify(root)};
 const data = ${JSON.stringify(session.dataDir)};
@@ -439,7 +432,7 @@ runSuite('identity-store-1', {
       process.execPath,
       ['--import', 'tsx', '--input-type=module', '-e', script],
       {
-        cwd: fileURLToPath(new URL('../..', import.meta.url)),
+        cwd: fileURLToPath(new URL('../..', import.meta.url).href),
         stdio: ['ignore', 'pipe', 'pipe'],
       }
     );

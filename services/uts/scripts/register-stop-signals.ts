@@ -1,8 +1,11 @@
 import os from 'node:os';
 
 export function registerStopSignals(stop: () => Promise<void>): void {
+  let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-    process.once(signal, () => {
+    process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
       void (async () => {
         try {
           await stop();

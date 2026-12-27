@@ -2494,24 +2494,50 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('unit'), 'the single unit part is gone');
   assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('other-pg'), 'the unsharded other-pg part is gone');
-  const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
-  assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
-  assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
-  assert.match(other.run, /awk -v shard="\$SHARD"/);
-  assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
-
+  const runner = job.steps.find(step => step.name === 'Run Cloud Agent parts');
+  assert.ok(runner, 'one shared row runner step exists');
+  assert.equal(runner.run, 'bash scripts/ci/run-cloud-agent-parts.sh');
+  assert.equal(runner.env.ROW, '${{ matrix.part }}');
+  assert.equal(
+    runner.env.TARGETED_FILES,
+    '${{ needs.changes.outputs.cloud_agent_next_targeted_files }}'
+  );
+  assert.equal(
+    runner.env.TARGETED_FROM_TEST_ONLY,
+    '${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}'
+  );
+  for (const oldStep of [
+    'Run cloud-agent-next unit tests',
+    'Run cloud-agent-next Workers tests',
+    'Run the other wrapper tests',
+    'Run Cloud Agent Postgres aggregate tests',
+    'Build wrapper bundles with isolated production dependencies',
+  ]) {
+    assert.equal(
+      job.steps.some(step => step.name === oldStep),
+      false,
+      `${oldStep} is folded into the shared runner`
+    );
+  }
   for (let shard = 1; shard <= 48; shard += 1) {
     assert.ok(CLOUD_AGENT_FULL_PARTS.includes(`workers-${shard}`), `workers-${shard} is selected`);
   }
-  const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
-  assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /--shard="\$SHARD\/48"/);
-  const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
-  assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
-  assert.match(unit.run, /--shard="\$SHARD\/8"/);
-  const pgStep = job.steps.find(step => step.name === 'Run Cloud Agent Postgres aggregate tests');
-  assert.equal(pgStep.if, "startsWith(matrix.part, 'other-pg-')");
-  assert.match(pgStep.run, /--shard="\$SHARD\/3"/);
+  const runnerScript = readFileSync(
+    new URL('./ci/run-cloud-agent-parts.sh', import.meta.url),
+    'utf8'
+  );
+  for (const command of [
+    '--shard="$SHARD/8"',
+    '--shard="$SHARD/48"',
+    '--shard="$SHARD/3"',
+    "find src -name '*.test.ts' ! -name 'process.test.ts'",
+    'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
+    'bun test "${files[@]}"',
+    'bun test ./src/control-plane/process.test.ts',
+    'NODE_ENV=development pnpm drizzle migrate',
+  ]) {
+    assert.ok(runnerScript.includes(command), `shared runner contains ${command}`);
+  }
   assert.match(
     String(job.services?.postgres?.image ?? ''),
     /startsWith\(matrix\.part, 'other-pg-'\)/,
@@ -2549,6 +2575,9 @@ set -u
 printf '%s\\t%s\\t%s\\n' "\${CLOUD_AGENT_LOGICAL_PART:-}" "$(basename "$0")" "$*" >> "$CLOUD_AGENT_CALLS"
 if [ -n "\${CLOUD_AGENT_FAIL_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_FAIL_PART" ]; then
   exit 3
+fi
+if [ "\${1:-}" = "install" ] && [ "\${2:-}" = "--production" ]; then
+  mkdir -p node_modules/@sentry
 fi
 if [ -n "\${CLOUD_AGENT_HANG_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_HANG_PART" ]; then
   : > "$CLOUD_AGENT_HANG_STARTED"
@@ -2590,9 +2619,11 @@ function cloudAgentStepEnv(root, overrides = {}) {
   };
 }
 
-function runCloudAgentStep({ name, row, root, env = {}, cwd = cloudAgentRepoRoot }) {
-  const step = ciJobs['cloud-agent-next'].steps.find(candidate => candidate.name === name);
-  assert.ok(step, `${name} exists`);
+function runCloudAgentStep({ row, root, env = {}, cwd = cloudAgentRepoRoot }) {
+  const step = ciJobs['cloud-agent-next'].steps.find(
+    candidate => candidate.name === 'Run Cloud Agent parts'
+  );
+  assert.ok(step, 'Run Cloud Agent parts exists');
   const context = cloudAgentStepEnv(root, { ROW: row, ...env });
   const result = spawnSync('bash', ['-c', step.run], {
     cwd,
@@ -2609,7 +2640,6 @@ function runCloudAgentStep({ name, row, root, env = {}, cwd = cloudAgentRepoRoot
 test('packed cloud-agent-next rows run every logical part with its original command', () => {
   for (const scenario of [
     {
-      name: 'Run cloud-agent-next Workers tests',
       row: 'workers-1+workers-2',
       expectedCalls: [
         'workers-1\tpnpm\t--filter cloud-agent-next run test:integration --shard=1/48',
@@ -2618,7 +2648,6 @@ test('packed cloud-agent-next rows run every logical part with its original comm
       logical: ['workers-1', 'workers-2'],
     },
     {
-      name: 'Run cloud-agent-next unit tests',
       row: 'unit-3+unit-4',
       expectedCalls: [
         'unit-3\tpnpm\t--filter cloud-agent-next test --shard=3/8',
@@ -2629,7 +2658,7 @@ test('packed cloud-agent-next rows run every logical part with its original comm
   ]) {
     const root = mkdtempSync(join(tmpdir(), 'cloud-agent-packed-'));
     try {
-      const run = runCloudAgentStep({ name: scenario.name, row: scenario.row, root });
+      const run = runCloudAgentStep({ row: scenario.row, root });
       assert.equal(run.result.status, 0, run.result.stderr);
       assert.deepEqual(run.calls, scenario.expectedCalls);
       for (const logical of scenario.logical) {
@@ -2659,10 +2688,8 @@ test('packed cloud-agent-next rows run every logical part with its original comm
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-'));
   try {
     const run = runCloudAgentStep({
-      name: 'Run the other wrapper tests',
       row: 'wrapper-other-1+wrapper-other-2',
       root,
-      cwd: wrapperDir,
     });
     assert.equal(run.result.status, 0, run.result.stderr);
     assert.deepEqual(
@@ -2684,7 +2711,6 @@ test('packed cloud-agent-next rows run every logical part with its original comm
   try {
     const workersFile = 'services/cloud-agent-next/test/integration/aws-egress.test.ts';
     const run = runCloudAgentStep({
-      name: 'Run cloud-agent-next Workers tests',
       row: 'workers-targeted',
       root: targetedRoot,
       env: { TARGETED_FILES: JSON.stringify([workersFile]) },
@@ -2706,7 +2732,6 @@ test('a failed first cloud-agent-next part does not stop the second and fails th
     const root = mkdtempSync(join(tmpdir(), 'cloud-agent-fail-'));
     try {
       const run = runCloudAgentStep({
-        name: 'Run cloud-agent-next Workers tests',
         row: 'workers-1+workers-2',
         root,
         env: { CLOUD_AGENT_FAIL_PART: failPart },
@@ -2745,7 +2770,7 @@ test('a failed first cloud-agent-next part does not stop the second and fails th
 test('cancellation stops a packed cloud-agent-next row before the next logical part', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-'));
   const step = ciJobs['cloud-agent-next'].steps.find(
-    candidate => candidate.name === 'Run cloud-agent-next Workers tests'
+    candidate => candidate.name === 'Run Cloud Agent parts'
   );
   assert.ok(step);
   const context = cloudAgentStepEnv(root, {
@@ -2811,12 +2836,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
   ]) {
     const root = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-inventory-'));
     try {
-      const run = runCloudAgentStep({
-        name: 'Run the other wrapper tests',
-        row,
-        root,
-        cwd: wrapperDir,
-      });
+      const run = runCloudAgentStep({ row, root });
       assert.equal(run.result.status, 0, run.result.stderr);
       for (const call of run.calls) {
         const [logical, binary, rest] = call.split('\t');
@@ -2841,12 +2861,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
   assert.ok(!seen.has('src/control-plane/process.test.ts'));
   const processRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-process-'));
   try {
-    const run = runCloudAgentStep({
-      name: 'Run the wrapper process tests',
-      row: 'wrapper-process',
-      root: processRoot,
-      cwd: wrapperDir,
-    });
+    const run = runCloudAgentStep({ row: 'wrapper-process', root: processRoot });
     assert.equal(run.result.status, 0, run.result.stderr);
     assert.deepEqual(run.calls, ['wrapper-process\tbun\ttest ./src/control-plane/process.test.ts']);
     assert.match(
@@ -2858,49 +2873,77 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
   }
   const pgRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-pg-'));
   try {
-    const run = runCloudAgentStep({
-      name: 'Run Cloud Agent Postgres aggregate tests',
-      row: 'other-pg-2',
-      root: pgRoot,
-    });
+    const run = runCloudAgentStep({ row: 'other-pg-2', root: pgRoot });
     assert.equal(run.result.status, 0, run.result.stderr);
-    assert.ok(
-      run.calls.includes('other-pg-2\tpnpm\t--filter cloud-agent-next test:postgres --shard=2/3')
-    );
+    assert.deepEqual(run.calls, [
+      'other-pg-2\tpnpm\tdrizzle migrate',
+      'other-pg-2\tpnpm\t--filter cloud-agent-next test:postgres --shard=2/3',
+    ]);
     assert.match(run.summary, /\| cloud-agent-next \(other-pg-2\) \| `other-pg-2` \| passed \|/);
   } finally {
     rmSync(pgRoot, { recursive: true, force: true });
   }
-  const stepNamesByRow = row => {
-    const context = {
-      matrix: { part: row },
-      github: { event_name: 'pull_request', repository: 'Kilo-Org/cloud' },
-      needs: { changes: { outputs: {} } },
-      runner: { name: 'blacksmith' },
-      steps: {},
-    };
-    return ciJobs['cloud-agent-next'].steps
-      .filter(step => typeof step.if === 'string' && step.if.includes('matrix.part'))
-      .filter(step => step.run !== undefined && evaluateStepCondition(step.if, context))
-      .map(step => step.name);
-  };
-  assert.deepEqual(stepNamesByRow('other-pg-1'), ['Run Cloud Agent Postgres aggregate tests']);
-  assert.deepEqual(stepNamesByRow('other-pg-2'), ['Run Cloud Agent Postgres aggregate tests']);
-  assert.deepEqual(stepNamesByRow('other-pg-3'), ['Run Cloud Agent Postgres aggregate tests']);
-  assert.deepEqual(stepNamesByRow('wrapper-process'), ['Run the wrapper process tests']);
-  assert.deepEqual(stepNamesByRow('workers-1+workers-2'), ['Run cloud-agent-next Workers tests']);
-  assert.deepEqual(stepNamesByRow('unit-1+unit-2'), ['Run cloud-agent-next unit tests']);
-  assert.deepEqual(stepNamesByRow('wrapper-other-1+wrapper-other-2'), [
-    'Run the other wrapper tests',
-  ]);
-  assert.deepEqual(stepNamesByRow('other'), [
-    'Typecheck the fake-LLM harness',
-    'Build wrapper bundles with isolated production dependencies',
-    'Test AWS runtime bundle and launch document',
-    'Test AWS templates',
-    'Test cloud-agent-next checkers',
-    'Check cloud-agent-next duplication',
-  ]);
+  const targetedWrapperRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-targeted-'));
+  try {
+    const targetedFile = `services/cloud-agent-next/wrapper/${wrapperFiles[0]}`;
+    const run = runCloudAgentStep({
+      row: 'wrapper-targeted',
+      root: targetedWrapperRoot,
+      env: { TARGETED_FILES: JSON.stringify([targetedFile]) },
+    });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.deepEqual(run.calls, [`wrapper-targeted\tbun\ttest ./${wrapperFiles[0]}`]);
+    assert.match(
+      run.summary,
+      /\| cloud-agent-next \(wrapper-targeted\) \| `wrapper-targeted` \| passed \|/
+    );
+  } finally {
+    rmSync(targetedWrapperRoot, { recursive: true, force: true });
+  }
+  const otherRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-other-'));
+  try {
+    const run = runCloudAgentStep({
+      row: 'other',
+      root: otherRoot,
+      env: { RUNNER_TEMP: otherRoot, GITHUB_WORKSPACE: cloudAgentRepoRoot },
+    });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.equal(run.calls.length, 7);
+    assert.deepEqual(run.calls.slice(0, 2), [
+      'other\tpnpm\t--filter cloud-agent-next typecheck:fake-llm',
+      'other\tbun\tinstall --production',
+    ]);
+    assert.match(
+      run.calls[2],
+      /^other\tbun\trun build\.ts --install-dir .+\/wrapper-build\.[^/]+\/bin$/
+    );
+    assert.deepEqual(run.calls.slice(3), [
+      'other\tpnpm\t--filter cloud-agent-next test:aws-runtime-bundle',
+      'other\tpnpm\t--filter cloud-agent-next test:aws-templates',
+      'other\tpnpm\t--filter cloud-agent-next test:checkers',
+      'other\tpnpm\t--filter cloud-agent-next check:duplication',
+    ]);
+    assert.match(run.summary, /\| cloud-agent-next \(other\) \| `other` \| passed \|/);
+  } finally {
+    rmSync(otherRoot, { recursive: true, force: true });
+  }
+  for (const [row, message] of [
+    ['', /ROW is empty/],
+    ['workers-1+workers-3', /pairs non-adjacent shards/],
+    ['unit-1+workers-2', /mixes families/],
+    ['other-pg-1+other-pg-2', /cannot pair logical parts/],
+    ['workers-49', /Unknown Cloud Agent logical part/],
+  ]) {
+    const malformedRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-malformed-'));
+    try {
+      const run = runCloudAgentStep({ row, root: malformedRoot });
+      assert.notEqual(run.result.status, 0, row || 'empty');
+      assert.match(run.result.stderr, message, row);
+      assert.deepEqual(run.calls, [], row);
+    } finally {
+      rmSync(malformedRoot, { recursive: true, force: true });
+    }
+  }
   assert.equal(cloudAgentFullRows.length, 37);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);

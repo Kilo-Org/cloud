@@ -12,6 +12,7 @@ import {
   CLOUD_AGENT_FULL_PARTS,
   CLOUD_AGENT_UNIT_PARTS,
   isValidCloudAgentParts,
+  isValidCloudAgentRows,
   planCloudAgentParts,
 } from './cloud-agent-plan.mjs';
 import { evaluateFilters } from './match-path-filters.mjs';
@@ -947,76 +948,85 @@ test('full expansion is unchanged', () => {
     [...CLOUD_AGENT_FULL_PARTS].sort()
   );
 
-  const steps = Object.fromEntries(job.steps.map(step => [step.name, step]));
-  const expectedCommands = [
-    [
-      'Typecheck the fake-LLM harness',
-      "matrix.part == 'other'",
-      'pnpm --filter cloud-agent-next typecheck:fake-llm',
-    ],
-    [
-      'Run cloud-agent-next unit tests',
-      "startsWith(matrix.part, 'unit-')",
-      'pnpm --filter cloud-agent-next test --shard="$SHARD/8"',
-    ],
-    [
-      'Run cloud-agent-next Workers tests',
-      "startsWith(matrix.part, 'workers-')",
-      'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/48"',
-    ],
-    [
-      'Test AWS runtime bundle and launch document',
-      "matrix.part == 'other'",
-      'pnpm --filter cloud-agent-next test:aws-runtime-bundle',
-    ],
-    [
-      'Test AWS templates',
-      "matrix.part == 'other'",
-      'pnpm --filter cloud-agent-next test:aws-templates',
-    ],
-    [
-      'Test cloud-agent-next checkers',
-      "matrix.part == 'other'",
-      'pnpm --filter cloud-agent-next test:checkers',
-    ],
-    [
-      'Check cloud-agent-next duplication',
-      "matrix.part == 'other'",
-      'pnpm --filter cloud-agent-next check:duplication',
-    ],
-    [
-      'Run the wrapper process tests',
-      "matrix.part == 'wrapper-process'",
-      'bun test ./src/control-plane/process.test.ts',
-    ],
-    [
-      'Run the other wrapper tests',
-      "startsWith(matrix.part, 'wrapper-other-')",
-      'bun test "${files[@]}"',
-    ],
-    [
-      'Run Cloud Agent Postgres aggregate tests',
-      "startsWith(matrix.part, 'other-pg-')",
-      'NODE_ENV=development pnpm drizzle migrate',
-    ],
-  ];
-  for (const [name, condition, command] of expectedCommands) {
-    const step = steps[name];
-    assert.ok(step, `${name} exists`);
-    assert.equal(step.if, condition, `${name} condition`);
-    assert.ok(String(step.run).includes(command), `${name} runs ${command}`);
-  }
-  const bundleBuild = steps['Build wrapper bundles with isolated production dependencies'];
-  assert.ok(bundleBuild, 'isolated bundle build exists');
-  assert.equal(bundleBuild.if, "matrix.part == 'other'");
-  assert.ok(String(bundleBuild.run).includes('bun install --production'));
-  assert.ok(String(bundleBuild.run).includes('bun run build.ts --install-dir "$build_dir/bin"'));
-  const otherWrapper = steps['Run the other wrapper tests'];
-  assert.ok(
-    String(otherWrapper.run).includes("find src -name '*.test.ts' ! -name 'process.test.ts'")
+  const runner = job.steps.find(step => step.name === 'Run Cloud Agent parts');
+  assert.ok(runner, 'one shared row runner step exists');
+  assert.equal(runner.run, 'bash scripts/ci/run-cloud-agent-parts.sh');
+  assert.equal(runner.env.ROW, '${{ matrix.part }}');
+  assert.equal(
+    runner.env.TARGETED_FILES,
+    '${{ needs.changes.outputs.cloud_agent_next_targeted_files }}'
   );
-  assert.ok(String(otherWrapper.run).includes('awk -v shard="$SHARD"'));
-  assert.ok(String(otherWrapper.run).includes('bun test "${files[@]}"'));
+  assert.equal(
+    runner.env.TARGETED_FROM_TEST_ONLY,
+    '${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}'
+  );
+  assert.ok(
+    !job.steps.some(step =>
+      [
+        'Run cloud-agent-next unit tests',
+        'Run cloud-agent-next Workers tests',
+        'Run the other wrapper tests',
+        'Run Cloud Agent Postgres aggregate tests',
+      ].includes(step.name)
+    ),
+    'family loops are not duplicated as workflow steps'
+  );
+  const runnerScript = readFileSync(new URL('./run-cloud-agent-parts.sh', import.meta.url), 'utf8');
+  for (const command of [
+    'pnpm --filter cloud-agent-next typecheck:fake-llm',
+    'pnpm --filter cloud-agent-next test --shard="$SHARD/8"',
+    'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/48"',
+    'pnpm --filter cloud-agent-next test:aws-runtime-bundle',
+    'pnpm --filter cloud-agent-next test:aws-templates',
+    'pnpm --filter cloud-agent-next test:checkers',
+    'pnpm --filter cloud-agent-next check:duplication',
+    'bun test ./src/control-plane/process.test.ts',
+    'NODE_ENV=development pnpm drizzle migrate',
+    'pnpm --filter cloud-agent-next test:postgres --shard="$SHARD/3"',
+    'bun install --production',
+    'bun run build.ts --install-dir "$build_dir/bin"',
+    "find src -name '*.test.ts' ! -name 'process.test.ts'",
+    'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
+    'bun test "${files[@]}"',
+  ]) {
+    assert.ok(runnerScript.includes(command), `shared runner contains ${command}`);
+  }
+});
+
+test('planner row validator rejects non-arrays, malformed rows, and duplicate logical parts', () => {
+  assert.equal(isValidCloudAgentRows([]), true);
+  assert.equal(isValidCloudAgentRows(['workers-1+workers-2', 'unit-1']), true);
+  assert.equal(isValidCloudAgentRows(['unit-7+unit-8', 'other-pg-3', 'other']), true);
+  for (const input of [
+    '',
+    { length: 0 },
+    null,
+    undefined,
+    0,
+    42,
+    'workers-1',
+    { 0: 'workers-1', length: 1 },
+    ['workers-1', null],
+    [['workers-1']],
+    [{}],
+    [{ members: ['workers-1'] }],
+    ['workers-1+workers-1'],
+    ['workers-1+workers-3'],
+    ['unit-1+workers-2'],
+    ['workers-1+workers-2+workers-3'],
+    ['workers-49'],
+    ['other+unit-1'],
+    ['workers-1', 'workers-1'],
+    ['workers-1+workers-2', 'workers-1'],
+    ['workers-1+workers-2', 'workers-2'],
+    ['workers-1+workers-2', 'workers-2+workers-3'],
+  ]) {
+    assert.equal(
+      isValidCloudAgentRows(input),
+      false,
+      typeof input === 'string' ? JSON.stringify(input) : JSON.stringify(input ?? String(input))
+    );
+  }
 });
 
 test('cloud-agent-next full plan exposes 37 physical rows for 69 logical obligations', () => {

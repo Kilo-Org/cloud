@@ -71,7 +71,8 @@ function isPairRow(row) {
 }
 
 export function isValidCloudAgentRows(rows) {
-  if (!Array.isArray(rows) || rows.length === 0) return rows?.length === 0;
+  if (!Array.isArray(rows)) return false;
+  if (rows.length === 0) return true;
   if (!rows.every(row => typeof row === 'string')) return false;
   if (new Set(rows).size !== rows.length) return false;
   const covered = new Set();

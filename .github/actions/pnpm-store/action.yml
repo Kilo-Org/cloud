@@ -27,11 +27,16 @@ runs:
       if: ${{ startsWith(runner.name, 'kwf-spot-') }}
       shell: bash
       run: |
+        fast_lane=false
         if [ "${KWF_JOB_PROFILE:-}" = "fast" ]; then
-          echo "fast_lane=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "fast_lane=false" >> "$GITHUB_OUTPUT"
+          fast_lane=true
         fi
+        echo "fast_lane=$fast_lane" >> "$GITHUB_OUTPUT"
+        archive=restore
+        if [ "$fast_lane" = "true" ]; then
+          archive=skip
+        fi
+        echo "pnpm-store: warm runner=${KWF_WARM_RUNNER:-unset} job profile=${KWF_JOB_PROFILE:-unset} archive=$archive"
         WARM_STORE=""
         if [ -d /home/runner/actions-runner/_work/.kwf-pnpm-store ] && [ -w /home/runner/actions-runner/_work/.kwf-pnpm-store ]; then
           WARM_STORE="/home/runner/actions-runner/_work/.kwf-pnpm-store"

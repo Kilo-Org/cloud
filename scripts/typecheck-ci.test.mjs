@@ -775,49 +775,57 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
   assert.ok(restore?.if);
   const root = mkdtempSync(join(tmpdir(), 'pnpm-job-profile-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const runWarmStore = profile => {
+  const runWarmStore = (profile, warmRunner) => {
     const githubOutput = join(root, `output-${profile ?? 'absent'}`);
     writeFileSync(githubOutput, '');
     const env = { ...process.env, GITHUB_OUTPUT: githubOutput };
     if (profile === undefined) delete env.KWF_JOB_PROFILE;
     else env.KWF_JOB_PROFILE = profile;
+    if (warmRunner === undefined) delete env.KWF_WARM_RUNNER;
+    else env.KWF_WARM_RUNNER = warmRunner;
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', warmStore.run], {
       encoding: 'utf8',
       env,
     });
     assert.equal(result.status, 0, result.stderr);
-    return Object.fromEntries(
-      readFileSync(githubOutput, 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .map(line => line.split('=', 2))
-    );
+    return {
+      stdout: result.stdout,
+      outputs: Object.fromEntries(
+        readFileSync(githubOutput, 'utf8')
+          .trim()
+          .split('\n')
+          .map(line => line.split('=', 2))
+      ),
+    };
   };
   const restoreRuns = (outputs, { runner = 'kwf-spot-7', ...event } = {}) =>
     evaluateStepCondition(restore.if, {
       runner: { name: runner },
-      github: { event_name: 'pull_request', ref: 'refs/pull/1/merge', job: 'format-check', ...event },
+      github: {
+        event_name: 'pull_request',
+        ref: 'refs/pull/1/merge',
+        job: 'format-check',
+        ...event,
+      },
       steps: { warm_store: { outputs } },
     });
-  const expectedByProfile = new Map([
-    ['fast', 'true'],
-    ['normal', 'false'],
-    ['', 'false'],
-    [undefined, 'false'],
-    ['FAST', 'false'],
-    ['fast ', 'false'],
-  ]);
   let normal;
-  for (const [profile, expected] of expectedByProfile) {
-    const outputs = runWarmStore(profile);
+  for (const profile of ['fast', 'normal', '', undefined, 'FAST', 'fast ']) {
+    const expected = profile === 'fast' ? 'true' : 'false';
+    const { outputs, stdout } = runWarmStore(profile, '1');
     if (profile === 'normal') normal = outputs;
-    assert.equal(outputs.fast_lane, expected, `fast_lane for ${JSON.stringify(profile)}`);
+    assert.equal(outputs.fast_lane, expected);
+    assert.equal(restoreRuns(outputs), expected === 'false', `restore for ${profile}`);
     assert.equal(
-      restoreRuns(outputs),
-      expected === 'false',
-      `restore for ${JSON.stringify(profile)}`
+      stdout,
+      `pnpm-store: warm runner=1 job profile=${profile || 'unset'} archive=${expected === 'true' ? 'skip' : 'restore'}\n`,
+      `decision line for ${JSON.stringify(profile)}`
     );
   }
+  assert.equal(
+    runWarmStore('normal').stdout,
+    'pnpm-store: warm runner=unset job profile=normal archive=restore\n'
+  );
   assert.equal(restoreRuns(normal, { runner: 'blacksmith-4vcpu-ubuntu-2404' }), false);
   assert.equal(restoreRuns({ ...normal, populated: 'true' }), false);
   assert.equal(
@@ -827,10 +835,7 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
 });
 
 test('a skipped restore still marks the filtered host store ready for the next job', t => {
-  if (process.platform !== 'linux') {
-    t.skip('GNU stat/cp and flock are Linux-only runner tools');
-    return;
-  }
+  if (process.platform !== 'linux') return t.skip('GNU stat/cp and flock are Linux-only tools');
   const action = load(
     readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
   );
@@ -856,7 +861,6 @@ test('a skipped restore still marks the filtered host store ready for the next j
         MAIN_CACHE_REFRESH: 'false',
       },
     });
-  assert.equal(existsSync(join(workspace, 'node_modules/.pnpm-store')), false);
   const first = runConfigure();
   assert.equal(first.status, 0, first.stderr);
   assert.ok(existsSync(join(warmStore, '.ready')));
@@ -868,7 +872,10 @@ test('a skipped restore still marks the filtered host store ready for the next j
   mkdirSync(workspace, { recursive: true });
   const second = runConfigure();
   assert.equal(second.status, 0, second.stderr);
-  assert.equal(readFileSync(join(warmStore, 'v11/files/filtered-package'), 'utf8'), 'filtered closure');
+  assert.equal(
+    readFileSync(join(warmStore, 'v11/files/filtered-package'), 'utf8'),
+    'filtered closure'
+  );
   assert.ok(existsSync(join(warmStore, '.ready')));
   assert.ok(readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`));
 });

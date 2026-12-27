@@ -2558,12 +2558,78 @@ test('emitter attaches its stream error listener only for one in-flight write', 
     clearTimer: timers.clearTimer,
     onError: () => {},
   });
-  stream.write = () => true;
+  let timeoutCallback = null;
+  stream.write = (text, done) => {
+    timeoutCallback = done;
+    return true;
+  };
   const timedOut = timeoutEmitter.emit(decoderRecordsFor(1, { job: 'timeout-job' }));
   assert.equal(stream.listenerCount('error'), baseline + 1);
   timers.advance(2_000);
   await timedOut;
+  assert.equal(stream.listenerCount('error'), baseline + 1);
+  timeoutCallback();
   assert.equal(stream.listenerCount('error'), baseline);
+});
+
+test('emitter keeps its error listener until a timed-out write fails with EPIPE', () => {
+  const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'execution-record.mjs')).href;
+  const script = [
+    `import { EventEmitter } from 'node:events';`,
+    `import { createExecutionRecordEmitter, normalizeExecutionReport } from ${JSON.stringify(moduleUrl)};`,
+    'let clock = 0;',
+    'let nextId = 1;',
+    'const timers = new Map();',
+    'const writes = [];',
+    'const warnings = [];',
+    'let callback = null;',
+    'const stream = new EventEmitter();',
+    'stream.write = (text, done) => { writes.push(text); callback = done; return true; };',
+    'const emitter = createExecutionRecordEmitter({',
+    '  stream,',
+    '  now: () => clock,',
+    '  setTimer: (fn, ms) => { const id = nextId; nextId += 1; timers.set(id, { at: clock + ms, fn }); return id; },',
+    '  clearTimer: id => { timers.delete(id); },',
+    '  onError: error => warnings.push(String(error.message ?? error)),',
+    '});',
+    'const initial = stream.listenerCount("error");',
+    "const report = { testResults: [{ name: '/repo/apps/web/src/a.test.ts', status: 'passed', assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }], startTime: 1000, endTime: 1010 }] };",
+    `const record = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1', testedSha: '${SHA}', tree: '${'e'.repeat(40)}', commandId: 'timeout-late-command', profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } })[0];`,
+    'const first = emitter.emit([record]);',
+    'const during = stream.listenerCount("error");',
+    'while (timers.size > 0) {',
+    '  const [id, timer] = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];',
+    '  clock = timer.at;',
+    '  timers.delete(id);',
+    '  timer.fn();',
+    '}',
+    'await first;',
+    'const afterTimeout = stream.listenerCount("error");',
+    "const second = emitter.emit([{ ...record, file: 'apps/web/src/b.test.ts' }]);",
+    'const afterSecond = stream.listenerCount("error");',
+    'const secondResult = await second;',
+    'const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });',
+    'callback(epipe);',
+    'stream.emit("error", epipe);',
+    'await Promise.resolve();',
+    'const afterLate = stream.listenerCount("error");',
+    'process.stdout.write(JSON.stringify({ initial, during, afterTimeout, afterSecond, afterLate, warnings, secondResult, writes: writes.length }));',
+  ].join('\n');
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.initial, 0);
+  assert.equal(summary.during, 1);
+  assert.equal(summary.afterTimeout, 1);
+  assert.equal(summary.afterSecond, 1);
+  assert.equal(summary.afterLate, 0);
+  assert.equal(summary.writes, 1);
+  assert.equal(summary.warnings.length, 1);
+  assert.match(summary.warnings[0], /exceeded 2000 ms/);
+  assert.equal(summary.secondResult.emitted, 0);
 });
 
 test('emitter serializes emits and stops queued emits after a write error', async () => {

@@ -1003,15 +1003,17 @@ export function createExecutionRecordEmitter({
           stream.removeListener('error', onError);
         onError = null;
       };
-      const finishFailure = (error, deferDetach = false) => {
+      const finishFailure = (error, deferDetach = false, keepListener = false) => {
         if (settled) return;
         settled = true;
         if (timer !== null) clearTimer(timer);
         if (drainHandler !== null && typeof stream.off === 'function') {
           stream.off('drain', drainHandler);
         }
-        if (deferDetach) queueMicrotask(detachError);
-        else detachError();
+        if (!keepListener) {
+          if (deferDetach) queueMicrotask(detachError);
+          else detachError();
+        }
         stopped = true;
         reportFailure(error);
         resolve(false);
@@ -1019,12 +1021,12 @@ export function createExecutionRecordEmitter({
       const arm = () => {
         const remaining = deadline - now();
         if (remaining <= 0) {
-          finishFailure(timeoutError());
+          finishFailure(timeoutError(), false, true);
           return;
         }
         timer = setTimer(() => {
           timer = null;
-          if (now() >= deadline) finishFailure(timeoutError());
+          if (now() >= deadline) finishFailure(timeoutError(), false, true);
           else arm();
         }, remaining);
       };
@@ -1053,6 +1055,11 @@ export function createExecutionRecordEmitter({
       arm();
       try {
         const returned = stream.write(text, error => {
+          if (settled) {
+            if (error) queueMicrotask(detachError);
+            else detachError();
+            return;
+          }
           if (error) finishFailure(error, true);
           else finishSuccess();
         });

@@ -10,6 +10,51 @@ import {
   NOTIFICATION_CATEGORY_KEYS,
   type NotificationCategoryKey,
 } from './notification-categories';
+import { classifyCloudAgentSessionPush, type PushData } from './push-data';
+
+/**
+ * Notification-settings categories that gate a push. These are the per-category
+ * keys the settings screen toggles, so history rows and dispatch gates resolve
+ * the same category for a given push.
+ */
+export type PushNotificationCategory = Exclude<
+  NotificationCategoryKey,
+  'chatMessages' | 'agentUpdates' | 'kiloclawActivity'
+>;
+
+/**
+ * The single push-kind to settings-category mapping. Both notification history
+ * categorization and the notifications worker's preference gates read this
+ * table, so a push can never be recorded under a different category than the
+ * switch that suppresses it.
+ *
+ * The table is total over `PushData['type']`, so a new push kind fails
+ * typecheck here until its category (or `null` for ungated kinds) is declared.
+ */
+export const PUSH_PREFERENCE_CATEGORY_BY_TYPE = {
+  cloud_agent_session: (data: PushData) =>
+    classifyCloudAgentSessionPush(data) === 'attention' ? 'agentAttention' : 'sessionStatus',
+  agent_briefing: (_data: PushData) => null,
+  low_balance: (_data: PushData) => 'balanceAlerts',
+  spend_alert: (_data: PushData) => 'spendAlerts',
+  security_finding: (_data: PushData) => 'securityFindings',
+  security_lifecycle: (_data: PushData) => 'securityFindings',
+  account_security: (_data: PushData) => null,
+  active_agents_glanceable: (_data: PushData) => null,
+  session_live_update: (_data: PushData) => null,
+} as const satisfies Record<PushData['type'], (data: PushData) => PushNotificationCategory | null>;
+
+/**
+ * Resolve the settings category that governs a push payload, or `null` when
+ * the kind has no preference switch. Payloads reach the worker unparsed, so a
+ * kind this build does not hold resolves to `null` instead of throwing.
+ */
+export function notificationPreferenceCategoryForPushData(
+  data: PushData
+): PushNotificationCategory | null {
+  if (!Object.hasOwn(PUSH_PREFERENCE_CATEGORY_BY_TYPE, data.type)) return null;
+  return PUSH_PREFERENCE_CATEGORY_BY_TYPE[data.type](data);
+}
 
 export { DEFAULT_NOTIFICATION_PREVIEW_MODE, NOTIFICATION_PREVIEW_MODES, type NotificationPreviews };
 

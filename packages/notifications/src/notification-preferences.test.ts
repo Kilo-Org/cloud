@@ -9,7 +9,10 @@ import {
   NOTIFICATION_PREVIEW_MODES,
   NotificationPreferenceUpdateSchema,
   NotificationPreviewsSchema,
+  PUSH_PREFERENCE_CATEGORY_BY_TYPE,
+  notificationPreferenceCategoryForPushData,
 } from './notification-preferences';
+import { pushDataSchema, type PushData } from './push-data';
 
 describe('NOTIFICATION_PREFERENCE_DEFAULTS', () => {
   it('keeps every category enabled and previews generic when a user has no row', () => {
@@ -53,5 +56,58 @@ describe('NOTIFICATION_PREFERENCE_DEFAULTS', () => {
     expect(
       NotificationPreferenceUpdateSchema.safeParse({ notificationPreviews: 'stale' }).success
     ).toBe(false);
+  });
+});
+
+describe('notificationPreferenceCategoryForPushData', () => {
+  it('declares a category for every push kind in the schema', () => {
+    const allPushKinds = pushDataSchema.options.map(option => option.shape.type.value).sort();
+    expect(Object.keys(PUSH_PREFERENCE_CATEGORY_BY_TYPE).sort()).toEqual(allPushKinds);
+  });
+
+  it('maps every push kind to its single settings category', () => {
+    const cases: { data: PushData; category: string | null }[] = [
+      {
+        data: { type: 'cloud_agent_session', cliSessionId: 'session', category: 'attention' },
+        category: 'agentAttention',
+      },
+      {
+        data: { type: 'cloud_agent_session', cliSessionId: 'session', category: 'status' },
+        category: 'sessionStatus',
+      },
+      { data: { type: 'cloud_agent_session', cliSessionId: 'session' }, category: 'sessionStatus' },
+      { data: { type: 'agent_briefing', url: '/agent-briefing' }, category: null },
+      { data: { type: 'low_balance', organizationId: 'org' }, category: 'balanceAlerts' },
+      { data: { type: 'spend_alert', scope: 'personal' }, category: 'spendAlerts' },
+      {
+        data: { type: 'security_finding', findingId: 'finding', scope: 'personal' },
+        category: 'securityFindings',
+      },
+      {
+        data: {
+          type: 'security_lifecycle',
+          event: 'remediation_queued',
+          findingId: 'finding',
+          scope: 'personal',
+        },
+        category: 'securityFindings',
+      },
+      { data: { type: 'account_security', event: 'new_sign_in' }, category: null },
+      { data: { type: 'active_agents_glanceable' } as unknown as PushData, category: null },
+      { data: { type: 'session_live_update' } as unknown as PushData, category: null },
+    ];
+
+    for (const { data, category } of cases) {
+      expect(notificationPreferenceCategoryForPushData(data)).toBe(category);
+    }
+  });
+
+  it('resolves an unknown runtime kind to no category', () => {
+    expect(
+      notificationPreferenceCategoryForPushData({ type: 'future_kind' } as unknown as PushData)
+    ).toBeNull();
+    expect(
+      notificationPreferenceCategoryForPushData({ type: 'toString' } as unknown as PushData)
+    ).toBeNull();
   });
 });

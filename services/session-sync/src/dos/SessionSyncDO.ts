@@ -1556,16 +1556,16 @@ export class SessionSyncDO extends DurableObject<Env> {
     if (options.force !== true) {
       // Persist the retry deadline and arm the wakeup before returning, so an eviction after the
       // success response cannot strand the background delivery without a stored due time.
-      const scheduled = await this.deferSummary(now + SUMMARY_RETRY_MS);
-      // The deferred intent covers this delivery; a newer mutation advances the intent and keeps
-      // the due time for the alarm.
+      // Start deferral and enqueue on summarySerial synchronously so a later forced summary cannot
+      // overtake this snapshot or steal its intent while storage writes are in flight.
+      const deferred = this.deferSummary(now + SUMMARY_RETRY_MS);
       const intent = this.summaryIntent;
-      // The background link shares the chain so a later forced summary waits for it.
       const delivery = this.summarySerial(async () => {
+        await deferred;
         await this.recordSummaryDelivery(meta, status, deletedAt, intent);
       });
       this.ctx.waitUntil(delivery.catch(() => undefined));
-      return scheduled;
+      return deferred;
     }
     // Only an intent recorded before this delivery started is covered by its snapshot.
     const intent = this.summaryIntent;

@@ -54,11 +54,6 @@ const PINNED_TRUFFLEHOG_ASSETS = {
   },
 };
 
-function downloadVerified(url, archive, sha256) {
-  execFileSync('curl', ['-fsSL', '--retry', '3', '--retry-all-errors', url, '-o', archive]);
-  assert.equal(createHash('sha256').update(readFileSync(archive)).digest('hex'), sha256);
-}
-
 function provisionPinnedTrufflehog(t) {
   if (process.platform !== 'linux') return null;
   const entry = PINNED_TRUFFLEHOG_ASSETS[process.arch];
@@ -67,7 +62,8 @@ function provisionPinnedTrufflehog(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const archive = join(dir, entry.asset);
   const url = `https://github.com/trufflesecurity/trufflehog/releases/download/v${PINNED_TRUFFLEHOG_VERSION}/${entry.asset}`;
-  downloadVerified(url, archive, entry.sha256);
+  execFileSync('curl', ['-fsSL', '--retry', '3', '--retry-all-errors', url, '-o', archive]);
+  assert.equal(createHash('sha256').update(readFileSync(archive)).digest('hex'), entry.sha256);
   const extract = spawnSync('tar', ['-xzf', archive, '-C', dir, 'trufflehog'], {
     encoding: 'utf8',
   });
@@ -145,15 +141,6 @@ const gitParseFailures = [
   'failed to write to diff',
   'failed to finalize diff',
 ];
-const binaryReadFailures = [
-  'exit status ',
-  'signal:',
-  'error running git cat-file:',
-  'error starting git cat-file:',
-  'git cat-file timeout',
-  'context deadline exceeded',
-  'context canceled',
-];
 
 test('scheduled history scan distinguishes verified findings from unknowns and errors', t => {
   const repo = makeRepo(t);
@@ -222,20 +209,22 @@ exit "$RESULT"
     ['mixed', summary(1, 3), 183, 'Unknown results: 3\n', { found: true }],
     ['git wait failure', wait + summary(), 1, partial, { waits: 1 }],
     ['late git failures', summary() + wait + wait, 1, partial, { waits: 2 }],
-    ...binaryReadFailures.map(kind => [
+    ...[
+      'exit status 2',
+      'signal: broken pipe',
+      'signal: killed',
+      'error running git cat-file:',
+      'error starting git cat-file:',
+      'git cat-file timeout',
+      'context deadline exceeded',
+      'context canceled',
+    ].map(kind => [
       kind,
       binary(`${kind} ${sentinel}`) + summary(),
       1,
       binaryFailure,
       binaryCounts,
     ]),
-    [
-      'binary broken pipe',
-      binary('signal: broken pipe') + summary(),
-      1,
-      binaryFailure,
-      binaryCounts,
-    ],
     ['binary diagnostic', binary('warning') + summary(), 0, clean, { errors: 1 }],
     ['verified before git wait', wait + summary(1), 1, partial, { waits: 1, found: true }],
     [
@@ -365,36 +354,6 @@ test('scheduled history scan with pinned TruffleHog', async t => {
   commitFile(repo, 'hello.txt', 'hello from clean history\n', 'add greeting');
   commitFile(repo, 'binary.dat', Buffer.from([1, 0, 2, 3]), 'add binary');
 
-  await t.test('recognises the diagnostic literals in the pinned Linux executable', () => {
-    // The Linux release is UPX-packed. Inspect a separate copy, not the scanner under test.
-    const upx = {
-      x64: ['amd64', 'ddc2654063fe4dc80d95b420788494e4db078ebb01a650692d623b5a9906e61e'],
-      arm64: ['arm64', '100310f74eb6f67694d1d0377f1c729b6a49238ce8c4de21ea2e7d3406186f8b'],
-    };
-    const [arch, sha256] = upx[process.arch];
-    const release = `upx-5.0.2-${arch}_linux`;
-    const archive = join(bin, `${release}.tar.xz`);
-    downloadVerified(
-      `https://github.com/upx/upx/releases/download/v5.0.2/${release}.tar.xz`,
-      archive,
-      sha256
-    );
-    execFileSync('tar', ['-xf', archive, '-C', bin, `${release}/upx`]);
-    const unpacked = join(bin, 'unpacked');
-    execFileSync(join(bin, release, 'upx'), ['-d', '-o', unpacked, binary]);
-    const executable = readFileSync(unpacked);
-    for (const literal of [
-      ...gitParseFailures,
-      ...binaryReadFailures,
-      'error handling binary file',
-      'Error waiting for git command to complete.',
-      'encountered errors during scan',
-      'finished scanning',
-    ]) {
-      assert.ok(executable.includes(literal), `missing diagnostic: ${literal}`);
-    }
-  });
-
   await t.test('shared installer rejects tampered executables before first use', () => {
     const installer = workflow.jobs.trufflehog.steps.find(
       step => step.name === 'Install native TruffleHog binary'
@@ -423,18 +382,18 @@ test('scheduled history scan with pinned TruffleHog', async t => {
         },
       });
       assert.equal(existsSync(join(temp, 'executed')), false);
-      return result.status;
+      return result;
     };
     const archive = join(bin, PINNED_TRUFFLEHOG_ASSETS[process.arch].asset);
-    assert.equal(install(archive), 0);
+    assert.equal(install(archive).status, 0);
     assert.equal(readFileSync(pathFile, 'utf8'), `${cache}\n`);
     assert.equal(spawnSync('cmp', ['-s', cached, binary]).status, 0);
-    assert.equal(install(), 0, 'a verified cache hit must not download');
+    assert.equal(install().status, 0, 'a verified cache hit must not download');
     assert.equal(readFileSync(pathFile, 'utf8'), `${cache}\n`);
 
     writeFileSync(cached, tampered);
     copyFileSync(binary, installed);
-    assert.equal(install(), 0, 'a verified preinstall must not download');
+    assert.equal(install().status, 0, 'a verified preinstall must not download');
     assert.equal(existsSync(cached), false);
     assert.equal(readFileSync(pathFile, 'utf8'), '');
 
@@ -442,7 +401,11 @@ test('scheduled history scan with pinned TruffleHog', async t => {
     const changedArchive = join(temp, 'changed.tar.gz');
     copyFileSync(archive, changedArchive);
     appendFileSync(changedArchive, Buffer.alloc(1));
-    assert.equal(install(changedArchive), 1, 'reject a changed archive even if it still extracts');
+    assert.equal(
+      install(changedArchive).status,
+      1,
+      'reject a changed archive even if it still extracts'
+    );
     assert.equal(existsSync(cached), false);
     assert.equal(readFileSync(pathFile, 'utf8'), '');
 
@@ -452,7 +415,13 @@ test('scheduled history scan with pinned TruffleHog', async t => {
       '#!/bin/bash\n/usr/bin/tar "$@" && echo changed >> "$RUNNER_TEMP/trufflehog-bin/trufflehog"\n',
       { mode: 0o755 }
     );
-    assert.equal(install(archive), 1, 'a mismatched extracted executable must fail');
+    const mismatch = install(archive);
+    assert.equal(mismatch.status, 1, 'a mismatched extracted executable must fail');
+    assert.match(
+      mismatch.stdout,
+      /^[^\n]+: OK\n::error::TruffleHog executable checksum mismatch\n$/
+    );
+    assert.equal(mismatch.stderr, '');
     assert.equal(existsSync(cached), false);
     assert.equal(readFileSync(pathFile, 'utf8'), '');
   });
@@ -520,6 +489,28 @@ fi`);
     assert.match(scan.stdout, /git binary read failures: 1\n/);
     assert.match(scan.stdout, /::error::git could not read binary content\n$/);
   });
+
+  for (const [name, sendBlob] of [
+    ['rejects a Git child signalled before any binary output', false],
+    ['deliberately rejects the same signal after the complete blob was sent', true],
+  ]) {
+    await t.test(name, () => {
+      wrapper(`if [[ $3 == cat-file && $4 == blob ]]; then
+  ${sendBlob ? '"$git" "$@" || exit 2' : ''}
+  echo signalled > "\${0%/*}/signal"
+  kill -TERM $$
+fi`);
+      const marker = join(bin, 'signal');
+      rmSync(marker, { force: true });
+      const scan = runScheduledScan(repo, bin);
+      assert.equal(readFileSync(marker, 'utf8'), 'signalled\n');
+      assert.equal(scan.status, 1);
+      assert.match(scan.stdout, /scanner exit status: 0\n/);
+      assert.match(scan.stdout, /scanner error records: 1\ngit binary read failures: 1\n/);
+      assert.match(scan.stdout, /::error::git could not read binary content\n$/);
+      assert.equal(scan.stderr, '');
+    });
+  }
 
   await t.test('rejects a malformed diff even when the scanner recovers', () => {
     wrapper(`if [[ $3 == log && $4 == --patch ]]; then

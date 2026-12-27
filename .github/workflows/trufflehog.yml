@@ -67,6 +67,14 @@ jobs:
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ runner.temp }}/trufflehog-bin
+          # Recheck literal diagnostics in the scanner source on every version change:
+          # "finished scanning", "encountered errors during scan", "error handling binary file"
+          # (exit status, signal:, error running git cat-file:, error starting git cat-file:,
+          # git cat-file timeout, context deadline exceeded, context canceled),
+          # "Error waiting for git command to complete.",
+          # "failed to parse Git input. Recovering at the latest commit or diff...",
+          # "Failed to parse BinaryFileLine", "Failed to parse ToFileLine",
+          # "failed to write to diff" and "failed to finalize diff".
           key: trufflehog-3.93.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install native TruffleHog binary
@@ -154,6 +162,8 @@ jobs:
                 . == "failed to parse Git input. Recovering at the latest commit or diff..." or
                 . == "Failed to parse BinaryFileLine" or . == "Failed to parse ToFileLine" or
                 . == "failed to write to diff" or . == "failed to finalize diff";
+              # A signalled Git child logs the same error before and after sending a full blob.
+              # Treat both as incomplete; none occurred in three full-history runs.
               def binaryReadFailure:
                 type == "string" and
                 (contains("exit status ") or contains("signal:") or

@@ -1009,7 +1009,7 @@ def container_audit(out, task, image, container, directory, *, context=None):
     contract = study.CONTAINER_ISOLATION
     if attrs.get("Image") != image.id or attrs.get("Mounts") or host.get("NetworkMode") != contract["network_mode"] or host.get("CapDrop") != contract["cap_drop"] or host.get("CapAdd") not in (None, contract["cap_add"]) or not all(opt in (host.get("SecurityOpt") or []) for opt in contract["security_opt"]) or host.get("Privileged") is not False:
         raise RuntimeError("Actual container isolation differs from contract")
-    credential_names = [value.split("=", 1)[0] for value in attrs["Config"].get("Env", []) if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
+    credential_names = study.credential_environment_variables(attrs["Config"].get("Env", []))
     if credential_names:
         private_save(out / directory / f"{task['instance_id']}.json", {"fixture_sha256": study.digest(task), "image_id": image.id, "clean": False, "forbidden_hits": [{"kind": "credential_environment_variable", "name": name} for name in credential_names], "implementation_hashes": context.implementation_hashes()})
         raise RuntimeError("Image contains a credential-like environment variable")

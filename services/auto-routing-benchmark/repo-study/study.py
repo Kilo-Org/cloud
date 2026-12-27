@@ -9,6 +9,7 @@ import keyword
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import sqlite3
@@ -129,6 +130,11 @@ GATEWAY_CHAT_COMPLETIONS_URL = GATEWAY_BASE_URL + "/chat/completions"
 KILO_CATALOG_URL = "https://app.kilo.ai/api/openrouter/models"
 GATEWAY_TOKEN_ENV = "KILO_API_TOKEN"
 ORGANIZATION_HEADER = "X-KiloCode-OrganizationId"
+
+
+def credential_environment_variables(environment):
+    """Return names of credential-like environment variables with non-empty values."""
+    return [value.split("=", 1)[0] for value in environment if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
 
 
 def gateway_token():
@@ -831,7 +837,7 @@ def solver_environment(task, out, *, cfg=None):
         raise RuntimeError("Could not establish commit-free base tree")
 
     inspect = docker.from_env().containers.get(env.container_id).attrs
-    if inspect["HostConfig"]["NetworkMode"] != CONTAINER_ISOLATION["network_mode"] or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, CONTAINER_ISOLATION["cap_add"]) or any("KEY=" in value or "TOKEN=" in value or "SECRET=" in value for value in inspect["Config"]["Env"]):
+    if inspect["HostConfig"]["NetworkMode"] != CONTAINER_ISOLATION["network_mode"] or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, CONTAINER_ISOLATION["cap_add"]) or credential_environment_variables(inspect["Config"]["Env"]):
         env.cleanup()
         raise RuntimeError("Solver isolation audit failed")
     save(out / "isolation" / f"{env.container_id}.json", {"container_id": env.container_id, "image": inspect["Image"], "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"], "base_commit": task["base_commit"], "git_history_replaced": True, **network_proof})

@@ -1159,6 +1159,76 @@ describe('PAT routes', () => {
   });
 
   it.each([
+    ['uppercase request org', '00000000-0000-4000-8000-000000000ABC', false],
+    ['mixed-case request org', '00000000-0000-4000-8000-000000000aBc', false],
+    [
+      'lowercase request org against uppercase token org',
+      '00000000-0000-4000-8000-000000000abc',
+      true,
+    ],
+  ])(
+    'accepts %s matching the token org and canonicalizes',
+    async (_label, orgInBody, upperToken) => {
+      const tokenOrg = upperToken
+        ? '00000000-0000-4000-8000-000000000ABC'
+        : '00000000-0000-4000-8000-000000000abc';
+      const fake = fakeAccount({ createPat: async () => ({ outcome: 'created', ...created }) });
+      const response = await call(
+        request('/account/pats', {
+          method: 'POST',
+          token: await accessToken({ org: tokenOrg }),
+          json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE, org: orgInBody },
+        }),
+        deps(fake.access)
+      );
+      expect(response.status).toBe(201);
+      const body = CreatedPatSchema.parse(await response.json());
+      expect(body.org).toBe('00000000-0000-4000-8000-000000000abc');
+      expect(fake.calls[0].input).toMatchObject({
+        orgId: '00000000-0000-4000-8000-000000000abc',
+      });
+    }
+  );
+
+  it('refuses an uppercase distinct org UUID before any statement', async () => {
+    const fake = fakeAccount({});
+    const response = await call(
+      request('/account/pats', {
+        method: 'POST',
+        token: await accessToken({ org: '00000000-0000-4000-8000-000000000abc' }),
+        json: {
+          name: 'ci',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          org: '00000000-0000-4000-8000-000000000DEF',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('refuses an uppercase org UUID with a personal token before any statement', async () => {
+    const fake = fakeAccount({});
+    const response = await call(
+      request('/account/pats', {
+        method: 'POST',
+        token: await accessToken(),
+        json: {
+          name: 'ci',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          org: '00000000-0000-4000-8000-000000000ABC',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it.each([
     ['invalid_session', 401],
     ['org_denied', 403],
     ['org_sso_required', 403],

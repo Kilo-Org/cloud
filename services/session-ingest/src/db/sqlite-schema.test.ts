@@ -281,6 +281,16 @@ describe('running cost seed', () => {
       });
       expect(bodyCapped).toEqual({ complete: false, totalCostUsd: 0 });
 
+      // A row budget that ends exactly on the last stored row covers the whole history.
+      expect(seedStoredRunningAssistantCostUsd(db, { maxRows: 3, maxBodyBytes: 1024 })).toEqual({
+        complete: true,
+        totalCostUsd: 1,
+      });
+      expect(seedStoredRunningAssistantCostUsd(db, { maxRows: 2, maxBodyBytes: 1024 })).toEqual({
+        complete: false,
+        totalCostUsd: 0.5,
+      });
+
       expect(seedStoredRunningAssistantCostUsd(db, { maxRows: 10, maxBodyBytes: 1024 })).toEqual({
         complete: true,
         totalCostUsd: 1,

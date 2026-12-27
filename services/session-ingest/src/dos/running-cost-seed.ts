@@ -26,6 +26,33 @@ type SeedRow = { id: number; cost_usd: number | null; body_bytes: number };
 
 const inlineMessageType = sql`${ingestItems.item_type} = 'message'`;
 
+function inlineMessageWhere(cursor: number | null) {
+  return and(
+    // A literal inside CASE keeps SQLite from satisfying the filter through the leading
+    // item_type prefix of ingest_items_item_type_item_id_idx, while still proving the
+    // partial index predicate at prepare time; a bound parameter cannot match
+    // ingest_items_inline_message_id_idx.
+    sql`CASE WHEN ${inlineMessageType} THEN 1 ELSE 0 END`,
+    isNull(ingestItems.item_data_r2_key),
+    cursor === null ? undefined : gt(ingestItems.id, cursor)
+  );
+}
+
+/**
+ * Whether any inline message row follows the cursor. A budget that ends exactly on the last
+ * stored row is complete, so reaching the row ceiling needs this probe to tell a scan that
+ * covered the history from one that left rows behind.
+ */
+function hasInlineMessageRowAfter(db: DrizzleSqliteDODatabase, cursor: number | null): boolean {
+  const row = db
+    .select({ id: ingestItems.id })
+    .from(ingestItems)
+    .where(inlineMessageWhere(cursor))
+    .limit(1)
+    .get();
+  return row !== undefined;
+}
+
 /**
  * A batch step reads each row's stored contribution and the size of the body a row without one
  * would need; the body itself arrives in a second read that the byte ceiling sizes. A stored
@@ -74,21 +101,11 @@ export function seedStoredRunningAssistantCostUsd(
       budget === undefined
         ? RUNNING_COST_SEED_BATCH_ROWS
         : Math.min(RUNNING_COST_SEED_BATCH_ROWS, budget.maxRows - rowsFetched);
-    if (pageLimit <= 0) return result(false);
+    if (pageLimit <= 0) return result(!hasInlineMessageRowAfter(db, cursor));
     const page = db
       .select(seedPageColumns())
       .from(ingestItems)
-      .where(
-        and(
-          // A literal inside CASE keeps SQLite from satisfying the filter through the leading
-          // item_type prefix of ingest_items_item_type_item_id_idx, while still proving the
-          // partial index predicate at prepare time; a bound parameter cannot match
-          // ingest_items_inline_message_id_idx.
-          sql`CASE WHEN ${inlineMessageType} THEN 1 ELSE 0 END`,
-          isNull(ingestItems.item_data_r2_key),
-          cursor === null ? undefined : gt(ingestItems.id, cursor)
-        )
-      )
+      .where(inlineMessageWhere(cursor))
       .orderBy(asc(ingestItems.id))
       .limit(pageLimit)
       .all();

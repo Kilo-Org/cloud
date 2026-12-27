@@ -1013,9 +1013,19 @@ describe('SessionIngestDO live activity + cost persist', () => {
       }),
       get: vi.fn(() => {
         if (selectKind === 'row_exists') {
+          const cursor = boundNumbers[0];
+          // The cost seed's forward probe guards rows after its cursor and binds no item
+          // types; the metrics window's cut test binds the counted item types and looks
+          // below its cursor.
+          if (boundKeys.length === 0 && cursor !== undefined) {
+            return [...itemRows.values()].some(
+              row => row.item_type === 'message' && row.item_data_r2_key === null && row.id > cursor
+            )
+              ? { id: 1 }
+              : undefined;
+          }
           // The cut test: is there a counted row (message or part) older than the cursor the
           // scan stopped at?
-          const cursor = boundNumbers[0];
           return [...itemRows.values()].some(
             row =>
               (row.item_type === 'message' || row.item_type === 'part') &&
@@ -2781,6 +2791,44 @@ describe('SessionIngestDO live activity + cost persist', () => {
 
       expect(harness.costSeedRowsRead).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
       expect(harness.meta.has('runningAssistantCostUsd')).toBe(false);
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.25,
+        })
+      );
+    });
+
+    it('seeds a running total when the close-path seed ends exactly on its row budget', async () => {
+      const rows = Array.from({ length: SESSION_METRICS_WINDOW_MAX_ROWS }, (_, index) => {
+        if (index === 0) {
+          return {
+            item_id: 'message/oversized',
+            item_data: JSON.stringify({
+              ...userItem('oversized').data,
+              text: 'x'.repeat(SESSION_METRICS_WINDOW_MAX_ROW_BYTES + 1),
+            }),
+          };
+        }
+        return {
+          item_id: `message/exact-${index}`,
+          item_data: '{}',
+          cost_usd: index === 1 ? 0.25 : 0,
+        };
+      });
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: rows,
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.costSeedRowsRead).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
+      expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.25');
       expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
         expect.objectContaining({
           metricsBounded: true,

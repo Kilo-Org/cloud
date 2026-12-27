@@ -8,6 +8,7 @@ import {
   DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS,
   DEPLOY_TOKEN_DELETES_PER_ALARM,
   DEPLOY_TOKEN_DELETE_RETRY_MS,
+  DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
   DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
   DEPLOY_TOKEN_REVOKE_CHECK_MS,
   DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX,
@@ -3298,6 +3299,128 @@ describe('deploy token lifecycle indexes', () => {
       bindings: 1,
     });
     expect(accountLimit.plan.join('\n')).toContain('MULTI-INDEX OR');
+  });
+
+  it('computes the earliest scheduled window check from eligible rows', async () => {
+    const now = 1_700_000_000_000;
+    const tolerance = DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS;
+    const results = await runInDurableObject(
+      getDeployTokenStub(env, config),
+      (_instance, state) => {
+        const db = drizzle(state.storage, { schema });
+        const base = {
+          workload: 'ci-deploy-bouncer',
+          caller: '{}',
+          runId: '1',
+          permissionSet: 'bouncer-deploy',
+          createdAt: now,
+          intendedScripts: '[]',
+          intendedRoutes: '[]',
+          zones: '[]',
+        };
+        const insert = (
+          values: Partial<typeof schema.deployToken.$inferInsert> & {
+            state: schema.DeployTokenState;
+            expiresAt: number;
+          }
+        ) => {
+          db.insert(schema.deployToken)
+            .values({ ...base, ...values })
+            .run();
+        };
+        const empty = nextWindowCheckQuery(db).get();
+
+        insert({ slot: 1, state: 'pending', expiresAt: now });
+        insert({ slot: 2, state: 'failed', expiresAt: now, endedAt: now - 1000 });
+        insert({
+          slot: 3,
+          state: 'active',
+          expiresAt: now,
+          windowCheck: 'checked',
+          windowCheckRetryAt: now - 1000,
+        });
+        insert({
+          slot: 4,
+          state: 'deleted',
+          expiresAt: now,
+          windowCheck: 'failed',
+          endedAt: now - 5000,
+        });
+        const ineligibleOnly = nextWindowCheckQuery(db).get();
+
+        state.storage.sql.exec('DELETE FROM deploy_token');
+        insert({ slot: 5, state: 'active', expiresAt: now });
+        const withoutEndedAt = nextWindowCheckQuery(db).get();
+
+        state.storage.sql.exec('DELETE FROM deploy_token');
+        insert({ slot: 6, state: 'deleted', expiresAt: now, endedAt: now - 1000 });
+        const withEarlierEndedAt = nextWindowCheckQuery(db).get();
+
+        state.storage.sql.exec('DELETE FROM deploy_token');
+        insert({ slot: 7, state: 'active', expiresAt: now, endedAt: now + 1000 });
+        const withLaterEndedAt = nextWindowCheckQuery(db).get();
+
+        state.storage.sql.exec('DELETE FROM deploy_token');
+        insert({
+          slot: 8,
+          state: 'active',
+          expiresAt: now,
+          windowCheckRetryAt: now + tolerance + 500,
+        });
+        const withLaterRetry = nextWindowCheckQuery(db).get();
+
+        state.storage.sql.exec('DELETE FROM deploy_token');
+        insert({
+          slot: 9,
+          state: 'active',
+          expiresAt: now,
+          windowCheckRetryAt: now + tolerance - 500,
+        });
+        const withEarlierRetry = nextWindowCheckQuery(db).get();
+
+        state.storage.sql.exec('DELETE FROM deploy_token');
+        insert({
+          slot: 10,
+          state: 'active',
+          expiresAt: now + 3000,
+          windowCheckRetryAt: now + 1000,
+        });
+        insert({
+          slot: 11,
+          state: 'deleted',
+          expiresAt: now + 5000,
+          endedAt: now,
+        });
+        insert({
+          slot: 12,
+          state: 'deleted',
+          expiresAt: now + 1000,
+          windowCheckRetryAt: now + 5000,
+        });
+        const multiple = nextWindowCheckQuery(db).get();
+
+        return {
+          empty,
+          ineligibleOnly,
+          withoutEndedAt,
+          withEarlierEndedAt,
+          withLaterEndedAt,
+          withLaterRetry,
+          withEarlierRetry,
+          multiple,
+        };
+      }
+    );
+    expect(results).toEqual({
+      empty: { at: null },
+      ineligibleOnly: { at: null },
+      withoutEndedAt: { at: now + tolerance },
+      withEarlierEndedAt: { at: now - 1000 + tolerance },
+      withLaterEndedAt: { at: now + tolerance },
+      withLaterRetry: { at: now + tolerance + 500 },
+      withEarlierRetry: { at: now + tolerance },
+      multiple: { at: now + tolerance },
+    });
   });
 
   it('marks active unowed tokens expired at the exact expiry boundary', async () => {

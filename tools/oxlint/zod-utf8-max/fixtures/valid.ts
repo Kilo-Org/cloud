@@ -16,6 +16,16 @@ function isWithinUtf8ByteLength(value: string, maxBytes: number): boolean {
   return new TextEncoder().encode(value).byteLength <= maxBytes;
 }
 
+function utf8ByteLengthValid(value: string): boolean {
+  return new TextEncoder().encode(value).byteLength <= MAX_VALUE_BYTES;
+}
+
+const helpers = {
+  isWithinUtf8ByteLength(value: string, maxBytes: number): boolean {
+    return new TextEncoder().encode(value).byteLength <= maxBytes;
+  },
+};
+
 export const EncoderByteLengthSchema = z.object({
   value: z
     .string()
@@ -53,6 +63,14 @@ export const AlternateHelperSchema = z.object({
     .string()
     .max(MAX_VALUE_BYTES)
     .refine(value => isWithinUtf8ByteLength(value, MAX_VALUE_BYTES)),
+});
+
+export const LocalFunctionRefinementSchema = z.object({
+  value: z.string().max(MAX_VALUE_BYTES).refine(utf8ByteLengthValid),
+});
+
+export const MemberHelperRefinementSchema = z.object({
+  value: z.string().max(MAX_VALUE_BYTES).refine(helpers.isWithinUtf8ByteLength),
 });
 
 const refinedBase = z

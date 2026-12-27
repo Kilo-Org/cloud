@@ -72,6 +72,16 @@ function hasAnalyzableLocalDefinition(variable: Variable): boolean {
   );
 }
 
+function hasAnalyzableHelperDefinition(variable: Variable): boolean {
+  return (
+    hasAnalyzableLocalDefinition(variable) ||
+    variable.defs.some(
+      definition =>
+        definition.type === 'FunctionName' && definition.node.type === 'FunctionDeclaration'
+    )
+  );
+}
+
 function variableInitializers(variable: Variable): ESTree.Expression[] {
   const initializers: ESTree.Expression[] = [];
   for (const definition of variable.defs) {
@@ -233,27 +243,32 @@ function expressionHasUtf8ByteLengthCheck(
 ): boolean {
   if (callback.type === 'Identifier') {
     const variable = resolveVariable(sourceCode, callback as unknown as ESTree.IdentifierReference);
-    if (variable !== null) {
-      if (seen.has(variable)) return false;
-      seen.add(variable);
+    if (variable === null) return UTF8_BYTE_LENGTH_HELPER_NAME.test(callback.name);
+    if (seen.has(variable)) return false;
+    seen.add(variable);
+    if (
+      variableInitializers(variable).some(initializer =>
+        expressionHasUtf8ByteLengthCheck(sourceCode, initializer, new Set(seen))
+      )
+    ) {
+      return true;
+    }
+    for (const definition of variable.defs) {
       if (
-        variableInitializers(variable).some(initializer =>
-          expressionHasUtf8ByteLengthCheck(sourceCode, initializer, new Set(seen))
-        )
+        definition.type === 'FunctionName' &&
+        definition.node.type === 'FunctionDeclaration' &&
+        expressionHasUtf8ByteLengthCheck(sourceCode, definition.node, new Set(seen))
       ) {
         return true;
       }
-      for (const definition of variable.defs) {
-        if (
-          definition.type === 'FunctionName' &&
-          definition.node.type === 'FunctionDeclaration' &&
-          expressionHasUtf8ByteLengthCheck(sourceCode, definition.node, new Set(seen))
-        ) {
-          return true;
-        }
-      }
     }
+    if (hasAnalyzableHelperDefinition(variable)) return false;
     return UTF8_BYTE_LENGTH_HELPER_NAME.test(callback.name);
+  }
+  if (callback.type === 'MemberExpression') {
+    const name = memberPropertyName(callback);
+    if (name !== null && UTF8_BYTE_LENGTH_HELPER_NAME.test(name)) return true;
+    return bodyHasUtf8ByteLengthCheck(callback);
   }
   return bodyHasUtf8ByteLengthCheck(callback);
 }
@@ -268,10 +283,7 @@ function bodyHasUtf8ByteLengthCheck(callback: ESTree.Node): boolean {
     if (node.type === 'Identifier') {
       continue;
     } else if (node.type === 'MemberExpression') {
-      if (memberPropertyName(node) === 'byteLength') return true;
-    } else if (node.type === 'NewExpression') {
-      const callee = unwrap(node.callee);
-      if (callee.type === 'Identifier' && callee.name === 'TextEncoder') return true;
+      if (memberExpressionChecksCallbackUtf8Length(node, callbackValues)) return true;
     } else if (node.type === 'CallExpression') {
       const callee = unwrap(node.callee);
       const helperName =
@@ -305,6 +317,26 @@ function bodyHasUtf8ByteLengthCheck(callback: ESTree.Node): boolean {
     }
   }
   return false;
+}
+
+function memberExpressionChecksCallbackUtf8Length(
+  member: ESTree.MemberExpression,
+  callbackValues: ReadonlySet<string>
+): boolean {
+  const property = memberPropertyName(member);
+  if (property === 'byteLength') {
+    return expressionReferencesCallbackValue(member.object, callbackValues);
+  }
+  if (property !== 'length') return false;
+  const object = unwrap(member.object as ESTree.Expression);
+  if (object.type !== 'CallExpression') return false;
+  const callee = unwrap(object.callee);
+  if (callee.type !== 'MemberExpression' || memberPropertyName(callee) !== 'encode') return false;
+  return object.arguments.some(
+    argument =>
+      argument.type !== 'SpreadElement' &&
+      expressionReferencesCallbackValue(argument, callbackValues)
+  );
 }
 
 function callMethodName(call: ESTree.CallExpression): string | null {

@@ -6,6 +6,11 @@ const MAX_NAME_BYTES = 256;
 const MAX_UTF8_BYTES = 1_024;
 const UTF8_BYTE_LENGTH_ERROR = 'too long';
 const CONFIG = { maxPayloadBytes: 4_096 };
+const LIMITS = { byteLength: 1_024 };
+
+function utf8Length(value: string): number {
+  return value.length;
+}
 
 export const BasicSchema = z.object({
   value: z.string().max(MAX_VALUE_BYTES), // reported
@@ -97,4 +102,28 @@ export const Utf8MemberCallWithoutValueSchema = z.object({
     .string()
     .max(MAX_VALUE_BYTES) // reported
     .refine(value => value.length <= CONFIG.utf8ByteLength()),
+});
+
+export const UnrelatedByteLengthPropertySchema = z.object({
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES) // reported
+    .refine(value => value.length <= LIMITS.byteLength),
+});
+
+export const UnusedTextEncoderSchema = z.object({
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES) // reported
+    .refine(value => {
+      new TextEncoder();
+      return value.length <= MAX_VALUE_BYTES;
+    }),
+});
+
+export const LocalHelperNameLengthSchema = z.object({
+  value: z
+    .string()
+    .max(MAX_VALUE_BYTES) // reported
+    .refine(utf8Length),
 });

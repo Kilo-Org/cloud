@@ -1,0 +1,26 @@
+import { z } from 'zod';
+
+/**
+ * Internal contract for reading a scoped security-analysis result from session-ingest.
+ * The security-auto-analysis caller and session-ingest receiver share these paths and schemas so
+ * their request and response shapes cannot drift.
+ */
+
+export const SECURITY_ANALYSIS_RESULT_RESOURCE_PATH = '/internal/security-analysis';
+export const SECURITY_ANALYSIS_RESULT_PATH = '/internal/security-analysis/result';
+export const SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES = 256 * 1024;
+
+/** The `POST /internal/security-analysis/result` request body. */
+export const SecurityAnalysisResultRequestSchema = z.strictObject({
+  findingId: z.uuid(),
+  claim: z.uuidv4(),
+  cloudAgentSessionId: z.string().min(1).max(256),
+  kiloSessionId: z.string().startsWith('ses_').length(30),
+});
+export type SecurityAnalysisResultRequest = z.infer<typeof SecurityAnalysisResultRequestSchema>;
+
+/** The bounded result text returned by `POST /internal/security-analysis/result`. */
+export const SecurityAnalysisResultResponseSchema = z.strictObject({
+  text: z.string().max(SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES).nullable(),
+});
+export type SecurityAnalysisResultResponse = z.infer<typeof SecurityAnalysisResultResponseSchema>;

@@ -7,17 +7,18 @@ import {
 } from '@kilocode/db/schema';
 import { timingSafeEqual } from '@kilocode/encryption';
 import {
-  sessionIdSchema,
-  storedCloudAgentSessionIdSchema,
-} from '@kilocode/session-ingest-contracts';
-import { STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ } from '@kilocode/sts-contracts';
+  SECURITY_ANALYSIS_RESULT_PATH,
+  SECURITY_ANALYSIS_RESULT_RESOURCE_PATH,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  SecurityAnalysisResultRequestSchema,
+  type SecurityAnalysisResultResponse,
+} from '@kilocode/sts-contracts';
 import { unblockedAccountSql } from '@kilocode/db';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { z } from 'zod';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import type { Env } from '../env';
 import { requestContext } from '../request-context';
@@ -38,16 +39,9 @@ const receiver = createInternalServiceReceiver({
   receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.audience,
   routes: [route],
-  resourcePath: '/internal/security-analysis',
+  resourcePath: SECURITY_ANALYSIS_RESULT_RESOURCE_PATH,
   resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
   localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
-});
-
-const requestSchema = z.strictObject({
-  findingId: z.uuid(),
-  claim: z.uuidv4(),
-  cloudAgentSessionId: storedCloudAgentSessionIdSchema,
-  kiloSessionId: sessionIdSchema,
 });
 
 const securityAnalysisResultApi = new Hono<{ Bindings: Env }>();
@@ -57,7 +51,7 @@ securityAnalysisResultApi.get(receiver.metadataPath, c => {
 });
 
 securityAnalysisResultApi.post(
-  '/internal/security-analysis/result',
+  SECURITY_ANALYSIS_RESULT_PATH,
   bodyLimit({ maxSize: 2048 }),
   async c => {
     const ctx = requestContext(c);
@@ -66,7 +60,9 @@ securityAnalysisResultApi.post(
     });
     if (refusal) return refusal;
 
-    const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
+    const parsed = SecurityAnalysisResultRequestSchema.safeParse(
+      await c.req.json().catch(() => null)
+    );
     if (!parsed.success) return c.json({ error: 'Invalid result request' }, 400);
     const { findingId, claim, cloudAgentSessionId, kiloSessionId } = parsed.data;
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 5_000 });
@@ -122,7 +118,9 @@ securityAnalysisResultApi.post(
     if (result.kind === 'too_large')
       return c.json({ error: 'Analysis result exceeds read limit' }, 413);
     if (result.kind === 'unavailable') return c.json({ error: 'Result unavailable' }, 503);
-    return c.json({ text: result.text }, 200, { 'cache-control': 'no-store' });
+    return c.json({ text: result.text } satisfies SecurityAnalysisResultResponse, 200, {
+      'cache-control': 'no-store',
+    });
   }
 );
 

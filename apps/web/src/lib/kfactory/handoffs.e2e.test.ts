@@ -205,7 +205,6 @@ describe('KFactory authenticated routes with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: pool as pg.Pool });

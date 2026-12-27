@@ -40,6 +40,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+  STS_SCOPE_WORKLOADS,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -91,16 +92,25 @@ export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
    */
   routingTablesRead: {
     scope: STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
-    workloads: ['ai-gateway', 'auto-routing', 'web'],
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope],
   },
   /** The web admin console and custom-router pages read configuration, runs and status. */
-  adminRead: { scope: STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope, workloads: ['web'] },
+  adminRead: {
+    scope: STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope],
+  },
   /** The same web pages, and the catalog alias sync, change configuration and start work. */
-  adminWrite: { scope: STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope, workloads: ['web'] },
-  caseAdmit: { scope: STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope, workloads: ['ai-gateway'] },
+  adminWrite: {
+    scope: STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope],
+  },
+  caseAdmit: {
+    scope: STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope],
+  },
   clientEval: {
     scope: STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
-    workloads: ['auto-routing'],
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope],
   },
 };
 

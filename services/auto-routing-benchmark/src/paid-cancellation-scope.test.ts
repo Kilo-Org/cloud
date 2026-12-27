@@ -1,11 +1,18 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { listPendingPaidCancellations } from './db';
+import {
+  deferPaidCancellation,
+  listPendingPaidCancellations,
+  markPaidCancellationDelivered,
+  queuePaidCancellationIntentStatements,
+} from './db';
+import { failPaidCaseCancellation } from './paid-case-store';
 
 const NOW = Date.parse('2026-11-20T12:00:00.000Z');
 const RUN = 'run-wide-cancel';
 const OTHER = 'run-unrelated';
+const NEXT_RETRY = NOW + 16_000;
 
 /**
  * A cancellation delivery pass must stay inside D1's bound-variable ceiling no matter how
@@ -90,5 +97,160 @@ describe('cancellation intent scoping (production migrations and real SQLite)', 
     // A request filter alone never widens the run scope.
     const unscoped = await listPendingPaidCancellations(db, NOW, 100, { requestId: 'req-1' });
     expect(unscoped.map(intent => intent.case_id)).toEqual(['case-7']);
+  });
+});
+
+describe('canonical cancellation queue state machine', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+  const key = (caseId: string) => ({
+    engineIdentity: 'engine',
+    model: 'vendor/model',
+    variant: '',
+    rep: 0,
+    caseId,
+  });
+  const generation = { runId: RUN, token: 'token-run', generation: 1 };
+
+  function seedCancelledRun(caseId: string) {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (engine_identity, model, variant, rep, case_id,
+          status, generation, executor_run_id, executor_token, created_at, updated_at)
+        VALUES ('engine', 'vendor/model', '', 0, ?, 'cancelled', 1, ?, 'token-run', ?, ?)`
+      )
+      .run(caseId, RUN, new Date(NOW).toISOString(), new Date(NOW).toISOString());
+  }
+
+  function row(caseId: string) {
+    return sqlite
+      .prepare(
+        `SELECT status, attempts, available_at, created_at, updated_at, delivered_at, last_error
+        FROM paid_benchmark_cancellations WHERE case_id = ?`
+      )
+      .get(caseId) as {
+      status: string;
+      attempts: number;
+      available_at: number;
+      created_at: number;
+      updated_at: number;
+      delivered_at: number | null;
+      last_error: string | null;
+    };
+  }
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+  });
+
+  afterEach(() => sqlite.close());
+
+  it('queues epoch timestamps and applies bounded retry backoff', async () => {
+    seedCancelledRun('case-a');
+    seedCancelledRun('case-b');
+    await db.batch(
+      queuePaidCancellationIntentStatements(
+        db,
+        [
+          { key: key('case-a'), generation },
+          { key: key('case-b'), generation },
+        ],
+        NOW
+      )
+    );
+    expect(row('case-a')).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      available_at: NOW,
+      created_at: NOW,
+      updated_at: NOW,
+    });
+    // Requeueing the same exact generation is idempotent.
+    await db.batch(
+      queuePaidCancellationIntentStatements(db, [{ key: key('case-a'), generation }], NOW + 999)
+    );
+    expect(row('case-a')).toMatchObject({ created_at: NOW, updated_at: NOW });
+
+    const intents = await listPendingPaidCancellations(db, NOW, 10);
+    expect(intents).toHaveLength(2);
+    expect(new Set(intents.map(intent => intent.case_id))).toEqual(new Set(['case-a', 'case-b']));
+    const intentB = intents.find(intent => intent.case_id === 'case-b');
+    if (!intentB) throw new Error('missing case-b cancellation intent');
+
+    // Store retry path: old attempts=0 → 15s backoff, epoch updated_at, truncated error.
+    await failPaidCaseCancellation(db, {
+      key: key('case-a'),
+      generation: 1,
+      error: 'e'.repeat(600),
+      now: NOW + 1_000,
+    });
+    const failed = row('case-a');
+    expect(failed).toMatchObject({
+      status: 'pending',
+      attempts: 1,
+      available_at: NOW + 1_000 + 15_000,
+      created_at: NOW,
+      updated_at: NOW + 1_000,
+    });
+    expect(failed.last_error).toHaveLength(500);
+    expect(Number.isInteger(failed.available_at)).toBe(true);
+    expect(Number.isInteger(failed.updated_at)).toBe(true);
+    expect(Number.isInteger(failed.created_at)).toBe(true);
+
+    // DB delivery retry path: old attempts=0 → the same 15s backoff.
+    await deferPaidCancellation(db, intentB, 'temporary failure', NOW + 2_000);
+    expect(row('case-b')).toMatchObject({
+      status: 'pending',
+      attempts: 1,
+      available_at: NOW + 2_000 + 15_000,
+      created_at: NOW,
+      updated_at: NOW + 2_000,
+      last_error: 'temporary failure',
+    });
+
+    const next = await listPendingPaidCancellations(db, NOW + 16_000, 10);
+    expect(next).toHaveLength(1);
+    await failPaidCaseCancellation(db, {
+      key: key('case-a'),
+      generation: 1,
+      error: 'second failure',
+      now: NEXT_RETRY,
+    });
+    expect(row('case-a')).toMatchObject({
+      attempts: 2,
+      available_at: NEXT_RETRY + 30_000,
+      updated_at: NEXT_RETRY,
+      last_error: 'second failure',
+    });
+  });
+
+  it('delivers once with integer timestamps, preserving last_error on re-delivery', async () => {
+    seedCancelledRun('case-a');
+    await db.batch(
+      queuePaidCancellationIntentStatements(db, [{ key: key('case-a'), generation }], NOW)
+    );
+    const initial = (await listPendingPaidCancellations(db, NOW, 10))[0];
+    await deferPaidCancellation(db, initial, 'retry later', NOW + 1_000);
+    const retry = (await listPendingPaidCancellations(db, NOW + 16_000, 10))[0];
+    expect(retry.attempts).toBe(1);
+
+    await markPaidCancellationDelivered(db, retry);
+    const delivered = row('case-a');
+    expect(delivered).toMatchObject({
+      status: 'delivered',
+      attempts: 1,
+      created_at: NOW,
+      updated_at: delivered.delivered_at,
+      last_error: 'retry later',
+    });
+    expect(Number.isInteger(delivered.delivered_at ?? NaN)).toBe(true);
+    expect(Number.isInteger(delivered.updated_at)).toBe(true);
+    expect(Number.isInteger(delivered.available_at)).toBe(true);
+
+    // A second delivery attempt must not change a row that already left pending.
+    await markPaidCancellationDelivered(db, retry, 'stale delivery error');
+    expect(row('case-a')).toEqual(delivered);
   });
 });

@@ -2346,20 +2346,15 @@ function terminalTransitionStatements(
         input.generation.token,
         input.generation.generation
       ),
-    db
-      .prepare(
-        `INSERT INTO paid_benchmark_cancellations (
-          engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, status, attempts, available_at, created_at, updated_at
-        )
-        SELECT engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, 'pending', 0, ?, ?, ?
+    pendingPaidCancellationInsertStatement(db, {
+      selectSql: `SELECT engine_identity, model, variant, rep, case_id, generation,
+          executor_run_id, executor_token
         FROM benchmark_case_runs
         WHERE ${caseKeyPredicate()} AND status = ? AND settlement_id = ?
-          AND executor_run_id IS NOT NULL AND executor_token IS NOT NULL
-        ON CONFLICT DO NOTHING`
-      )
-      .bind(nowMs, nowMs, nowMs, ...key, input.status, input.transitionId),
+          AND executor_run_id IS NOT NULL AND executor_token IS NOT NULL`,
+      binds: [...key, input.status, input.transitionId],
+      now: nowMs,
+    }),
     db
       .prepare(
         `UPDATE benchmark_case_payers SET status = 'closed', updated_at = ?
@@ -3743,26 +3738,15 @@ function closeRequestStatements(
         input.requestId,
         input.requestId
       ),
-    db
-      .prepare(
-        `INSERT INTO paid_benchmark_cancellations (
-          engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, status, attempts, available_at, created_at, updated_at
-        )
-        SELECT engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, 'pending', 0, ?, ?, ?
+    pendingPaidCancellationInsertStatement(db, {
+      selectSql: `SELECT engine_identity, model, variant, rep, case_id, generation,
+          executor_run_id, executor_token
         FROM benchmark_case_runs
         WHERE status = ? AND settlement_id = ?
-          AND executor_run_id IS NOT NULL AND executor_token IS NOT NULL
-        ON CONFLICT DO NOTHING`
-      )
-      .bind(
-        nowMs,
-        nowMs,
-        nowMs,
-        input.pauseReason === 'no_funds' ? 'paused' : 'cancelled',
-        closeId
-      ),
+          AND executor_run_id IS NOT NULL AND executor_token IS NOT NULL`,
+      binds: [input.pauseReason === 'no_funds' ? 'paused' : 'cancelled', closeId],
+      now: nowMs,
+    }),
     db
       .prepare(
         `WITH derived AS (
@@ -4088,24 +4072,19 @@ function guardedPaidRequestFailStatements(
         input.requestId,
         reason
       ),
-    db
-      .prepare(
-        // The closed request this function just wrote drives the insert: a guard that
-        // deferred yields no closed row, so no cancellation intent is even considered.
-        `INSERT INTO paid_benchmark_cancellations (
-          engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, status, attempts, available_at, created_at, updated_at
-        )
-        SELECT run.engine_identity, run.model, run.variant, run.rep, run.case_id,
-          run.generation, run.executor_run_id, run.executor_token, 'pending', 0, ?, ?, ?
+    // The closed request this function just wrote drives the insert: a guard that
+    // deferred yields no closed row, so no cancellation intent is even considered.
+    pendingPaidCancellationInsertStatement(db, {
+      selectSql: `SELECT run.engine_identity, run.model, run.variant, run.rep,
+          run.case_id, run.generation, run.executor_run_id, run.executor_token
         FROM paid_benchmark_requests AS closed
         CROSS JOIN benchmark_case_runs AS run
         WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
           AND run.status = 'cancelled' AND run.settlement_id = ?
-          AND run.executor_run_id IS NOT NULL AND run.executor_token IS NOT NULL
-        ON CONFLICT DO NOTHING`
-      )
-      .bind(nowMs, nowMs, nowMs, input.requestId, reason, closeId),
+          AND run.executor_run_id IS NOT NULL AND run.executor_token IS NOT NULL`,
+      binds: [input.requestId, reason, closeId],
+      now: nowMs,
+    }),
     db
       .prepare(
         `UPDATE paid_benchmark_request_cases SET status = 'failed', reason = ?, updated_at = ?
@@ -4957,50 +4936,283 @@ export async function failPaidBillingOutbox(
 // Cancellation intents
 // ---------------------------------------------------------------------------
 
+/**
+ * One writer for every initial cancellation-intent row. The four call sites select the
+ * exact generation to cancel; this owns the pending-row shape, the epoch-millisecond
+ * timestamps and `ON CONFLICT DO NOTHING` idempotence.
+ */
+function pendingPaidCancellationInsertStatement(
+  db: D1Database,
+  input: {
+    selectSql: string;
+    binds: readonly (string | number | null)[];
+    now?: number;
+  }
+): D1PreparedStatement {
+  const nowMs = input.now ?? Date.now();
+  return db
+    .prepare(
+      `INSERT INTO paid_benchmark_cancellations (
+        engine_identity, model, variant, rep, case_id, generation, executor_run_id,
+        executor_token, status, attempts, available_at, created_at, updated_at
+      )
+      SELECT candidate.*, 'pending', 0, ?, ?, ?
+      FROM (${input.selectSql}) AS candidate
+      WHERE 1 = 1
+      ON CONFLICT DO NOTHING`
+    )
+    .bind(nowMs, nowMs, nowMs, ...input.binds);
+}
+
+export type PaidCaseCancelTarget = {
+  key: PaidCaseKey;
+  generation: PaidCaseGeneration;
+};
+
+export type PaidCancellationScope = {
+  /** The request whose case keys this pass may signal (owner plan scoping). */
+  requestId?: string;
+  /** One exact executor run (an operator's platform-run cancel). One bind, any size. */
+  executorRunId?: string;
+  /** Oldest created_at accepted, so a cancel pass cannot pick up other runs' intents. */
+  createdAfter?: number;
+};
+
+export type PaidCancellationIntent = PaidCaseCancellationRow & {
+  /** Scheduler slot the generation runs in, when its chunk still holds one. */
+  slot: number | null;
+  /** Start of the ledgered paid call this generation owns. */
+  attempt_started_at: number | null;
+};
+
+/**
+ * Durable cancellation intent for one exact running generation. The intent commits with
+ * the cancel that fenced it (the payer set is already removed), so an isolate that dies
+ * before reaching the container leaves a retryable row instead of an orphaned inference.
+ */
+export function queuePaidCancellationIntentStatements(
+  db: D1Database,
+  targets: readonly PaidCaseCancelTarget[],
+  now: number = Date.now()
+): D1PreparedStatement[] {
+  const selectSql = `SELECT ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE EXISTS (
+      SELECT 1 FROM benchmark_case_runs
+      WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
+        AND executor_run_id = ? AND executor_token = ? AND generation = ?
+        AND status IN ('cancelled', 'failed')
+    )`;
+  return targets.map(target =>
+    pendingPaidCancellationInsertStatement(db, {
+      selectSql,
+      binds: [
+        target.key.engineIdentity,
+        target.key.model,
+        target.key.variant,
+        target.key.rep,
+        target.key.caseId,
+        target.generation.generation,
+        target.generation.runId,
+        target.generation.token,
+        target.key.engineIdentity,
+        target.key.model,
+        target.key.variant,
+        target.key.rep,
+        target.key.caseId,
+        target.generation.runId,
+        target.generation.token,
+        target.generation.generation,
+      ],
+      now,
+    })
+  );
+}
+
+/**
+ * Pending cancellation intents whose backoff has elapsed, with what a caller needs to
+ * signal. One scope-aware query serves both the delivery pass and the store callers.
+ */
+async function claimPendingPaidCancellations(
+  db: D1Database,
+  input: { now: number; limit: number; scope?: PaidCancellationScope }
+): Promise<PaidCancellationIntent[]> {
+  const scope = input.scope ?? {};
+  const predicates: string[] = [];
+  const scopeBindings: Array<string | number> = [];
+  if (scope.requestId !== undefined) {
+    predicates.push(`EXISTS (
+      SELECT 1 FROM paid_benchmark_request_cases AS request_case
+      WHERE request_case.request_id = ?
+        AND request_case.engine_identity = cancellation.engine_identity
+        AND request_case.model = cancellation.model
+        AND request_case.variant = cancellation.variant
+        AND request_case.rep = cancellation.rep
+        AND request_case.case_id = cancellation.case_id
+    )`);
+    scopeBindings.push(scope.requestId);
+  }
+  if (scope.executorRunId !== undefined) {
+    // One bind regardless of how many cases the run owns: a wide admin cancel must not
+    // approach D1's bound-variable ceiling.
+    predicates.push('cancellation.executor_run_id = ?');
+    scopeBindings.push(scope.executorRunId);
+  }
+  if (scope.createdAfter !== undefined) {
+    // `created_at` is an INTEGER epoch-millisecond column, so the caller's epoch value is
+    // compared as an integer. Comparing it to a text column would compare an epoch number to
+    // an ISO string and silently match nothing.
+    predicates.push('cancellation.created_at >= ?');
+    scopeBindings.push(Math.trunc(scope.createdAfter));
+  }
+  const rows = await db
+    .prepare(
+      `SELECT cancellation.engine_identity, cancellation.model, cancellation.variant,
+        cancellation.rep, cancellation.case_id, cancellation.generation,
+        cancellation.executor_run_id, cancellation.executor_token, cancellation.status,
+        cancellation.attempts, cancellation.available_at, cancellation.created_at,
+        cancellation.updated_at, cancellation.delivered_at, cancellation.last_error,
+        chunk.slot, execution.started_at AS attempt_started_at
+      FROM paid_benchmark_cancellations AS cancellation
+      LEFT JOIN scheduler_chunks AS chunk
+        ON chunk.run_id = cancellation.executor_run_id AND chunk.model = cancellation.model
+        AND chunk.variant = cancellation.variant AND chunk.rep = cancellation.rep
+        AND chunk.token = cancellation.executor_token AND chunk.status = 'active'
+      LEFT JOIN scheduler_executions AS execution
+        ON execution.run_id = cancellation.executor_run_id
+        AND execution.model = cancellation.model AND execution.variant = cancellation.variant
+        AND execution.rep = cancellation.rep AND execution.case_id = cancellation.case_id
+        AND execution.token = cancellation.executor_token
+      WHERE cancellation.status = 'pending' AND cancellation.available_at <= ?
+        ${predicates.length > 0 ? `AND ${predicates.join(' AND ')}` : ''}
+      ORDER BY cancellation.available_at, cancellation.created_at LIMIT ?`
+    )
+    .bind(input.now, ...scopeBindings, Math.min(Math.max(input.limit, 1), 32))
+    .all<PaidCancellationIntent>();
+  return rows.results;
+}
+
 /** Pending cancellations in retry order; a cancelled generation keeps retrying. */
+export async function listPendingPaidCancellations(
+  db: D1Database,
+  now: number,
+  limit = 8,
+  scope: PaidCancellationScope = {}
+): Promise<PaidCancellationIntent[]> {
+  return claimPendingPaidCancellations(db, { now, limit, scope });
+}
+
+/** Store-shaped claim for callers that only need the persisted cancellation rows. */
 export async function claimPaidCaseCancellations(
   db: D1Database,
   input: { limit: number; now?: number }
 ): Promise<PaidCaseCancellationRow[]> {
-  const rows = await db
+  return claimPendingPaidCancellations(db, {
+    now: input.now ?? Date.now(),
+    limit: input.limit,
+  });
+}
+
+function cancellationKeyFromIntent(intent: PaidCancellationIntent): PaidCaseKey {
+  return {
+    engineIdentity: intent.engine_identity,
+    model: intent.model,
+    variant: intent.variant,
+    rep: intent.rep,
+    caseId: intent.case_id,
+  };
+}
+
+async function setPendingPaidCancellationDelivered(
+  db: D1Database,
+  key: PaidCaseKey,
+  generation: number,
+  nowMs: number,
+  error?: string | null
+): Promise<void> {
+  const hasError = error !== undefined ? 1 : 0;
+  await db
     .prepare(
-      `SELECT * FROM paid_benchmark_cancellations
-      WHERE status = 'pending' AND available_at <= ?
-      ORDER BY available_at, created_at LIMIT ?`
+      `UPDATE paid_benchmark_cancellations
+      SET status = 'delivered', delivered_at = ?, updated_at = ?,
+        last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END
+      WHERE ${caseKeyPredicate()} AND generation = ? AND status = 'pending'`
     )
-    .bind(input.now ?? Date.now(), Math.min(Math.max(input.limit, 1), 200))
-    .all<PaidCaseCancellationRow>();
-  return rows.results;
+    .bind(nowMs, nowMs, hasError, error ?? null, ...keyParams(key), generation)
+    .run();
+}
+
+/** Mark one delivered intent, guarded so re-delivery cannot rewrite a delivered row. */
+export async function markPaidCancellationDelivered(
+  db: D1Database,
+  intent: PaidCancellationIntent,
+  error?: string | null
+): Promise<void> {
+  await setPendingPaidCancellationDelivered(
+    db,
+    cancellationKeyFromIntent(intent),
+    intent.generation,
+    Date.now(),
+    error
+  );
 }
 
 export async function markPaidCaseCancellationDelivered(
   db: D1Database,
-  input: { key: PaidCaseKey; generation: number; now?: number }
+  input: { key: PaidCaseKey; generation: number; now?: number; error?: string | null }
 ): Promise<void> {
-  const nowMs = input.now ?? Date.now();
+  await setPendingPaidCancellationDelivered(
+    db,
+    input.key,
+    input.generation,
+    input.now ?? Date.now(),
+    input.error
+  );
+}
+
+async function retryPendingPaidCancellation(
+  db: D1Database,
+  key: PaidCaseKey,
+  generation: number,
+  error: string,
+  nowMs: number
+): Promise<void> {
   await db
     .prepare(
       `UPDATE paid_benchmark_cancellations
-      SET status = 'delivered', delivered_at = ?, updated_at = ?, last_error = NULL
+      SET attempts = attempts + 1,
+        available_at = ? + MIN(300000, 15000 * (1 << MIN(attempts, 4))),
+        last_error = ?, updated_at = ?
       WHERE ${caseKeyPredicate()} AND generation = ? AND status = 'pending'`
     )
-    .bind(nowMs, nowMs, ...keyParams(input.key), input.generation)
+    .bind(nowMs, error.slice(0, 500), nowMs, ...keyParams(key), generation)
     .run();
+}
+
+/** Backoff a failed cancellation delivery; the intent stays pending for the next pass. */
+export async function deferPaidCancellation(
+  db: D1Database,
+  intent: PaidCancellationIntent,
+  error: string,
+  now: number = Date.now()
+): Promise<void> {
+  await retryPendingPaidCancellation(
+    db,
+    cancellationKeyFromIntent(intent),
+    intent.generation,
+    error,
+    now
+  );
 }
 
 export async function failPaidCaseCancellation(
   db: D1Database,
   input: { key: PaidCaseKey; generation: number; error: string; now?: number }
 ): Promise<void> {
-  const nowMs = input.now ?? Date.now();
-  await db
-    .prepare(
-      `UPDATE paid_benchmark_cancellations
-      SET attempts = attempts + 1,
-        available_at = ? + MIN(900000, 30000 * (1 << MIN(attempts, 5))),
-        last_error = ?, updated_at = ?
-      WHERE ${caseKeyPredicate()} AND generation = ? AND status = 'pending'`
-    )
-    .bind(nowMs, input.error.slice(0, 500), nowMs, ...keyParams(input.key), input.generation)
-    .run();
+  await retryPendingPaidCancellation(
+    db,
+    input.key,
+    input.generation,
+    input.error,
+    input.now ?? Date.now()
+  );
 }

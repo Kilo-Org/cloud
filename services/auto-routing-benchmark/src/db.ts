@@ -84,10 +84,23 @@ import {
   PAID_CASE_UNUSABLE_REASON,
   canonicalRequestCaseDisplayTransitionSql,
   canonicalTerminalRequestCaseValuesSql,
+  deferPaidCancellation as deferPaidCancellationImpl,
+  listPendingPaidCancellations as listPendingPaidCancellationsImpl,
+  markPaidCancellationDelivered as markPaidCancellationDeliveredImpl,
   mutableRequestCaseDisplayGuardSql,
   platformCoverageStatements,
+  queuePaidCancellationIntentStatements as queuePaidCancellationIntentStatementsImpl,
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
+  type PaidCancellationIntent,
+  type PaidCancellationScope,
+  type PaidCaseCancelTarget,
+} from './paid-case-store';
+
+export type {
+  PaidCancellationIntent,
+  PaidCancellationScope,
+  PaidCaseCancelTarget,
 } from './paid-case-store';
 import {
   LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL,
@@ -1987,179 +2000,34 @@ export function releaseUncommittedRunClaimsStatement(
     .bind(nowIso, runId, runId);
 }
 
-export type PaidCaseCancelTarget = {
-  key: {
-    engineIdentity: string;
-    model: string;
-    variant: string;
-    rep: number;
-    caseId: string;
-  };
-  generation: { runId: string; token: string; generation: number };
-};
-
 /**
- * Durable cancellation intent for one exact running generation. The intent commits with
- * the cancel that fenced it (the payer set is already removed), so an isolate that dies
- * before reaching the container leaves a retryable row instead of an orphaned inference.
+ * Durable cancellation intent for one exact running generation. Delegates to the single
+ * queue implementation in `paid-case-store.ts`.
  */
 export function queuePaidCancellationIntentStatements(
   db: D1Database,
   targets: readonly PaidCaseCancelTarget[],
   now: number = Date.now()
 ): D1PreparedStatement[] {
-  const at = new Date(now).toISOString();
-  return targets.map(target =>
-    db
-      .prepare(
-        `INSERT INTO paid_benchmark_cancellations (
-          engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, status, attempts, available_at, created_at, updated_at
-        )
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?
-        WHERE EXISTS (
-          SELECT 1 FROM benchmark_case_runs
-          WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-            AND executor_run_id = ? AND executor_token = ? AND generation = ?
-            AND status IN ('cancelled', 'failed')
-        )
-        ON CONFLICT DO NOTHING`
-      )
-      .bind(
-        target.key.engineIdentity,
-        target.key.model,
-        target.key.variant,
-        target.key.rep,
-        target.key.caseId,
-        target.generation.generation,
-        target.generation.runId,
-        target.generation.token,
-        now,
-        at,
-        at,
-        target.key.engineIdentity,
-        target.key.model,
-        target.key.variant,
-        target.key.rep,
-        target.key.caseId,
-        target.generation.runId,
-        target.generation.token,
-        target.generation.generation
-      )
-  );
+  return queuePaidCancellationIntentStatementsImpl(db, targets, now);
 }
-
-export type PaidCancellationIntent = {
-  engine_identity: string;
-  model: string;
-  variant: string;
-  rep: number;
-  case_id: string;
-  generation: number;
-  executor_run_id: string;
-  executor_token: string;
-  attempts: number;
-  /** Scheduler slot the generation runs in, when its chunk still holds one. */
-  slot: number | null;
-  /** Start of the ledgered paid call this generation owns. */
-  attempt_started_at: number | null;
-};
 
 /** Pending cancellation intents whose backoff has elapsed, with what a caller needs to signal. */
 export async function listPendingPaidCancellations(
   db: D1Database,
   now: number,
   limit = 8,
-  /**
-   * Restrict the pass to the intents one mutation just wrote. A pause passes its request id,
-   * an operator's platform-run cancel passes the exact executor run (one bind, so a run with
-   * many cases stays far below D1's bound-variable ceiling).
-   */
-  scope: {
-    /** The request whose case keys this pass may signal (owner plan scoping). */
-    requestId?: string;
-    /** One exact executor run (an operator's platform-run cancel). One bind, any size. */
-    executorRunId?: string;
-    /** Oldest created_at accepted, so a cancel pass cannot pick up other runs' intents. */
-    createdAfter?: number;
-  } = {}
+  scope: PaidCancellationScope = {}
 ): Promise<PaidCancellationIntent[]> {
-  const predicates: string[] = [];
-  const scopeBindings: Array<string | number> = [];
-  if (scope.requestId !== undefined) {
-    predicates.push(`EXISTS (
-      SELECT 1 FROM paid_benchmark_request_cases AS request_case
-      WHERE request_case.request_id = ?
-        AND request_case.engine_identity = cancellation.engine_identity
-        AND request_case.model = cancellation.model
-        AND request_case.variant = cancellation.variant
-        AND request_case.rep = cancellation.rep
-        AND request_case.case_id = cancellation.case_id
-    )`);
-    scopeBindings.push(scope.requestId);
-  }
-  if (scope.executorRunId !== undefined) {
-    // One bind regardless of how many cases the run owns: a wide admin cancel must not
-    // approach D1's bound-variable ceiling.
-    predicates.push('cancellation.executor_run_id = ?');
-    scopeBindings.push(scope.executorRunId);
-  }
-  if (scope.createdAfter !== undefined) {
-    // `created_at` is an INTEGER epoch-millisecond column, so the caller's epoch value is
-    // compared as an integer. Comparing it to a text column would compare an epoch number to
-    // an ISO string and silently match nothing.
-    predicates.push('cancellation.created_at >= ?');
-    scopeBindings.push(Math.trunc(scope.createdAfter));
-  }
-  const rows = await db
-    .prepare(
-      `SELECT cancellation.engine_identity, cancellation.model, cancellation.variant,
-        cancellation.rep, cancellation.case_id, cancellation.generation,
-        cancellation.executor_run_id, cancellation.executor_token, cancellation.attempts,
-        chunk.slot, execution.started_at AS attempt_started_at
-      FROM paid_benchmark_cancellations AS cancellation
-      LEFT JOIN scheduler_chunks AS chunk
-        ON chunk.run_id = cancellation.executor_run_id AND chunk.model = cancellation.model
-        AND chunk.variant = cancellation.variant AND chunk.rep = cancellation.rep
-        AND chunk.token = cancellation.executor_token AND chunk.status = 'active'
-      LEFT JOIN scheduler_executions AS execution
-        ON execution.run_id = cancellation.executor_run_id
-        AND execution.model = cancellation.model AND execution.variant = cancellation.variant
-        AND execution.rep = cancellation.rep AND execution.case_id = cancellation.case_id
-        AND execution.token = cancellation.executor_token
-      WHERE cancellation.status = 'pending' AND cancellation.available_at <= ?
-        ${predicates.length > 0 ? `AND ${predicates.join(' AND ')}` : ''}
-      ORDER BY cancellation.created_at LIMIT ?`
-    )
-    .bind(now, ...scopeBindings, Math.min(Math.max(limit, 1), 32))
-    .all<PaidCancellationIntent>();
-  return rows.results;
+  return listPendingPaidCancellationsImpl(db, now, limit, scope);
 }
 
 export async function markPaidCancellationDelivered(
   db: D1Database,
   intent: PaidCancellationIntent,
-  error: string | null = null
+  error?: string | null
 ): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE paid_benchmark_cancellations
-      SET status = 'delivered', delivered_at = ?, updated_at = ?, last_error = ?
-      WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-        AND generation = ?`
-    )
-    .bind(
-      Date.now(),
-      new Date().toISOString(),
-      error,
-      intent.engine_identity,
-      intent.model,
-      intent.variant,
-      intent.rep,
-      intent.case_id,
-      intent.generation
-    )
-    .run();
+  await markPaidCancellationDeliveredImpl(db, intent, error);
 }
 
 /** Backoff a failed cancellation delivery; the intent stays pending for the next pass. */
@@ -2169,26 +2037,7 @@ export async function deferPaidCancellation(
   error: string,
   now: number = Date.now()
 ): Promise<void> {
-  const delayMs = Math.min(300_000, 15_000 * 2 ** Math.min(intent.attempts, 4));
-  await db
-    .prepare(
-      `UPDATE paid_benchmark_cancellations
-      SET attempts = attempts + 1, available_at = ?, updated_at = ?, last_error = ?
-      WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-        AND generation = ? AND status = 'pending'`
-    )
-    .bind(
-      now + delayMs,
-      new Date(now).toISOString(),
-      error.slice(0, 500),
-      intent.engine_identity,
-      intent.model,
-      intent.variant,
-      intent.rep,
-      intent.case_id,
-      intent.generation
-    )
-    .run();
+  await deferPaidCancellationImpl(db, intent, error, now);
 }
 
 export type LaneCaseCount = { model: string; variant: string; rep: number; n: number };

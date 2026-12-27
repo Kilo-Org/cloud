@@ -13,13 +13,14 @@
  */
 import {
   EpisodeStateSchema,
+  MAX_CYCLE_TIMESTAMPS,
   MAX_MUTE_MS,
   type EpisodeState,
 } from '@kilocode/app-shared/observability';
 
 import { CONSECUTIVE_BELOW_TO_RESOLVE } from '../alerting/alert-episode';
 
-export { CONSECUTIVE_BELOW_TO_RESOLVE, MAX_MUTE_MS };
+export { CONSECUTIVE_BELOW_TO_RESOLVE, MAX_CYCLE_TIMESTAMPS, MAX_MUTE_MS };
 
 export const FLAP_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const CHRONIC_CYCLES_IN_WINDOW = 3;
@@ -36,8 +37,6 @@ export function chronicNotificationOwed(
 ): boolean {
   return episode.state === 'chronic' && !dispatchedOpen && baselineSeeded;
 }
-/** Must match the `cycleTimestampsMs` cap in `EpisodeStateSchema`. */
-export const MAX_CYCLE_TIMESTAMPS = 64;
 
 export type SignalObservation = {
   kind: 'above' | 'below' | 'no_data';

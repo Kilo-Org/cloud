@@ -12,6 +12,10 @@
 import {
   computeSignalFingerprint,
   DETECTOR_SIGNAL_CLASS,
+  MAX_DEPLOYMENT_ID_CHARS,
+  MAX_EVIDENCE_ROUTE_CHARS,
+  MAX_MECHANISM_CHARS,
+  MAX_SAMPLE_ROUTES,
   flowForProcedure,
   flowForRefusalEvent,
   flowForRoute,
@@ -53,13 +57,12 @@ export const REPETITION_MAX_SUCCESS_RATIO = 0.05;
 export const RELEASE_DELTA_WINDOW_MINUTES = 60;
 export const RELEASE_DELTA_MIN_RATIO_MULTIPLE = 2;
 export const RELEASE_DELTA_MIN_PERCENTAGE_POINTS = 0.05;
-/** Wire cap from `SignalEpisodeWebhookPayloadSchema` (`mechanism` max 200). */
-export const MAX_MECHANISM_CHARS = 200;
-/** Wire cap from `SignalEvidenceSchema` (`route` / `sampleRoutes` max 512). */
-export const MAX_EVIDENCE_ROUTE_CHARS = 512;
-/** Wire caps from `SignalEvidenceSchema` (`deploymentId` max 128, `sampleRoutes` max 5). */
-export const MAX_DEPLOYMENT_ID_CHARS = 128;
-export const MAX_SAMPLE_ROUTES = 5;
+export {
+  MAX_DEPLOYMENT_ID_CHARS,
+  MAX_EVIDENCE_ROUTE_CHARS,
+  MAX_MECHANISM_CHARS,
+  MAX_SAMPLE_ROUTES,
+};
 
 export type SignalFinding = {
   detectorId: DetectorId;

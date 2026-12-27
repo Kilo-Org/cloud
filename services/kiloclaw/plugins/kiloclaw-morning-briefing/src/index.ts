@@ -72,6 +72,7 @@ import {
   type LocationContext,
   resolveLocationContextWithOverride,
 } from './local-news-utils';
+import { writeFileAtomic, writeJsonFile } from './atomic-file-utils';
 import { resolveNextReconcileAction } from './reconcile-queue-utils';
 import { formatWebTldr, normalizeWebResults, WEB_EMPTY_LINE } from './web-utils';
 import {
@@ -322,10 +323,6 @@ async function readJsonFile<T>(filePath: string): Promise<T | null> {
   } catch {
     return null;
   }
-}
-
-async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
-  await fs.writeFile(filePath, JSON.stringify(value, null, 2), 'utf8');
 }
 
 async function runCronJson(
@@ -1674,7 +1671,7 @@ async function generateBriefing(
   });
 
   const filePath = resolveBriefingPath(paths.briefingsDir, dateKey);
-  await fs.writeFile(filePath, markdown, 'utf8');
+  await writeFileAtomic(filePath, markdown);
 
   // Channel delivery (Telegram/Discord/Slack) is on by default for the
   // cron and manual `/briefing run` paths. The onboarding briefing opts

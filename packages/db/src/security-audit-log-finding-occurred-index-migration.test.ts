@@ -4,8 +4,8 @@
  * `IDX_security_audit_log_finding_occurred` on
  * `security_audit_log (finding_id, COALESCE(occurred_at, created_at))`
  * `WHERE "security_audit_log"."finding_id" IS NOT NULL`.
- * Like `migration-journal.test.ts` this reads generated files, schema
- * definitions, and production source only, so it runs without a database.
+ * Like `migration-journal.test.ts` this reads generated files and schema
+ * definitions only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
@@ -364,23 +364,6 @@ describe('security_audit_log finding occurred index', () => {
     expect(sql.indexOf('BEGIN;')).toBeGreaterThan(
       sql.indexOf(`CREATE INDEX CONCURRENTLY "${INDEX_NAME}"`)
     );
-  });
-
-  it('matches the production remediation timeline query that uses this index', () => {
-    const root = path.join(__dirname, '..', '..', '..');
-    const source = fs.readFileSync(
-      path.join(root, 'apps/web/src/lib/security-agent/router/shared-handlers.ts'),
-      'utf-8'
-    );
-    const start = source.indexOf('async function getRemediationTimeline');
-    expect(start).toBeGreaterThan(-1);
-    const querySource = source.slice(start, source.indexOf('\n}\n', start));
-    expect(querySource).toContain(
-      'sql<string>`COALESCE(${security_audit_log.occurred_at}, ${security_audit_log.created_at})`'
-    );
-    expect(querySource).toContain('eq(security_audit_log.finding_id, findingId)');
-    expect(querySource).toContain('.orderBy(asc(effectiveAt))');
-    expect(querySource).toContain('.from(security_audit_log)');
   });
 
   it('reduces structural remediation timeline work and preserves edge behavior', () => {

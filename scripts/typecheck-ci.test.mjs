@@ -762,242 +762,79 @@ test('every workflow install job restores a pnpm dependency cache', () => {
   assert.deepEqual(uncached, [], 'an install job must restore a pnpm cache before it installs');
 });
 
-test('pnpm store archive skip needs the repository switch and the opt-in input', () => {
+test('pnpm store restore skips only when the runner host reports the fast job profile', t => {
   const action = load(
     readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
   );
-  assert.equal(action.inputs.archive.default, 'restore', 'the default restores the archive');
+  const warmStore = action.runs.steps.find(step => step.name === 'Check host RAM pnpm store');
   const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
-  assert.ok(restore?.if, 'the cold pnpm store restore step exists with a condition');
-  const defaults = {
-    archive: action.inputs.archive.default,
-    archive_switch: action.inputs.archive_switch.default,
+  assert.ok(warmStore?.run);
+  assert.ok(restore?.if);
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-job-profile-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runWarmStore = profile => {
+    const githubOutput = join(root, `output-${profile ?? 'absent'}`);
+    writeFileSync(githubOutput, '');
+    const env = { ...process.env, GITHUB_OUTPUT: githubOutput };
+    if (profile === undefined) delete env.KWF_JOB_PROFILE;
+    else env.KWF_JOB_PROFILE = profile;
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', warmStore.run], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return Object.fromEntries(
+      readFileSync(githubOutput, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('=', 2))
+    );
   };
-  const context = ({
-    archive,
-    archiveSwitch,
-    runner = 'kwf-spot-7',
-    populated = 'false',
-    event = 'pull_request',
-    ref = 'refs/pull/1/merge',
-    job = 'format-check',
-  }) => ({
-    runner: { name: runner },
-    github: { event_name: event, ref, job },
-    steps: { warm_store: { outputs: { populated } } },
-    inputs: {
-      archive: archive === undefined ? defaults.archive : archive,
-      archive_switch: archiveSwitch === undefined ? defaults.archive_switch : archiveSwitch,
-    },
-  });
-  const restoreRuns = options => evaluateStepCondition(restore.if, context(options));
-
-  assert.equal(
-    restoreRuns({ archive: 'skip', archiveSwitch: 'true' }),
-    false,
-    'archive: skip with the switch on skips the cache restore'
-  );
-  assert.equal(
-    restoreRuns({ archive: 'skip', archiveSwitch: 'false' }),
-    true,
-    'archive: skip with the switch off restores as before'
-  );
-  assert.equal(
-    restoreRuns({ archive: 'skip', archiveSwitch: '' }),
-    true,
-    'an unset switch restores as before'
-  );
-  assert.equal(
-    restoreRuns({ archive: 'restore', archiveSwitch: 'true' }),
-    true,
-    'archive: restore keeps restoring with the switch on'
-  );
-  assert.equal(
-    restoreRuns({ archiveSwitch: 'true' }),
-    true,
-    'the default archive input restores with the switch on'
-  );
-  assert.equal(
-    restoreRuns({ archive: 'skip', archiveSwitch: 'true', populated: 'true' }),
-    false,
-    'a populated host store skips the cache restore'
-  );
-  assert.equal(
-    restoreRuns({ archive: 'skip', archiveSwitch: 'true', runner: 'blacksmith-4vcpu-ubuntu-2404' }),
-    false,
-    'hosted runners never restore the non-Blacksmith store cache'
-  );
-  assert.equal(
-    restoreRuns({
-      archive: 'skip',
-      archiveSwitch: 'true',
-      event: 'push',
-      ref: 'refs/heads/main',
-      job: 'build',
-    }),
-    false,
-    'the main build cache refresh never takes the read-only restore step'
-  );
-});
-
-test('only the measured fast-lane jobs pass archive skip to the pnpm store action', () => {
-  const archiveSwitch = '${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}';
-  const expected = [
-    'ci.yml:changes:Mount pnpm store',
-    'ci.yml:format-check:Mount pnpm store',
-    'ci.yml:drizzle-check:Mount pnpm store',
-    'ci.yml:dependency-cycle-check:Mount pnpm store',
-    'ci.yml:webhook-execution-callbacks:Mount pnpm store',
-    'ci.yml:workspace-tests:Mount pnpm store (warm)',
-    'extension-ci.yml:changes:Mount pnpm store',
-  ];
-  const found = new Set();
-  const directory = new URL('../.github/workflows/', import.meta.url);
-  for (const file of readdirSync(directory)
-    .filter(name => /\.ya?ml$/.test(name))
-    .sort()) {
-    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
-    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
-      for (const step of (job.steps ?? []).filter(
-        step => step !== null && typeof step === 'object'
-      )) {
-        if (step.uses !== './.github/actions/pnpm-store') continue;
-        if (step.with?.archive === undefined && step.with?.archive_switch === undefined) continue;
-        const key = `${file}:${jobName}:${step.name}`;
-        assert.equal(
-          step.with?.archive_switch,
-          archiveSwitch,
-          `${key} passes the repository switch value, not a copy of its production setting`
-        );
-        found.add(key);
-      }
-    }
-  }
-  assert.deepEqual(
-    [...found].sort(),
-    [...expected].sort(),
-    'exactly the measured fast-lane jobs opt into the archive input'
-  );
-});
-
-test('the archive input skips only when each job selects its fast-lane runner', () => {
-  const labels = {
-    KWF_FAST_RUNNER_LABEL: 'kwf-ss-fast-16vcpu',
-    KWF_PR_FAST_RUNNER_LABEL: 'kwf-ss-pr-fast-16vcpu',
-    KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
-    KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
-    RUNNER_DEFAULT_LABEL: 'blacksmith-2vcpu-ubuntu-2404',
-    RUNNER_MEDIUM_LABEL: 'blacksmith-4vcpu-ubuntu-2404',
-  };
-  const labelCases = [
-    ['set', labels, true],
-    [
-      'disabled',
-      { ...labels, KWF_FAST_RUNNER_LABEL: 'disabled', KWF_PR_FAST_RUNNER_LABEL: 'disabled' },
-      false,
-    ],
-    [
-      'unset',
-      {
-        KWF_WARM_RUNNER_LABEL: labels.KWF_WARM_RUNNER_LABEL,
-        KWF_PR_WARM_RUNNER_LABEL: labels.KWF_PR_WARM_RUNNER_LABEL,
-        RUNNER_DEFAULT_LABEL: labels.RUNNER_DEFAULT_LABEL,
-        RUNNER_MEDIUM_LABEL: labels.RUNNER_MEDIUM_LABEL,
+  const restoreRuns = (outputs, overrides = {}) =>
+    evaluateStepCondition(restore.if, {
+      runner: { name: overrides.runner ?? 'kwf-spot-7' },
+      github: {
+        event_name: overrides.event ?? 'pull_request',
+        ref: overrides.ref ?? 'refs/pull/1/merge',
+        job: overrides.job ?? 'format-check',
       },
-      false,
-    ],
-  ];
-  const repository = 'Kilo-Org/cloud';
-  const githubFor = event => {
-    if (event === 'pull_request') {
-      return {
-        event_name: 'pull_request',
-        repository,
-        ref: 'refs/pull/1/merge',
-        event: { pull_request: { head: { repo: { full_name: repository } } } },
-      };
-    }
-    if (event === 'merge_group') {
-      return {
-        event_name: 'merge_group',
-        repository,
-        ref: 'refs/heads/gh-readonly-queue/main/pr-1',
-      };
-    }
-    return { event_name: 'push', repository, ref: 'refs/heads/main' };
-  };
-  const jobCases = [
-    ['ci.yml changes', 'ci.yml', 'changes', 'Mount pnpm store', {}],
-    ['ci.yml format-check', 'ci.yml', 'format-check', 'Mount pnpm store', {}],
-    ['ci.yml drizzle-check', 'ci.yml', 'drizzle-check', 'Mount pnpm store', {}],
-    ['ci.yml dependency-cycle-check', 'ci.yml', 'dependency-cycle-check', 'Mount pnpm store', {}],
-    [
-      'ci.yml webhook-execution-callbacks',
-      'ci.yml',
-      'webhook-execution-callbacks',
-      'Mount pnpm store',
-      {},
-    ],
-    [
-      'ci.yml workspace-tests fast row',
-      'ci.yml',
-      'workspace-tests',
-      'Mount pnpm store (warm)',
-      { workspace: { name: 'cloudflare-latency-ingest', fast: true } },
-    ],
-    ['extension-ci.yml changes', 'extension-ci.yml', 'changes', 'Mount pnpm store', {}],
-  ];
-  for (const [name, file, jobName, stepName, matrix] of jobCases) {
-    const job = workflows[file].jobs[jobName];
-    const step = job.steps.find(candidate => candidate.name === stepName);
-    assert.ok(step?.with?.archive, `${name} passes an archive input`);
-    for (const [labelState, vars, fastEnabled] of labelCases) {
-      for (const event of ['pull_request', 'merge_group', 'push']) {
-        const context = { github: githubFor(event), vars, matrix };
-        const selected = evaluateTemplate(job['runs-on'], context);
-        const archive = evaluateTemplate(step.with.archive, context);
-        const fastLabel =
-          event === 'pull_request' ? labels.KWF_PR_FAST_RUNNER_LABEL : labels.KWF_FAST_RUNNER_LABEL;
-        const warmLabel =
-          event === 'pull_request' ? labels.KWF_PR_WARM_RUNNER_LABEL : labels.KWF_WARM_RUNNER_LABEL;
-        assert.equal(
-          selected,
-          fastEnabled ? fastLabel : warmLabel,
-          `${name} ${labelState} ${event}: selects the expected runner label`
-        );
-        assert.equal(
-          archive,
-          fastEnabled ? 'skip' : 'restore',
-          `${name} ${labelState} ${event}: skips only with the fast label selected`
-        );
-      }
-    }
+      steps: { warm_store: { outputs } },
+    });
+  const expectedByProfile = new Map([
+    ['fast', 'true'],
+    ['normal', 'false'],
+    ['', 'false'],
+    [undefined, 'false'],
+    ['FAST', 'false'],
+    ['fast ', 'false'],
+  ]);
+  const outputsByProfile = new Map();
+  for (const [profile, expected] of expectedByProfile) {
+    const outputs = runWarmStore(profile);
+    outputsByProfile.set(profile, outputs);
+    assert.equal(outputs.fast_lane, expected, `fast_lane for ${JSON.stringify(profile)}`);
+    assert.equal(
+      restoreRuns(outputs),
+      expected === 'false',
+      `restore for ${JSON.stringify(profile)}`
+    );
   }
-
-  const workspaceJob = workflows['ci.yml'].jobs['workspace-tests'];
-  const workspaceStep = workspaceJob.steps.find(step => step.name === 'Mount pnpm store (warm)');
-  for (const matrix of [
-    { workspace: { name: 'cloudflare-sts', suite: 'mint' } },
-    { workspace: { name: 'auto-routing-benchmark', suite: 'python', fast: true } },
-  ]) {
-    for (const event of ['pull_request', 'merge_group', 'push']) {
-      const context = { github: githubFor(event), vars: labels, matrix };
-      assert.equal(
-        evaluateTemplate(workspaceJob['runs-on'], context),
-        matrix.workspace.suite === 'python'
-          ? labels.RUNNER_DEFAULT_LABEL
-          : event === 'pull_request'
-            ? labels.KWF_PR_WARM_RUNNER_LABEL
-            : labels.KWF_WARM_RUNNER_LABEL,
-        `${matrix.workspace.name} ${event}: workspace row stays off the fast label`
-      );
-      assert.equal(
-        evaluateTemplate(workspaceStep.with.archive, context),
-        'restore',
-        `${matrix.workspace.name} ${event}: non-fast workspace rows keep restoring the archive`
-      );
-    }
-  }
+  const normal = outputsByProfile.get('normal');
+  assert.equal(
+    restoreRuns(normal, { runner: 'blacksmith-4vcpu-ubuntu-2404' }),
+    false,
+    'hosted runner skips the host-store restore'
+  );
+  assert.equal(
+    restoreRuns({ ...normal, populated: 'true' }),
+    false,
+    'populated store skips the cache restore'
+  );
+  assert.equal(
+    restoreRuns(normal, { event: 'push', ref: 'refs/heads/main', job: 'build' }),
+    false,
+    'main build cache refresh does not restore'
+  );
 });
 
 test('a skipped restore still marks the filtered host store ready for the next job', t => {
@@ -1008,9 +845,7 @@ test('a skipped restore still marks the filtered host store ready for the next j
   const action = load(
     readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
   );
-  const check = action.runs.steps.find(step => step.name === 'Check host RAM pnpm store');
   const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
-  assert.ok(check?.run, 'the host store check step exists');
   assert.ok(configure?.run, 'the store configure step exists');
 
   const root = mkdtempSync(join(tmpdir(), 'pnpm-skip-ready-'));

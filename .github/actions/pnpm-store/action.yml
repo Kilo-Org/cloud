@@ -11,19 +11,6 @@ description: >-
   runs request a commit; keep Branch Protection for sticky disks on in the
   Blacksmith dashboard (Settings) as an additional host-side guard.
 
-inputs:
-  archive:
-    description: >-
-      restore restores the pnpm store cache when the runner's host store is not
-      ready; skip installs from the registry into an empty store instead.
-    default: restore
-  archive_switch:
-    description: >-
-      Value of the repository variable KWF_PNPM_STORE_ARCHIVE_SKIP supplied by
-      the calling workflow because composite actions cannot read the vars
-      context. Only true lets archive: skip skip the restore.
-    default: ''
-
 runs:
   using: composite
   steps:
@@ -40,6 +27,11 @@ runs:
       if: ${{ startsWith(runner.name, 'kwf-spot-') }}
       shell: bash
       run: |
+        if [ "${KWF_JOB_PROFILE:-}" = "fast" ]; then
+          echo "fast_lane=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "fast_lane=false" >> "$GITHUB_OUTPUT"
+        fi
         WARM_STORE=""
         if [ -d /home/runner/actions-runner/_work/.kwf-pnpm-store ] && [ -w /home/runner/actions-runner/_work/.kwf-pnpm-store ]; then
           WARM_STORE="/home/runner/actions-runner/_work/.kwf-pnpm-store"
@@ -58,7 +50,7 @@ runs:
         fi
 
     - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
-      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') && !(inputs.archive == 'skip' && inputs.archive_switch == 'true') }}
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') && steps.warm_store.outputs.fast_lane != 'true' }}
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ./node_modules/.pnpm-store

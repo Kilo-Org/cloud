@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import {
   USAGE_QUEUE_DEPTH_PATH,
   USAGE_WRITER_COUNTS_PATH,
+  USAGE_WRITER_TELEMETRY,
   UsageQueueDepthSchema,
   UsageWriterObservationSchema,
 } from '@kilocode/app-shared/observability';
@@ -50,6 +51,27 @@ it('queries one fixed minute per observation bucket and rejects partial or missi
   const endTime = new Date(start - 30_000).toISOString();
   expect(queries[0]).toMatchObject({ startTime: new Date(start - 90_000).toISOString(), endTime });
   expect(queries[2]).toMatchObject({ startTime: endTime });
+  const apl = (queries[0] as { apl: string }).apl;
+  for (const literal of [
+    USAGE_WRITER_TELEMETRY.route,
+    USAGE_WRITER_TELEMETRY.events.admission,
+    USAGE_WRITER_TELEMETRY.events.completion,
+    USAGE_WRITER_TELEMETRY.fields.event,
+    USAGE_WRITER_TELEMETRY.fields.writerCaller,
+    USAGE_WRITER_TELEMETRY.fields.writerClass,
+    USAGE_WRITER_TELEMETRY.fields.entrypoint,
+    USAGE_WRITER_TELEMETRY.fields.outcome,
+    USAGE_WRITER_TELEMETRY.fields.sampleRate,
+    USAGE_WRITER_TELEMETRY.writerCaller.queue,
+    USAGE_WRITER_TELEMETRY.entrypoints.writerEndpoint,
+    USAGE_WRITER_TELEMETRY.outcomes.rejected,
+    USAGE_WRITER_TELEMETRY.outcomes.recorded,
+    USAGE_WRITER_TELEMETRY.outcomes.duplicate,
+    USAGE_WRITER_TELEMETRY.outcomes.error,
+    USAGE_WRITER_TELEMETRY.outcomes.notRecorded,
+  ]) {
+    expect(apl).toContain(literal);
+  }
 });
 
 it.each([

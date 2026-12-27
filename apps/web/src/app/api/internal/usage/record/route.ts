@@ -1,6 +1,7 @@
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
 import { acquireQueueUsageAdmission, readUsageWriteSource } from '@/lib/usage-record-admission';
 import { NextResponse } from 'next/server';
+import { USAGE_WRITER_TELEMETRY } from '@kilocode/app-shared/observability';
 import type { NextRequest } from 'next/server';
 
 import {
@@ -161,7 +162,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       batchResults = await saveUsageRelatedDataBatchLocally(
         records,
         {
-          entrypoint: 'writer_endpoint',
+          entrypoint: USAGE_WRITER_TELEMETRY.entrypoints.writerEndpoint,
           writer_caller: isUsageWriteSource(source) ? source : 'unknown',
         },
         ...(admission ? ([{ onCommit: () => admission.release() }] as const) : ([] as const))
@@ -174,7 +175,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         posthog_distinct_id,
         bouncer_usage_event ?? null,
         {
-          entrypoint: 'writer_endpoint',
+          entrypoint: USAGE_WRITER_TELEMETRY.entrypoints.writerEndpoint,
           writer_caller: isUsageWriteSource(source) ? source : 'unknown',
         },
         ...(admission ? ([{ onCommit: () => admission.release() }] as const) : ([] as const))

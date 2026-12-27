@@ -3,8 +3,35 @@ import { toSafeHttpUrl } from '@/lib/safe-http-url';
 
 const httpValidator = new LinkifyIt();
 const WHITESPACE_CHAR = /\s/;
-const INITIAL_NORMALIZED_PREFIX = 32;
-const NORMALIZED_PREFIX_MARGIN = 128;
+const MAX_AUTHORITY_CHARS = 50;
+
+type BalancedSegment = '[' | '{' | '"' | "'";
+
+function isControlCharacter(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+}
+
+function isAuthorityCharacter(char: string): boolean {
+  return !isControlCharacter(char) && !WHITESPACE_CHAR.test(char) && !'@/[]()'.includes(char);
+}
+
+function isPathSeparator(char: string): boolean {
+  return char === '/' || char === '?' || char === '#';
+}
+
+function isTextSeparator(char: string): boolean {
+  return char === '<' || char === '>' || char === '\uff5c';
+}
+
+function isSegmentCloser(segment: BalancedSegment, char: string): boolean {
+  return (
+    (segment === '[' && char === ']') ||
+    (segment === '{' && char === '}') ||
+    (segment === '"' && char === '"') ||
+    (segment === "'" && char === "'")
+  );
+}
 
 function trimTrailingPunctuation(url: string): string {
   let end = url.length;
@@ -36,56 +63,96 @@ const linkify = new LinkifyIt({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: fa
       }
       if (!hasParenthesis) return length;
 
-      let rawPosition = pos;
-      let normalized = '';
-      let normalizedLength = 0;
+      // The default matcher only accepts a parenthesized URL that starts with
+      // the protocol separator, so normalize and scan that tail once.
+      if (text.charCodeAt(pos) !== 47 || text.charCodeAt(pos + 1) !== 47) return 0;
+
+      let rawPosition = pos + 2;
+      let normalized = '//';
       let depth = 0;
-      let exhausted = false;
-      let hasTerminator = false;
-      let target = INITIAL_NORMALIZED_PREFIX;
+      let authorityPossible = true;
+      let authorityLength = 0;
+      let pathStarted = false;
+      let segment: BalancedSegment | null = null;
 
-      const extendTo = (nextTarget: number): void => {
-        while (normalizedLength < nextTarget && rawPosition < text.length) {
-          const char = text[rawPosition];
-          if (WHITESPACE_CHAR.test(char)) {
-            exhausted = true;
-            return;
+      while (rawPosition < text.length) {
+        const char = text[rawPosition];
+        if (WHITESPACE_CHAR.test(char)) break;
+
+        let normalizedChar = char;
+        if (char === '(') {
+          depth += 1;
+          normalizedChar = 'x';
+        } else if (char === ')') {
+          if (depth > 0) {
+            depth -= 1;
+            normalizedChar = 'x';
           }
-          if (char === '(') {
-            depth += 1;
-            normalized += 'x';
-          } else if (char === ')') {
-            if (depth > 0) {
-              depth -= 1;
-              normalized += 'x';
-            } else {
-              hasTerminator = true;
-              normalized += ')';
-            }
+        }
+
+        normalized += normalizedChar;
+        rawPosition += 1;
+
+        if (isControlCharacter(normalizedChar)) break;
+
+        if (authorityPossible) {
+          if (normalizedChar === '@') {
+            authorityPossible = false;
+          } else if (
+            authorityLength < MAX_AUTHORITY_CHARS &&
+            isAuthorityCharacter(normalizedChar)
+          ) {
+            authorityLength += 1;
           } else {
-            if (char === '<' || char === '>') hasTerminator = true;
-            normalized += char;
+            authorityPossible = false;
           }
-          rawPosition += 1;
-          normalizedLength += 1;
         }
-        if (rawPosition >= text.length) exhausted = true;
-      };
 
-      for (;;) {
-        extendTo(target);
-        if (normalizedLength === 0) return 0;
-        const matched = httpValidator.testSchemaAt(normalized, 'http:', 0);
-        if (exhausted) return matched;
-        if (matched < normalizedLength) {
-          if (hasTerminator || matched + NORMALIZED_PREFIX_MARGIN <= normalizedLength) {
-            return matched;
+        const previousSegment = segment;
+        if (!pathStarted && isPathSeparator(normalizedChar)) pathStarted = true;
+        if (pathStarted) {
+          if (segment === null) {
+            if (
+              normalizedChar === '[' ||
+              normalizedChar === '{' ||
+              normalizedChar === '"' ||
+              normalizedChar === "'"
+            ) {
+              segment = normalizedChar;
+            }
+          } else if (isSegmentCloser(segment, normalizedChar)) {
+            segment = null;
           }
-          target = matched + NORMALIZED_PREFIX_MARGIN;
-          continue;
         }
-        target = normalizedLength * 2;
+        const closedSegment = previousSegment !== null && segment === null;
+
+        if (authorityPossible) continue;
+        if (pathStarted) {
+          if (
+            segment === null &&
+            !closedSegment &&
+            (isTextSeparator(normalizedChar) ||
+              normalizedChar === ']' ||
+              normalizedChar === '}' ||
+              normalizedChar === ')')
+          ) {
+            break;
+          }
+        } else if (
+          isTextSeparator(normalizedChar) ||
+          normalizedChar === ']' ||
+          normalizedChar === '}' ||
+          normalizedChar === ')' ||
+          normalizedChar === '[' ||
+          normalizedChar === '{' ||
+          normalizedChar === '"' ||
+          normalizedChar === "'"
+        ) {
+          break;
+        }
       }
+
+      return httpValidator.testSchemaAt(normalized, 'http:', 0);
     },
   });
 

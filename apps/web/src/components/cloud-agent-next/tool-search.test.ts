@@ -107,4 +107,42 @@ describe('extractSearchUrls', () => {
       exec.mockRestore();
     }
   });
+
+  it('keeps internal punctuation runs after parenthesized URL paths', () => {
+    const urls = [
+      `https://example.com/(a)${'.'.repeat(200)}x`,
+      `https://${'u'.repeat(49)}@example.com/(a)${'.'.repeat(200)}x`,
+    ];
+    expect(extractSearchUrls(urls.join(' '))).toEqual(urls);
+  });
+
+  it('keeps quoted and bracketed URL path content after parentheses', () => {
+    const urls = [
+      `https://example.com/(a)"${'a'.repeat(10)}>${'b'.repeat(50)}"${'c'.repeat(50)}`,
+      `https://example.com/(a)[${'a'.repeat(10)}>${'b'.repeat(50)}]${'c'.repeat(50)}`,
+      `https://example.com/(a){${'a'.repeat(10)})${'b'.repeat(50)}}${'c'.repeat(50)}`,
+      `https://example.com/(a)"${'a'.repeat(10)})${'b'.repeat(50)}"${'c'.repeat(50)}`,
+      `https://example.com/(a)'${'a'.repeat(10)}>${'b'.repeat(50)}'${'c'.repeat(50)}`,
+    ];
+    expect(extractSearchUrls(urls.join(' '))).toEqual(urls);
+  });
+
+  it('validates a long parenthesized URL without repeated prefix matching', () => {
+    const url = `https://example.com/(a)${','.repeat(20_000)}`;
+    const originalExec = RegExp.prototype.exec;
+    let schemaExecutions = 0;
+    const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      this: RegExp,
+      input: string
+    ) {
+      if (this.source.startsWith('^\\/\\/')) schemaExecutions++;
+      return originalExec.call(this, input);
+    });
+    try {
+      expect(extractSearchUrls(url)).toEqual(['https://example.com/(a)']);
+    } finally {
+      exec.mockRestore();
+    }
+    expect(schemaExecutions).toBeLessThanOrEqual(8);
+  });
 });

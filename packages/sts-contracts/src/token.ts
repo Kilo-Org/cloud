@@ -16,6 +16,7 @@ import {
   ACCESS_TOKEN_ALGORITHM,
   ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
+  DPOP_ALGORITHMS,
   isAccessTokenType,
   MlDsa87PublicJwkSchema,
 } from './service-names';
@@ -24,6 +25,7 @@ export {
   ACCESS_TOKEN_ALGORITHM,
   ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
+  DPOP_ALGORITHMS,
   isAccessTokenType,
   MlDsa87PublicJwkSchema,
 };

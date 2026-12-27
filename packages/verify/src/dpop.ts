@@ -1,4 +1,4 @@
-import { DpopJktSchema, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import { DPOP_ALGORITHMS, DpopJktSchema, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 import { z } from 'zod';
 import { decodeJws, hasJwsExtension } from './jws';
@@ -11,8 +11,8 @@ import { decodeJws, hasJwsExtension } from './jws';
  * resource-server proof checks (`verifyResourceDpopProof`, RFC 9449 §7.1 with `cnf.jkt` + `ath`).
  */
 
+export { DPOP_ALGORITHMS };
 export const DPOP_HEADER_TYPE = 'dpop+jwt';
-export const DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
 export const DPOP_MAX_PROOF_LENGTH = 4096;
 
 export type DpopFailureReason =

@@ -9,6 +9,7 @@ import {
 import {
   ACCESS_TOKEN_TYPE as CanonicalAccessTokenType,
   ActorSchema as CanonicalActorSchema,
+  DPOP_ALGORITHMS as CanonicalDpopAlgorithms,
   FEED_HEAD_TYPE as CanonicalFeedHeadType,
   FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
   FEED_SHARD_COUNT as CanonicalFeedShardCount,
@@ -285,6 +286,7 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   OAuthErrorSchema,
   resourceOriginOf,
+  UTS_DPOP_ALGORITHMS,
   UTS_RESOURCE_ORIGINS,
   TokenResponseSchema,
 } from './oauth';
@@ -3907,6 +3909,7 @@ describe('the canonical UTS verification contract', () => {
     expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
     expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
     expect(signerOfTokenKid).toBe(canonicalSignerOfTokenKid);
+    expect(UTS_DPOP_ALGORITHMS).toBe(CanonicalDpopAlgorithms);
   });
 
   it('parses incomplete-signers headers and refuses malformed values', () => {

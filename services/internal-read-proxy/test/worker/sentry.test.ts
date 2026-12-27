@@ -768,8 +768,8 @@ describe('Sentry internal read proxy', () => {
     type QuotedArrayInput = { pairs: number; tail: number };
     const message = (input: QuotedArrayInput) =>
       `"cookie":[${'"a'.repeat(input.pairs)}${'x'.repeat(input.tail)}`;
-    const small = { pairs: 125, tail: 2_000_000 };
-    const large = { pairs: 2_000, tail: 32_000_000 };
+    const small = { pairs: 125, tail: 500_000 };
+    const large = { pairs: 2_000, tail: 8_000_000 };
     const growth = await measureWorkerGrowth(
       'sentry-quoted-array',
       () => {

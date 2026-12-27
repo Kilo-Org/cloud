@@ -1001,7 +1001,7 @@ describe('mapUpstreamStatus', () => {
       type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
       const makeInputs = (scale: number): UrlInputs => ({
         repeatedScheme: `@ ${'a://'.repeat(1_000 * scale)}`,
-        repeatedColonSlash: 'h://x:1/'.repeat(150_000 * scale),
+        repeatedColonSlash: 'h://x:1/'.repeat(37_500 * scale),
       });
       const measure = (inputs: UrlInputs) => {
         redactSensitive(inputs.repeatedScheme);

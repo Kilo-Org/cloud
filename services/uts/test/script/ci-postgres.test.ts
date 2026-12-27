@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -125,6 +133,56 @@ function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions =
     return client as unknown as Client;
   };
   return { connect, passwords, queries, configs };
+}
+
+function waitForOutput(child: ChildProcess, needle: string, timeoutMs = 10_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off('data', onData);
+      child.off('exit', onExit);
+    };
+    const onData = (chunk: Buffer | string) => {
+      buffer += String(chunk);
+      if (buffer.includes(needle)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(
+        new Error(
+          `child exited (code=${code}, signal=${signal}) before printing ${JSON.stringify(needle)}; stdout=${JSON.stringify(buffer)}`
+        )
+      );
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(
+          `child did not print ${JSON.stringify(needle)} within ${timeoutMs}ms; stdout=${JSON.stringify(buffer)}`
+        )
+      );
+    }, timeoutMs);
+    child.stdout?.on('data', onData);
+    child.on('exit', onExit);
+  });
+}
+
+function waitForExit(child: ChildProcess, timeoutMs = 10_000): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    const onExit = (code: number | null) => {
+      clearTimeout(timer);
+      resolve(code);
+    };
+    child.once('exit', onExit);
+    const timer = setTimeout(() => {
+      child.off('exit', onExit);
+      reject(new Error(`child did not exit within ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
 }
 
 const fixedSecrets: RunSecrets = {
@@ -440,18 +498,11 @@ runSuite('identity-store-1', {
     let errors = '';
     child.stdout.on('data', chunk => (output += String(chunk)));
     child.stderr.on('data', chunk => (errors += String(chunk)));
-    const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
-    const deadline = Date.now() + 10_000;
-    while (!output.includes('ready-to-stop') && !child.killed && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    expect(output).toContain('ready-to-stop');
+    await waitForOutput(child, 'ready-to-stop');
     child.kill('SIGTERM');
-    const code = await Promise.race([
-      exited,
-      new Promise<number | null>(resolve => setTimeout(() => resolve(null), 10_000)),
-    ]);
-    expect(code).toBe(143);
+    const code = await waitForExit(child);
+    assert.equal(code, 143, `stdout=${JSON.stringify(output)} stderr=${JSON.stringify(errors)}`);
+    assert.ok(existsSync(marker), 'the wrapper stop wrote its marker before exiting');
     expect(readFileSync(marker, 'utf8')).toBe('stopped');
     expect(errors).toContain('received SIGTERM');
   } finally {

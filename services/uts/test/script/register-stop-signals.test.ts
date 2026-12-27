@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,6 +9,56 @@ import { it } from 'vitest';
 const helperUrl = pathToFileURL(
   fileURLToPath(new URL('../../scripts/register-stop-signals.ts', import.meta.url).href)
 ).href;
+
+function waitForOutput(child: ChildProcess, needle: string, timeoutMs = 10_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off('data', onData);
+      child.off('exit', onExit);
+    };
+    const onData = (chunk: Buffer | string) => {
+      buffer += String(chunk);
+      if (buffer.includes(needle)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(
+        new Error(
+          `child exited (code=${code}, signal=${signal}) before printing ${JSON.stringify(needle)}; stdout=${JSON.stringify(buffer)}`
+        )
+      );
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(
+          `child did not print ${JSON.stringify(needle)} within ${timeoutMs}ms; stdout=${JSON.stringify(buffer)}`
+        )
+      );
+    }, timeoutMs);
+    child.stdout?.on('data', onData);
+    child.on('exit', onExit);
+  });
+}
+
+function waitForExit(child: ChildProcess, timeoutMs = 10_000): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    const onExit = (code: number | null) => {
+      clearTimeout(timer);
+      resolve(code);
+    };
+    child.once('exit', onExit);
+    const timer = setTimeout(() => {
+      child.off('exit', onExit);
+      reject(new Error(`child did not exit within ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+}
 
 for (const [signal, expected] of [
   ['SIGTERM', 143],
@@ -38,20 +88,11 @@ setInterval(() => {}, 1000);
       );
       let output = '';
       child.stdout.on('data', chunk => (output += String(chunk)));
-      const exited = new Promise<number | null>(resolve =>
-        child.once('exit', code => resolve(code))
-      );
-      const deadline = Date.now() + 10_000;
-      while (!output.includes('ready') && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      assert.ok(output.includes('ready'));
+      await waitForOutput(child, 'ready');
       child.kill(signal);
-      const code = await Promise.race([
-        exited,
-        new Promise<null>(resolve => setTimeout(() => resolve(null), 10_000)),
-      ]);
-      assert.equal(code, expected);
+      const code = await waitForExit(child);
+      assert.equal(code, expected, `stdout=${JSON.stringify(output)}`);
+      assert.ok(existsSync(marker), 'the stop callback wrote its marker before exiting');
       assert.equal(readFileSync(marker, 'utf8'), 'stopped');
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -65,9 +106,11 @@ it('ignores a repeated signal while stopping and completes cleanup', async () =>
   const script = `
 import { writeFileSync } from 'node:fs';
 import { registerStopSignals } from ${JSON.stringify(helperUrl)};
+let stopCalls = 0;
 registerStopSignals(async () => {
+  stopCalls += 1;
   await new Promise(resolve => setTimeout(resolve, 200));
-  writeFileSync(${JSON.stringify(marker)}, 'stopped');
+  writeFileSync(${JSON.stringify(marker)}, String(stopCalls));
 });
 process.stdout.write('ready\\n');
 setInterval(() => {}, 1000);
@@ -83,20 +126,17 @@ setInterval(() => {}, 1000);
     );
     let output = '';
     child.stdout.on('data', chunk => (output += String(chunk)));
-    const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
-    const deadline = Date.now() + 10_000;
-    while (!output.includes('ready') && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    assert.ok(output.includes('ready'));
+    await waitForOutput(child, 'ready');
     child.kill('SIGTERM');
     child.kill('SIGTERM');
-    const code = await Promise.race([
-      exited,
-      new Promise<null>(resolve => setTimeout(() => resolve(null), 10_000)),
-    ]);
-    assert.equal(code, 143);
-    assert.equal(readFileSync(marker, 'utf8'), 'stopped');
+    const code = await waitForExit(child);
+    assert.equal(code, 143, `stdout=${JSON.stringify(output)}`);
+    assert.ok(existsSync(marker), 'the stop callback wrote its marker before exiting');
+    assert.equal(
+      readFileSync(marker, 'utf8'),
+      '1',
+      'the repeated signal did not start a second stop call'
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

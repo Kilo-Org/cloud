@@ -3469,6 +3469,42 @@ test('the UTS Postgres warm-pool predicate agrees across every run-time surface'
   }
 });
 
+function waitForChildOutput(child, needle, timeoutMs = 5_000) {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off('data', onData);
+      child.off('exit', onExit);
+    };
+    const onData = chunk => {
+      buffer += String(chunk);
+      if (buffer.includes(needle)) {
+        cleanup();
+        resolve(buffer);
+      }
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      reject(
+        new Error(
+          `child exited (code=${code}, signal=${signal}) before printing ${JSON.stringify(needle)}; output=${JSON.stringify(buffer)}`
+        )
+      );
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(
+          `child did not print ${JSON.stringify(needle)} within ${timeoutMs}ms; output=${JSON.stringify(buffer)}`
+        )
+      );
+    }, timeoutMs);
+    child.stdout?.on('data', onData);
+    child.on('exit', onExit);
+  });
+}
+
 function privateDirs(t) {
   const root = mkdtempSync(join(tmpdir(), 'private-postgres-'));
   chmodSync(root, 0o700);
@@ -3565,6 +3601,7 @@ test(
       }
       rmSync(rootBase, { recursive: true, force: true });
       rmSync(pidFile, { force: true });
+      rmSync(`${pidFile}.tmp`, { force: true });
     });
     const archive = fakePostgresArchive({
       initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
@@ -3574,7 +3611,8 @@ case "$*" in
   *" start")
     ( cd "$2" && exec setsid sleep 60 >/dev/null 2>&1 < /dev/null ) &
     pid=$!
-    printf '%s\\n' "$pid" > '${pidFile}'
+    printf '%s\\n' "$pid" > '${pidFile}.tmp'
+    mv '${pidFile}.tmp' '${pidFile}'
     echo 'simulated pg_ctl start timeout' >&2
     exit 1
     ;;
@@ -3610,8 +3648,8 @@ test(
     const { root, data } = privateDirs(t);
     const child = spawn(
       'bash',
-      ['-c', 'trap "exit 0" QUIT; trap "" TERM; while :; do sleep 0.05; done'],
-      { cwd: data, detached: true, stdio: 'ignore' }
+      ['-c', 'trap "exit 0" QUIT; trap "" TERM; printf ready; while :; do sleep 0.05; done'],
+      { cwd: data, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
     );
     child.unref();
     t.after(() => {
@@ -3623,6 +3661,8 @@ test(
         }
       }
     });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
     await stopPrivatePostgres(
       {
         dir: root,
@@ -3647,11 +3687,11 @@ test(
   { skip: process.platform !== 'linux' || process.arch !== 'x64' },
   async t => {
     const { root, data } = privateDirs(t);
-    const child = spawn('bash', ['-c', 'trap "" TERM QUIT; sleep 60'], {
-      cwd: data,
-      detached: true,
-      stdio: 'ignore',
-    });
+    const child = spawn(
+      'bash',
+      ['-c', 'trap "" TERM QUIT; printf ready; while :; do sleep 0.05; done'],
+      { cwd: data, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
     child.unref();
     t.after(() => {
       if (child.pid !== undefined) {
@@ -3662,6 +3702,8 @@ test(
         }
       }
     });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
     await assert.rejects(
       stopPrivatePostgres(
         {
@@ -3759,7 +3801,10 @@ test(
     }
     const { root, data } = privateDirs(t);
     const pidFile = join(tmpdir(), `private-postgres-zombie-${process.pid}-${Date.now()}`);
-    t.after(() => rmSync(pidFile, { force: true }));
+    t.after(() => {
+      rmSync(pidFile, { force: true });
+      rmSync(`${pidFile}.tmp`, { force: true });
+    });
     const parent = spawn(
       'python3',
       [
@@ -3769,7 +3814,10 @@ pid = os.fork()
 if pid == 0:
     os.chdir(os.environ["ZOMBIE_CWD"])
     os._exit(0)
-pathlib.Path(os.environ["ZOMBIE_PID"]).write_text(str(pid))
+pid_file = os.environ["ZOMBIE_PID"]
+tmp_file = pid_file + ".tmp"
+pathlib.Path(tmp_file).write_text(str(pid))
+os.replace(tmp_file, pid_file)
 time.sleep(60)
 `,
       ],
@@ -3785,21 +3833,44 @@ time.sleep(60)
         // The process already exited.
       }
     });
-    const deadline = Date.now() + 5_000;
-    while (!existsSync(pidFile) && Date.now() < deadline) {
+    const pidDeadline = Date.now() + 5_000;
+    let zombiePid;
+    let pidState = 'pid file was never created';
+    while (Date.now() < pidDeadline) {
+      if (existsSync(pidFile)) {
+        const raw = readFileSync(pidFile, 'utf8').trim();
+        if (/^[1-9]\d*$/.test(raw)) {
+          zombiePid = Number(raw);
+          break;
+        }
+        pidState = `pid file content ${JSON.stringify(raw)} is not a positive integer`;
+      }
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.ok(existsSync(pidFile), 'the helper parent recorded the forked pid');
-    const zombiePid = Number.parseInt(readFileSync(pidFile, 'utf8'), 10);
+    assert.ok(
+      zombiePid !== undefined,
+      `the helper parent published a positive pid within 5000ms; last state: ${pidState}`
+    );
     const zombieDeadline = Date.now() + 5_000;
     let zombieState = '';
+    let zombieIssue = 'state was never read';
     while (Date.now() < zombieDeadline) {
-      const stat = readFileSync(`/proc/${zombiePid}/stat`, 'utf8');
-      zombieState = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
-      if (zombieState === 'Z') break;
+      try {
+        const stat = readFileSync(`/proc/${zombiePid}/stat`, 'utf8');
+        zombieState = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+        if (zombieState === 'Z') break;
+        zombieIssue = `state ${JSON.stringify(zombieState)}`;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+        zombieIssue = `ENOENT reading /proc/${zombiePid}/stat`;
+      }
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.equal(zombieState, 'Z', 'the forked child is a zombie');
+    assert.equal(
+      zombieState,
+      'Z',
+      `forked pid ${zombiePid} did not reach zombie state Z within 5000ms; last state: ${zombieIssue}`
+    );
     await stopPrivatePostgres(
       {
         dir: root,

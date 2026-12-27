@@ -29,23 +29,11 @@ export type AlterLoginPasswordOptions = {
   closeTimeoutMs?: number;
 };
 
-type Deadlines = {
-  connect: number;
-  query: number;
-  close: number;
-};
-
-const DEFAULT_DEADLINES: Deadlines = {
-  connect: CONNECT_TIMEOUT_MS,
-  query: QUERY_TIMEOUT_MS,
-  close: CLOSE_TIMEOUT_MS,
-};
-
-function deadlinesFrom(options: AlterLoginPasswordOptions): Deadlines {
+function deadlinesFrom(options: AlterLoginPasswordOptions): Required<AlterLoginPasswordOptions> {
   return {
-    connect: options.connectTimeoutMs ?? DEFAULT_DEADLINES.connect,
-    query: options.queryTimeoutMs ?? DEFAULT_DEADLINES.query,
-    close: options.closeTimeoutMs ?? DEFAULT_DEADLINES.close,
+    connectTimeoutMs: positiveTimeout(options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS),
+    queryTimeoutMs: positiveTimeout(options.queryTimeoutMs ?? QUERY_TIMEOUT_MS),
+    closeTimeoutMs: positiveTimeout(options.closeTimeoutMs ?? CLOSE_TIMEOUT_MS),
   };
 }
 
@@ -116,15 +104,20 @@ type Session = { status: 'open'; client: pg.Client } | { status: 'auth_failed' }
  * pins admit no other) connects in plaintext; every other host requires TLS with certificate
  * verification, and no setting here turns that off.
  */
-export function directClientConfig(target: DirectTarget, login: string): pg.ClientConfig {
+export function directClientConfig(
+  target: DirectTarget,
+  login: string,
+  options: AlterLoginPasswordOptions = {}
+): pg.ClientConfig {
+  const deadlines = deadlinesFrom(options);
   return {
     host: target.host,
     port: target.port,
     database: target.database,
     user: login,
     ssl: isLoopbackHost(target.host) ? false : { rejectUnauthorized: true },
-    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
-    query_timeout: QUERY_TIMEOUT_MS,
+    connectionTimeoutMillis: deadlines.connectTimeoutMs,
+    query_timeout: deadlines.queryTimeoutMs,
     statement_timeout: STATEMENT_TIMEOUT_MS,
     lock_timeout: LOCK_TIMEOUT_MS,
     application_name: 'uts-login-rotation',
@@ -145,11 +138,11 @@ async function openSession(
   target: DirectTarget,
   login: string,
   password: string,
-  deadlines: Deadlines
+  deadlines: Required<AlterLoginPasswordOptions>
 ): Promise<Session> {
   let notScram = false;
   const client = new pg.Client({
-    ...directClientConfig(target, login),
+    ...directClientConfig(target, login, deadlines),
     password: async () => {
       if (notScram) throw new NotScramError('server did not ask for SCRAM-SHA-256');
       return password;
@@ -166,14 +159,14 @@ async function openSession(
   try {
     await withDeadline(
       'connect',
-      deadlines.connect,
+      deadlines.connectTimeoutMs,
       () => client.connect(),
       () => destroyClientStream(client)
     );
     return { status: 'open', client };
   } catch (error) {
     destroyClientStream(client);
-    await closeClient(client, deadlines.close);
+    await closeClient(client, deadlines.closeTimeoutMs);
     if (notScram)
       throw new DirectConnectionError('server did not ask for SCRAM-SHA-256', 'refused');
     const state = sqlState(error);
@@ -214,7 +207,7 @@ export async function alterLoginPassword(
   try {
     const withPending = await openSession(target, login, pending, deadlines);
     if (withPending.status === 'open') {
-      await closeClient(withPending.client, deadlines.close);
+      await closeClient(withPending.client, deadlines.closeTimeoutMs);
       return { status: 'already_applied' };
     }
     const withCurrent = await openSession(target, login, current, deadlines);
@@ -238,7 +231,7 @@ export async function alterLoginPassword(
         ].join('; ');
         await withDeadline(
           'query',
-          deadlines.query,
+          deadlines.queryTimeoutMs,
           () => withCurrent.client.query(alterStatement),
           () => destroyClientStream(withCurrent.client)
         );
@@ -255,7 +248,7 @@ export async function alterLoginPassword(
         return { status: 'refused', detail: `SQLSTATE ${state}` };
       }
     } finally {
-      await closeClient(withCurrent.client, deadlines.close);
+      await closeClient(withCurrent.client, deadlines.closeTimeoutMs);
     }
   } catch (error) {
     if (error instanceof DirectConnectionError) {

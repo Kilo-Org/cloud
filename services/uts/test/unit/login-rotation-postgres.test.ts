@@ -167,16 +167,10 @@ describe('the direct PostgreSQL rotation session bounds', () => {
       LOGIN
     );
     expect(remote.ssl).toEqual({ rejectUnauthorized: true });
-    for (const timeout of [
-      remote.connectionTimeoutMillis,
-      remote.query_timeout,
-      remote.statement_timeout,
-      remote.lock_timeout,
-    ]) {
-      expect(typeof timeout).toBe('number');
-      expect(timeout).toBeGreaterThan(0);
-      expect(timeout).toBeLessThanOrEqual(60_000);
-    }
+    expect(remote.connectionTimeoutMillis).toBe(10_000);
+    expect(remote.query_timeout).toBe(10_000);
+    expect(remote.statement_timeout).toBe(10_000);
+    expect(remote.lock_timeout).toBe(10_000);
 
     const loopback = directClientConfig(
       { host: '127.0.0.1', port: 5432, database: 'postgres' },
@@ -184,6 +178,68 @@ describe('the direct PostgreSQL rotation session bounds', () => {
     );
     expect(loopback.ssl).toBe(false);
     expect(loopback.lock_timeout).toBe(remote.lock_timeout);
+
+    const overridden = directClientConfig(
+      { host: 'db.example.test', port: 5432, database: 'postgres' },
+      LOGIN,
+      { connectTimeoutMs: 750, queryTimeoutMs: 125, closeTimeoutMs: 90 }
+    );
+    expect(overridden.connectionTimeoutMillis).toBe(750);
+    expect(overridden.query_timeout).toBe(125);
+    expect(overridden.statement_timeout).toBe(10_000);
+    expect(overridden.lock_timeout).toBe(10_000);
+    expect(overridden.ssl).toEqual({ rejectUnauthorized: true });
+
+    for (const invalid of [0, -5, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const normalized = directClientConfig(
+        { host: '127.0.0.1', port: 5432, database: 'postgres' },
+        LOGIN,
+        { connectTimeoutMs: invalid, queryTimeoutMs: invalid, closeTimeoutMs: invalid }
+      );
+      expect(normalized.connectionTimeoutMillis).toBe(1);
+      expect(normalized.query_timeout).toBe(1);
+    }
+    const fractional = directClientConfig(
+      { host: '127.0.0.1', port: 5432, database: 'postgres' },
+      LOGIN,
+      { connectTimeoutMs: 12.9, queryTimeoutMs: 34.9 }
+    );
+    expect(fractional.connectionTimeoutMillis).toBe(12);
+    expect(fractional.query_timeout).toBe(34);
+  });
+
+  it('passes timeout overrides to the pg client created by alterLoginPassword', async () => {
+    const stub = await createStub({ query: 'ready' });
+    const OriginalClient = pg.Client;
+    const configs: pg.ClientConfig[] = [];
+    const constructorSpy = vi.spyOn(pg, 'Client').mockImplementation(function (
+      ...args: ConstructorParameters<typeof pg.Client>
+    ) {
+      configs.push((args[0] as pg.ClientConfig | undefined) ?? {});
+      return new OriginalClient(...args);
+    });
+    try {
+      const result = await within(
+        alterLoginPassword(
+          { host: '127.0.0.1', port: stub.port, database: 'postgres' },
+          LOGIN,
+          'current-password',
+          'pending-password',
+          { connectTimeoutMs: 750, queryTimeoutMs: 125, closeTimeoutMs: 90 }
+        )
+      );
+      expect(result).toEqual({ status: 'altered' });
+      expect(configs).toHaveLength(2);
+      for (const config of configs) {
+        expect(config.connectionTimeoutMillis).toBe(750);
+        expect(config.query_timeout).toBe(125);
+        expect(config.statement_timeout).toBe(10_000);
+        expect(config.lock_timeout).toBe(10_000);
+      }
+    } finally {
+      constructorSpy.mockRestore();
+      await stub.close();
+    }
   });
 
   it('bounds a blackholed connect without waiting for pg defaults', async () => {

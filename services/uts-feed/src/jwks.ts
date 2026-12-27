@@ -400,6 +400,26 @@ function acquireWaiterSlot(state: FeedIsolate, pool: KeySetPool, now: number): s
   return token;
 }
 
+/**
+ * Runs `wait` while holding a waiter slot in `pool`, deleting the slot in `finally`; returns false
+ * without waiting when the pool is full.
+ */
+async function withWaiterSlot(
+  state: FeedIsolate,
+  pool: KeySetPool,
+  now: number,
+  wait: () => Promise<void>
+): Promise<boolean> {
+  const slot = acquireWaiterSlot(state, pool, now);
+  if (slot === null) return false;
+  try {
+    await wait();
+  } finally {
+    state.waiters[pool].delete(slot);
+  }
+  return true;
+}
+
 function okRead(set: ServedSet, now: number): KeySetRead {
   return {
     status: 'ok',
@@ -436,20 +456,13 @@ export async function serveKeySet(
     const pending = runRead(state, mint, config, now);
     ctx.waitUntil(pending);
     if (copy !== null && age < KEY_SET_MAX_SERVED_AGE_MS) return okRead(copy, now);
-    const slot = acquireWaiterSlot(state, pool, now);
-    if (slot === null) return { status: 'unavailable' };
-    try {
-      await pending;
-    } finally {
-      state.waiters[pool].delete(slot);
+    if (!(await withWaiterSlot(state, pool, now, () => pending))) {
+      return { status: 'unavailable' };
     }
   } else if (state.read.status === 'reading' && age >= KEY_SET_MAX_SERVED_AGE_MS) {
-    const slot = acquireWaiterSlot(state, pool, now);
-    if (slot === null) return { status: 'unavailable' };
-    try {
-      await waitForReads(state, now + KEY_SET_READ_GUARD_MS);
-    } finally {
-      state.waiters[pool].delete(slot);
+    const deadline = now + KEY_SET_READ_GUARD_MS;
+    if (!(await withWaiterSlot(state, pool, now, () => waitForReads(state, deadline)))) {
+      return { status: 'unavailable' };
     }
   }
   const at = Date.now();

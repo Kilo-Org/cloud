@@ -1917,7 +1917,7 @@ test('Bouncer plan requires the read-only role on exactly both Workers', async (
       name: `sts-production-${workload}-999-0`,
       status: 'active',
       not_before: ephemeralNotBefore,
-      expires_on: '2026-11-27T12:10:00Z',
+      expires_on: '2026-11-27T12:04:00Z',
       policies: [
         { effect: 'allow', permission_groups: [{ id: role }], resources: { [account]: scope } },
       ],

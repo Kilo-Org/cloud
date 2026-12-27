@@ -539,7 +539,7 @@
           "bouncer-watch": "d844de0c3b4b4606bf2bc5ce8f3c381b"
         },
         "allowAllScripts": true,
-        "ttlSeconds": 900,
+        "ttlSeconds": 540,
         "maxActive": 1,
         "maxPerHour": 12,
         "maxPerRun": 1

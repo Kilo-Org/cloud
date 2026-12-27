@@ -1,5 +1,5 @@
 # Kilo-Org/bouncer's production deploy job (deploy.yml on main, GitHub environment production).
-# The controller reads first, then uses one token to deploy both Workers or to roll back.
+# Drain live tokens before changing the event list (README: Bouncer rollout gate).
 workload: ci-deploy-bouncer
 environments: [production]
 identity:

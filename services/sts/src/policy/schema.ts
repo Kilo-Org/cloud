@@ -679,6 +679,23 @@ export const INFRA_PLAN_POLICIES = [
   },
 ] as const;
 
+export const BOUNCER_PLAN_WORKLOAD = 'ci-deploy-bouncer-plan';
+const BOUNCER_PLAN_PERMISSION_SET = 'bouncer-deploy-plan';
+const BOUNCER_PLAN = {
+  workload: BOUNCER_PLAN_WORKLOAD,
+  repository: 'Kilo-Org/bouncer',
+  repositoryId: '1395255492',
+  repositoryOwnerId: KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId,
+  workflowRef: 'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
+  environment: 'bouncer-plan',
+  events: ['schedule'],
+  secrets: ['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
+  localOnlySecrets: ['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
+  ttlSeconds: 540,
+  maxActive: 1,
+  maxPerHour: 12,
+} as const;
+
 const PINNED_INFRA_PLAN_GRANT_KEYS: Readonly<Record<string, true>> = {
   grant: true,
   permissionSet: true,
@@ -691,9 +708,12 @@ const PINNED_INFRA_PLAN_GRANT_KEYS: Readonly<Record<string, true>> = {
   maxPerHour: true,
 };
 
-/** True when a policy is exactly its pinned infra plan identity and carries no other grants. */
+/** Only pinned read-only Cloudflare plans can omit the deployment change window. */
 export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity): boolean {
-  const pin = INFRA_PLAN_POLICIES.find(candidate => candidate.workload === policy.workload);
+  const workerPlan = policy.workload === BOUNCER_PLAN_WORKLOAD;
+  const pin = workerPlan
+    ? BOUNCER_PLAN
+    : INFRA_PLAN_POLICIES.find(candidate => candidate.workload === policy.workload);
   if (pin === undefined) return false;
   const grant = cloudflareDeployGrant(policy);
   return (
@@ -717,11 +737,26 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
       : policy.dynamic.length === 1) &&
     grant !== undefined &&
     Object.entries(grant).every(
-      ([key, value]) => value === undefined || PINNED_INFRA_PLAN_GRANT_KEYS[key] === true
+      ([key, value]) =>
+        value === undefined ||
+        PINNED_INFRA_PLAN_GRANT_KEYS[key] === true ||
+        (workerPlan && (key === 'scriptTags' || key === 'allowAllScripts' || key === 'maxPerRun'))
     ) &&
     grant.intendedScripts.length === 0 &&
     grant.intendedRoutes.length === 0 &&
-    grant.permissionGroups.every(group => group.name.endsWith(' Read')) &&
+    (workerPlan
+      ? grant.permissionSet === BOUNCER_PLAN_PERMISSION_SET &&
+        grant.maxPerRun === 1 &&
+        grant.allowAllScripts === true &&
+        grant.scriptTags !== undefined &&
+        Object.keys(grant.scriptTags).length === 2 &&
+        grant.zones.length === 0 &&
+        grant.permissionGroups.length === 1 &&
+        grant.permissionGroups[0].scope === 'worker' &&
+        grant.permissionGroups[0].id ===
+          CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id &&
+        Object.keys(policy.aliases ?? {}).length === 0
+      : grant.permissionGroups.every(group => group.name.endsWith(' Read'))) &&
     grant.ttlSeconds === pin.ttlSeconds &&
     grant.maxActive === pin.maxActive &&
     grant.maxPerHour === pin.maxPerHour &&
@@ -1954,58 +1989,6 @@ function matchesCustomDomainZones(
   return zoneId !== undefined && sameList(zones, [zoneId]);
 }
 
-export const BOUNCER_PLAN_WORKLOAD = 'ci-deploy-bouncer-plan';
-const BOUNCER_REPOSITORY_ID = '1395255492';
-const BOUNCER_PLAN_ENVIRONMENT = 'bouncer-plan';
-const BOUNCER_PLAN_PERMISSION_SET = 'bouncer-deploy-plan';
-
-function isBouncerWorkflow(identity: GithubIdentity): boolean {
-  return (
-    identity.repository === 'Kilo-Org/bouncer' &&
-    identity.repositoryId === BOUNCER_REPOSITORY_ID &&
-    identity.repositoryOwnerId === KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId &&
-    identity.requireRefProtected === true &&
-    identity.directWorkflow === true &&
-    sameList(identity.refs, [GITHUB_PRODUCTION_REF]) &&
-    sameList(identity.jobWorkflowRefs, [
-      'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
-    ]) &&
-    identity.callerWorkflowRefs === undefined &&
-    identity.jobWorkflowEvents === undefined
-  );
-}
-
-function isBouncerPlan(policy: Policy): boolean {
-  const { identity } = policy;
-  const [grant] = policy.dynamic;
-  const query = 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN';
-  return (
-    identity.kind === 'github-oidc' &&
-    isBouncerWorkflow(identity) &&
-    identity.environment === BOUNCER_PLAN_ENVIRONMENT &&
-    sameList(identity.events, ['schedule']) &&
-    sameList(policy.environments, ['production']) &&
-    sameList(policy.secrets, [query]) &&
-    sameList(policy.localOnlySecrets ?? [], [query]) &&
-    Object.keys(policy.aliases ?? {}).length === 0 &&
-    policy.scopes.length === 0 &&
-    policy.dynamic.length === 1 &&
-    grant?.grant === CLOUDFLARE_DEPLOY_GRANT &&
-    grant.permissionSet === BOUNCER_PLAN_PERMISSION_SET &&
-    grant.maxPerRun === 1 &&
-    grant.permissionGroups.length === 1 &&
-    grant.permissionGroups[0].scope === 'worker' &&
-    grant.permissionGroups[0].id ===
-      CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id &&
-    grant.permissionGroupsByScript === undefined &&
-    grant.allowAllScripts === true &&
-    grant.scriptTags !== undefined &&
-    Object.keys(grant.scriptTags).length === 2 &&
-    grant.intendedScripts.length === 0 &&
-    grant.intendedRoutes.length === 0
-  );
-}
-
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   const { identity } = policy;
   if (
@@ -2024,7 +2007,12 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   }
   if (policy.workload === 'ci-deploy-bouncer') {
     return (
-      isBouncerWorkflow(identity) &&
+      identity.repository === BOUNCER_PLAN.repository &&
+      identity.repositoryId === BOUNCER_PLAN.repositoryId &&
+      identity.requireRefProtected === true &&
+      identity.directWorkflow === true &&
+      sameList(identity.jobWorkflowRefs, [BOUNCER_PLAN.workflowRef]) &&
+      identity.callerWorkflowRefs === undefined &&
       sameList(identity.events, ['push', 'schedule']) &&
       sameList(policy.secrets, [
         'KWF_SLACK_ALERT_WEBHOOK_URL',
@@ -2670,11 +2658,15 @@ function appliedPolicyProblems(
   const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
   const planEnvironment =
     policy.identity.kind === 'github-oidc' &&
-    policy.identity.repositoryId === BOUNCER_REPOSITORY_ID &&
-    policy.identity.environment === BOUNCER_PLAN_ENVIRONMENT;
+    policy.identity.repositoryId === BOUNCER_PLAN.repositoryId &&
+    policy.identity.environment === BOUNCER_PLAN.environment;
   if (
     (policy.workload === BOUNCER_PLAN_WORKLOAD || planEnvironment) &&
-    (policy.workload !== BOUNCER_PLAN_WORKLOAD || !isBouncerPlan(policy))
+    !(
+      policy.workload === BOUNCER_PLAN_WORKLOAD &&
+      policy.identity.kind === 'github-oidc' &&
+      isPinnedInfraPlanPolicy(policy, policy.identity)
+    )
   ) {
     problems.push(`${BOUNCER_PLAN_WORKLOAD} requires the pinned read-only Bouncer plan`);
   }

@@ -21,7 +21,7 @@ dynamic:
       bouncer: 'a542c210332645b7bad8e8424ef5cedb'
       bouncer-watch: 'd844de0c3b4b4606bf2bc5ce8f3c381b'
     allowAllScripts: true
-    ttlSeconds: 900
+    ttlSeconds: 540
     maxActive: 1
     maxPerHour: 12
     maxPerRun: 1

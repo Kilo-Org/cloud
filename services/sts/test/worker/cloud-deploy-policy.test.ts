@@ -1022,6 +1022,9 @@ describe('Bouncer deployment policy', () => {
       expect(() => load({ scriptTags: { ...grant.scriptTags, bouncer: '0'.repeat(32) } })).toThrow(
         /must read ci-deploy-bouncer/
       );
+      for (const raised of [{ ttlSeconds: 900 }, { maxActive: 2 }, { maxPerHour: 13 }]) {
+        expect(() => load(raised)).toThrow(/read-only Bouncer plan/);
+      }
       expect(() => load({ permissionGroups: ['workersContainersWrite'] })).toThrow(
         /read-only Bouncer plan/
       );

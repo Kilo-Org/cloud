@@ -7,7 +7,7 @@ import {
   type DeployTokenLimitedReason,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -81,6 +81,7 @@ import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
+  isPinnedInfraPlanPolicy,
   type CloudflareDeployGrant,
 } from '../policy/schema';
 import {
@@ -1038,6 +1039,11 @@ export class DeployTokenDO extends DurableObject<Env> {
           runId: caller.run.runId,
           permissionSet: grant.permissionSet,
           state: 'pending',
+          windowCheck:
+            bundledPolicy.identity.kind === 'github-oidc' &&
+            isPinnedInfraPlanPolicy(bundledPolicy, bundledPolicy.identity)
+              ? 'not_applicable'
+              : null,
           createdAt: attemptStartedAt,
           expiresAt: deadline,
           intendedScripts: JSON.stringify(script === undefined ? grant.intendedScripts : [script]),
@@ -2250,12 +2256,20 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#setSweep(soon, page);
   }
 
-  /** Every handed-over token's live window, oldest first. */
+  /** Every writable token's live window, including windows checked in an earlier batch. */
   #liveWindows(): LiveWindow[] {
     return this.#db
       .select()
       .from(schema.deployToken)
-      .where(inArray(schema.deployToken.state, ['active', 'deleted']))
+      .where(
+        and(
+          inArray(schema.deployToken.state, ['active', 'deleted']),
+          or(
+            isNull(schema.deployToken.windowCheck),
+            ne(schema.deployToken.windowCheck, 'not_applicable')
+          )
+        )
+      )
       .orderBy(asc(schema.deployToken.slot))
       .all()
       .map(row => ({

@@ -2074,28 +2074,40 @@ dynamic:
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # run attempts holding unexpired tokens
     maxPerHour: 12 # run attempts per hour
-    maxPerRun: 2 # one for initial reads, one to deploy both Workers or roll back
+    maxPerRun: 2 # creations per run attempt in a rolling hour
 ```
 
 Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
 require the same direct workflow on protected `main` in `production`. The health check reads
 `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
-`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. The controller revokes the first token before
-preparing a release. It uses the second for both Workers or for a rollback, not both operations.
+`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`.
+
+**Bouncer rollout gate.** Changing `events` changes the identity digest. The new STS version
+withdraws live tokens with the old digest on its next alarm (at most a minute apart while
+active). A deployment interrupted between Workers can leave different releases live. Use this
+gate both when adding `schedule` and when later removing `push`:
+
+- [ ] Before merging, hold `production` approvals in Bouncer Actions → `deploy.yml`. Let
+  approved jobs finish. In Cloudflare → Account API Tokens, confirm no unexpired, active
+  `sts-production-ci-deploy-bouncer-<runId>-<slot>` token remains. If unsure, do not merge.
+- [ ] Keep approvals on hold during the merge and rollout. In Cloud Actions → Deploy to
+  Production, verify `Deploy services/sts` succeeded for a revision containing the change.
+- [ ] In Cloudflare → Workers → `sts` → Deployments, match the version to the deploy job and
+  verify it serves all traffic. Only then resume Bouncer approvals.
 
 **Bouncer look-only job.** Create the GitHub environment `bouncer-plan` on `Kilo-Org/bouncer`
 for `main` only, without required reviewers. Only a scheduled, direct `deploy.yml` job on
 protected `main` in that environment matches `ci-deploy-bouncer-plan`. Its only secret is
 `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, a query-only token in `/ci/ci-deploy-bouncer-plan` with
-no shared fallback. The job requests `{}` once, reads both Workers including any additional
-history pages, then revokes the token. A named request is refused. No alert webhook, account
-permission or zone permission is granted.
+no shared fallback. The plan accepts only `{}` and grants no alert webhook, account-wide
+permission or zone permission.
 
 The plan gets `Individual Workers Content Read-Only` on exactly the two script tags held by
 `ci-deploy-bouncer`. The [deployment list](https://developers.cloudflare.com/api/workers/deployments/methods/list/)
 accepts metadata access, but [version details](https://developers.cloudflare.com/api/workers/legacy/scripts/versions/methods/get/)
-require content access, which also allows reading those Workers' source. Before enabling the
-schedule, confirm the role ID and scope in the account permission groups (setup step 3).
+do not. The role also allows reading those Workers' source and plain-text and JSON variable
+values. Before enabling the schedule, confirm the role ID and scope in the account permission
+groups (setup step 3).
 On the first run, verify deployment lists and version tags for **both** Workers, the health
 query and revocation. Treat any failed check as a failed rollout, not an idle decision.
 
@@ -2397,7 +2409,8 @@ for still reads the credential again, so a replaced minting token works at once.
 a day after their token was deleted, and a handed-over token's row only once its window check
 ended.
 
-**Window check (detective control).** About 2 minutes after a handed-over token's live window
+**Window check (detective control).** Pinned read-only plans open no window and never count
+as possible writers during a deployment. About 2 minutes after a writable token's live window
 closes (its deletion or expiry, plus the 2-minute clock tolerance), the alarm lists the account's
 Worker scripts (`GET /accounts/<account>/workers/scripts`, one call: the list has no pages,
 https://developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/list/) and,
@@ -2409,9 +2422,8 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
 
 - **Scripts.** Every script whose `modified_on` falls inside a closed window, and not inside a
   window checked before (that check already compared it), is compared with the `intendedScripts`
-  of every token live at that moment. A script none of them names gets one
-  `deploy_token.unexpected_script` row. A minted token holds account-wide `Workers Scripts
-  Write`, so a reviewer keeps every row unless an authorized deploy explains it.
+  of every writable token live at that moment. A script none of them names gets one
+  `deploy_token.unexpected_script` row. Keep every row unless an authorized deploy explains it.
 - **Routes.** A route list carries no modification time, so STS keeps each zone's list from its
   previous check and compares: a route added or changed since then (its pattern or its Worker)
   gets one `deploy_token.unexpected_route` row (with the previous Worker) unless a token with that

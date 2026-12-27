@@ -8,8 +8,8 @@ import {
   benchmarkPairKey,
   taxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
+import { ContainerRunResponseSchema, containerRunBody } from '../cli-runner';
 import type { DeciderCase } from '../datasets/decider-cases';
-import { promptText } from '../decider-prompt';
 import { materializeLongContext } from '../datasets/long-context';
 import { parseKiloRunEvents } from '../kilo-events';
 import { createDeciderJudge } from '../decider-judge';
@@ -26,13 +26,6 @@ import {
   selectSweepCases,
   summarizeSweep,
 } from './sweep';
-
-const containerResponseSchema = z.object({
-  exitCode: z.number().int(),
-  durationMs: z.number().nonnegative(),
-  stdoutLines: z.array(z.string()),
-  timedOut: z.boolean().optional(),
-});
 
 export type OfflineSweepRun = {
   sweep: OfflineSweep;
@@ -223,15 +216,16 @@ export async function runOfflineSweep(
       const prompts = benchCase.longContext ? materializeLongContext(benchCase) : benchCase;
       const agentic = benchCase.taskType === 'agentic_execution';
       const body = agentic
-        ? JSON.stringify({
-            model: pair.model,
-            prompt: promptText(prompts),
-            kiloToken,
-            kiloApiUrl: cliApiUrl,
-            orgId: env.KILO_ORG_ID ?? null,
-            timeoutMs: 180_000,
-            variant: pair.variant,
-          })
+        ? JSON.stringify(
+            containerRunBody({
+              model: pair.model,
+              benchCase,
+              kiloToken: kiloToken as string,
+              kiloApiUrl: cliApiUrl,
+              orgId: env.KILO_ORG_ID ?? null,
+              variant: pair.variant,
+            })
+          )
         : null;
       const started = performance.now();
       const startedWall = Date.now();
@@ -280,7 +274,7 @@ export async function runOfflineSweep(
               await response.body?.cancel();
               error = `Container returned HTTP ${response.status}`;
             } else {
-              const result = containerResponseSchema.parse(await response.json());
+              const result = ContainerRunResponseSchema.parse(await response.json());
               const parsed = parseKiloRunEvents(result.stdoutLines);
               modelCostUsd = parsed.costUsd;
               ttftMs = containerTtftMs(result.stdoutLines, startedWall);

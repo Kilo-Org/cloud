@@ -353,17 +353,19 @@ export function recordedCaseError(
   return `${PROVIDER_ERROR_PREFIX}${line}`.slice(0, STORED_ERROR_MAX_LENGTH);
 }
 
-export type ContainerRunResponse = {
-  exitCode: number;
-  durationMs: number;
-  stdoutLines: string[];
-  stderrTail: string;
-  timedOut?: boolean;
+export const ContainerRunResponseSchema = z.object({
+  exitCode: z.number(),
+  durationMs: z.number(),
+  stdoutLines: z.array(z.string()),
+  stderrTail: z.string(),
+  timedOut: z.boolean().optional(),
   /** True once the case proxy forwarded an inference request for this run. */
-  inferenceAttempted?: boolean;
+  inferenceAttempted: z.boolean().optional(),
   /** Trusted Worker stop carried by the proxy; never derived from output or stderr. */
-  stop?: BenchmarkCaseStop;
-};
+  stop: BenchmarkCaseStopSchema.optional(),
+});
+
+export type ContainerRunResponse = z.infer<typeof ContainerRunResponseSchema>;
 
 type ContainerRunRequest = {
   model: string;

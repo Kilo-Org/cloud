@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { taxonomyRouteKey } from '@kilocode/auto-routing-contracts';
+import { DECIDER_CLI_TIMEOUT_MS } from '../cli-runner';
 import { DECIDER_CASES } from '../datasets/decider-cases';
 import { runOfflineSweep } from './offline-sweep';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
@@ -224,7 +225,9 @@ it('sends the configured control token on agentic container runs', async () => {
     );
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [] }));
+      .mockResolvedValue(
+        Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+      );
     try {
       await runOfflineSweep(
         [
@@ -262,6 +265,11 @@ it('sends the configured control token on agentic container runs', async () => {
         'Content-Type': 'application/json',
         'x-kilo-benchmark-control-token': 'fixture-control-token',
       });
+      if (typeof init.body !== 'string') throw new Error('expected a string request body');
+      const requestBody = JSON.parse(init.body) as Record<string, unknown>;
+      expect(requestBody.timeoutMs).toBe(DECIDER_CLI_TIMEOUT_MS);
+      expect(requestBody.resultCallback).toBeNull();
+      expect(requestBody).not.toHaveProperty('isolated');
     } finally {
       fetchSpy.mockRestore();
     }

@@ -347,10 +347,13 @@ describe('Axiom APL query route', () => {
         const guarded = guardApl(input, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
         if (guarded.status === 'ok') throw new Error('expected guardApl to reject');
       };
+      // 16-way loaded linear max 28.800; quadratic P8 mutation 132.000 (unloaded mutation run).
+      const AXIOM_APL_COMMENT_BOUND = 48;
       const growth = await measureWorkerGrowth(
         'axiom-apl-unterminated-comment',
         () => measure(smallInput),
-        () => measure(largeInput)
+        () => measure(largeInput),
+        AXIOM_APL_COMMENT_BOUND
       );
       expect(growth.large).toBeLessThan(growth.bound);
       const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));

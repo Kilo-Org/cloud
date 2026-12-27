@@ -937,6 +937,13 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       releaseStall = resolve;
     });
     const fifthStarted = Promise.withResolvers<void>();
+    let fifthTimeoutId!: ReturnType<typeof setTimeout>;
+    const fifthTimeout = new Promise<never>((_, reject) => {
+      fifthTimeoutId = setTimeout(
+        () => reject(new Error('fifth pprof capture did not start within 10 s')),
+        10_000
+      );
+    });
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
       const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
       const call = (started += 1);
@@ -959,10 +966,12 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const proxy = await setup(fetchUpstream, stsVerifier());
     const pending = proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
     try {
-      await fifthStarted.promise;
+      await Promise.race([fifthStarted.promise, fifthTimeout]);
       expect(peakActive).toBeLessThanOrEqual(4);
     } finally {
+      clearTimeout(fifthTimeoutId);
       releaseStall();
+      await pending.catch(() => undefined);
     }
     const result = await pending;
     expect(result.status).toBe(200);

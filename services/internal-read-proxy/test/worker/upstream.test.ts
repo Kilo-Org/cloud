@@ -689,10 +689,13 @@ describe('redactSensitive', () => {
       };
       const small = adversarialInputs(1);
       const large = adversarialInputs(16);
+      // 16-way loaded linear max 34.772; quadratic P18 under the same load 158.282; bound 64 gives 1.84x/2.47x.
+      const UPSTREAM_JWT_HYPHEN_BOUND = 64;
       const growth = await measureWorkerGrowth(
         'upstream-jwt-hyphen-runs',
         () => measure(small),
-        () => measure(large)
+        () => measure(large),
+        UPSTREAM_JWT_HYPHEN_BOUND
       );
       expect(growth.large).toBeLessThan(growth.bound);
       const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
@@ -730,7 +733,7 @@ describe('redactSensitive', () => {
       type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
       const makeInputs = (scale: number): RedactionInputs => ({
         bareKey: `${'a-'.repeat(2_000 * scale)}: ${'x '.repeat(500_000 * scale)} token: y`,
-        quotedEmail: `"${'\\\\"'.repeat(10_000 * scale)}"@example.com `,
+        quotedEmail: `${'\\"@ '.repeat(1_500 * scale)}@example.com `,
         email: `"${'x\\"'.repeat(10_000 * scale)}"@example.com`,
       });
       const measure = (inputs: RedactionInputs) => {
@@ -740,10 +743,13 @@ describe('redactSensitive', () => {
       };
       const small = makeInputs(1);
       const large = makeInputs(16);
+      // 16-way loaded linear max 21.575; quadratic P3 mutation 121.541 (unloaded mutation run).
+      const UPSTREAM_BARE_KEY_EMAIL_BOUND = 48;
       const growth = await measureWorkerGrowth(
         'upstream-bare-key-quoted-email',
         () => measure(small),
-        () => measure(large)
+        () => measure(large),
+        UPSTREAM_BARE_KEY_EMAIL_BOUND
       );
       expect(growth.large).toBeLessThan(growth.bound);
     }
@@ -779,10 +785,13 @@ describe('redactSensitive', () => {
       };
       const small = makeInputs(1);
       const large = makeInputs(16);
+      // 16-way loaded linear max 40.906; quadratic P4 under the same load 106.103; bound 64 gives 1.56x/1.66x.
+      const UPSTREAM_SECRET_KEY_WHITESPACE_BOUND = 64;
       const growth = await measureWorkerGrowth(
         'upstream-secret-key-whitespace',
         () => measure(small),
-        () => measure(large)
+        () => measure(large),
+        UPSTREAM_SECRET_KEY_WHITESPACE_BOUND
       );
       expect(growth.large).toBeLessThan(growth.bound);
     }
@@ -864,6 +873,8 @@ describe('redactSensitive', () => {
       };
       const small = makeColliding(250);
       const large = makeColliding(4_000);
+      // 16-way loaded linear max 43.243; quadratic P19 under the same load 244.411; bound 64 gives 1.48x/3.82x.
+      const UPSTREAM_COLLIDING_KEYS_BOUND = 64;
       const growth = await measureWorkerGrowth(
         'upstream-colliding-keys',
         () => {
@@ -871,7 +882,8 @@ describe('redactSensitive', () => {
         },
         () => {
           redactSensitiveDeep(large);
-        }
+        },
+        UPSTREAM_COLLIDING_KEYS_BOUND
       );
       expect(growth.large).toBeLessThan(growth.bound);
       const redacted = redactSensitiveDeep(makeColliding(4000));
@@ -1009,10 +1021,13 @@ describe('mapUpstreamStatus', () => {
       };
       const small = makeInputs(1);
       const large = makeInputs(16);
+      // 16-way loaded linear max 24.727; quadratic P5 mutation 172.589 (unloaded mutation run).
+      const UPSTREAM_URL_USERINFO_BOUND = 48;
       const growth = await measureWorkerGrowth(
         'upstream-url-userinfo',
         () => measure(small),
-        () => measure(large)
+        () => measure(large),
+        UPSTREAM_URL_USERINFO_BOUND
       );
       expect(growth.large).toBeLessThan(growth.bound);
       expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);

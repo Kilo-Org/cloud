@@ -105,6 +105,8 @@ describe('sql-sanitize', () => {
       `SELECT 1 FROM ${'('.repeat(depth)}nested_target${')'.repeat(depth)}${', x'.repeat(tail)}`;
     const smallParens = parenSql(1_000, 6_500);
     const largeParens = parenSql(16_000, 104_000);
+    // 16-way loaded linear max 22.429; quadratic P7 mutation 190.446 (unloaded mutation run).
+    const SQL_PREVIEW_NESTED_PARENS_BOUND = 48;
     const parenGrowth = await measureNodeGrowth(
       'sql-preview-nested-parens',
       () => {
@@ -112,7 +114,8 @@ describe('sql-sanitize', () => {
       },
       () => {
         redactSqlPreview(largeParens);
-      }
+      },
+      SQL_PREVIEW_NESTED_PARENS_BOUND
     );
     expect(parenGrowth.large).toBeLessThan(parenGrowth.bound);
     const nestedPreview = redactSqlPreview(largeParens);

@@ -210,6 +210,8 @@ describe('sql-sanitize catalog backing-function denylist', () => {
         `SELECT ${'\u3000'.repeat(1_500 * scale)}${'x,'.repeat(7_000 * scale)} FROM items`;
       const small = makeSql(1);
       const large = makeSql(16);
+      // 16-way loaded linear max 20.528; quadratic P6 mutation 175.676 (unloaded mutation run).
+      const SQL_PREVIEW_WHITESPACE_BOUND = 48;
       const growth = await measureNodeGrowth(
         'sql-preview-whitespace',
         () => {
@@ -217,7 +219,8 @@ describe('sql-sanitize catalog backing-function denylist', () => {
         },
         () => {
           redactSqlPreview(large);
-        }
+        },
+        SQL_PREVIEW_WHITESPACE_BOUND
       );
       expect(growth.large).toBeLessThan(growth.bound);
       expect(redactSqlPreview(large).length).toBeGreaterThan(0);

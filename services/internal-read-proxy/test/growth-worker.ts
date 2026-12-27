@@ -6,10 +6,9 @@
  * so both samples do the same linear work. Each round updates separate minima for the small and
  * large samples; noise only makes a sample slower, so the minima estimate the true cost. At
  * least three rounds run before acceptance; rounds continue up to the maximum while the ratio of
- * the minima is at or above the 48x bound, and the final ratio and round count are logged.
+ * the minima is at or above the caller's bound, and the final ratio and round count are logged.
  */
 export const GROWTH_FACTOR = 16;
-export const GROWTH_BOUND_FACTOR = 48;
 const GROWTH_FLOOR_MS = 10;
 const MIN_GROWTH_ROUNDS = 3;
 const MAX_GROWTH_ROUNDS = 5;
@@ -34,7 +33,8 @@ async function sampleOnce(run: () => void, calls: number): Promise<number> {
 export async function measureWorkerGrowth(
   id: string,
   runSmall: () => void,
-  runLarge: () => void
+  runLarge: () => void,
+  boundFactor: number
 ): Promise<GrowthMetrics> {
   await sampleOnce(runSmall, 1);
   await sampleOnce(runLarge, 1);
@@ -67,17 +67,17 @@ export async function measureWorkerGrowth(
     small = smallSample / smallCalls;
     large = largeSample / largeCalls;
     ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
-    bound = small * GROWTH_BOUND_FACTOR;
+    bound = small * boundFactor;
     rounds = round;
-    if (round >= MIN_GROWTH_ROUNDS && ratio < GROWTH_BOUND_FACTOR) break;
+    if (round >= MIN_GROWTH_ROUNDS && ratio < boundFactor) break;
   }
 
   console.info(
     `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} rounds=${rounds}`
   );
-  if (ratio >= GROWTH_BOUND_FACTOR) {
+  if (ratio >= boundFactor) {
     throw new Error(
-      `${id} remained at or above the ${GROWTH_BOUND_FACTOR}x bound after ${rounds} rounds; ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} small=${small.toFixed(3)} large=${large.toFixed(3)}`
+      `${id} remained at or above the ${boundFactor}x bound after ${rounds} rounds; ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} small=${small.toFixed(3)} large=${large.toFixed(3)}`
     );
   }
   return { small, large, ratio, bound, rounds };

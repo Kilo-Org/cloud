@@ -6,11 +6,10 @@ import { setImmediate } from 'node:timers/promises';
  * The small input is repeated until a sample clears the CPU-time floor; the 16x-larger input is
  * repeated a sixteenth as many times so both samples do the same linear work. Each round updates
  * separate minima for the small and large samples; at least three rounds run before acceptance,
- * and rounds continue up to the maximum while the ratio of the minima is at or above the 48x
+ * and rounds continue up to the maximum while the ratio of the minima is at or above the caller's
  * bound. The final ratio of minima and the round count are logged.
  */
 export const GROWTH_FACTOR = 16;
-export const GROWTH_BOUND_FACTOR = 48;
 const GROWTH_FLOOR_MS = 5;
 const MIN_GROWTH_ROUNDS = 3;
 const MAX_GROWTH_ROUNDS = 5;
@@ -38,7 +37,8 @@ function sampleOnce(run: () => void, calls: number): number {
 export async function measureNodeGrowth(
   id: string,
   runSmall: () => void,
-  runLarge: () => void
+  runLarge: () => void,
+  boundFactor: number
 ): Promise<NodeGrowthMetrics> {
   sampleOnce(runSmall, 1);
   sampleOnce(runLarge, 1);
@@ -65,9 +65,9 @@ export async function measureNodeGrowth(
     small = smallSample / smallCalls;
     large = largeSample / largeCalls;
     ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
-    bound = small * GROWTH_BOUND_FACTOR;
+    bound = small * boundFactor;
     rounds = round;
-    if (round >= MIN_GROWTH_ROUNDS && ratio < GROWTH_BOUND_FACTOR) break;
+    if (round >= MIN_GROWTH_ROUNDS && ratio < boundFactor) break;
     // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout
     await setImmediate();
   }
@@ -75,9 +75,9 @@ export async function measureNodeGrowth(
   console.info(
     `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} rounds=${rounds}`
   );
-  if (ratio >= GROWTH_BOUND_FACTOR) {
+  if (ratio >= boundFactor) {
     throw new Error(
-      `${id} remained at or above the ${GROWTH_BOUND_FACTOR}x bound after ${rounds} rounds; ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} small=${small.toFixed(3)} large=${large.toFixed(3)}`
+      `${id} remained at or above the ${boundFactor}x bound after ${rounds} rounds; ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} small=${small.toFixed(3)} large=${large.toFixed(3)}`
     );
   }
   return { small, large, ratio, bound, rounds };

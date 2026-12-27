@@ -770,6 +770,8 @@ describe('Sentry internal read proxy', () => {
       `"cookie":[${'"a'.repeat(input.pairs)}${'x'.repeat(input.tail)}`;
     const small = { pairs: 125, tail: 500_000 };
     const large = { pairs: 2_000, tail: 8_000_000 };
+    // 16-way loaded linear max 34.900; quadratic P1 under the same load 82.093; bound 56 gives 1.60x/1.47x.
+    const SENTRY_QUOTED_ARRAY_BOUND = 56;
     const growth = await measureWorkerGrowth(
       'sentry-quoted-array',
       () => {
@@ -777,7 +779,8 @@ describe('Sentry internal read proxy', () => {
       },
       () => {
         Event.parse({ eventID: EVENT_ID, message: message(large) });
-      }
+      },
+      SENTRY_QUOTED_ARRAY_BOUND
     );
     expect(growth.large).toBeLessThan(growth.bound);
     expect(Event.parse({ eventID: EVENT_ID, message: message(small) }).message).toBe(

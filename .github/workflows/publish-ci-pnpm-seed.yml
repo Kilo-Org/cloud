@@ -54,7 +54,7 @@ jobs:
         github.ref == 'refs/heads/main' &&
         vars.KWF_CI_SEED_PUBLISH == '1'
       }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -134,7 +134,7 @@ jobs:
         github.ref == 'refs/heads/main' &&
         vars.KWF_CI_SEED_PUBLISH == '1'
       }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     permissions:
       contents: read

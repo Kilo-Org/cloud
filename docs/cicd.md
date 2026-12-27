@@ -100,13 +100,40 @@ neutral file that alone matches the filter keeps full mode beside a web source,
 and neutral files outside the filter stay related with the file-reading guard
 suites in `web_test_files`. Graph-verified web-disjoint workspaces remain
 ignored, but `apps/web/src/routers/trpc-parity-manifest.test.ts` reads
-`services/*/src`; that suite is in the guard list, so every narrowed web run
-includes it. Every path that web Jest declares as an input is in the web-test
-gate filter, and a test keeps the list in step. The cloud-agent-next targeted
-mode similarly runs only the named leaf test files beside files in its
-graph-verified disjoint workspaces; any other file fails closed to the full
-mode. Narrow test modes do not combine, so a one-component web entry followed by
-a `services/cloud-agent-next` entry runs all web shards.
+`services/*/src` and `services/*/wrangler.jsonc`; that suite is in the guard
+list, so every narrowed web run includes it. `services/*/wrangler.jsonc` is in
+the web-test gate filter; `services/*/src` is not, and a service source change
+starts web tests only when the path filter or the affected-workspace detector
+selects `web`. The gap is real for `services/auto-routing`, `services/event-service`,
+`services/kilo-chat`, `services/kilo-mcp`, `services/kiloclaw`,
+`services/notifications`, `services/session-sync` and
+`services/webhook-agent-ingest`: a non-test change under the `src` directory of
+one of these services starts no web run. Other directories of a service can
+still select `web` through the detector; for example a web source file imports
+`services/kiloclaw/controller/src/openclaw-import`.
+The gate filter itself lists `services/session-ingest/**`; the detector selects
+`web` for `services/ai-attribution` sources and for most, not all, of the
+`services/cloud-agent-next` sources, so the rest of those belong to the same gap.
+The wiring filter lists `apps/web/jest.config.ts`, so a change to the Jest
+configuration alone runs the list test. The
+list test covers the `dependencies['**']` list of `apps/web/jest.config.ts`,
+every positive `testMatch` entry that points outside `apps/web`, and every `**/`
+pattern under every `roots` directory outside `apps/web` for its direct
+`<root>/...` form and every tracked test file today. The non-empty
+leading-directory form under `apps/ai-gateway` (`apps/ai-gateway/<dir>/src/...`)
+has no filter coverage, but `git ls-files` finds no tracked test file in that
+form, so the guard asserts the tracked-file truth and the filter is not widened.
+It does not cover files a suite reads at runtime; the `dev/local` test entries
+selected only when a local Jest run carries a `/dev/local/` argv path are an
+explicit exception. The outside-`apps/web` suites that another CI
+job already runs (`tools/oxlint/credentialed-fetch/test/*.test.ts` and
+`dev/seed/lib/coding-plan-fingerprint.test.ts` in `test-scripts`, and
+`apps/ai-gateway/vercel.test.mjs` in `build-ai-gateway`) are not in the web Jest
+config. The cloud-agent-next targeted mode similarly runs only the named leaf
+test files beside files in its graph-verified disjoint workspaces; any other
+file fails closed to the full mode. Narrow test modes do not combine, so a
+one-component web entry followed by a `services/cloud-agent-next` entry runs
+all web shards.
 
 ## Aggregators
 

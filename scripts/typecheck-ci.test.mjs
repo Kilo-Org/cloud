@@ -20,11 +20,14 @@ import { load } from 'js-yaml';
 
 import {
   DEPENDENCY_INPUTS,
+  GLOBAL,
   LINT_GROUPS,
   lintGroupForWorkspace,
   packageTypecheckGroupsForRepository,
+  selectAffected,
   selectGroups,
 } from './affected-workspaces.mjs';
+import { evaluateFilters } from './ci/match-path-filters.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -2587,7 +2590,10 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
 
   const scriptJob = ciJobs['test-scripts'];
   const dbJob = ciJobs['test-scripts-db'];
-  assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
+  assert.equal(
+    scriptJob.if,
+    "needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full"
+  );
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
   assert.deepEqual(scriptJob.strategy.matrix.shard, [1, 2], 'the script suite runs two shards');
   assert.equal(scriptJob.strategy['fail-fast'], false);
@@ -2759,6 +2765,71 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       `${webJob}: gated on the shared filter alone`
     );
     assert.doesNotMatch(condition, /test_scripts/, `${webJob}: a script input starts no web job`);
+  }
+});
+
+test('test-scripts runs for every detector global input on pull_request and merge_group', () => {
+  const scriptJob = ciJobs['test-scripts'];
+  const webWorkspace = {
+    name: 'web',
+    dir: 'apps/web',
+    manifest: { dependencies: {}, scripts: { test: 'jest' } },
+  };
+  const samplesByPattern = new Map([
+    [
+      /^(package\.json|\.npmrc|\.pnpmfile\.cjs|\.nvmrc|tsconfig[^/]*\.json)$/.source,
+      ['package.json', '.npmrc', '.pnpmfile.cjs', '.nvmrc', 'tsconfig.json', 'tsconfig.base.json'],
+    ],
+    [/^\.github\/workflows\/ci\.yml$/.source, ['.github/workflows/ci.yml']],
+    [/^\.github\/actions\//.source, ['.github/actions/custom/action.yml']],
+    [
+      /^scripts\/(affected-workspaces\.mjs|changed-dependencies\.mjs|build-key-inputs\.mjs|ttsc-plugin-key\.mjs)$/
+        .source,
+      [
+        'scripts/affected-workspaces.mjs',
+        'scripts/changed-dependencies.mjs',
+        'scripts/build-key-inputs.mjs',
+        'scripts/ttsc-plugin-key.mjs',
+      ],
+    ],
+  ]);
+  const globalSources = new Set(GLOBAL.map(pattern => pattern.source));
+  for (const source of samplesByPattern.keys()) {
+    assert.ok(
+      globalSources.has(source),
+      `global sample group must name a GLOBAL pattern: ${source}`
+    );
+  }
+  const check = (file, eventName) => {
+    const affected = selectAffected({
+      items: [webWorkspace],
+      changedFiles: [file],
+      dependencyDirs: [],
+      references: [],
+    });
+    assert.equal(affected.full, true, `${file} must make the detector full`);
+    const filters = evaluateFilters({ changedFiles: [file], baseValid: true, eventName });
+    const context = ciJobContext({
+      event: eventName,
+      needsChanges: { test_scripts: filters.test_scripts, affected: JSON.stringify(affected) },
+    });
+    assert.equal(
+      evaluateStepCondition(scriptJob.if, context),
+      true,
+      `${file} (${eventName}) must start test-scripts`
+    );
+  };
+  for (const eventName of ['pull_request', 'merge_group']) {
+    for (const pattern of GLOBAL) {
+      const samples = samplesByPattern.get(pattern.source);
+      assert.ok(samples?.length, `GLOBAL pattern ${pattern} needs at least one sample path`);
+      for (const file of samples) {
+        assert.equal(pattern.test(file), true, `${pattern} must match its sample ${file}`);
+        check(file, eventName);
+      }
+    }
+    // An unattributable root path also makes the detector full.
+    check('unknown/file.ts', eventName);
   }
 });
 

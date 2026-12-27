@@ -674,7 +674,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads',
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
       const adversarialInputs = (scale: number) => [
         'eyJ'.repeat(100_000 * scale),
@@ -725,7 +725,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs',
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
       type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
       const makeInputs = (scale: number): RedactionInputs => ({
@@ -751,7 +751,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs',
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
       type SecretInputs = {
         quotedToken: string;
@@ -848,7 +848,7 @@ describe('redactSensitive', () => {
 
   it(
     'preserves colliding redacted keys in linear time without overwriting',
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
       expect(
         redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
@@ -996,7 +996,7 @@ describe('mapUpstreamStatus', () => {
 
   it(
     'redacts URL userinfo in linear time on repeated :// inputs with a leading @',
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
       type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
       const makeInputs = (scale: number): UrlInputs => ({

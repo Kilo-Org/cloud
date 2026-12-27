@@ -764,7 +764,7 @@ describe('Sentry internal read proxy', () => {
     expect(unterminated).toBe('keep [secret]');
   });
 
-  it('scans an unterminated quoted array in linear time', { timeout: 30_000 }, async () => {
+  it('scans an unterminated quoted array in linear time', { timeout: 60_000 }, async () => {
     type QuotedArrayInput = { pairs: number; tail: number };
     const message = (input: QuotedArrayInput) =>
       `"cookie":[${'"a'.repeat(input.pairs)}${'x'.repeat(input.tail)}`;

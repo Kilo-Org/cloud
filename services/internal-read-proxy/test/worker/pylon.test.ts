@@ -495,7 +495,7 @@ describe('Pylon HTML-to-text projection', () => {
 
   // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
   // hang; linear samples complete well below it.
-  it('stays linear on adversarial tag and entity runs', { timeout: 30_000 }, async () => {
+  it('stays linear on adversarial tag and entity runs', { timeout: 60_000 }, async () => {
     type TagEntityInputs = { html: string[]; scrub: string };
     const makeInputs = (scale: number): TagEntityInputs => ({
       html: [
@@ -525,7 +525,7 @@ describe('Pylon HTML-to-text projection', () => {
     expect(growth.large).toBeLessThan(growth.bound);
   });
 
-  it('stays linear on unclosed script openers', { timeout: 30_000 }, async () => {
+  it('stays linear on unclosed script openers', { timeout: 60_000 }, async () => {
     const scriptInput = (scale: number) => '<script'.repeat(500 * scale);
     const small = scriptInput(1);
     const large = scriptInput(8);

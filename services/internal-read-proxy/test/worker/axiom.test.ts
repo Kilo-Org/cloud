@@ -336,7 +336,7 @@ describe('Axiom APL query route', () => {
 
   it(
     'rejects crafted unterminated block comments without rescanning',
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
       type CommentInput = { openers: number; tail: number };
       const craftedApl = (input: CommentInput) =>

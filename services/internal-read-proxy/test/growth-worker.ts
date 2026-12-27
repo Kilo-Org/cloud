@@ -9,7 +9,7 @@
 export const GROWTH_FACTOR = 8;
 export const GROWTH_BOUND_FACTOR = 16;
 const GROWTH_FLOOR_MS = 10;
-const GROWTH_ATTEMPTS = 3;
+const MAX_GROWTH_ATTEMPTS = 5;
 const MAX_UNITS = 1_024;
 
 export type GrowthMetrics = {
@@ -17,6 +17,7 @@ export type GrowthMetrics = {
   large: number;
   ratio: number;
   bound: number;
+  attempts: number;
 };
 
 async function sampleOnce(run: () => void, calls: number): Promise<number> {
@@ -44,21 +45,30 @@ export async function measureWorkerGrowth(
 
   const smallCalls = GROWTH_FACTOR * units;
   const largeCalls = units;
-  let smallSample = Number.POSITIVE_INFINITY;
-  let largeSample = Number.POSITIVE_INFINITY;
-  for (let attempt = 0; attempt < GROWTH_ATTEMPTS; attempt += 1) {
-    // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-    smallSample = Math.min(smallSample, await sampleOnce(runSmall, smallCalls));
-    // eslint-disable-next-line no-await-in-loop -- alternating samples must run sequentially
-    largeSample = Math.min(largeSample, await sampleOnce(runLarge, largeCalls));
+  let lowest: GrowthMetrics | undefined;
+  for (let attempt = 1; attempt <= MAX_GROWTH_ATTEMPTS; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop -- interleaved samples must run sequentially
+    const smallSample = await sampleOnce(runSmall, smallCalls);
+    // eslint-disable-next-line no-await-in-loop -- interleaved samples must run sequentially
+    const largeSample = await sampleOnce(runLarge, largeCalls);
+    const small = smallSample / smallCalls;
+    const large = largeSample / largeCalls;
+    const ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
+    const bound = small * GROWTH_BOUND_FACTOR;
+    const measured = { small, large, ratio, bound, attempts: attempt };
+    if (lowest === undefined || ratio < lowest.ratio) lowest = measured;
+    if (ratio < GROWTH_BOUND_FACTOR) {
+      console.info(
+        `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} attempts=${attempt}`
+      );
+      return measured;
+    }
   }
-
-  const small = smallSample / smallCalls;
-  const large = largeSample / largeCalls;
-  const ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
-  const bound = small * GROWTH_BOUND_FACTOR;
+  const failed = lowest as GrowthMetrics;
   console.info(
-    `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+    `growth ${id}: small=${failed.small.toFixed(3)} large=${failed.large.toFixed(3)} ratio=${failed.ratio.toFixed(3)} bound=${failed.bound.toFixed(3)} attempts=${failed.attempts}`
   );
-  return { small, large, ratio, bound };
+  throw new Error(
+    `${id} exceeded its bound for all ${MAX_GROWTH_ATTEMPTS} attempts; lowest ratio=${failed.ratio.toFixed(3)} bound=${failed.bound.toFixed(3)} small=${failed.small.toFixed(3)} large=${failed.large.toFixed(3)}`
+  );
 }

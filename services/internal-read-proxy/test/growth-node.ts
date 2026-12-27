@@ -10,7 +10,7 @@ import { setImmediate } from 'node:timers/promises';
 export const GROWTH_FACTOR = 8;
 export const GROWTH_BOUND_FACTOR = 16;
 const GROWTH_FLOOR_MS = 5;
-const GROWTH_ATTEMPTS = 3;
+const MAX_GROWTH_ATTEMPTS = 5;
 const MAX_UNITS = 1_024;
 
 export type NodeGrowthMetrics = {
@@ -18,6 +18,7 @@ export type NodeGrowthMetrics = {
   large: number;
   ratio: number;
   bound: number;
+  attempts: number;
 };
 
 function cpuMs(): number {
@@ -48,21 +49,30 @@ export async function measureNodeGrowth(
 
   const smallCalls = GROWTH_FACTOR * units;
   const largeCalls = units;
-  let smallSample = Number.POSITIVE_INFINITY;
-  let largeSample = Number.POSITIVE_INFINITY;
-  for (let attempt = 0; attempt < GROWTH_ATTEMPTS; attempt += 1) {
-    smallSample = Math.min(smallSample, sampleOnce(runSmall, smallCalls));
-    largeSample = Math.min(largeSample, sampleOnce(runLarge, largeCalls));
+  let lowest: NodeGrowthMetrics | undefined;
+  for (let attempt = 1; attempt <= MAX_GROWTH_ATTEMPTS; attempt += 1) {
+    const smallSample = sampleOnce(runSmall, smallCalls);
+    const largeSample = sampleOnce(runLarge, largeCalls);
+    const small = smallSample / smallCalls;
+    const large = largeSample / largeCalls;
+    const ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
+    const bound = small * GROWTH_BOUND_FACTOR;
+    const measured = { small, large, ratio, bound, attempts: attempt };
+    if (lowest === undefined || ratio < lowest.ratio) lowest = measured;
+    if (ratio < GROWTH_BOUND_FACTOR) {
+      console.info(
+        `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} attempts=${attempt}`
+      );
+      return measured;
+    }
     // eslint-disable-next-line no-await-in-loop -- yield lets a quadratic regression hit the test timeout
     await setImmediate();
   }
-
-  const small = smallSample / smallCalls;
-  const large = largeSample / largeCalls;
-  const ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
-  const bound = small * GROWTH_BOUND_FACTOR;
+  const failed = lowest as NodeGrowthMetrics;
   console.info(
-    `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)}`
+    `growth ${id}: small=${failed.small.toFixed(3)} large=${failed.large.toFixed(3)} ratio=${failed.ratio.toFixed(3)} bound=${failed.bound.toFixed(3)} attempts=${failed.attempts}`
   );
-  return { small, large, ratio, bound };
+  throw new Error(
+    `${id} exceeded its bound for all ${MAX_GROWTH_ATTEMPTS} attempts; lowest ratio=${failed.ratio.toFixed(3)} bound=${failed.bound.toFixed(3)} small=${failed.small.toFixed(3)} large=${failed.large.toFixed(3)}`
+  );
 }

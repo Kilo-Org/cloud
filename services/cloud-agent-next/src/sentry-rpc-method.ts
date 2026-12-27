@@ -23,6 +23,7 @@ type DurableObjectInvocation = {
   settled: boolean;
   handledErrors: Set<unknown>;
   pendingNestedFailures: PendingNestedFailure[];
+  nestedPromises: WeakMap<Promise<unknown>, InvocationNestedPromise>;
 };
 
 const durableObjectContexts = new WeakMap<object, DurableObjectSentryContext>();
@@ -34,6 +35,7 @@ function createInvocation(context: DurableObjectSentryContext): DurableObjectInv
     settled: false,
     handledErrors: new Set(),
     pendingNestedFailures: [],
+    nestedPromises: new WeakMap(),
   };
 }
 
@@ -212,6 +214,11 @@ type NestedObservation = {
   markDetached: () => void;
 };
 
+type InvocationNestedPromise = {
+  observation: NestedObservation;
+  wrapper: Promise<unknown>;
+};
+
 const nestedObservations = new WeakMap<object, NestedObservation>();
 
 function isObjectLike(value: unknown): value is object {
@@ -240,6 +247,11 @@ export function prepareDurableObjectWaitUntilPromise(
   if (value instanceof Promise) {
     const invocation = activeDurableObjectContext.getStore();
     if (invocation !== undefined) {
+      const nested = invocation.nestedPromises.get(value);
+      if (nested !== undefined) {
+        nested.observation.markDetached();
+        return value;
+      }
       const context = invocation.context;
       observePromise(
         value,
@@ -260,6 +272,8 @@ function wrapNestedPromise(
   context: DurableObjectSentryContext,
   onObserved?: () => void
 ): Promise<unknown> {
+  const existing = invocation.nestedPromises.get(promise);
+  if (existing !== undefined) return existing.wrapper;
   if (nestedObservations.has(promise)) return promise;
   let observed = false;
   let detached = false;
@@ -312,6 +326,7 @@ function wrapNestedPromise(
     },
   });
   nestedObservations.set(wrapper, observation);
+  invocation.nestedPromises.set(promise, { observation, wrapper });
   observePromise(
     promise,
     () => {},

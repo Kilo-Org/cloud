@@ -1348,6 +1348,126 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(setTag).not.toHaveBeenCalled();
   });
 
+  it('reports a shared nested promise passed to waitUntil even when another call catches it', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('shared-wait-until-failure');
+    const gate = Promise.withResolvers<never>();
+    class SharedWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      background(): Promise<never> {
+        return gate.promise;
+      }
+
+      async scheduleAndCatch(): Promise<string> {
+        const scheduled = this.background();
+        this.ctx.waitUntil(scheduled);
+        const caught = this.background();
+        try {
+          await caught;
+        } catch {
+          return 'caught';
+        }
+        return 'unreachable';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      SharedWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SharedWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_shared_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    const call = instance.scheduleAndCatch();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const scheduled = waitUntil.mock.calls[0]?.[0] as Promise<unknown>;
+    expect(scheduled).toBeInstanceOf(Promise);
+    expect(() => Promise.prototype.then.call(scheduled, undefined, () => {})).not.toThrow();
+    gate.reject(failure);
+    await expect(call).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+  });
+
+  it('reports a raw shared waitUntil promise even when another call catches it', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('raw-shared-wait-until-failure');
+    const gate = Promise.withResolvers<never>();
+    class RawSharedWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+      readonly pending = gate.promise;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      background(): Promise<never> {
+        return this.pending;
+      }
+
+      async scheduleAndCatch(): Promise<string> {
+        void this.background();
+        this.ctx.waitUntil(this.pending);
+        const caught = this.background();
+        try {
+          await caught;
+        } catch {
+          return 'caught';
+        }
+        return 'unreachable';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      RawSharedWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => RawSharedWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_raw_shared_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    const call = instance.scheduleAndCatch();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const scheduled = waitUntil.mock.calls[0]?.[0] as Promise<unknown>;
+    expect(scheduled).toBe(instance.pending);
+    expect(scheduled).toBeInstanceOf(Promise);
+    expect(() => Promise.prototype.then.call(scheduled, undefined, () => {})).not.toThrow();
+    gate.reject(failure);
+    await expect(call).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+  });
+
   it('captures a detached custom thenable rejection consumed by waitUntil once', async () => {
     installInstrumentMock();
     const capture = vi

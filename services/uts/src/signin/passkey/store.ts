@@ -54,6 +54,8 @@ import { base64url } from '../../token/credentials';
 import { deviceBound } from './hardware';
 
 const now = sql<string>`now()`;
+/** Maximum passkeys an account may register; enforced by createChallenge and registerPasskey. */
+export const PASSKEY_ACCOUNT_LIMIT = 20;
 /** The challenge lifetime in SQL. */
 const passkeyChallengeInterval = sql`make_interval(secs => ${UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS})`;
 const sessionRefresh = sql<boolean>`${browserSessions.lastSeenAt} < now() - ${browserSessionTouchInterval}`;
@@ -294,7 +296,7 @@ export async function createChallenge(
   if (input.ceremony === 'registration' && live.importedAt !== null)
     return { outcome: 'account_managed_by_web' };
   const { credentials, passkeys } = await loadAccountPasskeys(tx, live.accountId, input.rpId);
-  if (credentials.length >= 20) return { outcome: 'limit_reached' };
+  if (credentials.length >= PASSKEY_ACCOUNT_LIMIT) return { outcome: 'limit_reached' };
   // No gate pass, no challenge: this early check avoids starting WebAuthn when no open
   // `passkey_add` pass exists. A registration challenge issued without one would let the browser
   // create a credential the register statement must then refuse, orphaning it on the
@@ -735,7 +737,7 @@ export async function registerPasskey(
   if (!pre || !pre.rp_id || pre.user_handle === null) return { outcome: 'challenge_used' };
   const userHandle = pre.user_handle;
   if (pre.duplicate) return { outcome: 'already_registered' };
-  if (pre.key_count >= 20) return { outcome: 'limit_reached' };
+  if (pre.key_count >= PASSKEY_ACCOUNT_LIMIT) return { outcome: 'limit_reached' };
   const { rows: savedRows } = await tx.execute<{
     gate_pass_id: string | null;
     passkey_id: string | null;

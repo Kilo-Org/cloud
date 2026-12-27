@@ -166,7 +166,7 @@ it('leaves ordinary email sync outside pending mailbox policy', async () => {
   ).toBe(0);
 });
 
-it('ends credentials from the old mailbox without ending OAuth API credentials or server grants', async () => {
+it('ends credentials from the old mailbox without ending OAuth API credentials', async () => {
   const original = snapshot();
   const subject = original.app_user_id;
   original.verified_identities.push({
@@ -255,7 +255,7 @@ it('ends credentials from the old mailbox without ending OAuth API credentials o
       { id: oauth.botKey, status: 'active' },
       { id: oauth.ciTrustPolicy, status: 'active' },
       { id: workflow, status: 'revoked' },
-      { id: migrated, status: 'active' },
+      { id: migrated, status: 'revoked' },
     ])
   );
 });

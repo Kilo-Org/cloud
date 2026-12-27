@@ -46,9 +46,11 @@ import {
 } from './held-effects';
 import { emailAmr, hasEmailAmr } from './email-amr';
 import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
+import { writeSubjectRevocationCutoff } from './revocation-cutoff';
 import {
   consumeSignInEmailCodesForAddresses,
   emailProvenPass,
+  endRuntimeLeases,
   flagBotKeys,
   revokeCiTrustPolicies,
   revokeEmailCredentials,
@@ -226,6 +228,7 @@ export async function revokeMailboxAccess(
   const revokedNonSsoConsents = includesNonSso
     ? await revokeThirdPartyConsents(tx, subject, undefined, feedMode, workosOrganizationId)
     : 0;
+  const endedRuntimeLeases = await endRuntimeLeases(tx, subject);
   // The sandbox trigger writes a revocation row, taking the feed-metadata lock. Keep it after the
   // browser-session rows and every other revocation write so the lock cannot invert with a
   // concurrent sign-out that holds a row and waits on the same feed lock.
@@ -233,6 +236,7 @@ export async function revokeMailboxAccess(
     .update(sandboxGrants)
     .set({ status: 'ended', endedAt: now })
     .where(and(eq(sandboxGrants.accountId, subject), eq(sandboxGrants.status, 'active')));
+  await writeSubjectRevocationCutoff(tx, subject, 70);
 
   const endedEmailDeviceGrants = rootGrants.filter(grant => hasEmailAmr(grant.sessionAmr)).length;
   const endedEmailThirdPartyFamilies = families.filter(row => hasEmailAmr(row.amr)).length;
@@ -249,6 +253,7 @@ export async function revokeMailboxAccess(
     ...credentials,
     endedWorkflowGrants: workflows.length,
     endedSandboxGrants: sandboxes.rowCount ?? 0,
+    endedRuntimeLeases,
     ...(includesNonSso
       ? {
           endedNonSsoSessions: browser.filter(row => !row.email).length,

@@ -1212,6 +1212,13 @@
       "when": 1800007200000,
       "tag": "0172_hold_commit_recovery_quarantine",
       "breakpoints": true
+    },
+    {
+      "idx": 173,
+      "version": "7",
+      "when": 1800007600000,
+      "tag": "0173_authority_hold_recovery_required",
+      "breakpoints": true
     }
   ]
 }

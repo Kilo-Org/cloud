@@ -1979,7 +1979,9 @@ SSO policy and domain authority separately before enabling a broader cohort.
 **Subject authority holds.** Before committing a sensitive change, Web reserves the next contiguous subject versions and
 prepares their complete ordered batch, bound to a digest of the Web mutation. While prepared,
 imports and account admission are refused without altering the permanent access-block decision.
-Deliver the exact effects through their existing routes and scopes, then commit the hold. Once
+Deliver the exact effects through their existing routes and scopes, then commit the hold. A commit
+that quarantines the account for credential recovery keeps answering
+`409 refused credential_recovery_required` on status and commit replays. Once
 enrolled, all Web subject authority effects must use this chain: each predecessor is the last
 committed version, and a standalone event cannot advance it. Aborting requires a durable Web
 decision that the mutation never committed and that no effect started. If the outcome is unknown,

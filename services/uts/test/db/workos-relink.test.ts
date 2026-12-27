@@ -1263,12 +1263,17 @@ describe('a held WorkOS relink', () => {
     });
     const {
       rows: [hold],
-    } = await owner.query<{ state: string; resolved_at: Date | null }>(
-      'SELECT state, resolved_at FROM uts.authority_holds WHERE intent_id = $1',
+    } = await owner.query<{
+      state: string;
+      resolved_at: Date | null;
+      recovery_required: boolean;
+    }>(
+      'SELECT state, resolved_at, recovery_required FROM uts.authority_holds WHERE intent_id = $1',
       [prepared.intent_id]
     );
     expect(hold?.state).toBe('committed');
     expect(hold?.resolved_at).toBeInstanceOf(Date);
+    expect(hold?.recovery_required).toBe(true);
     expect(
       await auditAttributes(owner, subject, 'ai.kilo.uts.authority_hold.committed')
     ).toContainEqual(
@@ -1281,9 +1286,12 @@ describe('a held WorkOS relink', () => {
       [subject]
     );
     expect(revocations).toEqual([{ kind: 'blocked_account' }, { kind: 'subject' }]);
-    expect(
-      await app.authorityHold({ ...caller, action: 'commit', request: reference })
-    ).toMatchObject({ outcome: 'committed' });
+    for (const action of ['status', 'commit'] as const) {
+      expect(await app.authorityHold({ ...caller, action, request: reference })).toMatchObject({
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+      });
+    }
 
     await owner.query(
       `UPDATE uts.accounts SET blocked_at = now() - interval '2 minutes' WHERE id = $1`,

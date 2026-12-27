@@ -84,12 +84,14 @@ async function prepare(
     pending_present: boolean;
     collision_present: boolean;
     committed_last_version: string | null;
+    prior_recovery_required: boolean | null;
   }>(sql`
     SELECT
       prior.subject AS prior_subject,
       prior.state AS prior_state,
       prior.applied_count AS prior_count,
       prior.batch_digest AS prior_digest,
+      prior.recovery_required AS prior_recovery_required,
       (prior.batch_digest = ${digest}) AS prior_matches,
       (${requireFreshHold} AND prior.subject IS DISTINCT FROM ${subject}::text AND NOT EXISTS (
         SELECT 1 FROM ${webAuthorityReadiness}
@@ -124,6 +126,8 @@ async function prepare(
       context.prior_digest !== null &&
       context.prior_count !== null
     ) {
+      if (context.prior_state === 'committed' && context.prior_recovery_required === true)
+        return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
       return AuthorityHoldStateSchema.parse({
         outcome: context.prior_state,
         intent_id: intentId,
@@ -211,9 +215,14 @@ export async function authorityHold(
       eq(h.batchDigest, Buffer.from(input.request.batch_digest, 'hex'))
     );
     const [held] = await store.drizzle(db =>
-      db.select({ state: h.state, count: h.appliedCount }).from(h).where(target)
+      db
+        .select({ state: h.state, count: h.appliedCount, recoveryRequired: h.recoveryRequired })
+        .from(h)
+        .where(target)
     );
     if (!held) return refuse('intent_unknown');
+    if (held.state === 'committed' && held.recoveryRequired)
+      return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
     return AuthorityHoldStateSchema.parse({
       outcome: held.state,
       intent_id: intentId,
@@ -237,6 +246,7 @@ export async function authorityHold(
           status: h.savedStatus,
           lastVersion: h.lastVersion,
           predecessorVersion: h.predecessorVersion,
+          recoveryRequired: h.recoveryRequired,
         })
         .from(h)
         .where(target);
@@ -244,6 +254,8 @@ export async function authorityHold(
       let outcome = held.state;
       let recoveryRequired = false;
       if (held.state !== 'prepared') {
+        if (held.state === 'committed' && held.recoveryRequired && action === 'commit')
+          return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
         if ((held.state === 'committed') !== (action === 'commit'))
           return refuse('already_resolved');
       } else {
@@ -281,6 +293,7 @@ export async function authorityHold(
             resolvedAt: sql`now()`,
             savedStatus: null,
             savedBlockedAt: null,
+            recoveryRequired,
           })
           .where(target);
         await tx

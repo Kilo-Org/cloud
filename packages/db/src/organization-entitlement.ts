@@ -1,5 +1,5 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   organization_seats_purchases,
   organizations,
@@ -8,14 +8,34 @@ import {
 
 export const billingOrganization = alias(organizations, 'billing_organization');
 
-export function billingOrganizationJoin({ includeDeleted = false } = {}) {
-  return and(
-    eq(
-      billingOrganization.id,
-      sql`coalesce(${organizations.parent_organization_id}, ${organizations.id})`
-    ),
-    includeDeleted ? undefined : isNull(billingOrganization.deleted_at)
-  );
+/**
+ * The canonical SQL expression for an organization's family root: its parent
+ * when it has one, otherwise itself.
+ */
+export function organizationRootIdSql(
+  parentOrganizationId: AnyPgColumn | SQL = organizations.parent_organization_id,
+  organizationId: AnyPgColumn | SQL = organizations.id
+): SQL {
+  return sql`coalesce(${parentOrganizationId}, ${organizationId})`;
+}
+
+/**
+ * The canonical TypeScript resolver for an organization's family root: its
+ * parent when it has one, otherwise itself.
+ */
+export function resolveOrganizationRootId(organization: {
+  id: string;
+  parent_organization_id: string | null;
+}): string {
+  return organization.parent_organization_id ?? organization.id;
+}
+
+export function billingOrganizationJoin({ includeDeleted = false } = {}): SQL {
+  const rootMatch = eq(billingOrganization.id, organizationRootIdSql());
+  if (includeDeleted) {
+    return rootMatch;
+  }
+  return and(rootMatch, isNull(billingOrganization.deleted_at)) ?? rootMatch;
 }
 
 export function billingOrganizationEntitlementFields() {

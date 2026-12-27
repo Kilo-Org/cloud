@@ -91,6 +91,10 @@
     {
       "name": "guarded-request-json",
       "specifier": "./tools/oxlint/guarded-request-json/index.ts"
+    },
+    {
+      "name": "http-status-408",
+      "specifier": "./tools/oxlint/http-status-408/index.ts"
     }
   ],
   "options": {
@@ -267,6 +271,37 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // HTTP status classifiers that treat 4xx responses as permanent while
+      // excluding 429 (Too Many Requests) must also exclude 408 (Request
+      // Timeout) so clients can retry timed-out requests. Tests and fixtures
+      // exercise both shapes, and the pre-existing production sites below are
+      // deferred for separate review.
+      "files": ["services/**/*.ts", "apps/web/src/**/*.ts", "packages/**/*.ts"],
+      "excludeFiles": [
+        // Pre-existing production classifiers deferred for separate review.
+        "services/internal-read-proxy/src/upstream.ts",
+        "services/security-auto-analysis/src/gateway-model.ts",
+        "services/cloud-agent-next/scripts/runtime-publish-store.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/credential-broker-client.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/project-token-handles.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "http-status-408/require-408-retryable-with-429": "error"
       }
     },
     {

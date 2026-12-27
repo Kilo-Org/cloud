@@ -453,3 +453,16 @@ export type { FeatureValue } from '@kilocode/app-shared/platforms';
 
 export { KILO_WEB_ORIGIN } from '@kilocode/app-shared/universal-links';
 export * from './user-data-export-transcript-contract.js';
+
+export {
+  PLATFORM_INSTANCE_STATUSES,
+  PLATFORM_RUNNING_STATUS,
+  PlatformInstanceStatusSchema,
+  PlatformStatusResponseSchema,
+  PlatformGatewayTokenResponseSchema,
+} from './platform-contracts.js';
+export type {
+  PlatformInstanceStatus,
+  PlatformStatusResponse,
+  PlatformGatewayTokenResponse,
+} from './platform-contracts.js';

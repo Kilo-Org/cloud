@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { MESSAGE_ITEM_ID_RANGE } from '@kilocode/session-ingest-contracts';
 import {
   index,
   integer,
@@ -53,16 +54,18 @@ export const events = sqliteTable(
         sql`octet_length(${table.payload})`
       )
       .where(
-        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'conversation.message.updated'`
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'conversation.message.updated'`
       ),
     index('idx_events_malformed_messages')
       .on(table.session_id)
       .where(
-        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) = 0`
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) = 0`
       ),
     index('idx_events_messages_session_id')
       .on(table.session_id, table.id)
-      .where(sql`${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0'`),
+      .where(
+        sql`${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`
+      ),
   ]
 );
 

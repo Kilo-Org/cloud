@@ -1,7 +1,11 @@
-import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
-import { sessionIdSchema, toolDisplayModeSchema } from '@kilocode/session-ingest-contracts';
+import {
+  MESSAGE_ITEM_ID_RANGE,
+  sessionIdSchema,
+  toolDisplayModeSchema,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { isKilocodeRow, type SessionEventQueries } from './event-queries.js';
@@ -315,8 +319,8 @@ export function readSessionMessagesPage(input: {
   const candidateWhere = and(
     eq(events.session_id, sessionId),
     isKilocodeRow,
-    gte(events.entity_id, 'message/'),
-    lt(events.entity_id, 'message0'),
+    sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+    sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
     eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'message.updated'),
     eq(sql<string>`json_extract(${events.payload}, '$.properties.info.sessionID')`, kiloSessionId)
   );

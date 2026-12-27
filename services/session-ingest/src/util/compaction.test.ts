@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionDataItem } from '../types/session-sync';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
+  MESSAGE_ITEM_ID_RANGE,
+  MESSAGE_ITEM_ID_ROOT,
   RESERVED_ITEM_ID_ROOTS,
   getAgentNotificationItemIdentity,
   getAgentNotificationItemIdentityRange,
@@ -68,6 +71,7 @@ describe('getPartItemIdentityRange', () => {
 
 describe('message and agent_notification identities', () => {
   it('builds and parses message identities', () => {
+    expect(getMessageItemIdentity('msg_42')).toBe(`${MESSAGE_ITEM_ID_PREFIX}msg_42`);
     expect(getMessageItemIdentity('msg_42')).toBe('message/msg_42');
     expect(parseMessageItemIdentity('message/msg_42')).toBe('msg_42');
     expect(parseMessageItemIdentity('part/msg_42/prt_1')).toBeNull();
@@ -76,7 +80,10 @@ describe('message and agent_notification identities', () => {
   });
 
   it('returns the exact binary prefix range of message identities', () => {
-    expect(getMessageItemIdentityRange()).toEqual({ start: 'message/', end: 'message0' });
+    expect(MESSAGE_ITEM_ID_ROOT).toBe('message');
+    expect(MESSAGE_ITEM_ID_PREFIX).toBe('message/');
+    expect(MESSAGE_ITEM_ID_RANGE).toEqual({ start: 'message/', end: 'message0' });
+    expect(getMessageItemIdentityRange()).toEqual(MESSAGE_ITEM_ID_RANGE);
   });
 
   it('builds agent_notification identities and returns their prefix range', () => {

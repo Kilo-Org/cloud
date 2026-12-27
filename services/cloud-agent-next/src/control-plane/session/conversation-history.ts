@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
+  MESSAGE_ITEM_ID_RANGE,
   type kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
   type Kilo2Message,
@@ -64,8 +65,8 @@ export function readKilo2MessagesPage(
       `SELECT "events"."id" FROM "events" INDEXED BY idx_events_malformed_messages
        WHERE "events"."session_id" = ?
          AND "events"."stream_event_type" = 'kilocode'
-         AND "events"."entity_id" >= 'message/'
-         AND "events"."entity_id" < 'message0'
+         AND "events"."entity_id" >= '${MESSAGE_ITEM_ID_RANGE.start}'
+         AND "events"."entity_id" < '${MESSAGE_ITEM_ID_RANGE.end}'
          AND json_valid("events"."payload") = 0
        LIMIT 1`,
       sessionId
@@ -79,8 +80,8 @@ export function readKilo2MessagesPage(
   const scope = and(
     eq(events.session_id, sessionId),
     sql`${events.stream_event_type} = 'kilocode'`,
-    sql`${events.entity_id} >= 'message/'`,
-    sql`${events.entity_id} < 'message0'`,
+    sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+    sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
     sql`json_valid(${events.payload})`,
     sql`json_extract(${events.payload}, '$.event') = 'conversation.message.updated'`,
     eq(sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`, kiloSessionId)

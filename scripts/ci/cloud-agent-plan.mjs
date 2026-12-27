@@ -96,6 +96,8 @@ function targetedPlan(targetedParts, targetedFiles) {
   };
 }
 
+export const CLOUD_AGENT_FULL_LABEL = 'ci:full';
+
 export function planCloudAgentParts({
   eventName = '',
   baseValid = true,
@@ -104,10 +106,12 @@ export function planCloudAgentParts({
   targetedParts = [],
   targetedFiles = [],
   affected = {},
+  labels = [],
 } = {}) {
   if (!baseValid) return fullPlan();
 
   if (eventName === 'pull_request') {
+    if (Array.isArray(labels) && labels.includes(CLOUD_AGENT_FULL_LABEL)) return fullPlan();
     if (!own) return emptyPlan();
     if (targetedParts.length > 0) return targetedPlan(targetedParts, targetedFiles);
     return fullPlan();
@@ -149,6 +153,11 @@ function parseArray(value) {
   }
 }
 
+function parseLabels(value) {
+  if (value === undefined || value.trim() === '') return [];
+  return parseArray(value).filter(label => typeof label === 'string');
+}
+
 if (import.meta.main) {
   try {
     const ownValue = process.env.CLOUD_AGENT_OWN;
@@ -166,6 +175,7 @@ if (import.meta.main) {
       targetedParts: parseArray(process.env.CLOUD_AGENT_TARGETED_PARTS),
       targetedFiles: parseArray(process.env.CLOUD_AGENT_TARGETED_FILES),
       affected: readStdinJson(),
+      labels: parseLabels(process.env.CLOUD_AGENT_LABELS),
     });
     const valid = isValidCloudAgentParts(plan.parts);
     const parts = valid ? plan.parts : [...CLOUD_AGENT_FULL_PARTS];

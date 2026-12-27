@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -52,7 +54,7 @@ const dependencyUnitTargeted = {
   test_only_files: [envTest],
 };
 
-function selectionFor({ changedFiles, eventName, affected, baseValid = true }) {
+function selectionFor({ changedFiles, eventName, affected, baseValid = true, labels = [] }) {
   const filters = evaluateFilters({ changedFiles, baseValid, eventName });
   return planCloudAgentParts({
     eventName,
@@ -62,6 +64,7 @@ function selectionFor({ changedFiles, eventName, affected, baseValid = true }) {
     targetedParts: JSON.parse(filters.cloud_agent_next_targeted_parts),
     targetedFiles: JSON.parse(filters.cloud_agent_next_targeted_files),
     affected,
+    labels,
   });
 }
 
@@ -357,19 +360,17 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
   );
   const plannerStep = workflow.jobs.changes.steps.find(step => step.id === 'cloud_agent');
   assert.ok(plannerStep, 'planner step exists');
-  const resolveExpression = (expression, { filters, affected }) => {
-    const filterMatch = /^\$\{\{\s*steps\.filters\.outputs\.([a-z0-9_]+)\s*\}\}$/.exec(
-      expression
-    );
+  const resolveExpression = (expression, { filters, affected, labels }) => {
+    const filterMatch = /^\$\{\{\s*steps\.filters\.outputs\.([a-z0-9_]+)\s*\}\}$/.exec(expression);
     if (filterMatch) {
-      assert.ok(
-        Object.hasOwn(filters, filterMatch[1]),
-        `filter output ${filterMatch[1]} exists`
-      );
+      assert.ok(Object.hasOwn(filters, filterMatch[1]), `filter output ${filterMatch[1]} exists`);
       return filters[filterMatch[1]];
     }
     if (/^\$\{\{\s*steps\.affected\.outputs\.affected\s*\}\}$/.test(expression)) {
       return JSON.stringify(affected);
+    }
+    if (/^\$\{\{\s*steps\.pr_labels\.outputs\.labels\s*\}\}$/.test(expression)) {
+      return JSON.stringify(labels);
     }
     throw new Error(`unsupported planner env expression: ${expression}`);
   };
@@ -392,6 +393,13 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
       changedFiles: ['packages/db/src/schema.ts'],
       affected: dependencyAll,
       expectedParts: [],
+    },
+    {
+      eventName: 'pull_request',
+      changedFiles: ['packages/db/src/schema.ts'],
+      affected: dependencyAll,
+      labels: ['ci:full'],
+      expectedParts: [...CLOUD_AGENT_FULL_PARTS],
     },
     {
       eventName: 'pull_request',
@@ -431,6 +439,7 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
     eventName,
     changedFiles,
     affected,
+    labels = [],
     expectedParts,
     expectedFiles,
     expectedFromTestOnly = false,
@@ -448,7 +457,7 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
       delete env[key];
     }
     for (const [key, expression] of Object.entries(plannerStep.env)) {
-      env[key] = resolveExpression(expression, { filters, affected });
+      env[key] = resolveExpression(expression, { filters, affected, labels });
     }
     env.GITHUB_EVENT_NAME = eventName;
     const result = spawnSync(process.execPath, [plannerScript], {
@@ -470,6 +479,148 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
     assert.deepEqual(JSON.parse(outputs.parts), expectedParts, label);
     assert.deepEqual(JSON.parse(outputs.targeted_files), expectedFiles ?? [], label);
     assert.equal(outputs.targeted_from_test_only, String(expectedFromTestOnly), label);
+  }
+});
+
+test('ci:full pull request label selects every Agent part', () => {
+  const dependencyOnly = selectionFor({
+    changedFiles: ['packages/db/src/schema.ts'],
+    eventName: 'pull_request',
+    affected: dependencyAll,
+    labels: [],
+  });
+  assert.deepEqual(dependencyOnly.parts, []);
+
+  const labeled = selectionFor({
+    changedFiles: ['packages/db/src/schema.ts'],
+    eventName: 'pull_request',
+    affected: dependencyAll,
+    labels: ['ci:full'],
+  });
+  assert.deepEqual(labeled.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.deepEqual(labeled.targetedFiles, []);
+
+  const labeledLeaf = selectionFor({
+    changedFiles: ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'],
+    eventName: 'pull_request',
+    affected: {},
+    labels: ['ci:full'],
+  });
+  assert.deepEqual(labeledLeaf.parts, [...CLOUD_AGENT_FULL_PARTS]);
+
+  const mergeGroup = selectionFor({
+    changedFiles: ['packages/web-shared/src/lib/example.ts'],
+    eventName: 'merge_group',
+    affected: dependencyUnitShards,
+    labels: ['ci:full'],
+  });
+  assert.deepEqual(mergeGroup.parts, [...CLOUD_AGENT_UNIT_PARTS]);
+
+  const push = selectionFor({
+    changedFiles: ['apps/web/src/lib/example.ts'],
+    eventName: 'push',
+    affected: dependencyUnitTargeted,
+    labels: ['ci:full'],
+  });
+  assert.deepEqual(push.parts, ['unit-targeted']);
+  assert.deepEqual(push.targetedFiles, [envTest]);
+  assert.equal(push.targetedFromTestOnly, true);
+});
+
+test('ci:full label falls back to event labels when the lookup fails', () => {
+  const workflow = load(
+    readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  );
+  const step = workflow.jobs.changes.steps.find(candidate => candidate.id === 'pr_labels');
+  assert.ok(step, 'pull request label step exists');
+  assert.equal(step.if, "github.event_name == 'pull_request'");
+  assert.equal(workflow.jobs.changes.permissions.issues, 'read');
+  assert.ok(!String(workflow.on.pull_request?.types ?? '').includes('labeled'));
+
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-labels-'));
+  try {
+    const bin = join(root, 'bin');
+    const calls = join(root, 'calls.log');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> ${JSON.stringify(calls)}
+printf '%s' "$FAKE_CURL_BODY"
+exit "\${FAKE_CURL_STATUS:-0}"
+`
+    );
+    chmodSync(join(bin, 'curl'), 0o755);
+    let run = 0;
+    const runStep = ({ body = '[]', status = 0, eventLabels = [] }) => {
+      run += 1;
+      writeFileSync(calls, '');
+      const outputFile = join(root, `output-${run}`);
+      writeFileSync(outputFile, '');
+      const result = spawnSync('bash', ['-c', step.run], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GH_TOKEN: 'test-token',
+          REPO: 'Kilo-Org/cloud',
+          PR_NUMBER: '42',
+          EVENT_LABELS: JSON.stringify(eventLabels),
+          GITHUB_OUTPUT: outputFile,
+          FAKE_CURL_BODY: body,
+          FAKE_CURL_STATUS: String(status),
+        },
+      });
+      const output = readFileSync(outputFile, 'utf8');
+      const match = /^labels=(.*)$/m.exec(output);
+      const callLines = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean);
+      return {
+        status: result.status,
+        stderr: result.stderr,
+        labels: match ? JSON.parse(match[1]) : null,
+        calls: callLines,
+      };
+    };
+
+    const live = runStep({
+      body: JSON.stringify([{ name: 'ci:full' }, { name: 'bug' }]),
+      eventLabels: [{ name: 'other' }],
+    });
+    assert.equal(live.status, 0);
+    assert.deepEqual(live.labels, ['ci:full', 'bug']);
+    assert.equal(live.calls.length, 1);
+    assert.match(live.calls[0], /\/repos\/Kilo-Org\/cloud\/issues\/42\/labels/);
+
+    const failed = runStep({
+      status: 22,
+      eventLabels: [{ name: 'ci:full' }],
+    });
+    assert.equal(failed.status, 0);
+    assert.deepEqual(failed.labels, ['ci:full']);
+
+    const malformed = runStep({
+      body: 'not-json',
+      eventLabels: [{ name: 'other' }],
+    });
+    assert.equal(malformed.status, 0);
+    assert.deepEqual(malformed.labels, ['other']);
+
+    const wrongShape = runStep({
+      body: JSON.stringify({ message: 'forbidden' }),
+      eventLabels: [{ name: 'ci:full' }],
+    });
+    assert.equal(wrongShape.status, 0);
+    assert.deepEqual(wrongShape.labels, ['ci:full']);
+
+    const empty = runStep({ status: 22, eventLabels: [] });
+    assert.equal(empty.status, 0);
+    assert.deepEqual(empty.labels, []);
+
+    const authoritativeEmpty = runStep({ body: '[]', eventLabels: [{ name: 'ci:full' }] });
+    assert.equal(authoritativeEmpty.status, 0);
+    assert.deepEqual(authoritativeEmpty.labels, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

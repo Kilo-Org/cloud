@@ -44,7 +44,8 @@ const UNSUPPORTED_NPMRC_KEYS = new Set([
   'global-config',
 ]);
 
-const CREDENTIAL_NPMRC_KEY = /(?:^|[/:_-])_?auth(?:token)?$|^_auth$|^_password$|^password$|^username$|^certfile$|^keyfile$/i;
+const CREDENTIAL_NPMRC_KEY =
+  /(?:^|[/:_-])_?auth(?:token)?$|^_auth$|^_password$|^password$|^username$|^certfile$|^keyfile$/i;
 
 class UnsupportedInput extends Error {}
 
@@ -245,8 +246,7 @@ function parseWorkspaceHooks(text, paths) {
     const line = lines[index];
     if (/^\s*(?:#.*)?$/.test(line)) continue;
     if (/^\s/.test(line)) continue;
-    const keyMatch =
-      /^(?:"([^"]+)"|'([^']+)'|([^\s:#][^:]*?))\s*:\s*(.*)$/.exec(line);
+    const keyMatch = /^(?:"([^"]+)"|'([^']+)'|([^\s:#][^:]*?))\s*:\s*(.*)$/.exec(line);
     if (!keyMatch) continue;
     const rawKey = (keyMatch[1] ?? keyMatch[2] ?? keyMatch[3] ?? '').trim();
     const normalizedKey = rawKey.toLowerCase();
@@ -272,15 +272,11 @@ function parseWorkspaceHooks(text, paths) {
           index += 1;
           const itemValue = stripYamlInlineComment(itemMatch[1]);
           if (itemValue === '' || /^[|>{&*!]/.test(itemValue)) {
-            throw new UnsupportedInput(
-              'unsupported pnpmfile configuration in pnpm-workspace.yaml'
-            );
+            throw new UnsupportedInput('unsupported pnpmfile configuration in pnpm-workspace.yaml');
           }
           const unquoted = unquoteConfigValue(itemValue);
           if (unquoted === null) {
-            throw new UnsupportedInput(
-              'unsupported pnpmfile configuration in pnpm-workspace.yaml'
-            );
+            throw new UnsupportedInput('unsupported pnpmfile configuration in pnpm-workspace.yaml');
           }
           paths.add(normalizeConfiguredPath(unquoted, 'pnpm-workspace.yaml'));
           blockCount += 1;
@@ -302,16 +298,12 @@ function parseWorkspaceHooks(text, paths) {
       if (inner === '') continue;
       for (const item of inner.split(',')) {
         const trimmedItem = item.trim();
-        if (trimmedItem === '' || /^[|>{&*!\[]/.test(trimmedItem)) {
-          throw new UnsupportedInput(
-            'unsupported pnpmfile configuration in pnpm-workspace.yaml'
-          );
+        if (trimmedItem === '' || /^[|>{&*![]/.test(trimmedItem)) {
+          throw new UnsupportedInput('unsupported pnpmfile configuration in pnpm-workspace.yaml');
         }
         const unquoted = unquoteConfigValue(trimmedItem);
         if (unquoted === null) {
-          throw new UnsupportedInput(
-            'unsupported pnpmfile configuration in pnpm-workspace.yaml'
-          );
+          throw new UnsupportedInput('unsupported pnpmfile configuration in pnpm-workspace.yaml');
         }
         paths.add(normalizeConfiguredPath(unquoted, 'pnpm-workspace.yaml'));
       }

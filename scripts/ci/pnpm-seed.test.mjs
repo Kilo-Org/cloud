@@ -175,14 +175,8 @@ test('key changes when a configured hook file changes', t => {
 
 test('framed tuple inputs keep distinct input sets distinct', t => {
   const repo = createFixture(t);
-  const left = assertValidKey(
-    keyFor(repo, { platform: 'linux', arch: 'x64' }),
-    'framed left'
-  );
-  const right = assertValidKey(
-    keyFor(repo, { platform: 'linuxx', arch: '64' }),
-    'framed right'
-  );
+  const left = assertValidKey(keyFor(repo, { platform: 'linux', arch: 'x64' }), 'framed left');
+  const right = assertValidKey(keyFor(repo, { platform: 'linuxx', arch: '64' }), 'framed right');
   assert.notEqual(left, right);
 });
 
@@ -209,7 +203,10 @@ test('an unsupported hook configuration returns unsupported', t => {
     [
       'external pnpmfile in pnpm-workspace.yaml',
       repo =>
-        repo.write('pnpm-workspace.yaml', 'packages:\n  - packages/*\npnpmfile:\n  - ../outside.cjs\n'),
+        repo.write(
+          'pnpm-workspace.yaml',
+          'packages:\n  - packages/*\npnpmfile:\n  - ../outside.cjs\n'
+        ),
     ],
     [
       'configDependencies in pnpm-workspace.yaml',
@@ -261,7 +258,7 @@ test('the key CLI prints the key or an unsupported reason', t => {
   repo.write('.npmrc', 'pnpmfile=/etc/pnpm-seed-hook.cjs\n');
   const unsupportedRun = spawnSync(process.execPath, args, { encoding: 'utf8' });
   assert.equal(unsupportedRun.status, 0, unsupportedRun.stderr);
-  assert.match(unsupportedRun.stdout, /^unsupported: .+$/);
+  assert.match(unsupportedRun.stdout.trim(), /^unsupported: .+$/);
 });
 
 async function sqliteDatabase(file) {
@@ -270,7 +267,7 @@ async function sqliteDatabase(file) {
   const db = new Database(file);
   try {
     db.exec(
-      "PRAGMA journal_mode=DELETE; CREATE TABLE store (key TEXT PRIMARY KEY, value BLOB); " +
+      'PRAGMA journal_mode=DELETE; CREATE TABLE store (key TEXT PRIMARY KEY, value BLOB); ' +
         "INSERT INTO store VALUES ('entry', X'0102');"
     );
   } finally {
@@ -323,10 +320,7 @@ test('store containing a symbolic link is rejected with a reason that names no c
   const store = await createStore(repo.root);
   mkdirSync(join(store, 'v11', 'files', 'ef'), { recursive: true });
   writeFileSync(join(repo.root, 'outside-target.txt'), 'STORE_SECRET_CONTENT');
-  symlinkSync(
-    join(repo.root, 'outside-target.txt'),
-    join(store, 'v11', 'files', 'ef', 'link')
-  );
+  symlinkSync(join(repo.root, 'outside-target.txt'), join(store, 'v11', 'files', 'ef', 'link'));
   await assert.rejects(
     () => verifyPnpmStore(store),
     error => {
@@ -482,7 +476,10 @@ test('manifest validation rejects each malformed field', () => {
   }
   const missing = { ...valid };
   delete missing.key;
-  assert.throws(() => validatePnpmSeedManifest(missing), error => error.message.includes('key'));
+  assert.throws(
+    () => validatePnpmSeedManifest(missing),
+    error => error.message.includes('key')
+  );
   assert.throws(
     () => validatePnpmSeedManifest({ ...valid, extra: true }),
     error => error.message.includes('extra')
@@ -585,7 +582,8 @@ test('a publication conflict with identical content succeeds and different conte
     {}
   );
   await assert.rejects(
-    () => publishPnpmSeed({ storage: manifestStorage, manifest: seed.manifest, archive: seed.archive }),
+    () =>
+      publishPnpmSeed({ storage: manifestStorage, manifest: seed.manifest, archive: seed.archive }),
     error => /identity|conflict/i.test(error.message)
   );
   assert.equal(await manifestStorage.getObject(CURRENT_POINTER_PATH), null);
@@ -600,9 +598,7 @@ test('an older run cannot move the pointer backward', async () => {
     manifest: newer.manifest,
     archive: newer.archive,
   });
-  let current = JSON.parse(
-    (await storage.getObject(CURRENT_POINTER_PATH)).body.toString('utf8')
-  );
+  let current = JSON.parse((await storage.getObject(CURRENT_POINTER_PATH)).body.toString('utf8'));
   assert.equal(current.generation, '20');
 
   const sequential = await publishPnpmSeed({

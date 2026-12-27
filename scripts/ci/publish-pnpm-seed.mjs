@@ -108,7 +108,12 @@ function sha256Hex(bytes) {
 }
 
 function sanitizeEntryName(value) {
-  return String(value ?? '').replace(/[\x00-\x1f\x7f]/g, '?');
+  let sanitized = '';
+  for (const character of String(value ?? '')) {
+    const code = character.codePointAt(0);
+    sanitized += code < 0x20 || code === 0x7f ? '?' : character;
+  }
+  return sanitized;
 }
 
 function storeError(code, reason, entry) {
@@ -279,11 +284,7 @@ export async function verifyPnpmStore(storeDir) {
     }
   }
   if (rootEntries.length !== 1) {
-    throw storeError(
-      'missing_store',
-      'store is missing v11/files and v11/index.db',
-      'v11'
-    );
+    throw storeError('missing_store', 'store is missing v11/files and v11/index.db', 'v11');
   }
   const v11Path = join(storePath, 'v11');
   let v11Stat;
@@ -340,11 +341,7 @@ export async function verifyPnpmStore(storeDir) {
       continue;
     }
     if (!stat.isFile()) {
-      throw storeError(
-        'special_file',
-        'store contains a device or special file',
-        relativePath
-      );
+      throw storeError('special_file', 'store contains a device or special file', relativePath);
     }
     indexEntry = { path: relativePath, size: stat.size, mode: stat.mode & 0o777, fullPath };
   }
@@ -370,7 +367,11 @@ function writeOctal(buffer, offset, length, value) {
   }
   const octal = value.toString(8);
   if (octal.length > length - 1) {
-    throw storeError('unsafe_name', 'store entry value is too large for the archive', String(value));
+    throw storeError(
+      'unsafe_name',
+      'store entry value is too large for the archive',
+      String(value)
+    );
   }
   buffer.write(octal.padStart(length - 1, '0'), offset, length - 1, 'ascii');
   buffer[offset + length - 1] = 0;
@@ -500,12 +501,7 @@ function invalidManifest(message) {
 }
 
 function boundedPositiveInteger(value, field, max) {
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value <= 0 ||
-    value > max
-  ) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > max) {
     throw invalidManifest(`manifest ${field} must be a positive integer no greater than ${max}`);
   }
 }
@@ -650,7 +646,10 @@ export async function preparePnpmSeed({
   }
   const inventory = await verifyPnpmStore(storeDir);
   if (inventory.unpackedBytes > MAX_UNPACKED_BYTES || inventory.fileCount > MAX_FILE_COUNT) {
-    throw new PnpmSeedError('store_too_large', 'store exceeds the manifest size or file-count bound');
+    throw new PnpmSeedError(
+      'store_too_large',
+      'store exceeds the manifest size or file-count bound'
+    );
   }
   const archive = await compressTarChunks(tarChunks(inventory));
   const manifest = validatePnpmSeedManifest({
@@ -754,10 +753,7 @@ async function updateCurrentPointer(storage, manifest) {
         return { published: false, reason: 'stale_generation', pointer: current };
       }
       if (order === 0) {
-        if (
-          current.key === manifest.key &&
-          current.archiveSha256 === manifest.archiveSha256
-        ) {
+        if (current.key === manifest.key && current.archiveSha256 === manifest.archiveSha256) {
           return { published: false, reason: 'already_current', pointer: current };
         }
         throw new PnpmSeedError(
@@ -800,10 +796,7 @@ export async function publishPnpmSeed({ storage, manifest, archive }) {
     typeof storage.getObject !== 'function' ||
     typeof storage.putObject !== 'function'
   ) {
-    throw new PnpmSeedError(
-      'invalid_storage',
-      'storage must implement getObject and putObject'
-    );
+    throw new PnpmSeedError('invalid_storage', 'storage must implement getObject and putObject');
   }
   const validated = validatePnpmSeedManifest(manifest);
   if (archive === undefined || archive === null) {
@@ -835,22 +828,16 @@ export async function publishPnpmSeed({ storage, manifest, archive }) {
     existingBody =>
       existingBody.length === bytes.length && sha256Hex(existingBody) === validated.archiveSha256
   );
-  await putCreateOnly(
-    storage,
-    manifestPath,
-    manifestBytes,
-    'application/json',
-    existingBody => {
-      try {
-        const existing = validatePnpmSeedManifest(
-          JSON.parse(Buffer.from(existingBody).toString('utf8'))
-        );
-        return serializePnpmSeedManifest(existing) === manifestText;
-      } catch {
-        return false;
-      }
+  await putCreateOnly(storage, manifestPath, manifestBytes, 'application/json', existingBody => {
+    try {
+      const existing = validatePnpmSeedManifest(
+        JSON.parse(Buffer.from(existingBody).toString('utf8'))
+      );
+      return serializePnpmSeedManifest(existing) === manifestText;
+    } catch {
+      return false;
     }
-  );
+  });
   const pointer = await updateCurrentPointer(storage, validated);
   return {
     key: validated.key,
@@ -875,9 +862,7 @@ export function createInMemorySeedStorage() {
     operations,
     async getObject(path) {
       const object = objects.get(String(path));
-      return object
-        ? { body: Buffer.from(object.body), generation: object.generation }
-        : null;
+      return object ? { body: Buffer.from(object.body), generation: object.generation } : null;
     },
     async putObject(path, body, options = {}) {
       const key = String(path);
@@ -976,11 +961,7 @@ export function createGcsSeedStorage({ bucket, accessToken, fetchImpl = globalTh
         );
       }
       const json = await response.json();
-      if (
-        !json ||
-        typeof json.generation !== 'string' ||
-        !/^[0-9]+$/.test(json.generation)
-      ) {
+      if (!json || typeof json.generation !== 'string' || !/^[0-9]+$/.test(json.generation)) {
         throw new PnpmSeedError('storage_generation_missing', 'storage put returned no generation');
       }
       return { generation: json.generation };

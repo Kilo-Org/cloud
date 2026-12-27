@@ -401,6 +401,45 @@ describe('account import transaction locks and readiness queries', () => {
     expect(await importAccountRows(tx, input(request()), false, notRequired)).toEqual(expected);
   });
 
+  it.each([
+    [
+      'canonical fence ref',
+      { version: '1', legacyClass: null, ref: IDENTITY_REF_HEX, effectiveRef: null },
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'canonical fence effectiveRef',
+      {
+        version: '1',
+        legacyClass: null,
+        ref: '00'.repeat(32),
+        effectiveRef: IDENTITY_REF_HEX,
+      },
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'unrelated same-version removal fence',
+      { version: '1', legacyClass: null, ref: '00'.repeat(32), effectiveRef: null },
+      { outcome: 'imported' },
+    ],
+  ])('checks a legacy-aliased identity against a %s', async (_name, fence, expected) => {
+    const { tx } = fixture({ fences: [fence] });
+    const req = request({
+      verified_identities: [
+        {
+          provider: 'github',
+          provider_subject: 'provider-subject-1',
+          legacy_provider_subject: 'legacy-subject',
+          verified_email: EMAIL,
+          workos_connection_id: null,
+          linked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+
+    expect(await importAccountRows(tx, input(req), false, notRequired)).toEqual(expected);
+  });
+
   it('refuses an account deleted tombstone after acquiring the locks', async () => {
     const { tx, locks } = fixture({
       tombstones: [

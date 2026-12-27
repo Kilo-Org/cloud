@@ -32,6 +32,7 @@ const mockFindActiveSandboxIdForInstance =
 const mockFindWebhookTriggerConfig = vi.fn<
   (db: unknown, namespace: string, triggerId: string) => Promise<Record<string, unknown> | null>
 >(async () => null);
+const mockEnvironmentExists = vi.fn<(environmentId: string) => Promise<boolean>>(async () => true);
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
 const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
@@ -42,6 +43,7 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 });
 
 vi.mock('./db/queries', () => ({
+  environmentExists: (_db: unknown, environmentId: string) => mockEnvironmentExists(environmentId),
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
   findWebhookTriggerConfig: (db: unknown, namespace: string, triggerId: string) =>
@@ -1261,6 +1263,73 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       expect(retry).not.toHaveBeenCalled();
     }
   );
+
+  it('does not forward a legacy environment selection after its environment is deleted', async () => {
+    const prepareRequests: Request[] = [];
+    const initiateRequests: Request[] = [];
+    const webhook = makeWebhook();
+    const stub = {
+      getRequest: vi.fn(async () => makeRequest()),
+      getConfig: vi.fn(async () =>
+        makeTriggerConfig({
+          targetType: 'cloud_agent',
+          mode: 'code',
+          model: 'model-1',
+          githubRepo: 'owner/repo',
+          environmentId: '44444444-4444-4444-8444-444444444444',
+        })
+      ),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+    };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ENVIRONMENT: 'development',
+      HYPERDRIVE: { connectionString: 'unused' },
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      WEBHOOK_TOKEN_CACHE: {
+        get: vi.fn(async () => 'api-token'),
+        put: vi.fn(async () => undefined),
+      },
+      STS: { mintTokens: mintFixtureServiceTokens },
+      CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
+      TRIGGER_DO: {
+        idFromName: vi.fn((name: string) => name),
+        get: vi.fn(() => stub),
+      },
+      CLOUD_AGENT: {
+        fetch: vi.fn(async (request: Request) => {
+          if (request.url.includes('/trpc/prepareSession')) {
+            prepareRequests.push(request);
+            return Response.json({
+              result: { data: { cloudAgentSessionId: 'cloud-session-1' } },
+            });
+          }
+          initiateRequests.push(request);
+          return Response.json({
+            result: { data: { executionId: 'execution-1', status: 'running' } },
+          });
+        }),
+      },
+    } as unknown as Env;
+    mockEnvironmentExists.mockResolvedValueOnce(false);
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const batch = {
+      queue: 'webhook-delivery',
+      messages: [{ body: webhook, attempts: 1, ack, retry }],
+    } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>;
+
+    await handleWebhookDeliveryBatch(batch, env);
+
+    expect(prepareRequests).toHaveLength(1);
+    const prepareBody = await prepareRequests[0].json<{
+      requestedEnvironment?: { id: string };
+    }>();
+    expect(prepareBody).not.toHaveProperty('requestedEnvironment');
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
 
   it('uses canonical PostgreSQL config over the DO copy while reading config once', async () => {
     mockFindWebhookTriggerConfig.mockResolvedValueOnce({

@@ -1209,7 +1209,9 @@ export async function deleteEnvironment(
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
     }
     // Triggers that selected this environment fall back to the default
-    // environment resolution instead of keeping a dangling selection.
+    // environment resolution instead of keeping a dangling selection. Legacy
+    // rows whose selection only reached the TriggerDO are dropped by the
+    // worker's environment-existence checks on read and update.
     await tx
       .update(cloud_agent_webhook_triggers)
       .set({ environment_id: null })

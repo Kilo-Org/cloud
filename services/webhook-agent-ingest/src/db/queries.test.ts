@@ -8,6 +8,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import {
   ensureBotUserForOrg,
+  environmentExists,
   findCreatorExecutionAuthorization,
   findWebhookTriggerConfig,
   generateBotUserEmail,
@@ -171,6 +172,25 @@ describe('findWebhookTriggerConfig', () => {
     expect(renderSql(chain.where.mock.calls[0]?.[0])).toContain(
       '"cloud_agent_webhook_triggers"."user_id"'
     );
+  });
+});
+
+describe('environmentExists', () => {
+  const environmentId = '00000000-0000-4000-8000-000000000001';
+
+  it('reports whether a well-formed environment id exists', async () => {
+    const { db, chain } = fakeDb<Record<string, unknown>>([{ id: environmentId }]);
+
+    await expect(environmentExists(db, environmentId)).resolves.toBe(true);
+    expect(chain.select).toHaveBeenCalledTimes(1);
+    expect(renderSql(chain.where.mock.calls[0]?.[0])).toContain('"cloud_agent_environments"."id"');
+  });
+
+  it('returns false without querying for a malformed id', async () => {
+    const { db, chain } = fakeDb<Record<string, unknown>>([]);
+
+    await expect(environmentExists(db, 'not-a-uuid')).resolves.toBe(false);
+    expect(chain.select).not.toHaveBeenCalled();
   });
 });
 

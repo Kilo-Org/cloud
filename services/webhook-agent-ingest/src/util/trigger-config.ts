@@ -30,6 +30,8 @@ import { sanitizeWebhookAuth } from './webhook-auth';
 
 export type CanonicalTriggerConfigSource = () => Promise<WebhookTriggerConfigRecord | null>;
 
+export type EnvironmentExistsCheck = (environmentId: string) => Promise<boolean>;
+
 /**
  * Overlays canonical PostgreSQL configuration onto the Durable Object copy while
  * preserving DO-owned auth hashes, work grants, and scheduler runtime timestamps.
@@ -75,7 +77,62 @@ export type TriggerConfigSnapshot = {
   config: TriggerConfig | null;
   /** Whether the returned config carries canonical PostgreSQL fields. */
   canonical: boolean;
+  /** Environment selection still stored on the DO that no longer exists. */
+  staleDoEnvironmentId?: string;
 };
+
+async function storedEnvironmentExists(
+  check: EnvironmentExistsCheck | undefined,
+  environmentId: string,
+  triggerId: string
+): Promise<boolean> {
+  if (!check) return true;
+  try {
+    return await check(environmentId);
+  } catch (error) {
+    logger.warn('Failed to verify trigger environment selection; keeping stored selection', {
+      triggerId,
+      environmentId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
+}
+
+async function dropMissingEnvironment(
+  config: TriggerConfig,
+  doEnvironmentId: string | null | undefined,
+  triggerId: string,
+  environmentExists: EnvironmentExistsCheck | undefined
+): Promise<{ config: TriggerConfig; staleDoEnvironmentId?: string }> {
+  const checked = new Map<string, boolean>();
+  const exists = async (environmentId: string): Promise<boolean> => {
+    let result = checked.get(environmentId);
+    if (result === undefined) {
+      result = await storedEnvironmentExists(environmentExists, environmentId, triggerId);
+      checked.set(environmentId, result);
+    }
+    return result;
+  };
+
+  let effectiveConfig = config;
+  if (config.environmentId && !(await exists(config.environmentId))) {
+    effectiveConfig = { ...config, environmentId: null };
+  }
+
+  let staleDoEnvironmentId: string | undefined;
+  if (doEnvironmentId && !(await exists(doEnvironmentId))) {
+    staleDoEnvironmentId = doEnvironmentId;
+    if (effectiveConfig.environmentId === doEnvironmentId) {
+      effectiveConfig = { ...effectiveConfig, environmentId: null };
+    }
+  }
+
+  return {
+    config: effectiveConfig,
+    ...(staleDoEnvironmentId ? { staleDoEnvironmentId } : {}),
+  };
+}
 
 /**
  * Reads the trigger config through a Durable Object stub with its real type.
@@ -87,39 +144,60 @@ export type TriggerConfigSnapshot = {
  * A missing DO is authoritative: deleted triggers must never be resurrected from a stale
  * PostgreSQL row. Canonical PostgreSQL rows (prompt_template backfilled) take precedence over the
  * DO copy; legacy rows and transient PostgreSQL read failures fall back to the DO config.
+ * Environment selections whose environment was deleted are dropped from the returned config, and
+ * a deleted selection still stored on the legacy DO copy is reported for convergence on update.
  */
 export async function readTriggerConfigSnapshot(
   stub: DurableObjectStub<TriggerDO>,
-  source?: CanonicalTriggerConfigSource
+  source?: CanonicalTriggerConfigSource,
+  environmentExists?: EnvironmentExistsCheck
 ): Promise<TriggerConfigSnapshot> {
   const doConfig = (await stub.getConfig()) as TriggerConfig | null;
   if (doConfig === null) return { config: null, canonical: false };
-  if (!source) return { config: doConfig, canonical: false };
 
-  let pgRow: WebhookTriggerConfigRecord | null;
-  try {
-    pgRow = await source();
-  } catch (error) {
-    logger.warn('Failed to read canonical trigger config; using Durable Object config', {
-      triggerId: doConfig.triggerId,
-      namespace: doConfig.namespace,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { config: doConfig, canonical: false };
+  let config = doConfig;
+  let canonical = false;
+  if (source) {
+    let pgRow: WebhookTriggerConfigRecord | null;
+    try {
+      pgRow = await source();
+    } catch (error) {
+      logger.warn('Failed to read canonical trigger config; using Durable Object config', {
+        triggerId: doConfig.triggerId,
+        namespace: doConfig.namespace,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      pgRow = null;
+    }
+
+    const hasCanonicalConfig =
+      pgRow !== null && pgRow.prompt_template !== null && pgRow.prompt_template !== undefined;
+    if (hasCanonicalConfig) {
+      config = mergeCanonicalTriggerConfig(doConfig, pgRow);
+      canonical = true;
+    }
   }
 
-  const hasCanonicalConfig =
-    pgRow !== null && pgRow.prompt_template !== null && pgRow.prompt_template !== undefined;
-  if (!hasCanonicalConfig) return { config: doConfig, canonical: false };
+  const { config: effectiveConfig, staleDoEnvironmentId } = await dropMissingEnvironment(
+    config,
+    doConfig.environmentId,
+    doConfig.triggerId,
+    environmentExists
+  );
 
-  return { config: mergeCanonicalTriggerConfig(doConfig, pgRow), canonical: true };
+  return {
+    config: effectiveConfig,
+    canonical,
+    ...(staleDoEnvironmentId ? { staleDoEnvironmentId } : {}),
+  };
 }
 
 export async function readTriggerConfig(
   stub: DurableObjectStub<TriggerDO>,
-  source?: CanonicalTriggerConfigSource
+  source?: CanonicalTriggerConfigSource,
+  environmentExists?: EnvironmentExistsCheck
 ): Promise<TriggerConfig | null> {
-  return (await readTriggerConfigSnapshot(stub, source)).config;
+  return (await readTriggerConfigSnapshot(stub, source, environmentExists)).config;
 }
 
 /** Strip DO-owned secret material before returning a trigger config to callers. */

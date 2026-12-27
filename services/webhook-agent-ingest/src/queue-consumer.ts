@@ -8,6 +8,7 @@ import { CreatorExecutionAuthorizationError } from './services/token-minting-ser
 import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
 import {
+  environmentExists,
   findActiveSandboxIdForInstance,
   findWebhookTriggerConfig,
   getWorkerDb,
@@ -324,15 +325,15 @@ async function processWebhookMessage(
 
   try {
     const stub = getTriggerDOStubForTrigger(env, webhook.namespace, webhook.triggerId);
+    let db: ReturnType<typeof getWorkerDb> | undefined;
+    const getDb = () => (db ??= getWorkerDb(env.HYPERDRIVE.connectionString));
 
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub, () =>
-        findWebhookTriggerConfig(
-          getWorkerDb(env.HYPERDRIVE.connectionString),
-          webhook.namespace,
-          webhook.triggerId
-        )
+      readTriggerConfig(
+        stub,
+        () => findWebhookTriggerConfig(getDb(), webhook.namespace, webhook.triggerId),
+        environmentId => environmentExists(getDb(), environmentId)
       ),
     ]);
     requestRead = true;

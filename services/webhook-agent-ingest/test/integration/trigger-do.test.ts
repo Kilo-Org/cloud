@@ -528,42 +528,94 @@ describe('TriggerDO', () => {
       }
     );
 
-    it('applies updates on top of a canonical config base and converges stored fields', async () => {
+    it('clears a deleted environment selection without reverting current stored fields', async () => {
       const triggerId = 'canonical-base-update';
       const stub = env.TRIGGER_DO.get(
         env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
       );
-      const staleProfileId = '00000000-0000-4000-8000-000000000031';
+      const currentProfileId = '00000000-0000-4000-8000-000000000031';
       const environmentId = '00000000-0000-4000-8000-000000000032';
 
       await stub.configure(testUserNamespace, triggerId, {
         githubRepo: 'owner/repo',
         mode: 'code',
         model: 'model-1',
-        promptTemplate: 'Stale DO prompt {{body}}',
-        profileId: staleProfileId,
+        promptTemplate: 'Current DO prompt {{body}}',
+        profileId: currentProfileId,
         environmentId,
       });
-      const stored = await stub.getConfig();
-      if (!stored) throw new Error('Expected configured trigger');
 
-      await stub.updateConfig(
-        { isActive: false },
-        {
-          ...stored,
-          profileId: null,
-          environmentId: null,
-          promptTemplate: 'Canonical prompt {{body}}',
-        }
-      );
+      await stub.updateConfig({ isActive: false }, { clearEnvironmentId: environmentId });
 
       expect(await stub.getConfig()).toMatchObject({
         isActive: false,
-        profileId: null,
+        profileId: currentProfileId,
         environmentId: null,
-        promptTemplate: 'Canonical prompt {{body}}',
+        promptTemplate: 'Current DO prompt {{body}}',
       });
       await expectEnvironmentId(stub, null);
+    });
+
+    it('keeps the environment selection when clearEnvironmentId does not match', async () => {
+      const triggerId = 'environment-clear-mismatch';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      const environmentId = '00000000-0000-4000-8000-000000000033';
+      const otherEnvironmentId = '00000000-0000-4000-8000-000000000034';
+
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'Process {{body}}',
+        environmentId,
+      });
+
+      await stub.updateConfig({ isActive: false }, { clearEnvironmentId: otherEnvironmentId });
+
+      await expectEnvironmentId(stub, environmentId);
+    });
+
+    it('reconciles alarms against effective scheduling state on update', async () => {
+      const triggerId = 'alarm-reconcile';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      const environmentId = '00000000-0000-4000-8000-000000000035';
+
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'Run on alarm',
+        activationMode: 'scheduled',
+        cronExpression: '* * * * *',
+        environmentId,
+      });
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+
+      await stub.updateConfig(
+        { promptTemplate: 'Run changed prompt on alarm' },
+        { clearEnvironmentId: environmentId }
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+
+      await stub.updateConfig({ isActive: false });
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
+      expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
+
+      await stub.updateConfig({ isActive: true });
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+      expect((await stub.getConfig())?.nextScheduledAt).not.toBeNull();
     });
 
     it('hydrates a legacy trigger without an environment selection as null', async () => {

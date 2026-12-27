@@ -236,6 +236,11 @@ type UpdateConfigInput = {
   cronTimezone?: string;
 };
 
+type UpdateConfigOptions = {
+  /** Clear this environment selection from the stored DO config when it matches. */
+  clearEnvironmentId?: string;
+};
+
 export class TriggerDO extends DurableObject<Env> {
   private db;
   private readonly pendingEnqueues = new Map<string, Promise<boolean>>();
@@ -574,7 +579,7 @@ export class TriggerDO extends DurableObject<Env> {
    */
   async updateConfig(
     updates: UpdateConfigInput,
-    canonicalBase?: TriggerConfig
+    options?: UpdateConfigOptions
   ): Promise<{ success: boolean }> {
     if ('executionUserId' in updates) {
       throw new Error('Execution user is immutable after creation');
@@ -583,38 +588,10 @@ export class TriggerDO extends DurableObject<Env> {
     if (!storedConfig) {
       return { success: false };
     }
-    if (
-      canonicalBase &&
-      (canonicalBase.triggerId !== storedConfig.triggerId ||
-        canonicalBase.namespace !== storedConfig.namespace)
-    ) {
-      throw new Error('Canonical trigger config does not match the stored trigger');
-    }
-    const existingConfig: TriggerConfig = canonicalBase
-      ? {
-          ...storedConfig,
-          executionUserId: canonicalBase.executionUserId,
-          targetType: canonicalBase.targetType,
-          cloudAgentSessionId: canonicalBase.cloudAgentSessionId,
-          kiloclawInstanceId: canonicalBase.kiloclawInstanceId,
-          githubRepo: canonicalBase.githubRepo,
-          mode: canonicalBase.mode,
-          model: canonicalBase.model,
-          variant: canonicalBase.variant,
-          sandboxAllocation: canonicalBase.sandboxAllocation,
-          environmentId: canonicalBase.environmentId,
-          promptTemplate: canonicalBase.promptTemplate,
-          profileId: canonicalBase.profileId,
-          bodySchema: canonicalBase.bodySchema,
-          autoCommit: canonicalBase.autoCommit,
-          condenseOnComplete: canonicalBase.condenseOnComplete,
-          skipIfRunning: canonicalBase.skipIfRunning,
-          isActive: canonicalBase.isActive,
-          activationMode: canonicalBase.activationMode,
-          cronExpression: canonicalBase.cronExpression,
-          cronTimezone: canonicalBase.cronTimezone,
-        }
-      : storedConfig;
+    const existingConfig: TriggerConfig =
+      options?.clearEnvironmentId && storedConfig.environmentId === options.clearEnvironmentId
+        ? { ...storedConfig, environmentId: null }
+        : storedConfig;
     const updateIssues = validateTriggerUpdateCrossFields(updates, existingConfig);
     if (updateIssues.some(issue => issue.message === skipIfRunningUnsupported)) {
       logger.warn(skipIfRunningUnsupported, {
@@ -698,23 +675,16 @@ export class TriggerDO extends DurableObject<Env> {
         webhook_auth_secret_hash: webhookAuth?.secretHash ?? null,
         cron_expression: updatedConfig.cronExpression ?? null,
         cron_timezone: updatedConfig.cronTimezone ?? 'UTC',
-        ...(canonicalBase
-          ? {
-              target_type: updatedConfig.targetType,
-              cloud_agent_session_id: updatedConfig.cloudAgentSessionId ?? null,
-              kiloclaw_instance_id: updatedConfig.kiloclawInstanceId ?? null,
-              github_repo: updatedConfig.githubRepo ?? null,
-              execution_user_id: updatedConfig.executionUserId ?? null,
-              activation_mode: updatedConfig.activationMode,
-            }
-          : {}),
       })
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();
     invalidateWebhookBodySchemaCache();
 
-    if (updatedConfig.activationMode === 'scheduled') {
-      if (!updatedConfig.isActive) {
+    const wasScheduledActive = storedConfig.activationMode === 'scheduled' && storedConfig.isActive;
+    const isScheduledActive =
+      updatedConfig.activationMode === 'scheduled' && updatedConfig.isActive;
+    if (!isScheduledActive) {
+      if (wasScheduledActive || storedConfig.nextScheduledAt != null) {
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.delete('alarmRetry');
         this.db
@@ -722,23 +692,23 @@ export class TriggerDO extends DurableObject<Env> {
           .set({ next_scheduled_at: null })
           .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
           .run();
-      } else if (
-        updates.isActive === true ||
-        updates.cronExpression !== undefined ||
-        updates.cronTimezone !== undefined
-      ) {
-        // Reactivated or cron expression changed — reschedule from scratch.
-        // Clear the inherited nextScheduledAt first: scheduleNextAlarm() anchors on
-        // a future nextScheduledAt to avoid re-firing an occurrence that was just
-        // handled by alarm(). Here nextScheduledAt still reflects a pending (never
-        // fired) occurrence under the *old* config, so leaving it set would make
-        // scheduleNextAlarm skip past a still-valid, possibly sooner occurrence
-        // under the new cron expression/timezone.
-        updatedConfig.nextScheduledAt = null;
-        await this.ctx.storage.deleteAlarm();
-        await this.ctx.storage.delete('alarmRetry');
-        await this.scheduleNextAlarm(updatedConfig);
       }
+    } else if (
+      !wasScheduledActive ||
+      storedConfig.cronExpression !== updatedConfig.cronExpression ||
+      storedConfig.cronTimezone !== updatedConfig.cronTimezone
+    ) {
+      // Reactivated, scheduled, or cron expression changed — reschedule from scratch.
+      // Clear the inherited nextScheduledAt first: scheduleNextAlarm() anchors on
+      // a future nextScheduledAt to avoid re-firing an occurrence that was just
+      // handled by alarm(). Here nextScheduledAt still reflects a pending (never
+      // fired) occurrence under the *old* config, so leaving it set would make
+      // scheduleNextAlarm skip past a still-valid, possibly sooner occurrence
+      // under the new cron expression/timezone.
+      updatedConfig.nextScheduledAt = null;
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.delete('alarmRetry');
+      await this.scheduleNextAlarm(updatedConfig);
     }
 
     logger.info('Trigger config updated', {

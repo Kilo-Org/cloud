@@ -182,6 +182,51 @@ describe('readTriggerConfig canonical PostgreSQL overlay', () => {
     ).resolves.toEqual({ config: doConfig, canonical: false });
   });
 
+  it('drops a deleted environment selection from both canonical and legacy configs', async () => {
+    const doConfig = makeDoConfig();
+    const canonical = await readTriggerConfigSnapshot(
+      makeStub(doConfig).stub,
+      vi.fn(async () => makePgRow()),
+      vi.fn(async () => false)
+    );
+    expect(canonical).toMatchObject({
+      canonical: true,
+      staleDoEnvironmentId: ENVIRONMENT_ID,
+      config: { environmentId: null },
+    });
+
+    const legacy = await readTriggerConfigSnapshot(
+      makeStub(doConfig).stub,
+      vi.fn(async () => makePgRow({ prompt_template: null })),
+      vi.fn(async () => false)
+    );
+    expect(legacy).toMatchObject({
+      canonical: false,
+      staleDoEnvironmentId: ENVIRONMENT_ID,
+      config: { environmentId: null },
+    });
+  });
+
+  it('keeps the stored environment selection when its existence check fails', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const doConfig = makeDoConfig();
+      const snapshot = await readTriggerConfigSnapshot(
+        makeStub(doConfig).stub,
+        vi.fn(async () => makePgRow({ prompt_template: null })),
+        vi.fn(async () => {
+          throw new Error('database temporarily unavailable');
+        })
+      );
+
+      expect(snapshot.config?.environmentId).toBe(ENVIRONMENT_ID);
+      expect(snapshot.staleDoEnvironmentId).toBeUndefined();
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('returns null without reading PostgreSQL when the trigger DO is missing', async () => {
     const { stub, getConfig } = makeStub(null);
     const source = vi.fn(async () => makePgRow());

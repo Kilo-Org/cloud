@@ -1,5 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_environments,
   cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
@@ -247,6 +248,18 @@ export async function findWebhookTriggerConfig(
     .limit(1);
 
   return rows[0] ?? null;
+}
+
+/** Whether a trigger's selected environment still exists. */
+export async function environmentExists(db: WorkerDb, environmentId: string): Promise<boolean> {
+  if (!UUID_PATTERN.test(environmentId)) return false;
+  const rows = await db
+    .select({ id: cloud_agent_environments.id })
+    .from(cloud_agent_environments)
+    .where(eq(cloud_agent_environments.id, environmentId))
+    .limit(1);
+
+  return rows.length > 0;
 }
 
 export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<BotUserForToken> {

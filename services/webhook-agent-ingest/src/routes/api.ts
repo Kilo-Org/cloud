@@ -18,7 +18,7 @@ import {
   validateTriggerUpdateCrossFields,
 } from '../util/trigger-config';
 import { buildTriggerDOKey, getTriggerDOStub } from '../util/trigger-do';
-import { findWebhookTriggerConfig, getWorkerDb } from '../db/queries';
+import { environmentExists, findWebhookTriggerConfig, getWorkerDb } from '../db/queries';
 
 export { TriggerConfigInput, TriggerConfigUpdateInput };
 
@@ -305,13 +305,12 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
 
   try {
     const stub = getTriggerDOStub(c.env, doKey);
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
     const config = toTriggerConfigResponse(
-      await readTriggerConfig(stub, () =>
-        findWebhookTriggerConfig(
-          getWorkerDb(c.env.HYPERDRIVE.connectionString),
-          namespace,
-          triggerId
-        )
+      await readTriggerConfig(
+        stub,
+        () => findWebhookTriggerConfig(db, namespace, triggerId),
+        environmentId => environmentExists(db, environmentId)
       )
     );
 
@@ -379,9 +378,13 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
 
   try {
     const stub = getTriggerDOStub(c.env, doKey);
-    const { config: existingConfig, canonical } = await readTriggerConfigSnapshot(stub, () =>
-      findWebhookTriggerConfig(getWorkerDb(c.env.HYPERDRIVE.connectionString), namespace, triggerId)
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const snapshot = await readTriggerConfigSnapshot(
+      stub,
+      () => findWebhookTriggerConfig(db, namespace, triggerId),
+      environmentId => environmentExists(db, environmentId)
     );
+    const existingConfig = snapshot.config;
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -398,10 +401,11 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       return c.json(resError(formatTriggerConfigIssues(updateIssues)), 400);
     }
 
-    // When canonical PostgreSQL is authoritative, apply the update on top of it
-    // and converge the DO copy so the response cannot return stale DO fields.
-    const result = canonical
-      ? await stub.updateConfig(updates, existingConfig)
+    // Apply updates to the DO's current state so a stale PostgreSQL snapshot
+    // never overwrites newer trigger fields. A deleted environment selection is
+    // still cleared from the DO so it cannot be projected back later.
+    const result = snapshot.staleDoEnvironmentId
+      ? await stub.updateConfig(updates, { clearEnvironmentId: snapshot.staleDoEnvironmentId })
       : await stub.updateConfig(updates);
 
     if (!result.success) {

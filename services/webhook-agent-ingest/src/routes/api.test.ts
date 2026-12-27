@@ -15,7 +15,11 @@ import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocatio
 const mockFindWebhookTriggerConfig = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<Record<string, unknown> | null>>(async () => null)
 );
+const mockEnvironmentExists = vi.hoisted(() =>
+  vi.fn<(environmentId: string) => Promise<boolean>>(async () => true)
+);
 vi.mock('../db/queries', () => ({
+  environmentExists: (_db: unknown, environmentId: string) => mockEnvironmentExists(environmentId),
   findWebhookTriggerConfig: (db: unknown, namespace: string, triggerId: string) =>
     mockFindWebhookTriggerConfig(db, namespace, triggerId),
   getWorkerDb: () => ({}),
@@ -190,6 +194,7 @@ type StoredConfig = {
   targetType: 'cloud_agent' | 'kiloclaw_chat' | 'cloud_agent_chat';
   activationMode: string;
   sandboxAllocation?: SandboxAllocation;
+  environmentId?: string | null;
   isActive?: boolean;
   executionUserId?: string | null;
   promptTemplate?: string;
@@ -242,12 +247,16 @@ function createRouteHarness(
   const deleteTrigger = vi.fn(async () => ({ success: true }));
   const updateConfig = vi.fn(
     async (
-      updates: { sandboxAllocation?: SandboxAllocation | null; isActive?: boolean },
-      baseConfig?: StoredConfig
+      updates: {
+        sandboxAllocation?: SandboxAllocation | null;
+        environmentId?: string | null;
+        isActive?: boolean;
+      },
+      options?: { clearEnvironmentId?: string }
     ) => {
       if (config) {
-        if (baseConfig) {
-          Object.assign(config, baseConfig);
+        if (options?.clearEnvironmentId && config.environmentId === options.clearEnvironmentId) {
+          config.environmentId = null;
         }
         if (updates.sandboxAllocation !== undefined) {
           if (updates.sandboxAllocation === null) {
@@ -255,6 +264,9 @@ function createRouteHarness(
           } else {
             config.sandboxAllocation = updates.sandboxAllocation;
           }
+        }
+        if (updates.environmentId !== undefined) {
+          config.environmentId = updates.environmentId;
         }
         if (updates.isActive !== undefined) {
           config.isActive = updates.isActive;
@@ -814,8 +826,8 @@ describe('trigger configuration response enrichment', () => {
     vi.clearAllMocks();
   });
 
-  it('applies an update on top of canonical PostgreSQL config and converges the DO response', async () => {
-    const staleProfileId = '00000000-0000-4000-8000-000000000021';
+  it('applies updates to the current DO state without reverting newer fields from a stale snapshot', async () => {
+    const newerProfileId = '00000000-0000-4000-8000-000000000021';
     const harness = createRouteHarness({
       ...existingConfig('cloud_agent'),
       triggerId: TRIGGER_ID,
@@ -823,8 +835,8 @@ describe('trigger configuration response enrichment', () => {
       userId: 'user-1',
       orgId: null,
       createdAt: '2026-01-01T00:00:00.000Z',
-      promptTemplate: 'Stale DO prompt {{body}}',
-      profileId: staleProfileId,
+      promptTemplate: 'Newer DO prompt {{body}}',
+      profileId: newerProfileId,
       webhookAuthHeader: 'x-secret',
       webhookAuthSecretHash: 'hash',
     });
@@ -847,7 +859,7 @@ describe('trigger configuration response enrichment', () => {
       variant: null,
       sandbox_allocation: null,
       environment_id: null,
-      prompt_template: 'Canonical prompt {{body}}',
+      prompt_template: 'Stale canonical prompt {{body}}',
       body_schema: null,
       auto_commit: null,
       condense_on_complete: null,
@@ -857,19 +869,57 @@ describe('trigger configuration response enrichment', () => {
     const response = await requestTrigger(harness.env, 'PUT', { isActive: false });
 
     expect(response.status).toBe(200);
-    expect(harness.updateConfig).toHaveBeenCalledWith(
-      { isActive: false },
-      expect.objectContaining({
-        profileId: null,
-        promptTemplate: 'Canonical prompt {{body}}',
-      })
-    );
+    expect(harness.updateConfig).toHaveBeenCalledWith({ isActive: false });
     const body = (await response.json()) as { data: Record<string, unknown> };
     expect(body.data).toMatchObject({
-      profileId: null,
-      promptTemplate: 'Canonical prompt {{body}}',
+      profileId: newerProfileId,
+      promptTemplate: 'Newer DO prompt {{body}}',
       isActive: false,
     });
+  });
+
+  it('clears a deleted legacy environment selection from the DO on update', async () => {
+    const deletedEnvironmentId = '00000000-0000-4000-8000-000000000022';
+    const harness = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      environmentId: deletedEnvironmentId,
+    });
+    mockFindWebhookTriggerConfig.mockResolvedValueOnce({
+      trigger_id: TRIGGER_ID,
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      execution_user_id: null,
+      mode: 'code',
+      model: 'model-1',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: null,
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+    });
+    mockEnvironmentExists.mockResolvedValueOnce(false);
+
+    const response = await requestTrigger(harness.env, 'PUT', { isActive: false });
+
+    expect(response.status).toBe(200);
+    expect(harness.updateConfig).toHaveBeenCalledWith(
+      { isActive: false },
+      { clearEnvironmentId: deletedEnvironmentId }
+    );
+    const body = (await response.json()) as { data: Record<string, unknown> };
+    expect(body.data.environmentId).toBeNull();
   });
 
   it.each(['POST', 'PUT'] as const)(

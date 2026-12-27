@@ -11,6 +11,8 @@ export const UTS_RUNTIME_HANDLE_VERIFY_PATH = '/internal/runtime-handles/verify'
 export const UTS_RUNTIME_HANDLE_ISSUE_SCOPE = STS_UTS_RUNTIME_HANDLE_ISSUE.scope;
 export const UTS_RUNTIME_HANDLE_VERIFY_SCOPE = STS_UTS_RUNTIME_HANDLE_VERIFY.scope;
 export const UTS_RUNTIME_HANDLE_AUDIENCE = RUNTIME_CREDENTIAL_PROXY_AUDIENCE;
+export const UTS_RUNTIME_HANDLE_TYP = 'uts-runtime-handle';
+export const UTS_RUNTIME_HANDLE_ALG = 'UTS-opaque';
 
 const Id = z.string().min(1).max(256);
 const Epoch = z.number().int().positive();

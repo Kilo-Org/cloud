@@ -6,6 +6,8 @@ import {
   RuntimeHandleClaimsSchema,
   RuntimeHandleControlFenceSchema,
   runtimeHandleClaimsMatchControlFence,
+  UTS_RUNTIME_HANDLE_ALG,
+  UTS_RUNTIME_HANDLE_TYP,
   UTS_RUNTIME_HANDLE_VERIFY_PATH,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
@@ -339,7 +341,7 @@ export function isUtsRuntimeHandle(value: string): boolean {
   if (typeof value !== 'string' || value.length > 4096) return false;
   try {
     const { typ, alg } = decodeProtectedHeader(value);
-    return typ === 'uts-runtime-handle' && alg === 'UTS-opaque';
+    return typ === UTS_RUNTIME_HANDLE_TYP && alg === UTS_RUNTIME_HANDLE_ALG;
   } catch {
     return false;
   }

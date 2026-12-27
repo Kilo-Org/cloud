@@ -144,6 +144,39 @@ export function reconcileVoiceInputLanguageTag(
   return pickSupportedVoiceInputLanguageTag([storedTag], optionTags);
 }
 
+export type VoiceInputLanguageOptions =
+  | { status: 'loading' }
+  | { status: 'unavailable' }
+  | { status: 'ready'; tags: readonly string[] };
+
+export type VoiceInputLanguageSelection =
+  | { status: 'loading' }
+  | { status: 'automatic' }
+  | { status: 'language'; tag: string };
+
+/**
+ * The one active-mode selection resolver shared by the settings row, the
+ * picker, and session start. A ready list reconciles the stored tag onto the
+ * options (or selects Automatic when none shares its language); a still-loading
+ * list reports loading for an explicit choice so no stale raw tag is shown; a
+ * failed or empty list treats the probe as no evidence against an explicit
+ * choice, keeping it named as stored, matching session start. An automatic
+ * stored choice is always Automatic.
+ */
+export function resolveVoiceInputLanguageSelection(
+  storedTag: string | null,
+  options: VoiceInputLanguageOptions
+): VoiceInputLanguageSelection {
+  if (options.status === 'loading') {
+    return storedTag === null ? { status: 'automatic' } : { status: 'loading' };
+  }
+  if (options.status === 'unavailable') {
+    return storedTag === null ? { status: 'automatic' } : { status: 'language', tag: storedTag };
+  }
+  const tag = reconcileVoiceInputLanguageTag(storedTag, options.tags);
+  return tag === null ? { status: 'automatic' } : { status: 'language', tag };
+}
+
 let cachedVoiceRecognitionLocales: {
   locales: readonly string[];
   installedLocales: readonly string[];
@@ -232,7 +265,11 @@ export async function resolveVoiceInputSessionLanguageTag(
   appLanguage: string
 ): Promise<string> {
   if (engine === 'gateway') {
-    return reconcileVoiceInputLanguageTag(storedTag, SUPPORTED_LANGUAGES) ?? appLanguage;
+    const selection = resolveVoiceInputLanguageSelection(storedTag, {
+      status: 'ready',
+      tags: SUPPORTED_LANGUAGES,
+    });
+    return selection.status === 'language' ? selection.tag : appLanguage;
   }
 
   if (storedTag === null) {
@@ -240,12 +277,15 @@ export async function resolveVoiceInputSessionLanguageTag(
   }
 
   const deviceLocales = await getVoiceRecognitionLocales();
-  if (deviceLocales === null || deviceLocales.locales.length === 0) {
-    return storedTag;
-  }
-
-  const reconciled = reconcileVoiceInputLanguageTag(storedTag, deviceLocales.locales);
-  return reconciled ?? resolveVoiceInputStartLanguageTag(appLanguage);
+  const selection = resolveVoiceInputLanguageSelection(
+    storedTag,
+    deviceLocales === null || deviceLocales.locales.length === 0
+      ? { status: 'unavailable' }
+      : { status: 'ready', tags: deviceLocales.locales }
+  );
+  return selection.status === 'language'
+    ? selection.tag
+    : resolveVoiceInputStartLanguageTag(appLanguage);
 }
 
 /**

@@ -112,6 +112,49 @@ function tokenResponse(
   });
 }
 
+function dpopTokenResponse(grantId: string): Response {
+  const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => ({
+    access_token: accessToken('development', grantId, tokenScope),
+    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+    expires_in: 600,
+    scope: tokenScope,
+    token_type: 'DPoP' as const,
+  }));
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
+  return Response.json({
+    access_token: first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    refresh_token: canonical,
+    refresh_token_expires_in: 3600,
+    scope: first.scope,
+    token_type: 'DPoP',
+  });
+}
+
+function dpopFetcher(requests: Request[], grantId: string): typeof fetch {
+  return (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(request);
+    switch (new URL(request.url).pathname) {
+      case '/token': {
+        return Promise.resolve(dpopTokenResponse(grantId));
+      }
+      case '/api/profile': {
+        return Promise.resolve(
+          Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+        );
+      }
+      default: {
+        return Promise.reject(new Error('Unexpected request'));
+      }
+    }
+  };
+}
+
 function installNetwork(revokeStatus = 200) {
   const arrived = Promise.withResolvers<void>();
   const response = Promise.withResolvers<Response>();
@@ -153,6 +196,33 @@ function refreshFetcher(urls: string[], grantId: string): typeof fetch {
       Response.json({ user: { email: 'synthetic@example.test', id: subject } })
     );
   };
+}
+
+const dpopProfileClaimsSchema = z.object({
+  ath: z.string(),
+  htm: z.string(),
+  htu: z.string(),
+});
+
+async function expectDpopProfileRequest(requests: Request[]): Promise<void> {
+  const profile = requests.find(request => new URL(request.url).pathname === '/api/profile');
+  if (profile === undefined) {
+    throw new Error('expected a profile request');
+  }
+  const authorization = profile.headers.get('Authorization') ?? '';
+  expect(authorization.startsWith('DPoP ')).toBe(true);
+  const token = authorization.slice('DPoP '.length);
+  const proof = profile.headers.get('DPoP') ?? '';
+  const [, encodedClaims = ''] = proof.split('.');
+  const claims = dpopProfileClaimsSchema.parse(
+    JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'))
+  );
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  expect(claims).toStrictEqual({
+    ath: encodeBase64Url(new Uint8Array(digest)),
+    htm: 'GET',
+    htu: `${dev.apiBaseUrl}/api/profile`,
+  });
 }
 
 function expectSignedIn(status: UtsSessionStatus, email: string): void {
@@ -490,6 +560,28 @@ describe('extension account session commitment', () => {
     );
     expect(store.readSession.mock.calls).toStrictEqual([['development'], ['development']]);
     expect(urls).toStrictEqual([`${dev.issuer}/token`, `${dev.resource}/api/profile`]);
+  });
+
+  it('sends a DPoP proof with the ath claim on profile reads for DPoP tokens', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    const requests: Request[] = [];
+    vi.stubGlobal('fetch', dpopFetcher(requests, grantId));
+    expectSignedIn(
+      await signInUts(dev, identity, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    await expectDpopProfileRequest(requests);
+    expect(requests.map(request => new URL(request.url).pathname)).toContain('/api/profile');
+
+    const secondRequests: Request[] = [];
+    vi.stubGlobal('fetch', dpopFetcher(secondRequests, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    await expectDpopProfileRequest(secondRequests);
+    expect(secondRequests.map(request => new URL(request.url).pathname)).toContain('/api/profile');
   });
 
   it('serves the profile read the sign-in minted', async context => {

@@ -51,8 +51,8 @@
     "docs/kfactory-examples/**",
     "docs/kfactory-skills/**",
     "packages/usage-contracts/routing-metadata.md",
-    ".github/workflows/ci.yml",
-    "patches/**"
+    "patches/**",
+    ".github/workflows/ci.yml"
   ],
   "cloud_agent_next": ["services/cloud-agent-next/**", ".github/workflows/ci.yml"],
   "ai_gateway": [

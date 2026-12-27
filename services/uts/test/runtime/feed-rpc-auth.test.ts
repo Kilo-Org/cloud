@@ -10,7 +10,11 @@ import {
 } from '@kilocode/uts-contracts';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { doRpcSecretSource, invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
+import {
+  doRpcSecretSource,
+  invalidateDoRpcAuthCache,
+  verifyDoRpcAuth,
+} from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
 import { FEED_RPC_ADMISSION_POLICY_REVISION, planFeedRpcAdmission } from '../../src/feed-rpc-auth';
 import {
@@ -522,6 +526,112 @@ describe('UTS feed RPC caller admission', () => {
       })
     );
     await waitOnExecutionContext(ctx);
+  });
+
+  it.each(['list', 'lists'] as const)(
+    'forwards the computed deadlineAt to the feed object %s call',
+    async method => {
+      vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      const ctx = callerContext();
+      const presented = await proof({ entrypoint: 'FeedReads', method }, CURRENT, NOW);
+      const calls: unknown[][] = [];
+      const answer =
+        method === 'list'
+          ? { status: 'not_found' as const }
+          : { status: 'ok' as const, lists: [{ status: 'not_found' as const }] };
+      const namespace = new Proxy(env.UTS_FEED_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+            const stub = target.getByName(name, options);
+            return new Proxy(stub, {
+              get(inner, member) {
+                if (member !== method) return Reflect.get(inner, member);
+                return async (...args: unknown[]) => {
+                  calls.push(args);
+                  return answer;
+                };
+              },
+            });
+          };
+        },
+      });
+      const reads = new FeedReads(ctx, { ...configuredEnv, UTS_FEED_DO: namespace });
+      if (method === 'list') {
+        expect(await reads.list(0, hash, presented)).toEqual(answer);
+      } else {
+        expect(await reads.lists(0, [hash], presented)).toEqual(answer);
+      }
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.[0]).toEqual(method === 'list' ? hash : [hash]);
+      expect(calls[0]?.[1]).toMatch(/^v2\.[A-Za-z0-9_-]{64}$/);
+      expect(calls[0]?.[2]).toBe(NOW + FEED_OBJECT_CALL_DEADLINE_MS);
+      await waitOnExecutionContext(ctx);
+    }
+  );
+
+  it('caps a DO RPC verification bundle read at the caller deadline', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const target = {
+      class: 'UtsFeedDO',
+      method: 'list',
+      object: 'development:none:feed:0',
+    };
+    const pending: BundleBinding = {
+      getBundle: vi.fn<BundleBinding['getBundle']>(() => new Promise<never>(() => undefined)),
+    };
+    let settled = false;
+    try {
+      const verification = verifyDoRpcAuth(
+        { ...env, STS: pending },
+        config,
+        undefined,
+        target,
+        `v2.${'A'.repeat(64)}`,
+        NOW,
+        { deadlineAt: NOW + 60 }
+      ).then(result => {
+        settled = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(59);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(verification).resolves.toEqual({ mode: 'unavailable' });
+      expect(pending.getBundle).toHaveBeenCalled();
+    } finally {
+      await vi.advanceTimersByTimeAsync(500);
+      vi.useRealTimers();
+      error.mockRestore();
+    }
+  });
+
+  it('fails closed as unavailable without reading keys when the deadline has passed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
+      status: 'ok' as const,
+      workload: 'uts',
+      environment: 'development',
+      etag: '"fixture"',
+      stale: false,
+      fetchedAt: new Date(NOW).toISOString(),
+      secrets: {},
+      missing: [],
+    }));
+    await expect(
+      verifyDoRpcAuth(
+        { ...env, STS: { getBundle } },
+        config,
+        undefined,
+        { class: 'UtsFeedDO', method: 'list', object: 'development:none:feed:0' },
+        `v2.${'A'.repeat(64)}`,
+        NOW,
+        { deadlineAt: NOW - 1 }
+      )
+    ).resolves.toEqual({ mode: 'unavailable' });
+    expect(getBundle).not.toHaveBeenCalled();
   });
 
   describe('feed read call budgets', () => {

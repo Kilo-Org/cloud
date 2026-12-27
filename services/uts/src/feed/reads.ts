@@ -337,7 +337,7 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsListSchema,
       'uts.feed_reads.list',
       'list',
-      (stub, doAuth) => stub.list(listHash, doAuth),
+      (stub, doAuth, deadlineAt) => stub.list(listHash, doAuth, deadlineAt),
       auth
     );
   }
@@ -352,7 +352,7 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsListsSchema,
       'uts.feed_reads.list',
       'lists',
-      (stub, doAuth) => stub.lists(listHashes, doAuth),
+      (stub, doAuth, deadlineAt) => stub.lists(listHashes, doAuth, deadlineAt),
       auth
     );
   }

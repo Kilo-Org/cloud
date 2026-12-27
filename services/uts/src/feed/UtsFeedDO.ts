@@ -245,12 +245,18 @@ export class UtsFeedDO extends DurableObject<Env> {
    */
   async #checkAuth(
     method: string,
-    auth?: string
+    auth?: string,
+    deadlineAt?: number
   ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
     const phase = await this.#ensureLoaded();
     if (phase.status === 'unloaded') return { mode: 'unavailable' };
     if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
     const startedAt = Date.now();
+    const boundedDeadlineAt =
+      deadlineAt !== undefined && Number.isFinite(deadlineAt) ? deadlineAt : undefined;
+    if (boundedDeadlineAt !== undefined && boundedDeadlineAt <= startedAt) {
+      return { mode: 'unavailable' };
+    }
     const cacheKey = typeof auth === 'string' ? JSON.stringify([method, auth]) : null;
     if (cacheKey !== null && this.#verifiedTokens.has(cacheKey, startedAt)) {
       return { mode: 'verified' };
@@ -262,7 +268,8 @@ export class UtsFeedDO extends DurableObject<Env> {
       this.ctx,
       { class: UTS_FEED_DO_CLASS, method, object: feedRpcIdentity(this.#config, phase.feed) },
       auth,
-      startedAt
+      startedAt,
+      boundedDeadlineAt === undefined ? undefined : { deadlineAt: boundedDeadlineAt }
     );
     if (
       result.mode === 'verified' &&
@@ -295,7 +302,7 @@ export class UtsFeedDO extends DurableObject<Env> {
    */
   async head(options?: FeedObjectHeadOptions, auth?: string): Promise<FeedReadsHead> {
     const startedAt = Date.now();
-    const gate = await this.#checkAuth('head', auth);
+    const gate = await this.#checkAuth('head', auth, options?.deadlineAt);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
     if (gate.mode === 'refused') return { status: 'refused' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
@@ -332,8 +339,8 @@ export class UtsFeedDO extends DurableObject<Env> {
       : base;
   }
 
-  async list(listHash: unknown, auth?: string): Promise<FeedReadsList> {
-    const gate = await this.#checkAuth('list', auth);
+  async list(listHash: unknown, auth?: string, deadlineAt?: number): Promise<FeedReadsList> {
+    const gate = await this.#checkAuth('list', auth, deadlineAt);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
     if (gate.mode === 'refused') return { status: 'refused' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
@@ -347,8 +354,8 @@ export class UtsFeedDO extends DurableObject<Env> {
    * sharded refresh reads all its changed shard lists with one object call instead of one per
    * hash. Each list is the same in-memory ledger lookup `list` serves.
    */
-  async lists(listHashes: unknown, auth?: string): Promise<FeedReadsLists> {
-    const gate = await this.#checkAuth('lists', auth);
+  async lists(listHashes: unknown, auth?: string, deadlineAt?: number): Promise<FeedReadsLists> {
+    const gate = await this.#checkAuth('lists', auth, deadlineAt);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
     if (gate.mode === 'refused') return { status: 'refused' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };

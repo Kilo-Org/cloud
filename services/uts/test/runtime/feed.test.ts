@@ -544,6 +544,19 @@ describe('FeedReads entrypoint', () => {
     });
   });
 
+  it('fails closed without RPC auth verification when a read deadline has passed', async () => {
+    const stub = feedStub(0);
+    const expired = Date.now() - 1;
+    expect(await stub.head({ deadlineAt: expired })).toEqual({ status: 'unavailable' });
+    expect(await stub.list('A'.repeat(43), undefined, expired)).toEqual({
+      status: 'unavailable',
+    });
+    expect(await stub.lists(['A'.repeat(43)], undefined, expired)).toEqual({
+      status: 'unavailable',
+    });
+    expect(feedAuth.verifyCalls).toBe(0);
+  });
+
   it('refuses every other caller without a call to a feed object', async () => {
     expect(await env.OTHER_READS.head(0)).toEqual({ status: 'refused' });
     expect(await env.OTHER_READS.list(0, 'A'.repeat(43))).toEqual({ status: 'refused' });

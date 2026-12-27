@@ -164,6 +164,11 @@ export type DoRpcMintOptions = {
   bundleTimeoutMs?: number;
 };
 
+/** One verify's options: the absolute caller deadline for its bundle reads. */
+export type DoRpcVerifyOptions = {
+  deadlineAt?: number;
+};
+
 /** One bundle key value: genuinely absent, malformed-but-present, or usable. */
 function keyValue(
   name: string,
@@ -427,14 +432,25 @@ export async function verifyDoRpcAuth(
   ctx: SecretsExecutionContext | undefined,
   target: DoRpcTarget,
   auth: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options: DoRpcVerifyOptions = {}
 ): Promise<DoRpcAuthResult> {
   if (auth === undefined) {
     const result: DoRpcAuthResult = { mode: 'refused' };
     logAuth(target, result);
     return result;
   }
-  let keys = await readRpcKeysSafe(env, config, ctx);
+  const deadlineAt =
+    options.deadlineAt !== undefined && Number.isFinite(options.deadlineAt)
+      ? options.deadlineAt
+      : undefined;
+  const readKeys = async (): Promise<RpcKeys> => {
+    if (deadlineAt === undefined) return readRpcKeysSafe(env, config, ctx);
+    const remainingMs = Math.min(KEYS_READ_TIMEOUT_MS, deadlineAt - Date.now());
+    if (remainingMs <= 0) return { status: 'unavailable' };
+    return readRpcKeysSafe(env, config, ctx, remainingMs);
+  };
+  let keys = await readKeys();
   if (keys.status === 'unavailable' || keys.status === 'misconfigured') {
     const result: DoRpcAuthResult = { mode: 'unavailable' };
     logAuth(target, result);
@@ -447,7 +463,7 @@ export async function verifyDoRpcAuth(
     // Presented token, no key in this isolate's cached bundle yet. The secrets client exposes
     // no force-refresh (its reads join any in-flight revalidation and wait past the cache
     // life), so one fresh re-read is the strongest check it supports before deciding.
-    keys = await readRpcKeysSafe(env, config, ctx);
+    keys = await readKeys();
     if (keys.status === 'unavailable' || keys.status === 'misconfigured') {
       const result: DoRpcAuthResult = { mode: 'unavailable' };
       logAuth(target, result);
@@ -472,7 +488,12 @@ export async function verifyDoRpcAuth(
     // One fresh re-read before refusing: during a key rotation this isolate may still hold the
     // pre-rotation bundle while the caller already mints under the new primary. Only a changed
     // candidate set earns a second verification; an unchanged set refuses at once.
-    const fresh = await readRpcKeysSafe(env, config, ctx);
+    const fresh = await readKeys();
+    if (fresh.status === 'unavailable' && deadlineAt !== undefined) {
+      const result: DoRpcAuthResult = { mode: 'unavailable' };
+      logAuth(target, result);
+      return result;
+    }
     if (fresh.status === 'read') {
       const freshCandidates = [fresh.primary, fresh.previous].filter(
         (value): value is string => value !== undefined && !candidates.includes(value)

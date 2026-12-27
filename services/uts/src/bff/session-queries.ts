@@ -1,4 +1,4 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { type AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
@@ -35,6 +35,15 @@ export const browserSessionTouchInterval = sql`make_interval(secs => ${BROWSER_S
 export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
 /** The staff-mint step-up window, in SQL. */
 export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
+
+/**
+ * Whether a browser-session handle carries a fresh passkey proof: the handle authenticated with
+ * the `passkey` method within the staff-mint step-up window. Null columns evaluate to false.
+ */
+export function freshPasskeySql(handleAmr: SQLWrapper, handleAuthTime: SQLWrapper): SQL<boolean> {
+  return sql<boolean>`(((${handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE
+    AND (${handleAuthTime} > now() - ${staffStepUpInterval}) IS TRUE))`;
+}
 
 /**
  * The gate step-up one session accepts: completed within the shared Tier B re-authentication
@@ -182,8 +191,7 @@ const sessionStateColumnsSql = sql`
   ${browserAccountHeldSql} AS account_held,
   now()::text AS at,
   ((bs.last_seen_at < now() - ${browserSessionTouchInterval}) IS TRUE) AS needs_touch,
-  (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
-    AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
+  ${freshPasskeySql(sql`bs.handle_amr`, sql`bs.handle_auth_time`)} AS fresh_passkey
 `;
 
 export type AssertionUse = { jkt: Uint8Array; jti: string; expiresAt: Date };

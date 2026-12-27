@@ -564,6 +564,50 @@ describe('foldSessionLiveSummary', () => {
     expect(idle.changes).toEqual({ files: 1, added: 1, removed: 0 });
   });
 
+  it.each(['busy', 'working', 'running'])(
+    'applies a %s transition by clearing only the failure',
+    status => {
+      const active = {
+        step: { verb: 'editing' as const, target: 'a.ts' },
+        plan: { done: 1, total: 2, current: 'b' },
+        changes: { files: 1, added: 1, removed: 0 },
+        failure: { kind: 'provider' as const },
+      };
+      expect(applySessionLiveSummaryStatus(active, status)).toEqual({
+        ...active,
+        failure: null,
+      });
+    }
+  );
+
+  it.each(['idle', 'failed'])(
+    'applies a %s transition by clearing only the step and plan',
+    status => {
+      const active = {
+        step: { verb: 'editing' as const, target: 'a.ts' },
+        plan: { done: 1, total: 2, current: 'b' },
+        changes: { files: 1, added: 1, removed: 0 },
+        failure: { kind: 'tool' as const },
+      };
+      const next = applySessionLiveSummaryStatus(active, status);
+      expect(next.step).toBeNull();
+      expect(next.plan).toBeNull();
+      expect(next.changes).toEqual(active.changes);
+      expect(next.failure).toEqual(active.failure);
+    }
+  );
+
+  it('leaves the summary unchanged for an unclassified status', () => {
+    const active = {
+      step: { verb: 'editing' as const, target: 'a.ts' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 1, added: 1, removed: 0 },
+      failure: { kind: 'tool' as const },
+    };
+    expect(applySessionLiveSummaryStatus(active, 'question')).toBe(active);
+    expect(applySessionLiveSummaryStatus(active, null)).toBe(active);
+  });
+
   it('reports a visible change only when a drawn field moves', () => {
     const base = {
       ...EMPTY_SESSION_LIVE_SUMMARY_STATE,

@@ -3,6 +3,7 @@ import { NEEDS_INPUT_ATTENTION_KINDS } from '@kilocode/notifications';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
+  sessionLiveSummaryChanged,
   sessionLiveSummarySchema,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
@@ -411,11 +412,11 @@ export async function applyMetadataChanges(
     // publication has a stale status, so it cannot replace a newer summary. An unchanged summary
     // is not rewritten.
     const liveSummary = cloudAgentProjection?.liveSummary;
+    const storedLiveSummary = sessionLiveSummarySchema.safeParse(currentRow.liveSummary);
     if (
       liveSummary !== undefined &&
       !staleStatus &&
-      JSON.stringify(sessionLiveSummarySchema.safeParse(currentRow.liveSummary).data ?? null) !==
-        JSON.stringify(liveSummary)
+      (!storedLiveSummary.success || sessionLiveSummaryChanged(storedLiveSummary.data, liveSummary))
     ) {
       updates.live_summary = liveSummary;
       liveSummaryWriteApplied = true;

@@ -127,6 +127,83 @@ export const sessionLiveSummarySchema = z.object({
 
 export type SessionLiveSummary = z.infer<typeof sessionLiveSummarySchema>;
 
+/** The running value before any item arrived: nothing known yet. */
+export const EMPTY_SESSION_LIVE_SUMMARY_STATE: SessionLiveSummary = {
+  step: null,
+  plan: null,
+  changes: null,
+  failure: null,
+};
+
+/** Whether the status reports an active turn: busy, working, or running. */
+export function isSessionLiveSummaryBusyStatus(status: string | null): boolean {
+  return status === 'busy' || status === 'working' || status === 'running';
+}
+
+/** Whether the status ends a turn: idle or failed. */
+export function isSessionLiveSummaryTerminalStatus(status: string | null): boolean {
+  return status === 'idle' || status === 'failed';
+}
+
+/** Whether the two running values differ in a field the session card draws. */
+export function sessionLiveSummaryChanged(
+  previous: SessionLiveSummary,
+  next: SessionLiveSummary
+): boolean {
+  if (previous.step !== next.step) {
+    const a = previous.step;
+    const b = next.step;
+    if (a === null || b === null || a.verb !== b.verb || a.target !== b.target) return true;
+  }
+  if (previous.plan !== next.plan) {
+    const a = previous.plan;
+    const b = next.plan;
+    if (
+      a === null ||
+      b === null ||
+      a.done !== b.done ||
+      a.total !== b.total ||
+      a.current !== b.current
+    ) {
+      return true;
+    }
+  }
+  if (previous.changes !== next.changes) {
+    const a = previous.changes;
+    const b = next.changes;
+    if (
+      a === null ||
+      b === null ||
+      a.files !== b.files ||
+      a.added !== b.added ||
+      a.removed !== b.removed
+    ) {
+      return true;
+    }
+  }
+  if (previous.failure !== next.failure) {
+    const a = previous.failure;
+    const b = next.failure;
+    if (a === null || b === null || a.kind !== b.kind) return true;
+  }
+  return false;
+}
+
+/**
+ * Apply the status transition after a batch. A new turn (busy) clears the
+ * finished-turn failure; a terminal status (idle or failed) clears the live
+ * step and plan while preserving the failure and changes. Any other status
+ * leaves the summary unchanged.
+ */
+export function applySessionLiveSummaryStatus(
+  state: SessionLiveSummary,
+  status: string | null
+): SessionLiveSummary {
+  if (isSessionLiveSummaryBusyStatus(status)) return { ...state, failure: null };
+  if (isSessionLiveSummaryTerminalStatus(status)) return { ...state, step: null, plan: null };
+  return state;
+}
+
 /**
  * Whether the code point is a layout format control: a code point with no glyph
  * of its own that does not shape adjacent characters either (directional marks

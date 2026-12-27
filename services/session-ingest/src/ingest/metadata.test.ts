@@ -189,6 +189,8 @@ type ApplyMetadataDbOptions = {
   parentUpdateMissed?: boolean;
   /** Title stored on the row before applyMetadataChanges runs. Defaults to the creation placeholder (NULL). */
   initialTitle?: string | null;
+  /** Live summary stored on the row before applyMetadataChanges runs. Defaults to NULL. */
+  initialLiveSummary?: unknown;
   /** git_url stored on the row before applyMetadataChanges runs. Defaults to NULL. */
   initialGitUrl?: string | null;
   initialOrganizationId?: string | null;
@@ -246,6 +248,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
       gitUrl: options.initialGitUrl ?? null,
       organizationId: options.initialOrganizationId ?? null,
       worktreeId: options.cloudAgentWorktreeId ?? null,
+      liveSummary: options.initialLiveSummary ?? null,
     };
   }
 
@@ -761,6 +764,74 @@ describe('applyMetadataChanges', () => {
       expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     }
   );
+
+  it('writes a live summary when the stored value is absent or invalid', async () => {
+    const liveSummary = {
+      step: { verb: 'editing' as const, target: 'a.ts' },
+      plan: null,
+      changes: null,
+      failure: null,
+    };
+    for (const initialLiveSummary of [null, { step: 'not-a-step' }]) {
+      const db = createApplyMetadataDb({ initialLiveSummary });
+      vi.mocked(getWorkerDb).mockReturnValue(db as never);
+      await applyMetadataChanges(
+        env,
+        'usr_1',
+        'ses_1',
+        new Map([['status', 'busy']]),
+        undefined,
+        undefined,
+        { liveSummary }
+      );
+      expect(db.updateSets[0]).toEqual(
+        expect.objectContaining({
+          live_summary: liveSummary,
+        })
+      );
+    }
+  });
+
+  it('skips rewriting a semantically identical live summary and writes a changed field', async () => {
+    const stored = {
+      failure: null,
+      changes: null,
+      plan: { current: 'b', total: 2, done: 1 },
+      step: { target: 'a.ts', verb: 'editing' },
+    };
+    const identical = {
+      step: { verb: 'editing' as const, target: 'a.ts' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: null,
+      failure: null,
+    };
+    const sameDb = createApplyMetadataDb({ initialLiveSummary: stored });
+    vi.mocked(getWorkerDb).mockReturnValue(sameDb as never);
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'busy']]),
+      undefined,
+      undefined,
+      { liveSummary: identical }
+    );
+    expect(sameDb.updateSets[0]).not.toHaveProperty('live_summary');
+
+    const changedDb = createApplyMetadataDb({ initialLiveSummary: stored });
+    vi.mocked(getWorkerDb).mockReturnValue(changedDb as never);
+    const changed = { ...identical, step: { verb: 'reading' as const, target: 'a.ts' } };
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'busy']]),
+      undefined,
+      undefined,
+      { liveSummary: changed }
+    );
+    expect(changedDb.updateSets[0]).toEqual(expect.objectContaining({ live_summary: changed }));
+  });
 
   it('publishes the scoped Cloud Agent status through the existing user notification channel after commit', async () => {
     const db = createApplyMetadataDb({

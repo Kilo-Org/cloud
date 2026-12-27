@@ -131,7 +131,7 @@ describe('native live summary', () => {
         },
         delete: (key: string) => values.delete(key),
       },
-    } as Pick<DurableObjectStorage, 'kv'>;
+    } as unknown as Pick<DurableObjectStorage, 'kv'>;
     const summary = createNativeLiveSummary(storage);
     const root = 'ses_root';
     const updated = (sessionID: string, message: Kilo2Message) => ({
@@ -205,6 +205,120 @@ describe('native live summary', () => {
       plan: null,
       changes: null,
       failure: null,
+    });
+  });
+
+  it.each(['working', 'running'])(
+    'clears the failure on a root %s status and writes only when it changes',
+    type => {
+      const values = new Map<string, unknown>();
+      const storage = {
+        kv: {
+          get: (key: string) => values.get(key),
+          put: vi.fn((key: string, value: unknown) => {
+            values.set(key, structuredClone(value));
+          }),
+          delete: (key: string) => values.delete(key),
+        },
+      } as unknown as Pick<DurableObjectStorage, 'kv'>;
+      const summary = createNativeLiveSummary(storage);
+      const root = 'ses_root';
+      const updated = {
+        type: 'conversation.message.updated',
+        properties: {
+          sessionID: root,
+          source: {
+            version: 'v2',
+            session: {
+              id: root,
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+          },
+          message: assistant([tool('edit', 'running', { filePath: 'a.ts' })], {
+            error: { type: 'aborted', message: 'stopped' },
+          }),
+        },
+      };
+      const status = (type: string) => ({
+        type: 'session.status',
+        properties: { sessionID: root, status: { type } },
+      });
+      summary.observe(updated, root);
+      const active = {
+        step: { verb: 'editing', target: 'a.ts' },
+        plan: null,
+        changes: null,
+        failure: { kind: 'cancelled' },
+      };
+      expect(summary.settled('busy')).toEqual(active);
+      const put = storage.kv.put as unknown as ReturnType<typeof vi.fn>;
+      const before = put.mock.calls.length;
+      summary.observe(status(type), root);
+      expect(summary.settled('busy')).toEqual({
+        ...active,
+        failure: null,
+      });
+      expect(put.mock.calls.length).toBe(before + 1);
+      // Repeating the same status leaves the stored summary untouched.
+      summary.observe(status(type), root);
+      expect(put.mock.calls.length).toBe(before + 1);
+    }
+  );
+
+  it('clears the step and plan on a root failed status while keeping the failure', () => {
+    const values = new Map<string, unknown>();
+    const storage = {
+      kv: {
+        get: (key: string) => values.get(key),
+        put: vi.fn((key: string, value: unknown) => {
+          values.set(key, structuredClone(value));
+        }),
+        delete: (key: string) => values.delete(key),
+      },
+    } as unknown as Pick<DurableObjectStorage, 'kv'>;
+    const summary = createNativeLiveSummary(storage);
+    const root = 'ses_root';
+    summary.observe(
+      {
+        type: 'conversation.message.updated',
+        properties: {
+          sessionID: root,
+          source: {
+            version: 'v2',
+            session: {
+              id: root,
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+          },
+          message: assistant(
+            [tool('edit', 'running', { filePath: 'a.ts' }), tool('todowrite', 'completed', todos)],
+            { error: { type: 'provider.internal', message: 'failed' } }
+          ),
+        },
+      },
+      root
+    );
+    const before = {
+      step: { verb: 'editing', target: 'a.ts' },
+      plan: { done: 1, total: 2, current: 'Write the tests' },
+      changes: null,
+      failure: { kind: 'provider' },
+    };
+    expect(summary.settled('failed')).toEqual({ ...before, step: null, plan: null });
+    expect(summary.settled('busy')).toEqual(before);
+    summary.observe(
+      {
+        type: 'session.status',
+        properties: { sessionID: root, status: { type: 'failed' } },
+      },
+      root
+    );
+    expect(summary.settled('busy')).toEqual({
+      ...before,
+      step: null,
+      plan: null,
     });
   });
 });

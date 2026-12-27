@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import {
+  applySessionLiveSummaryStatus,
+  EMPTY_SESSION_LIVE_SUMMARY_STATE,
+  isSessionLiveSummaryTerminalStatus,
   kilo2ConversationMessageSchema,
   sessionLivePlan,
+  sessionLiveSummaryChanged,
   sessionLiveSummarySchema,
   sessionLiveToolStep,
   type Kilo2Message,
@@ -29,7 +33,7 @@ export type NativeLiveSummaryState = z.infer<typeof nativeLiveSummaryStateSchema
 
 export const EMPTY_NATIVE_LIVE_SUMMARY_STATE: NativeLiveSummaryState = {
   turn: null,
-  summary: { step: null, plan: null, changes: null, failure: null },
+  summary: EMPTY_SESSION_LIVE_SUMMARY_STATE,
 };
 
 const nativeStatusSchema = z.object({
@@ -112,18 +116,18 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
     ): SessionLiveSummary | undefined {
       const state = current();
       if (state === undefined) return undefined;
-      return status === 'idle' || status === 'failed'
+      return isSessionLiveSummaryTerminalStatus(status)
         ? { ...state.summary, step: null, plan: null }
         : state.summary;
     },
     /**
      * Fold a stored event of the root. Runs in the transaction that stores the event, so the
      * summary never misses or repeats a committed row. A `conversation.message.updated` updates
-     * the summary. A root `session.status` applies the Kilo v1 transitions: an idle status ends
-     * the turn and clears the step and plan, and a busy status starts a new turn and clears the
-     * failure of the turn before it. A turn that opens without a root user message (a background
-     * command's completion) therefore starts neither with the last turn's step nor with its
-     * failure.
+     * the summary. A root `session.status` applies the shared transitions: a terminal status
+     * (idle or failed) clears the step and plan, and a busy-like status (busy, working, or
+     * running) clears the failure of the turn before it. A turn that opens without a root user
+     * message (a background command's completion) therefore starts neither with the last turn's
+     * step nor with its failure.
      */
     observe(
       event: { type: string; properties: Record<string, unknown> },
@@ -134,17 +138,11 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
         if (!parsed.success || parsed.data.sessionID !== rootKiloSessionId) return;
         const state = current();
         if (state === undefined) return;
-        const type = parsed.data.status.type;
-        if (type === 'idle') {
-          if (state.summary.step === null && state.summary.plan === null) return;
+        const nextSummary = applySessionLiveSummaryStatus(state.summary, parsed.data.status.type);
+        if (sessionLiveSummaryChanged(state.summary, nextSummary)) {
           storage.kv.put(NATIVE_LIVE_SUMMARY_KEY, {
             turn: state.turn,
-            summary: { ...state.summary, step: null, plan: null },
-          });
-        } else if (type === 'busy' && state.summary.failure !== null) {
-          storage.kv.put(NATIVE_LIVE_SUMMARY_KEY, {
-            turn: state.turn,
-            summary: { ...state.summary, failure: null },
+            summary: nextSummary,
           });
         }
         return;
@@ -157,8 +155,13 @@ export function createNativeLiveSummary(storage: Pick<DurableObjectStorage, 'kv'
         previous ?? EMPTY_NATIVE_LIVE_SUMMARY_STATE,
         parsed.data.message
       );
-      if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(next))
+      if (
+        previous === undefined ||
+        previous.turn !== next.turn ||
+        sessionLiveSummaryChanged(previous.summary, next.summary)
+      ) {
         storage.kv.put(NATIVE_LIVE_SUMMARY_KEY, next);
+      }
     },
   };
 }

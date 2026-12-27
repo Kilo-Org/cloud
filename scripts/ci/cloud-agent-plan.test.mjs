@@ -351,6 +351,128 @@ test('Cloud Agent planner command line fails closed on invalid own flag and affe
   assert.match(valid.stdout, /^parts=\[/m);
 });
 
+test('Cloud Agent planner step env and stdin select parts end to end', () => {
+  const workflow = load(
+    readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  );
+  const plannerStep = workflow.jobs.changes.steps.find(step => step.id === 'cloud_agent');
+  assert.ok(plannerStep, 'planner step exists');
+  const resolveExpression = (expression, { filters, affected }) => {
+    const filterMatch = /^\$\{\{\s*steps\.filters\.outputs\.([a-z0-9_]+)\s*\}\}$/.exec(
+      expression
+    );
+    if (filterMatch) {
+      assert.ok(
+        Object.hasOwn(filters, filterMatch[1]),
+        `filter output ${filterMatch[1]} exists`
+      );
+      return filters[filterMatch[1]];
+    }
+    if (/^\$\{\{\s*steps\.affected\.outputs\.affected\s*\}\}$/.test(expression)) {
+      return JSON.stringify(affected);
+    }
+    throw new Error(`unsupported planner env expression: ${expression}`);
+  };
+
+  const cases = [
+    {
+      eventName: 'pull_request',
+      changedFiles: ['services/cloud-agent-next/src/index.ts'],
+      affected: {},
+      expectedParts: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
+      eventName: 'pull_request',
+      changedFiles: ['scripts/ci/match-path-filters.mjs'],
+      affected: {},
+      expectedParts: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
+      eventName: 'pull_request',
+      changedFiles: ['packages/db/src/schema.ts'],
+      affected: dependencyAll,
+      expectedParts: [],
+    },
+    {
+      eventName: 'pull_request',
+      changedFiles: ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'],
+      affected: {},
+      expectedParts: ['workers-targeted'],
+      expectedFiles: ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'],
+    },
+    {
+      eventName: 'merge_group',
+      changedFiles: ['services/git-token-service/src/index.ts'],
+      affected: dependencyFull,
+      expectedParts: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
+      eventName: 'merge_group',
+      changedFiles: ['scripts/ci/cloud-agent-plan.mjs'],
+      affected: {},
+      expectedParts: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
+      eventName: 'push',
+      changedFiles: ['packages/web-shared/src/lib/example.ts'],
+      affected: dependencyUnitShards,
+      expectedParts: [...CLOUD_AGENT_UNIT_PARTS],
+    },
+    {
+      eventName: 'push',
+      changedFiles: ['apps/web/src/lib/example.ts'],
+      affected: dependencyUnitTargeted,
+      expectedParts: ['unit-targeted'],
+      expectedFiles: [envTest],
+      expectedFromTestOnly: true,
+    },
+  ];
+  for (const {
+    eventName,
+    changedFiles,
+    affected,
+    expectedParts,
+    expectedFiles,
+    expectedFromTestOnly = false,
+  } of cases) {
+    const filters = evaluateFilters({ changedFiles, baseValid: true, eventName });
+    const env = { ...process.env };
+    for (const key of [
+      'CLOUD_AGENT_OWN',
+      'CLOUD_AGENT_NEXT_CHANGED',
+      'CLOUD_AGENT_TARGETED_PARTS',
+      'CLOUD_AGENT_TARGETED_FILES',
+      'CLOUD_AGENT_LABELS',
+      'AFFECTED',
+    ]) {
+      delete env[key];
+    }
+    for (const [key, expression] of Object.entries(plannerStep.env)) {
+      env[key] = resolveExpression(expression, { filters, affected });
+    }
+    env.GITHUB_EVENT_NAME = eventName;
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: JSON.stringify(affected),
+      encoding: 'utf8',
+      env,
+    });
+    const label = `${eventName} ${changedFiles[0]}`;
+    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    const outputs = Object.fromEntries(
+      result.stdout
+        .trim()
+        .split('\n')
+        .map(line => {
+          const index = line.indexOf('=');
+          return [line.slice(0, index), line.slice(index + 1)];
+        })
+    );
+    assert.deepEqual(JSON.parse(outputs.parts), expectedParts, label);
+    assert.deepEqual(JSON.parse(outputs.targeted_files), expectedFiles ?? [], label);
+    assert.equal(outputs.targeted_from_test_only, String(expectedFromTestOnly), label);
+  }
+});
+
 test('full expansion is unchanged', () => {
   const expectedFullParts = [
     'unit-1',

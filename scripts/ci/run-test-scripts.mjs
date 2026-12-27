@@ -3,6 +3,12 @@ import { spawn } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import {
+  buildScriptCommandRecord,
+  createExecutionRecordEmitter,
+  executionRecordsEnabled,
+  warnExecutionRecord,
+} from './execution-record.mjs';
 
 // Parallel runner for `pnpm run test:scripts`. Each entry is an independent
 // unit suite with no shared mutable state; running them concurrently cuts wall
@@ -88,6 +94,48 @@ if (shard && selected.length === 0 && SUITES.length > 0) {
 const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
 let nextIndex = 0;
 const failures = [];
+const recordsEnabled = executionRecordsEnabled(process.env);
+let recordEmitter = null;
+let recordWarned = false;
+const recordShard = shard ? `${shard.shard}/${shard.total}` : null;
+const recordContext = {
+  repoRoot: process.env.GITHUB_WORKSPACE ?? process.cwd(),
+  project: 'scripts',
+  variant: 'named-command',
+  shard: recordShard,
+  profile: {
+    runtime: 'node-script',
+    configuration: 'named-command',
+    toolchain: 'node',
+    cache: 'unknown',
+    fixture: 'none',
+  },
+};
+
+function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
+  if (!recordsEnabled) return;
+  try {
+    if (recordEmitter === null) {
+      recordEmitter = createExecutionRecordEmitter({ stream: process.stdout });
+    }
+    recordEmitter.emit([
+      buildScriptCommandRecord({
+        name,
+        exitCode: code,
+        signal,
+        elapsedMs,
+        output: ok ? '' : output,
+        context: recordContext,
+        env: process.env,
+      }),
+    ]);
+  } catch (error) {
+    if (!recordWarned) {
+      recordWarned = true;
+      warnExecutionRecord(error);
+    }
+  }
+}
 
 function runOne([name, [cmd, ...args]]) {
   return new Promise(resolve => {
@@ -103,8 +151,10 @@ function runOne([name, [cmd, ...args]]) {
       process.stdout.write(
         `[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`
       );
+      const output = Buffer.concat(chunks).toString('utf8');
+      emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
       if (!ok) {
-        failures.push({ name, output: Buffer.concat(chunks).toString('utf8') });
+        failures.push({ name, output });
       }
       resolve();
     });

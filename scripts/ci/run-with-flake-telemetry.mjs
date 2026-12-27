@@ -13,6 +13,14 @@ import {
 import { constants as osConstants, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  createExecutionRecordEmitter,
+  executionFileFor,
+  executionRecordsEnabled,
+  normalizeExecutionReport,
+  redactSensitiveText,
+  warnExecutionRecord,
+} from './execution-record.mjs';
 
 export const MAX_RERUN_FAILED_FILES = 3;
 export const DEFAULT_FLAKE_REPORT_PATH = '/tmp/ci-flakes.jsonl';
@@ -30,7 +38,6 @@ const MAX_SHA_CHARS = 128;
 const MAX_TEST_NAME_CHARS = 1024;
 const MAX_WORKFLOW_CHARS = 256;
 const MAX_EXCERPT_CHARS = 4000;
-const ANSI_ESCAPE_PATTERN = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, 'g');
 
 export function parseCliArgs(argv) {
   let runner;
@@ -173,10 +180,6 @@ function clamp(value, maxChars) {
   return value.length > maxChars ? value.slice(0, maxChars) : value;
 }
 
-function stripAnsi(value) {
-  return value.replace(ANSI_ESCAPE_PATTERN, '');
-}
-
 function nonEmptyEnv(env, name, fallback) {
   const value = env?.[name];
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : fallback;
@@ -198,34 +201,8 @@ function relativeTestFile(filePath, root, env) {
   return clamp(pathToPosix(absoluteFile), MAX_FILE_CHARS);
 }
 
-const CREDENTIAL_KEY_RE =
-  '(?:[A-Za-z0-9_-]*?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password))';
-
-const SECRET_SCRUB_PATTERNS = [
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]'],
-  // Quoted values (including multi-word values inside JSON / JS diffs)
-  [
-    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*")((?:\\\\.|[^"\\\\\\r\\n])+)("?)`, 'gi'),
-    '$1[REDACTED]$3',
-  ],
-  [
-    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*')((?:\\\\.|[^'\\\\\\r\\n])+)('?)`, 'gi'),
-    '$1[REDACTED]$3',
-  ],
-  // Unquoted values (env dumps, headers, query params)
-  [new RegExp(`\\b(${CREDENTIAL_KEY_RE}\\s*[:=]\\s*)([^\\s&"',;]+)`, 'gi'), '$1[REDACTED]'],
-  [
-    /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{12,})/g,
-    '[REDACTED]',
-  ],
-];
-
 export function redactFlakeExcerpt(value) {
-  let scrubbed = stripAnsi(value);
-  for (const [pattern, replacement] of SECRET_SCRUB_PATTERNS) {
-    scrubbed = scrubbed.replace(pattern, replacement);
-  }
-  return scrubbed;
+  return redactSensitiveText(value);
 }
 
 function errorTextOf(failedFile) {
@@ -400,6 +377,40 @@ function exitCodeOf(result) {
  * in 1-3 test files reruns only those files once and records a recovered flake;
  * four or more failed files is systemic and fails fast with no retry.
  */
+function wrapperExecutionContext({ runner, root, cwd, env, project, attempt }) {
+  const job = nonEmptyEnv(env, 'GITHUB_JOB', 'local');
+  const shard = nonEmptyEnv(env, 'SHARD', '');
+  return {
+    repoRoot: nonEmptyEnv(env, 'GITHUB_WORKSPACE', resolve(cwd)),
+    repo: nonEmptyEnv(env, 'GITHUB_REPOSITORY', 'local'),
+    workflow: nonEmptyEnv(env, 'GITHUB_WORKFLOW', 'local'),
+    event: nonEmptyEnv(env, 'GITHUB_EVENT_NAME', 'local'),
+    runId: nonEmptyEnv(env, 'GITHUB_RUN_ID', 'local'),
+    runAttempt: nonEmptyEnv(env, 'GITHUB_RUN_ATTEMPT', '1'),
+    job,
+    shard: shard.length > 0 ? shard : null,
+    commandId: `${job}:${project}:${shard.length > 0 ? shard : '0'}:attempt${attempt}`,
+    testedSha: nonEmptyEnv(env, 'GITHUB_SHA', 'local'),
+    tree: nonEmptyEnv(env, 'GITHUB_TREE', '') || nonEmptyEnv(env, 'GITHUB_SHA', 'local'),
+    profile: {
+      runtime: runner === 'jest' ? 'node-jest' : 'node-vitest',
+      configuration: 'auto',
+      toolchain: 'node',
+      cache: nonEmptyEnv(env, 'CI_CACHE_CLASS', 'unknown'),
+      fixture: 'none',
+    },
+  };
+}
+
+function wrapperProjectName(root, env) {
+  const base = nonEmptyEnv(env, 'GITHUB_WORKSPACE', resolve(process.cwd()));
+  const rel = relative(resolve(base), resolve(root));
+  if (rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)) {
+    return pathToPosix(rel);
+  }
+  return basename(resolve(root));
+}
+
 export async function runWithFlakeTelemetry({
   runner,
   root = process.cwd(),
@@ -409,6 +420,7 @@ export async function runWithFlakeTelemetry({
   spawn = spawnSync,
   fetchImpl = globalThis.fetch,
   now = () => new Date(),
+  recordStream = process.stdout,
 }) {
   if (!SUPPORTED_RUNNERS.has(runner)) {
     throw new Error(`unsupported runner: ${runner}`);
@@ -419,33 +431,113 @@ export async function runWithFlakeTelemetry({
   const runnerRoot = resolve(root);
   const reportDir = mkdtempSync(join(tmpdir(), 'ci-flake-telemetry-'));
   const reportPath = join(reportDir, 'report.json');
+  const rerunReportPath = join(reportDir, 'rerun-report.json');
+  let recordsEnabled = false;
+  try {
+    recordsEnabled = executionRecordsEnabled(env);
+  } catch {
+    recordsEnabled = false;
+  }
+  let recordEmitter = null;
+  let recordWarned = false;
+  const emitRecordsSafely = build => {
+    if (!recordsEnabled) return;
+    try {
+      const records = build();
+      if (recordEmitter === null) {
+        recordEmitter = createExecutionRecordEmitter({ stream: recordStream });
+      }
+      recordEmitter.emit(records);
+    } catch (error) {
+      if (!recordWarned) {
+        recordWarned = true;
+        warnExecutionRecord(error);
+      }
+    }
+  };
+  const project = wrapperProjectName(runnerRoot, env);
+  const workspaceRoot = nonEmptyEnv(env, 'GITHUB_WORKSPACE', resolve(cwd));
+  const normalizeAttempt = ({ attempt, report, exitCode, elapsedMs, recovery, context = {} }) =>
+    normalizeExecutionReport({
+      runner,
+      project,
+      variant: 'auto',
+      root: runnerRoot,
+      attempt,
+      report,
+      exitCode,
+      elapsedMs,
+      context: {
+        ...wrapperExecutionContext({ runner, root: runnerRoot, cwd, env, project, attempt }),
+        ...context,
+        recovery,
+      },
+    });
   try {
     const attempt1 = {
       command: command[0],
       args: [...command.slice(1), ...reporterArgsFor(runner, reportPath)],
     };
+    const startedAt1 = Date.now();
     const result1 = spawn(attempt1.command, attempt1.args, {
       cwd: resolve(cwd),
       env,
       stdio: 'inherit',
     });
+    const elapsed1Ms = Math.max(0, Math.round(Date.now() - startedAt1));
     const exit1 = exitCodeOf(result1);
     const report = parseRunnerReportFile(reportPath);
     if (exit1 === 0) {
+      emitRecordsSafely(() =>
+        normalizeAttempt({
+          attempt: 1,
+          report,
+          exitCode: 0,
+          elapsedMs: elapsed1Ms,
+          recovery: 'none',
+        })
+      );
       return report && isEmptyTestReport(report)
         ? { kind: 'no_tests', exitCode: 0 }
         : { kind: 'clean_pass', exitCode: 0 };
     }
     const failedFiles = failedTestFilesFromReport(report);
     if (failedFiles === null) {
+      emitRecordsSafely(() =>
+        normalizeAttempt({
+          attempt: 1,
+          report,
+          exitCode: exit1,
+          elapsedMs: elapsed1Ms,
+          recovery: 'none',
+        })
+      );
       return { kind: 'failed', exitCode: exit1, reason: 'unparseable_report' };
     }
     if (failedFiles.length === 0) {
+      emitRecordsSafely(() =>
+        normalizeAttempt({
+          attempt: 1,
+          report,
+          exitCode: exit1,
+          elapsedMs: elapsed1Ms,
+          recovery: 'none',
+        })
+      );
       return { kind: 'failed', exitCode: exit1, reason: 'no_failed_files' };
     }
     if (failedFiles.length > MAX_RERUN_FAILED_FILES) {
       log(
         `systemic failure: ${failedFiles.length} failed test files (limit ${MAX_RERUN_FAILED_FILES}); not retrying`
+      );
+      emitRecordsSafely(() =>
+        normalizeAttempt({
+          attempt: 1,
+          report,
+          exitCode: exit1,
+          elapsedMs: elapsed1Ms,
+          recovery: 'none',
+        })
       );
       return {
         kind: 'failed',
@@ -455,12 +547,15 @@ export async function runWithFlakeTelemetry({
       };
     }
     log(`attempt 1 failed in ${failedFiles.length} test file(s); rerunning only those files once`);
-    const rerun = buildRerunInvocation(
+    let rerun = buildRerunInvocation(
       runner,
       runnerRoot,
       failedFiles.map(file => file.name),
       { pnpmFilter: pnpmFilterOf(command), cwd }
     );
+    if (recordsEnabled) {
+      rerun = { ...rerun, args: [...rerun.args, ...reporterArgsFor(runner, rerunReportPath)] };
+    }
     // The web package's test script sets NODE_ENV=test; the direct/pnpm-exec
     // rerun must keep that environment or Jest runs under the wrong config.
     const rerunEnv = runner === 'jest' ? { ...env, NODE_ENV: 'test' } : env;
@@ -470,14 +565,127 @@ export async function runWithFlakeTelemetry({
       env: rerunEnv,
       stdio: 'inherit',
     });
-    const attempt2DurationMs = Math.max(0, Math.round(Date.now() - startedAt));
-    if (exitCodeOf(result2) !== 0) {
+    const rerunElapsedMs = Math.max(0, Math.round(Date.now() - startedAt));
+    const attempt2DurationMs = rerunElapsedMs;
+    const exit2 = exitCodeOf(result2);
+    const failedRelative = new Set(
+      failedFiles
+        .map(file => executionFileFor(file.name, runnerRoot, workspaceRoot))
+        .filter(rel => rel !== null)
+    );
+    const relativeOf = name => executionFileFor(name, runnerRoot, workspaceRoot);
+    const retryRecords = ({ report: retryReport, exitCode, elapsedMs, byFile }) => {
+      const records =
+        retryReport === null
+          ? []
+          : normalizeAttempt({
+              attempt: 2,
+              report: retryReport,
+              exitCode,
+              elapsedMs,
+              recovery: { byFile },
+            }).filter(record => record.file !== null && failedRelative.has(record.file));
+      const present = new Set(records.map(record => record.file));
+      const missing = failedFiles.filter(file => !present.has(relativeOf(file.name)));
+      if (missing.length > 0) {
+        const synthetic = {
+          testResults: missing.map(file => ({ name: file.name, status: 'incomplete' })),
+        };
+        records.push(
+          ...normalizeAttempt({
+            attempt: 2,
+            report: synthetic,
+            exitCode,
+            elapsedMs: records.length === 0 ? elapsedMs : null,
+            recovery: { byFile },
+          })
+        );
+      }
+      if (records.length > 0 && records.every(record => record.commandDurationMs === null)) {
+        records[0].commandDurationMs =
+          typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs >= 0
+            ? Math.round(elapsedMs)
+            : null;
+      }
+      return records;
+    };
+    if (exit2 !== 0) {
+      emitRecordsSafely(() => {
+        const persistent = {};
+        for (const file of failedFiles) {
+          persistent[file.name] = 'persistent';
+          const rel = relativeOf(file.name);
+          if (rel !== null) persistent[rel] = 'persistent';
+        }
+        const retryReport = recordsEnabled ? parseRunnerReportFile(rerunReportPath) : null;
+        return [
+          ...normalizeAttempt({
+            attempt: 1,
+            report,
+            exitCode: exit1,
+            elapsedMs: elapsed1Ms,
+            recovery: { byFile: persistent },
+          }),
+          ...retryRecords({
+            report: retryReport,
+            exitCode: exit2,
+            elapsedMs: rerunElapsedMs,
+            byFile: persistent,
+          }),
+        ];
+      });
       return {
         kind: 'failed',
         exitCode: exit1,
         reason: 'attempt2_failed',
         failedFiles: failedFiles.map(file => file.name),
       };
+    }
+    if (recordsEnabled) {
+      emitRecordsSafely(() => {
+        const retryReport = parseRunnerReportFile(rerunReportPath);
+        const byFile = {};
+        for (const file of failedFiles) {
+          let value = 'inconclusive';
+          if (retryReport !== null && Array.isArray(retryReport.testResults)) {
+            const match = retryReport.testResults.find(
+              entry =>
+                entry &&
+                typeof entry === 'object' &&
+                typeof entry.name === 'string' &&
+                (resolve(entry.name) === resolve(file.name) ||
+                  relativeOf(entry.name) === relativeOf(file.name))
+            );
+            if (match) {
+              const failedAssertion =
+                Array.isArray(match.assertionResults) &&
+                match.assertionResults.some(
+                  assertion => assertion && assertion.status === 'failed'
+                );
+              if (match.status === 'failed' || failedAssertion) value = 'persistent';
+              else if (match.status === 'passed') value = 'recovered';
+            }
+          }
+          byFile[file.name] = value;
+          const rel = relativeOf(file.name);
+          if (rel !== null) byFile[rel] = value;
+        }
+        return [
+          ...normalizeAttempt({
+            attempt: 1,
+            report,
+            exitCode: exit1,
+            elapsedMs: elapsed1Ms,
+            recovery: { byFile },
+          }),
+          ...retryRecords({
+            report: retryReport,
+            exitCode: exit2,
+            elapsedMs: rerunElapsedMs,
+            byFile,
+          }),
+        ];
+      });
     }
     const events = buildFlakeEvents({
       failedFiles,

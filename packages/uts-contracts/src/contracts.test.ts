@@ -43,6 +43,8 @@ import {
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from './work-grants';
+import { KILO_MCP_PUBLIC_ORIGIN } from './mcp-discovery';
+import type * as McpDiscovery from './mcp-discovery';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -457,6 +459,28 @@ describe('Kilo MCP grant scopes', () => {
         )
         .map(([scope]) => scope)
     );
+  });
+
+  it('keys the production resource origin from KILO_MCP_PUBLIC_ORIGIN', async () => {
+    expect(UTS_RESOURCE_ORIGINS.production[`${KILO_MCP_PUBLIC_ORIGIN}/mcp`]).toBe(
+      KILO_MCP_AUDIENCE
+    );
+    expect(resourceOriginOf('production', KILO_MCP_AUDIENCE)).toBe(`${KILO_MCP_PUBLIC_ORIGIN}/mcp`);
+
+    const sentinelOrigin = 'https://sentinel-mcp.example';
+    vi.resetModules();
+    vi.doMock('./mcp-discovery', async importOriginal => ({
+      ...(await importOriginal<typeof McpDiscovery>()),
+      KILO_MCP_PUBLIC_ORIGIN: sentinelOrigin,
+    }));
+    try {
+      const { UTS_RESOURCE_ORIGINS: mockedOrigins } = await import('./oauth');
+      expect(mockedOrigins.production[`${sentinelOrigin}/mcp`]).toBe(KILO_MCP_AUDIENCE);
+      expect(mockedOrigins.production['https://mcp.kiloapps.io/mcp']).toBeUndefined();
+    } finally {
+      vi.doUnmock('./mcp-discovery');
+      vi.resetModules();
+    }
   });
 });
 

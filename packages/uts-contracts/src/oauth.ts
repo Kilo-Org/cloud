@@ -8,6 +8,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
+import { KILO_MCP_PUBLIC_ORIGIN } from './mcp-discovery';
 import {
   LATENCY_INGEST_AUDIENCE,
   LATENCY_INGEST_DEVELOPMENT_ORIGIN,
@@ -153,7 +154,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://user-data-export.kilosessions.ai': 'user-data-export',
     [GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
-    'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
+    [`${KILO_MCP_PUBLIC_ORIGIN}/mcp`]: KILO_MCP_AUDIENCE,
     ...Object.fromEntries(
       Object.values(PAGES_DEPLOYMENTS).map(deployment => [deployment.origin, deployment.audience])
     ),

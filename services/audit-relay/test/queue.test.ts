@@ -800,16 +800,30 @@ describe('audit-relay direct hot path', () => {
     const local = config.env?.local?.queues?.consumers ?? [];
     const consumers = [...production, ...local];
     const productionMain = production.filter(consumer => !consumer.queue.endsWith('-dlq'));
+    const productionDeadLetters = production.filter(consumer => consumer.queue.endsWith('-dlq'));
     const deadLetters = consumers.filter(consumer => consumer.queue.endsWith('-dlq'));
+    const productionByQueue = new Map(production.map(consumer => [consumer.queue, consumer]));
 
     expect(productionMain.length).toBeGreaterThan(0);
     for (const consumer of productionMain) {
       expect(consumer.retry_delay, consumer.queue).toBe(ARCHIVE_RETRY_BASE_SECONDS);
+      expect(consumer.dead_letter_queue, consumer.queue).toBeDefined();
+      const deadLetter = productionByQueue.get(consumer.dead_letter_queue!);
+      expect(deadLetter, `${consumer.queue} -> ${consumer.dead_letter_queue}`).toBeDefined();
     }
     expect(deadLetters.length).toBeGreaterThan(0);
     for (const consumer of deadLetters) {
       expect(consumer.max_retries + 1, consumer.queue).toBe(FINAL_DLQ_ATTEMPT);
       expect(consumer.retry_delay, consumer.queue).toBe(DEAD_LETTER_RETRY_SECONDS);
+    }
+    const referencedDeadLetters = new Set(
+      productionMain.flatMap(consumer =>
+        consumer.dead_letter_queue ? [consumer.dead_letter_queue] : []
+      )
+    );
+    expect(productionDeadLetters.length).toBeGreaterThan(0);
+    for (const consumer of productionDeadLetters) {
+      expect(referencedDeadLetters.has(consumer.queue), consumer.queue).toBe(true);
     }
   });
 

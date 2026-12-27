@@ -648,9 +648,10 @@ export async function clearOpenAiChatGptConnectionIfCreatedBy(
       and(openAiChatGptOwnerWhere(owner), eq(openai_chatgpt_connections.created_by, createdBy))
     )
     .returning({ id: openai_chatgpt_connections.id });
+  if (rows.length === 0) return false;
   invalidateOpenAiChatGptConnectionCaches(owner);
-  if (rows.length > 0) invalidateOpenAiChatGptConnectorCache(createdBy);
-  return rows.length > 0;
+  invalidateOpenAiChatGptConnectorCache(createdBy);
+  return true;
 }
 
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';

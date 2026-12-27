@@ -30,7 +30,11 @@ export type BlockUserParams = {
   kiloUserId: string;
   reason: string;
   blockedByKiloUserId?: string | null;
-  /** Run inside an existing transaction; defaults to a new transaction. */
+  /**
+   * Run inside an existing transaction; defaults to a new transaction. A
+   * caller-owned transaction commits later and must call
+   * `invalidateOpenAiChatGptConnectorCache` for the user after commit.
+   */
   dbOrTx?: DrizzleTransaction;
 };
 
@@ -117,6 +121,7 @@ type BlockUsersParams = {
   blockedByKiloUserId?: string | null;
   /** Share the original timestamp across batches in a single admin operation. */
   blockedAt?: string;
+  /** A caller-owned transaction commits later; the caller invalidates the connector cache after commit. */
   tx?: DrizzleTransaction;
 };
 

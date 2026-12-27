@@ -172,6 +172,7 @@ import {
 } from '@/lib/user';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser, isReservedDeletionBlockReason } from '@/lib/user/block';
 import {
@@ -1488,8 +1489,11 @@ export const adminRouter = createTRPCRouter({
           return current;
         });
 
-        if (didTransition && isBlocking) {
-          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        if (didTransition) {
+          invalidateOpenAiChatGptConnectorCache(input.userId);
+          if (isBlocking) {
+            await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+          }
         }
 
         if (isBlocking) {

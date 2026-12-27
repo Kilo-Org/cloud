@@ -26,7 +26,8 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { canManageOrganization, type OrganizationRole } from '@kilocode/app-shared/organizations';
+import { BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
 
 /**
  * The "Sign in with ChatGPT" BYOK connection. A member's connection is
@@ -67,6 +68,26 @@ function requireUserId(user: User | null | undefined): string {
 }
 
 /**
+ * The refusals that come from the caller's missing membership or lost management
+ * role, and no other access rule. Only these refusals let a former owner remove
+ * the shared-services row they connected; an SSO or support-access refusal must
+ * propagate unchanged.
+ */
+class SharedServicesOwnerRemovalRefusal extends TRPCError {
+  constructor(code: 'FORBIDDEN' | 'UNAUTHORIZED', message: string) {
+    super({ code, message });
+  }
+}
+
+function isMissingMembershipRefusal(error: unknown): error is TRPCError {
+  return (
+    error instanceof TRPCError &&
+    error.code === 'UNAUTHORIZED' &&
+    error.message === BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE
+  );
+}
+
+/**
  * Resolves the account the call operates on. The connection always belongs to
  * the signed-in person; an organization only selects which of their
  * connections applies. Any organization member can manage their own, so the
@@ -88,13 +109,21 @@ async function resolveOwner(
     }
     return { kiloUserId: userId, organizationId: null };
   }
-  const role = await ensureOrganizationAccess(ctx, organizationId);
+  let role: OrganizationRole;
+  try {
+    role = await ensureOrganizationAccess(ctx, organizationId);
+  } catch (error) {
+    if (scope === 'shared_services' && isMissingMembershipRefusal(error)) {
+      throw new SharedServicesOwnerRemovalRefusal('UNAUTHORIZED', error.message);
+    }
+    throw error;
+  }
   if (scope === 'shared_services') {
     if (!canManageOrganization(role)) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Only an organization owner or admin can manage the shared-services connection.',
-      });
+      throw new SharedServicesOwnerRemovalRefusal(
+        'FORBIDDEN',
+        'Only an organization owner or admin can manage the shared-services connection.'
+      );
     }
     return openAiChatGptSharedServicesOwner(organizationId);
   }
@@ -198,8 +227,7 @@ export const openAiChatGptRouter = createTRPCRouter({
         if (
           callerId &&
           sharedServicesOrganizationId &&
-          error instanceof TRPCError &&
-          (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED')
+          error instanceof SharedServicesOwnerRemovalRefusal
         ) {
           const cleared = await clearOpenAiChatGptConnectionIfCreatedBy(
             openAiChatGptSharedServicesOwner(sharedServicesOrganizationId),

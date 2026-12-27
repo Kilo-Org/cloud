@@ -41,6 +41,7 @@ import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { blockUser } from '@/lib/user/block';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
@@ -487,6 +488,7 @@ async function blockUserForAcceptedDispute(params: {
   });
 
   if (didBlock) {
+    invalidateOpenAiChatGptConnectorCache(userId);
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
   }
   await revokeWebSessions(userId);

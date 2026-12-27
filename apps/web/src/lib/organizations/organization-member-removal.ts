@@ -187,6 +187,8 @@ export async function inheritedParentAccessUserIds(
  * A caller-supplied `txn` keeps the caller's boundary. With `held`, the caller applies the removal
  * inside a prepared hold for `userId`: the event is returned in `effects` for the hold to commit,
  * never enqueued. Without it, an enrolled subject's enqueue refuses and rolls the removal back.
+ * A caller-owned transaction commits later and must call `invalidateOpenAiChatGptConnectorCache`
+ * for the user after commit when `rowCount > 0`.
  *
  * `authorization` decides again on the locked target role and the actor's current roles, so a role
  * change after the caller's own check cannot slip through. Its error rolls the removal back.
@@ -453,8 +455,8 @@ export async function removeUserFromOrganization(
       })) ?? { rowCount: 0, effects: [], destroyedInstances: [] })
     : await withWebAuthorityWriter(tx => run(tx, false));
 
-  // Session access invalidation and KiloClaw worker teardown are best-effort
-  // network calls and must not run inside a caller-provided transaction; the
+  // Connector-cache invalidation and session access invalidation are best-effort
+  // post-commit work and must not run inside a caller-provided transaction; the
   // caller handles them after commit. Instance rows were soft-deleted in the
   // transaction above.
   if (result.rowCount > 0) {

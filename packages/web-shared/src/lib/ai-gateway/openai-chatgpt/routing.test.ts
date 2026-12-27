@@ -1973,6 +1973,35 @@ describe('shared-services routing', () => {
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
   });
 
+  it('refuses a cached shared-services token when its connector is gone', async () => {
+    const generation = openAiChatGptAccessTokenCacheGeneration();
+    writeOpenAiChatGptAccessTokenCache(
+      openAiChatGptOwnerKey(SHARED_OWNER),
+      {
+        accessToken: DELEGATED_TOKEN,
+        credentialKeyId: DELEGATED_CREDENTIAL_KEY_ID,
+        createdBy: CONNECTOR_ID,
+        usableUntilSeconds: Math.floor(Date.now() / 1000) + 300,
+      },
+      generation
+    );
+    jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(true);
+
+    await expect(
+      checkOpenAiChatGptByok(
+        routingInput({ organizationId: ORG_ID, botId: 'reviewer', userId: null })
+      )
+    ).resolves.toEqual({ kind: 'unservable', reason: 'connector-gone' });
+
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
+      { createdBy: CONNECTOR_ID },
+      undefined,
+      ORG_ID
+    );
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+  });
+
   it('returns no provider before consulting the shared connection without the deployment partner key', async () => {
     process.env.OPENAI_CHATGPT_API_KEY = '';
 

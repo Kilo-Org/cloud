@@ -201,6 +201,10 @@ test('an unsupported hook configuration returns unsupported', t => {
       repo => repo.write('.npmrc', 'global-pnpmfile=${HOME}/pnpm-seed-hook.cjs\n'),
     ],
     [
+      'credential-bearing .npmrc',
+      repo => repo.write('.npmrc', '//registry.example.com/:_authToken=secret-value\n'),
+    ],
+    [
       'external pnpmfile in pnpm-workspace.yaml',
       repo =>
         repo.write(

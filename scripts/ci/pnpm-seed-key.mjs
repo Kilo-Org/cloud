@@ -45,7 +45,7 @@ const UNSUPPORTED_NPMRC_KEYS = new Set([
 ]);
 
 const CREDENTIAL_NPMRC_KEY =
-  /(?:^|[/:_-])_?auth(?:token)?$|^_auth$|^_password$|^password$|^username$|^certfile$|^keyfile$/i;
+  /(?:^|[/:])_?(?:authtoken|auth|password)$|^username$|^certfile$|^keyfile$/i;
 
 class UnsupportedInput extends Error {}
 

@@ -68,9 +68,404 @@ const GITLAB_PROJECT_FAMILY_POLICY: Record<string, 'read-only' | 'read-write'> =
   wikis: 'read-write',
 };
 
-const GITLAB_PROJECT_FAMILY_SEGMENT_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9]+)?$/;
+const GITLAB_PROJECT_KEYWORD_SEGMENT_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
+const GITLAB_PROJECT_NUMERIC_SEGMENT_PATTERN = /^\d+$/;
+const GITLAB_PROJECT_IDENTIFIER_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
+const GITLAB_PROJECT_REPOSITORY_ARCHIVE_PATTERN = /^archive(?:\.(?:tar|tar\.gz|tar\.bz2|zip))?$/i;
 
 const GITLAB_PROJECT_READ_METHODS: readonly string[] = ['GET', 'HEAD'];
+
+type GitLabProjectSegmentMatcher = (segment: string, isFinal: boolean) => boolean;
+
+type GitLabProjectRoute = {
+  readonly segments: readonly GitLabProjectSegmentMatcher[];
+  readonly trailingEncodedPath?: boolean;
+  readonly methods: readonly string[];
+};
+
+function hasUnsafeDecodedGitLabSegmentCharacters(segment: string): boolean {
+  if (segment.includes('\\') || segment.includes('%')) return true;
+  for (let index = 0; index < segment.length; index += 1) {
+    const code = segment.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isUnsafeDecodedGitLabSegment(segment: string): boolean {
+  return (
+    segment === '' ||
+    segment === '.' ||
+    segment === '..' ||
+    hasUnsafeDecodedGitLabSegmentCharacters(segment)
+  );
+}
+
+function stripOptionalGitLabFormatSuffix(segment: string, isFinal: boolean): string | null {
+  const dotIndex = segment.indexOf('.');
+  if (dotIndex === -1) return segment;
+  if (!isFinal) return null;
+  const suffix = segment.slice(dotIndex + 1);
+  return /^[A-Za-z0-9]+$/.test(suffix) ? segment.slice(0, dotIndex) : null;
+}
+
+function gitLabKeywordMatcher(...values: string[]): GitLabProjectSegmentMatcher {
+  return (segment, isFinal) => {
+    const base = stripOptionalGitLabFormatSuffix(segment, isFinal);
+    return base !== null && values.includes(base.toLowerCase());
+  };
+}
+
+const gitLabNumericIdMatcher: GitLabProjectSegmentMatcher = (segment, isFinal) => {
+  const base = stripOptionalGitLabFormatSuffix(segment, isFinal);
+  return base !== null && GITLAB_PROJECT_NUMERIC_SEGMENT_PATTERN.test(base);
+};
+
+const gitLabIdentifierMatcher: GitLabProjectSegmentMatcher = (segment, isFinal) => {
+  const base = stripOptionalGitLabFormatSuffix(segment, isFinal);
+  return base !== null && GITLAB_PROJECT_IDENTIFIER_SEGMENT_PATTERN.test(base);
+};
+
+const gitLabEncodedPathMatcher: GitLabProjectSegmentMatcher = segment => {
+  if (isUnsafeDecodedGitLabSegment(segment)) return false;
+  return segment.split('/').every(part => !isUnsafeDecodedGitLabSegment(part));
+};
+
+function gitLabRegexMatcher(pattern: RegExp): GitLabProjectSegmentMatcher {
+  return segment => pattern.test(segment);
+}
+
+function gitLabMethods(...verbs: string[]): readonly string[] {
+  return verbs;
+}
+
+function gitLabReadRoute(...segments: GitLabProjectSegmentMatcher[]): GitLabProjectRoute {
+  return { segments, methods: GITLAB_PROJECT_READ_METHODS };
+}
+
+const GITLAB_NOTES_DISCUSSIONS_ROUTES: readonly GitLabProjectRoute[] = [
+  { segments: [gitLabKeywordMatcher('notes')], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+  {
+    segments: [gitLabKeywordMatcher('notes'), gitLabNumericIdMatcher],
+    methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+  },
+  {
+    segments: [gitLabKeywordMatcher('discussions')],
+    methods: gitLabMethods('GET', 'HEAD', 'POST'),
+  },
+  {
+    segments: [gitLabKeywordMatcher('discussions'), gitLabIdentifierMatcher],
+    methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH'),
+  },
+  {
+    segments: [
+      gitLabKeywordMatcher('discussions'),
+      gitLabIdentifierMatcher,
+      gitLabKeywordMatcher('notes'),
+    ],
+    methods: gitLabMethods('GET', 'HEAD', 'POST'),
+  },
+  {
+    segments: [
+      gitLabKeywordMatcher('discussions'),
+      gitLabIdentifierMatcher,
+      gitLabKeywordMatcher('notes'),
+      gitLabNumericIdMatcher,
+    ],
+    methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+  },
+];
+
+function withGitLabIssueOrMergeRequestId(
+  routes: readonly GitLabProjectRoute[]
+): readonly GitLabProjectRoute[] {
+  return routes.map(route => ({
+    ...route,
+    segments: [gitLabNumericIdMatcher, ...route.segments],
+  }));
+}
+
+const GITLAB_PROJECT_READ_WRITE_ROUTES: Record<string, readonly GitLabProjectRoute[]> = {
+  issues: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    {
+      segments: [gitLabNumericIdMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+    ...withGitLabIssueOrMergeRequestId(GITLAB_NOTES_DISCUSSIONS_ROUTES),
+    {
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher('links')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher('links'), gitLabNumericIdMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'DELETE'),
+    },
+    {
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher('award_emoji')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [
+        gitLabNumericIdMatcher,
+        gitLabKeywordMatcher('award_emoji'),
+        gitLabNumericIdMatcher,
+      ],
+      methods: gitLabMethods('GET', 'HEAD', 'DELETE'),
+    },
+    ...['related_merge_requests', 'closed_by', 'participants', 'time_stats'].map(keyword =>
+      gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher(keyword))
+    ),
+  ],
+  jobs: [
+    gitLabReadRoute(),
+    gitLabReadRoute(gitLabNumericIdMatcher),
+    gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher('trace')),
+    gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher('artifacts')),
+    {
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher('artifacts')],
+      trailingEncodedPath: true,
+      methods: GITLAB_PROJECT_READ_METHODS,
+    },
+    ...['retry', 'cancel', 'play'].map(keyword => ({
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher(keyword)],
+      methods: gitLabMethods('POST'),
+    })),
+  ],
+  labels: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    {
+      segments: [gitLabEncodedPathMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+  ],
+  merge_requests: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    {
+      segments: [gitLabNumericIdMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+    ...withGitLabIssueOrMergeRequestId(GITLAB_NOTES_DISCUSSIONS_ROUTES),
+    gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher('approval_rules')),
+    gitLabReadRoute(
+      gitLabNumericIdMatcher,
+      gitLabKeywordMatcher('approval_rules'),
+      gitLabNumericIdMatcher
+    ),
+    ...[
+      'approval_state',
+      'approvals',
+      'changes',
+      'diffs',
+      'raw_diffs',
+      'commits',
+      'versions',
+      'closes_issues',
+      'related_issues',
+      'participants',
+      'reviewers',
+    ].map(keyword => gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher(keyword))),
+    gitLabReadRoute(
+      gitLabNumericIdMatcher,
+      gitLabKeywordMatcher('versions'),
+      gitLabNumericIdMatcher
+    ),
+    {
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher('pipelines')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher('draft_notes')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [
+        gitLabNumericIdMatcher,
+        gitLabKeywordMatcher('draft_notes'),
+        gitLabNumericIdMatcher,
+      ],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+    {
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher('award_emoji')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [
+        gitLabNumericIdMatcher,
+        gitLabKeywordMatcher('award_emoji'),
+        gitLabNumericIdMatcher,
+      ],
+      methods: gitLabMethods('GET', 'HEAD', 'DELETE'),
+    },
+  ],
+  milestones: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    {
+      segments: [gitLabNumericIdMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+    ...['issues', 'merge_requests'].map(keyword =>
+      gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher(keyword))
+    ),
+  ],
+  pipelines: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    gitLabReadRoute(gitLabKeywordMatcher('latest')),
+    gitLabReadRoute(gitLabNumericIdMatcher),
+    ...['jobs', 'bridges', 'test_report', 'test_report_summary'].map(keyword =>
+      gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher(keyword))
+    ),
+    ...['retry', 'cancel'].map(keyword => ({
+      segments: [gitLabNumericIdMatcher, gitLabKeywordMatcher(keyword)],
+      methods: gitLabMethods('POST'),
+    })),
+  ],
+  releases: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    gitLabReadRoute(gitLabKeywordMatcher('permalink'), gitLabKeywordMatcher('latest')),
+    {
+      segments: [gitLabEncodedPathMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+    gitLabReadRoute(gitLabEncodedPathMatcher, gitLabKeywordMatcher('evidences')),
+    {
+      segments: [
+        gitLabEncodedPathMatcher,
+        gitLabKeywordMatcher('assets'),
+        gitLabKeywordMatcher('links'),
+      ],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [
+        gitLabEncodedPathMatcher,
+        gitLabKeywordMatcher('assets'),
+        gitLabKeywordMatcher('links'),
+        gitLabNumericIdMatcher,
+      ],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+  ],
+  repository: [
+    ...['tree', 'compare', 'contributors', 'changelog', 'merge_base'].map(keyword =>
+      gitLabReadRoute(gitLabKeywordMatcher(keyword))
+    ),
+    gitLabReadRoute(gitLabRegexMatcher(GITLAB_PROJECT_REPOSITORY_ARCHIVE_PATTERN)),
+    gitLabReadRoute(gitLabKeywordMatcher('blobs'), gitLabIdentifierMatcher),
+    gitLabReadRoute(
+      gitLabKeywordMatcher('blobs'),
+      gitLabIdentifierMatcher,
+      gitLabKeywordMatcher('raw')
+    ),
+    {
+      segments: [gitLabKeywordMatcher('branches')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [gitLabKeywordMatcher('branches'), gitLabEncodedPathMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'DELETE'),
+    },
+    {
+      segments: [gitLabKeywordMatcher('tags')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [gitLabKeywordMatcher('tags'), gitLabEncodedPathMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'DELETE'),
+    },
+    {
+      segments: [gitLabKeywordMatcher('commits')],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    gitLabReadRoute(gitLabKeywordMatcher('commits'), gitLabEncodedPathMatcher),
+    ...['diff', 'statuses', 'refs', 'merge_requests', 'signature'].map(keyword =>
+      gitLabReadRoute(
+        gitLabKeywordMatcher('commits'),
+        gitLabEncodedPathMatcher,
+        gitLabKeywordMatcher(keyword)
+      )
+    ),
+    {
+      segments: [
+        gitLabKeywordMatcher('commits'),
+        gitLabEncodedPathMatcher,
+        gitLabKeywordMatcher('comments'),
+      ],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+    {
+      segments: [gitLabKeywordMatcher('files'), gitLabEncodedPathMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'POST', 'PUT', 'DELETE'),
+    },
+    ...['raw', 'blame'].map(keyword =>
+      gitLabReadRoute(
+        gitLabKeywordMatcher('files'),
+        gitLabEncodedPathMatcher,
+        gitLabKeywordMatcher(keyword)
+      )
+    ),
+  ],
+  snippets: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    {
+      segments: [gitLabNumericIdMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+    gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher('raw')),
+    gitLabReadRoute(
+      gitLabNumericIdMatcher,
+      gitLabKeywordMatcher('files'),
+      gitLabEncodedPathMatcher,
+      gitLabEncodedPathMatcher,
+      gitLabKeywordMatcher('raw')
+    ),
+    ...withGitLabIssueOrMergeRequestId(GITLAB_NOTES_DISCUSSIONS_ROUTES),
+  ],
+  statuses: [
+    {
+      segments: [gitLabIdentifierMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'POST'),
+    },
+  ],
+  uploads: [
+    { segments: [], methods: gitLabMethods('POST') },
+    gitLabReadRoute(gitLabIdentifierMatcher, gitLabIdentifierMatcher),
+  ],
+  wikis: [
+    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    {
+      segments: [gitLabEncodedPathMatcher],
+      methods: gitLabMethods('GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'),
+    },
+  ],
+};
+
+function matchesGitLabProjectRoute(
+  decodedSegments: readonly string[],
+  route: GitLabProjectRoute
+): boolean {
+  const { segments, trailingEncodedPath } = route;
+  if (trailingEncodedPath) {
+    if (decodedSegments.length <= segments.length) return false;
+  } else if (decodedSegments.length !== segments.length) {
+    return false;
+  }
+  for (let index = 0; index < segments.length; index += 1) {
+    const matcher = segments[index];
+    const segment = decodedSegments[index];
+    if (matcher === undefined || segment === undefined) return false;
+    const isFinal = !trailingEncodedPath && index === segments.length - 1;
+    if (!matcher(segment, isFinal)) return false;
+  }
+  if (trailingEncodedPath) {
+    for (let index = segments.length; index < decodedSegments.length; index += 1) {
+      const segment = decodedSegments[index];
+      if (segment === undefined || !gitLabEncodedPathMatcher(segment, false)) return false;
+    }
+  }
+  return true;
+}
 
 const GitLabSessionCapabilityClaimsBaseSchema = z.object({
   purpose: z.literal(CAPABILITY_PURPOSE),
@@ -143,10 +538,10 @@ export function validateGitLabSessionCapabilityPath(
       .split('/');
     if (!projectSelector) return { failure: 'invalid_upstream_url', authSurface: 'api' };
     let decodedProjectSelector: string;
-    let decodedFamilySegment: string;
+    let decodedSegments: string[];
     try {
       decodedProjectSelector = decodeURIComponent(projectSelector);
-      decodedFamilySegment = decodeURIComponent(remainingSegments[0] ?? '');
+      decodedSegments = remainingSegments.map(segment => decodeURIComponent(segment));
     } catch {
       return { failure: 'invalid_upstream_url', authSurface: 'api' };
     }
@@ -156,34 +551,59 @@ export function validateGitLabSessionCapabilityPath(
         decodedProjectSelector === String(session.source.projectId));
     if (!selectorMatches) return { failure: 'repository_mismatch', authSurface: 'api' };
     // Only the exact project root (no following segments) answers reads only.
-    // Any empty segment (e.g. `//variables` or a trailing slash) or a family
-    // segment that is not a single identifier with an optional format suffix
-    // (rejecting decoded slashes/backslashes, nested percent-encoding, and
-    // leading dots) is refused rather than falling back to the root policy.
-    if (remainingSegments.some(segment => segment === '')) {
+    // Any empty or disallowed segment (rejecting decoded slashes on
+    // keyword/ID segments, backslashes, nested percent-encoding, control
+    // characters, encoded dot segments, and leading dots) is refused.
+    if (
+      remainingSegments.some(segment => segment === '') ||
+      decodedSegments.some(segment => isUnsafeDecodedGitLabSegment(segment))
+    ) {
       return { failure: 'invalid_upstream_request', authSurface: 'api' };
     }
-    if (remainingSegments.length === 0) {
+    if (decodedSegments.length === 0) {
       return {
         failure: GITLAB_PROJECT_READ_METHODS.includes(method) ? null : 'invalid_upstream_request',
         authSurface: 'api',
       };
     }
-    if (!GITLAB_PROJECT_FAMILY_SEGMENT_PATTERN.test(decodedFamilySegment)) {
+    const decodedFamilySegment = stripOptionalGitLabFormatSuffix(
+      decodedSegments[0] ?? '',
+      decodedSegments.length === 1
+    );
+    if (
+      decodedFamilySegment === null ||
+      !GITLAB_PROJECT_KEYWORD_SEGMENT_PATTERN.test(decodedFamilySegment)
+    ) {
       return { failure: 'invalid_upstream_request', authSurface: 'api' };
     }
-    // Strip the optional format suffix, which the upstream router strips
-    // before it selects a resource.
-    const family = (decodedFamilySegment.split('.')[0] ?? '').toLowerCase();
+    const family = decodedFamilySegment.toLowerCase();
     const policy = Object.hasOwn(GITLAB_PROJECT_FAMILY_POLICY, family)
       ? GITLAB_PROJECT_FAMILY_POLICY[family]
       : 'refused';
+    if (policy === 'refused') {
+      return { failure: 'invalid_upstream_request', authSurface: 'api' };
+    }
+    if (policy === 'read-only') {
+      const allowed =
+        GITLAB_PROJECT_READ_METHODS.includes(method) &&
+        decodedSegments.slice(1).every(segment => gitLabEncodedPathMatcher(segment, false));
+      return {
+        failure: allowed ? null : 'invalid_upstream_request',
+        authSurface: 'api',
+      };
+    }
+    const routes = Object.hasOwn(GITLAB_PROJECT_READ_WRITE_ROUTES, family)
+      ? GITLAB_PROJECT_READ_WRITE_ROUTES[family]
+      : undefined;
+    const allowed =
+      routes !== undefined &&
+      routes.some(
+        route =>
+          route.methods.includes(method) &&
+          matchesGitLabProjectRoute(decodedSegments.slice(1), route)
+      );
     return {
-      failure:
-        policy === 'refused' ||
-        (policy === 'read-only' && !GITLAB_PROJECT_READ_METHODS.includes(method))
-          ? 'invalid_upstream_request'
-          : null,
+      failure: allowed ? null : 'invalid_upstream_request',
       authSurface: 'api',
     };
   }

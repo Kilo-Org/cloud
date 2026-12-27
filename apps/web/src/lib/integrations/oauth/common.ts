@@ -1,4 +1,5 @@
 import 'server-only';
+import { z } from 'zod';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
@@ -241,6 +242,23 @@ export async function buildIntegrationOAuthRedirectPathFromState(
   );
 }
 
+export const OrganizationIdSchema = z.uuid();
+
+export function parseOptionalOrganizationId(
+  raw: string | null | undefined
+): { ok: true; organizationId: string | null } | { ok: false } {
+  if (!raw) return { ok: true, organizationId: null };
+  const parsed = OrganizationIdSchema.safeParse(raw);
+  return parsed.success ? { ok: true, organizationId: parsed.data } : { ok: false };
+}
+
+export function invalidOrganizationIdResponse(): Response {
+  return NextResponse.json(
+    { error: 'Invalid organization ID' },
+    { status: 400, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 export function buildIntegrationOAuthConnectErrorPath(
   platform: OAuthConnectPlatform,
   organizationId: string | null | undefined,
@@ -248,7 +266,7 @@ export function buildIntegrationOAuthConnectErrorPath(
 ): string {
   const queryParam = `error=${encodeURIComponent(errorCode)}`;
 
-  if (organizationId) {
+  if (organizationId && OrganizationIdSchema.safeParse(organizationId).success) {
     return `/organizations/${organizationId}/integrations/${platform}?${queryParam}`;
   }
 
@@ -264,13 +282,11 @@ export function redirectToSignInForOAuthConnect(
   return NextResponse.redirect(signInUrl);
 }
 
-export async function resolveOAuthConnectOwner(
-  request: NextRequest,
+async function resolveOAuthConnectOwner(
+  organizationId: string | null,
   user: AuthenticatedOAuthUser,
   options: ResolveConnectOwnerOptions
 ): Promise<{ owner: Owner; organizationId: string | null }> {
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
-
   if (!organizationId) {
     return {
       owner: { type: 'user', id: user.id },
@@ -295,15 +311,15 @@ export async function handleStatefulPlatformOAuthConnect(
   request: NextRequest,
   options: HandleStatefulOAuthConnectOptions
 ): Promise<Response> {
+  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
   try {
     const auth = await getUserFromAuth({ adminOnly: false });
     if (auth.authFailedResponse) {
       return redirectToSignInForOAuthConnect(request);
     }
-    const scopeMismatch = signedOrganizationScopeMismatchResponse(
-      auth,
-      request.nextUrl.searchParams.get('organizationId')
-    );
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationId);
     if (scopeMismatch) return scopeMismatch;
     return await startStatefulOAuthConnect(request, {
       ...options,
@@ -333,8 +349,10 @@ export async function startStatefulOAuthConnect(
     requireActiveOrganizationSubscription,
     ssoContext,
   } = options;
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
-  const { owner } = await resolveOAuthConnectOwner(request, user, {
+  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
+  const { owner } = await resolveOAuthConnectOwner(organizationId, user, {
     organizationRoles,
     requireActiveOrganizationSubscription,
     ssoContext,

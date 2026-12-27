@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { buildGitLabOAuthUrl } from '@/lib/integrations/platforms/gitlab/adapter';
 import { createGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
@@ -82,6 +83,42 @@ describe('GET /api/integrations/gitlab/connect', () => {
     mockedBuildGitLabOAuthUrl.mockReturnValue('https://gitlab.com/oauth/authorize?state=signed');
   });
 
+  test.each([
+    '..',
+    '//evil.example',
+    '../..//evil.example',
+    'de96a4cb-f8ee-4597-9b27-c8acdf818b14/../../evil',
+  ])('GET rejects malformed organization ID %s before authentication', async organizationId => {
+    const response = await callGitLabConnect(
+      makeRequest(
+        `/api/integrations/gitlab/connect?organizationId=${encodeURIComponent(organizationId)}`
+      )
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    '..',
+    '//evil.example',
+    '../..//evil.example',
+    'de96a4cb-f8ee-4597-9b27-c8acdf818b14/../../evil',
+  ])('POST rejects malformed organization ID %s before authentication', async organizationId => {
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', { organizationId })
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
   test('creates signed personal OAuth state before redirecting to GitLab', async () => {
     const response = await callGitLabConnect(makeRequest('/api/integrations/gitlab/connect'));
 
@@ -108,7 +145,9 @@ describe('GET /api/integrations/gitlab/connect', () => {
     } as never);
 
     const response = await callGitLabConnect(
-      makeRequest('/api/integrations/gitlab/connect?organizationId=org-gitlab-123')
+      makeRequest(
+        '/api/integrations/gitlab/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     const location = response.headers.get('location');
@@ -116,7 +155,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
     const url = new URL(location ?? '');
     expect(url.pathname).toBe('/users/sign_in');
     expect(url.searchParams.get('callbackPath')).toBe(
-      '/api/integrations/gitlab/connect?organizationId=org-gitlab-123'
+      '/api/integrations/gitlab/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
     );
     expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
     expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
@@ -131,7 +170,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
 
     const response = await callGitLabConnect(
       makeRequest(
-        '/api/integrations/gitlab/connect?organizationId=org-gitlab-123&instanceUrl=https%3A%2F%2Fgitlab.example.com&clientId=client-id&clientSecret=client-secret'
+        '/api/integrations/gitlab/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14&instanceUrl=https%3A%2F%2Fgitlab.example.com&clientId=client-id&clientSecret=client-secret'
       )
     );
 
@@ -140,7 +179,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
     const url = new URL(location ?? '');
     expect(url.pathname).toBe('/users/sign_in');
     expect(url.searchParams.get('callbackPath')).toBe(
-      '/organizations/org-gitlab-123/integrations/gitlab'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/gitlab'
     );
     expect(location).not.toContain('clientSecret');
     expect(location).not.toContain('client-secret');
@@ -265,24 +304,18 @@ describe('GET /api/integrations/gitlab/connect', () => {
     expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
   });
 
-  test('answers an unauthenticated POST with 401 before reading the body', async () => {
+  test('answers a valid unauthenticated POST with 401', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,
       authFailedResponse: new Response(null, { status: 401 }),
     } as never);
 
-    const request = new NextRequest('http://localhost:3000/api/integrations/gitlab/connect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{"instanceUrl":',
-    });
-    const readBody = jest.spyOn(request, 'json');
-
-    const response = await callGitLabConnectPost(request);
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {})
+    );
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-    expect(readBody).not.toHaveBeenCalled();
     expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
     expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
     expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
@@ -344,7 +377,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
-      signedOrganizationId: 'org-gitlab-123',
+      signedOrganizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
     } as never);
 
     const response = await callGitLabConnect(makeRequest('/api/integrations/gitlab/connect'));
@@ -364,7 +397,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
 
     const response = await callGitLabConnectPost(
       makeJsonRequest('/api/integrations/gitlab/connect', {
-        organizationId: 'org-gitlab-123',
+        organizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
         instanceUrl: 'https://gitlab.example.com',
         clientId: 'client-id',
         clientSecret: 'client-secret',
@@ -384,16 +417,18 @@ describe('GET /api/integrations/gitlab/connect', () => {
     );
 
     const response = await callGitLabConnect(
-      makeRequest('/api/integrations/gitlab/connect?organizationId=ORG-GITLAB-123')
+      makeRequest(
+        '/api/integrations/gitlab/connect?organizationId=DE96A4CB-F8EE-4597-9B27-C8ACDF818B14'
+      )
     );
 
     expectRedirectLocation(
       response,
-      '/organizations/ORG-GITLAB-123/integrations/gitlab?error=sso_required'
+      '/organizations/DE96A4CB-F8EE-4597-9B27-C8ACDF818B14/integrations/gitlab?error=sso_required'
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),
-      'org-gitlab-123'
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
     );
     expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
     expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
@@ -407,7 +442,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
 
     const response = await callGitLabConnectPost(
       makeJsonRequest('/api/integrations/gitlab/connect', {
-        organizationId: 'org-gitlab-123',
+        organizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
         instanceUrl: 'https://gitlab.example.com',
         clientId: 'client-id',
         clientSecret: 'client-secret',
@@ -425,12 +460,12 @@ describe('GET /api/integrations/gitlab/connect', () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
-      signedOrganizationId: 'org-gitlab-123',
+      signedOrganizationId: 'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
     } as never);
 
     const response = await callGitLabConnectPost(
       makeJsonRequest('/api/integrations/gitlab/connect', {
-        organizationId: 'ORG-GITLAB-123',
+        organizationId: 'DE96A4CB-F8EE-4597-9B27-C8ACDF818B14',
       })
     );
 

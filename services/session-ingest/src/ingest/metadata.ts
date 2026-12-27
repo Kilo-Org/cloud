@@ -350,6 +350,19 @@ export async function applyMetadataChanges(
       (currentRow.worktreeId && (await isWorktreeDeleting(tx, currentRow.worktreeId)))
     )
       return null;
+    if (
+      currentRow.organizationId !== null &&
+      currentRow.organizationId !== verifiedOrganizationId &&
+      !(await hasEffectiveOrganizationAccess(tx, {
+        kiloUserId,
+        organizationId: currentRow.organizationId,
+      }))
+    ) {
+      return null;
+    }
+    if (currentRow.organizationId !== null) {
+      verifiedOrganizationId = currentRow.organizationId;
+    }
     const cloudAgentSessionScopeId = currentRow.cloudAgentSessionScopeId;
     const hasCloudAgentSessionScope = cloudAgentSessionScopeId != null;
     const isCloudAgentManagedSession =
@@ -514,10 +527,12 @@ export async function applyMetadataChanges(
         });
         delete updates.organization_id;
       } else if (organizationId !== null) {
-        const authorized = await hasOrganizationAccess(tx, {
-          kiloUserId,
-          organizationId,
-        });
+        const authorized =
+          organizationId === verifiedOrganizationId ||
+          (await hasOrganizationAccess(tx, {
+            kiloUserId,
+            organizationId,
+          }));
         if (!authorized) {
           console.warn('Refusing unauthorized organization_id metadata write', {
             kiloUserId,

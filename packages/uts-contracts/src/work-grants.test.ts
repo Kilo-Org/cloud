@@ -10,10 +10,13 @@ import {
 import {
   BOT_INFERENCE_SCOPES,
   BOT_LAUNCH_PURPOSES,
+  BOT_RUNTIME_PLATFORMS,
+  BOT_RUNTIME_PURPOSES,
   BOT_RUNTIME_PROVIDER_BY_PURPOSE,
   BOT_SESSION_APPLICATIONS,
   BOT_SESSION_SCOPES,
   BotRuntimeLinkSchema,
+  BotRuntimePlatformSchema,
   BotRuntimePurposeSchema,
   BotRuntimeSessionIdSchema,
   isBotSessionScope,
@@ -75,6 +78,17 @@ describe('bot work-grant canonical contract', () => {
     );
     for (const { purpose } of expected) {
       expect(BotRuntimePurposeSchema.safeParse(purpose).success).toBe(true);
+    }
+  });
+
+  it('derives runtime purposes and platforms from the canonical application table', () => {
+    expect(BOT_RUNTIME_PURPOSES).toEqual(expected.map(({ purpose }) => purpose));
+    expect(BOT_RUNTIME_PLATFORMS).toEqual(expected.map(({ platform }) => platform));
+    expect(BotRuntimePurposeSchema.options).toEqual(BOT_RUNTIME_PURPOSES);
+    expect(BotRuntimePlatformSchema.options).toEqual(BOT_RUNTIME_PLATFORMS);
+    for (const { platform, purpose } of expected) {
+      expect(BotRuntimePurposeSchema.safeParse(purpose).success).toBe(true);
+      expect(BotRuntimePlatformSchema.safeParse(platform).success).toBe(true);
     }
   });
 

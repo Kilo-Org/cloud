@@ -13,6 +13,7 @@ import {
   UtsInstallationTargetSchema,
   UtsReviewInstallationTargetSchema,
   UtsSecurityConfigTargetSchema,
+  BotRuntimePurposeSchema,
   WorkGrantDeriveSchema,
   WorkGrantLinkSchema,
   WorkflowGrantResponseSchema,
@@ -60,7 +61,7 @@ export function workSourceEnrollment(input: {
     (purpose === 'code-review' && UtsReviewInstallationTargetSchema.safeParse(target).success);
   if (!root && (purpose === 'security-auto-analysis' || purpose === 'code-review')) return null;
   if (
-    (purpose === 'slack-bot' || purpose === 'github-bot' || purpose === 'discord-bot') &&
+    BotRuntimePurposeSchema.safeParse(purpose).success &&
     !UtsInstallationTargetSchema.safeParse(target).success
   ) {
     return null;

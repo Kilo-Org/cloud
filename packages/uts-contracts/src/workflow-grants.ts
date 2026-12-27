@@ -20,7 +20,11 @@ import {
   UTS_CREDENTIAL_SCOPES,
   type UtsScopeEntry,
 } from './scopes';
-import { UtsWorkGrantTargetSchema } from './work-grants';
+import {
+  BOT_RUNTIME_PURPOSES,
+  type BotRuntimePurpose,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
 
 /**
  * Durable workflow grants (design 5.3): the authority behind an automation that runs after its
@@ -300,16 +304,18 @@ export function isCanonicalGitForgeGrantScopeSet(
  * browser can never create a grant another workload would hold. The bot automations run inside
  * the web app today, so their workload is `web`.
  */
+const BOT_WORKFLOW_PURPOSES = Object.fromEntries(
+  BOT_RUNTIME_PURPOSES.map(purpose => [purpose, 'web' as const])
+) as { [P in BotRuntimePurpose]: 'web' };
+
 export const UTS_WORKFLOW_PURPOSES = {
   'code-review': 'web',
   'security-auto-analysis': 'security-auto-analysis',
   'webhook-trigger': 'webhook-agent-ingest',
-  'slack-bot': 'web',
-  'discord-bot': 'web',
   'factory-workflow': 'factory',
   'git-forge': 'web',
-  'github-bot': 'web',
   'kiloclaw-instance': 'kiloclaw',
+  ...BOT_WORKFLOW_PURPOSES,
 } as const;
 export type UtsWorkflowPurpose = keyof typeof UTS_WORKFLOW_PURPOSES;
 

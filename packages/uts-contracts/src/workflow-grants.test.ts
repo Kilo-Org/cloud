@@ -17,6 +17,11 @@ import {
   deriveFactoryWorkflowGrantId,
   isCanonicalGitForgeGrantScopeSet,
 } from './workflow-grants';
+import {
+  BOT_RUNTIME_PURPOSES,
+  BOT_SESSION_APPLICATIONS,
+  BotRuntimePurposeSchema,
+} from './work-grants';
 
 const ORG = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const GRANT = '12345678-abcd-4567-8abc-123456789abc';
@@ -382,5 +387,15 @@ describe('derived workflow purpose and workload constants', () => {
     expect(UTS_FACTORY_WORKFLOW_WORKLOAD).toBe('factory');
     expect(UTS_GIT_FORGE_PURPOSE).toBe('git-forge');
     expect(UTS_GIT_FORGE_WORKLOAD).toBe('web');
+  });
+
+  it('derives bot workflow purposes from the canonical bot runtime purposes', () => {
+    const botPurposes = Object.values(BOT_SESSION_APPLICATIONS).map(({ purpose }) => purpose);
+    expect(BOT_RUNTIME_PURPOSES).toEqual(botPurposes);
+    for (const purpose of botPurposes) {
+      expect(BotRuntimePurposeSchema.safeParse(purpose).success).toBe(true);
+      expect(UTS_WORKFLOW_PURPOSES[purpose]).toBe('web');
+    }
+    expect(Object.keys(UTS_WORKFLOW_PURPOSES)).toHaveLength(6 + botPurposes.length);
   });
 });

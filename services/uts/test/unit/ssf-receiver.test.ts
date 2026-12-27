@@ -618,10 +618,10 @@ describe('SSF transmitter configuration and discovery', () => {
         RISC_ACCOUNT_PURGED,
         RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
         RISC_IDENTIFIER_CHANGED,
+        RISC_SESSIONS_REVOKED,
         SSF_VERIFICATION,
       ]),
     });
-    expect(meta.events_supported).not.toContain(RISC_SESSIONS_REVOKED);
     expect('issuer' in meta).toBe(false);
   });
 });

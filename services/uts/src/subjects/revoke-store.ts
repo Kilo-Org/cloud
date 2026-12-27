@@ -99,15 +99,16 @@ async function newFeedEntriesOfTransaction(
  * this workload, and the reason is in no `UTS_SUBJECT_OPERATIONS` list, so no outbox can send it.
  */
 export const SSF_SIGNAL = { workload: 'ssf', reason: 'ssf_signal', actor: 'system:ssf' } as const;
+export const SSF_REVOKE_OPERATIONS = ['revoke'] as const;
+export const SSF_SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
+const SSF_ALLOWED_OPERATIONS: readonly string[] = [
+  ...SSF_REVOKE_OPERATIONS,
+  ...SSF_SESSION_OPERATIONS,
+];
 
 export function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
   if (workload !== SSF_SIGNAL.workload) return reasonAllowed(operation, reason);
-  return (
-    reason === SSF_SIGNAL.reason &&
-    (operation === 'revoke' ||
-      operation === 'end-browser-sessions' ||
-      operation === 'end-device-sessions')
-  );
+  return reason === SSF_SIGNAL.reason && SSF_ALLOWED_OPERATIONS.includes(operation);
 }
 
 const now = sql`now()`;

@@ -7,6 +7,42 @@ import {
 } from './scopes';
 import { UtsAudienceSchema } from './token';
 
+/** The admin page an operator returns to when a return path is absent or invalid. */
+export const DEFAULT_ADMIN_RETURN_PATH = '/admin';
+/** The maximum accepted length of an admin return path. */
+export const MAX_ADMIN_RETURN_PATH_LENGTH = 2048;
+
+const ADMIN_RETURN_PATH_PREFIX = /^\/admin(?:\/|\?|#|$)/;
+
+/**
+ * Returns `path` when it is a relative `/admin` return path within the length cap, with no
+ * backslashes, `@`, or `//` anywhere and no dot-segment escape resolving outside `/admin`.
+ */
+export function safeAdminReturnPath(path: string): string | null {
+  if (
+    path.length > MAX_ADMIN_RETURN_PATH_LENGTH ||
+    !ADMIN_RETURN_PATH_PREFIX.test(path) ||
+    path.includes('//') ||
+    path.includes('@') ||
+    path.includes('\\')
+  ) {
+    return null;
+  }
+  try {
+    const url = new URL(path, 'https://admin.invalid');
+    if (
+      url.origin !== 'https://admin.invalid' ||
+      (url.pathname !== DEFAULT_ADMIN_RETURN_PATH &&
+        !url.pathname.startsWith(`${DEFAULT_ADMIN_RETURN_PATH}/`))
+    ) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return path;
+}
+
 /** The admin secrets destination a sign-in or step-up returns to. */
 export const ADMIN_SECRETS_PATH = '/admin/secrets';
 /** The admin secrets production tab destination UTS recovery links return to. */

@@ -196,6 +196,25 @@ describe('passkey step-up page', () => {
     }
   });
 
+  it('rejects // in query or hash and dot-segment escapes on absolute admin URLs', () => {
+    const origin = resourceOriginOf('development', 'kilo-api');
+    if (origin === null) throw new Error('expected kilo-api origin');
+    for (const candidate of [
+      `${origin}/admin/secrets?next=//evil.test`,
+      `${origin}/admin/secrets#//evil.test`,
+      `${origin}/admin/../users`,
+      `//${new URL(origin).host}/admin/secrets`,
+      `/admin/..//../admin/secrets`,
+      `/admin/secrets?next=//evil.test`,
+      `/admin/${'a'.repeat(2049)}`,
+    ]) {
+      expect(stepUpReturnUrl('development', candidate)).toBe(`${origin}/admin`);
+    }
+    expect(stepUpReturnUrl('development', `${origin}/admin/secrets?tab=production`)).toBe(
+      `${origin}/admin/secrets?tab=production`
+    );
+  });
+
   it('falls back to /admin for an open-redirect attempt instead of echoing it', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
     const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');

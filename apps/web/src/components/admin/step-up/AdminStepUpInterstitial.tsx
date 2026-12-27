@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { DEFAULT_ADMIN_RETURN_PATH } from '@kilocode/uts-contracts';
 import { StepUpCeremonyContent } from './StepUpDialog';
 import {
   StepUpSignInAgainButton,
@@ -26,7 +27,7 @@ export function AdminStepUpInterstitial({
     const { pathname, search, hash } = window.location;
     if (reauthRequiredFromSearch(search)) {
       const returnPath = scrubbedReauthUrl(pathname, search, '');
-      setRecoveryPath(safeAdminReturnPath(returnPath) ?? '/admin');
+      setRecoveryPath(safeAdminReturnPath(returnPath) ?? DEFAULT_ADMIN_RETURN_PATH);
       try {
         window.history.replaceState(window.history.state, '', `${returnPath}${hash}`);
       } catch {

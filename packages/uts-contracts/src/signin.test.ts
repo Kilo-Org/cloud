@@ -6,11 +6,14 @@ import {
   ADMIN_SIGN_IN_CALLBACK_PATHS,
   ADMIN_SIGNING_KEYS_PATH,
   ADMIN_STEP_UP_PATHS,
+  DEFAULT_ADMIN_RETURN_PATH,
+  MAX_ADMIN_RETURN_PATH_LENGTH,
   PRODUCTION_SECRETS_REAUTH_PATH,
   REAUTH_REQUIRED_PARAM,
   REAUTH_REQUIRED_VALUE,
   markReauthRequired,
   reauthRequiredFromSearch,
+  safeAdminReturnPath,
   scrubbedReauthUrl,
 } from './signin';
 
@@ -60,6 +63,28 @@ describe('the admin return-path and re-auth contract', () => {
     expect(scrubbedReauthUrl('/admin/secrets', '?a=1&reauth_required=1&b=2', '#frag')).toBe(
       '/admin/secrets?a=1&b=2#frag'
     );
+  });
+
+  it('accepts only bounded relative /admin return paths', () => {
+    expect(DEFAULT_ADMIN_RETURN_PATH).toBe('/admin');
+    expect(MAX_ADMIN_RETURN_PATH_LENGTH).toBe(2048);
+    for (const path of ['/admin', '/admin/secrets', '/admin/secrets?tab=production#approval']) {
+      expect(safeAdminReturnPath(path)).toBe(path);
+    }
+    for (const path of [
+      '/users/sign_in',
+      `https://example.test/admin`,
+      '/admin//evil.test',
+      '/admin?next=//evil.test',
+      '/admin#//evil.test',
+      '/admin@evil.test',
+      String.raw`/admin\evil.test`,
+      '/admin/../users',
+      '/admin/secrets/../../users',
+      `/admin/${'a'.repeat(MAX_ADMIN_RETURN_PATH_LENGTH)}`,
+    ]) {
+      expect(safeAdminReturnPath(path)).toBeNull();
+    }
   });
 
   it('marks a destination with the shared recovery flag', () => {

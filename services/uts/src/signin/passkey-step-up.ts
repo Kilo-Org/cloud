@@ -2,10 +2,13 @@ import {
   ADMIN_READ_PROXY_PATH,
   ADMIN_SECRETS_PATH,
   ADMIN_SIGNING_KEYS_PATH,
+  DEFAULT_ADMIN_RETURN_PATH,
+  MAX_ADMIN_RETURN_PATH_LENGTH,
   PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   markReauthRequired,
   resourceOriginOf,
+  safeAdminReturnPath,
 } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import type { SignInDeps } from './deps';
@@ -25,10 +28,6 @@ import type { BrowserSession } from './store';
  * is exactly what the mint reads; nothing on this page is trusted except the session cookie.
  */
 
-/** The admin page an operator returns to when `return_to` is absent or invalid. */
-const DEFAULT_RETURN_PATH = '/admin';
-const MAX_RETURN_LENGTH = 2048;
-
 /**
  * The absolute Web admin URL this page returns to. `candidate` may be a relative `/admin`
  * path or an absolute URL on this environment's `kilo-api` origin; every other form —
@@ -40,9 +39,14 @@ export function stepUpReturnUrl(
   candidate: string | null
 ): string {
   const origin = resourceOriginOf(environment, 'kilo-api');
-  const fallback = origin === null ? DEFAULT_RETURN_PATH : `${origin}${DEFAULT_RETURN_PATH}`;
+  const fallback =
+    origin === null ? DEFAULT_ADMIN_RETURN_PATH : `${origin}${DEFAULT_ADMIN_RETURN_PATH}`;
   if (origin === null || candidate === null || candidate === '') return fallback;
-  if (candidate.length > MAX_RETURN_LENGTH || candidate.includes('\\') || candidate.includes('@')) {
+  if (
+    candidate.length > MAX_ADMIN_RETURN_PATH_LENGTH ||
+    candidate.includes('\\') ||
+    candidate.includes('@')
+  ) {
     return fallback;
   }
   const absolute = candidate.startsWith('http://') || candidate.startsWith('https://');
@@ -54,11 +58,8 @@ export function stepUpReturnUrl(
     return fallback;
   }
   if (url.origin !== origin || url.username !== '' || url.password !== '') return fallback;
-  if (url.pathname.includes('//')) return fallback;
-  if (url.pathname !== DEFAULT_RETURN_PATH && !url.pathname.startsWith(`${DEFAULT_RETURN_PATH}/`)) {
-    return fallback;
-  }
-  return `${origin}${url.pathname}${url.search}${url.hash}`;
+  const relative = `${url.pathname}${url.search}${url.hash}`;
+  return safeAdminReturnPath(relative) === null ? fallback : `${origin}${relative}`;
 }
 
 function isWithinAdminPath(pathname: string, prefix: string): boolean {

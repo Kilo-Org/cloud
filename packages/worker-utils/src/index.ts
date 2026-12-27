@@ -422,6 +422,8 @@ export {
   USAGE_INGEST_WORKER_NAME,
 } from './usage-ingest-queues.js';
 
+export { USAGE_WRITER_TELEMETRY } from '@kilocode/usage-contracts';
+
 export {
   FEATURE_HEADER,
   FEATURE_VALUES,

@@ -9,6 +9,7 @@ import {
   USAGE_CLASS_LIMIT_NON_LLM,
   USAGE_WRITE_SOURCE_HEADER,
   USAGE_WRITE_SOURCES,
+  USAGE_WRITER_TELEMETRY,
   UsageRecordRequestSchema,
   UsageRecordResponseSchema,
   isUsageWriteSource,
@@ -927,6 +928,15 @@ describe('usage-write wire contract', () => {
   test('pins the usage-write source header and values', () => {
     expect(USAGE_WRITE_SOURCE_HEADER).toBe('x-usage-write-source');
     expect(USAGE_WRITE_SOURCES).toEqual({ QUEUE: 'queue', REGION_HANDOFF: 'region_handoff' });
+  });
+
+  test('telemetry reuses the canonical route, source, and class literals', () => {
+    expect(USAGE_WRITER_TELEMETRY.route).toBe(LLM_USAGE_WRITE_PATH);
+    expect(USAGE_WRITER_TELEMETRY.writerCaller.queue).toBe(USAGE_WRITE_SOURCES.QUEUE);
+    expect(USAGE_WRITER_TELEMETRY.writerClass).toEqual({
+      queue: 'queue',
+      nonLlm: USAGE_CLASS_LIMIT_NON_LLM,
+    });
   });
 
   test('isUsageWriteSource accepts only the known wire values', () => {

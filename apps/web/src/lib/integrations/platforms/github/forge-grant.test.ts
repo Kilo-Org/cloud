@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
-import { user_github_app_tokens, user_github_forge_grants } from '@kilocode/db/schema';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  kilocode_users,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
+import {
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
@@ -13,6 +20,7 @@ import {
   resolveGitHubForgeGrant,
   retireGitHubForgeGrants,
   strandedGrantQueueCondition,
+  strandedGrantSweepRotationCursor,
 } from './forge-grant';
 import { storeGitHubIdentity } from './identity-store';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
@@ -22,8 +30,11 @@ const mockUtsConnection = jest.fn();
 const mockStsServiceTokenFrom = jest.fn();
 const mockGetDeferredRedisClient = jest.fn<Promise<RedisClient>, []>();
 const forgeGrantRedisValues = new Map<string, { value: string; ex?: number }>();
+const forgeGrantRedisGet = jest.fn(
+  async (key: string) => forgeGrantRedisValues.get(key)?.value ?? null
+);
 const forgeGrantRedis = {
-  get: jest.fn(async (key: string) => forgeGrantRedisValues.get(key)?.value ?? null),
+  get: forgeGrantRedisGet,
   set: jest.fn(async (key: string, value: string, opts?: { ex?: number }) => {
     forgeGrantRedisValues.set(key, { value, ex: opts?.ex });
     return 'OK';
@@ -93,6 +104,10 @@ beforeEach(() => {
   mockStsServiceTokenFrom.mockReset();
   mockGetDeferredRedisClient.mockReset();
   mockGetDeferredRedisClient.mockResolvedValue(forgeGrantRedis);
+  forgeGrantRedisGet.mockReset();
+  forgeGrantRedisGet.mockImplementation(
+    async (key: string) => forgeGrantRedisValues.get(key)?.value ?? null
+  );
   forgeGrantRedisValues.clear();
 });
 
@@ -386,6 +401,140 @@ it('bounds each retirement sweep to a cursor window before checking authorizatio
     await db
       .delete(user_github_forge_grants)
       .where(inArray(user_github_forge_grants.grant_id, grantIds));
+  }
+});
+
+it('rotates the stranded grant sweep window when the Redis cursor is unavailable', async () => {
+  const environment = 'production';
+  const strandedGrantId = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
+  const strandedGeneration = randomUUID();
+  const blocking = Array.from({ length: STRANDED_GRANT_SWEEP_LIMIT }, () => ({
+    grantId: `00000000-0000-4000-8000-${randomUUID().replaceAll('-', '').slice(0, 12)}`,
+    authorizationId: randomUUID(),
+    generation: randomUUID(),
+    userId: `test-user-forge-sweep-${randomUUID()}`,
+  }));
+  const lastBlockingGrantId = blocking
+    .map(row => row.grantId)
+    .reduce((max, grantId) => (grantId > max ? grantId : max));
+  let now = Date.UTC(2026, 0, 1);
+  for (let attempt = 0; attempt < 10_000; attempt++) {
+    const candidate = strandedGrantSweepRotationCursor(now);
+    if (candidate > lastBlockingGrantId && candidate < strandedGrantId) break;
+    now += 60_000;
+  }
+  const pivot = strandedGrantSweepRotationCursor(now);
+  if (pivot <= lastBlockingGrantId || pivot >= strandedGrantId) {
+    throw new Error('missing rotating pivot between blocking and stranded grants');
+  }
+  expect(strandedGrantSweepRotationCursor(now + 60_000)).not.toBe(pivot);
+  await db.insert(kilocode_users).values(
+    blocking.map(row =>
+      defineTestUserInsert({
+        id: row.userId,
+        google_user_email: `${row.userId}@example.com`,
+      })
+    )
+  );
+  await db.insert(user_github_app_tokens).values(
+    blocking.map(row => ({
+      id: row.authorizationId,
+      kilo_user_id: row.userId,
+      github_app_type: 'standard' as const,
+      credential_source: 'github_app' as const,
+      github_user_id: randomUUID(),
+      github_login: `forge-sweep-${row.grantId.slice(-4)}`,
+      access_token_encrypted: 'opaque',
+      access_token_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      refresh_token_encrypted: 'opaque',
+      refresh_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      connection_generation: row.generation,
+    }))
+  );
+  await db.insert(user_github_forge_grants).values([
+    ...blocking.map(row => ({
+      grant_id: row.grantId,
+      authorization_id: row.authorizationId,
+      connection_generation: row.generation,
+      environment,
+      next_retire_attempt_at: sql`'infinity'::timestamptz`,
+    })),
+    {
+      grant_id: strandedGrantId,
+      authorization_id: randomUUID(),
+      connection_generation: strandedGeneration,
+      environment,
+      next_retire_attempt_at: sql`'infinity'::timestamptz`,
+    },
+  ]);
+  mockUtsConnection.mockResolvedValue({
+    environment,
+    issuer: 'https://uts.test',
+    sts: 'https://sts.test',
+  });
+  mockStsServiceTokenFrom.mockResolvedValue('service-token');
+  mockGetDeferredRedisClient.mockRejectedValueOnce(new Error('redis unavailable'));
+  const fetchSpy = jest
+    .spyOn(global, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await retireGitHubForgeGrants();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+      grant_id: strandedGrantId,
+      target: `github-user-authorization:${strandedGeneration}`,
+    });
+
+    await db.insert(user_github_forge_grants).values({
+      grant_id: strandedGrantId,
+      authorization_id: randomUUID(),
+      connection_generation: strandedGeneration,
+      environment,
+      next_retire_attempt_at: sql`'infinity'::timestamptz`,
+    });
+    forgeGrantRedisGet.mockRejectedValueOnce(new Error('redis read unavailable'));
+    await retireGitHubForgeGrants();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body))).toEqual({
+      grant_id: strandedGrantId,
+      target: `github-user-authorization:${strandedGeneration}`,
+    });
+
+    const remainingBlocking = await db
+      .select({ next_retire_attempt_at: user_github_forge_grants.next_retire_attempt_at })
+      .from(user_github_forge_grants)
+      .where(
+        inArray(
+          user_github_forge_grants.grant_id,
+          blocking.map(row => row.grantId)
+        )
+      );
+    expect(remainingBlocking).toHaveLength(STRANDED_GRANT_SWEEP_LIMIT);
+    expect(remainingBlocking.every(row => row.next_retire_attempt_at === 'infinity')).toBe(true);
+  } finally {
+    nowSpy.mockRestore();
+    fetchSpy.mockRestore();
+    await db
+      .delete(user_github_forge_grants)
+      .where(
+        inArray(user_github_forge_grants.grant_id, [
+          ...blocking.map(row => row.grantId),
+          strandedGrantId,
+        ])
+      );
+    await db.delete(user_github_app_tokens).where(
+      inArray(
+        user_github_app_tokens.id,
+        blocking.map(row => row.authorizationId)
+      )
+    );
+    await db.delete(kilocode_users).where(
+      inArray(
+        kilocode_users.id,
+        blocking.map(row => row.userId)
+      )
+    );
   }
 });
 

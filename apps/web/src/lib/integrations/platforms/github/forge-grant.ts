@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import { and, eq, gt, inArray, isNull, lt, lte, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -70,6 +71,7 @@ const RETIRE_INFINITY = sql`'infinity'::timestamptz`;
 export const STRANDED_GRANT_SWEEP_LIMIT = 100;
 const STRANDED_GRANT_SWEEP_CURSOR_KEY_PREFIX = 'github-forge-grant-retirement:cursor:';
 const STRANDED_GRANT_SWEEP_CURSOR_TTL_SECONDS = 7 * 24 * 60 * 60;
+const STRANDED_GRANT_SWEEP_ROTATION_MS = 60_000;
 
 /**
  * A swept grant is only queued while it is still active and retired, so a concurrent retirement
@@ -104,17 +106,43 @@ function strandedGrantSweepCursorKey(environment: string): string {
   return `${STRANDED_GRANT_SWEEP_CURSOR_KEY_PREFIX}${environment}`;
 }
 
+type StrandedGrantSweepCursorRead =
+  | { available: true; cursor: string | null }
+  | { available: false };
+
 async function readStrandedGrantSweepCursor(
   redis: RedisClient | null,
   key: string
-): Promise<string | null> {
-  if (redis === null) return null;
+): Promise<StrandedGrantSweepCursorRead> {
+  if (redis === null) return { available: false };
   try {
     const parsed = z.uuid().safeParse(await redis.get<string>(key));
-    return parsed.success ? parsed.data : null;
+    return { available: true, cursor: parsed.success ? parsed.data : null };
   } catch {
-    return null;
+    return { available: false };
   }
+}
+
+/**
+ * When the persisted Redis cursor is unavailable, derive a deterministic starting point in
+ * `grant_id` order from the clock so each sweep starts at a different slice of the primary-key
+ * range instead of rescanning the lowest grants forever.
+ */
+export function strandedGrantSweepRotationCursor(nowMs: number): string {
+  const window = Math.floor(nowMs / STRANDED_GRANT_SWEEP_ROTATION_MS);
+  const bytes = Buffer.from(
+    createHash('sha256').update(`github-forge-grant-sweep:${window}`).digest().subarray(0, 16)
+  );
+  bytes.writeUInt8((bytes.readUInt8(6) & 0x0f) | 0x40, 6);
+  bytes.writeUInt8((bytes.readUInt8(8) & 0x3f) | 0x80, 8);
+  const hex = bytes.toString('hex');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join('-');
 }
 
 async function checkpointStrandedGrantSweepCursor(
@@ -141,6 +169,8 @@ async function checkpointStrandedGrantSweepCursor(
  * Candidates are limited before checking their authorization, so active grants at infinity never
  * make one tick scan the whole table; the Redis cursor resumes on the next tick and wraps at the
  * end so every grant is visited. The cursor expires with the sweep if the cron stops running.
+ * When Redis is unavailable, a clock-derived pivot rotates the window on each tick so the lowest
+ * live grants cannot pin the sweep to the same rows.
  */
 async function queueStrandedGitHubForgeGrants(
   authorizationId: string | undefined,
@@ -161,7 +191,10 @@ async function queueStrandedGitHubForgeGrants(
   }
   const redis = await deferredRedis();
   const cursorKey = strandedGrantSweepCursorKey(environment);
-  const cursor = await readStrandedGrantSweepCursor(redis, cursorKey);
+  const cursorRead = await readStrandedGrantSweepCursor(redis, cursorKey);
+  const cursor = cursorRead.available
+    ? cursorRead.cursor
+    : strandedGrantSweepRotationCursor(Date.now());
   const candidates = await db
     .select({
       grantId: grants.grant_id,
@@ -206,7 +239,7 @@ async function queueStrandedGitHubForgeGrants(
     }
   }
   await checkpointStrandedGrantSweepCursor(redis, cursorKey, {
-    previous: cursor,
+    previous: cursorRead.available ? cursorRead.cursor : null,
     last: last?.grantId ?? null,
     exhausted: candidates.length < STRANDED_GRANT_SWEEP_LIMIT,
   });

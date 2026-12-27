@@ -739,7 +739,7 @@ const EXCEPTIONS = {
     reason:
       'UTS, the issuer (design section 5.3): creates and parses the PATs and organization bot keys UTS itself mints, through the shared @kilocode/verify format helpers; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
     signals: { 'verify-library': 1 },
-    pins: ["import { createBotKeyString, createPatString } from '@kilocode/verify';"],
+    pins: ["import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';"],
   },
   'services/uts/src/secret-scanning/github-keys.ts': {
     reason:

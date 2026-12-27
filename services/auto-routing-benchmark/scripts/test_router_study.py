@@ -22,6 +22,15 @@ router_study = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(router_study)
 
 
+class QuoteFreshnessLimit(unittest.TestCase):
+    def test_pricing_max_age_uses_canonical_constant(self):
+        driver = str(DRIVER)
+        if driver not in sys.path:
+            sys.path.insert(0, driver)
+        import text_tariffs
+        self.assertEqual(router_study.PRICING_MAX_AGE_SECONDS, text_tariffs.QUOTE_MAX_AGE_SECONDS)
+
+
 def load_study():
     if not (DRIVER / "study.py").is_file():
         raise unittest.SkipTest("Set ROUTER_STUDY_DRIVER_DIR to the pinned repo-study driver")

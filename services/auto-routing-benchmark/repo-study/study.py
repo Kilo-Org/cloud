@@ -1047,7 +1047,7 @@ def paid_model(out, run, candidate, deadline=None, *, cfg=None, ledger_out=None,
                 raise BudgetLimited("BudgetLimited: conservative input token cap", diagnostics)
             quote = text_tariffs.validate_quote(candidate)
             contract_cfg = {**cfg, "variant_catalog": _variant_catalog(cfg)}
-            contract = text_tariffs.request_contract(candidate, contract_cfg, quote_fetched_at=candidate.get("quote_fetched_at"), quote_max_age_seconds=cfg.get("quote_max_age_seconds", 7200))
+            contract = text_tariffs.request_contract(candidate, contract_cfg, quote_fetched_at=candidate.get("quote_fetched_at"), quote_max_age_seconds=cfg.get("quote_max_age_seconds", text_tariffs.QUOTE_MAX_AGE_SECONDS))
             payload = build_payload(candidate, prepared, contract, cfg)
             request_raw = text_tariffs.validate_final_payload(payload, contract)
             amounts = text_tariffs.attempt_reservation(quote, estimated_input_tokens=input_bound, request_bytes=len(request_raw))

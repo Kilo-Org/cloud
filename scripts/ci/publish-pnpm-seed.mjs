@@ -3,7 +3,17 @@
 // deterministic archive; a missing tool fails with a named error.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
@@ -77,15 +87,19 @@ async function checkSqlite(dbPath) {
   if (typeof Database !== 'function') {
     throw namedError('PnpmSeedSqliteUnavailableError', 'sqlite_unavailable', 'node:sqlite');
   }
+  const scratch = mkdtempSync(join(tmpdir(), 'seed-sqlite-'));
+  const copy = join(scratch, 'index.db');
   let db;
   try {
-    db = new Database(dbPath, { readOnly: true });
+    copyFileSync(dbPath, copy);
+    db = new Database(copy, { readOnly: true });
     const row = db.prepare('PRAGMA integrity_check').get();
     if (!row || Object.values(row)[0] !== 'ok') throw new Error();
   } catch {
     storeError('sqlite_integrity', 'SQLite integrity check failed');
   } finally {
     db?.close();
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 

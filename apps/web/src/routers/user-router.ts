@@ -16,7 +16,10 @@ import {
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
 import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
-import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  browserSessionSetup,
+  startUtsBrowserMethodAdd,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -124,6 +127,7 @@ import {
 } from '@/lib/auth/auth-audit';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
+import { cookies, headers } from 'next/headers';
 import * as z from 'zod';
 import {
   assertNoTrpcError,
@@ -164,6 +168,15 @@ import crypto from 'crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import { AuthProviderIdSchema, isAccountLinkingProvider } from '@/lib/auth/provider-metadata';
 import { openAiChatGptConnectRequiredRoles } from '@/lib/auth/openai/chatgpt-connection';
+import { openAiChatGptByokPath } from '@/lib/auth/openai/connect';
+import {
+  buildOpenAiConnectAuthorization,
+  openAiConnectCookieName,
+  openAiConnectCorrelationKey,
+  STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS,
+  type OpenAiConnectAuthorization,
+  type StandaloneOpenAiConnectFacts,
+} from '@/lib/auth/openai/connect-oauth';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import {
@@ -178,6 +191,12 @@ import {
   requiresUtsSignOutConfirmation,
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserReservationIsLive,
+  readBrowserAuthority,
+  storeBrowserContinuation,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -1583,9 +1602,10 @@ export const userRouter = createTRPCRouter({
             return successResult({ redirectUrl: started.linkStartUrl });
           }
 
+          let created: Awaited<ReturnType<typeof createAccountLinkingSession>>;
           try {
             // Create a secure linking session, bound to this browser session
-            await createAccountLinkingSession({
+            created = await createAccountLinkingSession({
               existingUserId: ctx.user.id,
               webSessionId: binding.webSessionId,
               targetProvider: input.provider,
@@ -1595,8 +1615,6 @@ export const userRouter = createTRPCRouter({
                 ? { openAiIntent: input.openAiIntent ?? 'link' }
                 : {}),
             });
-
-            return successResult();
           } catch (error) {
             console.error('Error initiating account link:', error);
             throw new TRPCError({
@@ -1604,6 +1622,110 @@ export const userRouter = createTRPCRouter({
               message: 'Failed to initiate account linking',
             });
           }
+
+          if (input.provider !== 'openai' || input.openAiIntent !== 'connect') {
+            return successResult();
+          }
+          const intentId = created.openAiIntentId;
+          if (intentId === undefined) {
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          if (isBlockedAccount(ctx.user)) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          const authoritySecure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith(
+            'https://'
+          );
+          const secure = NEXTAUTH_URL.startsWith('https://');
+          const requestCookieHeader = (await headers()).get('cookie');
+          const bindingCookie = created.bindingCookie;
+          const cookieHeader =
+            bindingCookie === undefined
+              ? requestCookieHeader
+              : [requestCookieHeader, `${bindingCookie.name}=${bindingCookie.value}`]
+                  .filter((part): part is string => Boolean(part))
+                  .join('; ');
+          const selected = await readBrowserAuthority(cookieHeader, authoritySecure);
+          if (
+            selected.kind !== 'initial' &&
+            !(selected.kind === 'current' && selected.authority.user_id === ctx.user.id)
+          ) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+          const { authority } = selected;
+          if (browserReservationIsLive(authority)) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          let authorization: OpenAiConnectAuthorization;
+          try {
+            authorization = await buildOpenAiConnectAuthorization();
+          } catch (error) {
+            captureException(error, { tags: { operation: 'openai_connect_start' } });
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          const facts: StandaloneOpenAiConnectFacts = {
+            standaloneConnect: true,
+            codeVerifier: authorization.codeVerifier,
+            nonce: authorization.nonce,
+            redirectUri: authorization.redirectUri,
+            returnPath: openAiChatGptByokPath(input.organizationId),
+            openAiLink: {
+              kind: 'connect',
+              fingerprint: created.fingerprint,
+              intentId,
+            },
+          };
+          let stored = false;
+          try {
+            stored = await storeBrowserContinuation(
+              openAiConnectCorrelationKey(authorization.state),
+              authority,
+              { kind: 'oauth_start', user_id: ctx.user.id, facts },
+              STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS
+            );
+          } catch (error) {
+            captureException(error, { tags: { operation: 'openai_connect_start_store' } });
+            stored = false;
+          }
+          if (!stored) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Failed to start ChatGPT connection',
+            });
+          }
+
+          const cookieStore = await cookies();
+          cookieStore.set(
+            openAiConnectCookieName(secure, authorization.state),
+            authorization.state,
+            {
+              httpOnly: true,
+              sameSite: 'lax',
+              path: '/',
+              secure,
+              maxAge: STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS,
+            }
+          );
+          return successResult({ redirectUrl: authorization.url });
         }
       )
     ),

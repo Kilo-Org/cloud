@@ -1,5 +1,5 @@
 /* eslint-disable no-literal-copy/no-literal-copy -- Development-only fixture; its labels never ship. */
-import { type MobileRouter } from '@kilocode/trpc/mobile';
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createTRPCClient, httpLink } from '@trpc/client';
 import { useMemo, useState } from 'react';
@@ -7,10 +7,15 @@ import { useMemo, useState } from 'react';
 import { AccountSettingsScreen } from '@/components/account-settings-screen';
 import { TRPCProvider } from '@/lib/trpc';
 
+type RouterOutputs = inferRouterOutputs<MobileRouter>;
+
 const FIXTURE_USER_ID = '00000000-0000-4000-8000-000000000001';
 
-const CURRENT_USER = {
+const CURRENT_USER: RouterOutputs['user']['getMe'] = {
   id: FIXTURE_USER_ID,
+  email: 'account-settings-fixture@example.test',
+  isAdmin: false,
+  success: true,
 };
 
 function fixtureResponse(value: unknown): Response {

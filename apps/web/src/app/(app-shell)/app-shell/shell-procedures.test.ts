@@ -38,6 +38,7 @@ const SHELL_ROOT = __dirname;
  *   `appReturnPath` is unset, and the shell always passes it.
  */
 const RENDERED_COMPONENT_FILES = [
+  'components/auth/AccountCredentialsCard.tsx',
   'components/integrations/GitHubIntegrationDetails.tsx',
   'components/integrations/GitLabIntegrationDetails.tsx',
   'components/integrations/SlackIntegrationDetails.tsx',

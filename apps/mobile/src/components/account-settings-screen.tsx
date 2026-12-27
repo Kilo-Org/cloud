@@ -160,6 +160,7 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             icon={Terminal}
             title={t(ACCOUNT_SETTINGS.personalAccessTokens.label)}
             subtitle={t('profile.personalAccessTokens.rowSubtitle')}
+            subtitleNumberOfLines={2}
             onPress={() => {
               void openAppShellHandoff(
                 { page: 'personal-access-tokens' },

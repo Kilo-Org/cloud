@@ -25,6 +25,19 @@ function sessionOutcome() {
   );
 }
 
+function sessionUnavailableOutcome(retryAfterSeconds: number | null) {
+  return (
+    <div role="status" className="flex flex-col items-center gap-4 text-center">
+      <h1 className="text-2xl font-semibold">Kilo could not check this browser</h1>
+      <p className="text-muted-foreground">
+        {retryAfterSeconds === null
+          ? 'Could not check your session. Try again in a moment.'
+          : `Could not check your session. Try again in ${retryAfterSeconds} seconds.`}
+      </p>
+    </div>
+  );
+}
+
 /**
  * Personal access token management inside the shell. The token API is bound to
  * the browser's live UTS session, so the page verifies the shell session and
@@ -33,13 +46,16 @@ function sessionOutcome() {
  * navigate outside the shell.
  */
 export default async function AppShellPersonalAccessTokensPage() {
+  const requestHeaders = await headers();
   const active = await readActiveAppShellSession();
   if (!active) {
     return sessionOutcome();
   }
 
-  const requestHeaders = await headers();
   const auth = await getUserFromSessionForCredentialIssuance({ requestHeaders });
+  if (auth.sessionCheckUnavailable) {
+    return sessionUnavailableOutcome(auth.sessionCheckUnavailable.retryAfterSeconds);
+  }
   if (auth.user?.id !== active.user.id || auth.browserSessionFamily !== 'uts') {
     return sessionOutcome();
   }

@@ -63,7 +63,7 @@ const { prefetchAccountPats } = jest.requireMock<typeof AccountPatsPrefetchModul
   '@/lib/auth/account-pats-prefetch'
 );
 const { AccountCredentialsCard } = jest.requireMock<{
-  AccountCredentialsCard: jest.Mock;
+  AccountCredentialsCard: jest.Mock<(props: Record<string, unknown>) => React.ReactNode>;
 }>('@/components/auth/AccountCredentialsCard');
 const AppShellPersonalAccessTokensPage = jest.requireActual<typeof PageModule>('./page').default;
 
@@ -135,7 +135,74 @@ describe('AppShellPersonalAccessTokensPage', () => {
     expect(AccountCredentialsCard.mock.calls[0]?.[0]).toMatchObject({
       sessionRef: 'session-ref-1',
       canSignIn: false,
+      sandboxAccess: { personal: true, organizations: [] },
     });
+    expect(AccountCredentialsCard.mock.calls[0]?.[0]?.initialKeys).toBeUndefined();
+    expect(AccountCredentialsCard.mock.calls[0]?.[0]?.initialKeysFetchedAt).toBeUndefined();
+  });
+
+  it('forwards the prefetched token list and its fetch time to the credential card', async () => {
+    const keys = [{ id: 'pat-1' }] as never;
+    const fetchedAt = 1_700_000_000_000;
+    mockPrefetchPats.mockResolvedValue({ keys, fetchedAt });
+
+    await renderPage();
+
+    expect(AccountCredentialsCard).toHaveBeenCalledTimes(1);
+    expect(AccountCredentialsCard.mock.calls[0]?.[0]).toMatchObject({
+      sessionRef: 'session-ref-1',
+      canSignIn: false,
+      sandboxAccess: { personal: true, organizations: [] },
+      initialKeys: keys,
+      initialKeysFetchedAt: fetchedAt,
+    });
+  });
+
+  it('reads request headers before async session I/O', async () => {
+    let phase: 'render' | 'after' = 'render';
+    mockHeaders.mockImplementation(async () => {
+      if (phase === 'after') throw new Error('headers() called during after()');
+      return requestHeaders;
+    });
+    mockActiveSession.mockImplementation(async () => {
+      phase = 'after';
+      return activeSession() as never;
+    });
+
+    await renderPage();
+
+    expect(mockHeaders).toHaveBeenCalledTimes(1);
+    expect(mockGetAuth).toHaveBeenCalledWith({ requestHeaders });
+  });
+
+  it('keeps a retry message when the browser session cannot be checked', async () => {
+    mockGetAuth.mockResolvedValue({
+      user: null,
+      sessionCheckUnavailable: { retryAfterSeconds: 7 },
+    } as never);
+
+    const html = await renderPage();
+
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Try again in 7 seconds.');
+    expect(html).not.toContain('data-outcome="failure"');
+    expect(html).not.toContain('data-card="credentials"');
+    expect(mockGetCardReference).not.toHaveBeenCalled();
+    expect(mockGetSandboxAccess).not.toHaveBeenCalled();
+    expect(AccountCredentialsCard).not.toHaveBeenCalled();
+  });
+
+  it('keeps a retry message without a wait time when the session check has none', async () => {
+    mockGetAuth.mockResolvedValue({
+      user: null,
+      sessionCheckUnavailable: { retryAfterSeconds: null },
+    } as never);
+
+    const html = await renderPage();
+
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Try again in a moment.');
+    expect(html).not.toContain('data-outcome="failure"');
   });
 
   it('fails closed when the shell session is missing', async () => {

@@ -352,6 +352,26 @@ describe('request parameters', () => {
       vi.resetModules();
     }
   });
+
+  it('derive the session-ingest production origin from the shared STS contract', async () => {
+    const mockedOrigin = 'https://ingest.rehearsal.kilosessions.ai';
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, SESSION_INGEST_PRODUCTION_ORIGIN: mockedOrigin };
+    });
+    try {
+      const contracts = await import('../../../../packages/uts-contracts/src/oauth');
+      expect(contracts.UTS_RESOURCE_ORIGINS.production[mockedOrigin]).toBe('session-ingest');
+      expect(contracts.audienceOfResource(mockedOrigin, 'production')).toBe('session-ingest');
+      expect(
+        contracts.UTS_RESOURCE_ORIGINS.production['https://ingest.kilosessions.ai']
+      ).toBeUndefined();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
   it.each([
     ['http://localhost:3000', 'kilo-api'],
     ['http://localhost:8800', 'uts'],

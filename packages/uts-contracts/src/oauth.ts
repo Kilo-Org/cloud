@@ -2,6 +2,7 @@ import {
   CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  SESSION_INGEST_PRODUCTION_ORIGIN,
   SESSION_SYNC_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_AUDIENCE,
 } from '@kilocode/sts-contracts';
@@ -148,7 +149,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     [EVENT_SERVICE_PRODUCTION_ORIGIN]: 'event-service',
     [LATENCY_INGEST_PRODUCTION_ORIGIN]: LATENCY_INGEST_AUDIENCE,
     'https://chat.kiloapps.io': 'kilo-chat',
-    'https://ingest.kilosessions.ai': 'session-ingest',
+    [SESSION_INGEST_PRODUCTION_ORIGIN]: 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
     [GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',

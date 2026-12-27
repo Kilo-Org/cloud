@@ -5,7 +5,13 @@ import {
   verifyFeedRpcProof,
   type FeedRpcTarget,
 } from './feed-rpc-auth';
-import { UTS_RPC_AUTH_BUCKET_MS, utsRpcAuthBucket, utsRpcAuthBucketEndMs } from './rpc-auth-bucket';
+import {
+  UTS_RPC_AUTH_BUCKET_MS,
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+  utsRpcAuthBucketEndMs,
+} from './rpc-auth-bucket';
 
 const CURRENT = '0123456789abcdef0123456789abcdef';
 const PREVIOUS = 'fedcba9876543210fedcba9876543210';
@@ -28,6 +34,11 @@ describe('RPC auth acceptance bucket', () => {
     expect(utsRpcAuthBucketEndMs(0)).toBe(UTS_RPC_AUTH_BUCKET_MS);
     expect(utsRpcAuthBucketEndMs(UTS_RPC_AUTH_BUCKET_MS - 1)).toBe(UTS_RPC_AUTH_BUCKET_MS);
     expect(utsRpcAuthBucketEndMs(UTS_RPC_AUTH_BUCKET_MS)).toBe(2 * UTS_RPC_AUTH_BUCKET_MS);
+  });
+
+  it('exports the shared acceptance bucket offsets and v2 proof envelope regex', () => {
+    expect(UTS_RPC_AUTH_BUCKET_OFFSETS).toEqual([0, -1, 1]);
+    expect(UTS_RPC_AUTH_V2_PROOF_REGEX.source).toBe('^v2\\.[A-Za-z0-9_-]{64}$');
   });
 });
 

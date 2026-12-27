@@ -24,6 +24,11 @@ export type TicketTokenPair = {
   registrationUpdatedAt?: string;
 };
 
+/** Queue envelope for receipt checks; the single source of truth for producer and consumer. */
+export type ReceiptCheckMessage = {
+  ticketTokenPairs: TicketTokenPair[];
+};
+
 export type PushTicketError = {
   errorCode: string | undefined;
   message: string;

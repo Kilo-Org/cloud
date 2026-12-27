@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +20,9 @@ import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
+import { buildCleanupFailure, finalizeIssuanceRun, portLeftListening } from './issuance-cleanup';
+import { processGroupAlive, stopProcessGroup } from './process-group';
+import { registerStopSignals } from './register-stop-signals';
 
 // Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
 // UTS_E2E_ADMIN_URL, UTS_E2E_BASE_URL and a free UTS_E2E_INSPECTOR_PORT. Own the database and ports.
@@ -198,17 +202,32 @@ async function seed(admin: pg.Client) {
 }
 
 const persist = await mkdtemp(join(tmpdir(), 'uts-issuance-receipts-'));
+let stopping = false;
+let cancelled = false;
+let cleanupPromise: Promise<void> | undefined;
 let worker: ChildProcess | undefined;
 let exited: Promise<void> | undefined;
+let stopPromise: Promise<void> | undefined;
 
-async function stopWorker() {
-  if (worker?.pid !== undefined && worker.exitCode === null && worker.signalCode === null) {
-    process.kill(-worker.pid, 'SIGTERM');
-  }
-  await exited;
+function stopWorker(): Promise<void> {
+  if (stopPromise !== undefined) return stopPromise;
+  const current = worker;
+  if (current?.pid === undefined) return Promise.resolve();
+  const exit = exited ?? Promise.resolve();
+  const activeStop = stopProcessGroup(current.pid, exit, {
+    termTimeoutMs: 5_000,
+    killTimeoutMs: 2_000,
+  }).finally(() => {
+    if (worker === current) worker = undefined;
+    if (exited === exit) exited = undefined;
+    if (stopPromise === activeStop) stopPromise = undefined;
+  });
+  stopPromise = activeStop;
+  return activeStop;
 }
 
 async function startWorker(enabled: boolean) {
+  if (stopping) throw new Error('fixture Worker start refused while stopping');
   const args = [
     'dev',
     '--local',
@@ -247,15 +266,64 @@ async function startWorker(enabled: boolean) {
   worker.once('error', () => exit.resolve());
   exited = exit.promise;
   for (let count = 0; count < 100; count += 1) {
-    if (worker.exitCode !== null) break;
+    if (stopping) throw new Error('fixture Worker start interrupted while stopping');
+    if (worker === undefined || worker.exitCode !== null) break;
     const response = await request('/.well-known/oauth-authorization-server').catch(() => null);
-    if (response?.ok) return;
+    if (response?.ok) {
+      if (stopping) throw new Error('fixture Worker start interrupted while stopping');
+      return;
+    }
     await delay(100);
   }
   throw new Error('local receipt fixture Worker did not start');
 }
 
 const admin = new pg.Client({ connectionString: adminUrl });
+admin.on('error', error => {
+  if (!cancelled) console.error(`uts-issuance-e2e admin client error: ${error.message}`);
+});
+
+function beginCleanup(): Promise<void> {
+  stopping = true;
+  if (cleanupPromise === undefined) {
+    cleanupPromise = (async () => {
+      const errors: string[] = [];
+      const workerPid = worker?.pid;
+      try {
+        await stopWorker();
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      try {
+        await admin.end();
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      try {
+        await rm(persist, { recursive: true, force: true });
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      const failure = await buildCleanupFailure({
+        workerPid,
+        ports: [Number(base.port), inspector],
+        persistDir: persist,
+        errors,
+        workerGroupAlive: processGroupAlive,
+        portListening: portLeftListening,
+        directoryExists: existsSync,
+      });
+      if (failure !== undefined) throw failure;
+    })();
+  }
+  return cleanupPromise;
+}
+
+registerStopSignals(() => {
+  cancelled = true;
+  return beginCleanup();
+});
+let runError: unknown;
 try {
   await admin.connect();
   const consent = await seed(admin);
@@ -263,7 +331,9 @@ try {
   const offExchange = await authorize(profile);
   const offMint = await tokens(await form('/token', offExchange, { DPoP: await proof() }));
   assert.equal((await readOutbox()).status, 404);
+  console.log('uts-issuance-e2e: restart 1: stopping worker');
   await stopWorker();
+  console.log('uts-issuance-e2e: restart 1: starting worker');
   await startWorker(true);
   await expectReceipts('default-off mint, then flag on', 'authorization_code', []);
   assert.ok(offMint.refresh_token !== undefined);
@@ -299,7 +369,9 @@ try {
     'initial'
   );
 
+  console.log('uts-issuance-e2e: restart 2: stopping worker');
   await stopWorker();
+  console.log('uts-issuance-e2e: restart 2: starting worker');
   await startWorker(true);
   await refuse(
     await form('/token', { ...exchange, scope: profile }, { DPoP: await proof() }),
@@ -464,8 +536,8 @@ try {
   assert.ok(outageRefresh.length > 0);
   await refuse(await form('/token', outageExchange, { DPoP: await proof() }), 400, 'invalid_grant');
   await expectReceipts('outage replay emits no receipt', 'authorization_code', []);
-} finally {
-  await stopWorker();
-  await admin.end();
-  await rm(persist, { recursive: true, force: true });
+} catch (error) {
+  if (!cancelled) runError = error;
 }
+await finalizeIssuanceRun({ cancelled, runError, cleanup: beginCleanup() });
+if (cancelled) await new Promise(() => {});

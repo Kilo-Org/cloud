@@ -68,7 +68,7 @@ describe('functions', () => {
       `SELECT p.oid::regprocedure::text AS routine
        FROM pg_proc p
        WHERE p.pronamespace = 'uts'::regnamespace
-       ORDER BY 1`
+       ORDER BY p.oid::regprocedure::text COLLATE "C"`
     );
     expect(result.rows.map(row => row.routine)).toEqual([
       'uts.account_of_email(text)',
@@ -186,8 +186,8 @@ describe('functions', () => {
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
       'uts.is_current_workos_relink(text,text)',
       'uts.is_resource_set(text[])',
-      'uts.is_scope_set(text[])',
       'uts.is_scope(text)',
+      'uts.is_scope_set(text[])',
       'uts.list_unbound_org_bot_key_orgs(uuid,integer)',
       'uts.lock_sandbox_session(text)',
       'uts.lock_subject(text)',

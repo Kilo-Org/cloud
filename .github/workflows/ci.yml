@@ -600,6 +600,7 @@ jobs:
           scripts/changed-workspaces.test.mjs
           scripts/changes-filter-retry.test.mjs
           scripts/typecheck-ci.test.mjs
+          scripts/wiring-imports.test.mjs
           scripts/deploy-bundle.test.mjs
           scripts/deploy-prebuilt-worker.test.mjs
           scripts/deployment-workflows.test.mjs
@@ -3368,11 +3369,17 @@ jobs:
       id-token: write
     uses: ./.github/workflows/uts-production-migrations.yml
 
-  # The UTS identity-store suite needs a Postgres server; the `test (cloudflare-uts)`
-  # row of workspace-tests runs only the suites that need none. The image is
-  # the release services/uts/scripts/local-db.sh pins, and the server keeps
-  # password authentication, as the local container does, so the UTS logins
-  # authenticate with the random password the suite gives them on each run.
+  # The UTS identity-store suites need a Postgres 17.12 server with password
+  # authentication; the `test (cloudflare-uts)` row of workspace-tests runs only
+  # the suites that need none. On trusted merge-group, main push and same-repo pull
+  # request events the five non-migration rows run on the warm pool: the job starts
+  # its own PostgreSQL 17.12 from the pinned archive in
+  # scripts/ci/private-postgres.mjs, bootstraps the admin login with services/uts
+  # and runs the suite through services/uts/scripts/ci-postgres.ts. Everywhere
+  # else, and always for migration-gate (which needs Docker, sudo and mount
+  # namespaces), the current runner and its postgres:17.12 service container stay
+  # in place. One predicate decides the runner, the service container, the
+  # bootstrap and the fixture steps.
   uts-postgres:
     needs: changes
     if: needs.changes.outputs.uts == 'true'
@@ -3387,12 +3394,21 @@ jobs:
           - identity-store-4
           - migration-gate
           - issuance-receipts
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    # The warm-pool condition (every row except migration-gate, on a merge
+    # group, a push to main or a same-repository pull request, with the pool
+    # label set) is written out in ten places in this job: `runs-on`, the
+    # service `image`, three `env` values and five step `if` conditions. A
+    # job cannot read `env` in `runs-on` or in a service image, so the
+    # condition is written inline, as in the other jobs of this workflow.
+    # Change all ten together. The test "the UTS Postgres warm-pool predicate
+    # agrees across every run-time surface" in scripts/typecheck-ci.test.mjs
+    # fails when they disagree.
+    runs-on: ${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
 
     services:
       postgres:
-        image: postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9 # postgres:17.12
+        image: ${{ !(matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && 'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }} # postgres:17.12
         env:
           POSTGRES_PASSWORD: uts-local-superuser
           # The suite clones a database per test file and runs the files in
@@ -3413,10 +3429,10 @@ jobs:
           - 127.0.0.1:5432:5432
 
     env:
-      UTS_PG_PORT: 5432
+      UTS_PG_PORT: ${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && '55432' || '5432' }}
       # The suite refuses an admin URL whose host is not a loopback address.
-      UTS_TEST_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
-      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
+      UTS_TEST_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && '55432' || '5432' }}/uts
+      BLACKSMITH_TEST_SELECTION: ${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - name: Fast warm checkout
@@ -3499,19 +3515,29 @@ jobs:
         run: pnpm install --frozen-lockfile --filter 'cloudflare-uts...'
 
       # The local bootstrap finds the running service container by its id
-      # and creates the admin login and the `uts` database in it.
+      # and creates the admin login and the `uts` database in it. Warm rows skip
+      # the service container; ci-postgres.ts bootstraps its private server instead.
       - name: Create the identity-store admin login
+        if: ${{ !(matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) }}
         env:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: pnpm --filter cloudflare-uts db:up
 
       - name: Run UTS identity-store tests
-        if: startsWith(matrix.suite, 'identity-store-')
+        if: ${{ startsWith(matrix.suite, 'identity-store-') && !(matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) }}
         env:
           SUITE: ${{ matrix.suite }}
         run: |
           SHARD="${SUITE#identity-store-}"
           pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/4"
+
+      - name: Run UTS identity-store tests against private Postgres
+        if: ${{ startsWith(matrix.suite, 'identity-store-') && (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) }}
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          cd services/uts
+          exec node --import tsx scripts/ci-postgres.ts "$SUITE"
 
       - name: Exercise the UTS migration gate over local TLS
         if: matrix.suite == 'migration-gate'
@@ -3524,7 +3550,7 @@ jobs:
           pnpm --filter cloudflare-uts test:migration-gate
 
       - name: Exercise UTS issuance receipts over local HTTP
-        if: matrix.suite == 'issuance-receipts'
+        if: ${{ matrix.suite == 'issuance-receipts' && !(matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) }}
         env:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
           UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
@@ -3543,6 +3569,15 @@ jobs:
           ALTER ROLE uts_import PASSWORD 'uts-fixture-import';
           SQL
           pnpm --filter cloudflare-uts test:issuance-receipts
+
+      - name: Exercise UTS issuance receipts against private Postgres
+        if: ${{ matrix.suite == 'issuance-receipts' && (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) }}
+        env:
+          UTS_E2E_BASE_URL: http://127.0.0.1:9291/
+          UTS_E2E_INSPECTOR_PORT: '9292'
+        run: |
+          cd services/uts
+          exec node --import tsx scripts/ci-postgres.ts issuance-receipts
 
   sts-db-lease-postgres:
     needs: changes

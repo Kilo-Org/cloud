@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -11,10 +13,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 import { load } from 'js-yaml';
 
@@ -27,6 +31,12 @@ import {
   selectAffected,
   selectGroups,
 } from './affected-workspaces.mjs';
+import {
+  archiveRedirectTarget,
+  fetchArchiveBytes,
+  startPrivatePostgres,
+  stopPrivatePostgres,
+} from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
 import { evaluateFilters } from './ci/match-path-filters.mjs';
 
@@ -3301,10 +3311,46 @@ test('the session-sync Postgres job installs the closure its steps read', () => 
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
 // and the service's one workspace import, @kilocode/sts-contracts, is declared,
-// so its closure is the whole install. The job bootstraps the service container
-// with the local script and points the suite at a loopback admin URL, which the
-// suite requires before it changes roles or drops databases.
-test('the UTS Postgres job installs the UTS closure and tests against its service', () => {
+// so its closure is the whole install. The five non-migration rows run their
+// own PostgreSQL 17.12 on warm hosts; every other runner and migration-gate
+// keep the service container and its local bootstrap.
+const utsPgImage =
+  'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
+const utsWarmRows = [
+  'identity-store-1',
+  'identity-store-2',
+  'identity-store-3',
+  'identity-store-4',
+  'issuance-receipts',
+];
+const utsRunnerFallback = 'runner-large-fallback';
+const utsWarmVars = {
+  KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
+  KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
+  RUNNER_LARGE_LABEL: utsRunnerFallback,
+  BLACKSMITH_TEST_SELECTION: '1',
+};
+const utsContext = (
+  suite,
+  eventName,
+  {
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/pull/1/merge',
+    headRepo = 'Kilo-Org/cloud',
+    vars = utsWarmVars,
+  } = {}
+) => ({
+  matrix: { suite },
+  github: {
+    event_name: eventName,
+    repository,
+    ref,
+    event: { pull_request: { head: { repo: { full_name: headRepo } } } },
+  },
+  vars,
+});
+
+test('the UTS Postgres job installs the UTS closure and routes warm rows to a private server', () => {
   const job = ciJobs['uts-postgres'];
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
@@ -3326,9 +3372,6 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     ["pnpm install --frozen-lockfile --filter 'cloudflare-uts...'"],
     'one install links the UTS closure'
   );
-  const utsPgImage =
-    'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
-  assert.equal(job.services.postgres.image, utsPgImage, 'the pinned local container release');
   const localDbScript = readFileSync(
     new URL('../services/uts/scripts/local-db.sh', import.meta.url),
     'utf8'
@@ -3342,32 +3385,37 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     '-c max_connections=200',
     'the connection limit services/uts/scripts/local-db.sh starts its container with'
   );
-  const bootstrap = job.steps.find(step => step.name === 'Create the identity-store admin login');
-  assert.equal(bootstrap.run, 'pnpm --filter cloudflare-uts db:up');
-  assert.equal(bootstrap.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
-  assert.equal(bootstrap.if, undefined, 'both matrix rows bootstrap the service container');
-  const adminUrl = new URL(job.env.UTS_TEST_ADMIN_URL);
-  assert.equal(adminUrl.hostname, '127.0.0.1', 'the suite accepts only a loopback host');
-  assert.deepEqual(
-    job.services.postgres.ports,
-    [`127.0.0.1:${adminUrl.port}:5432`],
-    'the service publishes the admin URL port on loopback only'
-  );
-  const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
-  assert.equal(run.if, "startsWith(matrix.suite, 'identity-store-')");
-  assert.equal(run.env.SUITE, '${{ matrix.suite }}');
+  const stepNamed = name => {
+    const step = job.steps.find(candidate => candidate.name === name);
+    assert.ok(step, `missing step ${name}`);
+    return step;
+  };
+  const runsStep = (name, context) => evaluateStepCondition(stepNamed(name).if, context);
+  const bootstrapStep = stepNamed('Create the identity-store admin login');
+  assert.equal(bootstrapStep.run, 'pnpm --filter cloudflare-uts db:up');
+  assert.equal(bootstrapStep.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
+  const oldIdentityStep = stepNamed('Run UTS identity-store tests');
+  assert.equal(oldIdentityStep.env.SUITE, '${{ matrix.suite }}');
   assert.match(
-    run.run,
+    oldIdentityStep.run,
     /SHARD="\$\{SUITE#identity-store-\}"\s+pnpm --filter cloudflare-uts run test:postgres --shard="\$SHARD\/4"/
   );
-  const migrationGate = job.steps.find(
-    step => step.name === 'Exercise the UTS migration gate over local TLS'
+  const warmIdentityStep = stepNamed('Run UTS identity-store tests against private Postgres');
+  assert.equal(warmIdentityStep.env.SUITE, '${{ matrix.suite }}');
+  assert.equal(
+    warmIdentityStep.run,
+    'cd services/uts\nexec node --import tsx scripts/ci-postgres.ts "$SUITE"\n',
+    'the runner shell replaces itself with the wrapper, not with pnpm'
   );
+  const oldIssuanceStep = stepNamed('Exercise UTS issuance receipts over local HTTP');
+  const warmIssuanceStep = stepNamed('Exercise UTS issuance receipts against private Postgres');
+  assert.equal(
+    warmIssuanceStep.run,
+    'cd services/uts\nexec node --import tsx scripts/ci-postgres.ts issuance-receipts\n',
+    'the runner shell replaces itself with the wrapper, not with pnpm'
+  );
+  const migrationGate = stepNamed('Exercise the UTS migration gate over local TLS');
   assert.equal(migrationGate.if, "matrix.suite == 'migration-gate'");
-  const issuance = job.steps.find(
-    step => step.name === 'Exercise UTS issuance receipts over local HTTP'
-  );
-  assert.equal(issuance.if, "matrix.suite == 'issuance-receipts'");
   assert.equal(
     migrationGate.env.UTS_PG_CONTAINER,
     '${{ job.services.postgres.id }}',
@@ -3382,10 +3430,930 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
       migrationGateScript.includes('UTS_PG_IMAGE="$image" bash scripts/local-db.sh up'),
     'migration-gate.sh must resolve the CI service container image and forward it to local-db.sh'
   );
+  assert.deepEqual(
+    job.services.postgres.ports,
+    ['127.0.0.1:5432:5432'],
+    'the off-warm service publishes the admin URL port on loopback only'
+  );
   assert.ok(
     ciJobs.test.needs.includes('uts-postgres'),
     'the required test job fails when the suite fails'
   );
+
+  const warmContexts = [
+    utsContext('identity-store-1', 'merge_group', { ref: 'refs/heads/main' }),
+    utsContext('identity-store-1', 'push', { ref: 'refs/heads/main' }),
+    utsContext('identity-store-1', 'pull_request', { headRepo: 'Kilo-Org/cloud' }),
+  ];
+  const warmRunsOn = [
+    utsWarmVars.KWF_WARM_RUNNER_LABEL,
+    utsWarmVars.KWF_WARM_RUNNER_LABEL,
+    utsWarmVars.KWF_PR_WARM_RUNNER_LABEL,
+  ];
+  for (const suite of utsWarmRows) {
+    for (const [index, baseContext] of warmContexts.entries()) {
+      const context = { ...baseContext, matrix: { suite } };
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context),
+        warmRunsOn[index],
+        `${suite} warm runner on ${context.github.event_name}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context),
+        '',
+        `${suite} starts no service container on warm`
+      );
+      assert.equal(runsStep('Create the identity-store admin login', context), false);
+      assert.equal(runsStep('Run UTS identity-store tests', context), false);
+      assert.equal(evaluateTemplate(job.env.UTS_PG_PORT, context), '55432');
+      assert.match(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context),
+        /^postgres:\/\/uts_admin:uts-local-admin@127\.0\.0\.1:55432\/uts$/
+      );
+      assert.equal(evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context), '0');
+      assert.equal(
+        runsStep('Run UTS identity-store tests against private Postgres', context),
+        suite.startsWith('identity-store-')
+      );
+      assert.equal(runsStep('Exercise UTS issuance receipts over local HTTP', context), false);
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts against private Postgres', context),
+        suite === 'issuance-receipts'
+      );
+      assert.equal(runsStep('Exercise the UTS migration gate over local TLS', context), false);
+    }
+  }
+  for (const suite of utsWarmRows) {
+    const contexts = [
+      utsContext(suite, 'pull_request', { headRepo: 'fork/cloud' }),
+      utsContext(suite, 'push', { ref: 'refs/heads/feature' }),
+      utsContext(suite, 'workflow_dispatch'),
+      utsContext(suite, 'merge_group', { repository: 'other/cloud', ref: 'refs/heads/main' }),
+      utsContext(suite, 'pull_request', { vars: { ...utsWarmVars, KWF_PR_WARM_RUNNER_LABEL: '' } }),
+      utsContext(suite, 'merge_group', {
+        ref: 'refs/heads/main',
+        vars: { RUNNER_LARGE_LABEL: utsRunnerFallback, BLACKSMITH_TEST_SELECTION: '1' },
+      }),
+    ];
+    for (const context of contexts) {
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context),
+        utsRunnerFallback,
+        `${suite} off-warm runner on ${context.github.event_name}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context),
+        utsPgImage,
+        `${suite} keeps the pinned service on the off-warm path`
+      );
+      assert.equal(runsStep('Create the identity-store admin login', context), true);
+      assert.equal(
+        runsStep('Run UTS identity-store tests', context),
+        suite.startsWith('identity-store-')
+      );
+      assert.equal(
+        runsStep('Run UTS identity-store tests against private Postgres', context),
+        false
+      );
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts over local HTTP', context),
+        suite === 'issuance-receipts'
+      );
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts against private Postgres', context),
+        false
+      );
+      assert.equal(evaluateTemplate(job.env.UTS_PG_PORT, context), '5432');
+      assert.match(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context),
+        /^postgres:\/\/uts_admin:uts-local-admin@127\.0\.0\.1:5432\/uts$/
+      );
+      assert.equal(
+        evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context),
+        utsWarmVars.BLACKSMITH_TEST_SELECTION
+      );
+    }
+  }
+  for (const [eventName, ref] of [
+    ['merge_group', 'refs/heads/main'],
+    ['push', 'refs/heads/main'],
+    ['pull_request', 'refs/pull/1/merge'],
+  ]) {
+    const context = utsContext('migration-gate', eventName, { ref });
+    assert.equal(
+      evaluateTemplate(job['runs-on'], context),
+      utsRunnerFallback,
+      `migration-gate stays on its runner for ${eventName}`
+    );
+    assert.equal(
+      evaluateTemplate(job.services.postgres.image, context),
+      utsPgImage,
+      `migration-gate keeps its service container for ${eventName}`
+    );
+    assert.equal(runsStep('Create the identity-store admin login', context), true);
+    assert.equal(runsStep('Run UTS identity-store tests', context), false);
+    assert.equal(runsStep('Run UTS identity-store tests against private Postgres', context), false);
+    assert.equal(runsStep('Exercise UTS issuance receipts over local HTTP', context), false);
+    assert.equal(
+      runsStep('Exercise UTS issuance receipts against private Postgres', context),
+      false
+    );
+    assert.equal(runsStep('Exercise the UTS migration gate over local TLS', context), true);
+  }
+  assert.ok(oldIdentityStep.if !== undefined && oldIdentityStep.if.includes('identity-store-'));
+  assert.ok(oldIssuanceStep.if !== undefined && oldIssuanceStep.if.includes('issuance-receipts'));
+  assert.match(oldIssuanceStep.run, /docker exec -i "\$UTS_PG_CONTAINER" psql/);
+});
+
+test('the UTS Postgres warm-pool predicate agrees across every run-time surface', () => {
+  const job = ciJobs['uts-postgres'];
+  const stepNamed = name => {
+    const step = job.steps.find(candidate => candidate.name === name);
+    assert.ok(step, `missing step ${name}`);
+    return step;
+  };
+  const runsStep = (name, context) => evaluateStepCondition(stepNamed(name).if, context);
+  const baseContexts = [
+    ['warm merge group', 'merge_group', { ref: 'refs/heads/main' }, true],
+    ['warm pull request', 'pull_request', {}, true],
+    [
+      'fork pull request with warm labels',
+      'pull_request',
+      { headRepo: 'fork/cloud', vars: utsWarmVars },
+      false,
+    ],
+    [
+      'another repository merge group with warm labels',
+      'merge_group',
+      { repository: 'other/cloud', ref: 'refs/heads/main', vars: utsWarmVars },
+      false,
+    ],
+    ['workflow dispatch with warm labels', 'workflow_dispatch', { vars: utsWarmVars }, false],
+    [
+      'feature push with warm labels',
+      'push',
+      { ref: 'refs/heads/feature', vars: utsWarmVars },
+      false,
+    ],
+    [
+      'pull request without the pull-request runner label',
+      'pull_request',
+      { vars: { ...utsWarmVars, KWF_PR_WARM_RUNNER_LABEL: '' } },
+      false,
+    ],
+  ];
+  const suitesAndExpectations = [
+    ...['identity-store-1', 'issuance-receipts'].map(suite => [suite, suite]),
+    ['migration-gate', null],
+  ];
+  for (const [suite, expectedRow] of suitesAndExpectations) {
+    for (const [label, eventName, options, rowWarm] of baseContexts) {
+      const warm = expectedRow !== null && rowWarm;
+      const context = utsContext(suite, eventName, options);
+      const where = `${suite} ${label}`;
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context) !== utsRunnerFallback,
+        warm,
+        `runs-on agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context) === '',
+        warm,
+        `service image agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.env.UTS_PG_PORT, context) === '55432',
+        warm,
+        `UTS_PG_PORT agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context) === '0',
+        warm,
+        `BLACKSMITH_TEST_SELECTION agrees for ${where}`
+      );
+      assert.equal(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context).endsWith(':55432/uts'),
+        warm,
+        `UTS_TEST_ADMIN_URL agrees for ${where}`
+      );
+      assert.equal(
+        runsStep('Create the identity-store admin login', context),
+        !warm,
+        `service bootstrap agrees for ${where}`
+      );
+      if (suite.startsWith('identity-store-')) {
+        assert.equal(
+          runsStep('Run UTS identity-store tests', context),
+          !warm,
+          `service-container identity step agrees for ${where}`
+        );
+        assert.equal(
+          runsStep('Run UTS identity-store tests against private Postgres', context),
+          warm,
+          `private identity step agrees for ${where}`
+        );
+      }
+      if (suite === 'issuance-receipts') {
+        assert.equal(
+          runsStep('Exercise UTS issuance receipts over local HTTP', context),
+          !warm,
+          `service-container issuance step agrees for ${where}`
+        );
+        assert.equal(
+          runsStep('Exercise UTS issuance receipts against private Postgres', context),
+          warm,
+          `private issuance step agrees for ${where}`
+        );
+      }
+      assert.equal(
+        runsStep('Exercise the UTS migration gate over local TLS', context),
+        suite === 'migration-gate',
+        `migration gate step agrees for ${where}`
+      );
+    }
+  }
+});
+
+function waitForChildOutput(child, needle, timeoutMs = 5_000) {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off('data', onData);
+      child.off('exit', onExit);
+    };
+    const onData = chunk => {
+      buffer += String(chunk);
+      if (buffer.includes(needle)) {
+        cleanup();
+        resolve(buffer);
+      }
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      reject(
+        new Error(
+          `child exited (code=${code}, signal=${signal}) before printing ${JSON.stringify(needle)}; output=${JSON.stringify(buffer)}`
+        )
+      );
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(
+          `child did not print ${JSON.stringify(needle)} within ${timeoutMs}ms; output=${JSON.stringify(buffer)}`
+        )
+      );
+    }, timeoutMs);
+    child.stdout?.on('data', onData);
+    child.on('exit', onExit);
+  });
+}
+
+async function waitForPidGoneOrZombie(pid, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  let state = 'not read';
+  while (Date.now() < deadline) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      state = close === -1 ? 'unknown' : stat.slice(close + 2, close + 3);
+      if (state === 'Z' || state === 'X' || state === 'x') return { gone: true, state };
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { gone: true, state: 'gone' };
+      throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return { gone: false, state };
+}
+
+function privateDirs(t) {
+  const root = mkdtempSync(join(tmpdir(), 'private-postgres-'));
+  chmodSync(root, 0o700);
+  const data = join(root, 'data');
+  mkdirSync(data, { mode: 0o700 });
+  chmodSync(data, 0o700);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, data };
+}
+
+function fakePostgresArchive(scripts, extraEntries = []) {
+  const libTargets = [
+    'libecpg.so.6.17',
+    'libecpg_compat.so.3.17',
+    'libicudata.so.60.2',
+    'libicui18n.so.60.2',
+    'libicuuc.so.60.2',
+    'libpgtypes.so.3.17',
+    'libpq.so.5.17',
+  ];
+  const entries = [
+    { name: 'package/native/bin/initdb', content: scripts.initdb, mode: 0o755 },
+    { name: 'package/native/bin/pg_ctl', content: scripts.pgCtl, mode: 0o755 },
+    { name: 'package/native/bin/postgres', content: '#!/bin/sh\n', mode: 0o755 },
+    ...libTargets.map(target => ({
+      name: `package/native/lib/${target}`,
+      content: 'binary',
+      mode: 0o644,
+    })),
+    ...extraEntries,
+  ];
+  const blocks = [];
+  for (const { name, content, mode, type = '0' } of entries) {
+    const data = Buffer.from(content, 'utf8');
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, 'utf8');
+    header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.fill(0x20, 148, 156);
+    header.write(type, 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512);
+    data.copy(padded);
+    blocks.push(header, padded);
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+test(
+  'startPrivatePostgres rejects a tampered archive before writing anything',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = join(tmpdir(), `private-postgres-tampered-${process.pid}-${Date.now()}`);
+    try {
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => Buffer.from('tampered archive'),
+        }),
+        /archive integrity mismatch/
+      );
+      assert.equal(existsSync(rootBase), false, 'nothing is written for a tampered archive');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres stops a postmaster left by a failed pg_ctl start and removes the directory',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), "private-postgres's-start-"));
+    const rootBase = join(parent, 'root');
+    const pidFile = join(parent, 'launched.pid');
+    t.after(() => {
+      if (existsSync(pidFile)) {
+        const raw = readFileSync(pidFile, 'utf8').trim();
+        const parsed = Number.parseInt(raw, 10);
+        if (/^[1-9]\d*$/.test(raw) && Number.isInteger(parsed)) {
+          try {
+            process.kill(-parsed, 'SIGKILL');
+          } catch {
+            // The stand-in process already exited.
+          }
+        }
+      }
+      rmSync(parent, { recursive: true, force: true });
+      rmSync(pidFile, { force: true });
+      rmSync(`${pidFile}.tmp`, { force: true });
+    });
+    const archive = fakePostgresArchive({
+      initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+      pgCtl: `#!/bin/sh
+set -eu
+case "$*" in
+  *" start")
+    ( cd "$2" && exec setsid sleep 60 >/dev/null 2>&1 < /dev/null ) &
+    pid=$!
+    printf '%s\\n' "$pid" > "$UTS_TEST_PID_FILE.tmp"
+    mv "$UTS_TEST_PID_FILE.tmp" "$UTS_TEST_PID_FILE"
+    echo 'simulated pg_ctl start timeout' >&2
+    exit 1
+    ;;
+  *" stop")
+    exit 1
+    ;;
+esac
+exit 1
+`,
+    });
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const previous = process.env.UTS_TEST_PID_FILE;
+    process.env.UTS_TEST_PID_FILE = pidFile;
+    try {
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /pg_ctl start failed/
+      );
+    } finally {
+      if (previous === undefined) delete process.env.UTS_TEST_PID_FILE;
+      else process.env.UTS_TEST_PID_FILE = previous;
+    }
+    assert.deepEqual(readdirSync(rootBase), [], 'the private directory is removed');
+    const rawPid = readFileSync(pidFile, 'utf8').trim();
+    assert.match(rawPid, /^[1-9]\d*$/, 'stand-in pg_ctl recorded a positive launched pid');
+    const launchedPid = Number.parseInt(rawPid, 10);
+    const stopped = await waitForPidGoneOrZombie(launchedPid);
+    assert.ok(
+      stopped.gone,
+      `orphaned pid ${launchedPid} was still live 5000ms after teardown; last state: ${stopped.state}`
+    );
+  }
+);
+
+test(
+  'stopPrivatePostgres signals processes that reference the directory without a pid file',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = spawn(
+      'bash',
+      ['-c', 'trap "exit 0" QUIT; trap "" TERM; printf ready; while :; do sleep 0.05; done'],
+      { cwd: data, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    child.unref();
+    t.after(() => {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The process already exited.
+        }
+      }
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    await stopPrivatePostgres(
+      {
+        dir: root,
+        dataDir: data,
+        binDir: join(root, 'native', 'bin'),
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      },
+      { termTimeoutMs: 150, quitTimeoutMs: 2_000 }
+    );
+    assert.equal(existsSync(root), false, 'teardown removes the directory after SIGQUIT');
+  }
+);
+
+test(
+  'stopPrivatePostgres keeps the directory while a process referencing it remains',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = spawn(
+      'bash',
+      ['-c', 'trap "" TERM QUIT; printf ready; while :; do sleep 0.05; done'],
+      { cwd: data, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    child.unref();
+    t.after(() => {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The process already exited.
+        }
+      }
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    await assert.rejects(
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir: join(root, 'native', 'bin'),
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 150, quitTimeoutMs: 150 }
+      ),
+      /processes still running.*keeping/
+    );
+    assert.equal(existsSync(root), true, 'the directory stays while a process references it');
+  }
+);
+
+test(
+  'stopPrivatePostgres tries immediate pg_ctl stop after fast fails',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const binDir = join(root, 'native', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const callsDir = mkdtempSync(join(tmpdir(), "private-postgres's-calls-"));
+    const calls = join(callsDir, 'calls');
+    t.after(() => rmSync(callsDir, { recursive: true, force: true }));
+    writeFileSync(
+      join(binDir, 'pg_ctl'),
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$UTS_TEST_CALLS_FILE"
+case "$*" in
+  *"-m fast"*) exit 1 ;;
+  *"-m immediate"*) exit 0 ;;
+esac
+exit 1
+`,
+      { mode: 0o755 }
+    );
+    chmodSync(join(binDir, 'pg_ctl'), 0o755);
+    writeFileSync(join(data, 'postmaster.pid'), '999999\n');
+    const previous = process.env.UTS_TEST_CALLS_FILE;
+    process.env.UTS_TEST_CALLS_FILE = calls;
+    try {
+      await stopPrivatePostgres({
+        dir: root,
+        dataDir: data,
+        binDir,
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.UTS_TEST_CALLS_FILE;
+      else process.env.UTS_TEST_CALLS_FILE = previous;
+    }
+    assert.deepEqual(
+      readFileSync(calls, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line =>
+          line.includes('-m fast') ? 'fast' : line.includes('-m immediate') ? 'immediate' : line
+        ),
+      ['fast', 'immediate']
+    );
+    assert.equal(existsSync(root), false);
+  }
+);
+
+test('stopPrivatePostgres keeps the directory when the proc root is unreadable and the postmaster pid is alive', async t => {
+  const { root, data } = privateDirs(t);
+  const binDir = join(root, 'native', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, 'pg_ctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  chmodSync(join(binDir, 'pg_ctl'), 0o755);
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'process.on("SIGTERM", () => {}); process.on("SIGQUIT", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  try {
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    writeFileSync(join(data, 'postmaster.pid'), `${child.pid}\n`);
+    await assert.rejects(
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir,
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 50, quitTimeoutMs: 50, procRoot: join(root, 'missing-proc') }
+      ),
+      /processes still running.*keeping/
+    );
+    assert.equal(
+      existsSync(root),
+      true,
+      'the private directory is kept while a live postmaster pid remains under an unreadable proc root'
+    );
+  } finally {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(child.pid, 'SIGKILL');
+      } catch {
+        // The stand-in postmaster already exited.
+      }
+    }
+    child.stdout?.destroy();
+  }
+});
+
+test('stopPrivatePostgres follows the postmaster pid check when a proc entry is unreadable', async t => {
+  const { root, data } = privateDirs(t);
+  const binDir = join(root, 'native', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, 'pg_ctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  chmodSync(join(binDir, 'pg_ctl'), 0o755);
+  const procRoot = join(root, 'bad-proc');
+  mkdirSync(join(procRoot, '12345'), { recursive: true });
+  writeFileSync(join(procRoot, '12345', 'stat'), 'not a valid proc stat');
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'process.on("SIGTERM", () => {}); process.on("SIGQUIT", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  try {
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    writeFileSync(join(data, 'postmaster.pid'), `${child.pid}\n`);
+    await assert.rejects(
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir,
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 50, quitTimeoutMs: 50, procRoot }
+      ),
+      /processes still running.*keeping/
+    );
+    assert.equal(
+      existsSync(root),
+      true,
+      'an unreadable proc entry follows the postmaster pid check and keeps the live directory'
+    );
+  } finally {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(child.pid, 'SIGKILL');
+      } catch {
+        // The stand-in postmaster already exited.
+      }
+    }
+    child.stdout?.destroy();
+  }
+});
+
+test('the archive redirect guard rejects a non-https redirect', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/again` });
+    response.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+    assert.equal(error.name, 'ArchiveFetchError');
+    assert.equal(error.retryable, false);
+    assert.match(error.message, /redirected to non-https/);
+    return true;
+  });
+});
+
+test('the archive redirect guard stops after five redirects', () => {
+  assert.throws(
+    () =>
+      archiveRedirectTarget('https://registry.example/a.tgz', 'https://registry.example/b.tgz', 5),
+    error => {
+      assert.equal(error.name, 'ArchiveFetchError');
+      assert.equal(error.retryable, false);
+      assert.match(error.message, /redirected too many times/);
+      return true;
+    }
+  );
+});
+
+test('the archive redirect guard rejects a malformed Location header without an uncaught error', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(302, { Location: 'http://[::1' });
+    response.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+    assert.equal(error.name, 'ArchiveFetchError');
+    assert.equal(error.retryable, false);
+    assert.match(error.message, /redirected to an invalid location/);
+    return true;
+  });
+});
+
+test(
+  'stopPrivatePostgres does not let a zombie referencing the directory block teardown',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    if (spawnSync('python3', ['--version']).status !== 0) {
+      t.skip('python3 is not installed');
+      return;
+    }
+    const { root, data } = privateDirs(t);
+    const pidFile = join(tmpdir(), `private-postgres-zombie-${process.pid}-${Date.now()}`);
+    t.after(() => {
+      rmSync(pidFile, { force: true });
+      rmSync(`${pidFile}.tmp`, { force: true });
+    });
+    const parent = spawn(
+      'python3',
+      [
+        '-c',
+        `import os, pathlib, time
+pid = os.fork()
+if pid == 0:
+    os.chdir(os.environ["ZOMBIE_CWD"])
+    os._exit(0)
+pid_file = os.environ["ZOMBIE_PID"]
+tmp_file = pid_file + ".tmp"
+pathlib.Path(tmp_file).write_text(str(pid))
+os.replace(tmp_file, pid_file)
+time.sleep(60)
+`,
+      ],
+      {
+        env: { ...process.env, ZOMBIE_CWD: data, ZOMBIE_PID: pidFile },
+        stdio: 'ignore',
+      }
+    );
+    t.after(() => {
+      try {
+        parent.kill('SIGKILL');
+      } catch {
+        // The process already exited.
+      }
+    });
+    const pidDeadline = Date.now() + 5_000;
+    let zombiePid;
+    let pidState = 'pid file was never created';
+    while (Date.now() < pidDeadline) {
+      if (existsSync(pidFile)) {
+        const raw = readFileSync(pidFile, 'utf8').trim();
+        if (/^[1-9]\d*$/.test(raw)) {
+          zombiePid = Number(raw);
+          break;
+        }
+        pidState = `pid file content ${JSON.stringify(raw)} is not a positive integer`;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(
+      zombiePid !== undefined,
+      `the helper parent published a positive pid within 5000ms; last state: ${pidState}`
+    );
+    const zombieDeadline = Date.now() + 5_000;
+    let zombieState = '';
+    let zombieIssue = 'state was never read';
+    while (Date.now() < zombieDeadline) {
+      try {
+        const stat = readFileSync(`/proc/${zombiePid}/stat`, 'utf8');
+        zombieState = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+        if (zombieState === 'Z') break;
+        zombieIssue = `state ${JSON.stringify(zombieState)}`;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+        zombieIssue = `ENOENT reading /proc/${zombiePid}/stat`;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(
+      zombieState,
+      'Z',
+      `forked pid ${zombiePid} did not reach zombie state Z within 5000ms; last state: ${zombieIssue}`
+    );
+    await stopPrivatePostgres(
+      {
+        dir: root,
+        dataDir: data,
+        binDir: join(root, 'native', 'bin'),
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      },
+      { termTimeoutMs: 150, quitTimeoutMs: 150 }
+    );
+    assert.equal(existsSync(root), false, 'the zombie does not keep the directory');
+  }
+);
+
+test(
+  'startPrivatePostgres refuses a tar entry that escapes the native payload',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-traversal-'));
+    try {
+      const archive = fakePostgresArchive(
+        {
+          initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+          pgCtl: '#!/bin/sh\nexit 1\n',
+        },
+        [{ name: 'package/native/../escape', content: 'escape', mode: 0o644 }]
+      );
+      const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /archive entry escapes the native payload/
+      );
+      assert.deepEqual(readdirSync(rootBase), [], 'no extraction directory remains');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres refuses a tar entry that is not a regular file',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-entry-type-'));
+    try {
+      const archive = fakePostgresArchive(
+        {
+          initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+          pgCtl: '#!/bin/sh\nexit 1\n',
+        },
+        [{ name: 'package/native/bin/evil', content: '', mode: 0o777, type: '2' }]
+      );
+      const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /unsupported tar entry type "2"/
+      );
+      assert.deepEqual(readdirSync(rootBase), [], 'no extraction directory remains');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test('the private postgres teardown removes the private directory with no postmaster left', async t => {
+  const { root, data } = privateDirs(t);
+  mkdirSync(join(root, 'native', 'bin'), { recursive: true });
+  writeFileSync(join(root, 'marker'), 'temporary');
+  await stopPrivatePostgres({
+    dir: root,
+    dataDir: data,
+    binDir: join(root, 'native', 'bin'),
+    libDir: join(root, 'native', 'lib'),
+    logPath: join(root, 'postgres.log'),
+    port: 55432,
+    user: 'postgres',
+    password: 'unused',
+    binaryEnv: process.env,
+    timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+  });
+  assert.equal(existsSync(root), false, 'teardown removes the private directory');
 });
 
 test('the STS db-lease job runs psql through the already-pulled Postgres image', () => {

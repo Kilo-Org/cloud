@@ -21,6 +21,7 @@ export default defineConfig({
               'scripts/provision-kid-revoker-roles.sql',
               'scripts/clients-e2e.ts',
               'scripts/signin-e2e.ts',
+              'scripts/register-stop-signals.ts',
               'scripts/local-db.sh',
               'wrangler*.jsonc',
               '../../.github/workflows/ci.yml',

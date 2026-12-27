@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import type { Kilo2Message } from '@kilocode/session-ingest-contracts';
+import {
+  KILO_SESSION_ID_PREFIX_PATTERN,
+  type Kilo2Message,
+} from '@kilocode/session-ingest-contracts';
 import { backgroundOutcome, projectBackgroundResult } from './background-result';
 
 const notificationSchema = z.object({
@@ -8,7 +11,7 @@ const notificationSchema = z.object({
   description: z.string(),
   metadata: z.object({
     source: z.literal('subagent'),
-    childID: z.string().regex(/^ses_[\w-]+$/),
+    childID: z.string().regex(new RegExp(`^${KILO_SESSION_ID_PREFIX_PATTERN}[\\w-]+$`)),
     agent: z.string().min(1),
     state: z.string().regex(/^[\w-]+$/),
   }),

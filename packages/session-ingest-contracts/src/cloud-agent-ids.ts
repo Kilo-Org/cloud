@@ -4,6 +4,8 @@ import {
   KILO_SESSION_ID_PREFIX,
   WORKSPACE_SESSION_ID_PREFIX,
   WORKTREE_ID_PREFIX,
+  workspaceAnchorSessionIdSchema,
+  worktreeIdSchema,
 } from './kilo-session-id';
 
 export { KILO_SESSION_ID_PREFIX, WORKSPACE_SESSION_ID_PREFIX, WORKTREE_ID_PREFIX };
@@ -44,10 +46,10 @@ export const CLOUD_AGENT_SESSION_ID_PATTERN = `${WORKSPACE_SESSION_ID_PREFIX_PAT
  * it was created with, including ids minted before this shape, so
  * `cloudAgentSessionScopeAssertionSchema` reads one loosely on purpose.
  */
-export const cloudAgentSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+export const cloudAgentSessionIdSchema = workspaceAnchorSessionIdSchema;
 export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 
-export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+export const cloudAgentWorktreeIdSchema = worktreeIdSchema;
 export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
 
 /**

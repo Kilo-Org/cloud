@@ -11,6 +11,8 @@ import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-l
 import { runtimeTokenAuth } from '../session/runtime-authorization-persistence.js';
 import {
   generateKiloSessionId,
+  KILO_SESSION_ID_PREFIX,
+  WORKSPACE_SESSION_ID_PREFIX,
   workspaceAnchorSessionId,
   cloudAgentWorktreeIdSchema,
   type CloudAgentMessageResultStatus,
@@ -331,7 +333,7 @@ export async function createChat(
   const kiloSessionId =
     input.messageId === undefined
       ? generateKiloSessionId()
-      : `ses_${(0xffffffffffffn - BigInt(`0x${initialMessageId.slice(4, 16)}`)).toString(16).padStart(12, '0')}${initialMessageId.slice(16)}`;
+      : `${KILO_SESSION_ID_PREFIX}${(0xffffffffffffn - BigInt(`0x${initialMessageId.slice(4, 16)}`)).toString(16).padStart(12, '0')}${initialMessageId.slice(16)}`;
   const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
   const uid =
     auth.factory || input.messageId === undefined ? null : await requestHash(kiloSessionId);
@@ -339,7 +341,7 @@ export async function createChat(
     ? anchor
     : uid === null
       ? generateSessionId()
-      : `workspace_${uid.slice(0, 8)}-${uid.slice(8, 12)}-4${uid.slice(13, 16)}-8${uid.slice(17, 20)}-${uid.slice(20, 32)}`;
+      : `${WORKSPACE_SESSION_ID_PREFIX}${uid.slice(0, 8)}-${uid.slice(8, 12)}-4${uid.slice(13, 16)}-8${uid.slice(17, 20)}-${uid.slice(20, 32)}`;
   if (proposedId === undefined) throw notFound('No such sandbox');
   const preferWorkspaceAnchor =
     !auth.factory &&

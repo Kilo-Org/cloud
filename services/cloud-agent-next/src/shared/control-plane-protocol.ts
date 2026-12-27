@@ -43,8 +43,7 @@ import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
-
-const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
+import { workspaceAnchorSessionIdSchema, worktreeIdSchema } from './kilo-session-id.js';
 
 export const CONTROL_PLANE_PROTOCOL_VERSION = 3;
 
@@ -676,7 +675,7 @@ const routeSpecObjectSchema = z
     workspaceSnapshot: z
       .object({
         sourceAllocationId: z.string().min(1).max(256),
-        workspaceId: cloudAgentWorktreeIdSchema,
+        workspaceId: worktreeIdSchema,
         directory: z.string().min(1).max(1024),
       })
       .strict()
@@ -911,7 +910,7 @@ export const controlPlaneCredentialSourceSchema = z
     networkSecrets: z.record(z.string().min(1).max(128), z.unknown()).optional(),
     /** Credential scope (worktree id); defaults to the route's session id. */
     scopeId: z.string().min(1).max(256).optional(),
-    workspaceId: cloudAgentWorktreeIdSchema.optional(),
+    workspaceId: worktreeIdSchema.optional(),
   })
   .strict()
   .refine(
@@ -2390,9 +2389,9 @@ export type SandboxWorkspaceMode = (typeof SANDBOX_WORKSPACE_MODES)[number];
 
 export const sandboxPrepareSpecSchema = z
   .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
+    workspaceId: worktreeIdSchema,
     /** Session identity reserved for the workspace's first chat. */
-    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    sessionId: workspaceAnchorSessionIdSchema,
     directory: z.string().min(1).max(1024),
     /** Canonical root alias for relative paths and the default process cwd. */
     rootAlias: z.literal('/workspace'),
@@ -2408,7 +2407,7 @@ export const sandboxPrepareSpecSchema = z
     workspaceSnapshot: z
       .object({
         sourceAllocationId: z.string().min(1).max(256),
-        workspaceId: cloudAgentWorktreeIdSchema,
+        workspaceId: worktreeIdSchema,
         directory: z.string().min(1).max(1024),
       })
       .strict()
@@ -2452,7 +2451,7 @@ export type SandboxPrepareResult = z.infer<typeof sandboxPrepareResultSchema>;
  */
 export const sandboxPrepareCredentialsSchema = z
   .object({
-    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    sessionId: workspaceAnchorSessionIdSchema,
     git: z
       .object({
         token: z.string().min(1).max(4096),

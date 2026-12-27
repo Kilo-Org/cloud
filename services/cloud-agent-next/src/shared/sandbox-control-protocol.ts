@@ -1,5 +1,5 @@
 import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection';
-import { sessionIdSchema } from './kilo-session-id';
+import { sessionIdSchema, worktreeIdSchema } from './kilo-session-id';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script';
 import * as mcpLimits from './prepare-session-limits';
 import {
@@ -89,7 +89,7 @@ export type SessionEventIdentity = z.infer<typeof sessionEventIdentitySchema>;
 
 export const worktreeDeletePayloadSchema = z
   .object({
-    worktreeId: z.templateLiteral(['worktree_', z.uuid()]),
+    worktreeId: worktreeIdSchema,
     directory: z.string().min(1).max(1024),
     sessionIds: z.array(sessionIdSchema),
   })

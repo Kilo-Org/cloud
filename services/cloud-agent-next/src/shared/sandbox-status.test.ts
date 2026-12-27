@@ -11,6 +11,9 @@ import {
   sandboxStatusHasAllocation,
   type SandboxStatusSnapshot,
 } from './sandbox-status.js';
+import { sandboxPrepareSpecSchema } from './control-plane-protocol.js';
+import { worktreeDeletePayloadSchema } from './sandbox-control-protocol.js';
+import { workspaceAnchorSessionIdSchema, worktreeIdSchema } from './kilo-session-id.js';
 
 const observedAt = 1_800_000_000_000;
 const snapshot = {
@@ -52,6 +55,13 @@ const privateFields = {
 };
 
 describe('SandboxStatusSessionIdSchema', () => {
+  it('reuses the canonical workspace and worktree identifier schemas', () => {
+    expect(SandboxStatusSessionIdSchema).toBe(workspaceAnchorSessionIdSchema);
+    expect(worktreeDeletePayloadSchema.shape.worktreeId).toBe(worktreeIdSchema);
+    expect(sandboxPrepareSpecSchema.shape.workspaceId).toBe(worktreeIdSchema);
+    expect(sandboxPrepareSpecSchema.shape.sessionId).toBe(workspaceAnchorSessionIdSchema);
+  });
+
   it.each([
     'workspace_12345678-1234-4234-9234-123456789abc',
     'workspace_ABCDEF01-2345-6789-ABCD-EF0123456789',

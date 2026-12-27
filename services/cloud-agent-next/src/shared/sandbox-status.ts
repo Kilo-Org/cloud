@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { SESSION_ID_RE } from './protocol';
+import { workspaceAnchorSessionIdSchema } from './kilo-session-id';
 import { PROVIDER_DESCRIPTORS, parseAgentSandboxProvider } from './sandbox-provider';
 
 /**
@@ -16,10 +16,7 @@ export const SANDBOX_RUNTIME_AWS_INSTANCE_TYPES = [
 
 export const SandboxRuntimeAwsInstanceTypeSchema = z.enum(SANDBOX_RUNTIME_AWS_INSTANCE_TYPES);
 
-export const SandboxStatusSessionIdSchema = z
-  .string()
-  .regex(SESSION_ID_RE, 'Invalid session ID format')
-  .startsWith('workspace_', 'Sandbox status requires a control-plane session');
+export const SandboxStatusSessionIdSchema: z.ZodType<string> = workspaceAnchorSessionIdSchema;
 
 export const SandboxLifecycleStatusSchema = z.enum([
   'active',

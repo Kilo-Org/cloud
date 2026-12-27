@@ -8,6 +8,7 @@ import {
   type CloudAgentSyncUploadAuthorizationResult,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { KILO_SESSION_ID_PREFIX_PATTERN } from '@kilocode/session-ingest-contracts';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
@@ -30,7 +31,7 @@ const requestSchema = z.strictObject({
   originProof: z.string().max(256).optional(),
   sessionID: z
     .string()
-    .regex(/^ses_[A-Za-z0-9_-]+$/)
+    .regex(new RegExp(`^${KILO_SESSION_ID_PREFIX_PATTERN}[A-Za-z0-9_-]+$`))
     .max(256)
     .optional(),
 });

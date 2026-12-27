@@ -220,6 +220,51 @@ export const STS_AUTO_ROUTING_DECIDE = stsScope('auto-routing', 'decide');
 export const STS_AUTO_ROUTING_CLASSIFY = stsScope('auto-routing', 'classify');
 
 /**
+ * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
+ * `auto-routing` workloads may send it: Auto Routing from
+ * `services/auto-routing/src/benchmark-origin.ts`; the AI Gateway through web-shared's
+ * `auto-routing-table-cache.ts` and `auto-routing-benchmark-admin-client.ts`
+ * (`/admin/routing-table`); the web app from the admin `benchmark-routing-table` route,
+ * `models-router` and `custom-router-benchmarks-router`. One shared scope fits because all three
+ * read the same read-only data, and the token's subject names the caller.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = stsScope(
+  'auto-routing-benchmark',
+  'routing-tables.read'
+);
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = stsScope(
+  'auto-routing-benchmark',
+  'client-eval.execute'
+);
+
+/** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
+export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ = stsScope(
+  'auto-routing-benchmark',
+  'admin.read'
+);
+
+/**
+ * The web app writes through the Auto Routing Benchmark's admin routes. Only the `web` workload
+ * may send it.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE = stsScope(
+  'auto-routing-benchmark',
+  'admin.write'
+);
+
+/**
+ * The AI gateway requests admission for one benchmark case (`POST /internal/case-admit`).
+ * Only `ai-gateway` may mint it. The runner's HMAC capability of the same name authorizes a
+ * different route and is not an STS token.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = stsScope(
+  'auto-routing-benchmark',
+  'case-inference'
+);
+
+/**
  * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
  * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
  * other workload is refused, and a receiver checks the same list as defense in depth.
@@ -234,6 +279,11 @@ export const STS_SCOPE_WORKLOADS = {
   [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
   [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],
   [STS_AUTO_ROUTING_CLASSIFY.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope]: ['ai-gateway', 'auto-routing', 'web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope]: ['auto-routing'],
   [STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope]: ['cloud-agent-next', 'uts'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
@@ -768,51 +818,6 @@ export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = stsScope(
 export const STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE = stsScope(
   'ai-gateway',
   'benchmark-case.inference'
-);
-
-/**
- * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
- * `auto-routing` workloads may send it: Auto Routing from
- * `services/auto-routing/src/benchmark-origin.ts`; the AI Gateway through web-shared's
- * `auto-routing-table-cache.ts` and `auto-routing-benchmark-admin-client.ts`
- * (`/admin/routing-table`); the web app from the admin `benchmark-routing-table` route,
- * `models-router` and `custom-router-benchmarks-router`. One shared scope fits because all three
- * read the same read-only data, and the token's subject names the caller.
- */
-export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = stsScope(
-  'auto-routing-benchmark',
-  'routing-tables.read'
-);
-
-/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
-export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = stsScope(
-  'auto-routing-benchmark',
-  'client-eval.execute'
-);
-
-/** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
-export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ = stsScope(
-  'auto-routing-benchmark',
-  'admin.read'
-);
-
-/**
- * The web app writes through the Auto Routing Benchmark's admin routes. Only the `web` workload
- * may send it.
- */
-export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE = stsScope(
-  'auto-routing-benchmark',
-  'admin.write'
-);
-
-/**
- * The AI gateway requests admission for one benchmark case (`POST /internal/case-admit`).
- * Only `ai-gateway` may mint it. The runner's HMAC capability of the same name authorizes a
- * different route and is not an STS token.
- */
-export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = stsScope(
-  'auto-routing-benchmark',
-  'case-inference'
 );
 
 /**

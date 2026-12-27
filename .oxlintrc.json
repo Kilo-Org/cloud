@@ -5,6 +5,7 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    { "name": "zod-utf8-byte-length", "specifier": "./tools/oxlint/zod-utf8-byte-length/index.ts" },
     { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
     { "name": "clipboard-write", "specifier": "./tools/oxlint/clipboard-write/index.ts" },
     {
@@ -210,7 +211,8 @@
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
     "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
     "drizzle/credential-delete-owner": "error",
-    "no-unguarded-parse-in-math/no-unguarded-parse-in-math": "error"
+    "no-unguarded-parse-in-math/no-unguarded-parse-in-math": "error",
+    "zod-utf8-byte-length/require-utf8-byte-length": "error"
   },
   "overrides": [
     {

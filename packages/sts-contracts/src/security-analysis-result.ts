@@ -26,6 +26,12 @@ export type SecurityAnalysisResultRequest = z.infer<typeof SecurityAnalysisResul
 
 /** The bounded result text returned by `POST /internal/security-analysis/result`. */
 export const SecurityAnalysisResultResponseSchema = z.strictObject({
-  text: z.string().max(SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES).nullable(),
+  text: z
+    .string()
+    .max(SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES)
+    .refine(
+      value => new TextEncoder().encode(value).byteLength <= SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES
+    )
+    .nullable(),
 });
 export type SecurityAnalysisResultResponse = z.infer<typeof SecurityAnalysisResultResponseSchema>;

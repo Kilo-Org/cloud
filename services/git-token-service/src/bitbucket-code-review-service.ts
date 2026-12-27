@@ -205,7 +205,14 @@ const BitbucketCommentPayloadSchema = z
     parent: z.unknown().nullable().optional(),
     inline: z.unknown().nullable().optional(),
     content: z
-      .object({ raw: z.string().max(BITBUCKET_COMMENT_PAGE_MAX_BYTES) })
+      .object({
+        raw: z
+          .string()
+          .max(BITBUCKET_COMMENT_PAGE_MAX_BYTES)
+          .refine(
+            value => new TextEncoder().encode(value).byteLength <= BITBUCKET_COMMENT_PAGE_MAX_BYTES
+          ),
+      })
       .passthrough()
       .optional(),
     user: z

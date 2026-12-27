@@ -13,6 +13,7 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
+import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { backendTargetId, CREDITS_FAILURE_KEY, localTargetId } from '@/lib/chat/backend-target';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 
@@ -25,7 +26,11 @@ import { type AddCreditsDestination } from '@/lib/credits/add-credits-destinatio
  * belongs to a chat that has finished opening and really has nothing in it.
  */
 
-type Selection = { readonly model: string; readonly effort: 'low' | 'medium' | 'high' | null };
+type Selection = {
+  readonly model: string;
+  readonly effort: 'low' | 'medium' | 'high' | null;
+  readonly variant: string | null;
+};
 
 const state = vi.hoisted(() => ({
   status: 'opening' as 'opening' | 'idle' | 'working',
@@ -193,11 +198,24 @@ vi.mock('@/lib/organization-context', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'u1' }),
 }));
+const modelUi = vi.hoisted(() => ({
+  models: [] as ModelOption[],
+  isLoading: false,
+  isError: false,
+  refetch: vi.fn(),
+}));
 vi.mock('@/lib/hooks/use-available-models', () => ({
-  useAvailableModels: () => ({ models: [], isLoading: false, isError: false }),
+  useAvailableModels: () => modelUi,
 }));
 vi.mock('@/lib/hooks/use-session-model-options', () => ({
-  useSessionModelOptions: () => ({ options: [] }),
+  useSessionModelOptions: () => ({
+    options: modelUi.models.map(model => ({
+      ...model,
+      displayId: model.id,
+      showGatewayMetadata: true,
+    })),
+    isLoading: modelUi.isLoading,
+  }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: 'black', mutedForeground: 'grey' }),
@@ -335,6 +353,10 @@ beforeEach(() => {
   backendUi.profiles = [];
   backendUi.alert.mockClear();
   backendUi.loaded = true;
+  modelUi.models = [];
+  modelUi.isLoading = false;
+  modelUi.isError = false;
+  modelUi.refetch.mockClear();
   state.model = 'm1';
   state.effort = null;
   state.selection = null;
@@ -891,7 +913,7 @@ describe('the thinking effort of a chat', () => {
       composerOf(tree).onSend('Plain');
     });
 
-    expect(state.selection).toEqual({ model: target, effort: null });
+    expect(state.selection).toEqual({ model: target, effort: null, variant: '' });
     expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
   });
 
@@ -908,7 +930,7 @@ describe('the thinking effort of a chat', () => {
       composerOf(tree).onSend('Plain');
     });
 
-    expect(state.selection).toEqual({ model: target, effort: null });
+    expect(state.selection).toEqual({ model: target, effort: null, variant: 'extreme' });
     expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
   });
 
@@ -935,6 +957,103 @@ describe('the thinking effort of a chat', () => {
       composerOf(tree).onSend('After move');
     });
     expect(state.send).toHaveBeenCalledWith('After move', { model: 'm1', effort: null }, []);
+  });
+
+  it('keeps the picked variant when its effort alone cannot name it', async () => {
+    state.status = 'idle';
+    const model = 'kilo/variant';
+    state.model = model;
+    modelUi.models = [
+      {
+        id: model,
+        name: 'Variant',
+        variants: ['deep', 'odd'],
+        variantEfforts: { deep: 'xhigh' },
+        isPreferred: false,
+      },
+    ];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(model, 'odd');
+    });
+
+    expect(composerOf(tree).variant).toBe('odd');
+    expect(state.selection).toEqual({ model, effort: null, variant: 'odd' });
+
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model, effort: null }, []);
+  });
+
+  it('resolves a deferred pick against the current session effort', async () => {
+    state.status = 'idle';
+    state.model = 'm1';
+    state.effort = 'low';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const right = header.props.headerRight as ReactElement<{
+      children: readonly ReactElement<{ onSelectModel?: (model: string) => void }>[];
+    }>;
+    const provider = right.props.children.find(
+      child => typeof child.props.onSelectModel === 'function'
+    );
+    if (provider?.props.onSelectModel === undefined) {
+      throw new TypeError('the header has no provider control');
+    }
+    const pick = provider.props.onSelectModel;
+
+    act(() => {
+      pick(target);
+    });
+    expect(backendUi.alert).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      state.effort = 'medium';
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    act(() => {
+      backendUi.alert.mock.calls
+        .at(-1)?.[2]
+        ?.find(action => action.onPress)
+        ?.onPress?.();
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: 'medium', variant: null });
+  });
+
+  it('resolves a deferred pick against the current model catalog', async () => {
+    state.status = 'idle';
+    state.model = 'm1';
+    state.effort = 'low';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    expect(backendUi.alert).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      backendUi.profiles = [];
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    act(() => {
+      backendUi.alert.mock.calls
+        .at(-1)?.[2]
+        ?.find(action => action.onPress)
+        ?.onPress?.();
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: 'low', variant: 'high' });
   });
 });
 

@@ -2476,7 +2476,7 @@ describe('a question a later send took the slot from', () => {
 
 describe('a chat that moved', () => {
   it('clears a pending composer selection when the chat moves onto another session', async () => {
-    change(opened, { selection: { model: 'kilo/stale', effort: 'high' } });
+    change(opened, { selection: { model: 'kilo/stale', effort: 'high', variant: 'high' } });
 
     await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: 'low' });
     await settled();
@@ -2490,14 +2490,18 @@ describe('a chat that moved', () => {
   });
 
   it('keeps a pending composer selection when the move fails', async () => {
-    change(opened, { selection: { model: 'kilo/stale', effort: 'high' } });
+    change(opened, { selection: { model: 'kilo/stale', effort: 'high', variant: 'high' } });
     failCloneFor = 's1';
 
     await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: 'low' });
     await settled();
 
     expect(snapshotOf(opened).sessionId).toBe('s1');
-    expect(snapshotOf(opened).selection).toEqual({ model: 'kilo/stale', effort: 'high' });
+    expect(snapshotOf(opened).selection).toEqual({
+      model: 'kilo/stale',
+      effort: 'high',
+      variant: 'high',
+    });
   });
 
   it('leaves the chat it moved off pointing at the one it became', async () => {
@@ -3533,6 +3537,26 @@ describe('the effort a chat asks with', () => {
     await enterChat(place, 'stored');
 
     expect(snapshotOf('stored')).toMatchObject({ status: 'idle', effort: 'medium' });
+    await releaseChat('stored');
+  });
+
+  it('keeps a pending composer selection picked while a stored chat opens', async () => {
+    await releaseChat(opened);
+    storedChat('stored', place);
+    const gate = Promise.withResolvers<undefined>();
+    questionRead.gate = gate.promise;
+    const entering = enterChat(place, 'stored');
+    await settled();
+    expect(questionRead.started).toBe(true);
+    const selection = { model: 'kilo/picked', effort: 'high' as const, variant: 'deep' };
+    change('stored', { selection });
+
+    gate.resolve(undefined);
+    await entering;
+    await settled();
+    questionRead.gate = undefined;
+
+    expect(snapshotOf('stored').selection).toEqual(selection);
     await releaseChat('stored');
   });
 

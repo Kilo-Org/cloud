@@ -2,7 +2,7 @@
 import { type ListRenderItem } from '@shopify/flash-list';
 import { type RemoteModelState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useTranslation } from 'react-i18next';
@@ -174,32 +174,42 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     efforts: modelsById.get(model)?.variantEfforts,
   };
   const selectedEffort = selection === null ? state.effort : selection.effort;
-  const variant = variantOfEffort(choices, selectedEffort);
+  const variant = selection?.variant ?? variantOfEffort(choices, selectedEffort);
   // Until the list loads, the chat keeps the effort it was opened with rather
   // than dropping it for a model the screen cannot see yet.
   const effort = pickedOption === undefined ? selectedEffort : effortOfVariant(choices, variant);
   const webSearch = useWebSearchSetting(place, state.sessionId, model);
   const imagesSupported = useTargetSupportsImages(model, organizationId ?? undefined);
 
+  // The picker bridge and a disclosure Alert can hold this screen's earlier
+  // callbacks until after the chat moved or the catalog changed, so the target
+  // is resolved against the current snapshot and options when it applies.
+  const latest = useRef({ state, availableOptionsById, modelsById, selectTarget });
+  latest.current = { state, availableOptionsById, modelsById, selectTarget };
+
   const selectModel = (modelId: string, variantId: string | null) => {
+    const current = latest.current;
+    const currentModel =
+      current.state.selection === null ? current.state.model : current.state.selection.model;
     switchChatModel({
-      currentModel: model,
+      currentModel,
       nextModel: modelId,
-      nextModelName: availableOptionsById.get(modelId)?.name ?? modelId,
+      nextModelName: current.availableOptionsById.get(modelId)?.name ?? modelId,
       t,
       accept: () => {
-        const option = availableOptionsById.get(modelId);
+        const now = latest.current;
+        const option = now.availableOptionsById.get(modelId);
         const nextChoices: EffortChoices = {
           variants: option?.variants ?? [],
-          efforts: modelsById.get(modelId)?.variantEfforts,
+          efforts: now.modelsById.get(modelId)?.variantEfforts,
         };
         // A provider pick names no variant, so the chat keeps the effort it is
         // stored with only when the chosen model offers it. Until the list
         // loads, the stored effort is kept rather than guessed away.
-        const readVariant = variantId ?? variantOfEffort(nextChoices, state.effort);
+        const readVariant = variantId ?? variantOfEffort(nextChoices, now.state.effort);
         const nextEffort =
-          option === undefined ? state.effort : effortOfVariant(nextChoices, readVariant);
-        selectTarget({ model: modelId, effort: nextEffort });
+          option === undefined ? now.state.effort : effortOfVariant(nextChoices, readVariant);
+        now.selectTarget({ model: modelId, effort: nextEffort, variant: variantId });
       },
     });
   };

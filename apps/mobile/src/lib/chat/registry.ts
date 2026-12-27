@@ -485,6 +485,7 @@ export async function startChat(
       ...NOTHING,
       model,
       effort,
+      selection: null,
       status: 'idle',
       record,
     });
@@ -687,6 +688,7 @@ async function settleUnavailable(sessionId: string): Promise<void> {
     status: 'idle',
     model: '',
     effort: null,
+    selection: null,
     ...NOTHING,
     failed: 'the chat does not belong to this place',
     failureKey: CHAT_UNAVAILABLE_KEY,

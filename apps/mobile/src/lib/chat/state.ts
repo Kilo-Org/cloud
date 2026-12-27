@@ -22,6 +22,13 @@ export type Question = {
 export type ChatTarget = { readonly model: string; readonly effort: Effort | null };
 
 /**
+ * The composer's pending target for the next question: the resolved model and
+ * effort, and the exact variant the person picked. Null names no picked
+ * variant, so the variant is derived from the effort until a pick names one.
+ */
+export type ChatSelection = ChatTarget & { readonly variant: string | null };
+
+/**
  * A question that was asked and never answered, and one asked later took its
  * place in the one slot a chat keeps.
  *
@@ -67,7 +74,7 @@ export type ChatState = {
    * the session's own model and effort. Kept here so a screen can subscribe to
    * it, and cleared whenever a move changes the session it was chosen for.
    */
-  readonly selection: ChatTarget | null;
+  readonly selection: ChatSelection | null;
   /** Every turn the store holds, oldest first. */
   readonly turns: readonly Turn[];
   /** The answer arriving right now, empty when none is. */
@@ -266,9 +273,14 @@ export function watchChats(watcher: () => void): () => void {
  */
 export const CHAT_UNAVAILABLE_KEY = 'queryError.notFoundDescription';
 
-/** A chat with nothing in it, which is what every chat starts as. */
+/**
+ * A chat with nothing in it, which is what every chat starts as.
+ *
+ * The pending composer selection is left out on purpose: reopening a chat
+ * merges this into the state it already holds, and a pick made while the chat
+ * was still opening must survive the open.
+ */
 export const NOTHING = {
-  selection: null as ChatTarget | null,
   turns: [] as readonly Turn[],
   answering: [] as readonly Part[],
   asked: null,
@@ -284,7 +296,7 @@ export const NOTHING = {
   record: NO_RECORD,
   webSearch: { kind: 'reading' },
   kiloTools: { kind: 'reading' },
-} satisfies Omit<ChatState, 'sessionId' | 'model' | 'effort' | 'status'>;
+} satisfies Omit<ChatState, 'sessionId' | 'model' | 'effort' | 'selection' | 'status'>;
 
 function publish(sessionId: string): void {
   const target = resolveSessionId(sessionId);
@@ -346,6 +358,7 @@ export function snapshotOf(sessionId: string): ChatState {
     sessionId: target,
     model: '',
     effort: null,
+    selection: null,
     status: 'opening',
     ...NOTHING,
   };

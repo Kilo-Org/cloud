@@ -18,6 +18,7 @@ import {
 } from './registry';
 import {
   change,
+  type ChatSelection,
   type ChatState,
   type ChatTarget,
   type Displaced,
@@ -144,7 +145,7 @@ export type OpenChat = {
   /** Asks again the question in the slot, or one a later send kept in the transcript. */
   readonly retry: (displaced?: Displaced) => Promise<void>;
   /** Records the composer's resolved model and effort as its pending selection. */
-  readonly selectTarget: (target: ChatTarget) => void;
+  readonly selectTarget: (target: ChatSelection) => void;
 };
 
 export function useChat(place: ChatPlace | null, opened: string): OpenChat {

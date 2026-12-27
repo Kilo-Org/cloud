@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { isTransientDurableObjectFailure, readBoundedBody } from '@kilocode/worker-utils';
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { cloud_agent_worktrees, cli_sessions_v2 } from '@kilocode/db/schema';
 import { hashToSandboxId } from '../sandbox-id.js';
@@ -848,7 +848,23 @@ async function repositoryDefaultBranch(
       'The repository default branch is unavailable'
     );
   }
-  const body = (await response.json().catch(() => null)) as { default_branch?: unknown } | null;
+  let body: { default_branch?: unknown } | null = null;
+  if (response.body !== null) {
+    const read = await readBoundedBody(response.body, 256 * 1024, {
+      deadlineMs: DEFAULT_BRANCH_TIMEOUT_MS,
+    });
+    if (read.ok) {
+      try {
+        body = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
+        ) as {
+          default_branch?: unknown;
+        } | null;
+      } catch {
+        body = null;
+      }
+    }
+  }
   const branch = body?.default_branch;
   if (typeof branch !== 'string' || branch.length === 0 || branch.length > MAX_GIT_BRANCH_LENGTH) {
     throw unavailable(

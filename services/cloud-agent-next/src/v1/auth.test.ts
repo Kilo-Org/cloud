@@ -544,11 +544,12 @@ describe('the /v1 PAT lookup diagnostics', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
-        const response = new Response('{}', { status: 200 });
-        response.json = async () => {
-          throw new TypeError('private_body_transport_detail');
-        };
-        return response;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new TypeError('private_body_transport_detail'));
+          },
+        });
+        return new Response(stream, { status: 200 });
       })
     );
     const logs = capturePatLookupDiagnostics();
@@ -577,11 +578,12 @@ describe('the /v1 PAT lookup diagnostics', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
-        const response = new Response('{}', { status: 200 });
-        response.json = async () => {
-          throw new DOMException('private_body_abort_detail', 'AbortError');
-        };
-        return response;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new DOMException('private_body_abort_detail', 'AbortError'));
+          },
+        });
+        return new Response(stream, { status: 200 });
       })
     );
     const logs = capturePatLookupDiagnostics();
@@ -607,11 +609,12 @@ describe('the /v1 PAT lookup diagnostics', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
-        const response = new Response('{}', { status: 200 });
-        response.json = async () => {
-          throw new DOMException('private_body_timeout_detail', 'TimeoutError');
-        };
-        return response;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new DOMException('private_body_timeout_detail', 'TimeoutError'));
+          },
+        });
+        return new Response(stream, { status: 200 });
       })
     );
     const logs = capturePatLookupDiagnostics();
@@ -752,16 +755,16 @@ describe('the /v1 PAT lookup diagnostics', () => {
         'fetch',
         vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
           fetchStarted.resolve();
-          const response = new Response('{}', { status: 200 });
-          response.json = () =>
-            new Promise<never>((_resolve, reject) => {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
               init?.signal?.addEventListener(
                 'abort',
-                () => reject(init.signal?.reason ?? new Error('aborted')),
+                () => controller.error(init.signal?.reason ?? new Error('aborted')),
                 { once: true }
               );
-            });
-          return response;
+            },
+          });
+          return new Response(stream, { status: 200 });
         })
       );
       const observed = observe(authenticateV1(targetEnv, patRequest('203.0.113.48'), 'GET /v1/me'));

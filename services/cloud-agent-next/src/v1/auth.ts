@@ -16,7 +16,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
-import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { readBoundedStream, withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
 import { readOrganizationCredentialAccess } from '@kilocode/worker-utils/organization-sso';
@@ -304,7 +304,20 @@ async function lookupPatAtUts(
         }
         let body: unknown;
         try {
-          body = await response.json();
+          if (response.body === null) {
+            throw new SyntaxError('Response body is missing');
+          }
+          const read = await readBoundedStream(response.body, 64 * 1024);
+          if (!read.ok) {
+            throw new SyntaxError('Response body is too large');
+          }
+          let text: string;
+          try {
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+          } catch {
+            throw new SyntaxError('Response body is not valid UTF-8');
+          }
+          body = JSON.parse(text);
         } catch (error) {
           if (combined.aborted) {
             lookupState.aborted = true;
@@ -323,6 +336,8 @@ async function lookupPatAtUts(
             }
           );
           return { status: 'unavailable', retryAfterSeconds: 2 };
+        } finally {
+          await cancelLookupResponseBody(response);
         }
         const parsed = UtsPatLookupResultSchema.safeParse(body);
         if (!parsed.success) {

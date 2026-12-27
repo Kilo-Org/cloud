@@ -160,8 +160,9 @@ import {
 import { isReviewByocAllocationAvailable } from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
-/** Above any valid request: prompts, commands and catalogs carry their own smaller limits. */
-export const TRPC_MAX_BODY_BYTES = 16 * 1024 * 1024;
+import { TRPC_MAX_BODY_BYTES } from './constants.js';
+
+export { TRPC_MAX_BODY_BYTES };
 
 const app = new Hono<HonoContext>();
 

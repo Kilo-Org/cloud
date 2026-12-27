@@ -1,7 +1,8 @@
 import jwt from 'jsonwebtoken';
-import { fetchWithTimeout, redactErrorForLog } from '@kilocode/worker-utils';
+import { fetchWithTimeout, readBoundedBody, redactErrorForLog } from '@kilocode/worker-utils';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { DEFAULT_BACKEND_URL } from './constants.js';
+import { DEFAULT_BACKEND_URL, TRPC_MAX_BODY_BYTES } from './constants.js';
+import { readBoundedRequestBodyBytes } from './bounded-request-body.js';
 import { logger } from './logger.js';
 import type { Env } from './types.js';
 import {
@@ -34,6 +35,7 @@ export type BalanceOnlyResult =
   | { success: false; status: 402 | 404 | 500 | 503; message: string };
 
 export const BALANCE_VALIDATION_TIMEOUT_MS = 5_000;
+const BALANCE_RESPONSE_MAX_BYTES = 64 * 1024;
 
 const RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG = 'runtime_balance_authorization_failed';
 
@@ -242,10 +244,23 @@ export async function validateBalanceOnly(
       return { success: false, status: 500, message: 'Failed to verify balance' };
     }
 
-    let data: { balance: number; isDepleted: boolean };
+    let data: unknown;
     try {
-      data = await response.json();
+      const read = response.body
+        ? await readBoundedBody(response.body, BALANCE_RESPONSE_MAX_BYTES, {
+            deadlineMs: timeoutMs,
+          })
+        : null;
+      if (read === null || !read.ok) {
+        return { success: false, status: 500, message: 'Invalid balance response' };
+      }
+      data = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
+      );
     } catch {
+      return { success: false, status: 500, message: 'Invalid balance response' };
+    }
+    if (!isRecord(data)) {
       return { success: false, status: 500, message: 'Invalid balance response' };
     }
 
@@ -336,9 +351,12 @@ async function readRawInputs(
     }
   }
 
+  if (request.body === null) return { success: true, value: undefined };
+  const bytes = await readBoundedRequestBodyBytes(request, TRPC_MAX_BODY_BYTES);
+  if (bytes === undefined) return { success: false };
+  if (bytes.byteLength === 0) return { success: true, value: undefined };
   try {
-    const text = await request.clone().text();
-    if (text.length === 0) return { success: true, value: undefined };
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
     return { success: true, value: JSON.parse(text) };
   } catch {
     return { success: false };

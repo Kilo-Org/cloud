@@ -734,7 +734,11 @@
       // Outbound fetch and service-binding responses in covered services must be
       // read through bounded stream helpers so a large or slow upstream body
       // cannot buffer unbounded bytes.
-      "files": ["services/git-token-service/src/**/*.ts", "services/uts/src/**/*.ts"],
+      "files": [
+        "services/cloud-agent-next/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
+        "services/uts/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -756,7 +760,6 @@
       // separate bounded-body migration review.
       "files": ["services/cloud-agent-next/src/**/*.ts"],
       "excludeFiles": [
-        "services/cloud-agent-next/src/balance-validation.ts",
         "services/cloud-agent-next/src/server.ts",
         "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts",
         "**/*.test.ts",

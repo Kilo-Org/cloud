@@ -1,7 +1,9 @@
 import {
   Es384PublicJwkSchema,
   FEED_MAX_FUTURE_MS,
+  feedOfFeedKid,
   signerOfOidcKid,
+  signerOfTokenKid,
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsOidcKidSchema,
   UtsPublicJwkSchema,
@@ -95,7 +97,8 @@ const BaseSignerStateSchema = z.strictObject({
 
 /** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
 export const SignerStateSchema = BaseSignerStateSchema.superRefine((state, ctx) => {
-  const rejectOidcKey = (
+  let ringRole: 'token' | 'feed' | null = null;
+  const validateKey = (
     path: (string | number)[],
     entry: { kid: string; publicJwk: UtsPublicJwk; privateJwk?: { kty: string } }
   ) => {
@@ -110,11 +113,40 @@ export const SignerStateSchema = BaseSignerStateSchema.superRefine((state, ctx) 
         path,
         message: 'token/feed key ring must not hold an ES384 OIDC key',
       });
+      return;
+    }
+    if (entry.kid !== entry.publicJwk.kid) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: 'key kid must match its public JWK',
+      });
+    }
+    const tokenSigner = signerOfTokenKid(entry.kid);
+    const feedOwner = feedOfFeedKid(entry.kid);
+    const owner = tokenSigner ?? feedOwner;
+    if (owner !== state.signer) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: 'key must belong to its owning signer',
+      });
+    }
+    const role = tokenSigner !== null ? 'token' : feedOwner !== null ? 'feed' : null;
+    if (role !== null) {
+      if (ringRole === null) ringRole = role;
+      else if (ringRole !== role) {
+        ctx.addIssue({
+          code: 'custom',
+          path,
+          message: 'key ring must not mix token and feed keys',
+        });
+      }
     }
   };
-  rejectOidcKey(['current'], state.current);
-  rejectOidcKey(['next'], state.next);
-  state.retired.forEach((entry, index) => rejectOidcKey(['retired', index], entry));
+  validateKey(['current'], state.current);
+  validateKey(['next'], state.next);
+  state.retired.forEach((entry, index) => validateKey(['retired', index], entry));
 });
 
 /** The persisted signer state: exactly the pre-forgotten shape, so a rollback to a release whose

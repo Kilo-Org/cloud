@@ -1,6 +1,6 @@
 import { UTS_SIGNER_KEYS_HOLD_MS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
-import { generateSigningKey } from '../../src/keys/ed25519';
+import { generateFeedKey, generateSigningKey } from '../../src/keys/ed25519';
 import {
   advance,
   bootstrapState,
@@ -11,6 +11,8 @@ import {
   removeKey,
   RETIRED_KEY_PUBLISHED_MS,
   ROTATION_INTERVAL_MS,
+  SignerStateSchema,
+  storedSignerState,
   type SignerState,
 } from '../../src/keys/lifecycle';
 
@@ -33,6 +35,73 @@ describe('key lifecycle constants', () => {
     expect(ROTATION_INTERVAL_MS).toBe(30 * DAY);
     expect(NEXT_KEY_MIN_LEAD_MS).toBe(7 * DAY);
     expect(RETIRED_KEY_PUBLISHED_MS).toBe(RETIRED);
+  });
+});
+
+describe('SignerStateSchema key ring invariants', () => {
+  it('rejects a current, next, or retired kid that mismatches its publicJwk kid', async () => {
+    const start = await bootstrapState(SIGNER, T0, generate);
+    const { state: rotated } = await advance(start, T0 + 30 * DAY, generate);
+    const cases = [
+      { path: 'current', state: { ...start, current: { ...start.current, kid: start.next.kid } } },
+      { path: 'next', state: { ...start, next: { ...start.next, kid: start.current.kid } } },
+      {
+        path: 'retired',
+        state: {
+          ...rotated,
+          retired: rotated.retired.map(entry => ({ ...entry, kid: rotated.current.kid })),
+        },
+      },
+    ];
+    for (const { path, state } of cases) {
+      const result = SignerStateSchema.safeParse(storedSignerState(state as SignerState));
+      expect(result.success, `expected ${path} kid mismatch to be rejected`).toBe(false);
+    }
+  });
+
+  it('rejects a key whose kid is owned by a different signer or has an invalid format', async () => {
+    const start = await bootstrapState(SIGNER, T0, generate);
+    const otherSignerKey = await generateSigningKey(SIGNER + 1);
+    const wrongOwner = {
+      ...start,
+      current: { ...otherSignerKey, activatedAt: start.current.activatedAt },
+    };
+    expect(SignerStateSchema.safeParse(storedSignerState(wrongOwner)).success).toBe(false);
+
+    const wrongSigner = { ...start, signer: SIGNER + 1 };
+    expect(SignerStateSchema.safeParse(storedSignerState(wrongSigner)).success).toBe(false);
+
+    const badFormat = {
+      ...start,
+      next: {
+        ...start.next,
+        kid: 'not-a-kid',
+        publicJwk: { ...start.next.publicJwk, kid: 'not-a-kid' },
+      },
+    };
+    expect(SignerStateSchema.safeParse(storedSignerState(badFormat)).success).toBe(false);
+  });
+
+  it('rejects a state that mixes token and feed keys', async () => {
+    const tokenKey = await generateSigningKey(1);
+    const feedKey = await generateFeedKey(1);
+    const mixed: SignerState = {
+      signer: 1,
+      current: { ...tokenKey, activatedAt: T0 },
+      next: { ...feedKey, publishedAt: T0, activatesAt: T0 + ROTATION_INTERVAL_MS },
+      retired: [],
+      removed: [],
+      forgotten: [],
+    };
+    expect(SignerStateSchema.safeParse(storedSignerState(mixed)).success).toBe(false);
+  });
+
+  it('accepts valid token and feed signer states', async () => {
+    const tokenState = await bootstrapState(SIGNER, T0, generate);
+    expect(SignerStateSchema.safeParse(storedSignerState(tokenState)).success).toBe(true);
+
+    const feedState = await bootstrapState(1, T0, () => generateFeedKey(1));
+    expect(SignerStateSchema.safeParse(storedSignerState(feedState)).success).toBe(true);
   });
 });
 

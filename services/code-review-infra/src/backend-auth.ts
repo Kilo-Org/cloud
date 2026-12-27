@@ -4,6 +4,7 @@ import {
   type CodeReviewWorkerRouteName,
 } from '@kilocode/app-shared/code-review';
 import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
   STS_CODE_REVIEW_CANCEL,
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
@@ -110,7 +111,7 @@ function createReceiver() {
     receiver: RECEIVER,
     audience: CODE_REVIEW_STS_AUDIENCE,
     routes: Object.values(RECEIVER_ROUTES),
-    resourceOrigins: { production: 'https://kilo-code-review-worker.engineering-e11.workers.dev' },
+    resourceOrigins: { production: CODE_REVIEW_PRODUCTION_ORIGIN },
     localOrigin: 'http://localhost:8789',
   });
 }

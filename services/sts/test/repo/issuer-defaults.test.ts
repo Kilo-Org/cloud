@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   LOCAL_STS_ISSUER,
   MANAGER_PRODUCTION_BASE_URL,
@@ -93,16 +94,15 @@ const receiverManifest = (path: string) =>
     experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig
   );
 
-const UsageIngestManifestSchema = z.looseObject({
+const WorkerIngressManifestSchema = z.looseObject({
   name: z.string(),
   workers_dev: z.boolean().optional(),
   routes: z.array(z.looseObject({ pattern: z.string() })).optional(),
 });
 
-const usageIngestManifest = () =>
-  UsageIngestManifestSchema.parse(
-    experimental_readRawConfig({ config: join(repoRoot, 'services/usage-ingest/wrangler.jsonc') })
-      .rawConfig
+const workerIngressManifest = (path: string) =>
+  WorkerIngressManifestSchema.parse(
+    experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig
   );
 
 const ActionSchema = z.looseObject({
@@ -203,9 +203,29 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(new URL(url).origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
   });
 
+  it('pins the production code-review worker URL in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    const url = vercel.vars.CODE_REVIEW_WORKER_URL?.production;
+    expect(url).toBe(CODE_REVIEW_PRODUCTION_ORIGIN);
+    expect(new URL(url).origin).toBe(CODE_REVIEW_PRODUCTION_ORIGIN);
+  });
+
   it('serves the canonical usage-ingest origin from the Worker ingress', () => {
-    const manifest = usageIngestManifest();
+    const manifest = workerIngressManifest('services/usage-ingest/wrangler.jsonc');
     const hostname = new URL(USAGE_INGEST_PRODUCTION_ORIGIN).hostname;
+    const viaWorkersDev =
+      manifest.workers_dev === true &&
+      hostname.endsWith('.workers.dev') &&
+      hostname.split('.')[0] === manifest.name;
+    const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
+    expect(viaWorkersDev || viaCustomDomain).toBe(true);
+  });
+
+  it('serves the canonical code-review worker origin from the Worker ingress', () => {
+    const manifest = workerIngressManifest('services/code-review-infra/wrangler.jsonc');
+    const hostname = new URL(CODE_REVIEW_PRODUCTION_ORIGIN).hostname;
     const viaWorkersDev =
       manifest.workers_dev === true &&
       hostname.endsWith('.workers.dev') &&

@@ -31,6 +31,7 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
+  CODE_REVIEW_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_ROUTES,
   STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
@@ -1092,5 +1093,14 @@ describe('production origins', () => {
     expect(origin.protocol).toBe('https:');
     expect(origin.origin).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
     expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+  });
+
+  it('names the code-review worker production origin', () => {
+    const origin = new URL(CODE_REVIEW_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(CODE_REVIEW_PRODUCTION_ORIGIN);
+    expect(CODE_REVIEW_PRODUCTION_ORIGIN).toBe(
+      'https://kilo-code-review-worker.engineering-e11.workers.dev'
+    );
   });
 });

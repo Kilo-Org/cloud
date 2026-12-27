@@ -659,7 +659,26 @@ export async function drainQueues(
 
 // Must match the daily entry of `triggers.crons` in wrangler.jsonc.
 export const PLATFORM_SYNC_CRON = '0 5 * * *';
-export const PLATFORM_SYNC_SCHEDULE = 'daily at 05:00 UTC';
+
+export function formatDailyCronSchedule(cron: string): string {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5 || fields.slice(2).some(field => field !== '*')) {
+    throw new Error(`Platform sync cron must be a daily expression, got "${cron}"`);
+  }
+  const [minuteText, hourText] = fields;
+  if (!/^\d+$/.test(minuteText ?? '') || !/^\d+$/.test(hourText ?? '')) {
+    throw new Error(`Platform sync cron must have numeric minute and hour, got "${cron}"`);
+  }
+  const minute = Number(minuteText);
+  const hour = Number(hourText);
+  if (minute > 59 || hour > 23) {
+    throw new Error(`Platform sync cron is out of range: "${cron}"`);
+  }
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `daily at ${pad(hour)}:${pad(minute)} UTC`;
+}
+
+export const PLATFORM_SYNC_SCHEDULE = formatDailyCronSchedule(PLATFORM_SYNC_CRON);
 
 /**
  * Reconcile the platform queue with the saved decider model list. Every

@@ -67,7 +67,7 @@ test('reports unbounded body reads on incoming requests', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 32);
+  assert.equal(expected.length, 47);
   assert.equal(exitCode, 1);
 });
 

@@ -113,3 +113,69 @@ export function inlineRoutes(): void {
     return req.text(); // reported
   });
 }
+
+export async function honoParseBodyParameter(req: HonoRequest): Promise<unknown> {
+  return req.parseBody(); // reported
+}
+
+export async function broadAnyAnnotation(request: any): Promise<unknown> {
+  return request.text(); // reported
+}
+
+export async function genericRequestAnnotation<T extends Request>(request: T): Promise<unknown> {
+  return request.json(); // reported
+}
+
+export async function unknownAliasAnnotation(request: Request): Promise<unknown> {
+  const alias: unknown = request;
+  return alias.json(); // reported
+}
+
+export async function utilityRequestAnnotation(request: Request): Promise<unknown> {
+  const alias: Readonly<Request> = request;
+  return alias.text(); // reported
+}
+
+export async function returnTypeRequestAnnotation(request: Request): Promise<unknown> {
+  const alias: ReturnType<() => Request> = request;
+  return alias.arrayBuffer(); // reported
+}
+
+export async function destructuredContextAnnotation(c: Context): Promise<unknown> {
+  const { req }: Context = c;
+  return req.json(); // reported
+}
+
+export async function destructuredRequestTypeAnnotation(input: {
+  request: Request;
+}): Promise<unknown> {
+  const { request }: { request: Request } = input;
+  return request.text(); // reported
+}
+
+export async function destructuredPropertyAlias(c: Context): Promise<unknown> {
+  const { req: target } = c;
+  return target.json(); // reported
+}
+
+export async function logicalAssignmentAliases(c: Context): Promise<unknown> {
+  let target: unknown;
+  target ??= c.req.raw;
+  const first = await (target as Request).text(); // reported
+  target ||= c.req.raw;
+  const second = await (target as Request).json(); // reported
+  target &&= c.req.raw;
+  const third = await (target as Request).arrayBuffer(); // reported
+  return { first, second, third };
+}
+
+export async function destructuringAssignmentAlias(c: Context): Promise<unknown> {
+  let target: unknown;
+  ({ req: target } = c);
+  return (target as Request).text(); // reported
+}
+
+export async function transparentComputedAccess(request: Request): Promise<unknown> {
+  await request['json' as const](); // reported
+  return request[`text` as const](); // reported
+}

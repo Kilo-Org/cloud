@@ -124,9 +124,31 @@ async function locallyConstructedNonRequest(): Promise<unknown> {
   return local.json();
 }
 
+async function destructuredNonRequestAnnotations(
+  input: { request: { text(): Promise<string> } },
+  c: { req: { json(): Promise<unknown> } }
+): Promise<unknown> {
+  const { request }: { request: { text(): Promise<string> } } = input;
+  const { req }: { req: { json(): Promise<unknown> } } = c;
+  const text = await request.text();
+  const parsed = await req.json();
+  return { parsed, text };
+}
+
+async function unknownAnnotationNonRequest(source: { json(): Promise<unknown> }): Promise<unknown> {
+  const alias: unknown = source;
+  return (alias as { json(): Promise<unknown> }).json();
+}
+
+async function broadAnnotationNonRequest(value: any): Promise<unknown> {
+  return value.json();
+}
+
 export {
   boundedRequestReaders,
+  broadAnnotationNonRequest,
   defaultMockParameter,
+  destructuredNonRequestAnnotations,
   locallyConstructedNonRequest,
   localRequestMocks,
   metadataAndStreamReaders,
@@ -137,4 +159,5 @@ export {
   outboundFetchResponses,
   responseBuilders,
   shadowedRequestInsideFunction,
+  unknownAnnotationNonRequest,
 };

@@ -621,6 +621,57 @@ describe('production token routing (real provider + DO SQLite)', () => {
     }
   });
 
+  it('rotates a pre-existing unwrapped refresh token and upgrades it to a signed token', async () => {
+    const h = await harness();
+    try {
+      const separator = h.initial.refresh_token.lastIndexOf('.v1.');
+      expect(separator).toBeGreaterThan(0);
+      const legacy = h.initial.refresh_token.slice(0, separator);
+      const stored = h.db
+        .prepare('SELECT token_hash FROM oauth_refresh_token_history')
+        .all() as Array<{ token_hash: string }>;
+      expect(stored.map(row => row.token_hash)).toContain(await hashRefreshToken(legacy));
+      expect(stored.map(row => row.token_hash)).not.toContain(
+        await hashRefreshToken(h.initial.refresh_token)
+      );
+
+      const response = await h.refresh(legacy);
+      expect(response.status).toBe(200);
+      const rotated = (await response.json()) as { refresh_token: string; access_token: string };
+      expect(rotated.refresh_token).toContain('.v1.');
+      expect(rotated.refresh_token).not.toBe(legacy);
+      expect((await h.mcp(rotated.access_token)).status).toBe(200);
+      expect((await h.refresh(rotated.refresh_token)).status).toBe(200);
+    } finally {
+      h.db.close();
+    }
+  });
+
+  it('still revokes a superseded token when its signature suffix is stripped', async () => {
+    const h = await harness();
+    try {
+      const firstResponse = await h.refresh(h.initial.refresh_token);
+      expect(firstResponse.status).toBe(200);
+      const first = (await firstResponse.json()) as { refresh_token: string; access_token: string };
+      const secondResponse = await h.refresh(first.refresh_token);
+      expect(secondResponse.status).toBe(200);
+      const second = (await secondResponse.json()) as { access_token: string };
+      expect((await h.mcp(second.access_token)).status).toBe(200);
+
+      const separator = h.initial.refresh_token.lastIndexOf('.v1.');
+      const stripped = h.initial.refresh_token.slice(0, separator);
+      const replay = await h.refresh(stripped);
+      expect(replay.status).toBe(400);
+      expect(await replay.json()).toEqual({
+        error: 'invalid_grant',
+        error_description: 'Refresh token reuse detected; the grant has been revoked.',
+      });
+      expect((await h.mcp(second.access_token)).status).toBe(401);
+    } finally {
+      h.db.close();
+    }
+  });
+
   it('forged public parts cannot revoke; successive rotations work and historic replay revokes after restart', async () => {
     const h = await harness();
     try {
@@ -777,16 +828,27 @@ describe('production token routing (real provider + DO SQLite)', () => {
     it('keeps only the newest 8 hashes and still refuses a replay after pruning', async () => {
       const h = await harness();
       try {
-        const [, grantId] = h.initial.refresh_token.split(':');
+        const [userId, grantId] = h.initial.refresh_token.split(':');
+        const rawToken = (token: string) => {
+          const separator = token.lastIndexOf('.v1.');
+          return separator > 0 ? token.slice(0, separator) : token;
+        };
         const issued = [h.initial.refresh_token];
+        const accesses = [h.initial.access_token];
         for (let i = 1; i <= 20; i++) {
           // A real rotation lands milliseconds apart; step the clock a second
           // so the prune order is the order the tokens were issued.
           vi.setSystemTime(atSecond(i));
           const response = await h.refresh(issued[i - 1]!);
           expect(response.status).toBe(200);
-          issued.push(((await response.json()) as { refresh_token: string }).refresh_token);
+          const rotated = (await response.json()) as {
+            refresh_token: string;
+            access_token: string;
+          };
+          issued.push(rotated.refresh_token);
+          accesses.push(rotated.access_token);
         }
+        expect(issued.every(token => token.includes('.v1.'))).toBe(true);
 
         const rows = h.db
           .prepare(
@@ -798,9 +860,12 @@ describe('production token routing (real provider + DO SQLite)', () => {
           previous: number;
           role: string | null;
         }>;
-        const hashes = await Promise.all(issued.map(token => hashRefreshToken(token)));
+        // History is keyed by the raw provider token, never its client tag.
+        const hashes = await Promise.all(issued.map(token => hashRefreshToken(rawToken(token))));
+        expect(hashes).not.toContain(await hashRefreshToken(issued[20]!));
         // (i) A month of rotations cannot grow the single global DO without bound.
         expect(rows).toHaveLength(8);
+        expect(rows.map(row => row.token_hash)).toEqual(hashes.slice(13).reverse());
         // (ii) Both tokens the provider still accepts survive with right flags.
         expect(rows[0]).toEqual({
           token_hash: hashes[20],
@@ -820,34 +885,71 @@ describe('production token routing (real provider + DO SQLite)', () => {
             .every(row => row.current === 0 && row.previous === 0 && row.role === 'superseded')
         ).toBe(true);
 
-        // (iii) A pruned hash is no longer matched by the guard, so the replay
-        // reaches the provider and is refused there — and the grant stays alive
-        // for the token the client actually holds.
+        // (iii) Forged public parts and tampered tags are forwarded and refused
+        // by the provider without ending the live grant.
         vi.setSystemTime(atSecond(21));
-        const replay = await h.refresh(issued[0]!);
-        expect(replay.status).toBe(400);
-        expect(await replay.json()).toMatchObject({
+        const forged = await h.refresh(`${userId}:${grantId}:forged`);
+        expect(forged.status).toBe(400);
+        expect(await forged.json()).toMatchObject({
           error: 'invalid_grant',
           error_description: 'Invalid refresh token',
         });
+        const current = issued[20]!;
+        const signatureStart = current.lastIndexOf('.v1.') + 4;
+        const tampered =
+          current.slice(0, signatureStart) +
+          (current[signatureStart] === 'A' ? 'B' : 'A') +
+          current.slice(signatureStart + 1);
+        const tamperedResponse = await h.refresh(tampered);
+        expect(tamperedResponse.status).toBe(400);
+        expect(await tamperedResponse.json()).toMatchObject({
+          error: 'invalid_grant',
+          error_description: 'Invalid refresh token',
+        });
+        expect((await h.mcp(accesses[20]!)).status).toBe(200);
 
         // (iv) The token the provider rotated away from last is still accepted,
         // after pruning, and the rotation it performs succeeds.
         vi.setSystemTime(atSecond(22));
         const previous = await h.refresh(issued[19]!);
         expect(previous.status).toBe(200);
-        const rotated = (await previous.json()) as { access_token: string };
+        const rotated = (await previous.json()) as { access_token: string; refresh_token: string };
         expect((await h.mcp(rotated.access_token)).status).toBe(200);
 
-        // (v) That acceptance leaves issued[20] as neither current nor previous,
-        // so a replay of it is the case the provider refuses: the guard revokes.
+        // (v) Replaying the pruned issued token is authenticated by its tag and
+        // the grant's live history, so the guard revokes the whole grant rather
+        // than forwarding a token only the provider knows is stale.
         vi.setSystemTime(atSecond(23));
-        const stale = await h.refresh(issued[20]!);
-        expect(stale.status).toBe(400);
-        expect(await stale.json()).toMatchObject({
+        const replay = await h.refresh(issued[0]!);
+        expect(replay.status).toBe(400);
+        expect(await replay.json()).toEqual({
           error: 'invalid_grant',
           error_description: 'Refresh token reuse detected; the grant has been revoked.',
         });
+        const historyCount = () =>
+          h.db
+            .prepare(
+              'SELECT count(*) AS n FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ?'
+            )
+            .get('user', grantId)?.n;
+        expect(historyCount()).toBe(0);
+        expect((await h.refresh(rotated.refresh_token)).status).toBe(400);
+        expect((await h.mcp(rotated.access_token)).status).toBe(401);
+
+        // (vi) A replay after the grant's history is gone forwards again instead
+        // of emitting a second reuse revocation.
+        vi.setSystemTime(atSecond(24));
+        const afterRevoke = await h.refresh(rotated.refresh_token);
+        expect(afterRevoke.status).toBe(400);
+        const afterRevokeBody = (await afterRevoke.json()) as {
+          error?: string;
+          error_description?: string;
+        };
+        expect(afterRevokeBody.error).toBe('invalid_grant');
+        expect(afterRevokeBody.error_description).not.toBe(
+          'Refresh token reuse detected; the grant has been revoked.'
+        );
+        expect(historyCount()).toBe(0);
       } finally {
         h.db.close();
       }

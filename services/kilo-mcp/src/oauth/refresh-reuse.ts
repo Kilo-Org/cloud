@@ -19,6 +19,11 @@ export const TOKEN_REQUEST_MAX_BYTES = 16 * 1024;
 export type RefreshTokenParts = { userId: string; grantId: string };
 export type IssuedRefreshToken = RefreshTokenParts & { role: RefreshTokenRole };
 
+/** Result of authenticating a presented refresh token's issuance tag. */
+export type VerifiedRefreshToken =
+  | { authenticated: true; token: string; parts: RefreshTokenParts }
+  | { authenticated: false; token: string; parts: null };
+
 /** Request-scoped facts the guard hands to the provider handler it forwards to. */
 export type TokenRequestContext = {
   /** The account a stored hash of the presented token belongs to. */
@@ -47,6 +52,16 @@ export type RefreshReuseStore = {
    * a revoked grant does not hold DO rows until the history TTL expires.
    */
   forgetRefreshTokens(parts: RefreshTokenParts): Promise<void>;
+  /**
+   * True when the grant still has an unexpired history row. Used to tell a
+   * genuinely issued token whose hash was pruned from a stale token for a
+   * revoked or purged grant.
+   */
+  hasActiveRefreshTokens?(parts: RefreshTokenParts, nowIso: string): Promise<boolean>;
+  /** Tags a raw provider refresh token with its issuance authenticator. */
+  signRefreshToken?(rawToken: string): Promise<string>;
+  /** Authenticates and unwraps a token returned by `signRefreshToken`. */
+  verifyRefreshToken?(presentedToken: string): Promise<VerifiedRefreshToken>;
 };
 
 export type RefreshReuseDeps = {
@@ -71,6 +86,25 @@ type TokenBody =
 const isFormEncoded = (request: Request): boolean =>
   (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase() ===
   'application/x-www-form-urlencoded';
+
+/** A repeated parameter other than `resource` is left to the library's rejection. */
+function hasDuplicateNonResourceParam(params: URLSearchParams): boolean {
+  const seen = new Set<string>();
+  for (const key of params.keys()) {
+    if (key === 'resource') continue;
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+async function verifyPresentedToken(
+  token: string,
+  deps: Pick<RefreshReuseDeps, 'store'>
+): Promise<VerifiedRefreshToken> {
+  if (!deps.store.verifyRefreshToken) return { authenticated: false, token, parts: null };
+  return deps.store.verifyRefreshToken(token);
+}
 
 /**
  * Reads a token request body under `TOKEN_REQUEST_MAX_BYTES`. The bytes come from
@@ -214,7 +248,7 @@ export async function detectRefreshTokenReuse(
   deps: RefreshReuseDeps,
   issued: IssuedRefreshToken | null
 ): Promise<Response | null> {
-  if ([...params.keys()].some(key => key !== 'resource' && params.getAll(key).length > 1)) {
+  if (hasDuplicateNonResourceParam(params)) {
     return null;
   }
   if (params.get('grant_type') !== 'refresh_token') return null;
@@ -270,6 +304,37 @@ export async function rememberIssuedRefreshToken(
 }
 
 /**
+ * Re-signs a newly issued refresh token for the client. The history above keeps
+ * the raw provider token's hash, so stripping this suffix never hides a stored
+ * token and the provider only ever receives raw tokens.
+ */
+export async function wrapIssuedRefreshToken(
+  response: Response,
+  deps: Pick<RefreshReuseDeps, 'store'>
+): Promise<Response> {
+  if (!deps.store.signRefreshToken || !response.ok) return response;
+  let body: unknown;
+  try {
+    body = await response.clone().json();
+  } catch {
+    return response;
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return response;
+  const parsed = issuedResponseSchema.safeParse(body);
+  if (!parsed.success) return response;
+  const rawToken = parsed.data.refresh_token;
+  if (parseRefreshToken(rawToken) === null) return response;
+  const signed = await deps.store.signRefreshToken(rawToken);
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  return new Response(
+    JSON.stringify({ ...(body as Record<string, unknown>), refresh_token: signed }),
+    { status: response.status, statusText: response.statusText, headers }
+  );
+}
+
+/**
  * Instantiate ONCE in the named OAuth Durable Object. Exchanges for the same
  * grant queue on each other, covering the entire check → library
  * rotation/revocation → durable history write, including external awaits; an
@@ -293,22 +358,48 @@ export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
     const body = await readTokenBody(request);
     if (body.kind === 'too_large') return bodyTooLargeResponse(request);
     const forwarded = forwardable(request, body.body);
+    // Ambiguous repeated parameters are the library's to reject; keep the bytes
+    // untouched so neither the token rewrite nor the reuse guard reads them.
+    const ambiguousForm = body.kind === 'form' && hasDuplicateNonResourceParam(body.params);
     const presentedToken =
-      body.kind === 'form' && body.params.get('grant_type') === 'refresh_token'
+      body.kind === 'form' && !ambiguousForm && body.params.get('grant_type') === 'refresh_token'
         ? (body.params.get('refresh_token') ?? null)
         : null;
     const parts = presentedToken === null ? null : parseRefreshToken(presentedToken);
     const grantKey = parts === null ? null : `${parts.userId}:${parts.grantId}`;
     const exchange = async (): Promise<Response> => {
-      const issued =
-        presentedToken === null ? null : await lookupRefreshToken(presentedToken, deps);
+      let effectiveToken = presentedToken;
+      let authenticated: RefreshTokenParts | null = null;
+      if (presentedToken !== null) {
+        const verified = await verifyPresentedToken(presentedToken, deps);
+        if (verified.authenticated) {
+          effectiveToken = verified.token;
+          authenticated = verified.parts;
+        }
+      }
+      let issued = effectiveToken === null ? null : await lookupRefreshToken(effectiveToken, deps);
+      if (issued === null && authenticated !== null && !ambiguousForm) {
+        // The hash fell out of the bounded history, but the tag proves the token
+        // was issued to a grant that still has live rows: this is a superseded
+        // replay, not a forged public prefix or a token for a dead grant.
+        if (await deps.store.hasActiveRefreshTokens?.(authenticated, new Date().toISOString())) {
+          issued = { ...authenticated, role: 'superseded' };
+        }
+      }
       if (body.kind === 'form') {
         const rejected = await detectRefreshTokenReuse(request, body.params, deps, issued);
         if (rejected) return rejected;
       }
-      const result = await forward(forwarded, tokenRequestContext(presentedToken, issued));
-      await rememberIssuedRefreshToken(result, deps, presentedToken);
-      return result;
+      const outgoing =
+        body.kind === 'form' &&
+        presentedToken !== null &&
+        effectiveToken !== null &&
+        effectiveToken !== presentedToken
+          ? rewriteRefreshToken(forwarded, body.params, effectiveToken)
+          : forwarded;
+      const result = await forward(outgoing, tokenRequestContext(effectiveToken, issued));
+      await rememberIssuedRefreshToken(result, deps, effectiveToken);
+      return wrapIssuedRefreshToken(result, deps);
     };
     const previous = grantKey === null ? undefined : pendingByGrant.get(grantKey);
     const response = previous === undefined ? exchange() : previous.then(exchange);
@@ -327,6 +418,19 @@ export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
     }
     return response;
   };
+}
+
+/** Restores the raw provider token in the form body before forwarding. */
+function rewriteRefreshToken(request: Request, params: URLSearchParams, rawToken: string): Request {
+  const rewritten = new URLSearchParams(params);
+  rewritten.set('refresh_token', rawToken);
+  const headers = new Headers(request.headers);
+  headers.delete('Content-Length');
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body: rewritten.toString(),
+  });
 }
 
 /**

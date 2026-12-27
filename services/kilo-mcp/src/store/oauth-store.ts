@@ -10,7 +10,12 @@ import {
   oauthRefreshTokenHistory,
   type RefreshTokenRole,
 } from '../db/sqlite-schema';
-import type { RefreshReuseStore, RefreshTokenParts } from '../oauth/refresh-reuse';
+import { parseRefreshToken } from '../oauth/refresh-reuse';
+import type {
+  RefreshReuseStore,
+  RefreshTokenParts,
+  VerifiedRefreshToken,
+} from '../oauth/refresh-reuse';
 import { verifyTotp } from '../otp/totp';
 import type { TotpVerification } from '../otp/totp';
 import { shouldReplaceAlarm } from '../../../../packages/worker-utils/src/durable-object-alarm';
@@ -36,6 +41,18 @@ const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
 
 /** One-time Durable Object storage marker for the refresh-token role backfill. */
 const REFRESH_TOKEN_ROLE_BACKFILL_KEY = 'refresh_token_role_backfilled';
+
+/** Durable Object storage key holding the refresh-token issuance HMAC key. */
+const REFRESH_TOKEN_MAC_KEY = 'refresh_token_mac_key';
+
+/** Separator between the raw provider refresh token and its HMAC tag. */
+const REFRESH_TOKEN_SIGNATURE_SEPARATOR = '.v1.';
+
+/** Raw HMAC-SHA256 key and tag sizes in bytes. */
+const REFRESH_TOKEN_MAC_BYTES = 32;
+const REFRESH_TOKEN_SIGNATURE_BYTES = 32;
+
+const REFRESH_TOKEN_ENCODER = new TextEncoder();
 
 /**
  * Early interval for a housekeeping run that hit an error. When a run finds no
@@ -110,6 +127,28 @@ function resolveRefreshTokenRole(
   return legacyRefreshTokenRole(current, previous);
 }
 
+/** Canonical unpadded base64url encoding using Web APIs available in the DO runtime. */
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
+}
+
+/** Decodes canonical unpadded base64url; rejects padding, invalid characters and trailing bits. */
+function decodeBase64Url(text: string): Uint8Array<ArrayBuffer> | null {
+  if (text.length === 0 || !/^[A-Za-z0-9_-]+$/u.test(text) || text.length % 4 === 1) return null;
+  const padding = '='.repeat((4 - (text.length % 4)) % 4);
+  const padded = `${text.replace(/-/g, '+').replace(/_/g, '/')}${padding}`;
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+    return encodeBase64Url(bytes) === text ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 export class KiloMcpOAuthStore
   extends DurableObject<Env>
   implements RefreshReuseStore, ProtectedRequestsApi
@@ -126,18 +165,46 @@ export class KiloMcpOAuthStore
   /* oxlint-enable typescript/unbound-method */
 
   private readonly db: DrizzleSqliteDODatabase;
+  private readonly ready: Promise<unknown>;
+  private refreshTokenMacKey: CryptoKey | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage);
-    void ctx.blockConcurrencyWhile(async () => {
+    this.ready = ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
       await this.backfillRefreshTokenRoles(ctx);
+      await this.loadRefreshTokenMacKey(ctx);
       const next = this.earliestExpiryMs();
       if (next !== null && shouldReplaceAlarm(await ctx.storage.getAlarm(), next)) {
         await ctx.storage.setAlarm(next);
       }
     });
+  }
+
+  /** Loads or creates the DO-persisted HMAC key used to tag issued refresh tokens. */
+  private async loadRefreshTokenMacKey(ctx: DurableObjectState): Promise<void> {
+    const stored = await ctx.storage.get<string>(REFRESH_TOKEN_MAC_KEY);
+    let bytes = typeof stored === 'string' ? decodeBase64Url(stored) : null;
+    if (bytes === null || bytes.length !== REFRESH_TOKEN_MAC_BYTES) {
+      bytes = crypto.getRandomValues(new Uint8Array(REFRESH_TOKEN_MAC_BYTES));
+      await ctx.storage.put(REFRESH_TOKEN_MAC_KEY, encodeBase64Url(bytes));
+    }
+    this.refreshTokenMacKey = await crypto.subtle.importKey(
+      'raw',
+      bytes,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign', 'verify']
+    );
+  }
+
+  private async getRefreshTokenMacKey(): Promise<CryptoKey> {
+    await this.ready;
+    if (this.refreshTokenMacKey === null) {
+      throw new Error('refresh-token MAC key is not initialized');
+    }
+    return this.refreshTokenMacKey;
   }
 
   /**
@@ -492,6 +559,57 @@ export class KiloMcpOAuthStore
     if (!row) return null;
     const role = resolveRefreshTokenRole(row.current, row.previous, row.role);
     return { userId: row.user_id, grantId: row.grant_id, role };
+  }
+
+  /** True when the grant still has an unexpired history row. */
+  async hasActiveRefreshTokens(parts: RefreshTokenParts, nowIso: string): Promise<boolean> {
+    await this.ready;
+    const row = this.db
+      .select({ token_hash: oauthRefreshTokenHistory.token_hash })
+      .from(oauthRefreshTokenHistory)
+      .where(
+        and(
+          eq(oauthRefreshTokenHistory.user_id, parts.userId),
+          eq(oauthRefreshTokenHistory.grant_id, parts.grantId),
+          gt(oauthRefreshTokenHistory.expires_at, nowIso)
+        )
+      )
+      .limit(1)
+      .get();
+    return row !== undefined;
+  }
+
+  /** Appends an HMAC-SHA256 issuance tag to a raw provider refresh token. */
+  async signRefreshToken(rawToken: string): Promise<string> {
+    const key = await this.getRefreshTokenMacKey();
+    const tag = await crypto.subtle.sign('HMAC', key, REFRESH_TOKEN_ENCODER.encode(rawToken));
+    return `${rawToken}${REFRESH_TOKEN_SIGNATURE_SEPARATOR}${encodeBase64Url(new Uint8Array(tag))}`;
+  }
+
+  /** Authenticates and unwraps a tagged token; anything else is returned untouched. */
+  async verifyRefreshToken(presentedToken: string): Promise<VerifiedRefreshToken> {
+    const separatorIndex = presentedToken.lastIndexOf(REFRESH_TOKEN_SIGNATURE_SEPARATOR);
+    if (separatorIndex <= 0) {
+      return { authenticated: false, token: presentedToken, parts: null };
+    }
+    const rawToken = presentedToken.slice(0, separatorIndex);
+    const encodedTag = presentedToken.slice(
+      separatorIndex + REFRESH_TOKEN_SIGNATURE_SEPARATOR.length
+    );
+    const tag = decodeBase64Url(encodedTag);
+    const parts = parseRefreshToken(rawToken);
+    if (tag === null || tag.length !== REFRESH_TOKEN_SIGNATURE_BYTES || parts === null) {
+      return { authenticated: false, token: presentedToken, parts: null };
+    }
+    const key = await this.getRefreshTokenMacKey();
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      tag,
+      REFRESH_TOKEN_ENCODER.encode(rawToken)
+    );
+    if (!valid) return { authenticated: false, token: presentedToken, parts: null };
+    return { authenticated: true, token: rawToken, parts };
   }
 
   async rememberRefreshToken(

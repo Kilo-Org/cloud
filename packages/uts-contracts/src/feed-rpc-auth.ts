@@ -8,7 +8,11 @@ import {
   decodeBase64Url,
   encodeBase64Url,
 } from './revocation';
-import { utsRpcAuthBucket } from './rpc-auth-bucket';
+import {
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+} from './rpc-auth-bucket';
 import { UTS_SIGNER_KEYS_ENTRYPOINT } from './signer-keys';
 
 const FeedRpcOperationSchema = z.discriminatedUnion('entrypoint', [
@@ -62,9 +66,7 @@ export function readFeedRpcSecretKeys(
   return keys === undefined ? { status: 'absent' } : { status: 'configured', keys };
 }
 
-const BUCKET_OFFSETS = [0, -1, 1] as const;
-
-const ProofSchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
+const ProofSchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
 const KeysSchema = z.array(FeedRpcKeySchema).nonempty();
 const encoder = new TextEncoder();
 
@@ -160,7 +162,7 @@ export async function verifyFeedRpcProof(
     const supplied = decodeBase64Url(proof.data.slice(3));
     for (const key of parsedKeys.data) {
       const imported = await importKey(key);
-      for (const offset of BUCKET_OFFSETS) {
+      for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
         if (constantTimeEqual(await sign(imported, parsedTarget.data, bucket + offset), supplied)) {
           return true;
         }

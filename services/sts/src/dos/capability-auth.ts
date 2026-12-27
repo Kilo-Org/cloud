@@ -1,4 +1,10 @@
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import {
+  UTS_RPC_AUTH_BUCKET_MS,
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+} from '@kilocode/uts-contracts';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { z } from 'zod';
 
@@ -39,13 +45,13 @@ export type DoCapabilityVerdict =
   | { mode: 'legacy'; reason: 'unconfigured' }
   | { mode: 'refused' };
 
-export const DO_CAPABILITY_BUCKET_MS = 30_000;
+export const DO_CAPABILITY_BUCKET_MS = UTS_RPC_AUTH_BUCKET_MS;
 
 /** Capability keys are opaque strings whose UTF-8 bytes are the HMAC key. */
 const CAPABILITY_KEY_MIN_LENGTH = 32;
 const CAPABILITY_KEY_MAX_LENGTH = 512;
 
-const PresentedCapabilitySchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
+const PresentedCapabilitySchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -278,7 +284,7 @@ export async function mintDoCapability(
     throw new Error('sts do capability key is missing or malformed');
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
-  const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
+  const bucket = utsRpcAuthBucket(nowMs);
   return (await capabilityMac(config.current, doClass, method, objectName, bucket)).token;
 }
 
@@ -319,9 +325,10 @@ export async function verifyDoCapability(
   const parsed = PresentedCapabilitySchema.safeParse(presented);
   if (parsed.success) {
     const presentedBytes = new Uint8Array(base64urlToBytes(parsed.data.slice(3)));
-    const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
+    const bucket = utsRpcAuthBucket(nowMs);
     for (const secret of config.secrets) {
-      for (const candidate of [bucket, bucket - 1, bucket + 1]) {
+      for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
+        const candidate = bucket + offset;
         const { mac: expected } = await capabilityMac(
           secret,
           doClass,

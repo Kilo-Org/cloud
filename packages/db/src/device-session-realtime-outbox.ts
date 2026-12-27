@@ -27,6 +27,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
+import { purgeTerminalOutboxRows } from './outbox-retention';
 import {
   DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
   device_session_realtime_closes,
@@ -317,31 +318,19 @@ export async function purgeTerminalDeviceSessionRealtimeCloses(
   const safeLimit = Math.max(1, Math.min(limit, DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT));
   // Delete failed rows before delivered rows so an older superseded failed row
   // cannot transiently become the latest tuple row between statements.
-  const failed = await database
-    .delete(device_session_realtime_closes)
-    .where(
-      sql`${device_session_realtime_closes.id} IN (
-        SELECT id FROM ${device_session_realtime_closes}
-        WHERE ${device_session_realtime_closes.status} = 'failed'
-          AND ${device_session_realtime_closes.created_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})
-        ORDER BY ${device_session_realtime_closes.created_at} ASC
-        LIMIT ${safeLimit}
-      )`
-    )
-    .returning({ id: device_session_realtime_closes.id });
-  const delivered = await database
-    .delete(device_session_realtime_closes)
-    .where(
-      sql`${device_session_realtime_closes.id} IN (
-        SELECT id FROM ${device_session_realtime_closes}
-        WHERE ${device_session_realtime_closes.status} = 'delivered'
-          AND ${device_session_realtime_closes.delivered_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})
-        ORDER BY ${device_session_realtime_closes.delivered_at} ASC
-        LIMIT ${safeLimit}
-      )`
-    )
-    .returning({ id: device_session_realtime_closes.id });
-  return { deliveredPurged: delivered.length, failedPurged: failed.length };
+  const failedPurged = await purgeTerminalOutboxRows(database, {
+    table: device_session_realtime_closes,
+    status: 'failed',
+    retentionDays: DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS,
+    limit: safeLimit,
+  });
+  const deliveredPurged = await purgeTerminalOutboxRows(database, {
+    table: device_session_realtime_closes,
+    status: 'delivered',
+    retentionDays: DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS,
+    limit: safeLimit,
+  });
+  return { deliveredPurged, failedPurged };
 }
 
 // ----- reclaim -----------------------------------------------------------------

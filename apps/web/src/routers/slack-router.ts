@@ -87,15 +87,14 @@ export const slackRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(optionalOrgInput)
     .mutation(async ({ ctx, input }) => {
-      if (input?.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-        await requireActiveSubscriptionOrTrial(input.organizationId);
-      }
       const owner = await resolveAuthorizedOwner(
         ctx,
         input?.organizationId,
         ORGANIZATION_MANAGE_ROLES
       );
+      if (input?.organizationId) {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+      }
       const result = await slackService.uninstallApp(owner, {
         deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
         deleteChatSdkIdentityCache: deleteChatSdkSlackIdentityCache,
@@ -135,15 +134,14 @@ export const slackRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-        await requireActiveSubscriptionOrTrial(input.organizationId);
-      }
       const owner = await resolveAuthorizedOwner(
         ctx,
         input.organizationId,
         ORGANIZATION_MANAGE_ROLES
       );
+      if (input.organizationId) {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+      }
       const result = await slackService.updateModel(owner, input.modelSlug);
 
       if (input.organizationId) {
@@ -169,11 +167,10 @@ export const slackRouter = createTRPCRouter({
         message: 'This endpoint is only available in development mode',
       });
     }
+    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
     if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
       await requireActiveSubscriptionOrTrial(input.organizationId);
     }
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
     return slackService.removeDbRowOnly(owner, {
       deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
     });

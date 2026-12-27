@@ -14,7 +14,12 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import {
+  CLOUDFLARE_ACCOUNT_ID,
+  HYPERDRIVE_CONFIG_IDS,
+  IMPORT_HYPERDRIVE_CONFIG_IDS,
+  OPERATOR_HYPERDRIVE_CONFIG_IDS,
+} from '../../src/rotation/config';
 import { compatibilityOf, sameCompatibilityFlags } from '../../scripts/wrangler-compat';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
@@ -128,11 +133,11 @@ export const IDENTITY_STORE_HYPERDRIVE: Readonly<
   Record<'production', Readonly<Record<string, string>>>
 > = {
   production: {
-    IDENTITY_STORE: '314ea5eee7314e09b59728ff5453e9d9',
-    IDENTITY_STORE_PAT: 'f041609cd77043d7b81bdd9265f46cec',
+    IDENTITY_STORE: HYPERDRIVE_CONFIG_IDS.production.app,
+    IDENTITY_STORE_PAT: HYPERDRIVE_CONFIG_IDS.production.pat,
     IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
-    IDENTITY_STORE_REPLICA: '4194e3ece2b442e381ec6d82f9bc0dcf',
-    IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264',
+    IDENTITY_STORE_REPLICA: HYPERDRIVE_CONFIG_IDS.production.reader,
+    IDENTITY_STORE_OPERATOR: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
   },
 };
 
@@ -222,6 +227,7 @@ const BindingsShape = {
 const EnvironmentSchema = z.looseObject({
   ...BindingsShape,
   name: z.string().optional(),
+  account_id: z.string().optional(),
   main: z.string().optional(),
   compatibility_date: z.string().optional(),
   compatibility_flags: z.array(z.string()).optional(),
@@ -719,6 +725,25 @@ function devConfigProblems(dev: WorkerConfig): string[] {
     problems.push(`${MINT_DEV_CONFIG}: the development config has no routes`);
   }
   problems.push(...auditQueueProblems(MINT_DEV_CONFIG, config, 'development'));
+  const expectedHyperdrive = {
+    IDENTITY_STORE: HYPERDRIVE_CONFIG_IDS.development.app,
+    IDENTITY_STORE_PAT: HYPERDRIVE_CONFIG_IDS.development.pat,
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.development,
+    IDENTITY_STORE_REPLICA: HYPERDRIVE_CONFIG_IDS.development.reader,
+  };
+  const boundHyperdrive = (config.hyperdrive ?? [])
+    .map(({ binding, id }) => `${binding}=${id}`)
+    .sort()
+    .join(', ');
+  const expectedBoundHyperdrive = Object.entries(expectedHyperdrive)
+    .map(([binding, id]) => `${binding}=${id}`)
+    .sort()
+    .join(', ');
+  if (boundHyperdrive !== expectedBoundHyperdrive) {
+    problems.push(
+      `${MINT_DEV_CONFIG}: binds Hyperdrive ${boundHyperdrive || 'nothing'}; expected ${expectedBoundHyperdrive}`
+    );
+  }
   return problems;
 }
 
@@ -909,6 +934,14 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
       problems.push(`${MINT_CONFIG} deploys ${deployments(mint)}; expected ${expected}`);
     for (const block of blocksOf(mint)) {
       const environment = WRANGLER_ENVIRONMENTS.get(block.env);
+      if (!block.preview) {
+        const accountId = block.block?.account_id ?? mint.config.account_id;
+        if (accountId !== CLOUDFLARE_ACCOUNT_ID) {
+          problems.push(
+            `${block.where}: account_id resolves to ${String(accountId)}; expected ${CLOUDFLARE_ACCOUNT_ID}`
+          );
+        }
+      }
       // Each block produces only to its own environment's UTS audit queue, the one queue whose
       // batches the audit relay reads as UTS streams (services/audit-relay/src/relay).
       if (environment !== undefined && !block.preview) {

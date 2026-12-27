@@ -55,6 +55,12 @@ export const HYPERDRIVE_CONFIG_IDS: Readonly<
 // The single import login is provisioned separately and is not switched by the rotation job.
 export const IMPORT_HYPERDRIVE_CONFIG_IDS = {
   production: '2aae2941dad84879ba75a7a03057c718',
+  development: 'uts-local-identity-store-import',
+} as const;
+
+// The operator config serves emergency signing-key removal and is deployed in production only.
+export const OPERATOR_HYPERDRIVE_CONFIG_IDS = {
+  production: '124aebc4100a4237a10ecdb44ff70264',
 } as const;
 
 /**

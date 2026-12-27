@@ -5107,7 +5107,10 @@
       "csvCost": "Coût (USD)",
       "rowSummary": "{{requests}} requêtes · {{tokens}}",
       "emptyTitle": "Aucune donnée d'utilisation"
-    }
+    },
+    "topProjects": "Principaux projets",
+    "topUsers": "Principaux utilisateurs",
+    "unattributedProject": "Non attribué"
   },
   "integrations": {
     "title": "Intégrations",

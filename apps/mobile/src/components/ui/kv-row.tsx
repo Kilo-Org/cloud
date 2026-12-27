@@ -85,6 +85,12 @@ type KvRowProps = {
    */
   labelShrink?: boolean;
   /**
+   * Where the label truncates on one line. A label that ends with its
+   * distinguishing suffix, such as a disambiguated project id, truncates in
+   * the middle so both ends stay legible.
+   */
+  labelEllipsizeMode?: RowEllipsizeMode;
+  /**
    * Makes the row pressable — a value that opens what it names. Omit it and the
    * row is a static label/value pair.
    */
@@ -133,6 +139,7 @@ export function KvRow({
   valueContent,
   trailing,
   labelShrink = false,
+  labelEllipsizeMode,
   onPress,
   accessibilityRole,
   accessibilityLabel,
@@ -155,6 +162,7 @@ export function KvRow({
       <Text
         className={cn('text-sm text-muted-foreground', labelShrinks && 'min-w-0 shrink')}
         numberOfLines={stacked ? 2 : 1}
+        ellipsizeMode={stacked ? 'tail' : labelEllipsizeMode}
       >
         {label}
       </Text>

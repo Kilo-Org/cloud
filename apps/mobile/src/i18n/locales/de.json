@@ -5013,7 +5013,10 @@
       "csvCost": "Kosten (USD)",
       "rowSummary": "{{requests}} Anfragen · {{tokens}}",
       "emptyTitle": "Keine Nutzungsdaten"
-    }
+    },
+    "topProjects": "Top-Projekte",
+    "topUsers": "Top-Nutzer",
+    "unattributedProject": "Nicht zugewiesen"
   },
   "integrations": {
     "title": "Integrationen",

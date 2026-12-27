@@ -5013,7 +5013,10 @@
       "csvCost": "Baasii (USD)",
       "rowSummary": "gaaffiiwwan {{requests}} · {{tokens}}",
       "emptyTitle": "Daataa itti fayyadamaa hin jiru"
-    }
+    },
+    "topProjects": "Pirojektota olaanoo",
+    "topUsers": "Fayyadamtoota olaanoo",
+    "unattributedProject": "Pirojektii kan hin ramadamne"
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

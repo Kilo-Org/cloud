@@ -5013,7 +5013,10 @@
       "csvCost": "Xarajat (USD)",
       "rowSummary": "{{requests}} ta so'rov · {{tokens}}",
       "emptyTitle": "Foydalanish ma'lumotlari yo'q"
-    }
+    },
+    "topProjects": "Yetakchi loyihalar",
+    "topUsers": "Yetakchi foydalanuvchilar",
+    "unattributedProject": "Tayinlanmagan"
   },
   "integrations": {
     "title": "Integratsiyalar",

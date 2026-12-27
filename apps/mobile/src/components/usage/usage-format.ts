@@ -3,6 +3,103 @@ import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { formatPrefixedMoney, formatPrefixedUsd } from '@/lib/format';
 import { computeHourlyUsdFromCentsPerSecond } from '@/lib/session-compute-total';
 
+const BENCHMARK_PROJECT_PREFIX = 'Auto-routing benchmarks';
+const BENCHMARK_PROJECT_SUFFIX = ' (benchmark pool)';
+const BENCHMARK_PROJECT_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+const BENCHMARK_PROJECT_ROUTER_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type BenchmarkProjectRef = Readonly<{
+  slug: string;
+  routerId: string;
+}>;
+
+/** Read a saved benchmark pool's reserved project id; malformed or platform ids stay raw. */
+function parseBenchmarkProjectId(value: string): BenchmarkProjectRef | null {
+  if (value === '' || value.length > 256) {
+    return null;
+  }
+  const prefix = `${BENCHMARK_PROJECT_PREFIX} / `;
+  if (!value.startsWith(prefix)) {
+    return null;
+  }
+  const parts = value.slice(prefix.length).split('/');
+  if (parts.length !== 3) {
+    return null;
+  }
+  const [scope, slug, routerId] = parts;
+  if (
+    (scope !== 'user' && scope !== 'org') ||
+    slug === undefined ||
+    routerId === undefined ||
+    !BENCHMARK_PROJECT_SLUG_PATTERN.test(slug) ||
+    !BENCHMARK_PROJECT_ROUTER_ID_PATTERN.test(routerId)
+  ) {
+    return null;
+  }
+  return { slug, routerId };
+}
+
+/**
+ * Display label for one usage project id. The empty warehouse sentinel reads as
+ * unattributed, a saved benchmark pool shows its slug instead of the reserved
+ * identifier, and every other project keeps its stored value.
+ */
+export function projectDisplayLabel(value: string, unattributedLabel: string): string {
+  if (value === '') {
+    return unattributedLabel;
+  }
+  const benchmark = parseBenchmarkProjectId(value);
+  return benchmark ? `${benchmark.slug}${BENCHMARK_PROJECT_SUFFIX}` : value;
+}
+
+/**
+ * Display labels for a set of project values, keyed by the full stored id.
+ * Pools that share a slug add a short router-id suffix so their rows stay
+ * distinguishable instead of collapsing to the same label.
+ */
+export function projectDisplayLabels(
+  values: readonly string[],
+  unattributedLabel: string
+): Map<string, string> {
+  const parsed = values.flatMap(value => {
+    const benchmark = parseBenchmarkProjectId(value);
+    return benchmark ? [{ value, benchmark }] : [];
+  });
+  const slugCounts = new Map<string, number>();
+  for (const { benchmark } of parsed) {
+    slugCounts.set(benchmark.slug, (slugCounts.get(benchmark.slug) ?? 0) + 1);
+  }
+  const ambiguous = new Set([...slugCounts].filter(([, count]) => count > 1).map(([slug]) => slug));
+  // Two router ids can share a leading or trailing run of characters, so a
+  // fixed slice alone can still collide. Compare the full ids within each slug
+  // and fall back to the whole router id only when the short suffix is not
+  // enough to keep the rows distinct.
+  const suffixCounts = new Map<string, number>();
+  for (const { benchmark } of parsed) {
+    if (ambiguous.has(benchmark.slug)) {
+      const key = `${benchmark.slug}\0${benchmark.routerId.slice(-8)}`;
+      suffixCounts.set(key, (suffixCounts.get(key) ?? 0) + 1);
+    }
+  }
+
+  return new Map(
+    values.map(value => {
+      const benchmark = parseBenchmarkProjectId(value);
+      if (benchmark === null) {
+        return [value, value === '' ? unattributedLabel : value];
+      }
+      if (!ambiguous.has(benchmark.slug)) {
+        return [value, projectDisplayLabel(value, unattributedLabel)];
+      }
+      const shortKey = `${benchmark.slug}\0${benchmark.routerId.slice(-8)}`;
+      const suffix =
+        (suffixCounts.get(shortKey) ?? 0) > 1 ? benchmark.routerId : benchmark.routerId.slice(-8);
+      return [value, `${benchmark.slug} (benchmark pool, ${suffix})`];
+    })
+  );
+}
+
 /**
  * A compute charge in web's six-digit precision. Sub-cent segments are real
  * charges, so the row keeps all six fraction digits instead of rounding a real

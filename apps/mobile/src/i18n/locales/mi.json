@@ -5013,7 +5013,10 @@
       "csvCost": "Utu (USD)",
       "rowSummary": "{{requests}} tono · {{tokens}}",
       "emptyTitle": "Kāore he raraunga whakamahinga"
-    }
+    },
+    "topProjects": "Ngā kaupapa matua",
+    "topUsers": "Ngā kaiwhakamahi matua",
+    "unattributedProject": "Kāore i tautohua"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

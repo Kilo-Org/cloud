@@ -5389,7 +5389,10 @@
       "csvCost": "Cost (USD)",
       "rowSummary": "{{requests}} o geisiadau · {{tokens}}",
       "emptyTitle": "Dim data defnydd"
-    }
+    },
+    "topProjects": "Prif brosiectau",
+    "topUsers": "Prif ddefnyddwyr",
+    "unattributedProject": "Heb ei briodoli"
   },
   "integrations": {
     "title": "Integreiddiadau",

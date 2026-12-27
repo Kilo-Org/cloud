@@ -5013,7 +5013,10 @@
       "csvCost": "Kharash (USD)",
       "rowSummary": "{{requests}} codsi · {{tokens}}",
       "emptyTitle": "Xog isticmaalka ma jirto"
-    }
+    },
+    "topProjects": "Mashaariicda ugu badan",
+    "topUsers": "Isticmaalayaasha ugu badan",
+    "unattributedProject": "Aan la nisbayn"
   },
   "integrations": {
     "title": "Isku-xidhka",

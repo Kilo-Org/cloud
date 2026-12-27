@@ -4931,7 +4931,10 @@
       "csvCost": "ကုန်ကျစရိတ် (USD)",
       "rowSummary": "တောင်းဆိုမှု {{requests}} ခု · {{tokens}}",
       "emptyTitle": "အသုံးပြုမှု ဒေတာ မရှိပါ"
-    }
+    },
+    "topProjects": "ထိပ်တန်း ပရောဂျက်များ",
+    "topUsers": "ထိပ်တန်း အသုံးပြုသူများ",
+    "unattributedProject": "မသတ်မှတ်နိုင်သော"
   },
   "integrations": {
     "title": "ပေါင်းစပ်မှုများ",

@@ -5013,7 +5013,10 @@
       "csvCost": "ወጪ (USD)",
       "rowSummary": "{{requests}} ጥያቄዎች · {{tokens}}",
       "emptyTitle": "ምንም የአጠቃቀም ውሂብ የለም"
-    }
+    },
+    "topProjects": "ዋና ፕሮጀክቶች",
+    "topUsers": "ዋና ተጠቃሚዎች",
+    "unattributedProject": "ያልተያያዘ"
   },
   "integrations": {
     "title": "ውህደቶች",

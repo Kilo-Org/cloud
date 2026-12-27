@@ -14,7 +14,43 @@ import { i18n } from '@/i18n';
 
 import { UsageContent } from './usage-content';
 
-const usage = vi.hoisted(() => ({
+type BreakdownEntry = {
+  key: string;
+  label: string;
+  value: number;
+  percentage: number;
+};
+type UsageMockState = {
+  summary: {
+    costMicrodollars: number;
+    requestCount: number;
+    totalTokens: number;
+    inputTokens: number;
+    outputTokens: number;
+    costPerRequest: number;
+  };
+  points: unknown[];
+  models: BreakdownEntry[] | undefined;
+  features: BreakdownEntry[] | undefined;
+  projects: BreakdownEntry[] | undefined;
+  users: BreakdownEntry[] | undefined;
+  userLabels: ReadonlyMap<string, string>;
+  summaryError: unknown;
+  seriesError: unknown;
+  modelsError: unknown;
+  featuresError: unknown;
+  projectsError: unknown;
+  usersError: unknown;
+  breakdownError: unknown;
+  coverageStart: string | null;
+  historyPartial: boolean;
+  isLoading: boolean;
+  isFetching: boolean;
+  refetch: () => void;
+  calls: unknown[][];
+};
+
+const usage = vi.hoisted((): UsageMockState => ({
   summary: {
     costMicrodollars: 5_000_000,
     requestCount: 12,
@@ -26,14 +62,22 @@ const usage = vi.hoisted(() => ({
   points: [],
   models: [],
   features: [],
+  projects: [],
+  users: [],
+  userLabels: new Map(),
   summaryError: null,
   seriesError: null,
+  modelsError: null,
+  featuresError: null,
+  projectsError: null,
+  usersError: null,
   breakdownError: null,
-  coverageStart: null as string | null,
+  coverageStart: null,
   historyPartial: false,
+  isLoading: false,
   isFetching: false,
   refetch: () => undefined,
-  calls: [] as unknown[][],
+  calls: [],
 }));
 
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
@@ -48,11 +92,14 @@ vi.mock('@/components/usage/usage-format', () => ({
   formatUsageCost: (value: number) => `$${value / 1e6}`,
   formatUsageCostPrecise: (value: number) => `$${value / 1e6}`,
   humanizeDimension: (value: string) => value,
+  projectDisplayLabels: (values: readonly string[], unattributed: string) =>
+    new Map(values.map(value => [value, value === '' ? unattributed : value])),
 }));
 vi.mock('@/lib/format', () => ({
   formatCalendarDate: (value: string) => `date:${value}`,
   formatNumber: (value: number, _locale: string, options?: Intl.NumberFormatOptions) =>
     options?.notation === 'compact' ? `compact:${value}` : String(value),
+  formatPercent: (value: number) => `${value}%`,
   formatPrefixedMoney: (value: number) => `$${value}`,
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -67,13 +114,16 @@ vi.mock('@/components/usage/compute-charges-section', () => ({
   ComputeChargesSection: 'ComputeChargesSection',
 }));
 vi.mock('@/components/usage/usage-bar-chart', () => ({ UsageBarChart: 'UsageBarChart' }));
-vi.mock('@/components/usage/usage-breakdown-list', () => ({
-  UsageBreakdownList: 'UsageBreakdownList',
-}));
 vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'UsageFiltersBar' }));
 vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+vi.mock('@/components/ui/kv-row', () => ({ KvRow: 'KvRow' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
+vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
+vi.mock('@/components/ui/section-header-skeleton', () => ({
+  SectionHeaderSkeleton: 'SectionHeaderSkeleton',
+}));
 vi.mock('react-native', () => ({ View: 'View' }));
 
 const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
@@ -84,6 +134,17 @@ const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
 afterEach(() => {
   usage.historyPartial = false;
   usage.coverageStart = null;
+  usage.models = [];
+  usage.features = [];
+  usage.projects = [];
+  usage.users = [];
+  usage.userLabels = new Map();
+  usage.modelsError = null;
+  usage.featuresError = null;
+  usage.projectsError = null;
+  usage.usersError = null;
+  usage.isLoading = false;
+  usage.refetch = () => undefined;
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -397,6 +458,106 @@ describe('UsageContent view switcher', () => {
       (viewTabs.props.onChange as (value: string) => void)('usage');
     });
     expect(usage.calls.at(-1)?.[4]).toBe(true);
+    unmount();
+  });
+});
+
+type RendererInstance = Awaited<ReturnType<typeof renderWithProviders>>['renderer'];
+
+function nodesOfType(renderer: RendererInstance, type: string) {
+  return renderer.root.findAll(node => typeof node.type === 'string' && node.type === type);
+}
+
+function sectionLabels(renderer: RendererInstance) {
+  return nodesOfType(renderer, 'Section').map(node => node.props.label);
+}
+
+function rowLabels(renderer: RendererInstance) {
+  return nodesOfType(renderer, 'KvRow').map(node => node.props.label);
+}
+
+describe('UsageContent breakdown sections', () => {
+  it('shows Top projects in every scope and Top users only for org-wide reads', async () => {
+    usage.projects = [
+      { key: '', label: '', value: 1_000_000, percentage: 20 },
+      { key: 'handbook', label: 'handbook', value: 4_000_000, percentage: 80 },
+    ];
+    usage.users = [{ key: 'user-1', label: 'user-1', value: 4_000_000, percentage: 100 }];
+    usage.userLabels = new Map([['user-1', 'user1@example.test']]);
+
+    for (const scope of [
+      { kind: 'personal' as const },
+      { kind: 'organization' as const, organizationId: 'org-1', orgWide: false },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- each scope mounts and unmounts its own tree
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, { scope })
+      );
+      expect(sectionLabels(renderer)).toContain(i18n.t('usage.topProjects'));
+      expect(sectionLabels(renderer)).not.toContain(i18n.t('usage.topUsers'));
+      expect(rowLabels(renderer)).toEqual(
+        expect.arrayContaining([i18n.t('usage.unattributedProject'), 'handbook'])
+      );
+      const projectRowLabels = new Set([i18n.t('usage.unattributedProject'), 'handbook']);
+      const projectRows = nodesOfType(renderer, 'KvRow').filter(
+        node => typeof node.props.label === 'string' && projectRowLabels.has(node.props.label)
+      );
+      expect(projectRows.every(node => node.props.labelEllipsizeMode === 'middle')).toBe(true);
+      unmount();
+    }
+
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+      })
+    );
+    expect(sectionLabels(renderer)).toContain(i18n.t('usage.topUsers'));
+    expect(rowLabels(renderer)).toContain('user1@example.test');
+    unmount();
+  });
+
+  it('renders per-section loading, empty, error-with-retry and happy states independently', async () => {
+    const refetch = vi.fn<() => void>();
+    usage.refetch = refetch;
+    usage.isLoading = true;
+    usage.models = undefined;
+    usage.features = [];
+    usage.projects = [{ key: 'handbook', label: 'handbook', value: 4_000_000, percentage: 100 }];
+    usage.projectsError = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'failed' } };
+    usage.users = [{ key: 'user-1', label: 'user-1', value: 3_000_000, percentage: 100 }];
+    usage.userLabels = new Map([['user-1', 'user1@example.test']]);
+
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+      })
+    );
+
+    const labels = sectionLabels(renderer);
+    expect(labels).not.toContain(i18n.t('usage.topModels'));
+    expect(labels).toEqual(
+      expect.arrayContaining([
+        i18n.t('usage.topFeatures'),
+        i18n.t('usage.topProjects'),
+        i18n.t('usage.topUsers'),
+      ])
+    );
+    expect(nodesOfType(renderer, 'SectionHeaderSkeleton')).toHaveLength(1);
+    const skeletonRows = nodesOfType(renderer, 'RowSkeleton');
+    expect(skeletonRows).toHaveLength(3);
+    expect(skeletonRows.every(node => node.props.trailingValue === true)).toBe(true);
+    const emptyStates = nodesOfType(renderer, 'EmptyState');
+    expect(emptyStates).toHaveLength(1);
+    expect(emptyStates[0]?.props.compactTitleClassName).toContain('text-muted-foreground');
+    const errors = nodesOfType(renderer, 'QueryError');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.props.variant).toBe('server');
+    expect(rowLabels(renderer)).toContain('user1@example.test');
+    const onRetry = errors[0]?.props.onRetry as (() => void) | undefined;
+    act(() => {
+      onRetry?.();
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

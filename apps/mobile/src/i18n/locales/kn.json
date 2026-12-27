@@ -5013,7 +5013,10 @@
       "csvCost": "ವೆಚ್ಚ (USD)",
       "rowSummary": "{{requests}} ವಿನಂತಿಗಳು · {{tokens}}",
       "emptyTitle": "ಯಾವುದೇ ಬಳಕೆಯ ಡೇಟಾ ಇಲ್ಲ"
-    }
+    },
+    "topProjects": "ಪ್ರಮುಖ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳು",
+    "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
+    "unattributedProject": "ಗುರುತಿಸಲಾಗದ ಪ್ರಾಜೆಕ್ಟ್"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

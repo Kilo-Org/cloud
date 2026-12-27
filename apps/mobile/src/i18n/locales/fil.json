@@ -5013,7 +5013,10 @@
       "csvCost": "Gastos (USD)",
       "rowSummary": "{{requests}} kahilingan · {{tokens}}",
       "emptyTitle": "Walang data ng paggamit"
-    }
+    },
+    "topProjects": "Nangungunang mga proyekto",
+    "topUsers": "Nangungunang mga gumagamit",
+    "unattributedProject": "Hindi nakatalaga"
   },
   "integrations": {
     "title": "Mga Integration",

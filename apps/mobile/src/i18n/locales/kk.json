@@ -5013,7 +5013,10 @@
       "csvCost": "Құны (USD)",
       "rowSummary": "{{requests}} сұрау · {{tokens}}",
       "emptyTitle": "Пайдалану деректері жоқ"
-    }
+    },
+    "topProjects": "Жиі қолданылатын жобалар",
+    "topUsers": "Жиі қолданылатын пайдаланушылар",
+    "unattributedProject": "Тағайындалмаған"
   },
   "integrations": {
     "title": "Интеграциялар",

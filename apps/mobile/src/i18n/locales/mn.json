@@ -5013,7 +5013,10 @@
       "csvCost": "Зардал (USD)",
       "rowSummary": "{{requests}} хүсэлт · {{tokens}}",
       "emptyTitle": "Ашиглалтын өгөгдөл байхгүй"
-    }
+    },
+    "topProjects": "Их ашигласан төслүүд",
+    "topUsers": "Их ашигласан хэрэглэгчид",
+    "unattributedProject": "Хуваарилагдаагүй"
   },
   "integrations": {
     "title": "Интеграцууд",

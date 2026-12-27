@@ -23,6 +23,10 @@ const SUBTITLE_BAR_CLASS = 'h-4 w-56 max-w-full rounded bg-muted-soft';
 const SECOND_SUBTITLE_BAR_CLASS = 'h-4 w-32 max-w-full rounded bg-muted-soft';
 const EYEBROW_BAR_CLASS = 'h-2 w-24 max-w-full rounded bg-muted-soft';
 const META_BAR_CLASS = 'h-3 w-20 shrink-0 rounded bg-muted-soft';
+/** Key-value rows lift the placeholder off a card in dark mode the same way the row labels do. */
+const VALUE_BAR_TONE_CLASS = 'bg-muted-soft dark:bg-muted-foreground';
+const VALUE_BAR_CLASS = 'h-4 w-14 shrink-0 rounded';
+const SHARE_BAR_CLASS = 'h-3 w-12 shrink-0 rounded';
 /** The compact box a row's trailing icon control occupies, so the loaded row is no taller than its placeholder. */
 const TRAILING_CONTROL_CLASS = 'shrink-0 rounded-lg bg-muted-soft';
 /**
@@ -68,6 +72,12 @@ type RowSkeletonProps = {
   /** Reserve the switch a preference row ends in. */
   trailing?: 'switch';
   /**
+   * Reserve the value and trailing share columns of a key-value row, so a
+   * loading breakdown row matches its loaded amount and percentage columns
+   * instead of ending at the label.
+   */
+  trailingValue?: boolean;
+  /**
    * The frame the loaded row takes in a narrow window (under 240dp) or at a
    * large font scale: the leading cell above the text block, which gets the
    * row's full width.
@@ -109,6 +119,7 @@ export function RowSkeleton({
   lines,
   trailingControl = false,
   trailing,
+  trailingValue = false,
   stack = false,
   variant = 'row',
   last = false,
@@ -117,6 +128,7 @@ export function RowSkeleton({
 }: Readonly<RowSkeletonProps>) {
   const lineCount = lines ?? (subtitle ? 2 : 1);
   const lineGapClass = rowFrame ? ROW_FRAME_LINE_GAP_CLASS : LINE_STEP_GAP_CLASS;
+  const titleBarClass = trailingValue ? cn(TITLE_BAR_CLASS, VALUE_BAR_TONE_CLASS) : TITLE_BAR_CLASS;
 
   if (variant === 'session') {
     return (
@@ -165,11 +177,17 @@ export function RowSkeleton({
     <View className={cn(ROW_FRAME_CLASS, className)}>
       {tile ? <Skeleton className={cn(ROW_TILE_CLASS, 'bg-muted-soft')} /> : null}
       <View className={cn('min-w-0 flex-1', lineGapClass)}>
-        <Skeleton className={TITLE_BAR_CLASS} />
+        <Skeleton className={titleBarClass} />
         {lineCount > 1 ? <Skeleton className={SUBTITLE_BAR_CLASS} /> : null}
         {lineCount > 2 ? <Skeleton className={SECOND_SUBTITLE_BAR_CLASS} /> : null}
       </View>
       {trailing === 'switch' ? <SwitchPlaceholder /> : null}
+      {trailingValue ? (
+        <View className="flex-row items-center gap-3">
+          <Skeleton className={cn(VALUE_BAR_CLASS, VALUE_BAR_TONE_CLASS)} />
+          <Skeleton className={cn(SHARE_BAR_CLASS, VALUE_BAR_TONE_CLASS)} />
+        </View>
+      ) : null}
       {trailingControl ? (
         <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />
       ) : null}

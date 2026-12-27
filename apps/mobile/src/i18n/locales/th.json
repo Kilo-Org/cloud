@@ -4927,7 +4927,10 @@
       "csvCost": "ค่าใช้จ่าย (USD)",
       "rowSummary": "{{requests}} คำขอ · {{tokens}}",
       "emptyTitle": "ไม่มีข้อมูลการใช้งาน"
-    }
+    },
+    "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
+    "topUsers": "ผู้ใช้ที่ใช้มากที่สุด",
+    "unattributedProject": "ไม่ได้ระบุ"
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

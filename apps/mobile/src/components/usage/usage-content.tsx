@@ -46,7 +46,7 @@ import {
   usageScopeKey,
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
-import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
+import { formatUsageCost, formatUsageCostPrecise, projectDisplayLabels } from './usage-format';
 
 const VIEW_OPTIONS = [
   { value: 'usage', labelKey: 'usage.title' },
@@ -127,8 +127,8 @@ function StatTile({
 
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
- * leaders per model and per feature — the three questions web's usage page
- * answers, without its tables or CSV export.
+ * leaders per model, feature and project (plus per user for org-wide reads) —
+ * web's usage dashboard questions, without its tables or CSV export.
  */
 export function UsageContent({
   scope,
@@ -196,9 +196,20 @@ export function UsageContent({
   const summaryErrorView = failed || staleTotals ? selectUsageErrorView(usage.summaryError) : null;
   const seriesErrorView =
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
-  const breakdownErrorView =
-    usage.breakdownError === null ? null : selectUsageErrorView(usage.breakdownError);
   const showHistoryNotice = usage.historyPartial && !loading && !failed;
+  const isOrgWide = scope.kind === 'organization' && scope.orgWide;
+  const projectLabels = projectDisplayLabels(
+    (usage.projects ?? []).map(entry => entry.key),
+    t('usage.unattributedProject')
+  );
+  const projectEntries = usage.projects?.map(entry => ({
+    ...entry,
+    label: projectLabels.get(entry.key) ?? entry.label,
+  }));
+  const userEntries = usage.users?.map(entry => ({
+    ...entry,
+    label: usage.userLabels.get(entry.key) ?? (entry.label || entry.key),
+  }));
   const retryAll = () => {
     usage.refetch();
   };
@@ -387,21 +398,41 @@ export function UsageContent({
                 )}
               </View>
 
-              {breakdownErrorView !== null ? (
-                <QueryError
-                  variant={breakdownErrorView.variant}
-                  onRetry={breakdownErrorView.showRetry ? retryAll : undefined}
+              <UsageBreakdownList
+                title={t('usage.topModels')}
+                entries={usage.models}
+                isLoading={usage.isLoading && usage.models === undefined}
+                error={usage.modelsError}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
+              />
+              <UsageBreakdownList
+                title={t('usage.topFeatures')}
+                entries={usage.features}
+                isLoading={usage.isLoading && usage.features === undefined}
+                error={usage.featuresError}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
+                humanize
+              />
+              <UsageBreakdownList
+                title={t('usage.topProjects')}
+                entries={projectEntries}
+                isLoading={usage.isLoading && projectEntries === undefined}
+                error={usage.projectsError}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
+                labelEllipsizeMode="middle"
+              />
+              {isOrgWide && (
+                <UsageBreakdownList
+                  title={t('usage.topUsers')}
+                  entries={userEntries}
+                  isLoading={usage.isLoading && userEntries === undefined}
+                  error={usage.usersError}
+                  onRetry={retryAll}
                   isRetrying={usage.isFetching}
                 />
-              ) : (
-                <>
-                  <UsageBreakdownList title={t('usage.topModels')} entries={usage.models ?? []} />
-                  <UsageBreakdownList
-                    title={t('usage.topFeatures')}
-                    entries={usage.features ?? []}
-                    humanize
-                  />
-                </>
               )}
             </>
           )}

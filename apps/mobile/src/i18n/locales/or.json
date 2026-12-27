@@ -5013,7 +5013,10 @@
       "csvCost": "ଖର୍ଚ୍ଚ (USD)",
       "rowSummary": "{{requests}} ଅନୁରୋଧ · {{tokens}}",
       "emptyTitle": "କୌଣସି ବ୍ୟବହାର ତଥ୍ୟ ନାହିଁ"
-    }
+    },
+    "topProjects": "ଶୀର୍ଷ ପ୍ରୋଜେକ୍ଟ",
+    "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
+    "unattributedProject": "ଅଶ୍ରେୟ"
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

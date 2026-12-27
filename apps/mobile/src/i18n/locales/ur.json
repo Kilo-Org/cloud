@@ -5013,7 +5013,10 @@
       "csvCost": "لاگت (USD)",
       "rowSummary": "{{requests}} درخواستیں · {{tokens}}",
       "emptyTitle": "کوئی استعمال کا ڈیٹا نہیں"
-    }
+    },
+    "topProjects": "سرفہرست پروجیکٹس",
+    "topUsers": "سرفہرست صارفین",
+    "unattributedProject": "غیر منسوب"
   },
   "integrations": {
     "title": "انٹیگریشنز",

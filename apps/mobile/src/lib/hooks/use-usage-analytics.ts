@@ -33,6 +33,8 @@ const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
 const EMPTY_SUGGESTION_KEYS: readonly string[] = [];
 const EMPTY_FILTER_INPUT: ReturnType<typeof toUsageAnalyticsFilterInput> = {};
+const EMPTY_USER_LABELS: ReadonlyMap<string, string> = new Map();
+const USAGE_BREAKDOWN_LIMIT = 10;
 
 /**
  * Which usage the screen reads. A personal scope is the caller's own usage with
@@ -188,8 +190,9 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
 
 /**
  * One request set behind the usage screen: totals, the daily series for the
- * selected metric, and the cost leaders by model and by feature. Every call
- * shares the window and scope, so the screen presents them as one read.
+ * selected metric, and the cost leaders by model, feature, project and (for an
+ * org-wide organization scope) user. Every call shares the window and scope, so
+ * the screen presents them as one read.
  *
  * `historyPartial` is true when usage before `coverageStart` (null when nothing
  * is built yet) is likely missing from the totals; the daily series then leaves
@@ -205,14 +208,18 @@ export function useUsageAnalytics(
 ) {
   const trpc = useTRPC();
   const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const includeUserBreakdown = scope.kind === 'organization' && scope.orgWide;
 
   const dashboard = useQuery({
     ...trpc.usageAnalytics.getDashboard.queryOptions({
       ...filters,
       metric,
-      modelLimit: 10,
+      modelLimit: USAGE_BREAKDOWN_LIMIT,
       featureLimit: 20,
-      includeProjectBreakdown: false,
+      projectLimit: USAGE_BREAKDOWN_LIMIT,
+      userLimit: USAGE_BREAKDOWN_LIMIT,
+      includeProjectBreakdown: true,
+      includeUserBreakdown,
       includeBenchmarkCharges: false,
     }),
     ...SETTLE_WHILE_OFFLINE,
@@ -234,11 +241,39 @@ export function useUsageAnalytics(
   const models = errors?.modelBreakdown === undefined ? data?.modelBreakdown.breakdown : undefined;
   const features =
     errors?.featureBreakdown === undefined ? data?.featureBreakdown.breakdown : undefined;
+  const projects =
+    errors?.projectBreakdown === undefined ? data?.projectBreakdown.breakdown : undefined;
+  const users =
+    includeUserBreakdown && errors?.userBreakdown === undefined
+      ? data?.userBreakdown?.breakdown
+      : undefined;
+  const userLabels = useMemo(() => {
+    if (data?.users === undefined || data.users.length === 0) {
+      return EMPTY_USER_LABELS;
+    }
+    const labels = new Map<string, string>();
+    for (const user of data.users) {
+      if (user.email) {
+        labels.set(user.id, user.email);
+      } else if (user.name) {
+        labels.set(user.id, user.name);
+      }
+    }
+    return labels;
+  }, [data?.users]);
+
+  const modelsError = dashboard.error ?? dashboardWidgetError(errors?.modelBreakdown) ?? null;
+  const featuresError = dashboard.error ?? dashboardWidgetError(errors?.featureBreakdown) ?? null;
+  const projectsError = dashboard.error ?? dashboardWidgetError(errors?.projectBreakdown) ?? null;
+  const usersError = includeUserBreakdown
+    ? (dashboard.error ?? dashboardWidgetError(errors?.userBreakdown) ?? null)
+    : null;
+  const breakdownError = modelsError ?? featuresError ?? projectsError ?? usersError;
 
   return {
     summary,
-    // The chart, and the sum of the two lists' failures, each report on their
-    // own: a screen whose totals loaded can still say which section failed.
+    // The chart, and the sum of the lists' failures, each report on their own:
+    // a screen whose totals loaded can still say which section failed.
     points:
       timeseries &&
       (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
@@ -246,12 +281,17 @@ export function useUsageAnalytics(
     historyPartial,
     models,
     features,
+    projects,
+    users,
+    userLabels,
     summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
     seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
-    breakdownError:
-      dashboard.error ??
-      dashboardWidgetError(errors?.modelBreakdown ?? errors?.featureBreakdown) ??
-      null,
+    modelsError,
+    featuresError,
+    projectsError,
+    usersError,
+    breakdownError,
+    isLoading: dashboard.isPending && dashboard.fetchStatus !== 'idle',
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {

@@ -5013,7 +5013,10 @@
       "csvCost": "Gharama (USD)",
       "rowSummary": "{{requests}} maombi · {{tokens}}",
       "emptyTitle": "Hakuna data ya matumizi"
-    }
+    },
+    "topProjects": "Miradi inayoongoza",
+    "topUsers": "Watumiaji wanaoongoza",
+    "unattributedProject": "Mradi haujagawiwa"
   },
   "integrations": {
     "title": "Miunganisho",

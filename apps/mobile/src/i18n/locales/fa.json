@@ -5013,7 +5013,10 @@
       "csvCost": "هزینه (دلار آمریکا)",
       "rowSummary": "{{requests}} درخواست · {{tokens}}",
       "emptyTitle": "داده مصرفی موجود نیست"
-    }
+    },
+    "topProjects": "پروژه‌های پرکاربرد",
+    "topUsers": "کاربران برتر",
+    "unattributedProject": "تخصیص‌نیافته"
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

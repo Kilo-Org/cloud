@@ -4931,7 +4931,10 @@
       "csvCost": "Ọnụ ahịa (USD)",
       "rowSummary": "{{requests}} arịrịọ · {{tokens}}",
       "emptyTitle": "Enweghị data ojiji"
-    }
+    },
+    "topProjects": "Ọrụ a kacha eji",
+    "topUsers": "Ndị ọrụ kacha",
+    "unattributedProject": "Ọrụ ekenyeghị"
   },
   "integrations": {
     "title": "Njikọ",

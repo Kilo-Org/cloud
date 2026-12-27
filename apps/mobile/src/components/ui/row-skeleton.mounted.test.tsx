@@ -91,6 +91,21 @@ describe('RowSkeleton', () => {
     expect(skeletons(renderSkeleton({ lines: 3 }))).toHaveLength(3);
   });
 
+  it('reserves the value and share columns of a key-value row', () => {
+    const bars = skeletons(renderSkeleton({ trailingValue: true }));
+
+    expect(bars).toHaveLength(3);
+    expect(classesOf(first(bars[0]))).toEqual(
+      expect.arrayContaining(['h-5', 'bg-muted-soft', 'dark:bg-muted-foreground'])
+    );
+    expect(classesOf(first(bars[1]))).toEqual(
+      expect.arrayContaining(['h-4', 'w-14', 'bg-muted-soft', 'dark:bg-muted-foreground'])
+    );
+    expect(classesOf(first(bars[2]))).toEqual(
+      expect.arrayContaining(['h-3', 'w-12', 'bg-muted-soft', 'dark:bg-muted-foreground'])
+    );
+  });
+
   it('reserves the compact trailing icon target', () => {
     const bars = skeletons(renderSkeleton({ trailingControl: true }));
     const control = bars.at(-1);

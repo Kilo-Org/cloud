@@ -90,6 +90,7 @@ function renderRow(
         valueFace?: 'mono' | 'text' | 'numeric';
         valueStatus?: { label: string; tone: 'good' | 'warn' | 'danger' | 'muted' };
         labelShrink?: boolean;
+        labelEllipsizeMode?: 'tail' | 'head' | 'middle' | 'clip';
         trailing?: ReactNode;
       }
     | undefined
@@ -163,6 +164,19 @@ describe('KvRow mounted layout', () => {
     expect(text.props.selectable).toBe(true);
     expect(text.props.numberOfLines).toBeUndefined();
     expect(text.props.ellipsizeMode).toBeUndefined();
+  });
+
+  it('lets a label opt into middle truncation so its distinguishing suffix stays visible', () => {
+    const root = renderRow({
+      label: 'shared (benchmark pool, 00000001)',
+      value: '$13.00',
+      labelShrink: true,
+      labelEllipsizeMode: 'middle',
+    });
+    const label = valueText(root, 'shared (benchmark pool, 00000001)');
+
+    expect(label.props.numberOfLines).toBe(1);
+    expect(label.props.ellipsizeMode).toBe('middle');
   });
 
   it('keeps the single-line middle ellipsis on a value that is not selectable', () => {

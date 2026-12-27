@@ -5013,7 +5013,10 @@
       "csvCost": "Sara (USD)",
       "rowSummary": "{{requests}} fangatahana · {{tokens}}",
       "emptyTitle": "Tsy misy angona fampiasana"
-    }
+    },
+    "topProjects": "Tetikasa be ampiasaina",
+    "topUsers": "Mpampiasa be indrindra",
+    "unattributedProject": "Tsy voatendry"
   },
   "integrations": {
     "title": "Fampifandraisana",

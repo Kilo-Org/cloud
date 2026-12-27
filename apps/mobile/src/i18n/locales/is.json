@@ -5013,7 +5013,10 @@
       "csvCost": "Kostnaður (USD)",
       "rowSummary": "{{requests}} beiðnir · {{tokens}}",
       "emptyTitle": "Engin notkunargögn"
-    }
+    },
+    "topProjects": "Mest notuðu verkefni",
+    "topUsers": "Mest notaðir notendur",
+    "unattributedProject": "Óúthlutað"
   },
   "integrations": {
     "title": "Samþættingar",

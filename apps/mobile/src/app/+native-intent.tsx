@@ -361,12 +361,16 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
-    // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
-    // each link opens one fixed table state without a backend.
+    // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`
+    // and `kiloapp:///dev/usage-breakdowns-fixture/<state>`): each link opens one
+    // fixed state without a backend.
     const usageBreakdownFixture =
-      /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
+      /(?:^|\/)dev\/usage-breakdown(s?)-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
     if (usageBreakdownFixture) {
-      return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
+      const route = usageBreakdownFixture[1]
+        ? 'usage-breakdowns-fixture'
+        : 'usage-breakdown-fixture';
+      return `/(auth)/${route}?state=${usageBreakdownFixture[2]}`;
     }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).

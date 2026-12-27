@@ -1813,6 +1813,58 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(waitUntil).toHaveBeenCalledTimes(1);
   });
 
+  it('unwraps a constructor method promise passed to blockConcurrencyWhile', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('constructor-block-concurrency-failure');
+    class BlockConcurrencyProbe {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+        void ctx.blockConcurrencyWhile(() => this.initializeStorage());
+      }
+
+      async initializeStorage(): Promise<never> {
+        throw failure;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      BlockConcurrencyProbe as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => BlockConcurrencyProbe;
+    const waitUntil = vi.fn();
+    const receivedPromises: Promise<unknown>[] = [];
+    const blockConcurrencyWhile = vi.fn((callback: () => Promise<unknown>) => {
+      const promise = callback();
+      // Native Promise-consuming APIs require the Promise internal slot.
+      expect(() => Promise.prototype.then.call(promise, undefined, () => {})).not.toThrow();
+      receivedPromises.push(promise);
+      return promise;
+    });
+    const ctx = {
+      id: { name: 'sandbox_constructor_block_concurrency' },
+      waitUntil,
+      blockConcurrencyWhile,
+    } as unknown as DurableObjectState;
+    new Instrumented(ctx, telemetryEnv as Env);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(receivedPromises).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+    expect(rpcMethodForError(failure)).toBeUndefined();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
   it('captures synchronous Durable Object construction failures', async () => {
     installInstrumentMock();
     const capture = vi

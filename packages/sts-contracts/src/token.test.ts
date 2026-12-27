@@ -38,6 +38,7 @@ import {
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_KILO_CHAT_SANDBOX_DESTROY,
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
@@ -1092,5 +1093,14 @@ describe('production origins', () => {
     expect(origin.protocol).toBe('https:');
     expect(origin.origin).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
     expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+  });
+
+  it('names the model-eval-ingest production origin', () => {
+    const origin = new URL(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+    expect(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN).toBe(
+      'https://model-eval-ingest.engineering-e11.workers.dev'
+    );
   });
 });

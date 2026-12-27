@@ -5,6 +5,7 @@ import {
   LOCAL_STS_ISSUER,
   MANAGER_PRODUCTION_BASE_URL,
   MANAGER_PRODUCTION_PROJECT_ID,
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   STS_ISSUERS,
   USAGE_INGEST_PRODUCTION_ORIGIN,
 } from '@kilocode/sts-contracts';
@@ -192,6 +193,37 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(workers.vars.STS_RESOURCE_ORIGIN_EVENT_SERVICE?.production).toBe(
       EVENT_SERVICE_PRODUCTION_ORIGIN
     );
+  });
+
+  it('pins the model-eval-ingest production origin across env manifests and Worker ingress', () => {
+    const workers = parseYaml(readFileSync(join(repoRoot, 'config/env/workers.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(workers.vars.STS_RESOURCE_ORIGIN_MODEL_EVAL_INGEST?.production).toBe(
+      MODEL_EVAL_INGEST_PRODUCTION_ORIGIN
+    );
+
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(vercel.vars.MODEL_EVAL_INGEST_URL?.production).toBe(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+
+    const manifest = experimental_readRawConfig({
+      config: join(repoRoot, 'services/model-eval-ingest/wrangler.jsonc'),
+    }).rawConfig as {
+      name: string;
+      workers_dev?: boolean;
+      routes?: readonly { pattern: string }[];
+      vars: Record<string, unknown>;
+    };
+    expect(manifest.vars.STS_RESOURCE_ORIGIN).toBe(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+    const hostname = new URL(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN).hostname;
+    const viaWorkersDev =
+      manifest.workers_dev === true &&
+      hostname.endsWith('.workers.dev') &&
+      hostname.split('.')[0] === manifest.name;
+    const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
+    expect(viaWorkersDev || viaCustomDomain).toBe(true);
   });
 
   it('pins the production usage-ingest URL in the Vercel env manifest', () => {

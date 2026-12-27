@@ -1,5 +1,9 @@
 import { fileURLToPath } from 'node:url';
-import { ModelEvalSyncResultSchema, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
+  ModelEvalSyncResultSchema,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import { unstable_readConfig } from 'wrangler';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -117,7 +121,7 @@ describe('sync route in production', () => {
     );
     expect(metadata.status).toBe(200);
     await expect(metadata.json()).resolves.toEqual({
-      resource: 'https://model-eval-ingest.engineering-e11.workers.dev',
+      resource: MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
       authorization_servers: [STS_ISSUERS.production],
       bearer_methods_supported: ['header'],
       scopes_supported: [SCOPE],

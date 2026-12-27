@@ -5,6 +5,7 @@ import os from 'node:os';
 import { restoreSession, extractDiffs, seedSessionIngestRegistration } from './restore-session';
 import { buildRestoreIncompleteReport } from './restore-outcome';
 import { buildWorktreeKiloEnvironment } from './control/worktree-runtime';
+import * as workloadIdentity from './control-plane/workload-identity';
 import * as processUtils from './utils';
 
 const SESSION_ID = 'ses_test123';
@@ -231,6 +232,43 @@ describe('seedSessionIngestRegistration', () => {
     expect(fs.existsSync(home)).toBe(false);
   });
 
+  it('gives the seeded registration tree to the workload user', async () => {
+    const actualUid = process.getuid?.() ?? 0;
+    const workload = {
+      uid: actualUid === 10001 ? 10002 : 10001,
+      gid: actualUid === 10002 ? 10003 : 10002,
+      user: 'kilo-workload',
+      home: path.join(tmpDir, 'workload-home'),
+    };
+    const getuidSpy = spyOn(process, 'getuid').mockReturnValue(0);
+    const fstat = fs.fstatSync.bind(fs);
+    const fchownCalls: Array<{ uid: number; gid: number; isDirectory: boolean }> = [];
+    const fchownSpy = spyOn(fs, 'fchownSync').mockImplementation((fd, uid, gid) => {
+      fchownCalls.push({ uid, gid, isDirectory: fstat(fd).isDirectory() });
+    });
+    try {
+      await seedSessionIngestRegistration(sessionId, { XDG_DATA_HOME: dataHome }, undefined, {
+        workload,
+      });
+
+      expect(
+        fchownCalls.every(call => call.uid === workload.uid && call.gid === workload.gid)
+      ).toBe(true);
+      expect(fchownCalls.filter(call => call.isDirectory)).toHaveLength(4);
+      expect(fchownCalls.filter(call => !call.isDirectory)).toHaveLength(1);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(registrationDirectory, `${sessionId}.json`), 'utf8'))
+      ).toEqual({
+        id: sessionId,
+        ingestPath: `/api/session/${sessionId}/ingest`,
+      });
+      expect(fs.statSync(registrationDirectory).mode & 0o777).toBe(0o700);
+    } finally {
+      fchownSpy.mockRestore();
+      getuidSpy.mockRestore();
+    }
+  });
+
   it('isolates roots and data homes across concurrent and repeated seeds', async () => {
     const otherRoot = 'kilo_2';
     const otherDataHome = path.join(tmpDir, 'other-data');
@@ -351,14 +389,12 @@ describe('seedSessionIngestRegistration', () => {
     fs.mkdirSync(registrationDirectory, { recursive: true });
     const registrationPath = path.join(registrationDirectory, `${sessionId}.json`);
     fs.writeFileSync(registrationPath, 'previous registration');
-    const writeFile = fs.promises.writeFile.bind(fs.promises);
+    const writeFile = fs.writeFileSync.bind(fs);
     const failure = new Error('registration write failed');
-    const write = spyOn(fs.promises, 'writeFile').mockImplementation(
-      async (file, _data, options) => {
-        await writeFile(file, '{', options);
-        throw failure;
-      }
-    );
+    const write = spyOn(fs, 'writeFileSync').mockImplementation((file, _data, options) => {
+      writeFile(file, '{', options);
+      throw failure;
+    });
     try {
       expect(
         await rejected(seedSessionIngestRegistration(sessionId, { XDG_DATA_HOME: dataHome }))
@@ -388,13 +424,11 @@ describe('seedSessionIngestRegistration', () => {
     fs.writeFileSync(registrationPath, 'previous registration');
     const controller = new AbortController();
     const reason = new Error('workspace cancelled');
-    const writeFile = fs.promises.writeFile.bind(fs.promises);
-    const write = spyOn(fs.promises, 'writeFile').mockImplementation(
-      async (file, data, options) => {
-        await writeFile(file, data, options);
-        controller.abort(reason);
-      }
-    );
+    const writeFile = fs.writeFileSync.bind(fs);
+    const write = spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      writeFile(file, data, options);
+      controller.abort(reason);
+    });
     try {
       expect(
         await rejected(
@@ -2299,6 +2333,97 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     });
   }
 
+  it('resets failed three-way state without writing into the isolated git directory', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const originalSpawn = Bun.spawn;
+    const readOnlyDirectories = new Set<string>();
+    const changedEntries: string[] = [];
+    const snapshotTree = (root: string, prefix = ''): Map<string, string> => {
+      const entries = new Map<string, string>();
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const entryPath = path.join(root, entry.name);
+        if (entry.isSymbolicLink()) {
+          entries.set(relative, `link:${fs.readlinkSync(entryPath)}`);
+        } else if (entry.isDirectory()) {
+          entries.set(relative, 'directory');
+          for (const [child, value] of snapshotTree(entryPath, relative)) {
+            entries.set(child, value);
+          }
+        } else if (entry.isFile()) {
+          entries.set(relative, `file:${fs.readFileSync(entryPath).toString('base64')}`);
+        }
+      }
+      return entries;
+    };
+    Bun.spawn = ((command: unknown, options?: unknown) => {
+      if (!Array.isArray(command)) {
+        return originalSpawn(command as never, options as never);
+      }
+      const commandArgs = command as string[];
+      const spawnOptions = (options ?? {}) as Record<string, unknown>;
+      if (
+        commandArgs[0] === 'git' &&
+        commandArgs.some(arg => arg === 'reset' || arg === 'read-tree')
+      ) {
+        const env = spawnOptions.env as NodeJS.ProcessEnv | undefined;
+        const directories = new Set<string>();
+        for (const key of ['GIT_DIR', 'GIT_COMMON_DIR']) {
+          const directory = env?.[key];
+          if (!directory || !fs.existsSync(directory)) continue;
+          directories.add(directory);
+          fs.chmodSync(directory, 0o555);
+          readOnlyDirectories.add(directory);
+        }
+        const before = [...directories].map(directory => ({
+          directory,
+          entries: snapshotTree(directory),
+        }));
+        const child = originalSpawn(commandArgs, spawnOptions as never);
+        void child.exited.then(() => {
+          for (const { directory, entries } of before) {
+            const after = snapshotTree(directory);
+            for (const [key, value] of after) {
+              if (entries.get(key) !== value) changedEntries.push(`${directory}:${key}`);
+            }
+            for (const key of entries.keys()) {
+              if (!after.has(key)) changedEntries.push(`${directory}:${key}`);
+            }
+          }
+        });
+        return child;
+      }
+      return originalSpawn(commandArgs, spawnOptions as never);
+    }) as typeof Bun.spawn;
+    try {
+      mockFetchOk(conflictingSnapshot(patch));
+      const result = await restoreSession(SESSION_ID, workspace, undefined, {
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: path.join(tmpDir, 'home'),
+          KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+          KILOCODE_TOKEN: 'test-token',
+        },
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: true,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+      expect(changedEntries).toEqual([]);
+      expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('restored\n');
+    } finally {
+      Bun.spawn = originalSpawn;
+      for (const directory of readOnlyDirectories) {
+        if (!fs.existsSync(directory)) continue;
+        fs.chmodSync(directory, 0o755);
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
   it('ignores a merge driver in HOME gitconfig when restoring a conflicting patch', async () => {
     const { patch } = initConflictingMergeRepo();
     const home = path.join(tmpDir, 'home');
@@ -2551,6 +2676,194 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     expect(configCalls.length).toBeGreaterThan(0);
     for (const call of configCalls) {
       expect(call.args).not.toContain(workspace);
+    }
+  });
+
+  it('runs kilo import and workspace git commands with the workload identity', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const actualUid = process.getuid?.() ?? 0;
+    const workload = {
+      uid: actualUid === 10001 ? 10002 : 10001,
+      gid: actualUid === 10002 ? 10003 : 10002,
+      user: 'kilo-workload',
+      home: path.join(tmpDir, 'workload-home'),
+    };
+    const getuidSpy = spyOn(process, 'getuid').mockReturnValue(0);
+    const chownCalls: Array<{ uid: number; gid: number }> = [];
+    const chmodCalls: Array<{ mode: number; isDirectory: boolean }> = [];
+    const fchownSpy = spyOn(fs, 'fchownSync').mockImplementation((_fd, uid, gid) => {
+      chownCalls.push({ uid, gid });
+    });
+    const fchmodSpy = spyOn(fs, 'fchmodSync').mockImplementation((fd, mode) => {
+      const stat = fs.fstatSync(fd);
+      chmodCalls.push({ mode: Number(mode), isDirectory: stat.isDirectory() });
+    });
+    const originalSpawn = Bun.spawn;
+    const spawnCalls: Array<{ command: string[]; options: Record<string, unknown> }> = [];
+    Bun.spawn = ((command: unknown, options?: unknown) => {
+      if (!Array.isArray(command)) {
+        return originalSpawn(command as never, options as never);
+      }
+      const commandArgs = command as string[];
+      const spawnOptions = (options ?? {}) as Record<string, unknown>;
+      spawnCalls.push({ command: [...commandArgs], options: { ...spawnOptions } });
+      const { uid: _uid, gid: _gid, ...withoutIdentity } = spawnOptions;
+      return originalSpawn(commandArgs, withoutIdentity as never);
+    }) as typeof Bun.spawn;
+    const importCalls: Array<{
+      command: string;
+      args: string[];
+      options: processUtils.ProcessOptions;
+    }> = [];
+    const runProcessSpy = spyOn(processUtils, 'runProcess').mockImplementation(
+      async (command, args, options) => {
+        importCalls.push({ command, args, options: options ?? {} });
+        return { stdout: '', stderr: '', exitCode: 0 };
+      }
+    );
+    const spawnWorkloads: unknown[] = [];
+    const createSpawnSpy = spyOn(workloadIdentity, 'createWorkloadSpawn').mockImplementation(
+      identity => {
+        spawnWorkloads.push(identity);
+        return (() => {
+          throw new Error('unexpected workload spawn');
+        }) as unknown as ReturnType<typeof workloadIdentity.createWorkloadSpawn>;
+      }
+    );
+    try {
+      mockFetchOk(conflictingSnapshot(patch));
+      const result = await restoreSession(SESSION_ID, workspace, undefined, {
+        env: {
+          PATH: process.env.PATH ?? '',
+          KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+          KILOCODE_TOKEN: 'test-token',
+        },
+        workload,
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: true,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+
+      expect(importCalls).toHaveLength(1);
+      const importCall = importCalls[0]!;
+      expect(importCall.args[0]).toBe('import');
+      expect(importCall.options.env?.HOME).toBe(workload.home);
+      expect(importCall.options.env?.USER).toBe(workload.user);
+      expect(importCall.options.env?.LOGNAME).toBe(workload.user);
+      expect(typeof importCall.options.spawn).toBe('function');
+      expect(createSpawnSpy).toHaveBeenCalledTimes(1);
+      expect(spawnWorkloads).toEqual([workload]);
+
+      const workspaceGitCalls = spawnCalls.filter(
+        call =>
+          call.command[0] === 'git' &&
+          call.command.some(arg => arg === 'rev-parse' || arg === 'apply' || arg === 'read-tree')
+      );
+      expect(workspaceGitCalls.length).toBeGreaterThan(0);
+      for (const call of workspaceGitCalls) {
+        expect(call.options.uid).toBe(workload.uid);
+        expect(call.options.gid).toBe(workload.gid);
+        const safeDirectoryIndex = call.command.indexOf('safe.directory=*');
+        expect(safeDirectoryIndex).toBeGreaterThan(0);
+        expect(call.command[safeDirectoryIndex - 1]).toBe('-c');
+        expect(call.command).toContain('core.fsmonitor=false');
+        expect(call.command).toContain('core.hooksPath=/dev/null');
+        expect(call.command).toContain('--no-pager');
+        const env = call.options.env as NodeJS.ProcessEnv;
+        expect(env.GIT_CONFIG_NOSYSTEM).toBe('1');
+        expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+      }
+      const isolatedGitCalls = workspaceGitCalls.filter(call =>
+        call.command.some(arg => arg === 'apply' || arg === 'read-tree')
+      );
+      expect(isolatedGitCalls.length).toBeGreaterThan(0);
+      for (const call of isolatedGitCalls) {
+        const env = call.options.env as NodeJS.ProcessEnv;
+        expect(env.GIT_DIR).toBeTruthy();
+        const relative = path.relative(workspace, env.GIT_DIR!);
+        expect(relative.startsWith('..')).toBe(true);
+      }
+
+      expect(chownCalls.length).toBeGreaterThan(0);
+      for (const call of chownCalls) {
+        expect(call.uid).toBe(0);
+        expect(call.gid).toBe(workload.gid);
+      }
+      const directoryModes = chmodCalls.filter(call => call.isDirectory).map(call => call.mode);
+      expect(directoryModes.length).toBeGreaterThan(0);
+      expect(directoryModes.every(mode => mode === 0o750)).toBe(true);
+      const fileModes = chmodCalls.filter(call => !call.isDirectory).map(call => call.mode);
+      expect(fileModes.length).toBeGreaterThan(0);
+      expect(fileModes.every(mode => mode === 0o640)).toBe(true);
+    } finally {
+      Bun.spawn = originalSpawn;
+      createSpawnSpy.mockRestore();
+      runProcessSpy.mockRestore();
+      fchmodSpy.mockRestore();
+      fchownSpy.mockRestore();
+      getuidSpy.mockRestore();
+    }
+  });
+
+  it('keeps wrapper identity for restore commands when no separated workload is given', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const originalSpawn = Bun.spawn;
+    const spawnCalls: Array<{ command: string[]; options: Record<string, unknown> }> = [];
+    Bun.spawn = ((command: unknown, options?: unknown) => {
+      if (!Array.isArray(command)) {
+        return originalSpawn(command as never, options as never);
+      }
+      const commandArgs = command as string[];
+      const spawnOptions = (options ?? {}) as Record<string, unknown>;
+      spawnCalls.push({ command: [...commandArgs], options: { ...spawnOptions } });
+      return originalSpawn(commandArgs, spawnOptions as never);
+    }) as typeof Bun.spawn;
+    const importCalls: Array<processUtils.ProcessOptions> = [];
+    const runProcessSpy = spyOn(processUtils, 'runProcess').mockImplementation(
+      async (_command, _args, options) => {
+        importCalls.push(options ?? {});
+        return { stdout: '', stderr: '', exitCode: 0 };
+      }
+    );
+    try {
+      mockFetchOk(conflictingSnapshot(patch));
+      const home = path.join(tmpDir, 'home');
+      const result = await restoreSession(SESSION_ID, workspace, undefined, {
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: home,
+          KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+          KILOCODE_TOKEN: 'test-token',
+        },
+        workload: { uid: 0, gid: 0, user: 'kilo-workload', home: '/home/kilo-workload' },
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: true,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+      expect(importCalls[0]?.spawn).toBeUndefined();
+      expect(importCalls[0]?.env?.HOME).toBe(home);
+      const workspaceGitCalls = spawnCalls.filter(
+        call =>
+          call.command[0] === 'git' &&
+          call.command.some(arg => arg === 'rev-parse' || arg === 'apply' || arg === 'read-tree')
+      );
+      expect(workspaceGitCalls.length).toBeGreaterThan(0);
+      for (const call of workspaceGitCalls) {
+        expect(call.options.uid).toBeUndefined();
+        expect(call.options.gid).toBeUndefined();
+        expect(call.command).not.toContain('safe.directory=*');
+      }
+    } finally {
+      Bun.spawn = originalSpawn;
+      runProcessSpy.mockRestore();
     }
   });
 

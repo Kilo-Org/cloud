@@ -13,6 +13,7 @@ import { fetchKiloServer, kiloClientConfig, type KiloServer } from '../kilo-serv
 import { restoreSession, seedSessionIngestRegistration } from '../restore-session.js';
 import { reportRestoreIncomplete } from '../restore-incomplete.js';
 import type { Harness } from './harness.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { kiloActivityReads } from './kilo-message-activity.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
@@ -25,6 +26,8 @@ export type KiloHarnessOptions = {
   onTerminalDiagnostic?: ControlDiagnosticReporter;
   server: KiloServer;
   directory: string;
+  /** Unprivileged workload identity used for session restore commands. */
+  workload?: WorkloadIdentity;
   client?: WrapperKiloClient;
   restore?: typeof restoreSession;
   seedRegistration?: typeof seedSessionIngestRegistration;
@@ -82,7 +85,8 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
       await (options.seedRegistration ?? seedSessionIngestRegistration)(
         input.sessionId,
         input.env,
-        signal
+        signal,
+        options.workload === undefined ? {} : { workload: options.workload }
       );
       // Every prepare passes through here, whether it reuses the record or
       // restores history: settle a ruleset that a committed record still owes
@@ -113,6 +117,7 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
           env: input.env,
           signal,
           restoreFiles: input.restoreFiles,
+          ...(options.workload === undefined ? {} : { workload: options.workload }),
           ...(telemetry === undefined ? {} : { timings: telemetry.timings }),
           ...(input.roots === undefined ? {} : { roots: input.roots }),
         }

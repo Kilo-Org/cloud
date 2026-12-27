@@ -3967,6 +3967,14 @@ test('trpc mounts only for selected misses', t => {
       expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
     },
     {
+      label: 'typecheck ["web","storybook","trpc","packages-1"] miss',
+      typecheckGroups: ['web', 'storybook', 'trpc', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
       label: 'typecheck ["trpc","web"] hit',
       typecheckGroups: ['trpc', 'web'],
       lintGroups: [],

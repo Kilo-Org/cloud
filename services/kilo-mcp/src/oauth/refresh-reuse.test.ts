@@ -1098,7 +1098,9 @@ describe('createRefreshReuseHandler (one per named DO)', () => {
     const signedFirst = await deps.store.signRefreshToken!('u:g:first');
     await deps.store.forgetRefreshTokens({ userId: 'u', grantId: 'g' });
     let forwardedToken = '';
-    const forward = vi.fn(async (request: Request) => {
+    let context: TokenRequestContext | undefined;
+    const forward = vi.fn(async (request: Request, requestContext: TokenRequestContext) => {
+      context = requestContext;
       forwardedToken = new URLSearchParams(await request.text()).get('refresh_token') ?? '';
       return Response.json(
         { error: 'invalid_grant', error_description: 'Grant not found' },
@@ -1108,7 +1110,26 @@ describe('createRefreshReuseHandler (one per named DO)', () => {
     const response = await handle(refreshRequest(signedFirst), forward);
     expect(response.status).toBe(400);
     expect(forwardedToken).toBe('u:g:first');
+    expect(context).toEqual({ tokenUserId: 'u', unverifiedTokenUserId: null });
     expect(deps.revokeGrant).not.toHaveBeenCalled();
     expect(oauthSignIn).not.toHaveBeenCalled();
+  });
+
+  it('attributes a verified token to its account even when the prefix is not a valid id', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'user id:g:first' }), deps);
+    const signed = await deps.store.signRefreshToken!('user id:g:first');
+    await deps.store.forgetRefreshTokens({ userId: 'user id', grantId: 'g' });
+    let context: TokenRequestContext | undefined;
+    const forward = vi.fn(async (_request: Request, requestContext: TokenRequestContext) => {
+      context = requestContext;
+      return Response.json(
+        { error: 'invalid_grant', error_description: 'Grant not found' },
+        { status: 400 }
+      );
+    });
+    await handle(refreshRequest(signed), forward);
+    expect(context).toEqual({ tokenUserId: 'user id', unverifiedTokenUserId: null });
   });
 });

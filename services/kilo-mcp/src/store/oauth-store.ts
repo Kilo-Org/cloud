@@ -45,14 +45,17 @@ const REFRESH_TOKEN_ROLE_BACKFILL_KEY = 'refresh_token_role_backfilled';
 /** Durable Object storage key holding the refresh-token issuance HMAC key. */
 const REFRESH_TOKEN_MAC_KEY = 'refresh_token_mac_key';
 
-/** Separator between the raw provider refresh token and its HMAC tag. */
+/** Version separator between a wrapped refresh token and its outer HMAC tag. */
 const REFRESH_TOKEN_SIGNATURE_SEPARATOR = '.v1.';
 
-/** Raw HMAC-SHA256 key and tag sizes in bytes. */
+/** Raw HMAC-SHA256/AES-GCM key, nonce and tag sizes in bytes. */
 const REFRESH_TOKEN_MAC_BYTES = 32;
 const REFRESH_TOKEN_SIGNATURE_BYTES = 32;
+const REFRESH_TOKEN_NONCE_BYTES = 12;
+const REFRESH_TOKEN_AEAD_TAG_BYTES = 16;
 
 const REFRESH_TOKEN_ENCODER = new TextEncoder();
+const REFRESH_TOKEN_DECODER = new TextDecoder();
 
 /**
  * Early interval for a housekeeping run that hit an error. When a run finds no
@@ -167,6 +170,7 @@ export class KiloMcpOAuthStore
   private readonly db: DrizzleSqliteDODatabase;
   private readonly ready: Promise<unknown>;
   private refreshTokenMacKey: CryptoKey | null = null;
+  private refreshTokenAesKey: CryptoKey | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -197,6 +201,18 @@ export class KiloMcpOAuthStore
       false,
       ['sign', 'verify']
     );
+    const envelopeKey = await crypto.subtle.sign(
+      'HMAC',
+      this.refreshTokenMacKey,
+      REFRESH_TOKEN_ENCODER.encode('refresh token envelope key v1')
+    );
+    this.refreshTokenAesKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(envelopeKey),
+      { name: 'AES-GCM' },
+      false,
+      ['encrypt', 'decrypt']
+    );
   }
 
   private async getRefreshTokenMacKey(): Promise<CryptoKey> {
@@ -205,6 +221,14 @@ export class KiloMcpOAuthStore
       throw new Error('refresh-token MAC key is not initialized');
     }
     return this.refreshTokenMacKey;
+  }
+
+  private async getRefreshTokenAesKey(): Promise<CryptoKey> {
+    await this.ready;
+    if (this.refreshTokenAesKey === null) {
+      throw new Error('refresh-token encryption key is not initialized');
+    }
+    return this.refreshTokenAesKey;
   }
 
   /**
@@ -579,49 +603,146 @@ export class KiloMcpOAuthStore
     return row !== undefined;
   }
 
-  /** Appends an HMAC-SHA256 issuance tag to a raw provider refresh token. */
+  /** Wraps a raw provider refresh token with an authenticated encrypted envelope. */
   async signRefreshToken(rawToken: string): Promise<string> {
-    const key = await this.getRefreshTokenMacKey();
-    const tag = await crypto.subtle.sign('HMAC', key, REFRESH_TOKEN_ENCODER.encode(rawToken));
-    return `${rawToken}${REFRESH_TOKEN_SIGNATURE_SEPARATOR}${encodeBase64Url(new Uint8Array(tag))}`;
+    const macKey = await this.getRefreshTokenMacKey();
+    const parts = parseRefreshToken(rawToken);
+    if (parts === null) {
+      const tag = await crypto.subtle.sign('HMAC', macKey, REFRESH_TOKEN_ENCODER.encode(rawToken));
+      return `${rawToken}${REFRESH_TOKEN_SIGNATURE_SEPARATOR}${encodeBase64Url(
+        new Uint8Array(tag)
+      )}`;
+    }
+    const aesKey = await this.getRefreshTokenAesKey();
+    const nonce = crypto.getRandomValues(new Uint8Array(REFRESH_TOKEN_NONCE_BYTES));
+    const aad = REFRESH_TOKEN_ENCODER.encode(`${parts.userId}:${parts.grantId}:`);
+    const sealed = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv: nonce, additionalData: aad },
+        aesKey,
+        REFRESH_TOKEN_ENCODER.encode(rawToken)
+      )
+    );
+    const envelopeBytes = new Uint8Array(nonce.length + sealed.length);
+    envelopeBytes.set(nonce);
+    envelopeBytes.set(sealed, nonce.length);
+    const envelope = `${parts.userId}:${parts.grantId}:${encodeBase64Url(envelopeBytes)}`;
+    const tag = await crypto.subtle.sign('HMAC', macKey, REFRESH_TOKEN_ENCODER.encode(envelope));
+    return `${envelope}${REFRESH_TOKEN_SIGNATURE_SEPARATOR}${encodeBase64Url(new Uint8Array(tag))}`;
   }
 
-  /** Authenticates and unwraps a tagged token; anything else is returned untouched. */
+  private async verifyRefreshTokenTag(envelope: string, encodedTag: string): Promise<boolean> {
+    const tag = decodeBase64Url(encodedTag);
+    if (tag === null || tag.length !== REFRESH_TOKEN_SIGNATURE_BYTES) return false;
+    const key = await this.getRefreshTokenMacKey();
+    return crypto.subtle.verify('HMAC', key, tag, REFRESH_TOKEN_ENCODER.encode(envelope));
+  }
+
+  private async decryptRefreshTokenEnvelope(
+    envelope: string
+  ): Promise<{ token: string; parts: RefreshTokenParts } | null> {
+    const first = envelope.indexOf(':');
+    if (first <= 0) return null;
+    const second = envelope.indexOf(':', first + 1);
+    if (second <= first + 1 || second === envelope.length - 1) return null;
+    if (envelope.indexOf(':', second + 1) !== -1) return null;
+    const envelopeBytes = decodeBase64Url(envelope.slice(second + 1));
+    if (
+      envelopeBytes === null ||
+      envelopeBytes.length < REFRESH_TOKEN_NONCE_BYTES + REFRESH_TOKEN_AEAD_TAG_BYTES
+    ) {
+      return null;
+    }
+    const nonce = envelopeBytes.slice(0, REFRESH_TOKEN_NONCE_BYTES);
+    const sealed = envelopeBytes.slice(REFRESH_TOKEN_NONCE_BYTES);
+    const aad = REFRESH_TOKEN_ENCODER.encode(envelope.slice(0, second + 1));
+    const aesKey = await this.getRefreshTokenAesKey();
+    try {
+      const plaintext = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: nonce, additionalData: aad },
+        aesKey,
+        sealed
+      );
+      const rawToken = REFRESH_TOKEN_DECODER.decode(plaintext);
+      const parts = parseRefreshToken(rawToken);
+      if (parts === null) return null;
+      if (`${parts.userId}:${parts.grantId}:` !== envelope.slice(0, second + 1)) return null;
+      return { token: rawToken, parts };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Authenticates and unwraps a wrapped token; anything else is returned untouched. */
   async verifyRefreshToken(presentedToken: string): Promise<VerifiedRefreshToken> {
     const separatorIndex = presentedToken.lastIndexOf(REFRESH_TOKEN_SIGNATURE_SEPARATOR);
+    const envelope = separatorIndex > 0 ? presentedToken.slice(0, separatorIndex) : presentedToken;
+    const decrypted = await this.decryptRefreshTokenEnvelope(envelope);
+    if (decrypted !== null) {
+      if (separatorIndex > 0) {
+        const encodedTag = presentedToken.slice(
+          separatorIndex + REFRESH_TOKEN_SIGNATURE_SEPARATOR.length
+        );
+        const validTag = await this.verifyRefreshTokenTag(envelope, encodedTag);
+        if (!validTag) {
+          return { authenticated: true, ...decrypted, tampered: true };
+        }
+      }
+      return { authenticated: true, ...decrypted };
+    }
     if (separatorIndex <= 0) {
       return { authenticated: false, token: presentedToken, parts: null };
     }
-    const rawToken = presentedToken.slice(0, separatorIndex);
     const encodedTag = presentedToken.slice(
       separatorIndex + REFRESH_TOKEN_SIGNATURE_SEPARATOR.length
     );
-    const tag = decodeBase64Url(encodedTag);
-    const parts = parseRefreshToken(rawToken);
-    if (tag === null || tag.length !== REFRESH_TOKEN_SIGNATURE_BYTES || parts === null) {
+    const parts = parseRefreshToken(envelope);
+    if (parts === null || !(await this.verifyRefreshTokenTag(envelope, encodedTag))) {
       return { authenticated: false, token: presentedToken, parts: null };
     }
-    const key = await this.getRefreshTokenMacKey();
-    const valid = await crypto.subtle.verify(
-      'HMAC',
-      key,
-      tag,
-      REFRESH_TOKEN_ENCODER.encode(rawToken)
-    );
-    if (!valid) return { authenticated: false, token: presentedToken, parts: null };
-    return { authenticated: true, token: rawToken, parts };
+    return { authenticated: true, token: envelope, parts };
   }
 
   async rememberRefreshToken(
     hash: string,
     parts: RefreshTokenParts,
     expiresAt: string,
-    presentedHash: string | null
+    presentedHash: string | null,
+    presentedLegacy = false
   ): Promise<void> {
+    let effectiveExpiresAt = expiresAt;
     this.ctx.storage.transactionSync(() => {
+      if (presentedHash !== null) {
+        const earliest = this.db
+          .select({ expires_at: oauthRefreshTokenHistory.expires_at })
+          .from(oauthRefreshTokenHistory)
+          .where(
+            and(
+              eq(oauthRefreshTokenHistory.user_id, parts.userId),
+              eq(oauthRefreshTokenHistory.grant_id, parts.grantId)
+            )
+          )
+          .orderBy(oauthRefreshTokenHistory.expires_at)
+          .limit(1)
+          .get();
+        if (earliest !== undefined) {
+          const earliestMs = Date.parse(earliest.expires_at);
+          const requestedMs = Date.parse(expiresAt);
+          if (Number.isFinite(earliestMs) && earliestMs <= requestedMs) {
+            effectiveExpiresAt = earliest.expires_at;
+          }
+        }
+      }
       this.db
         .update(oauthRefreshTokenHistory)
-        .set({ role: 'superseded', current: false, previous: false })
+        .set({
+          role: 'superseded',
+          current: false,
+          previous: false,
+          // Every row of a grant shares the deadline of its oldest row, so a
+          // late rotation cannot slide the history past the grant deadline.
+          ...(presentedHash === null ? {} : { expires_at: effectiveExpiresAt }),
+        })
         .where(
           and(
             eq(oauthRefreshTokenHistory.user_id, parts.userId),
@@ -630,12 +751,15 @@ export class KiloMcpOAuthStore
         )
         .run();
       // The provider accepts the token it rotated away from once more. Keep it
-      // as the grant's previous token, with a fresh expiry so pruning ranks it
-      // beside the token just issued rather than as an old row.
+      // as the grant's previous token without extending the grant deadline.
       if (presentedHash !== null) {
         this.db
           .update(oauthRefreshTokenHistory)
-          .set({ role: 'previous', current: false, previous: true, expires_at: expiresAt })
+          .set(
+            presentedLegacy
+              ? { role: 'previous', current: false, previous: true, legacy: true }
+              : { role: 'previous', current: false, previous: true }
+          )
           .where(
             and(
               eq(oauthRefreshTokenHistory.token_hash, presentedHash),
@@ -654,34 +778,54 @@ export class KiloMcpOAuthStore
           role: 'current',
           current: true,
           previous: false,
-          expires_at: expiresAt,
+          expires_at: effectiveExpiresAt,
+          legacy: false,
         })
         .onConflictDoUpdate({
           target: oauthRefreshTokenHistory.token_hash,
-          set: { role: 'current', current: true, previous: false, expires_at: expiresAt },
+          set: {
+            role: 'current',
+            current: true,
+            previous: false,
+            expires_at: effectiveExpiresAt,
+            legacy: false,
+          },
         })
         .run();
-      // Every write uses `now + REFRESH_HISTORY_TTL_MS`, so ordering by
-      // `expires_at` ranks by write time; `rowid` breaks a tie between two
-      // writes in the same millisecond by insertion order, which `expires_at`
-      // alone cannot, and a LIMIT over that tie could otherwise keep older rows
-      // and drop the newest ones. The current and previous rows are added to
-      // the kept set explicitly: the provider accepts them, so the guard must
-      // never forget them. `notInArray` is never empty: the kept set always
-      // contains the row inserted a moment earlier.
+      // `rowid` breaks a tie between two writes in the same millisecond, which
+      // `expires_at` alone cannot; a LIMIT over that tie could otherwise keep
+      // older rows and drop the newest ones. The current and previous rows are
+      // added explicitly: the provider accepts them, so the guard must never
+      // forget them. Pre-wrapper rows are always kept until their own expiry
+      // so a raw legacy token remains recognizable after newer rows are pruned.
       const kept = this.db
         .select({ token_hash: oauthRefreshTokenHistory.token_hash })
         .from(oauthRefreshTokenHistory)
         .where(
           and(
             eq(oauthRefreshTokenHistory.user_id, parts.userId),
-            eq(oauthRefreshTokenHistory.grant_id, parts.grantId)
+            eq(oauthRefreshTokenHistory.grant_id, parts.grantId),
+            eq(oauthRefreshTokenHistory.legacy, false)
           )
         )
         .orderBy(desc(oauthRefreshTokenHistory.expires_at), desc(sql`rowid`))
         .limit(REFRESH_HISTORY_KEEP_PER_GRANT)
         .all()
         .map(row => row.token_hash);
+      const legacy = this.db
+        .select({ token_hash: oauthRefreshTokenHistory.token_hash })
+        .from(oauthRefreshTokenHistory)
+        .where(
+          and(
+            eq(oauthRefreshTokenHistory.user_id, parts.userId),
+            eq(oauthRefreshTokenHistory.grant_id, parts.grantId),
+            eq(oauthRefreshTokenHistory.legacy, true)
+          )
+        )
+        .all();
+      for (const row of legacy) {
+        if (!kept.includes(row.token_hash)) kept.push(row.token_hash);
+      }
       if (presentedHash !== null && !kept.includes(presentedHash)) kept.push(presentedHash);
       this.db
         .delete(oauthRefreshTokenHistory)
@@ -694,7 +838,7 @@ export class KiloMcpOAuthStore
         )
         .run();
     });
-    await this.armForExpiry(expiresAt);
+    await this.armForExpiry(effectiveExpiresAt);
   }
 
   /**

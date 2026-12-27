@@ -133,6 +133,59 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await store.getRefreshToken(hashes[0]!, NOW)).toBeNull();
     });
 
+    it('retains pre-wrapper rows while rotating bounded wrapped history', async () => {
+      const grant = { userId: 'u', grantId: 'legacy-retained' };
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('legacy-row', 'u', 'legacy-retained', 1, 0, 'current', LATER);
+      await store.rememberRefreshToken('wrapped-0', grant, LATER, 'legacy-row');
+      for (let index = 1; index <= 10; index++) {
+        await store.rememberRefreshToken(
+          `wrapped-${index}`,
+          grant,
+          LATER,
+          index === 1 ? 'wrapped-0' : `wrapped-${index - 1}`
+        );
+      }
+      const rows = db
+        .prepare(
+          'SELECT token_hash, legacy FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+        )
+        .all('u', 'legacy-retained') as Array<{ token_hash: string; legacy: number }>;
+      expect(rows.map(row => row.token_hash)).toContain('legacy-row');
+      expect(rows.map(row => row.token_hash)).not.toContain('wrapped-0');
+      expect(rows.find(row => row.token_hash === 'legacy-row')?.legacy).toBe(1);
+      expect(rows.filter(row => row.legacy === 0)).toHaveLength(8);
+      expect(await store.getRefreshToken('legacy-row', NOW)).toEqual({
+        userId: 'u',
+        grantId: 'legacy-retained',
+        role: 'superseded',
+      });
+      expect(await store.getRefreshToken('wrapped-0', NOW)).toBeNull();
+    });
+
+    it('bounds every history row of a grant by the earliest stored expiry', async () => {
+      const grant = { userId: 'u', grantId: 'bounded-rows' };
+      const late = '2026-09-09T12:10:00.000Z';
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('older-row', 'u', 'bounded-rows', 1, 0, 'current', LATER);
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('later-row', 'u', 'bounded-rows', 0, 0, 'superseded', late);
+      await store.rememberRefreshToken('new-row', grant, late, 'older-row');
+      const rows = db
+        .prepare(
+          'SELECT token_hash, expires_at FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ?'
+        )
+        .all('u', 'bounded-rows') as Array<{ token_hash: string; expires_at: string }>;
+      expect(rows).toHaveLength(3);
+      expect(rows.every(row => row.expires_at === LATER)).toBe(true);
+      expect(await store.hasActiveRefreshTokens(grant, NOW)).toBe(true);
+      expect(await store.hasActiveRefreshTokens(grant, '2026-09-09T12:06:00.000Z')).toBe(false);
+      expect(await store.getRefreshToken('new-row', '2026-09-09T12:06:00.000Z')).toBeNull();
+    });
+
     it('keeps the newest hashes when every write shares one expires_at', async () => {
       // `expiresAt` is a millisecond clock, so two rotations of one grant can
       // rank equal by `expires_at` alone. The prune must still keep the newest
@@ -576,6 +629,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
       clientSecret: client.clientSecret,
       initial,
       refresh,
+      verifyRefreshToken: (token: string) => store.verifyRefreshToken(token),
       exchange,
       postForm,
       fetchToken: (request: Request) =>
@@ -624,9 +678,10 @@ describe('production token routing (real provider + DO SQLite)', () => {
   it('rotates a pre-existing unwrapped refresh token and upgrades it to a signed token', async () => {
     const h = await harness();
     try {
-      const separator = h.initial.refresh_token.lastIndexOf('.v1.');
-      expect(separator).toBeGreaterThan(0);
-      const legacy = h.initial.refresh_token.slice(0, separator);
+      const verified = await h.verifyRefreshToken(h.initial.refresh_token);
+      expect(verified.authenticated).toBe(true);
+      if (!verified.authenticated) throw new Error('expected a wrapped refresh token');
+      const legacy = verified.token;
       const stored = h.db
         .prepare('SELECT token_hash FROM oauth_refresh_token_history')
         .all() as Array<{ token_hash: string }>;
@@ -829,10 +884,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
       const h = await harness();
       try {
         const [userId, grantId] = h.initial.refresh_token.split(':');
-        const rawToken = (token: string) => {
-          const separator = token.lastIndexOf('.v1.');
-          return separator > 0 ? token.slice(0, separator) : token;
-        };
         const issued = [h.initial.refresh_token];
         const accesses = [h.initial.access_token];
         for (let i = 1; i <= 20; i++) {
@@ -860,9 +911,16 @@ describe('production token routing (real provider + DO SQLite)', () => {
           previous: number;
           role: string | null;
         }>;
-        // History is keyed by the raw provider token, never its client tag.
-        const hashes = await Promise.all(issued.map(token => hashRefreshToken(rawToken(token))));
-        expect(hashes).not.toContain(await hashRefreshToken(issued[20]!));
+        // History is keyed by the raw provider token, never its client wrapper.
+        const rawTokens = await Promise.all(
+          issued.map(async token => {
+            const verified = await h.verifyRefreshToken(token);
+            if (!verified.authenticated) throw new Error('expected a wrapped refresh token');
+            return verified.token;
+          })
+        );
+        const hashes = await Promise.all(rawTokens.map(token => hashRefreshToken(token)));
+        expect(rows.map(row => row.token_hash)).not.toContain(await hashRefreshToken(issued[20]!));
         // (i) A month of rotations cannot grow the single global DO without bound.
         expect(rows).toHaveLength(8);
         expect(rows.map(row => row.token_hash)).toEqual(hashes.slice(13).reverse());
@@ -950,6 +1008,58 @@ describe('production token routing (real provider + DO SQLite)', () => {
           'Refresh token reuse detected; the grant has been revoked.'
         );
         expect(historyCount()).toBe(0);
+      } finally {
+        h.db.close();
+      }
+    });
+
+    it('recognizes a pruned token after its visible suffix is removed', async () => {
+      const h = await harness();
+      try {
+        const issued = [h.initial.refresh_token];
+        for (let i = 1; i <= 20; i++) {
+          vi.setSystemTime(atSecond(i));
+          const response = await h.refresh(issued[i - 1]!);
+          expect(response.status).toBe(200);
+          const rotated = (await response.json()) as { refresh_token: string };
+          issued.push(rotated.refresh_token);
+        }
+        const oldest = issued[0]!;
+        const separator = oldest.lastIndexOf('.v1.');
+        expect(separator).toBeGreaterThan(0);
+        const replay = await h.refresh(oldest.slice(0, separator));
+        expect(replay.status).toBe(400);
+        expect(await replay.json()).toEqual({
+          error: 'invalid_grant',
+          error_description: 'Refresh token reuse detected; the grant has been revoked.',
+        });
+        expect((await h.refresh(issued[20]!)).status).toBe(400);
+      } finally {
+        h.db.close();
+      }
+    });
+
+    it('bounds rotated history by the original grant deadline', async () => {
+      const h = await harness();
+      try {
+        vi.setSystemTime(atSecond(29 * 24 * 60 * 60));
+        let current = h.initial.refresh_token;
+        const rotated: string[] = [];
+        for (let i = 0; i < 10; i++) {
+          const response = await h.refresh(current);
+          expect(response.status).toBe(200);
+          const body = (await response.json()) as { refresh_token: string };
+          rotated.push(body.refresh_token);
+          current = body.refresh_token;
+        }
+        vi.setSystemTime(atSecond(31 * 24 * 60 * 60));
+        const replay = await h.refresh(rotated[0]!);
+        expect(replay.status).toBe(400);
+        const body = (await replay.json()) as { error?: string; error_description?: string };
+        expect(body.error).toBe('invalid_grant');
+        expect(body.error_description).not.toBe(
+          'Refresh token reuse detected; the grant has been revoked.'
+        );
       } finally {
         h.db.close();
       }

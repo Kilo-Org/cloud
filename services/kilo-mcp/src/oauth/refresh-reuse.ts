@@ -21,7 +21,13 @@ export type IssuedRefreshToken = RefreshTokenParts & { role: RefreshTokenRole };
 
 /** Result of authenticating a presented refresh token's issuance tag. */
 export type VerifiedRefreshToken =
-  | { authenticated: true; token: string; parts: RefreshTokenParts }
+  | {
+      authenticated: true;
+      token: string;
+      parts: RefreshTokenParts;
+      /** True when the tag was altered but the wrapped token still authenticates. */
+      tampered?: true;
+    }
   | { authenticated: false; token: string; parts: null };
 
 /** Request-scoped facts the guard hands to the provider handler it forwards to. */
@@ -45,7 +51,8 @@ export type RefreshReuseStore = {
     hash: string,
     parts: RefreshTokenParts,
     expiresAt: string,
-    presentedHash: string | null
+    presentedHash: string | null,
+    presentedLegacy?: boolean
   ): Promise<void>;
   /**
    * Drop every hash recorded for a grant. The revoke path owns this cleanup, so
@@ -281,7 +288,8 @@ export async function detectRefreshTokenReuse(
 export async function rememberIssuedRefreshToken(
   response: Response,
   deps: Pick<RefreshReuseDeps, 'store'>,
-  presentedToken: string | null = null
+  presentedToken: string | null = null,
+  presentedLegacy = false
 ): Promise<void> {
   if (!response.ok) return;
   let body: unknown;
@@ -299,14 +307,16 @@ export async function rememberIssuedRefreshToken(
     await hashRefreshToken(token),
     parts,
     new Date(Date.now() + REFRESH_HISTORY_TTL_MS).toISOString(),
-    presentedToken === null ? null : await hashRefreshToken(presentedToken)
+    presentedToken === null ? null : await hashRefreshToken(presentedToken),
+    presentedLegacy
   );
 }
 
 /**
- * Re-signs a newly issued refresh token for the client. The history above keeps
- * the raw provider token's hash, so stripping this suffix never hides a stored
- * token and the provider only ever receives raw tokens.
+ * Wraps a newly issued refresh token for the client. The history above keeps
+ * the raw provider token's hash, while the wrapper carries its own
+ * authenticator so an older token stays identifiable after its row is pruned.
+ * The provider only ever receives the unwrapped raw token.
  */
 export async function wrapIssuedRefreshToken(
   response: Response,
@@ -370,11 +380,16 @@ export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
     const exchange = async (): Promise<Response> => {
       let effectiveToken = presentedToken;
       let authenticated: RefreshTokenParts | null = null;
+      let tampered = false;
+      let presentedLegacy = false;
       if (presentedToken !== null) {
         const verified = await verifyPresentedToken(presentedToken, deps);
         if (verified.authenticated) {
           effectiveToken = verified.token;
           authenticated = verified.parts;
+          tampered = verified.tampered === true;
+        } else {
+          presentedLegacy = true;
         }
       }
       let issued = effectiveToken === null ? null : await lookupRefreshToken(effectiveToken, deps);
@@ -394,11 +409,15 @@ export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
         body.kind === 'form' &&
         presentedToken !== null &&
         effectiveToken !== null &&
-        effectiveToken !== presentedToken
+        effectiveToken !== presentedToken &&
+        !tampered
           ? rewriteRefreshToken(forwarded, body.params, effectiveToken)
           : forwarded;
-      const result = await forward(outgoing, tokenRequestContext(effectiveToken, issued));
-      await rememberIssuedRefreshToken(result, deps, effectiveToken);
+      const result = await forward(
+        outgoing,
+        tokenRequestContext(effectiveToken, issued, authenticated)
+      );
+      await rememberIssuedRefreshToken(result, deps, effectiveToken, presentedLegacy);
       return wrapIssuedRefreshToken(result, deps);
     };
     const previous = grantKey === null ? undefined : pendingByGrant.get(grantKey);
@@ -434,15 +453,20 @@ function rewriteRefreshToken(request: Request, params: URLSearchParams, rawToken
 }
 
 /**
- * The attribution a forwarded request carries. A stored hash decides the
- * account; without one the prefix is reported as unverified, because it is
- * caller-controlled. Both fields are never set together.
+ * The attribution a forwarded request carries. A stored hash or a verified
+ * wrapper decides the account; without either, the prefix is reported as
+ * unverified, because it is caller-controlled. Both fields are never set
+ * together.
  */
 function tokenRequestContext(
   presentedToken: string | null,
-  issued: IssuedRefreshToken | null
+  issued: IssuedRefreshToken | null,
+  authenticated: RefreshTokenParts | null
 ): TokenRequestContext {
   if (issued) return { tokenUserId: issued.userId, unverifiedTokenUserId: null };
+  if (authenticated) {
+    return { tokenUserId: authenticated.userId, unverifiedTokenUserId: null };
+  }
   return {
     tokenUserId: null,
     unverifiedTokenUserId:

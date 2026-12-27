@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { load } from 'js-yaml';
+
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const ACTION_PATH = join(REPO_ROOT, '.github/actions/pnpm-store/action.yml');
+const KEY_SCRIPT = join(REPO_ROOT, 'scripts/ci/pnpm-seed-key.mjs');
+const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+const SHA = value => createHash('sha256').update(value).digest('hex');
+const REAL_NODE = process.versions.node;
+const REAL_PNPM = execFileSync('pnpm', ['--version'], { encoding: 'utf8' }).trim();
+const action = load(readFileSync(ACTION_PATH, 'utf8'));
+const stepByName = name => action.runs.steps.find(step => step.name === name);
+const probeStep = action.runs.steps.find(step => step.id === 'pnpm_seed');
+const configureStep = stepByName('Configure pnpm store');
+const SCRIPT_FILES = [
+  'scripts/ci/pnpm-seed-probe.mjs',
+  'scripts/ci/pnpm-seed-key.mjs',
+  'scripts/ci/publish-pnpm-seed.mjs',
+  'scripts/ci/check-cache-key.mjs',
+  'scripts/affected-workspaces.mjs',
+];
+
+function writeFile(root, path, content) {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), content);
+}
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-seed-consumer-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'checkout');
+  mkdirSync(repo);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: GIT_ENV }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'seed');
+  git('config', 'user.email', 'seed@example.com');
+  writeFile(repo, 'package.json', '{"name":"root","packageManager":"pnpm@11.1.2"}');
+  writeFile(repo, 'pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
+  writeFile(repo, '.nvmrc', '24.24.0\n');
+  writeFile(repo, 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+  writeFile(repo, 'packages/a/package.json', '{"name":"@t/a"}');
+  writeFile(repo, 'patches/fix.patch', 'diff --git a/x b/x\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  for (const file of SCRIPT_FILES) {
+    const target = join(repo, file);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(REPO_ROOT, file), target);
+  }
+  const seedDir = join(root, 'seed');
+  const store = join(seedDir, 'store');
+  const manifestPath = join(seedDir, 'manifest.json');
+  mkdirSync(join(store, 'v11/files/ab'), { recursive: true });
+  writeFileSync(join(store, 'v11/files/ab', 'a'.repeat(64)), 'seed content\n');
+  const writeManifest = manifest => writeFileSync(manifestPath, JSON.stringify(manifest));
+  return { root, repo, store, manifestPath, writeManifest, git };
+}
+
+function keyOf(repo) {
+  const output = execFileSync(
+    process.execPath,
+    [
+      KEY_SCRIPT,
+      '--root',
+      repo,
+      '--platform',
+      process.platform,
+      '--arch',
+      process.arch,
+      '--libc',
+      'glibc',
+      '--node-version',
+      REAL_NODE,
+      '--pnpm-version',
+      REAL_PNPM,
+    ],
+    { encoding: 'utf8' }
+  ).trim();
+  assert.match(output, /^[0-9a-f]{64}$/);
+  return output;
+}
+
+function manifestFor(key) {
+  return {
+    version: 1,
+    repository: 'Kilo-Org/cloud',
+    sourceSha: 'a'.repeat(40),
+    key,
+    platform: 'linux',
+    arch: 'x64',
+    libc: 'glibc',
+    nodeVersion: REAL_NODE,
+    pnpmVersion: REAL_PNPM,
+    storeVersion: 'v11',
+    archiveSha256: SHA('archive'),
+    generation: '42',
+    compressedBytes: 100,
+    unpackedBytes: 200,
+    fileCount: 2,
+  };
+}
+
+async function seedFixture(t, extra = {}) {
+  const repo = fixture(t);
+  const key = keyOf(repo.repo);
+  const manifest = { ...manifestFor(key), ...extra };
+  repo.writeManifest(manifest);
+  return { ...repo, key, manifest };
+}
+
+function rewriteProbeRun(env, paths) {
+  return env
+    .replaceAll('/run/kwf-seed/manifest.json', paths.manifestPath)
+    .replaceAll('/run/kwf-seed/store', paths.store);
+}
+
+function parseOutputs(file) {
+  const outputs = {};
+  if (!existsSync(file)) return outputs;
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line) continue;
+    const index = line.indexOf('=');
+    outputs[line.slice(0, index)] = line.slice(index + 1);
+  }
+  return outputs;
+}
+
+function runProbe(t, paths, { runner = 'kwf-spot-5', extraPath = '' } = {}) {
+  const githubOutput = join(paths.root, `out-${Math.random().toString(16).slice(2)}`);
+  const script = rewriteProbeRun(probeStep.run, paths);
+  const env = {
+    ...process.env,
+    GITHUB_WORKSPACE: paths.repo,
+    GITHUB_OUTPUT: githubOutput,
+    RUNNER_NAME: runner,
+  };
+  if (extraPath) env.PATH = `${extraPath}:${env.PATH}`;
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return parseOutputs(githubOutput);
+}
+
+function runConfigure(t, paths, envValues = {}) {
+  const githubEnv = join(paths.root, `env-${Math.random().toString(16).slice(2)}`);
+  writeFileSync(githubEnv, '');
+  const workspace = join(paths.root, 'workspace');
+  mkdirSync(workspace, { recursive: true });
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', configureStep.run], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_ENV: githubEnv,
+      IS_WARM_SPOT: 'true',
+      WARM_STORE: '',
+      MAIN_CACHE_REFRESH: 'false',
+      SEED_SOURCE: 'legacy',
+      SEED_REASON: 'absent',
+      SEED_PATH: '',
+      ...envValues,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return {
+    stdout: result.stdout,
+    stderr: result.stderr,
+    envFile: readFileSync(githubEnv, 'utf8'),
+    workspace,
+  };
+}
+
+test('a complete host seed selects the seed store and its key', async t => {
+  const paths = await seedFixture(t);
+  const outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'seed');
+  assert.equal(outputs.reason, 'ok');
+  assert.equal(outputs.seed_key, paths.key);
+  assert.equal(outputs.path, paths.store);
+});
+
+test('a non-warm runner reports the workspace store', async t => {
+  const paths = await seedFixture(t);
+  const outputs = runProbe(t, paths, { runner: 'blacksmith-4vcpu-ubuntu-2404' });
+  assert.equal(outputs.source, 'workspace');
+  assert.equal(outputs.reason, 'not-warm-runner');
+  assert.equal(outputs.path, join(paths.repo, 'node_modules/.pnpm-store'));
+});
+
+test('a missing manifest stays legacy with the absent reason', async t => {
+  const paths = await seedFixture(t);
+  rmSync(paths.manifestPath);
+  const outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'absent');
+});
+
+test('a malformed or extra-field manifest stays legacy as invalid', async t => {
+  const paths = await seedFixture(t);
+  paths.writeManifest({ ...paths.manifest, extra: true });
+  assert.equal(runProbe(t, paths).reason, 'invalid-manifest');
+  writeFileSync(paths.manifestPath, '{not json');
+  assert.equal(runProbe(t, paths).reason, 'invalid-manifest');
+  writeFileSync(paths.manifestPath, '');
+  assert.equal(runProbe(t, paths).reason, 'invalid-manifest');
+  paths.writeManifest({ ...paths.manifest, archiveSha256: 'z'.repeat(64) });
+  assert.equal(runProbe(t, paths).reason, 'invalid-manifest');
+  rmSync(paths.manifestPath);
+  symlinkSync(join(paths.root, 'elsewhere.json'), paths.manifestPath);
+  assert.equal(runProbe(t, paths).reason, 'invalid-manifest');
+});
+
+for (const [name, mutate] of [
+  ['lockfile', (paths, repo) => writeFile(repo, 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n#")],
+  ['patch', (paths, repo) => writeFile(repo, 'patches/fix.patch', 'changed\n')],
+  ['hook', (paths, repo) => writeFile(repo, '.pnpmfile.cjs', 'module.exports = {};\n')],
+]) {
+  test(`changed ${name} changes the key and selects the legacy path`, async t => {
+    const paths = await seedFixture(t);
+    mutate(paths, paths.repo);
+    const outputs = runProbe(t, paths);
+    assert.equal(outputs.source, 'legacy');
+    assert.equal(outputs.reason, 'key-differs');
+    assert.notEqual(outputs.seed_key, paths.key);
+  });
+}
+
+test('a manifest that lies about its key selects the legacy path', async t => {
+  const paths = await seedFixture(t, { key: 'f'.repeat(64) });
+  const outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'key-differs');
+  assert.equal(outputs.seed_key, paths.key);
+});
+
+test('a changed platform selects the legacy path', async t => {
+  const paths = await seedFixture(t, { platform: 'darwin' });
+  const outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'invalid-manifest');
+});
+
+test('a changed Node or pnpm version selects the legacy path', async t => {
+  for (const change of [{ nodeVersion: '24.24.1' }, { pnpmVersion: '11.1.3' }]) {
+    const paths = await seedFixture(t, change);
+    const outputs = runProbe(t, paths);
+    assert.equal(outputs.source, 'legacy', JSON.stringify(change));
+    assert.equal(outputs.reason, 'invalid-manifest');
+  }
+  const paths = await seedFixture(t);
+  const bin = join(paths.root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\necho 11.1.3\n');
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  const outputs = runProbe(t, paths, { extraPath: bin });
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'unsupported-toolchain');
+});
+
+test('a symlinked or unwritable store selects the legacy path', async t => {
+  const paths = await seedFixture(t);
+  const elsewhere = join(paths.root, 'elsewhere');
+  mkdirSync(elsewhere);
+  rmSync(paths.store, { recursive: true, force: true });
+  symlinkSync(elsewhere, paths.store);
+  let outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'not-writable');
+  rmSync(paths.store);
+  mkdirSync(paths.store);
+  chmodSync(paths.store, 0o555);
+  t.after(() => chmodSync(paths.store, 0o755));
+  outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'not-writable');
+  rmSync(paths.store, { recursive: true, force: true });
+  outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'not-writable');
+});
+
+test('a probe error never fails the job and reports legacy probe-error', async t => {
+  const paths = await seedFixture(t);
+  const empty = join(paths.root, 'empty-checkout');
+  mkdirSync(empty);
+  const githubOutput = join(paths.root, 'probe-error.out');
+  const script = rewriteProbeRun(probeStep.run, paths);
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GITHUB_WORKSPACE: empty,
+      GITHUB_OUTPUT: githubOutput,
+      RUNNER_NAME: 'kwf-spot-5',
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const outputs = parseOutputs(githubOutput);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'probe-error');
+});
+
+test('configure uses the seed store without touching the warm store or writing .ready', async t => {
+  const paths = await seedFixture(t);
+  const warmStore = join(paths.root, 'warm-store');
+  mkdirSync(warmStore);
+  const result = runConfigure(t, paths, {
+    SEED_SOURCE: 'seed',
+    SEED_REASON: 'ok',
+    SEED_PATH: paths.store,
+    WARM_STORE: warmStore,
+  });
+  assert.match(result.stdout, /^pnpm-store: source=seed reason=ok$/m);
+  assert.equal(result.stdout.trim().split('\n').length, 1);
+  assert.ok(result.envFile.includes(`pnpm_config_store_dir=${paths.store}`));
+  assert.ok(result.envFile.includes('pnpm_config_package_import_method=auto'));
+  assert.ok(result.envFile.includes('pnpm_config_side_effects_cache=false'));
+  assert.ok(result.envFile.includes('pnpm_config_fetch_retries=4'));
+  assert.ok(result.envFile.includes('pnpm_config_fetch_timeout=90000'));
+  assert.ok(result.envFile.includes('pnpm_config_fetch_retry_mintimeout=5000'));
+  assert.ok(result.envFile.includes('pnpm_config_fetch_retry_maxtimeout=20000'));
+  assert.equal(existsSync(join(warmStore, '.ready')), false);
+  assert.deepEqual(readdirSync(warmStore), []);
+});
+
+test('configure keeps the workspace store refresh on a main archive miss', async t => {
+  const paths = await seedFixture(t);
+  const result = runConfigure(t, paths, {
+    SEED_SOURCE: 'seed',
+    SEED_REASON: 'ok',
+    SEED_PATH: paths.store,
+    MAIN_CACHE_REFRESH: 'true',
+  });
+  assert.match(result.stdout, /^pnpm-store: source=legacy reason=main-cache-miss$/m);
+  assert.ok(
+    result.envFile.includes(`pnpm_config_store_dir=${join(result.workspace, 'node_modules/.pnpm-store')}`)
+  );
+  assert.ok(!result.envFile.includes(paths.store));
+});
+
+test('configure logs the legacy decision and still seeds the warm store without a seed', async t => {
+  const paths = await seedFixture(t);
+  const warmStore = join(paths.root, 'warm-store');
+  mkdirSync(warmStore);
+  const result = runConfigure(t, paths, {
+    SEED_SOURCE: 'legacy',
+    SEED_REASON: 'invalid-manifest',
+    WARM_STORE: warmStore,
+  });
+  assert.match(result.stdout, /^pnpm-store: source=legacy reason=invalid-manifest$/m);
+  assert.ok(result.envFile.includes(`pnpm_config_store_dir=${warmStore}`));
+  assert.equal(existsSync(join(warmStore, '.ready')), true);
+});

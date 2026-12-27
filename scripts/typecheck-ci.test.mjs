@@ -669,6 +669,125 @@ test('warm-spot pnpm store seeding hardlinks on same filesystem and removes work
   assert.ok(readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`));
 });
 
+test('a complete seed bypasses the archive restore on fast slots and borrowed normal', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const indexOf = predicate => action.runs.steps.findIndex(predicate);
+  const warmIndex = indexOf(step => step.id === 'warm_store');
+  const probeIndex = indexOf(step => step.id === 'pnpm_seed');
+  const restore = action.runs.steps.find(step =>
+    step.name?.startsWith('Cache pnpm store (non-Blacksmith, read-only restore')
+  );
+  assert.ok(warmIndex >= 0 && warmIndex < probeIndex, 'probe follows the host store check');
+  assert.ok(probeIndex < action.runs.steps.indexOf(restore), 'probe runs before archive restore');
+  for (const runner of ['kwf-spot-0', 'kwf-spot-5', 'kwf-spot-5-borrow']) {
+    for (const event of ['pull_request', 'merge_group']) {
+      const context = ciJobContext({
+        runner,
+        event,
+        github: {
+          event_name: event,
+          ref:
+            event === 'merge_group'
+              ? 'refs/heads/gh-readonly-queue/main/pr-1'
+              : 'refs/pull/1/merge',
+          event: { merge_group: { base_ref: 'refs/heads/main' } },
+        },
+        steps: {
+          warm_store: { outputs: { path: '/warm', populated: 'false' } },
+          pnpm_seed: {
+            outputs: {
+              source: 'seed',
+              reason: 'ok',
+              path: '/run/kwf-seed/store',
+              seed_key: 'k',
+            },
+          },
+        },
+      });
+      assert.equal(
+        evaluateStepCondition(restore.if, context),
+        false,
+        `${runner} ${event}: valid seed must skip the archive restore`
+      );
+      const legacyContext = ciJobContext({
+        runner,
+        event,
+        github: context.github,
+        steps: {
+          warm_store: { outputs: { path: '/warm', populated: 'false' } },
+          pnpm_seed: { outputs: { source: 'legacy', reason: 'absent', path: '' } },
+        },
+      });
+      assert.equal(
+        evaluateStepCondition(restore.if, legacyContext),
+        true,
+        `${runner} ${event}: legacy path keeps the archive restore`
+      );
+    }
+  }
+});
+
+test('main build looks up an exact archive key and refreshes only on a miss', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const lookup = action.runs.steps.find(step => step.id === 'main_cache_lookup');
+  const refresh = action.runs.steps.find(step => step.id === 'main_cache');
+  const restore = action.runs.steps.find(step =>
+    step.name?.startsWith('Cache pnpm store (non-Blacksmith, read-only restore')
+  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(lookup && refresh && restore && configure);
+  assert.equal(lookup.uses, 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7');
+  assert.equal(lookup.with['lookup-only'], true);
+  assert.equal(lookup.with['restore-keys'], undefined);
+  assert.equal(refresh.with.key, lookup.with.key);
+
+  const contextFor = (seedSource, lookupHit, refreshHit) =>
+    ciJobContext({
+      runner: 'kwf-spot-7',
+      event: 'push',
+      github: {
+        event_name: 'push',
+        repository: 'Kilo-Org/cloud',
+        ref: 'refs/heads/main',
+        job: 'build',
+      },
+      steps: {
+        warm_store: { outputs: { path: '', populated: 'false' } },
+        pnpm_seed: {
+          outputs: { source: seedSource, reason: seedSource === 'seed' ? 'ok' : 'absent' },
+        },
+        main_cache_lookup: { outputs: { 'cache-hit': lookupHit } },
+        main_cache: { outputs: { 'cache-hit': refreshHit } },
+      },
+    });
+
+  const hit = contextFor('seed', 'true', '');
+  assert.equal(evaluateStepCondition(lookup.if, hit), true);
+  assert.equal(evaluateStepCondition(refresh.if, hit), false);
+  assert.equal(evaluateStepCondition(restore.if, hit), false);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, hit), false);
+
+  const miss = contextFor('seed', '', '');
+  assert.equal(evaluateStepCondition(lookup.if, miss), true);
+  assert.equal(evaluateStepCondition(refresh.if, miss), true);
+  assert.equal(evaluateStepCondition(restore.if, miss), false);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, miss), true);
+
+  const legacyMiss = contextFor('legacy', '', '');
+  assert.equal(evaluateStepCondition(lookup.if, legacyMiss), false);
+  assert.equal(evaluateStepCondition(refresh.if, legacyMiss), true);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, legacyMiss), true);
+
+  const legacyHit = contextFor('legacy', '', 'true');
+  assert.equal(evaluateStepCondition(lookup.if, legacyHit), false);
+  assert.equal(evaluateStepCondition(refresh.if, legacyHit), true);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, legacyHit), false);
+});
+
 // The reset runs before install and again after the job, so it must never reach
 // anything except the checkout's own node_modules tree.
 test('pnpm reset keeps every deletion inside the checkout', t => {

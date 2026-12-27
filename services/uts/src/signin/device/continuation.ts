@@ -1,4 +1,7 @@
-import { UTS_DEVICE_VERIFICATION_PATH } from '@kilocode/uts-contracts';
+import {
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
+  UTS_DEVICE_VERIFICATION_PATH,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -40,7 +43,6 @@ const FLOW_RETURN_PREFIX = `${UTS_DEVICE_VERIFICATION_PATH}?${DEVICE_FLOW_PARAM}
 export const DEVICE_CONTINUATION_PARAM = 'continuation';
 export const DEVICE_FLOW_FORMAT = /^[0-9a-f]{32}$/;
 const COOKIE_PREFIX = '__Host-uts_device_';
-const MAX_AGE_SECONDS = 600;
 const SEAL_LABEL = 'kilo-uts-device-continuation';
 
 /** True for a continuation id this issuer mints (16 random bytes in hex; never a secret). */
@@ -58,7 +60,8 @@ function flowLocation(flow: string): string {
 }
 
 function cookie(flow: string, value: string | null): string {
-  const [cookieValue, maxAge] = value === null ? ['', 0] : [value, MAX_AGE_SECONDS];
+  const [cookieValue, maxAge] =
+    value === null ? ['', 0] : [value, UTS_DEVICE_CODE_LIFETIME_SECONDS];
   return `${COOKIE_PREFIX}${flow}=${cookieValue}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
 }
 

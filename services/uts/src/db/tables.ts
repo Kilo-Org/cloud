@@ -6,6 +6,7 @@ import {
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
   UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
@@ -1889,7 +1890,7 @@ export const deviceCodes = uts.table(
     ),
     check(
       'device_codes_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_DEVICE_CODE_LIFETIME_SECONDS)})))`
     ),
     check(
       'device_codes_resources_valid',

@@ -1,4 +1,5 @@
 import {
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_LINK_PATH,
@@ -12,7 +13,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { createHash } from 'node:crypto';
 import { DEVICE_FLOW_FORMAT, DEVICE_FLOW_PARAM } from './device/continuation';
-import { USER_CODE_ALPHABET } from './device/user-code';
+import { USER_CODE_ALPHABET, USER_CODE_GROUP_LENGTH, USER_CODE_LENGTH } from './device/user-code';
 import { TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
 import { RANDOM_CREDENTIAL } from '../token/credentials';
 
@@ -53,6 +54,9 @@ const SCRIPT = `'use strict';
   const FLOW_PARAM = ${JSON.stringify(DEVICE_FLOW_PARAM)};
   const FLOW_FORMAT = new RegExp(${JSON.stringify(DEVICE_FLOW_FORMAT.source)});
   const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};
+  const CODE_LENGTH = ${USER_CODE_LENGTH};
+  const CODE_GROUP = ${USER_CODE_GROUP_LENGTH};
+  const DEVICE_CODE_LIFE_MS = ${UTS_DEVICE_CODE_LIFETIME_SECONDS * 1000};
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
   const PAGE = document.body.dataset.page;
 
@@ -1057,7 +1061,6 @@ const SCRIPT = `'use strict';
   // The entry page and the device sign-in page's email form read it; a page after a lookup ends
   // it. A browser that refuses storage fills nothing, and the user types the code.
   const DEVICE_CODE_KEY = 'uts.device_code';
-  const DEVICE_CODE_LIFE_MS = 600000;
   const storage = (() => {
     try {
       return window.sessionStorage || null;
@@ -1067,11 +1070,19 @@ const SCRIPT = `'use strict';
   })();
   // Keeps a well-formed code (RFC 8628 section 6.1: case, spaces and dashes do not count), and
   // ends the kept one for anything else.
+  const formatCode = plain => {
+    const groups = [];
+    for (let offset = 0; offset < plain.length; offset += CODE_GROUP) {
+      groups.push(plain.slice(offset, offset + CODE_GROUP));
+    }
+    return groups.join('-');
+  };
+  const CODE_PATTERN = new RegExp('^[' + CODE_ALPHABET + ']{' + CODE_LENGTH + '}$');
   const keepDeviceCode = value => {
     const plain = typeof value === 'string' ? value.toUpperCase().replace(/[\\s-]/g, '') : '';
     try {
-      if (/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(plain)) {
-        const code = plain.slice(0, 4) + '-' + plain.slice(4);
+      if (CODE_PATTERN.test(plain)) {
+        const code = formatCode(plain);
         storage.setItem(DEVICE_CODE_KEY, JSON.stringify({ code, expires: Date.now() + DEVICE_CODE_LIFE_MS }));
       } else {
         storage.removeItem(DEVICE_CODE_KEY);
@@ -1300,7 +1311,7 @@ const SCRIPT = `'use strict';
     const boxes = document.getElementById('user-code-slots');
     if (form === null || field === null || boxes === null) return null;
     const slots = [];
-    for (let index = 1; index <= 8; index += 1) {
+    for (let index = 1; index <= CODE_LENGTH; index += 1) {
       const slot = document.getElementById('user-code-' + index);
       if (slot === null) return null;
       slots.push(slot);
@@ -1311,7 +1322,9 @@ const SCRIPT = `'use strict';
     // entry the eight boxes can hold exactly is imported; anything else keeps the plain field,
     // so no character the user typed is lost and the focus stays where it was.
     if (existing.trim() !== '') {
-      const importable = /^[\\s-]*([BCDFGHJKLMNPQRSTVWXZ][\\s-]*){1,8}$/;
+      const importable = new RegExp(
+        '^[\\\\s-]*([' + CODE_ALPHABET + '][\\\\s-]*){1,' + CODE_LENGTH + '}$'
+      );
       if (!importable.test(existing.toUpperCase())) return null;
     }
     // The plain field stays in the form as its hidden value, so the server receives the code. It
@@ -1331,9 +1344,9 @@ const SCRIPT = `'use strict';
     const value = () => slots.map(slot => slot.value).join('');
     const sync = () => {
       const code = value();
-      field.value = code.length === 8 ? code.slice(0, 4) + '-' + code.slice(4) : code;
+      field.value = code.length === CODE_LENGTH ? formatCode(code) : code;
       if (submit !== null) {
-        submit.disabled = code.length !== 8 || form.getAttribute('aria-busy') === 'true';
+        submit.disabled = code.length !== CODE_LENGTH || form.getAttribute('aria-busy') === 'true';
       }
     };
     const clearInvalid = () => {
@@ -1485,7 +1498,7 @@ const SCRIPT = `'use strict';
           event.preventDefault();
           focusSlot(slots.length - 1);
         } else if (key === 'Enter') {
-          if (value().length !== 8) {
+          if (value().length !== CODE_LENGTH) {
             event.preventDefault();
             focusSlot(firstEmpty());
             return;
@@ -1503,9 +1516,9 @@ const SCRIPT = `'use strict';
           if (lock) lock();
           form.submit();
         } else if (key === '-' || key === ' ') {
-          // The dash is a separator, not a box: after the fourth box it steps over itself.
+          // The dash is a separator, not a box: after the last group it steps over itself.
           event.preventDefault();
-          if (index === 3) focusSlot(4);
+          if (index === CODE_GROUP - 1) focusSlot(CODE_GROUP);
         }
       });
       slot.addEventListener('paste', event => {

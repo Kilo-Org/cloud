@@ -1,4 +1,8 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import { recentSignInInterval } from '../../bff/session-queries';
@@ -86,7 +90,7 @@ export async function createDeviceCode(
       ${col(c.orgId)}, ${col(c.expiresAt)}, ${col(c.userAgent)}, ${col(c.clientIp)}, ${col(c.asn)}, ${col(c.country)}, ${col(c.city)},
       ${col(c.resources)}, ${col(c.authorizationDetails)})
     values (${bytes(input.deviceCodeHash)}, ${bytes(input.userCodeHash)}, ${input.clientId}, ${sql.param(input.scopes)}::uts.scope_set,
-      ${input.orgId}, now() + interval '10 minutes', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
+      ${input.orgId}, now() + make_interval(secs => ${UTS_DEVICE_CODE_LIFETIME_SECONDS}), ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
       ${sql.param(input.resources ?? null)}::text[], ${serializedDetails}::jsonb)
     on conflict on constraint device_codes_user_code_hash_key do nothing
     returning ${c.expiresAt}, ${c.pollIntervalSeconds}

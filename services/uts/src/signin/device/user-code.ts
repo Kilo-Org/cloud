@@ -11,9 +11,7 @@ import type { UtsSecrets } from '../../secrets';
  */
 export const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
 export const USER_CODE_LENGTH = 8;
-
-const ALPHABET = USER_CODE_ALPHABET;
-const LENGTH = USER_CODE_LENGTH;
+export const USER_CODE_GROUP_LENGTH = 4;
 
 const KeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
@@ -21,9 +19,13 @@ const KeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export function newUserCode(): string {
   const characters: string[] = [];
   // 240 is the largest multiple of 20 below 256.
-  while (characters.length < LENGTH) {
-    for (const byte of crypto.getRandomValues(new Uint8Array(LENGTH * 2))) {
-      if (byte < 240 && characters.length < LENGTH) characters.push(ALPHABET[byte % 20]);
+  const size = USER_CODE_ALPHABET.length;
+  const limit = Math.floor(256 / size) * size;
+  while (characters.length < USER_CODE_LENGTH) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(USER_CODE_LENGTH * 2))) {
+      if (byte < limit && characters.length < USER_CODE_LENGTH) {
+        characters.push(USER_CODE_ALPHABET[byte % size]);
+      }
     }
   }
   return characters.join('');
@@ -36,13 +38,15 @@ export function newUserCode(): string {
 export function normalizeUserCode(input: string): string | null {
   if (input.length > 32) return null;
   const normalized = input.toUpperCase().replace(/[\s\p{P}]+/gu, '');
-  if (normalized.length !== LENGTH) return null;
-  return [...normalized].every(character => ALPHABET.includes(character)) ? normalized : null;
+  if (normalized.length !== USER_CODE_LENGTH) return null;
+  return [...normalized].every(character => USER_CODE_ALPHABET.includes(character))
+    ? normalized
+    : null;
 }
 
 /** `XXXX-XXXX`, as the device shows it. */
 export function formatUserCode(normalized: string): string {
-  return `${normalized.slice(0, 4)}-${normalized.slice(4)}`;
+  return `${normalized.slice(0, USER_CODE_GROUP_LENGTH)}-${normalized.slice(USER_CODE_GROUP_LENGTH)}`;
 }
 
 export type UserCodeKey = CryptoKey;

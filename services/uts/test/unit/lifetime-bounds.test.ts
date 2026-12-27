@@ -2,6 +2,7 @@ import {
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
   UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
@@ -12,12 +13,14 @@ import {
   UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_TICKET_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
+import { readFileSync } from 'node:fs';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   authorizationCodes,
   browserSessions,
+  deviceCodes,
   emailCodes,
   oidcTrustPolicies,
   orgBotKeys,
@@ -28,7 +31,17 @@ import {
   webauthnChallenges,
 } from '../../src/db/tables';
 import { FIRST_PARTY_REFRESH_LIFETIMES } from '../../src/grants/refresh-lifetimes';
+import { newContinuation } from '../../src/signin/device/continuation';
+import { createDeviceCode } from '../../src/signin/device/store';
+import {
+  USER_CODE_ALPHABET,
+  USER_CODE_GROUP_LENGTH,
+  USER_CODE_LENGTH,
+  formatUserCode,
+} from '../../src/signin/device/user-code';
 import { flowCookie } from '../../src/signin/flows';
+import { deviceCodeEntryPage } from '../../src/signin/pages';
+import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
 import { createEmailChallenge } from '../../src/signin/native/email-challenge';
 import { startFlow } from '../../src/signin/providers/flow-store';
 
@@ -146,5 +159,87 @@ describe('lifetime bounds derive from shared contracts', () => {
     expect(statements[0]!.params).toContain(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS);
     expect(statements[1]!.sql).toContain('make_interval(secs => $');
     expect(statements[1]!.params).toContain(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+  });
+
+  it('derives the device-code lifetime across DB, cookie, SQL insert, and client script', async () => {
+    expect(checkSql(deviceCodes, 'device_codes_lifetime')).toContain(
+      clockBound(UTS_DEVICE_CODE_LIFETIME_SECONDS)
+    );
+    expect(checkSql(deviceCodes, 'device_codes_lifetime')).toContain("'00:10:00'::interval");
+
+    const continuation = newContinuation('BCDFGHJK');
+    expect(continuation.cookie).toContain(`Max-Age=${UTS_DEVICE_CODE_LIFETIME_SECONDS};`);
+
+    const statements: { sql: string; params: unknown[] }[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        const statement = dialect.sqlToQuery(query as SQL);
+        statements.push(statement);
+        return statement.sql.includes('insert into')
+          ? { rows: [{ expires_at: '2026-01-01T00:10:00.000Z', poll_interval_seconds: 5 }] }
+          : { rowCount: 0, rows: [] };
+      },
+      $count: async () => 0,
+    };
+    await createDeviceCode(tx as unknown as Parameters<typeof createDeviceCode>[0], {
+      deviceCodeHash: new Uint8Array([1]),
+      userCodeHash: new Uint8Array([2]),
+      clientId: 'https://example.com/client',
+      scopes: [],
+      orgId: null,
+      network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+    });
+    const insert = statements.find(statement => statement.sql.includes('insert into'));
+    expect(insert?.sql).toContain('make_interval(secs => $');
+    expect(insert?.params).toContain(UTS_DEVICE_CODE_LIFETIME_SECONDS);
+
+    const script = await signInScript(
+      new Request(`https://uts.kiloapps.io${SIGNIN_SCRIPT_URL}`)
+    ).text();
+    expect(script).toContain(
+      `const DEVICE_CODE_LIFE_MS = ${UTS_DEVICE_CODE_LIFETIME_SECONDS * 1000};`
+    );
+    expect(script).toContain(`const CODE_LENGTH = ${USER_CODE_LENGTH};`);
+    expect(script).toContain(`const CODE_GROUP = ${USER_CODE_GROUP_LENGTH};`);
+    expect(script).toContain(`const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};`);
+  });
+
+  it('derives the user-code format and lifetime from canonical constants in source', async () => {
+    const source = (path: string) => readFileSync(new URL(path, import.meta.url).pathname, 'utf8');
+    const script = source('../../src/signin/script.ts');
+    expect(script).toContain('UTS_DEVICE_CODE_LIFETIME_SECONDS * 1000');
+    expect(script).toContain('USER_CODE_GROUP_LENGTH');
+    expect(script).toContain('USER_CODE_LENGTH');
+    expect(script).toContain('USER_CODE_ALPHABET');
+    expect(script).not.toContain('600000');
+    expect(script).not.toContain('BCDFGHJKLMNPQRSTVWXZ');
+
+    const continuation = source('../../src/signin/device/continuation.ts');
+    expect(continuation).toContain('UTS_DEVICE_CODE_LIFETIME_SECONDS');
+    expect(continuation).not.toMatch(/\b600\b/);
+
+    const store = source('../../src/signin/device/store.ts');
+    expect(store).toContain('make_interval(secs => ${UTS_DEVICE_CODE_LIFETIME_SECONDS})');
+    expect(store).not.toContain("interval '10 minutes'");
+
+    const tables = source('../../src/db/tables.ts');
+    expect(tables).toContain('clockIntervalBound(UTS_DEVICE_CODE_LIFETIME_SECONDS)');
+
+    const pages = source('../../src/signin/pages.ts');
+    expect(pages).toContain('USER_CODE_GROUP_LENGTH');
+    expect(pages).toContain('USER_CODE_LENGTH');
+
+    expect(formatUserCode('BCDFGHJK')).toBe('BCDF-GHJK');
+
+    const html = await deviceCodeEntryPage(null, null).text();
+    for (let character = 1; character <= USER_CODE_LENGTH; character += 1) {
+      expect(html).toContain(`id="user-code-${character}"`);
+      expect(html).toContain(`aria-label="Code character ${character} of ${USER_CODE_LENGTH}"`);
+    }
+    const dash = html.indexOf('class="code-dash"');
+    expect(html.slice(0, dash).split('class="code-slot"').length - 1).toBe(USER_CODE_GROUP_LENGTH);
+    expect(html.slice(dash).split('class="code-slot"').length - 1).toBe(
+      USER_CODE_LENGTH - USER_CODE_GROUP_LENGTH
+    );
   });
 });

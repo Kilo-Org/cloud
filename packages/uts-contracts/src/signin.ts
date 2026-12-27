@@ -127,6 +127,9 @@ export const UTS_TICKET_LIFETIME_SECONDS = 60;
 /** A browser sign-in flow lives ten minutes: its stored row, its cookie and its check bound. */
 export const UTS_SIGN_IN_FLOW_LIFETIME_SECONDS = 600;
 
+/** An RFC 8628 device code lives ten minutes: its stored row, its cookie, its tab and its check bound. */
+export const UTS_DEVICE_CODE_LIFETIME_SECONDS = 600;
+
 /** Prefer ES384, with ES256 for authenticators that only support P-256. */
 export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
 

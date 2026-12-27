@@ -13,6 +13,7 @@ import type { RootRouter } from '@/routers/root-router';
 import { TRPCProvider } from '@/lib/trpc/utils';
 import { buildInfo } from '@/lib/buildInfo';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { isMcpPostQuery as isPostQuery } from '@kilocode/uts-contracts';
 import { createNoRetryEventSource } from '@/lib/trpc/noRetryEventSource';
 import { stepUpLink } from '@/lib/trpc/step-up-link';
 
@@ -80,9 +81,7 @@ export function TRPCContext(props: { children: React.ReactNode; endpoint?: strin
         stepUpLink(),
         splitLink({
           condition: op =>
-            op.path === 'admin.gatewayConfig.previewOrganizationFeatures' ||
-            op.path === 'organizations.requestLogs.list' ||
-            op.path === 'requestLogs.list',
+            op.path === 'admin.gatewayConfig.previewOrganizationFeatures' || isPostQuery(op.path),
           true: httpLink({ url: getUrl(endpoint), methodOverride: 'POST' }),
           false: links,
         }),

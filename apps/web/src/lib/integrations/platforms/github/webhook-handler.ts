@@ -875,6 +875,18 @@ async function processGitHubWebhook(
       return NextResponse.json({ message: 'Event received' }, { status: 200 });
     }
 
+    // Review events always need the organization's primary integration after
+    // runtime authorization passes, so read it while that read is in flight.
+    // Refusal still wins below before the result is used. Attach a catch so a
+    // rejected lookup on a refused delivery cannot surface as unhandled.
+    const primaryIntegrationPromise =
+      (eventType === GITHUB_EVENT.PULL_REQUEST_REVIEW ||
+        eventType === GITHUB_EVENT.PULL_REQUEST_REVIEW_COMMENT) &&
+      integration.owned_by_organization_id
+        ? getIntegrationForOrganization(integration.owned_by_organization_id, PLATFORM.GITHUB)
+        : null;
+    primaryIntegrationPromise?.catch(() => undefined);
+
     if (!(await checkDeferredAvailability(integration))) {
       state.runtimeAuthorization = 'unauthorized';
       logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
@@ -900,9 +912,10 @@ async function processGitHubWebhook(
     }
 
     if (eventType !== GITHUB_EVENT.PULL_REQUEST) {
-      const primaryIntegration = integration.owned_by_organization_id
-        ? await getIntegrationForOrganization(integration.owned_by_organization_id, PLATFORM.GITHUB)
-        : integration;
+      const primaryIntegration = await (primaryIntegrationPromise ??
+        (integration.owned_by_organization_id
+          ? getIntegrationForOrganization(integration.owned_by_organization_id, PLATFORM.GITHUB)
+          : integration));
       if (primaryIntegration?.id !== integration.id) {
         logExceptInTest('Secondary GitHub installation event suppressed', {
           integration_id: integration.id,
@@ -1074,16 +1087,19 @@ async function processGitHubWebhook(
       // completed yet, but errors are swallowed internally and the dedup entry
       // was already committed by logWebhook above.
       if (logResult.webhookEvent) {
-        try {
-          await updateWebhookEvent(logResult.webhookEvent, {
-            processed: true,
-            processed_at: new Date().toISOString(),
-            handlers_triggered: ['code_review', 'cli_session_pr_upsert'],
-            errors: null,
-          });
-        } catch (error) {
-          logExceptInTest(`Error updating webhook event${logSuffix}:`, error);
-        }
+        const webhookEvent = logResult.webhookEvent;
+        scheduleAfter(async () => {
+          try {
+            await updateWebhookEvent(webhookEvent, {
+              processed: true,
+              processed_at: new Date().toISOString(),
+              handlers_triggered: ['code_review', 'cli_session_pr_upsert'],
+              errors: null,
+            });
+          } catch (error) {
+            logExceptInTest(`Error updating webhook event${logSuffix}:`, error);
+          }
+        });
       }
 
       return result;

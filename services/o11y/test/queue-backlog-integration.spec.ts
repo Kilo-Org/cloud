@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
+import { MONITORED_QUEUE_NAME } from '../src/alerting/queue-backlog';
 import { evaluateAlerts } from '../src/alerting/evaluate';
 import { NATIVE_CONTAINER_APP } from '../src/alerting/container-allocations';
 import {
@@ -11,6 +11,7 @@ import { stsBundle } from './sts-bundle-fixture';
 
 const USAGE_ID = 'a'.repeat(32);
 const USAGE_NAME = 'usage-ingest-processing-eu';
+const SESSION_ID = 'b'.repeat(32);
 
 const DLQ_ID = 'd'.repeat(32);
 const ENKRYPT_DLQ_ID = 'e'.repeat(32);
@@ -35,6 +36,7 @@ function deadLetterQueueResponse(
       success: true,
       result: [
         { queue_name: USAGE_NAME, queue_id: USAGE_ID },
+        { queue_name: MONITORED_QUEUE_NAME, queue_id: SESSION_ID },
         ...[...DLQ_IDS.entries()]
           .filter(([queueName]) => !unavailable.has(queueName))
           .map(([queue_name, queue_id]) => ({ queue_name, queue_id })),
@@ -118,7 +120,7 @@ describe('evaluateAlerts infrastructure isolation', () => {
             result_info: {},
           });
         }
-        if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) {
+        if (url.includes(`/queues/${SESSION_ID}/metrics`)) {
           return Response.json({
             success: true,
             result: {
@@ -179,7 +181,7 @@ describe('evaluateAlerts infrastructure isolation', () => {
           )
         ).toBe(true);
       }
-      expect(kv.store.has(`o11y:queue_backlog:${MONITORED_QUEUE_ID}`)).toBe(true);
+      expect(kv.store.has(`o11y:queue_backlog:${SESSION_ID}`)).toBe(true);
       expect(JSON.stringify(slackMessages)).not.toContain('Dead-Letter Queue Alert');
     }
   );
@@ -193,7 +195,7 @@ describe('evaluateAlerts dead-letter queue', () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) {
+        if (url.includes(`/queues/${SESSION_ID}/metrics`)) {
           return Response.json({
             success: true,
             result: { backlog_count: 50_000, backlog_bytes: 1, oldest_message_timestamp_ms: 0 },

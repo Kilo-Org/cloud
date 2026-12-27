@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateAlerts } from '../src/alerting/evaluate';
 import { NATIVE_CONTAINER_APP } from '../src/alerting/container-allocations';
-import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
+import { MONITORED_QUEUE_NAME } from '../src/alerting/queue-backlog';
 import {
   DEAD_LETTER_QUEUE_NAME,
   DEAD_LETTER_QUEUE_NAMES,
@@ -17,6 +17,7 @@ const PAGE_WEBHOOK = 'https://hooks.slack.com/page';
 const TICKET_WEBHOOK = 'https://hooks.slack.com/ticket';
 
 const USAGE_QUEUE_ID = 'a'.repeat(32);
+const SESSION_QUEUE_ID = 'b'.repeat(32);
 const DEAD_LETTER_ID = 'd'.repeat(32);
 const ENKRYPT_DEAD_LETTER_ID = 'e'.repeat(32);
 const DEAD_LETTER_IDS = new Map(
@@ -269,7 +270,7 @@ function makeFetch(state: {
       return Response.json({ data: state.rows?.(sql) ?? analyticsEngineRows(sql, state.mode) });
     }
 
-    if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) {
+    if (url.includes(`/queues/${SESSION_QUEUE_ID}/metrics`)) {
       return Response.json({
         success: true,
         result: {
@@ -284,6 +285,7 @@ function makeFetch(state: {
         success: true,
         result: [
           { queue_name: 'usage-ingest-processing-eu', queue_id: USAGE_QUEUE_ID },
+          { queue_name: MONITORED_QUEUE_NAME, queue_id: SESSION_QUEUE_ID },
           ...[...DEAD_LETTER_IDS.entries()].map(([queue_name, queue_id]) => ({
             queue_name,
             queue_id,
@@ -1316,7 +1318,7 @@ describe('evaluateAlerts SLO page episodes', () => {
         else if (url.includes(`/queues/${USAGE_QUEUE_ID}/metrics`)) category = 'usage';
         else if (url.includes(`/queues/${DEAD_LETTER_ID}/metrics`)) category = 'dlq';
         else if (url.includes(`/queues/${ENKRYPT_DEAD_LETTER_ID}/metrics`)) category = 'enkrypt';
-        else if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) category = 'session';
+        else if (url.includes(`/queues/${SESSION_QUEUE_ID}/metrics`)) category = 'session';
         if (category && !categories.has(category)) {
           categories.add(category);
           if (categories.size === 5) allStarted.resolve();

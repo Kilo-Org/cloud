@@ -67,7 +67,6 @@ const GRANDFATHERED_PENDING_WEB_API_ROUTES: Readonly<Record<string, true>> = {
 };
 
 const GRANDFATHERED_PENDING_WORKER_GROUPS: Readonly<Record<string, true>> = {
-  'cloud-agent-next/hosted-workspaces': true,
   'kilo-chat/conversations-and-messages': true,
   'notifications/badges': true,
   'session-sync/sessions': true,

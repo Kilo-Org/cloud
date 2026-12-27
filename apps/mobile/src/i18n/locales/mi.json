@@ -4974,7 +4974,8 @@
       "unassignedMember": "Kāore i tohua",
       "page": "Whārangi {{page}} · Tae atu ki te 100 rārangi",
       "previous": "Tōmua",
-      "next": "Panuku"
+      "next": "Panuku",
+      "selectOneOrg": "Kōwhiria tētahi whakahaere kia tirohia ai ōna utu rorohiko."
     },
     "filters": {
       "title": "Tātari whakamahinga",
@@ -5013,6 +5014,15 @@
       "csvCost": "Utu (USD)",
       "rowSummary": "{{requests}} tono · {{tokens}}",
       "emptyTitle": "Kāore he raraunga whakamahinga"
+    },
+    "scope": {
+      "title": "Whānuitanga",
+      "allUsage": "Whakamahinga katoa",
+      "myUsage": "Tāku whakamahinga",
+      "allOrganizations": "Ngā whakahaere katoa",
+      "myUsageNotice": "Kei te tiro koe i Tāku whakamahinga i {{organization}}.",
+      "thisOrganization": "tēnei whakahaere",
+      "viewOrgWide": "Tirohia te whakamahinga puta noa i te whakahaere"
     }
   },
   "integrations": {

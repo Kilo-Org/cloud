@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { rowsToRoutingTable } from '../db';
 import { buildScoreboard } from './build';
-import { summarizeSweep } from './sweep';
+import { caseSplitForId, summarizeSweep } from './sweep';
 import { compareScoreboards } from './compare';
 import { estimateClassifiedMetrics } from './production';
 import {
   LiveScoreboardCandidateRowSchema,
   LiveScoreboardTableRowSchema,
+  OfflineSweepSchema,
   ReplayMetricsSchema,
   ScoreboardRoutingTableSchema,
   ScoreboardSchema,
@@ -18,6 +19,15 @@ import {
 } from './schema';
 
 const now = new Date('2026-01-01T00:00:00.000Z');
+
+function caseIdsWithSplit(prefix: string, split: 'train' | 'heldOut', count: number): string[] {
+  const ids: string[] = [];
+  for (let i = 0; ids.length < count; i++) {
+    const id = `${prefix}-${i}`;
+    if (caseSplitForId(id) === split) ids.push(id);
+  }
+  return ids;
+}
 const table: ScoreboardRoutingTable = {
   version: 'fixture',
   generatedAt: now.toISOString(),
@@ -144,11 +154,15 @@ describe('buildScoreboard', () => {
     'rebuilds learned efforts with noise band $accuracyNoiseBand',
     ({ accuracyNoiseBand, expectedAccuracy }) => {
       const route = 'implementation/code_generation';
+      const caseIds = [
+        ...caseIdsWithSplit('case', 'train', 6),
+        ...caseIdsWithSplit('held-case', 'heldOut', 1),
+      ];
       const pairs: OfflineSweep['pairs'] = ['low', 'high'].map(variant => ({
         model: 'fixture/shared',
         variant,
-        results: Array.from({ length: 7 }, (_, i) => ({
-          caseId: `case-${i}`,
+        results: caseIds.map((caseId, i) => ({
+          caseId,
           rep: 0,
           routeKey: route,
           split: i === 6 ? ('heldOut' as const) : ('train' as const),
@@ -170,9 +184,7 @@ describe('buildScoreboard', () => {
       const result = build({ ...table, minAccuracy: 0.99 }, prod({ [route]: 1 }), null, {
         sweep,
         rebuildFromSweep: true,
-        complexityLabels: Object.fromEntries(
-          Array.from({ length: 7 }, (_, i) => [`case-${i}`, 'high' as const])
-        ),
+        complexityLabels: Object.fromEntries(caseIds.map(caseId => [caseId, 'high' as const])),
         accuracyNoiseBand,
       });
       expect(result.quality.heldOut?.accuracyWeighted).toBe(expectedAccuracy);
@@ -181,19 +193,27 @@ describe('buildScoreboard', () => {
 
   it('learns efforts from train buckets and evaluates mapped per-case held-out results', () => {
     const route = 'implementation/code_generation';
+    const trainIdsByBucket = {
+      low: caseIdsWithSplit('low', 'train', 6),
+      high: caseIdsWithSplit('high', 'train', 6),
+    };
+    const heldOutIdsByBucket = {
+      low: caseIdsWithSplit('held-low', 'heldOut', 1)[0],
+      high: caseIdsWithSplit('held-high', 'heldOut', 1)[0],
+    };
     const labels = Object.fromEntries([
-      ...Array.from({ length: 6 }, (_, i) => [`low-${i}`, 'low'] as const),
-      ...Array.from({ length: 6 }, (_, i) => [`high-${i}`, 'high'] as const),
-      ['held-low', 'low'] as const,
-      ['held-high', 'high'] as const,
+      ...trainIdsByBucket.low.map(caseId => [caseId, 'low'] as const),
+      ...trainIdsByBucket.high.map(caseId => [caseId, 'high'] as const),
+      [heldOutIdsByBucket.low, 'low'] as const,
+      [heldOutIdsByBucket.high, 'high'] as const,
     ]);
     const pairs: OfflineSweep['pairs'] = ['low', 'high'].map(variant => ({
       model: 'fixture/shared',
       variant,
       results: [
-        ...['low', 'high'].flatMap(bucket =>
-          Array.from({ length: 6 }, (_, i) => ({
-            caseId: `${bucket}-${i}`,
+        ...(['low', 'high'] as const).flatMap(bucket =>
+          trainIdsByBucket[bucket].map(caseId => ({
+            caseId,
             rep: 0,
             routeKey: route,
             split: 'train' as const,
@@ -204,8 +224,8 @@ describe('buildScoreboard', () => {
             error: null,
           }))
         ),
-        ...['low', 'high'].map(bucket => ({
-          caseId: `held-${bucket}`,
+        ...(['low', 'high'] as const).map(bucket => ({
+          caseId: heldOutIdsByBucket[bucket],
           rep: 0,
           routeKey: route,
           split: 'heldOut' as const,
@@ -244,6 +264,113 @@ describe('buildScoreboard', () => {
     });
     expect(withoutMapping.quality.heldOut?.accuracyWeighted).toBe(0.5);
   });
+
+  it('derives splits and summaries from raw pairs when stored sweep labels are stale', () => {
+    const route = 'implementation/code_generation';
+    const trainCaseId = caseIdsWithSplit('sweep-train', 'train', 1)[0];
+    const heldOutCaseId = caseIdsWithSplit('sweep-held-out', 'heldOut', 1)[0];
+    const rebuildTable: ScoreboardRoutingTable = {
+      ...table,
+      minAccuracy: 0.5,
+      routes: {
+        [route]: [
+          {
+            model: 'fixture/first',
+            accuracy: 0.5,
+            avgCostUsd: 0.02,
+            p50LatencyMs: 100,
+            meetsThreshold: true,
+          },
+          {
+            model: 'fixture/second',
+            accuracy: 0.5,
+            avgCostUsd: 0.02,
+            p50LatencyMs: 100,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    };
+    const result = (
+      caseId: string,
+      split: 'train' | 'heldOut',
+      score: number
+    ): OfflineSweep['pairs'][number]['results'][number] => ({
+      caseId,
+      rep: 0,
+      routeKey: route,
+      split,
+      score,
+      costUsd: 0.02,
+      graderCostUsd: 0,
+      latencyMs: 100,
+      error: null,
+    });
+    const pairs: OfflineSweep['pairs'] = [
+      {
+        model: 'fixture/first',
+        variant: null,
+        results: [result(trainCaseId, 'heldOut', 1), result(heldOutCaseId, 'train', 0)],
+      },
+      {
+        model: 'fixture/second',
+        variant: null,
+        results: [result(trainCaseId, 'train', 0.5), result(heldOutCaseId, 'heldOut', 1)],
+      },
+    ];
+    const sweep: OfflineSweep = {
+      startedAt: now.toISOString(),
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs,
+      summaries: [
+        {
+          model: 'fixture/first',
+          variant: null,
+          routeKey: route,
+          split: 'train',
+          accuracy: 0.2,
+          cases: 2,
+          avgCostUsd: 0.02,
+          p50LatencyMs: 100,
+        },
+        {
+          model: 'fixture/second',
+          variant: null,
+          routeKey: route,
+          split: 'train',
+          accuracy: 1,
+          cases: 2,
+          avgCostUsd: 0.02,
+          p50LatencyMs: 100,
+        },
+        {
+          model: 'fixture/first',
+          variant: null,
+          routeKey: route,
+          split: 'heldOut',
+          accuracy: 0.25,
+          cases: 4,
+          avgCostUsd: 0.02,
+          p50LatencyMs: 100,
+        },
+      ],
+    };
+    const parsed = OfflineSweepSchema.parse(JSON.parse(JSON.stringify(sweep)));
+    expect(parsed.pairs.map(pair => pair.results.map(row => row.split))).toEqual([
+      ['train', 'heldOut'],
+      ['train', 'heldOut'],
+    ]);
+    expect(parsed.summaries).toEqual(summarizeSweep(parsed.pairs));
+    const built = build(rebuildTable, prod({ [route]: 1 }), null, {
+      sweep,
+      rebuildFromSweep: true,
+    });
+    expect(built.quality.benchmarkAccuracyWeighted).toBe(1);
+    expect(built.quality.heldOut?.accuracyWeighted).toBe(0);
+  });
+
   it('weights first candidates over shared routes and excludes routes missing from the mix', () => {
     const result = build(
       table,

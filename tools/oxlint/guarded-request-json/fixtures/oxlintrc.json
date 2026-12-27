@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "guarded-request-json", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "guarded-request-json/require-guarded-request-json": "error"
+  }
+}

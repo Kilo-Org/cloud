@@ -151,6 +151,10 @@ function platformIntegration(overrides: Partial<PlatformIntegration> = {}): Plat
   } as PlatformIntegration;
 }
 
+afterEach(async () => {
+  await Promise.allSettled(afterTasks);
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   afterTasks.length = 0;
@@ -530,6 +534,7 @@ describe('handlePullRequest', () => {
     );
 
     expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
     expect(mockUpdateCheckRun).toHaveBeenCalledWith(
       '98765',
       'acme',
@@ -565,8 +570,51 @@ describe('handlePullRequest', () => {
     const response = await handling;
 
     expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
     expect(mockCreateCheckRun.mock.calls[0][8]).toBe(mockAddReactionToPR.mock.calls[0][8]);
     expect(mockUpdateCheckRunId).toHaveBeenCalledWith('review-1', 98765);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 202 before deferred check creation and eyes reaction settle, and dispatches only after check ID persistence', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    const checkRun = Promise.withResolvers<number>();
+    const reaction = Promise.withResolvers<void>();
+    const persistence = Promise.withResolvers<void>();
+    const persistenceStarted = Promise.withResolvers<void>();
+    mockCreateCheckRun.mockReturnValueOnce(checkRun.promise);
+    mockAddReactionToPR.mockReturnValueOnce(reaction.promise);
+    mockUpdateCheckRunId.mockImplementationOnce(() => {
+      persistenceStarted.resolve();
+      return persistence.promise;
+    });
+
+    const response = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ message: 'Code review queued', reviewId: 'review-1' });
+    expect(mockRunAfterResponse).toHaveBeenCalledTimes(1);
+    expect(mockRunAfterResponse.mock.invocationCallOrder[0]).toBeLessThan(
+      mockCreateCheckRun.mock.invocationCallOrder[0]
+    );
+    expect(mockCreateCheckRun).toHaveBeenCalledTimes(1);
+    expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+    expect(mockUpdateCheckRunId).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+
+    checkRun.resolve(98765);
+    await persistenceStarted.promise;
+    expect(mockUpdateCheckRunId).toHaveBeenCalledWith('review-1', 98765);
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+
+    reaction.resolve();
+    persistence.resolve();
+    await Promise.all(afterTasks);
+
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
   });
 
@@ -581,14 +629,15 @@ describe('handlePullRequest', () => {
     });
 
     const handling = handlePullRequest(pullRequestPayload(), platformIntegration());
+    const response = await handling;
+    expect(response.status).toBe(202);
     await persistenceStarted.promise;
 
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
 
     persistence.resolve();
-    const response = await handling;
+    await Promise.all(afterTasks);
 
-    expect(response.status).toBe(202);
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
   });
 
@@ -600,11 +649,15 @@ describe('handlePullRequest', () => {
       notDispatched: number;
       activeCount: number;
     }>();
+    const dispatchStarted = Promise.withResolvers<void>();
     let dispatchSettled = false;
     void dispatch.promise.then(() => {
       dispatchSettled = true;
     });
-    mockTryDispatchPendingReviews.mockReturnValueOnce(dispatch.promise);
+    mockTryDispatchPendingReviews.mockImplementationOnce(() => {
+      dispatchStarted.resolve();
+      return dispatch.promise;
+    });
 
     const response = await handlePullRequest(
       pullRequestPayload(),
@@ -612,9 +665,12 @@ describe('handlePullRequest', () => {
     );
 
     expect(response.status).toBe(202);
-    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
     expect(mockRunAfterResponse).toHaveBeenCalledTimes(1);
     expect(afterTasks).toHaveLength(1);
+    expect(dispatchSettled).toBe(false);
+
+    await dispatchStarted.promise;
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
     expect(dispatchSettled).toBe(false);
 
     dispatch.resolve({ dispatched: 0, notDispatched: 1, activeCount: 0 });
@@ -675,6 +731,7 @@ describe('handlePullRequest', () => {
     const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
 
     expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
     effectSucceeded();
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
   });
@@ -689,6 +746,7 @@ describe('handlePullRequest', () => {
     );
 
     expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
     const scope = mockCreateGitHubInstallationClientScope.mock.results[0].value;
     expect(mockCreateCheckRun).not.toHaveBeenCalled();
     expect(mockAddReactionToPR).toHaveBeenCalledWith(
@@ -722,6 +780,7 @@ describe('handlePullRequest', () => {
 
     expect(first.status).toBe(202);
     expect(second.status).toBe(202);
+    await Promise.all(afterTasks);
     expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(2);
     const firstScope = mockCreateCheckRun.mock.calls[0][8];
     const secondScope = mockCreateCheckRun.mock.calls[1][8];
@@ -1324,6 +1383,7 @@ describe('handlePullRequest', () => {
         triggerSource: 'webhook',
       })
     );
+    await Promise.all(afterTasks);
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
   });
 

@@ -1,3 +1,4 @@
+import { AUDIT_RELAY_SIGNAL_EVENTS } from '@kilocode/sts-contracts';
 import { ARCHIVE_RETENTION_MS, putImmutableExact, deadLetterKey } from '../../relay/archive';
 import type { ArchiveBucket, ExactWriteStage } from '../../relay/archive';
 
@@ -336,7 +337,10 @@ export async function hold(
   });
   if (result.row !== null) {
     console.log(
-      JSON.stringify({ event: 'audit_relay.dead_letter_backup_held', ...logFields(result.row) })
+      JSON.stringify({
+        event: AUDIT_RELAY_SIGNAL_EVENTS.deadLetterBackupHeld,
+        ...logFields(result.row),
+      })
     );
   }
   return result.outcome;

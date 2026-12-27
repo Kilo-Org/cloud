@@ -5068,7 +5068,8 @@
       "unassignedMember": "Non assegnato",
       "page": "Pagina {{page}} · Fino a 100 righe",
       "previous": "Precedente",
-      "next": "Successivo"
+      "next": "Successivo",
+      "selectOneOrg": "Seleziona un'organizzazione per esaminarne i costi di calcolo."
     },
     "filters": {
       "title": "Filtra utilizzo",
@@ -5107,6 +5108,15 @@
       "csvCost": "Costo (USD)",
       "rowSummary": "{{requests}} richieste · {{tokens}}",
       "emptyTitle": "Nessun dato di utilizzo"
+    },
+    "scope": {
+      "title": "Ambito",
+      "allUsage": "Tutto l'utilizzo",
+      "myUsage": "Il mio utilizzo",
+      "allOrganizations": "Tutte le organizzazioni",
+      "myUsageNotice": "Stai visualizzando Il mio utilizzo in {{organization}}.",
+      "thisOrganization": "questa organizzazione",
+      "viewOrgWide": "Visualizza l'utilizzo dell'organizzazione"
     }
   },
   "integrations": {

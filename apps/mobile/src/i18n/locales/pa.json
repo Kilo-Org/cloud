@@ -4974,7 +4974,8 @@
       "unassignedMember": "ਅਣ-ਨਿਰਧਾਰਿਤ",
       "page": "ਸਫ਼ਾ {{page}} · ਵੱਧ ਤੋਂ ਵੱਧ 100 ਕਤਾਰਾਂ",
       "previous": "ਪਿਛਲਾ",
-      "next": "ਅੱਗਲਾ"
+      "next": "ਅੱਗਲਾ",
+      "selectOneOrg": "ਇਸ ਦੇ ਕੰਪਿਊਟ ਖਰਚੇ ਦੇਖਣ ਲਈ ਇੱਕ ਸੰਗਠਨ ਚੁਣੋ।"
     },
     "filters": {
       "title": "ਵਰਤੋਂ ਫਿਲਟਰ ਕਰੋ",
@@ -5013,6 +5014,15 @@
       "csvCost": "ਖਰਚਾ (USD)",
       "rowSummary": "{{requests}} ਬੇਨਤੀਆਂ · {{tokens}}",
       "emptyTitle": "ਕੋਈ ਵਰਤੋਂ ਡਾਟਾ ਨਹੀਂ"
+    },
+    "scope": {
+      "title": "ਸਕੋਪ",
+      "allUsage": "ਸਾਰੀ ਵਰਤੋਂ",
+      "myUsage": "ਮੇਰੀ ਵਰਤੋਂ",
+      "allOrganizations": "ਸਾਰੇ ਸੰਗਠਨ",
+      "myUsageNotice": "ਤੁਸੀਂ {{organization}} ਵਿੱਚ ਮੇਰੀ ਵਰਤੋਂ ਦੇਖ ਰਹੇ ਹੋ।",
+      "thisOrganization": "ਇਸ ਸੰਗਠਨ",
+      "viewOrgWide": "ਸੰਗਠਨ-ਵਿਆਪੀ ਵਰਤੋਂ ਦੇਖੋ"
     }
   },
   "integrations": {

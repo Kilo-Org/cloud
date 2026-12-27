@@ -5,6 +5,8 @@ import { computeSignalFingerprint } from '@kilocode/app-shared/observability';
 import {
   actorLoopApl,
   keySightingApl,
+  readRefusals,
+  refusalApl,
   releaseDeltaApl,
   requestPrelude,
   routeFailureApl,
@@ -32,12 +34,18 @@ import {
 import {
   classifyNoise,
   expandTrpcBatch,
+  FAILURE_STATUS_MIN,
   filterSignalRows,
   isFailureStatus,
+  isNotFoundOrMethodNotAllowed,
   isSuccessStatus,
+  MIXED_TRPC_BATCH_STATUS,
   normalizeRoute,
+  NOT_FOUND_OR_METHOD_NOT_ALLOWED_STATUSES,
   servedKey,
   SignalEventRowSchema,
+  SUCCESS_STATUS_MAX_EXCLUSIVE,
+  SUCCESS_STATUS_MIN,
   type SignalEventRow,
 } from './noise-filters';
 import { createClosedEpisode } from './episode-machine';
@@ -1039,6 +1047,82 @@ describe('aggregate evaluators', () => {
     expect(isSuccessStatus(207)).toBe(false);
     expect(isFailureStatus(207)).toBe(false);
     expect(isSuccessStatus(200)).toBe(true);
+  });
+
+  it('derives telemetry status predicates from the shared row bounds', async () => {
+    const window = { startMs: 0, endMs: 60_000 };
+    const ignored = NOT_FOUND_OR_METHOD_NOT_ALLOWED_STATUSES.map(
+      status => `status != ${status}`
+    ).join(' and ');
+    const success = `status >= ${SUCCESS_STATUS_MIN} and status < ${SUCCESS_STATUS_MAX_EXCLUSIVE} and status != ${MIXED_TRPC_BATCH_STATUS}`;
+    const failure = `status >= ${FAILURE_STATUS_MIN}`;
+    const okCount = `countif(status < ${SUCCESS_STATUS_MAX_EXCLUSIVE})`;
+    const releaseApl = releaseDeltaApl({
+      window,
+      project: 'kilocode-app',
+      deploymentIds: ['dpl_a'],
+    });
+
+    expect(requestPrelude(0, 60_000)).toContain(ignored);
+    expect(routeFailureApl(window)).toContain(`| where (${success}) or ${failure}`);
+    expect(routeFailureApl(window)).toContain(
+      `okCount = ${okCount}, failCount = countif(${failure}), failingActors = dcountif(actorId, ${failure} and isnotempty(actorId))`
+    );
+    expect(actorLoopApl(window)).toContain(`okCount = ${okCount}, failCount = countif(${failure})`);
+    expect(releaseApl).toContain(`| where (${success}) or ${failure}`);
+    expect(releaseApl).toContain(
+      `okCount = ${okCount}, failCount = countif(${failure}), distinctActors = dcountif(actorId, ${failure} and isnotempty(actorId))`
+    );
+    expect(keySightingApl(window)).toContain(`okCount = ${okCount}`);
+    expect(refusalApl(window)).toContain(`| where ${failure}`);
+
+    let rowSchema: { safeParse: (value: unknown) => { success: boolean } } | undefined;
+    await readRefusals(async query => {
+      rowSchema = query.rowSchema;
+      return { status: 'ok', rows: [] };
+    }, window);
+    const refusalRow = {
+      project: 'kilocode-app',
+      surface: 'api',
+      route: '/api/thing',
+      failCount: 1,
+      distinctActors: 1,
+    };
+    expect(rowSchema?.safeParse({ ...refusalRow, status: FAILURE_STATUS_MIN - 1 }).success).toBe(
+      false
+    );
+    expect(rowSchema?.safeParse({ ...refusalRow, status: FAILURE_STATUS_MIN }).success).toBe(true);
+  });
+
+  it('applies the shared status bounds to row filtering', () => {
+    for (const status of NOT_FOUND_OR_METHOD_NOT_ALLOWED_STATUSES) {
+      expect(isNotFoundOrMethodNotAllowed(status)).toBe(true);
+      expect(classifyNoise(row({ status, route: '/api/thing', method: 'POST' }))).toEqual({
+        noise: true,
+        reason: 'not_found_or_method_not_allowed',
+      });
+    }
+    expect(isNotFoundOrMethodNotAllowed(403)).toBe(false);
+    expect(isSuccessStatus(SUCCESS_STATUS_MIN - 1)).toBe(false);
+    expect(isSuccessStatus(SUCCESS_STATUS_MIN)).toBe(true);
+    expect(isSuccessStatus(MIXED_TRPC_BATCH_STATUS)).toBe(false);
+    expect(isSuccessStatus(SUCCESS_STATUS_MAX_EXCLUSIVE - 1)).toBe(true);
+    expect(isSuccessStatus(SUCCESS_STATUS_MAX_EXCLUSIVE)).toBe(false);
+    expect(isFailureStatus(FAILURE_STATUS_MIN - 1)).toBe(false);
+    expect(isFailureStatus(FAILURE_STATUS_MIN)).toBe(true);
+    const options = { priorServed2xx: new Set<string>() };
+    expect(
+      classifyNoise(
+        row({ status: FAILURE_STATUS_MIN - 1, route: '/api/thing', method: 'POST' }),
+        options
+      )
+    ).toEqual({ noise: false });
+    expect(
+      classifyNoise(
+        row({ status: FAILURE_STATUS_MIN, route: '/api/thing', method: 'POST' }),
+        options
+      )
+    ).toEqual({ noise: true, reason: 'never_served_2xx' });
   });
 
   it('bounds the routes one request can add', () => {

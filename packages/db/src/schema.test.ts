@@ -430,6 +430,97 @@ it('migration 0583 adds retry-safe non-partial platform_access_token_credentials
   });
 });
 
+it('migration 0588 adds retry-safe concurrent deletion queue list and summary indexes', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0588_user_deletion_queue_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_requests_active_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_requests_active_created_id" ON "user_deletion_requests" USING btree ("created_at","id") WHERE "user_deletion_requests"."status" IN (\'pending\', \'in_progress\', \'finalizing\');',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_requests_status_created_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_requests_status_created_id" ON "user_deletion_requests" USING btree ("status","created_at","id");',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_requests_completed_at";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_requests_completed_at" ON "user_deletion_requests" USING btree ("completed_at") WHERE "user_deletion_requests"."status" = \'completed\';',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_steps_attention_request_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_steps_attention_request_id" ON "user_deletion_steps" USING btree ("request_id","step_key") WHERE "user_deletion_steps"."status" IN (\'needs_attention\', \'manual_action_required\') AND "user_deletion_steps"."step_key" <> \'csa_support_db\';',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_user_deletion_steps_rate_limited_request_id";',
+    'CREATE INDEX CONCURRENTLY "IDX_user_deletion_steps_rate_limited_request_id" ON "user_deletion_steps" USING btree ("request_id") WHERE "user_deletion_steps"."step_key" <> \'csa_support_db\' AND ("user_deletion_steps"."rate_limited_since" IS NOT NULL OR ("user_deletion_steps"."status" = \'retry_wait\' AND "user_deletion_steps"."last_error_code" = \'rate_limited\'));',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexesFor = (table: PgTable) => {
+    const entries = getTableConfig(table).indexes.map(
+      index =>
+        [
+          index.config.name,
+          {
+            columns: index.config.columns.map(column => {
+              const name = (column as { name?: unknown }).name;
+              return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+            }),
+            unique: index.config.unique,
+            concurrently: index.config.concurrently,
+            where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+          },
+        ] as const
+    );
+    return new Map(entries);
+  };
+  const requestIndexes = indexesFor(schema.user_deletion_requests);
+  const stepIndexes = indexesFor(schema.user_deletion_steps);
+  expect(requestIndexes.get('IDX_user_deletion_requests_active_created_id')).toEqual({
+    columns: ['created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_requests"."status" IN ('pending', 'in_progress', 'finalizing')`,
+  });
+  expect(requestIndexes.get('IDX_user_deletion_requests_status_created_id')).toEqual({
+    columns: ['status', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: null,
+  });
+  expect(requestIndexes.get('IDX_user_deletion_requests_completed_at')).toEqual({
+    columns: ['completed_at'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_requests"."status" = 'completed'`,
+  });
+  expect(stepIndexes.get('IDX_user_deletion_steps_attention_request_id')).toEqual({
+    columns: ['request_id', 'step_key'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_steps"."status" IN ('needs_attention', 'manual_action_required') AND "user_deletion_steps"."step_key" <> 'csa_support_db'`,
+  });
+  expect(stepIndexes.get('IDX_user_deletion_steps_rate_limited_request_id')).toEqual({
+    columns: ['request_id'],
+    unique: false,
+    concurrently: true,
+    where: `"user_deletion_steps"."step_key" <> 'csa_support_db' AND ("user_deletion_steps"."rate_limited_since" IS NOT NULL OR ("user_deletion_steps"."status" = 'retry_wait' AND "user_deletion_steps"."last_error_code" = 'rate_limited'))`,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0588_user_deletion_queue_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(588);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

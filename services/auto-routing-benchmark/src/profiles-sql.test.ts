@@ -985,6 +985,69 @@ describe('profile pair and current-engine reads (migrated SQLite)', () => {
     expectPairQueries(captured, [4, 1]);
   });
 
+  it('lookupProfileStatuses reports a permanent sibling at another repetition count without inserting pending', async () => {
+    insertProfile({
+      model: 'lookup/permanent',
+      variant: 'high',
+      status: 'unavailable',
+      repetitions: current.repetitions + 1,
+      failureReason: 'Six proven runs failed.',
+      failureClass: 'provider_unavailable',
+      failureAttempts: 6,
+    });
+    insertProfile({ model: 'lookup/shadowed', variant: 'high', status: 'ready' });
+    insertProfile({
+      model: 'lookup/shadowed',
+      variant: 'high',
+      status: 'unavailable',
+      repetitions: current.repetitions + 1,
+      failureReason: 'Permanent verdict.',
+      failureClass: 'catalog_absent',
+      failureAttempts: 1,
+    });
+    const captured: CapturedQuery[] = [];
+    let roundTrips = 0;
+    const db = recordingD1(sqlite, captured, () => {
+      roundTrips += 1;
+    });
+
+    const result = await lookupProfileStatuses(db, config, {
+      pairs: [
+        { model: 'lookup/permanent', variant: 'high' },
+        { model: 'lookup/shadowed', variant: 'high' },
+      ],
+      now,
+    });
+
+    expect(result.statuses.map(status => [status.entry.model, status.status])).toEqual([
+      ['lookup/permanent', 'failed'],
+      ['lookup/shadowed', 'failed'],
+    ]);
+    expect(result.statuses[0]).toMatchObject({
+      failureReason: 'Six proven runs failed.',
+      failure: { kind: 'permanent', failureClass: 'provider_unavailable' },
+    });
+    expect(result.statuses[1]).toMatchObject({
+      failureReason: 'Permanent verdict.',
+      failure: { kind: 'permanent', failureClass: 'catalog_absent' },
+    });
+    expect(roundTrips).toBe(1);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM benchmark_profiles WHERE model = 'lookup/permanent' AND repetitions = ?"
+        )
+        .get(current.repetitions)
+    ).toEqual({ n: 0 });
+    expect(
+      sqlite
+        .prepare(
+          "SELECT status FROM benchmark_profiles WHERE model = 'lookup/shadowed' AND repetitions = ?"
+        )
+        .get(current.repetitions)
+    ).toEqual({ status: 'ready' });
+  });
+
   it('registerProfiles keeps permanent siblings, free stale history, and charged new pairs', async () => {
     insertProfile({
       model: 'reg/permanent',

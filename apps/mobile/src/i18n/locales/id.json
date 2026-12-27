@@ -4890,7 +4890,8 @@
       "unassignedMember": "Belum ditetapkan",
       "page": "Halaman {{page}} · Hingga 100 baris",
       "previous": "Sebelumnya",
-      "next": "Berikutnya"
+      "next": "Berikutnya",
+      "selectOneOrg": "Pilih satu organisasi untuk memeriksa biaya komputasinya."
     },
     "filters": {
       "title": "Filter penggunaan",
@@ -4929,6 +4930,15 @@
       "csvCost": "Biaya (USD)",
       "rowSummary": "{{requests}} permintaan · {{tokens}}",
       "emptyTitle": "Tidak ada data penggunaan"
+    },
+    "scope": {
+      "title": "Cakupan",
+      "allUsage": "Semua Penggunaan",
+      "myUsage": "Penggunaan Saya",
+      "allOrganizations": "Semua Organisasi",
+      "myUsageNotice": "Anda melihat Penggunaan Saya di {{organization}}.",
+      "thisOrganization": "organisasi ini",
+      "viewOrgWide": "Lihat penggunaan seluruh organisasi"
     }
   },
   "integrations": {

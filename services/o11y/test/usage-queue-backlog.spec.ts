@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateAlerts } from '../src/alerting/evaluate';
-import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
+import { MONITORED_QUEUE_NAME } from '../src/alerting/queue-backlog';
 import { DEAD_LETTER_QUEUE_NAME, DEAD_LETTER_QUEUE_NAMES } from '../src/alerting/dead-letter-queue';
 import { stsBundle } from './sts-bundle-fixture';
 
 const NAME = 'usage-ingest-processing-eu';
 const ID = 'a'.repeat(32);
+const SESSION_ID = 'b'.repeat(32);
 const DLQ_ID = 'd'.repeat(32);
 const DLQ_IDS = new Map(
   DEAD_LETTER_QUEUE_NAMES.map((name, index) => [
@@ -41,6 +42,7 @@ function harness() {
         if (failure === 'schema') return Response.json({ success: true, result: [] });
         const page = new URL(url).searchParams.get('page');
         const queue = { queue_name: NAME, queue_id: failure === 'id' ? '../bad' : ID };
+        const sessionQueue = { queue_name: MONITORED_QUEUE_NAME, queue_id: SESSION_ID };
         const dlqQueues = [...DLQ_IDS.entries()].map(([queue_name, queue_id]) => ({
           queue_name,
           queue_id,
@@ -50,8 +52,8 @@ function harness() {
           result:
             page === '1'
               ? failure === 'missing'
-                ? dlqQueues
-                : [{ queue_name: `${NAME}-other`, queue_id: ID }, ...dlqQueues]
+                ? [sessionQueue, ...dlqQueues]
+                : [{ queue_name: `${NAME}-other`, queue_id: ID }, sessionQueue, ...dlqQueues]
               : failure === 'missing'
                 ? []
                 : failure === 'ambiguous'
@@ -68,7 +70,7 @@ function harness() {
         if (failure === 'metrics-schema') return Response.json({ success: true, result: {} });
         return metrics(count);
       }
-      if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) return metrics(50000);
+      if (url.includes(`/queues/${SESSION_ID}/metrics`)) return metrics(50000);
       if (url.includes(`/queues/${DLQ_ID}/metrics`)) return metrics(1);
       const dlqMetrics = /\/queues\/([a-f0-9]{32})\/metrics$/.exec(url);
       if (dlqMetrics && [...DLQ_IDS.values()].includes(dlqMetrics[1])) return metrics(0);
@@ -152,7 +154,7 @@ describe('scheduled main usage queue backlog alert', () => {
     expect(h.calls.filter(url => url.includes('/queues?per_page=100&page=1'))).toHaveLength(8);
     expect(h.calls.some(url => url.includes('/queues?name='))).toBe(false);
     expect(h.store.has(KEY)).toBe(true);
-    expect(h.store.has(`o11y:queue_backlog:${MONITORED_QUEUE_ID}`)).toBe(true);
+    expect(h.store.has(`o11y:queue_backlog:${SESSION_ID}`)).toBe(true);
     expect(h.sent.some(item => item.body.includes('Dead-Letter Queue Alert'))).toBe(true);
   });
 
@@ -240,14 +242,17 @@ describe('scheduled main usage queue backlog alert', () => {
     ].includes(failure);
     const message = await h.tick(50000, failure);
     expect(message).toContain('usage_queue_backlog evaluation');
-    if (sharedInventoryFailure) expect(message).toContain('dead_letter_queue evaluation');
+    if (sharedInventoryFailure) {
+      expect(message).toContain('queue_backlog evaluation');
+      expect(message).toContain('dead_letter_queue evaluation');
+    }
     expect(h.calls.filter(url => url.includes('/queues?per_page=100&page=1'))).toHaveLength(1);
     if (sharedInventoryFailure)
       expect(h.calls.filter(url => url.includes('/queues?per_page=100&'))).toHaveLength(1);
     expect(h.calls.some(url => url.includes('/queues?name='))).toBe(false);
     expect(h.store.has(KEY)).toBe(false);
     expect(h.usage()).toHaveLength(0);
-    expect(h.store.has(`o11y:queue_backlog:${MONITORED_QUEUE_ID}`)).toBe(true);
+    expect(h.store.has(`o11y:queue_backlog:${SESSION_ID}`)).toBe(!sharedInventoryFailure);
     expect(h.sent.some(item => item.body.includes('Dead-Letter Queue Alert'))).toBe(
       !sharedInventoryFailure
     );

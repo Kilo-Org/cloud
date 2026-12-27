@@ -182,3 +182,54 @@ export async function relayAudit<Row = AuditEvent>(input: {
   }
   return sent;
 }
+
+/** Wire names of the relay's terminal and custody signal log events. */
+export const AUDIT_RELAY_SIGNAL_EVENTS = {
+  deadLetterAxiomOwed: 'audit_relay.dead_letter_axiom_owed',
+  sequenceHole: 'audit_relay.sequence_hole',
+  holeCheckFailed: 'audit_relay.hole_check_failed',
+  batchDeliveryLost: 'audit_relay.batch_delivery_lost',
+  deadLetterArchived: 'audit_relay.dead_letter_archived',
+  deadLetterBackupHeld: 'audit_relay.dead_letter_backup_held',
+  custodyRegisterFailed: 'audit_relay.custody_register_failed',
+} as const;
+
+/** Signal events queried across the full audit evidence window, in wire order. */
+export const AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS = [
+  AUDIT_RELAY_SIGNAL_EVENTS.deadLetterAxiomOwed,
+  AUDIT_RELAY_SIGNAL_EVENTS.sequenceHole,
+  AUDIT_RELAY_SIGNAL_EVENTS.holeCheckFailed,
+  AUDIT_RELAY_SIGNAL_EVENTS.batchDeliveryLost,
+  AUDIT_RELAY_SIGNAL_EVENTS.deadLetterArchived,
+  AUDIT_RELAY_SIGNAL_EVENTS.deadLetterBackupHeld,
+] as const;
+
+/** Every signal event the delete gate inspects, terminal events first. */
+export const AUDIT_RELAY_ALL_SIGNAL_EVENTS = [
+  ...AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
+  AUDIT_RELAY_SIGNAL_EVENTS.custodyRegisterFailed,
+] as const;
+
+/** Wire event name of the relay's hourly hole-sweep log line. */
+export const AUDIT_RELAY_HOLE_SWEEP_EVENT = 'audit_relay.hole_sweep';
+
+/** Wire keys of the relay's hourly hole-sweep log line. */
+export const AUDIT_RELAY_HOLE_SWEEP_FIELDS = {
+  failures: 'failures',
+  hotCopyParked: 'hot_copy_parked',
+  deadLetterAxiomOwed: 'dead_letter_axiom_owed',
+  directAxiomPending: 'direct_axiom_pending',
+  incompleteScans: 'incomplete_scans',
+  sequenceHoles: 'sequence_holes',
+  stsBundleStreams: 'sts_bundle_streams',
+} as const;
+
+/** Hole-sweep fields the delete gate requires to be zero, in wire order. */
+export const AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS = [
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS.failures,
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS.hotCopyParked,
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS.deadLetterAxiomOwed,
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS.directAxiomPending,
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS.incompleteScans,
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS.sequenceHoles,
+] as const;

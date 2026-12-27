@@ -16,6 +16,7 @@ import {
 import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
 import {
+  CONTAINER_DELIVERY_WINDOW_MS,
   CONTAINER_NOT_REACHED_PREFIX,
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
@@ -56,10 +57,9 @@ const IDLE_STOP_TOKEN_STORAGE_KEY = 'post-run-idle-stop-token';
 const CONTROL_TOKEN_STORAGE_KEY = 'container-control-token';
 const CONTAINER_SCOPE_STORAGE_KEY = 'container-isolation-scope';
 const UNSCOPED_CONTAINER_SCOPE = 'unscoped';
-// Matches the worker's delivery window and bounds a background result delivery that is still
-// retrying after `/run` answered. Work that started before a caller disappeared can also run
-// for the CLI timeout plus that delivery window, so its recycle guard lasts at least that long.
-const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
+// The shared delivery window bounds a background result delivery that is still retrying
+// after `/run` answered. Work that started before a caller disappeared can also run for the
+// CLI timeout plus that delivery window, so its recycle guard lasts at least that long.
 const CONTAINER_ABORTED_WORK_WINDOW_MS = DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS;
 const CONTAINER_WORK_UNTIL_STORAGE_KEY = 'container-work-until';
 const PERSISTED_WORK_DEADLINE_ID = 0;
@@ -154,7 +154,7 @@ export class BenchRunnerContainer extends Container<Env> {
   defaultPort = 3000;
   // Only requests into the container renew this timer; the container's own result posts do
   // not. It covers the CLI timeout plus the whole result-delivery schedule in server.mjs.
-  sleepAfter = '10m';
+  sleepAfter = `${(DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`;
   // The CLI resolves every gateway endpoint from KILO_API_URL. Production
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.

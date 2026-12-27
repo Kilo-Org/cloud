@@ -8,11 +8,7 @@ import {
   type KiloUserPepperResult,
   verifyKiloBearerAgainstCurrentPepper,
 } from '@kilocode/worker-utils/kilo-token-auth';
-import {
-  stsFeedAuthFromEnv,
-  type UtsFeedBinding,
-  type UtsUserGate,
-} from '@kilocode/worker-uts-auth';
+import { type UtsFeedBinding, type UtsUserGate } from '@kilocode/worker-uts-auth';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -25,7 +21,7 @@ import {
   type GuardRoute,
   type SecretRefusal,
 } from './secrets';
-import { eventServiceUserGate, type UtsSession } from './uts-session';
+import { eventServiceFeedEnv, eventServiceUserGate, type UtsSession } from './uts-session';
 
 export { eventServiceUserGate };
 
@@ -233,15 +229,8 @@ export async function authenticateBearer(
   const gate = options.gate ?? eventServiceUserGate;
   const { ctx } = options;
   options.onStage?.('bearer_gate');
-  const decision = await gate.decide(
-    token,
-    {
-      environment: env.WORKER_ENV,
-      feed: env.UTS_FEED,
-      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'event-service'),
-    },
-    'connectTicket',
-    promise => ctx?.waitUntil(promise)
+  const decision = await gate.decide(token, eventServiceFeedEnv(env), 'connectTicket', promise =>
+    ctx?.waitUntil(promise)
   );
   if (decision.kind === 'refused') return { outcome: 'refused', response: decision.response };
   if (decision.kind === 'legacy') {

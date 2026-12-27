@@ -4974,7 +4974,8 @@
       "unassignedMember": "Nincs hozzárendelve",
       "page": "{{page}}. oldal · Legfeljebb 100 sor",
       "previous": "Előző",
-      "next": "Következő"
+      "next": "Következő",
+      "selectOneOrg": "Válassz egy szervezetet a számítási költségeinek megtekintéséhez."
     },
     "filters": {
       "title": "Használat szűrése",
@@ -5013,6 +5014,15 @@
       "csvCost": "Költség (USD)",
       "rowSummary": "{{requests}} kérés · {{tokens}}",
       "emptyTitle": "Nincs használati adat"
+    },
+    "scope": {
+      "title": "Hatókör",
+      "allUsage": "Minden használat",
+      "myUsage": "Saját használat",
+      "allOrganizations": "Minden szervezet",
+      "myUsageNotice": "A(z) {{organization}} szervezetben a saját használatodat látod.",
+      "thisOrganization": "ez a szervezet",
+      "viewOrgWide": "Szervezeti szintű használat megtekintése"
     }
   },
   "integrations": {

@@ -77,7 +77,7 @@ export const WEB_CALL_TIMEOUT_MS =
  * The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. The
  * canary presents its own STS bearer, so the destination is pinned before the token is minted.
  */
-const WEB_CANARY_PATH = '/api/internal/sts-canary';
+export const WEB_CANARY_PATH = '/api/internal/sts-canary';
 
 /**
  * `WEB_STS_CANARY_URL` when it is exactly the Web canary route of this environment, or an explicit

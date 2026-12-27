@@ -538,7 +538,7 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
     expect(scoped.map(intent => intent.case_id)).toEqual(['new-case']);
   });
 
-  it('scopes the permanent veto to the exact router, engine and repetition count', async () => {
+  it('scopes the permanent veto to the exact router, engine and pair across repetitions', async () => {
     const profile = (engine: string, router: string, repetitions: number, status: string) =>
       sqlite
         .prepare(
@@ -563,7 +563,7 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
     expect(await permanentFailureVetoes(db, key, { router: 'efficient', repetitions: 3 })).toBe(
       true
     );
-    // A different router, engine or repetition count is a different measurement: permitted.
+    // A different router or engine is a different measurement: permitted.
     expect(await permanentFailureVetoes(db, key, { router: 'frontier', repetitions: 3 })).toBe(
       false
     );
@@ -574,8 +574,10 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
         { router: 'efficient', repetitions: 3 }
       )
     ).toBe(false);
+    // The same pair at another repetition count is still permanently failed, even with a
+    // current ready row.
     expect(await permanentFailureVetoes(db, key, { router: 'efficient', repetitions: 1 })).toBe(
-      false
+      true
     );
   });
 });

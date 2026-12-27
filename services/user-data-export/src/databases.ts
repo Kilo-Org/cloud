@@ -6,9 +6,12 @@ import {
 } from '@kilocode/db/user-data-export-file';
 import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
   USER_DATA_EXPORT_LEASED_STATUS_SQL,
   USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
   USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
+  userDataExportObjectKey,
   type UserDataExportStatus,
 } from '@kilocode/worker-uts-auth';
 import { sql, type SQL } from 'drizzle-orm';
@@ -40,6 +43,11 @@ function liveOutboxClaim(claim: OutboxClaim) {
     AND outbox.sent_at IS NULL AND outbox.available_at > clock_timestamp()`;
 }
 
+const archiveObjectKeyPrefixSql = sql.raw(
+  `'${USER_DATA_EXPORT_OBJECT_KEY_PREFIX.replaceAll("'", "''")}'`
+);
+const archiveFilenameSql = sql.raw(`'${USER_DATA_EXPORT_ARCHIVE_FILENAME.replaceAll("'", "''")}'`);
+
 /**
  * Fails exports and queues their archive keys for deletion in one statement.
  *
@@ -51,7 +59,7 @@ function failAndScheduleObjectDeletion(failExports: SQL): SQL {
   return sql`
     WITH failed AS (${failExports} RETURNING id)
     INSERT INTO user_data_export_object_deletions (object_key, available_at)
-    SELECT 'exports/' || failed.id::text || '/kilo-data-export.jsonl.gz', now()
+    SELECT ${archiveObjectKeyPrefixSql} || failed.id::text || '/' || ${archiveFilenameSql}, now()
     FROM failed
     ON CONFLICT (object_key) DO UPDATE
     SET available_at = LEAST(user_data_export_object_deletions.available_at, now()),
@@ -154,7 +162,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           SELECT EXISTS (SELECT 1 FROM user_data_exports WHERE id = ${input.exportId}) AS export_exists
         ), cleanup AS (
           INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id)
-          SELECT ${`exports/${input.exportId}/kilo-data-export.jsonl.gz`}, ${input.multipartUploadId}
+          SELECT ${userDataExportObjectKey(input.exportId)}, ${input.multipartUploadId}
           WHERE NOT EXISTS (SELECT 1 FROM attached)
             AND NOT (SELECT export_exists FROM existing)
           ON CONFLICT (object_key) DO UPDATE

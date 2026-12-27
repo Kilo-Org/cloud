@@ -1,4 +1,5 @@
 import { and, eq, lt, sql } from 'drizzle-orm';
+import { PLAY_INTEGRITY_DAILY_DECODE_BUDGETS } from '@kilocode/uts-contracts';
 import { auditClientId } from '../audit/write';
 import { statementFailure, type UtsDb } from '../db/client';
 import {
@@ -27,11 +28,6 @@ const ACCOUNT_PLAY_DECODES_PER_DAY = 5;
  * needed. It bounds how fast one network can drain the project budget across many accounts.
  */
 const NETWORK_PLAY_DECODES_PER_DAY = 20;
-/**
- * The Play Integrity decodes every code exchange together may spend on one Pacific day: half of
- * Google's default 10,000, beside the email start's own 5,000 (`email_start_play_decode_budget`).
- */
-const EXCHANGE_PLAY_DECODES_PER_DAY = 5000;
 /** The day Google's Play Integrity quota resets on, as the `play_decode_budget_guard` trigger reads it. */
 const pacificDay = sql<string>`(now() at time zone 'America/Los_Angeles')::date`;
 
@@ -446,7 +442,7 @@ export async function reservePlayDecode(
     const { rows } = await tx.execute(sql`
       WITH wanted(tier, scope, key, cap) AS (
         VALUES
-          (0, 'project'::text, 'exchange'::text, ${EXCHANGE_PLAY_DECODES_PER_DAY}::int),
+          (0, 'project'::text, 'exchange'::text, ${PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.utsExchange}::int),
           (1, 'account'::text, ${accountId}::text, ${ACCOUNT_PLAY_DECODES_PER_DAY}::int),
           (1, 'account'::text, ${networkKey}, ${NETWORK_PLAY_DECODES_PER_DAY}::int)
       ),

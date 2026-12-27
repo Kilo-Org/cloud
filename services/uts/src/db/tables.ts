@@ -62,7 +62,7 @@ import {
   EMAIL_CODE_MAX_ATTEMPTS,
   EMAIL_START_MAX_LINKS_PER_HOUR,
   EMAIL_START_MAX_SENDS_PER_HOUR,
-  EMAIL_START_PLAY_DAILY_BUDGET,
+  EMAIL_START_PLAY_DAILY_BUDGET_DB_MAX,
   NETWORK_COUNTER_DB_MAX,
   NETWORK_EMAIL_CODE_MAX_FAILURES,
   NETWORK_EMAIL_START_MAX_STARTS,
@@ -2732,7 +2732,7 @@ export const emailStartPlayDecodeBudget = uts.table(
   () => [
     check(
       'email_start_play_decode_budget_decodes_check',
-      sql`((decodes >= 1) AND (decodes <= ${sql.raw(String(EMAIL_START_PLAY_DAILY_BUDGET))}))`
+      sql`((decodes >= 1) AND (decodes <= ${sql.raw(String(EMAIL_START_PLAY_DAILY_BUDGET_DB_MAX))}))`
     ),
   ]
 );

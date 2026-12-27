@@ -12,6 +12,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and, lt, isNull, gt, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { PLAY_INTEGRITY_DAILY_DECODE_BUDGETS } from '@kilocode/uts-contracts';
 import { isUniqueViolation } from '@/lib/db-errors';
 import {
   appAttestClientDataHash,
@@ -875,7 +876,7 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  * before Google is called and never refunded, whatever the verdict: the cap
  * bounds how much unauthenticated traffic can spend of Google's quota.
  */
-export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
+export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.webAdmission;
 
 /**
  * Per-caller cap on Play Integrity decodes within one 24-hour window (2.5% of

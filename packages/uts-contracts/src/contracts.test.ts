@@ -11,6 +11,7 @@ import {
   ActorSchema as CanonicalActorSchema,
   FEED_HEAD_TYPE as CanonicalFeedHeadType,
   FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
+  FEED_MAX_FETCHED_HEAD_AGE_MS as CanonicalFeedMaxFetchedHeadAgeMs,
   FEED_SHARD_COUNT as CanonicalFeedShardCount,
   NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
@@ -174,10 +175,19 @@ import {
   decodeBase64Url,
   disposeRpcResult,
   encodeBase64Url,
+  FEED_DEADLINE_MARGIN_MS,
+  FEED_HEAD_BACKFILL_WAIT_MS,
+  FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
+  FEED_HEAD_TIMEOUT_MS,
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
+  FEED_OBJECT_TIMEOUT_MS,
+  FEED_READS_CALL_MARGIN_MS,
   FEED_READS_LIST_MAX_LENGTH,
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
@@ -990,6 +1000,7 @@ describe('revocation feed shapes', () => {
 
   it('fix the head type, paths and entrypoint names', () => {
     expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
+    expect(FEED_MAX_FETCHED_HEAD_AGE_MS).toBe(30_000);
     expect(FEED_MAX_FUTURE_MS).toBe(5_000);
     expect(UTS_FEED_HEAD_PATH).toBe('/revocation/head');
     expect(UTS_FEED_LIST_PATH_PREFIX).toBe('/revocation/list/');
@@ -997,6 +1008,22 @@ describe('revocation feed shapes', () => {
     expect(UTS_BOOTSTRAP_PATH).toBe('/revocation/bootstrap');
     expect(UTS_FEED_READER_ENTRYPOINT).toBe('FeedReader');
     expect(UTS_FEED_READS_ENTRYPOINT).toBe('FeedReads');
+  });
+
+  it('share revocation-feed timing budgets and derive dependent deadlines', () => {
+    expect(FEED_OBJECT_TIMEOUT_MS).toBe(1_000);
+    expect(FEED_HEAD_TIMEOUT_MS).toBe(1_400);
+    expect(FEED_READS_CALL_MARGIN_MS).toBe(50);
+    expect(FEED_HEAD_TOTAL_CALL_DEADLINE_MS).toBe(1_350);
+    expect(FEED_HEAD_TOTAL_CALL_DEADLINE_MS).toBe(FEED_HEAD_TIMEOUT_MS - FEED_READS_CALL_MARGIN_MS);
+    expect(FEED_OBJECT_CALL_DEADLINE_MS).toBe(950);
+    expect(FEED_OBJECT_CALL_DEADLINE_MS).toBe(FEED_OBJECT_TIMEOUT_MS - FEED_READS_CALL_MARGIN_MS);
+    expect(FEED_HEAD_BACKFILL_WAIT_MS).toBe(600);
+    expect(FEED_DEADLINE_MARGIN_MS).toBe(100);
+    expect(FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS).toBe(800);
+    expect(FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS).toBe(
+      FEED_HEAD_BACKFILL_WAIT_MS + 2 * FEED_DEADLINE_MARGIN_MS
+    );
   });
 
   it('accept the head payload and list UTS publishes and nothing more', () => {
@@ -3906,6 +3933,7 @@ describe('the canonical UTS verification contract', () => {
     expect(FEED_HEAD_TYPE).toBe(CanonicalFeedHeadType);
     expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
     expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
+    expect(FEED_MAX_FETCHED_HEAD_AGE_MS).toBe(CanonicalFeedMaxFetchedHeadAgeMs);
     expect(signerOfTokenKid).toBe(canonicalSignerOfTokenKid);
   });
 

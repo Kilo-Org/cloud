@@ -24,6 +24,7 @@ import { readCapped } from './read-capped';
 export {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
   FeedListHashSchema,
@@ -91,6 +92,31 @@ export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
  * seconds old) keeps 10 seconds of margin.
  */
 export const UTS_FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
+
+/** A feed object gets this long to answer a list read before the next one is read. */
+export const FEED_OBJECT_TIMEOUT_MS = 1_000;
+
+/** A feed object gets this long to answer a head read. */
+export const FEED_HEAD_TIMEOUT_MS = 1_400;
+
+/** Margin kept below each object timeout so cold preparation cannot overrun the feed Worker. */
+export const FEED_READS_CALL_MARGIN_MS = 50;
+
+/** Total budget for admission, minting the DO RPC bundle, and calling the head object. */
+export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = FEED_HEAD_TIMEOUT_MS - FEED_READS_CALL_MARGIN_MS;
+
+/** Total budget for admission, minting the DO RPC bundle, and calling a list or lists object. */
+export const FEED_OBJECT_CALL_DEADLINE_MS = FEED_OBJECT_TIMEOUT_MS - FEED_READS_CALL_MARGIN_MS;
+
+/** Total time a cold head may spend authorizing and waiting for the startup backfill. */
+export const FEED_HEAD_BACKFILL_WAIT_MS = 600;
+
+/** Headroom ahead of the caller's deadline for startup-backfill waits and outer return. */
+export const FEED_DEADLINE_MARGIN_MS = 100;
+
+/** Minimum time reserved for the head object call and its cold startup backfill wait. */
+export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS =
+  FEED_HEAD_BACKFILL_WAIT_MS + 2 * FEED_DEADLINE_MARGIN_MS;
 
 /**
  * The two ages of a UTS key set in whole seconds, measured at the feed Worker when it answers:

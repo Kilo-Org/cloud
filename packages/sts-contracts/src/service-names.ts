@@ -183,6 +183,9 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
 
+/** A fetched revocation-feed head older than this counts as a failed fetch. */
+export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
+
 /** A base64url SHA-256 digest (43 characters, unpadded), as list and shard hashes are. */
 export const FeedListHashSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 

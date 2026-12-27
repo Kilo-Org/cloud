@@ -1,6 +1,6 @@
 export { getCachedSecret, clearSecretCacheForTest } from './cached-secret.js';
 
-export { withCallScope, stubRetryForDeadline } from './call-scope.js';
+export { withCallScope, stubRetryForDeadline, MIN_STUB_RETRY_TIMEOUT_MS } from './call-scope.js';
 export type { CallScope, StubRetry } from './call-scope.js';
 
 export {

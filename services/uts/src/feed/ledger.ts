@@ -1,4 +1,8 @@
-import { FEED_SHARD_COUNT, FeedListHashSchema } from '@kilocode/uts-contracts';
+import {
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
+  FEED_SHARD_COUNT,
+  FeedListHashSchema,
+} from '@kilocode/uts-contracts';
 import {
   emitList,
   entryKey,
@@ -23,11 +27,11 @@ import { signFeedHead } from './head';
 export const FEED_RECENT_READ_MAX_GAP_MS = 15 * 60 * 1000;
 
 /**
- * A feed object signs heads only while its last good backfill started less than this long ago.
- * A head's `iat` is that backfill's start, so verifiers already refuse a head this old (30 s); this
- * bound only stops an object from signing heads nobody can use.
+ * A feed object signs heads only while its last good backfill started less than the verifier's
+ * head-age limit ago. A head's `iat` is that backfill's floored whole second, so vouching and
+ * signing use the same floored date and never sign a head verifiers already reject.
  */
-export const FEED_BACKFILL_MAX_AGE_MS = 30 * 1000;
+export { FEED_MAX_FETCHED_HEAD_AGE_MS as FEED_BACKFILL_MAX_AGE_MS };
 
 /** A backfill that has not finished after this long no longer blocks the next one. */
 export const FEED_BACKFILL_STALL_MS = 30 * 1000;
@@ -211,14 +215,21 @@ export class FeedLedger {
     return dropped && this.#rebuildList(now, dirty);
   }
 
+  /** The floored whole-second head date of the last good backfill, or null before one. */
+  #issuedAtSeconds(): number | null {
+    return this.#lastGoodBackfillAt === null ? null : Math.floor(this.#lastGoodBackfillAt / 1000);
+  }
+
   /**
-   * Whether this object may sign a head: its last good backfill started under 30 s ago, and it
-   * holds no more entries than the cap (a list it cannot hold whole is never vouched for).
+   * Whether this object may sign a head: its floored head date is under the verifier's 30 s age
+   * limit, and it holds no more entries than the cap (a list it cannot hold whole is never
+   * vouched for).
    */
   vouches(now: number): boolean {
+    const issuedAt = this.#issuedAtSeconds();
     return (
-      this.#lastGoodBackfillAt !== null &&
-      now - this.#lastGoodBackfillAt < FEED_BACKFILL_MAX_AGE_MS &&
+      issuedAt !== null &&
+      now - issuedAt * 1000 < FEED_MAX_FETCHED_HEAD_AGE_MS &&
       this.#entries.size <= FEED_MAX_ENTRIES
     );
   }
@@ -328,8 +339,8 @@ export class FeedLedger {
    * backfill dates a new one (`backfillWantedAt`).
    */
   async head(signer: HeadSigner, now: number): Promise<HeadAnswer> {
-    if (!this.vouches(now) || this.#lastGoodBackfillAt === null) return { status: 'refused' };
-    const issuedAt = Math.floor(this.#lastGoodBackfillAt / 1000);
+    const issuedAt = this.#issuedAtSeconds();
+    if (issuedAt === null || !this.vouches(now)) return { status: 'refused' };
     if (this.#claim === null || this.#claim.issuedAt < issuedAt) {
       this.#claim = { issuedAt, list: this.#list, shards: this.#shards, rev: this.#rev };
     }

@@ -1,4 +1,6 @@
 import {
+  FEED_DEADLINE_MARGIN_MS as HEAD_DEADLINE_MARGIN_MS,
+  FEED_HEAD_BACKFILL_WAIT_MS as HEAD_BACKFILL_WAIT_MS,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
   FeedListHashesSchema,
@@ -73,23 +75,13 @@ export function feedAlarmIntervalMs(binding: IdentityStoreBinding): number {
 export const FEED_BACKFILL_DEADLINE_MS = 10 * 1000;
 const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 
-/**
- * Total time a cold head may spend authorizing and waiting for the backfill started on object
- * load. FeedReads gives a head 1.35 s in total (`FEED_HEAD_TOTAL_CALL_DEADLINE_MS`), including a
- * bundle mint that can take 500 ms, so 600 ms leaves room for cold object load and RPC overhead.
- * A slower backfill leaves the head fail-closed as `unavailable`, logged as
- * `uts_feed.head.startup_wait_timed_out`.
- */
-export const HEAD_BACKFILL_WAIT_MS = 600;
+export { HEAD_BACKFILL_WAIT_MS, HEAD_DEADLINE_MARGIN_MS };
 
 /**
  * Options `FeedReads` forwards to the object's `head`: the public contract plus the absolute
  * caller deadline, whose remaining budget caps the object's startup wait.
  */
 export type FeedObjectHeadOptions = FeedHeadOptions & { deadlineAt?: number };
-
-/** The time to stop waiting for the startup backfill, ahead of the caller's deadline. */
-export const HEAD_DEADLINE_MARGIN_MS = 100;
 
 /**
  * Total time a publish to a restarted object may spend authorizing and waiting for the backfill

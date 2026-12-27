@@ -1,4 +1,8 @@
 import {
+  FEED_DEADLINE_MARGIN_MS,
+  FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   FeedReadsListsSchema,
@@ -12,10 +16,15 @@ import {
   type FeedReadsLists,
   type FeedRpcOperation,
 } from '@kilocode/uts-contracts';
-import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import {
+  MIN_STUB_RETRY_TIMEOUT_MS,
+  stubRetryForDeadline,
+  withCallScope,
+} from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import {
+  KEYS_READ_TIMEOUT_MS,
   UTS_FEED_DO_CLASS,
   doRpcAuthParam,
   doRpcSecretSource,
@@ -27,42 +36,27 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { admitFeedRpcCaller, planFeedRpcAdmission } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
+export {
+  FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
+};
+
 /**
  * Head object call budget ceiling, kept exported for existing callers and tests. It equals
  * `FEED_HEAD_TOTAL_CALL_DEADLINE_MS`, so preparation time is not re-granted as a fresh head call
  * budget.
  */
-export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_350;
+export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = FEED_HEAD_TOTAL_CALL_DEADLINE_MS;
 
 /**
  * Headroom between the head object's deadline and the outer head call deadline for schema
  * parsing, RPC return transit, and result disposal before the outer call scope aborts.
  */
-export const FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS = 100;
-
-/**
- * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept under
- * the feed Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so cold prep cannot overrun it.
- */
-export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
-
-/**
- * Total budget for admission, minting the DO RPC bundle, and calling a list or lists object, kept
- * 50 ms under the feed Worker's 1 s object timeout (`FEED_OBJECT_TIMEOUT_MS`) so cold prep cannot
- * overrun it.
- */
-export const FEED_OBJECT_CALL_DEADLINE_MS = 950;
+export const FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS = FEED_DEADLINE_MARGIN_MS;
 
 /** Upper bound on the DO RPC bundle read a feed call may trigger before its own deadline. */
-export const FEED_DO_RPC_MINT_TIMEOUT_MS = 500;
-
-/**
- * Minimum time reserved for the head object call and its cold startup backfill wait (`UtsFeedDO`'s
- * 600 ms `HEAD_BACKFILL_WAIT_MS` plus its 100 ms deadline margin) plus 100 ms of outer return
- * headroom, covering cross-region transit, cold object load, DO-side auth verification, and RPC
- * overhead before an uncached DO RPC token mint may consume the head budget.
- */
-export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 800;
+export const FEED_DO_RPC_MINT_TIMEOUT_MS = KEYS_READ_TIMEOUT_MS;
 
 /**
  * Minimum time reserved for a list or lists object call and its native retry window
@@ -70,7 +64,8 @@ export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 800;
  * DO-side auth verification, and RPC overhead, before an uncached DO RPC token mint may consume
  * the object budget.
  */
-export const FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS = 600;
+export const FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS =
+  MIN_STUB_RETRY_TIMEOUT_MS + FEED_DEADLINE_MARGIN_MS;
 
 type Refused = { status: 'refused' };
 

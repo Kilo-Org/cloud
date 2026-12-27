@@ -56,7 +56,8 @@ export type PolicySnapshotEntry = {
    *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
    *   followed by `:run<maxPerRun>` when the grant sets it;
    * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
-   *   with each group's id, scope and name sorted by id, then the sorted zone ids, then the sorted
+   *   with `<groups>` as a JSON array of sorted `[id, scope, name]` tuples (sorted by id), then the
+   *   sorted zone ids, then the sorted
    *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
    *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
    *   `scriptTags`, `:allScripts` when it allows all scripts, then

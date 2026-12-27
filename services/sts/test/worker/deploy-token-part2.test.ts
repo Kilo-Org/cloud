@@ -447,7 +447,7 @@ describe('reaper', () => {
       maxActive: 1,
       maxPerHour: 2,
     };
-    const expectedBase = `cloudflare-deploy:x-deploy:3600:1:2:${D1_GROUP}:account:D1 Write+${ROUTES_GROUP}:zone:Routes Write:${MORE_ZONES[0]}+${ZONE_ID}:["o11y","web"]:["example.com/*","example.org/*"]`;
+    const expectedBase = `cloudflare-deploy:x-deploy:3600:1:2:[["${D1_GROUP}","account","D1 Write"],["${ROUTES_GROUP}","zone","Routes Write"]]:${MORE_ZONES[0]}+${ZONE_ID}:["o11y","web"]:["example.com/*","example.org/*"]`;
     const full: CloudflareDeployGrant = {
       ...base,
       maxPerRun: 7,
@@ -551,6 +551,7 @@ describe('reaper', () => {
       ],
     };
     expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
+    expect(deployGrantSnapshotKey(one)).not.toBe(deployGrantSnapshotKey(two));
   });
 
   it('fingerprints compiled coverage by privilege fields only, stably under reordering', () => {
@@ -2805,7 +2806,7 @@ dynamic:${value.grant}
     const grant = index.get('production', 'ci-deploy-x')?.dynamic[0];
     expect(grant).toMatchObject({ grant: 'cloudflare-deploy', ttlSeconds: 3600, zones: [] });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      `cloudflare-deploy:x-deploy:3600:1:2:${D1_GROUP}:account:D1 Write::["x"]:[]`,
+      `cloudflare-deploy:x-deploy:3600:1:2:[["${D1_GROUP}","account","D1 Write"]]::["x"]:[]`,
     ]);
   });
 
@@ -2822,7 +2823,7 @@ dynamic:${value.grant}
       intendedScripts: [],
     });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      `cloudflare-deploy:x-deploy:3600:1:2:${D1_GROUP}:account:D1 Write::[]:[]:run40`,
+      `cloudflare-deploy:x-deploy:3600:1:2:[["${D1_GROUP}","account","D1 Write"]]::[]:[]:run40`,
     ]);
   });
 
@@ -2833,7 +2834,7 @@ dynamic:${value.grant}
     );
     const index = load(policyFile({ grant: mapped }));
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      `cloudflare-deploy:x-deploy:3600:1:2:${D1_GROUP}:account:D1 Write::["x"]:[]:tags:[["x","${SCRIPT_TAG}"]]`,
+      `cloudflare-deploy:x-deploy:3600:1:2:[["${D1_GROUP}","account","D1 Write"]]::["x"]:[]:tags:[["x","${SCRIPT_TAG}"]]`,
     ]);
     expect(() => load(policyFile({ grant: mapped.replace("      x: '", "      y: '") }))).toThrow(
       'which intendedScripts does not list'

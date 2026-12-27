@@ -39,6 +39,7 @@ describe('app-reported-messages-router', () => {
     expect(row).toBeDefined();
     expect(row.report_type).toBe('unparsed');
     expect(row.message).toEqual(message);
+    expect(row.kilo_user_id).toBe(user.id);
 
     await db
       .delete(app_reported_messages)
@@ -100,7 +101,44 @@ describe('app-reported-messages-router', () => {
 
     await expect(report(foreign!.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     const { report_id } = await report(own!.id);
+    const [row] = await db
+      .select({
+        kilo_user_id: app_reported_messages.kilo_user_id,
+        cli_session_id: app_reported_messages.cli_session_id,
+      })
+      .from(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, report_id));
+    expect(row).toEqual({ kilo_user_id: user.id, cli_session_id: own!.id });
     await db.delete(app_reported_messages).where(eq(app_reported_messages.report_id, report_id));
+  });
+
+  it('attributes reports with no session and never echoes message content in the response', async () => {
+    const caller = await createCallerForUser(user.id);
+    const canary = 'CANARY_APP_REPORT_MESSAGE_CONTENT';
+    const result = await caller.appReportedMessages.createReport({
+      report_type: 'unparsed',
+      message: { nested: { text: canary } },
+      cli_session_id: null,
+      mode: null,
+      model: null,
+    });
+
+    expect(JSON.stringify(result)).not.toContain(canary);
+    const [row] = await db
+      .select({
+        kilo_user_id: app_reported_messages.kilo_user_id,
+        message: app_reported_messages.message,
+      })
+      .from(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
+
+    expect(row).toEqual({
+      kilo_user_id: user.id,
+      message: { nested: { text: canary } },
+    });
+    await db
+      .delete(app_reported_messages)
+      .where(eq(app_reported_messages.report_id, result.report_id));
   });
 
   it('refuses oversized and deeply nested messages, encoded nesting included', async () => {
@@ -152,6 +190,7 @@ describe('app-reported-messages-router', () => {
     const [row] = await db
       .select({
         cli_session_id: app_reported_messages.cli_session_id,
+        kilo_user_id: app_reported_messages.kilo_user_id,
         mode: app_reported_messages.mode,
         model: app_reported_messages.model,
       })
@@ -160,6 +199,7 @@ describe('app-reported-messages-router', () => {
 
     expect(row).toBeDefined();
     expect(row.cli_session_id).toBeNull();
+    expect(row.kilo_user_id).toBe(user.id);
     expect(row.mode).toBeNull();
     expect(row.model).toBeNull();
 

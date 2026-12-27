@@ -177,12 +177,18 @@
  *                                 as failed rather than omitting transcripts
  *        `session_closed_turns`   the closed-turn records for each v2 session, scoped to
  *                                 the exporting person or organization
+ *  15  a new personal-export-only source:
+ *        `app_reported_messages`  reported chat message content with its derived
+ *                                 signature, report type, session link, mode and
+ *                                 model. Scoped to the person by user id; the source
+ *                                 has no organization reading, and `created_at` is
+ *                                 omitted as it is from every source in the file
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 14;
+export const EXPORT_FILE_SCHEMA_VERSION = 15;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

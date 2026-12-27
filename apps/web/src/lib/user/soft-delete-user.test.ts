@@ -39,6 +39,8 @@ import {
   contributor_champion_events,
   contributor_champion_memberships,
   cloud_agent_feedback,
+  app_reported_messages,
+  cliSessions,
   code_indexing_manifest,
   code_indexing_search,
   cloud_agent_webhook_triggers,
@@ -503,6 +505,7 @@ describe('User', () => {
     await db.delete(contributor_champion_contributors);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
+    await db.delete(app_reported_messages);
     await db.delete(user_admin_notes);
     await db.delete(magic_link_tokens);
     await db.delete(bot_request_cloud_agent_sessions);
@@ -545,6 +548,7 @@ describe('User', () => {
     await db.delete(support_access_grants);
     await db.delete(organizations);
     await db.delete(cli_sessions_v2);
+    await db.delete(cliSessions);
     await db.delete(kilocode_users);
   });
 
@@ -5468,6 +5472,60 @@ describe('User', () => {
       expect(feedback[0].kilo_user_id).toBe(otherUser.id);
       expect(feedback[0].feedback_text).toBe('Other user synthetic feedback');
       expect(feedback[0].context_json).toEqual({ detail: 'other user synthetic context' });
+    });
+
+    it('should delete owned and legacy session-linked reported messages only for the deleted user', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const [userSession, otherSession] = await db
+        .insert(cliSessions)
+        .values([
+          { kilo_user_id: user.id, title: 'Deleted user session' },
+          { kilo_user_id: otherUser.id, title: 'Other user session' },
+        ])
+        .returning({ id: cliSessions.session_id });
+      await db.insert(app_reported_messages).values([
+        {
+          kilo_user_id: user.id,
+          cli_session_id: null,
+          report_type: 'unparsed',
+          signature: { text: 'string' },
+          message: { text: 'CANARY_OWNED_REPORT_DO_NOT_LEAK' },
+        },
+        {
+          kilo_user_id: null,
+          cli_session_id: userSession!.id,
+          report_type: 'unparsed',
+          signature: { text: 'string' },
+          message: { text: 'CANARY_LEGACY_REPORT_DO_NOT_LEAK' },
+        },
+        {
+          kilo_user_id: otherUser.id,
+          cli_session_id: otherSession!.id,
+          report_type: 'unparsed',
+          signature: { text: 'string' },
+          message: { text: 'Other user synthetic report' },
+        },
+        {
+          kilo_user_id: otherUser.id,
+          cli_session_id: null,
+          report_type: 'unparsed',
+          signature: { text: 'string' },
+          message: { text: 'Other user sessionless report' },
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const reports = await db.select().from(app_reported_messages);
+      expect(reports).toHaveLength(2);
+      expect(reports.every(report => report.kilo_user_id === otherUser.id)).toBe(true);
+      expect(reports.map(report => report.message)).toEqual(
+        expect.arrayContaining([
+          { text: 'Other user synthetic report' },
+          { text: 'Other user sessionless report' },
+        ])
+      );
     });
 
     it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {

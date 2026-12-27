@@ -27,6 +27,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('schedules the reported message retention cleanup', () => {
+    expect(vercelConfig.schedules['cleanup-app-reported-messages']).toEqual({
+      schedule: '42 3 * * *',
+      path: '/api/cron/cleanup-app-reported-messages',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules the code-indexing search retention cleanup', () => {
     expect(vercelConfig.schedules['cleanup-code-indexing-search']).toEqual({
       schedule: '55 3 * * *',

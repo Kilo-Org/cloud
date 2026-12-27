@@ -1057,6 +1057,92 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(sentryMocks.instrument).not.toHaveBeenCalled();
   });
 
+  it('filters component-specific exclusions through Durable Object capture', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    class ContainerProbeDurableObject {
+      interrupted(): never {
+        throw new ContainersLaunchInterruptedError();
+      }
+
+      failed(): never {
+        throw new Error('container-lease-failure');
+      }
+    }
+    class SessionProbeDurableObject {
+      interrupted(): never {
+        throw new ContainersLaunchInterruptedError();
+      }
+    }
+    const ContainerInstrumented = instrumentCloudAgentDurableObject(
+      ContainerProbeDurableObject as never,
+      'sandbox-container'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ContainerProbeDurableObject;
+    const SessionInstrumented = instrumentCloudAgentDurableObject(
+      SessionProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SessionProbeDurableObject;
+    const flushes: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      flushes.push(promise);
+    });
+    const ctx = {
+      id: { name: 'workspace_component_filter' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const container = new ContainerInstrumented(ctx, telemetryEnv as Env);
+    const session = new SessionInstrumented(ctx, telemetryEnv as Env);
+    capture.mockClear();
+    waitUntil.mockClear();
+    sentryMocks.withScope.mockClear();
+
+    const cancellation = (() => {
+      try {
+        container.interrupted();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected interrupted to throw');
+    })();
+    expect(cancellation).toBeInstanceOf(ContainersLaunchInterruptedError);
+    expect(sentryMocks.withScope).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+
+    const containerError = (() => {
+      try {
+        container.failed();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected failed to throw');
+    })();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(containerError, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    const sessionCancellation = (() => {
+      try {
+        session.interrupted();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected session interrupted to throw');
+    })();
+    expect(sessionCancellation).toBeInstanceOf(ContainersLaunchInterruptedError);
+    expect(sentryMocks.withScope).toHaveBeenCalledTimes(2);
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(capture).toHaveBeenLastCalledWith(sessionCancellation, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(2);
+    await Promise.all(flushes);
+  });
+
   it('isolates shared options by active Durable Object instance and component', async () => {
     installInstrumentMock();
     class ContextProbeDurableObject extends ProbeDurableObject {

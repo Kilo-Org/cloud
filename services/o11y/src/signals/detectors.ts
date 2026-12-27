@@ -36,7 +36,7 @@ import {
   servedKey,
   type SignalEventRow,
 } from './noise-filters';
-import type { RefusalSourceId } from './state-types';
+import { PRIMARY_REFUSAL_SOURCE_ID, type RefusalSourceId } from './state-types';
 
 export const MIN_DISTINCT_ACTORS = 3;
 export const ZERO_SUCCESS_MIN_ACTORS = 5;
@@ -436,13 +436,14 @@ export const NEW_REFUSAL_FAILURE = 'refusal_reason_absent_prior_14d';
  * refusal into the prior set.
  */
 export function refusalIdentity(surface: Surface, key: string, source?: RefusalSourceId): string {
-  const sourceScope = source !== undefined && source !== 'vercel' ? `${source}\u001f` : '';
+  const sourceScope =
+    source !== undefined && source !== PRIMARY_REFUSAL_SOURCE_ID ? `${source}\u001f` : '';
   return `${surface}\u001f${sourceScope}${key}`;
 }
 
-/** Source-scoped mechanism for extra sources; `vercel` keeps the legacy `new_refusal:<key>` form. */
+/** Source-scoped mechanism for extra sources; the primary keeps the legacy `new_refusal:<key>` form. */
 function newRefusalMechanism(source: RefusalSourceId | undefined, key: string): string {
-  return source !== undefined && source !== 'vercel'
+  return source !== undefined && source !== PRIMARY_REFUSAL_SOURCE_ID
     ? `new_refusal:${source}:${key}`
     : `new_refusal:${key}`;
 }

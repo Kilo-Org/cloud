@@ -39,7 +39,7 @@ import {
   seedBaselineEpisode,
   transitionSignalEpisode,
 } from './episode-machine';
-import { REFUSAL_SOURCE_IDS, type RefusalSourceId } from './state-types';
+import { PRIMARY_REFUSAL_SOURCE_ID, REFUSAL_SOURCE_IDS, type RefusalSourceId } from './state-types';
 
 export const SIGNALS_ENV = {
   enabled: 'O11Y_SIGNALS_ENABLED',
@@ -425,7 +425,7 @@ export async function runSignalRunner(
     if (!input.observedDetectors.has(detectorId) || cutDetectors.has(detectorId)) continue;
     const findingSource =
       prior.finding.source ??
-      (prior.finding.detectorId === 'new_refusal_reason' ? 'vercel' : undefined);
+      (prior.finding.detectorId === 'new_refusal_reason' ? PRIMARY_REFUSAL_SOURCE_ID : undefined);
     if (findingSource !== undefined && input.unavailableSources?.has(findingSource) === true) {
       continue;
     }

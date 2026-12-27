@@ -65,6 +65,8 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { preparedHoldAccountMaskSql } from '../subjects/predicates';
+import { orgAuthorityUnavailable } from '../subjects/selected-sso';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import {
@@ -74,8 +76,10 @@ import {
 import {
   botRuntimeSource,
   liveBotRuntimeLease,
+  liveRuntimeAccountPredicates,
   lockBotRuntime,
   lockRuntimePepper,
+  runtimeLeaseLivenessPredicates,
 } from './bot-runtime-authority';
 import type { PepperProof } from './delegations';
 import { verifyExchangeCaller, verifySubject } from './endpoint';
@@ -494,6 +498,11 @@ export function botRuntimeDelegations(
               target: sql<
                 string | null
               >`CASE WHEN ${sourceRow.kind} = 'installation' THEN ${sourceRow.target} ELSE NULL END`,
+              accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
+              principalAccountHeld: preparedHoldAccountMaskSql(
+                principalAccount.status,
+                principalAccount.id
+              ),
             })
             .from(leases)
             .innerJoin(
@@ -517,52 +526,20 @@ export function botRuntimeDelegations(
             .where(
               and(
                 eq(leases.id, id),
-                eq(leases.environment, environment),
-                isNull(leases.revokedAt),
-                gt(leases.deadline, sql`clock_timestamp()`),
+                ...runtimeLeaseLivenessPredicates(db, environment, leases),
                 eq(workflowGrants.status, 'active'),
                 eq(sourceRow.environment, environment),
-                eq(accounts.status, 'active'),
-                eq(principalAccount.status, 'active'),
-                or(
-                  isNull(accounts.revokedBefore),
-                  sql`${accounts.revokedBefore} < ${workflowGrants.createdAt}`
+                ...liveRuntimeAccountPredicates(db, accounts, sql`${workflowGrants.createdAt}`),
+                ...liveRuntimeAccountPredicates(
+                  db,
+                  principalAccount,
+                  sql`least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
                 ),
-                or(
-                  isNull(principalAccount.revokedBefore),
-                  sql`${principalAccount.revokedBefore} < least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
-                ),
-                or(isNull(sourceRow.parentGrantId), eq(parentGrant.status, 'active')),
-                notExists(
-                  db.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid))
-                ),
-                notExists(
-                  db
-                    .select()
-                    .from(revocations)
-                    .where(
-                      and(
-                        eq(revocations.kind, 'subject'),
-                        eq(revocations.subjectId, accounts.id),
-                        sql`${revocations.revokedBefore} >= ${workflowGrants.createdAt}`
-                      )
-                    )
-                ),
-                notExists(
-                  db
-                    .select()
-                    .from(revocations)
-                    .where(
-                      and(
-                        eq(revocations.kind, 'subject'),
-                        eq(revocations.subjectId, principalAccount.id),
-                        sql`${revocations.revokedBefore} >= least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
-                      )
-                    )
-                )
+                or(isNull(sourceRow.parentGrantId), eq(parentGrant.status, 'active'))
               )
             );
           if (row === undefined) return null;
+          if (row.accountHeld || row.principalAccountHeld) orgAuthorityUnavailable();
           if (row.automationSource !== null) {
             const source = AutomationRuntimeSourceSchema.safeParse(row.automationSource);
             return source.success ? source.data : null;

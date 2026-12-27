@@ -76,7 +76,7 @@
     "@kilocode/verify": "workspace:*",
     "@kilocode/web-shared": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
-    "@linear/sdk": "76.0.0",
+    "@linear/sdk": "104.2.0",
     "@lottiefiles/dotlottie-react": "0.17.15",
     "@mdx-js/loader": "3.1.1",
     "@mdx-js/react": "3.1.1",

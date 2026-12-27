@@ -17,6 +17,7 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
+import { createSoftDeletedEmail } from '@kilocode/db/user-soft-delete-reasons';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -187,7 +188,7 @@ async function processHistoricalUsers(params: {
   // concurrently; each user keeps its own isolated transaction.
   const groups = new Map<string, Array<{ index: number; userId: string }>>();
   params.userIds.forEach((userId, index) => {
-    const lockKey = normalizeDeletionEmail(`deleted+${userId}@deleted.invalid`);
+    const lockKey = normalizeDeletionEmail(createSoftDeletedEmail(userId));
     const group = groups.get(lockKey);
     if (group) {
       group.push({ index, userId });

@@ -9,6 +9,7 @@ import {
   organizations,
   type User,
 } from '@kilocode/db/schema';
+import { createSoftDeletedEmail } from '@kilocode/db/user-soft-delete-reasons';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { dispatchMaintenanceNotices } from './maintenance-notices';
@@ -118,6 +119,34 @@ describe('dispatchMaintenanceNotices', () => {
     expect(second.noticesSent).toBe(0);
     expect(second.noticeWindows).toBe(0);
     expect(await notificationRows(window.id, 'notice')).toHaveLength(2);
+  });
+
+  it('excludes unblocked users with a soft-deleted tombstone email from notices and cancellations', async () => {
+    const tombstoneEmail = createSoftDeletedEmail('Tombstone.Owner');
+    const tombstoneOwner = await insertTestUser({
+      google_user_email: tombstoneEmail,
+      blocked_reason: null,
+    });
+    const org = await createTestOrganization('Acme', tombstoneOwner.id, 0);
+    const noticeWindow = await insertWindow();
+    const cancelledWindow = await insertWindow({
+      status: 'cancelled',
+      cancelled_at: '2026-12-02T11:00:00.000Z',
+    });
+    await db.insert(maintenance_window_notifications).values({
+      window_id: cancelledWindow.id,
+      organization_id: org.id,
+      kind: 'notice',
+      recipient: tombstoneEmail,
+      sent_at: '2026-12-02T10:00:00.000Z',
+    });
+
+    const summary = await dispatchMaintenanceNotices(NOW);
+
+    expect(summary.noticesSent).toBe(0);
+    expect(summary.cancellationsSent).toBe(0);
+    expect(await notificationRows(noticeWindow.id, 'notice')).toHaveLength(0);
+    expect(await notificationRows(cancelledWindow.id, 'cancellation')).toHaveLength(0);
   });
 
   it('does not email before the lead time opens', async () => {

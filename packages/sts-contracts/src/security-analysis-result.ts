@@ -1,8 +1,6 @@
 import { z } from 'zod';
-import {
-  sessionIdSchema,
-  storedCloudAgentSessionIdSchema,
-} from '@kilocode/session-ingest-contracts';
+import { sessionIdSchema } from '../../session-ingest-contracts/src/kilo-session-id';
+import { storedCloudAgentSessionIdSchema } from '../../session-ingest-contracts/src/cloud-agent-session-scope';
 
 /**
  * Internal contract for reading a scoped security-analysis result from session-ingest.

@@ -30,8 +30,10 @@ import {
 } from '../../src/subjects/import-continuity';
 import {
   FEED_CONFIG,
+  FEED_E2E_CONFIG,
   FEED_MAX_LOG_SAMPLING_RATE,
   FEED_TEST_CONFIG,
+  feedCompatibilityParityProblems,
   JOSE_UNHANDLED_REJECTION_DATE,
   JOSE_UNHANDLED_REJECTION_FLAG,
   MINT_CONFIG,
@@ -1249,5 +1251,142 @@ describe('the UTS configs themselves', () => {
     });
     expect(dev.federated_credentials ?? []).toEqual([]);
     expect(test.federated_credentials ?? []).toEqual([]);
+  });
+
+  describe('feed Worker runtime compatibility parity', () => {
+    it('aligns every feed test and fixture config with production', () => {
+      expect(feedCompatibilityParityProblems(repoConfigs())).toEqual([]);
+    });
+
+    it('fails a test or fixture config whose compatibility_date drifts or is omitted', () => {
+      for (const path of [FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+        expect(
+          feedCompatibilityParityProblems(
+            configWith(path, raw => ({ ...raw, compatibility_date: '2025-01-01' }))
+          )
+        ).toEqual([
+          expect.stringContaining(
+            `${path} (top level): compatibility_date resolves to 2025-01-01; expected 2026-06-10`
+          ),
+        ]);
+        expect(
+          feedCompatibilityParityProblems(
+            configWith(path, ({ compatibility_date: _date, ...raw }) => raw)
+          )
+        ).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_date resolves to undefined`),
+        ]);
+      }
+    });
+
+    it('fails a test or fixture config whose compatibility_flags drift, are omitted, or duplicate', () => {
+      for (const path of [FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+        const drifted = configWith(path, raw => ({
+          ...raw,
+          compatibility_flags: ['nodejs_compat'],
+        }));
+        expect(feedCompatibilityParityProblems(drifted)).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_flags resolves to`),
+        ]);
+        const omitted = configWith(path, ({ compatibility_flags: _flags, ...raw }) => raw);
+        expect(feedCompatibilityParityProblems(omitted)).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_flags resolves to []`),
+        ]);
+        const duplicated = configWith(path, raw => ({
+          ...raw,
+          compatibility_flags: [...(raw.compatibility_flags ?? []), 'nodejs_compat'],
+        }));
+        expect(feedCompatibilityParityProblems(duplicated)).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_flags resolves to`),
+        ]);
+      }
+    });
+
+    it('compares compatibility_flags as an order-insensitive multiset', () => {
+      const reordered = configWith(FEED_TEST_CONFIG, raw => ({
+        ...raw,
+        compatibility_flags: [...(raw.compatibility_flags ?? [])].reverse(),
+      }));
+      const e2e = configAt(FEED_E2E_CONFIG).config;
+      const e2eReorder = parseWorkerConfig(FEED_E2E_CONFIG, {
+        ...structuredClone(e2e),
+        compatibility_flags: [...(e2e.compatibility_flags ?? [])].reverse(),
+      });
+      const localReorder = configWith(FEED_CONFIG, raw => ({
+        ...raw,
+        env: {
+          ...raw.env,
+          local: {
+            ...raw.env?.local,
+            compatibility_flags: [...(raw.compatibility_flags ?? [])].reverse(),
+          },
+        },
+      }));
+      const configs = [...reordered.filter(worker => worker.path !== FEED_E2E_CONFIG), e2eReorder];
+      expect(feedCompatibilityParityProblems(configs)).toEqual([]);
+      expect(feedCompatibilityParityProblems(localReorder)).toEqual([]);
+    });
+
+    it('fails an env block that overrides the production compatibility settings', () => {
+      const problems = feedCompatibilityParityProblems(
+        configWith(FEED_CONFIG, raw => ({
+          ...raw,
+          env: {
+            ...raw.env,
+            local: {
+              ...raw.env?.local,
+              compatibility_date: '2025-01-01',
+              compatibility_flags: ['nodejs_compat'],
+            },
+          },
+        }))
+      );
+      expect(problems).toEqual([
+        expect.stringContaining(
+          `${FEED_CONFIG} (env.local): compatibility_date resolves to 2025-01-01`
+        ),
+        expect.stringContaining(`${FEED_CONFIG} (env.local): compatibility_flags resolves to`),
+      ]);
+    });
+
+    it('fails missing configs and an undefined canonical compatibility_date', () => {
+      for (const path of [FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+        expect(
+          feedCompatibilityParityProblems(repoConfigs().filter(worker => worker.path !== path))
+        ).toEqual([`${path} is missing`]);
+      }
+      expect(
+        feedCompatibilityParityProblems(repoConfigs().filter(worker => worker.path !== FEED_CONFIG))
+      ).toEqual([`${FEED_CONFIG} is missing`]);
+      expect(
+        feedCompatibilityParityProblems(
+          configWith(FEED_CONFIG, ({ compatibility_date: _date, ...raw }) => raw)
+        )
+      ).toEqual([
+        expect.stringContaining(
+          `${FEED_CONFIG} (top level): compatibility_date resolves to undefined`
+        ),
+      ]);
+    });
+
+    it('fails drift when the production baseline itself changes', () => {
+      const problems = feedCompatibilityParityProblems(
+        configWith(FEED_CONFIG, raw => ({
+          ...raw,
+          compatibility_date: '2026-07-01',
+          compatibility_flags: [...(raw.compatibility_flags ?? []), 'global_fetch_strictly_public'],
+        }))
+      );
+      expect(problems).toEqual([
+        expect.stringContaining(
+          `${FEED_TEST_CONFIG} (top level): compatibility_date resolves to 2026-06-10; expected 2026-07-01`
+        ),
+        expect.stringContaining(`${FEED_TEST_CONFIG} (top level): compatibility_flags resolves to`),
+        expect.stringContaining(
+          `${FEED_E2E_CONFIG} (top level): compatibility_date resolves to 2026-06-10; expected 2026-07-01`
+        ),
+        expect.stringContaining(`${FEED_E2E_CONFIG} (top level): compatibility_flags resolves to`),
+      ]);
+    });
   });
 });

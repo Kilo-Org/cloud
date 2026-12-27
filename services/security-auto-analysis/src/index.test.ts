@@ -5,6 +5,17 @@ import {
 import { getWorkerDb } from '@kilocode/db/client';
 import { STS_ISSUERS, STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import {
+  APPLY_AUTO_REMEDIATION_ROUTE_PATH,
+  APPLY_AUTO_REMEDIATION_SCHEMA_VERSION,
+  ApplyAutoRemediationCommandSchema,
+  CancelRemediationRequestSchema,
+  MANUAL_REMEDIATION_START_ROUTE_PATH,
+  MANUAL_REMEDIATION_START_SCHEMA_VERSION,
+  ManualRemediationStartRequestSchema,
+  REMEDIATION_CANCEL_ROUTE_PATH,
+  REMEDIATION_CANCEL_SCHEMA_VERSION,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RemediationModule from './remediation.js';
 import { startManualRemediation } from './remediation.js';
@@ -80,6 +91,59 @@ const FINDING_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const OTHER_FINDING_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const REMEDIATION_ATTEMPT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const ATTEMPT_TOKEN = 'attempt-token-123';
+
+describe('shared remediation wire contracts', () => {
+  it('pins the worker routes and schema versions to the wire contract', () => {
+    expect({
+      start: [MANUAL_REMEDIATION_START_ROUTE_PATH, MANUAL_REMEDIATION_START_SCHEMA_VERSION],
+      cancel: [REMEDIATION_CANCEL_ROUTE_PATH, REMEDIATION_CANCEL_SCHEMA_VERSION],
+      apply: [APPLY_AUTO_REMEDIATION_ROUTE_PATH, APPLY_AUTO_REMEDIATION_SCHEMA_VERSION],
+    }).toEqual({
+      start: ['/internal/remediation/start', 1],
+      cancel: ['/internal/remediation/cancel', 1],
+      apply: ['/internal/apply-auto-remediation', 1],
+    });
+  });
+
+  it('requires exactly one owner identifier for every remediation request', () => {
+    const requests = [
+      ManualRemediationStartRequestSchema,
+      CancelRemediationRequestSchema,
+      ApplyAutoRemediationCommandSchema,
+    ];
+    const idFields = [
+      { findingId: FINDING_ID },
+      { attemptId: REMEDIATION_ATTEMPT_ID },
+      { commandId: FINDING_ID },
+    ];
+    for (const [index, schema] of requests.entries()) {
+      const base = {
+        schemaVersion: 1,
+        ...idFields[index],
+        actorUserId: 'user-123',
+      };
+      expect(schema.safeParse({ ...base, owner: { userId: 'user-123' } }).success).toBe(true);
+      expect(
+        schema.safeParse({
+          ...base,
+          owner: {
+            organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          },
+        }).success
+      ).toBe(true);
+      expect(schema.safeParse({ ...base, owner: {} }).success).toBe(false);
+      expect(
+        schema.safeParse({
+          ...base,
+          owner: {
+            organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            userId: 'user-123',
+          },
+        }).success
+      ).toBe(false);
+    }
+  });
+});
 
 function callbackRequest(headers: Record<string, string> = {}): Request {
   return new Request(

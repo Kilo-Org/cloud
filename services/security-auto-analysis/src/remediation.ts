@@ -56,7 +56,15 @@ import {
 } from '@kilocode/worker-utils/security-remediation-policy';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
-import { resolveSecurityAgentModels } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  ApplyAutoRemediationCommandSchema,
+  CancelRemediationRequestSchema,
+  ManualRemediationStartRequestSchema,
+  resolveSecurityAgentModels,
+  type ApplyAutoRemediationCommand,
+  type CancelRemediationRequest,
+  type ManualRemediationStartRequest,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
   webInternalSender,
@@ -133,42 +141,16 @@ const InitiateResponseSchema = z.object({
   }),
 });
 
-const RemediationOwnerSchema = z
-  .object({
-    organizationId: z.string().uuid().optional(),
-    userId: z.string().min(1).optional(),
-  })
-  .refine(owner => Boolean(owner.organizationId) !== Boolean(owner.userId), {
-    message: 'exactly one of organizationId or userId is required',
-  });
-
-export const ManualRemediationStartRequestSchema = z.object({
-  schemaVersion: z.literal(1),
-  findingId: z.string().uuid(),
-  owner: RemediationOwnerSchema,
-  actorUserId: z.string().min(1),
-  retry: z.boolean().optional(),
-});
-
-export type ManualRemediationStartRequest = z.infer<typeof ManualRemediationStartRequestSchema>;
-
-export const CancelRemediationRequestSchema = z.object({
-  schemaVersion: z.literal(1),
-  attemptId: z.string().uuid(),
-  owner: RemediationOwnerSchema,
-  actorUserId: z.string().min(1),
-});
-
-export type CancelRemediationRequest = z.infer<typeof CancelRemediationRequestSchema>;
-
-export const ApplyAutoRemediationCommandSchema = z.object({
-  schemaVersion: z.literal(1),
-  commandId: z.string().uuid(),
-  owner: RemediationOwnerSchema,
-  actorUserId: z.string().min(1),
-});
-
-export type ApplyAutoRemediationCommand = z.infer<typeof ApplyAutoRemediationCommandSchema>;
+export {
+  ApplyAutoRemediationCommandSchema,
+  CancelRemediationRequestSchema,
+  ManualRemediationStartRequestSchema,
+};
+export type {
+  ApplyAutoRemediationCommand,
+  CancelRemediationRequest,
+  ManualRemediationStartRequest,
+};
 
 export const RemediationAttemptQueueMessageSchema = z.object({
   attemptId: z.string().min(1),
@@ -264,7 +246,7 @@ type ApplyAutoRemediationCommandResult = {
   truncated: boolean;
 };
 
-function commandOwner(owner: z.infer<typeof RemediationOwnerSchema>): QueueOwner {
+function commandOwner(owner: ManualRemediationStartRequest['owner']): QueueOwner {
   return owner.organizationId
     ? { type: 'org', id: owner.organizationId }
     : { type: 'user', id: owner.userId ?? '' };

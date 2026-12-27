@@ -13,7 +13,12 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import type { PaidExecutionKey } from './scheduler';
-import { THROTTLE_DIAGNOSTIC, ToolEvidenceSchema, parseKiloRunEvents } from './kilo-events';
+import {
+  PROVIDER_UNAVAILABLE_DIAGNOSTIC,
+  THROTTLE_DIAGNOSTIC,
+  ToolEvidenceSchema,
+  parseKiloRunEvents,
+} from './kilo-events';
 import { toSummaryInputTokenUsage } from './token-usage';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
@@ -235,9 +240,6 @@ export function catalogLoadFailureDetail(
   return EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic) ? 'empty' : null;
 }
 
-const UNAVAILABLE_DIAGNOSTIC =
-  /\b(?:internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|HTTP 5\d\d)\b/i;
-
 export function hasThrottleDiagnostic(result: Pick<CliRunResult, 'stderrTail'>): boolean {
   return THROTTLE_DIAGNOSTIC.test(stripVTControlCharacters(result.stderrTail));
 }
@@ -255,7 +257,7 @@ export function isUnbilledTransientProviderResult(
 ): boolean {
   if ((result.costUsd ?? 0) !== 0 || result.timedOut) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
-  if (!THROTTLE_DIAGNOSTIC.test(diagnostic) && !UNAVAILABLE_DIAGNOSTIC.test(diagnostic)) {
+  if (!THROTTLE_DIAGNOSTIC.test(diagnostic) && !PROVIDER_UNAVAILABLE_DIAGNOSTIC.test(diagnostic)) {
     return false;
   }
   return (

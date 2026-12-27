@@ -8,6 +8,7 @@ import {
 import { sql, type SQL } from 'drizzle-orm';
 import { stripVTControlCharacters } from 'node:util';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
+import { PROVIDER_UNAVAILABLE_DIAGNOSTIC, THROTTLE_DIAGNOSTIC } from './kilo-events';
 
 /** Stored marker for a Gateway configuration stop; not a wire failure class. */
 export const GATEWAY_MISCONFIGURED_FAILURE_CLASS = 'server_misconfigured' as const;
@@ -415,12 +416,12 @@ export function wireProfileFailure(state: ProfileState): BenchmarkProfileFailure
 export const UNSUPPORTED_REJECTION_SHARE = 0.95;
 
 /**
- * Errors that are valid measurements or transient conditions, never a capability
- * rejection: content filters, throttles, provider 5xx, empty output, timeouts, dropped
- * connections. Matched against the raw error, before numbers are normalized away.
+ * Profile-specific errors that are valid measurements or transient conditions, never a
+ * capability rejection: content filters, empty output, timeouts, dropped connections.
+ * Throttles and provider outages come from the canonical predicates in kilo-events.ts.
+ * Matched against the raw error, before numbers are normalized away.
  */
-const NOT_A_REJECTION =
-  /content filter|too many requests|rate.?limit|throttl|\b429\b|\b(?:HTTP|status|code)\s*:?\s*5\d\d\b|internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|no output|time ?out|timed out|connection lost|try again|overloaded/i;
+const NOT_A_REJECTION = /content filter|no output|time ?out|timed out|connection lost|try again/i;
 
 /**
  * An entry whose cases nearly all failed with the same provider rejection (tool use
@@ -435,7 +436,13 @@ export function unsupportedRejection(
   for (const row of rows) {
     if (row.timed_out !== 0 || row.error === null) continue;
     const raw = stripVTControlCharacters(row.error);
-    if (NOT_A_REJECTION.test(raw)) continue;
+    if (
+      THROTTLE_DIAGNOSTIC.test(raw) ||
+      PROVIDER_UNAVAILABLE_DIAGNOSTIC.test(raw) ||
+      NOT_A_REJECTION.test(raw)
+    ) {
+      continue;
+    }
     const key = raw
       .replace(/\d+/g, '#')
       .replace(/\s+/g, ' ')

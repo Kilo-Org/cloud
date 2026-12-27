@@ -847,6 +847,98 @@ class RolloutOutcomeClassification(unittest.TestCase):
         self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "completed")
 
 
+class CanonicalRolloutLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.out = Path(self.temporary.name) / "out"
+        self.out.mkdir()
+        self.approval = {"approval": "fixture"}
+
+    def test_completed_and_budget_limited_rollouts_capture_patch_and_metadata(self):
+        manifest = {"tasks": ["fixture__task-1"]}
+        for index, status in enumerate(("completed", "budget_limited"), start=1):
+            directory = self.out / "rollouts" / f"run-{index}"
+            row_outcome, env, container = self.run_rollout_with_run(status, run=f"run-{index}", manifest=manifest)
+            self.assertEqual(row_outcome, {"run": f"run-{index}", "status": status, "grade_valid": True})
+            self.assertTrue((directory / "prediction.patch").exists())
+            self.assertTrue((directory / "prediction.json").exists())
+            self.assertTrue((directory / "approval.json").exists())
+            self.assertTrue((directory / "trajectory.json").exists())
+            self.assertTrue((directory / "evaluation.json").exists())
+            result = study.load(directory / "result.json")
+            self.assertEqual(result["status"], status)
+            self.assertEqual(result["experiment_id"], "experiment-1")
+            self.assertEqual(result["batch_id"], "batch-1")
+            self.assertEqual(result["eval_manifest_sha256"], study.digest(manifest))
+            self.assertEqual(result["approval_sha256"], study.digest(self.approval))
+            self.assertEqual(result["source_sha256"], modern_eval.source_hashes())
+            env.execute_mock.assert_called_once()
+            container.remove.assert_called_once_with(force=True)
+
+    def run_rollout_with_run(self, status, *, run, timed_out=False, manifest=None):
+        execute = mock.Mock(return_value={"returncode": 0, "output": "diff --git a/a b/a\n"})
+        env = SimpleNamespace(execute=execute, execute_mock=execute, config=SimpleNamespace(timeout=30), study_base_tree="base-tree")
+        container = mock.Mock()
+        cfg = {"experiment_id": "experiment-1", "wall_seconds": 60, "action_timeout_seconds": 10}
+        row = {"run": run, "repetition": 1, "phase": "test"}
+        task = {"instance_id": "fixture__task-1", "problem_statement": "Solve it"}
+
+        class Agent:
+            def __init__(self, model, environment, **kwargs):
+                self.environment = environment
+                self.kwargs = kwargs
+                Path(kwargs["output_path"]).write_text("{}")
+
+            def run(self, task):
+                return {"exit_status": "TimeoutError" if timed_out else "Submitted"}
+
+        fake_modules = {
+            "minisweagent": types.ModuleType("minisweagent"),
+            "minisweagent.agents": types.ModuleType("minisweagent.agents"),
+            "minisweagent.agents.default": types.ModuleType("minisweagent.agents.default"),
+        }
+        fake_modules["minisweagent.agents.default"].DefaultAgent = Agent
+        with mock.patch.dict(sys.modules, fake_modules), \
+             mock.patch.object(modern_eval, "solver_environment", return_value=(env, container)), \
+             mock.patch.object(modern_eval, "grade", return_value={"grade_valid": True}), \
+             mock.patch.object(study, "agent_settings", return_value={"agent": {}}), \
+             mock.patch.object(study, "resource_summary", return_value={"caps_fired": []}):
+            try:
+                outcome = modern_eval.rollout(
+                    self.out, self.out, task, task, {"label": "candidate"}, row, self.approval, cfg, manifest or {"manifest": "fixture"}, "batch-1",
+                    classifier=lambda ledger, run, result, timed_out: status,
+                    model_factory=lambda *args, **kwargs: object(),
+                )
+            except modern_eval.RunStopped as error:
+                outcome = error
+        return outcome, env, container
+
+    def test_non_continuing_rollouts_stop_without_capturing_patch(self):
+        for status in ("infra_invalid", "provider_refused", "provider_unavailable", "transport_unknown"):
+            with self.subTest(status=status):
+                row_outcome, env, container = self.run_rollout_with_run(status, run=f"run-{status}")
+                self.assertIsInstance(row_outcome, modern_eval.RunStopped)
+                self.assertEqual(row_outcome.status, status)
+                directory = self.out / "rollouts" / f"run-{status}"
+                self.assertFalse((directory / "prediction.patch").exists())
+                self.assertFalse((directory / "prediction.json").exists())
+                self.assertEqual(study.load(directory / "result.json")["status"], status)
+                self.assertEqual(study.load(directory / "evaluation.json"), {"grade_valid": False, "reason": status})
+                env.execute_mock.assert_not_called()
+                container.remove.assert_called_once_with(force=True)
+
+    def test_timed_out_rollout_does_not_capture_patch(self):
+        row_outcome, env, _ = self.run_rollout_with_run("completed", run="run-timeout", timed_out=True)
+        self.assertEqual(row_outcome["run"], "run-timeout")
+        self.assertFalse((self.out / "rollouts" / "run-timeout" / "prediction.patch").exists())
+        self.assertFalse((self.out / "rollouts" / "run-timeout" / "prediction.json").exists())
+        env.execute_mock.assert_not_called()
+
+    def test_study_no_longer_exposes_duplicate_rollout_loop(self):
+        self.assertFalse(hasattr(study, "rollout"))
+
+
 class ModernPanelAttemptCaps(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

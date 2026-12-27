@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -2993,7 +2993,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/workflows/extension-ci.yml',
       'packages/app-shared/**',
-      'packages/cloud-agent-sdk/**',
+      'packages/cloud-agent-sdk/package.json',
       'packages/session-ingest-contracts/**',
       'packages/sts-contracts/package.json',
       'packages/sts-contracts/src/assertion-keys.ts',
@@ -3012,7 +3012,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     'apps/extension/src/shared/auth.ts',
     'packages/app-shared/src/model-variants.ts',
-    'packages/cloud-agent-sdk/src/session.ts',
+    'packages/cloud-agent-sdk/package.json',
     'packages/session-ingest-contracts/src/index.ts',
     'packages/sts-contracts/package.json',
     'packages/sts-contracts/src/assertion-keys.ts',
@@ -3028,14 +3028,24 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     '.oxlintrc.json',
     'apps/mobile/src/app/index.tsx',
     'packages/sts-contracts/src/internal-read-proxy.ts',
+    'packages/cloud-agent-sdk/jest.config.mjs',
+    'packages/cloud-agent-sdk/tsconfig.json',
+    'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
+    'packages/cloud-agent-sdk/src/session.test.ts',
+    'packages/cloud-agent-sdk/src/__fixtures__/session.ts',
+    'packages/cloud-agent-sdk/src/test-helpers.ts',
   ]) {
     assert.equal(matches(filter.extension_e2e, path), false, `not a shard input: ${path}`);
   }
+  assert.ok(
+    !changes.steps.some(step => step.id === 'filter' && String(step.with.filters).includes('!')),
+    'the path filter uses no negation patterns'
+  );
 
   assert.equal(
     changes.outputs.extension_e2e,
-    "${{ steps.filter.outputs.extension_e2e == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
-    'the shard output reads the filter alone, because the detector answers for the web sources too, and fails closed to the full set when a merge group base is unresolved'
+    "${{ steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the shard output reads the filter and the cloud-agent-sdk runtime probe, because the detector answers for the web sources too, and fails closed to the full set when a merge group base is unresolved'
   );
   assert.equal(
     jobs['e2e-chrome-shard'].if,
@@ -3058,17 +3068,144 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
 test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
   const changes = workflows['extension-ci.yml'].jobs.changes;
   const expression = changes.outputs.extension_e2e;
-  const context = ({ event = 'merge_group', filterHit = 'false', base = '' } = {}) => ({
+  const context = ({
+    event = 'merge_group',
+    filterHit = 'false',
+    runtime = 'false',
+    base = '',
+  } = {}) => ({
     github: { event_name: event },
     steps: {
       filter: { outputs: { extension_e2e: filterHit } },
+      cloud_agent_sdk_runtime: { outputs: { runtime } },
       base: { outputs: { base_sha: base } },
     },
   });
   assert.equal(evaluateTemplate(expression, context()), true);
   assert.equal(evaluateTemplate(expression, context({ filterHit: 'true' })), true);
   assert.equal(evaluateTemplate(expression, context({ base: 'a'.repeat(40) })), false);
+  assert.equal(
+    evaluateTemplate(expression, context({ base: 'a'.repeat(40), runtime: 'true' })),
+    true
+  );
   assert.equal(evaluateTemplate(expression, context({ event: 'pull_request' })), false);
+  assert.equal(
+    evaluateTemplate(expression, context({ event: 'pull_request', runtime: 'true' })),
+    true
+  );
+});
+
+test('the cloud-agent-sdk runtime probe skips test, fixture and config files and fails closed', t => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const step = changes.steps.find(candidate => candidate.id === 'cloud_agent_sdk_runtime');
+  assert.ok(step, 'the changes job runs a cloud-agent-sdk runtime probe');
+  assert.equal(
+    step.if,
+    "steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true'",
+    'the probe runs only when the reuse check and the path filter have not already answered'
+  );
+  assert.deepEqual(step.env, { BASE_SHA: '${{ steps.base.outputs.base_sha }}' });
+
+  const work = mkdtempSync(join(tmpdir(), 'cloud-agent-sdk-runtime-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: work, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  git('config', 'user.email', ['fixture', 'example.com'].join('@'));
+  git('config', 'user.name', 'Fixture');
+  const write = (path, content = 'x') => {
+    mkdirSync(dirname(join(work, path)), { recursive: true });
+    writeFileSync(join(work, path), content);
+  };
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '--allow-empty', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runProbe = baseSha => {
+    const output = join(work, 'output');
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+      cwd: work,
+      encoding: 'utf8',
+      env: { ...process.env, BASE_SHA: baseSha, GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(output, 'utf8').trim();
+  };
+
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime');
+  const base = commit('base');
+
+  for (const path of [
+    'packages/cloud-agent-sdk/jest.config.mjs',
+    'packages/cloud-agent-sdk/tsconfig.json',
+    'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
+    'packages/cloud-agent-sdk/src/session.test.ts',
+    'packages/cloud-agent-sdk/src/__fixtures__/fixture.ts',
+    'packages/cloud-agent-sdk/src/test-helpers.ts',
+  ]) {
+    write(path, 'changed');
+  }
+  commit('non-runtime changes');
+  assert.equal(
+    runProbe(base),
+    'runtime=false',
+    'config, bench, tests, fixtures and helpers skip the shards'
+  );
+
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime changed');
+  const runtimeBase = commit('runtime change');
+  assert.equal(
+    runProbe(runtimeBase),
+    'runtime=false',
+    'a commit without further changes is not a runtime change'
+  );
+
+  write('packages/cloud-agent-sdk/src/new-runtime.ts', 'runtime');
+  commit('new runtime file');
+  assert.equal(runProbe(runtimeBase), 'runtime=true', 'a new runtime source triggers the shards');
+
+  const mixedBase = commit('before mixed');
+  write('packages/cloud-agent-sdk/src/session.test.ts', 'more test');
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime again');
+  commit('mixed changes');
+  assert.equal(
+    runProbe(mixedBase),
+    'runtime=true',
+    'mixed test and runtime changes trigger the shards'
+  );
+
+  const renameBase = commit('before rename');
+  git(
+    'mv',
+    'packages/cloud-agent-sdk/src/new-runtime.ts',
+    'packages/cloud-agent-sdk/src/new-runtime.test.ts'
+  );
+  commit('rename runtime to test');
+  assert.equal(
+    runProbe(renameBase),
+    'runtime=true',
+    'renaming a runtime file to a test triggers the shards'
+  );
+
+  assert.equal(runProbe(''), 'runtime=true', 'an empty base fails closed');
+  assert.equal(runProbe('f'.repeat(40)), 'runtime=true', 'an unreachable base fails closed');
+
+  const outsideRepo = mkdtempSync(join(tmpdir(), 'cloud-agent-sdk-runtime-nogit-'));
+  t.after(() => rmSync(outsideRepo, { recursive: true, force: true }));
+  const output = join(outsideRepo, 'output');
+  writeFileSync(output, '');
+  const failed = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+    cwd: outsideRepo,
+    encoding: 'utf8',
+    env: { ...process.env, BASE_SHA: base, GITHUB_OUTPUT: output },
+  });
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.equal(readFileSync(output, 'utf8').trim(), 'runtime=true', 'a failing diff fails closed');
 });
 
 test('the extension explicit filter uses the resolved merge group base', () => {

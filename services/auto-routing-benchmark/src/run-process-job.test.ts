@@ -18,7 +18,7 @@ import {
   UTS_TEST_MINT_URL,
   mintingStsBinding,
   stubUtsBotTokenFetch,
-  utsBotToken,
+  utsBotTokenAnswer,
   utsMintRequestBodies,
 } from './test-support/uts-bot-token';
 import type * as ClassifierModule from '@kilocode/auto-routing-contracts/classifier';
@@ -573,6 +573,31 @@ function deciderMessage() {
   };
 }
 
+const GATEWAY_CATALOG_MINT_KEY = `${KILO_GATEWAY_AUDIENCE}\0${KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE}`;
+const API_CATALOG_MINT_KEY = `${KILO_API_AUDIENCE}\0${KILO_API_BENCHMARK_CATALOG_SCOPE}`;
+
+let gatewayCatalogToken = '';
+let apiCatalogToken = '';
+
+/**
+ * Stubs UTS with one fixed answer per benchmark audience for one test, so the tokens the CLI
+ * and proxy envelopes receive equal the tokens asserted even when minting crosses a second.
+ */
+function stubBenchmarkMints(handle?: (url: URL, init: RequestInit) => Response | undefined) {
+  const gateway = utsBotTokenAnswer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
+  const api = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+  const answers = new Map([
+    [GATEWAY_CATALOG_MINT_KEY, gateway],
+    [API_CATALOG_MINT_KEY, api],
+  ]);
+  gatewayCatalogToken = gateway.access_token;
+  apiCatalogToken = api.access_token;
+  return stubUtsBotTokenFetch(
+    handle,
+    (audience, scope) => answers.get(`${audience}\0${scope}`) ?? utsBotTokenAnswer(audience, scope)
+  );
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   invalidateBenchmarkCutoverCache();
@@ -642,7 +667,7 @@ beforeEach(async () => {
   vi.mocked(getLiveContainerLanes).mockResolvedValue(0);
   tokenGet.mockResolvedValue('internal-secret');
   queueSendBatch.mockResolvedValue(undefined);
-  stubUtsBotTokenFetch(url =>
+  stubBenchmarkMints(url =>
     url.href.endsWith('/models')
       ? Response.json({
           data: [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],
@@ -880,15 +905,9 @@ function releasedUnbilledGeneration(): boolean {
     );
 }
 
-const gatewayCatalogToken = utsBotToken(
-  KILO_GATEWAY_AUDIENCE,
-  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
-);
-const apiCatalogToken = utsBotToken(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
-
 /** Answers each mint with a token for the audience and scope its body names. */
 function stubAudienceMints() {
-  return stubUtsBotTokenFetch(url =>
+  return stubBenchmarkMints(url =>
     url.href.endsWith('/models')
       ? Response.json({
           data: [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],

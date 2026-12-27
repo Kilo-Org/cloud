@@ -2742,7 +2742,7 @@ describe('POST /admin/profiles/register', () => {
               scope: string;
             };
             mints.push(body);
-            return Response.json(utsBotTokenAnswer(body.audience, body.scope));
+            return Response.json(catalog);
           }
           if (
             url.href !== `http://localhost:3000/api/organizations/${expectedOrganization}/models`

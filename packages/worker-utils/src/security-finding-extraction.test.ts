@@ -62,6 +62,52 @@ describe('security finding extraction contract', () => {
     expect(parseValue('UNKNOWN')).toBe('unknown');
   });
 
+  it('rejects invalid isExploitable values without coercion', () => {
+    const invalidValues: unknown[] = [
+      'yes',
+      'maybe',
+      '',
+      'invalid',
+      '1',
+      0,
+      1,
+      null,
+      undefined,
+      {},
+      [],
+    ];
+
+    for (const isExploitable of invalidValues) {
+      const parsed = ExtractionResultSchema.safeParse({ ...validResult, isExploitable });
+      expect(parsed.success).toBe(false);
+      const result = parseExtractionResult(
+        JSON.stringify({ ...validResult, isExploitable }),
+        'raw',
+        'm'
+      );
+      expect(result).toBeNull();
+    }
+  });
+
+  it('rejects payloads omitting any required field', () => {
+    const requiredKeys = SUBMIT_EXTRACTION_TOOL.function.parameters.required;
+    expect(requiredKeys).toEqual([
+      'isExploitable',
+      'exploitabilityReasoning',
+      'usageLocations',
+      'suggestedFix',
+      'suggestedAction',
+      'summary',
+    ]);
+
+    for (const key of requiredKeys) {
+      const payload: Record<string, unknown> = { ...validResult };
+      delete payload[key];
+      expect(ExtractionResultSchema.safeParse(payload).success).toBe(false);
+      expect(parseExtractionResult(JSON.stringify(payload), 'raw', 'm')).toBeNull();
+    }
+  });
+
   it('strictly rejects non-string usageLocations entries', () => {
     expect(ExtractionResultSchema.safeParse({ ...validResult, usageLocations: [42] }).success).toBe(
       false

@@ -2824,14 +2824,16 @@ jobs:
       # One shared runner validates the physical row, runs its one or two
       # logical parts sequentially with their original commands and
       # denominators, records per-part results by logical name, continues to
-      # the second part after an ordinary failure, and kills the active child
-      # and stops before the next part on cancellation.
+      # the second part after an ordinary failure, and forwards the runner's
+      # cancellation signal to the active child, records the cancelled logical
+      # part and stops before the next one. exec makes the runner script the
+      # step entry process the GitHub runner signals.
       - name: Run Cloud Agent parts
         env:
           ROW: ${{ matrix.part }}
           TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
           TARGETED_FROM_TEST_ONLY: ${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}
-        run: bash scripts/ci/run-cloud-agent-parts.sh
+        run: exec bash scripts/ci/run-cloud-agent-parts.sh
 
   harness-sdk:
     needs: changes

@@ -6,63 +6,48 @@ wrapper_dir="$repo_root/services/cloud-agent-next/wrapper"
 cd "$repo_root"
 
 row="${ROW:-}"
-if [ -z "$row" ]; then
-  echo "::error::Cloud Agent ROW is empty" >&2
+if ! node "$repo_root/scripts/ci/cloud-agent-plan.mjs" --validate-row "$row" >/dev/null; then
+  echo "::error::Refusing to run invalid Cloud Agent row '$row'" >&2
   exit 1
 fi
 IFS='+' read -r -a logical_parts <<< "$row"
-if [ "${#logical_parts[@]}" -lt 1 ] || [ "${#logical_parts[@]}" -gt 2 ]; then
-  echo "::error::Cloud Agent row must name one or two logical parts: '$row'" >&2
-  exit 1
-fi
 family=""
-for part in "${logical_parts[@]}"; do
-  case "$part" in
-    unit-targeted | unit-[1-8]) part_family="unit" ;;
-    workers-targeted | workers-[1-9] | workers-[1-3][0-9] | workers-4[0-8]) part_family="workers" ;;
-    wrapper-targeted | wrapper-process) part_family="wrapper" ;;
-    wrapper-other-[1-8]) part_family="wrapper-other" ;;
-    other) part_family="other" ;;
-    other-pg-[1-3]) part_family="other-pg" ;;
-    *)
-      echo "::error::Unknown Cloud Agent logical part '$part' in row '$row'" >&2
-      exit 1
-      ;;
-  esac
-  if [ -n "$family" ] && [ "$family" != "$part_family" ]; then
-    echo "::error::Cloud Agent row mixes families: '$row'" >&2
+case "${logical_parts[0]}" in
+  unit-*) family="unit" ;;
+  workers-*) family="workers" ;;
+  wrapper-targeted | wrapper-process) family="wrapper" ;;
+  wrapper-other-*) family="wrapper-other" ;;
+  other) family="other" ;;
+  other-pg-*) family="other-pg" ;;
+  *)
+    echo "::error::Unknown Cloud Agent logical part '${logical_parts[0]}' in row '$row'" >&2
     exit 1
-  fi
-  family="$part_family"
-done
-if [ "${#logical_parts[@]}" -eq 2 ]; then
-  case "$family" in
-    unit | workers | wrapper-other) ;;
-    *)
-      echo "::error::Cloud Agent row cannot pair logical parts: '$row'" >&2
-      exit 1
-      ;;
-  esac
-  first="${logical_parts[0]}"
-  second="${logical_parts[1]}"
-  first_number="${first##*-}"
-  second_number="${second##*-}"
-  if [ "${first%-*}" != "${second%-*}" ] ||
-    [ $((first_number % 2)) -ne 1 ] ||
-    [ "$second_number" -ne $((first_number + 1)) ]; then
-    echo "::error::Cloud Agent row pairs non-adjacent shards: '$row'" >&2
-    exit 1
-  fi
-fi
+    ;;
+esac
 
 child_pid=""
+current_logical=""
+cancel_caught=""
 cancel_step() {
-  if [ -n "${child_pid}" ]; then
-    kill -TERM "${child_pid}" 2>/dev/null || true
+  local signal="$1"
+  local code="$2"
+  if [ -n "${cancel_caught}" ]; then
+    exit "$code"
   fi
-  exit 130
+  cancel_caught=1
+  if [ -n "${child_pid}" ]; then
+    kill -"${signal}" "${child_pid}" 2>/dev/null || true
+    wait "${child_pid}" 2>/dev/null || true
+    child_pid=""
+  fi
+  if [ -n "${current_logical}" ]; then
+    record_part_cancelled "${current_logical}" "${signal}"
+    current_logical=""
+  fi
+  exit "$code"
 }
-trap cancel_step INT TERM
+trap 'cancel_step SIGINT 130' INT
+trap 'cancel_step SIGTERM 143' TERM
 
 run_cloud_agent_child_in() {
   local workdir="$1"
@@ -85,13 +70,25 @@ run_cloud_agent_child() {
 }
 
 summary_header_done=0
-record_part_result() {
-  local logical="$1"
-  local status="$2"
+ensure_summary_header() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ "${summary_header_done}" -eq 0 ]; then
     printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
     summary_header_done=1
   fi
+}
+record_part_cancelled() {
+  local logical="$1"
+  local signal="$2"
+  ensure_summary_header
+  echo "Cloud Agent logical part ${logical}: cancelled (${signal})"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '| cloud-agent-next (%s) | `%s` | cancelled (%s) |\n' "$row" "$logical" "$signal" >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+record_part_result() {
+  local logical="$1"
+  local status="$2"
+  ensure_summary_header
   if [ "$status" -eq 0 ]; then
     echo "Cloud Agent logical part ${logical}: passed"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -236,8 +233,10 @@ run_logical_part() {
 
 failed=0
 for logical in "${logical_parts[@]}"; do
+  current_logical="$logical"
   status=0
   run_logical_part "$logical" || status=$?
+  current_logical=""
   record_part_result "$logical" "$status"
   if [ "$status" -ne 0 ]; then failed=1; fi
 done

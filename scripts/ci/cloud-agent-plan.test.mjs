@@ -950,7 +950,7 @@ test('full expansion is unchanged', () => {
 
   const runner = job.steps.find(step => step.name === 'Run Cloud Agent parts');
   assert.ok(runner, 'one shared row runner step exists');
-  assert.equal(runner.run, 'bash scripts/ci/run-cloud-agent-parts.sh');
+  assert.equal(runner.run, 'exec bash scripts/ci/run-cloud-agent-parts.sh');
   assert.equal(runner.env.ROW, '${{ matrix.part }}');
   assert.equal(
     runner.env.TARGETED_FILES,
@@ -988,6 +988,7 @@ test('full expansion is unchanged', () => {
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
     'bun test "${files[@]}"',
+    '"$repo_root/scripts/ci/cloud-agent-plan.mjs" --validate-row "$row"',
   ]) {
     assert.ok(runnerScript.includes(command), `shared runner contains ${command}`);
   }
@@ -1026,6 +1027,21 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
       false,
       typeof input === 'string' ? JSON.stringify(input) : JSON.stringify(input ?? String(input))
     );
+  }
+  for (const [row, valid] of [
+    ['workers-1+workers-2', true],
+    ['unit-targeted', true],
+    ['other', true],
+    ['unit-targeted+unit-1', false],
+    ['unit-1+unit-targeted', false],
+    ['workers-1+workers-3', false],
+    ['unit-1+workers-2', false],
+    ['', false],
+  ]) {
+    const result = spawnSync(process.execPath, [plannerScript, '--validate-row', row], {
+      encoding: 'utf8',
+    });
+    assert.equal(result.status === 0, valid, `${JSON.stringify(row)}: ${result.stderr}`);
   }
 });
 

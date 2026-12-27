@@ -260,7 +260,15 @@ function requireLiteralBoolean(name, value) {
   return value === 'true';
 }
 
-if (isMainModule(import.meta.url, process.argv[1])) {
+if (isMainModule(import.meta.url, process.argv[1]) && process.argv[2] === '--validate-row') {
+  const row = process.argv[3] ?? '';
+  if (isValidCloudAgentRows([row])) {
+    process.stdout.write(`valid=${row}\n`);
+  } else {
+    process.stderr.write(`Invalid Cloud Agent row: ${JSON.stringify(row)}\n`);
+    process.exitCode = 1;
+  }
+} else if (isMainModule(import.meta.url, process.argv[1])) {
   try {
     const own = requireLiteralBoolean('CLOUD_AGENT_OWN', process.env.CLOUD_AGENT_OWN);
     const changed = requireLiteralBoolean(

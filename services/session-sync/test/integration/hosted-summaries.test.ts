@@ -15,7 +15,7 @@ import {
   RETENTION_MS,
   SUMMARY_ACTIVITY_MS,
   SUMMARY_RETRY_MS,
-  type SessionSyncDO,
+  SessionSyncDO,
 } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import * as eraseOps from '../../src/dos/session-sync/erase';
@@ -1024,7 +1024,7 @@ describe('coalesced activity delivery', () => {
       expect(
         await instance.register({ principal, sessionID, request: { version: 1, sourceID } })
       ).toMatchObject({ ok: true, value: { created: true } });
-      const base = Date.now();
+      const base = Date.now() + 120_000;
       const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
       try {
         const getAlarm = vi.spyOn(state.storage, 'getAlarm');
@@ -1040,12 +1040,13 @@ describe('coalesced activity delivery', () => {
 
         expect(await apply(0, 1, 'm1')).toMatchObject({ ok: true });
         expect(getAlarm).not.toHaveBeenCalled();
-        expect(setAlarm).not.toHaveBeenCalled();
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenCalledWith(base + SUMMARY_RETRY_MS);
 
         const deferred = base + SUMMARY_ACTIVITY_MS;
         expect(await apply(1, 2, 'm2')).toMatchObject({ ok: true });
         expect(getAlarm).not.toHaveBeenCalled();
-        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenCalledTimes(2);
         expect(setAlarm).toHaveBeenCalledWith(deferred);
 
         getAlarm.mockClear();
@@ -1105,10 +1106,15 @@ describe('coalesced activity delivery', () => {
       const publishSpy = vi
         .spyOn(publish, 'publishSummary')
         .mockImplementation((meta, status, options) => {
-          trackingSummaryWait = true;
-          const result = originalPublish(meta, status, options);
-          trackingSummaryWait = false;
+          const tracking = options?.force !== true;
           if (options?.force === true) forcedAtPublish.resolve();
+          if (tracking) trackingSummaryWait = true;
+          const result = originalPublish(meta, status, options);
+          if (tracking) {
+            void result.finally(() => {
+              trackingSummaryWait = false;
+            });
+          }
           return result;
         });
       let syncSchedules = 0;
@@ -1374,6 +1380,101 @@ describe('coalesced activity delivery', () => {
       ok: true,
       value: null,
     });
+  });
+
+  it('persists the retry deadline before returning and recovers after a reset', async () => {
+    const principal = personal(`summary-reset-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    await stub.register({ principal, sessionID, request: { version: 1, sourceID } });
+
+    const base = Date.now() + 120_000;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const outcome = await runInDurableObject(stub, async (instance, state) => {
+        const exposed = instance as unknown as { env: Env };
+        const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+        let hold = true;
+        exposed.env = {
+          ...exposed.env,
+          SESSION_SYNC_TENANT_DO: {
+            idFromName: namespace.idFromName.bind(namespace),
+            get: (id: DurableObjectId) => ({
+              reserve: (input: unknown) => namespace.get(id).reserve(input),
+              release: (input: unknown) => namespace.get(id).release(input),
+              trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+              forgetCreatedSession: (input: unknown) =>
+                namespace.get(id).forgetCreatedSession(input),
+              upsertSessionSummary: async (input: unknown) => {
+                if (hold) {
+                  hold = false;
+                  entered.resolve();
+                  await release.promise;
+                }
+                return namespace.get(id).upsertSessionSummary(input);
+              },
+            }),
+          } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+        };
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+        try {
+          const result = await instance.applyBatch({
+            principal,
+            sessionID,
+            body: JSON.stringify(
+              batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'one' }])
+            ),
+          });
+          return {
+            result,
+            due: await state.storage.get<number>('summaryDueAt'),
+            alarm: await state.storage.getAlarm(),
+          };
+        } finally {
+          clock.mockRestore();
+        }
+      });
+      expect(outcome.result).toMatchObject({ ok: true });
+      await entered.promise;
+      // The due time and wakeup are stored before the 200 response, while the tenant RPC hangs.
+      expect(outcome.due).toBe(base + SUMMARY_RETRY_MS);
+      expect(outcome.alarm).toBe(base + SUMMARY_RETRY_MS);
+      const due = outcome.due;
+      if (due === undefined) throw new Error('Expected a persisted summary deadline');
+
+      // Simulate eviction: a fresh instance reads the stored deadline and its alarm delivers it.
+      await runInDurableObject(stub, async (_instance, state) => {
+        const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+        let restored: SessionSyncDO;
+        try {
+          restored = new SessionSyncDO(state, testEnv);
+          const initialization = initialize.mock.results.at(-1);
+          if (initialization?.type !== 'return')
+            throw new Error('Constructor initialization was not captured');
+          await initialization.value;
+        } finally {
+          initialize.mockRestore();
+        }
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(due + 1);
+        try {
+          await restored.alarm();
+        } finally {
+          clock.mockRestore();
+        }
+      });
+      expect(await tenantStub.lookupSession({ sessionID })).toMatchObject({
+        ok: true,
+        value: { lastActivityAt: base },
+      });
+      expect(
+        await runInDurableObject(stub, (_instance, state) => state.storage.get('summaryDueAt'))
+      ).toBeUndefined();
+    } finally {
+      release.resolve();
+    }
   });
 
   it('runs scheduleSweep once when deferSummary already armed the alarm', async () => {

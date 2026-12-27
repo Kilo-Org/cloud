@@ -1525,15 +1525,14 @@ export class SessionSyncDO extends DurableObject<Env> {
     meta: session.Meta,
     status: SessionStatus | null,
     deletedAt: number | null,
-    intent: number,
-    now: number
+    intent: number
   ): Promise<boolean> {
     const delivered = await this.deliverSummary(meta, status, deletedAt);
     if (delivered) {
       await this.clearSummaryDue(intent);
       return false;
     }
-    await this.retrySummary(now + SUMMARY_RETRY_MS);
+    await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
     return true;
   }
 
@@ -1553,20 +1552,24 @@ export class SessionSyncDO extends DurableObject<Env> {
       return this.deferSummary(now + SUMMARY_ACTIVITY_MS);
     }
     this.summaryActivityAt = now;
-    // Only an intent recorded before this delivery started is covered by its snapshot.
-    const intent = this.summaryIntent;
     const deletedAt = options.deletedAt ?? null;
     if (options.force !== true) {
+      // Persist the retry deadline and arm the wakeup before returning, so an eviction after the
+      // success response cannot strand the background delivery without a stored due time.
+      const scheduled = await this.deferSummary(now + SUMMARY_RETRY_MS);
+      // The deferred intent covers this delivery; a newer mutation advances the intent and keeps
+      // the due time for the alarm.
+      const intent = this.summaryIntent;
       // The background link shares the chain so a later forced summary waits for it.
       const delivery = this.summarySerial(async () => {
-        await this.recordSummaryDelivery(meta, status, deletedAt, intent, now);
+        await this.recordSummaryDelivery(meta, status, deletedAt, intent);
       });
       this.ctx.waitUntil(delivery.catch(() => undefined));
-      return false;
+      return scheduled;
     }
-    return this.summarySerial(() =>
-      this.recordSummaryDelivery(meta, status, deletedAt, intent, now)
-    );
+    // Only an intent recorded before this delivery started is covered by its snapshot.
+    const intent = this.summaryIntent;
+    return this.summarySerial(() => this.recordSummaryDelivery(meta, status, deletedAt, intent));
   }
 
   private async pushSummary(meta: session.Meta, status: SessionStatus | null): Promise<void> {

@@ -193,9 +193,9 @@ function findExpressionBodyEnd(code, start, stopAtDeclarationBoundary = false) {
     } else if (char === '}') {
       if (brace === 0 && paren === 0 && bracket === 0) return index;
       brace = Math.max(0, brace - 1);
-    } else if (stopAtDeclarationBoundary && char === '<') {
+    } else if (char === '<') {
       if (angle > 0 || genericAngleClose(code, index) >= 0) angle++;
-    } else if (stopAtDeclarationBoundary && char === '>' && code[index - 1] !== '-') {
+    } else if (char === '>' && code[index - 1] !== '-') {
       angle = Math.max(0, angle - 1);
     } else if (
       stopAtDeclarationBoundary &&

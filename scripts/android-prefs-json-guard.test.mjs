@@ -581,6 +581,19 @@ test('keeps multiline generic arguments inside declaration slices', () => {
   ]);
 });
 
+test('keeps multiline generic arguments inside expression-body functions', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse() = convert<',
+    '  String,',
+    '  Int',
+    '>(getString("k", null)).let { JSONObject(it) }',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/generic-expression-body.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/generic-expression-body.kt:5',
+  ]);
+});
+
 test('does not treat comparison operators as generic type arguments', () => {
   const source = [
     'import android.content.SharedPreferences',

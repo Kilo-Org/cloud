@@ -1,6 +1,18 @@
 import { describe, expect, it } from '@jest/globals';
+import type { jest as JestGlobal } from '@jest/globals';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+import type * as OutboxRetentionModule from './outbox-retention';
+
+declare const jest: typeof JestGlobal;
+type OutboxRetention = typeof OutboxRetentionModule;
+
+// Give the outbox a policy cap distinct from the retry helper's own default fallback, so omitting
+// `maxAttempts` from the call changes the generated SQL and fails this test.
+jest.mock('./outbox-retention', () => {
+  const actual = jest.requireActual<OutboxRetention>('./outbox-retention');
+  return { ...actual, DEFAULT_OUTBOX_MAX_ATTEMPTS: actual.DEFAULT_OUTBOX_MAX_ATTEMPTS + 1 };
+});
 
 import {
   BOUNCER_USAGE_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
@@ -12,6 +24,9 @@ import {
 
 describe('markBouncerUsageEventRetry', () => {
   it('wires the exported attempt cap and backoff constants into the retry update', async () => {
+    const actualDefault =
+      jest.requireActual<OutboxRetention>('./outbox-retention').DEFAULT_OUTBOX_MAX_ATTEMPTS;
+    expect(BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS).not.toBe(actualDefault);
     const dialect = new PgDialect();
     const claimedAt = '2026-01-01T00:00:00.000Z';
     const row = {

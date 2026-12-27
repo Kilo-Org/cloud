@@ -280,14 +280,71 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html).not.toContain(RECONNECT_MESSAGE);
   });
 
-  it('shows the generic copy with the stored status for any other code', () => {
-    const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode: 'server_error' });
+  it('shows the generic copy with the stored status for an unknown code', () => {
+    const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode: 'unexpected_error' });
 
     expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
     expect(html).toContain('Needs reconnect');
     expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
+
+  it.each(['SIGNUP-UNAVAILABLE', 'USER-NOT-FOUND', 'signup-unavailable', 'user-not-found'])(
+    'uses the connection failure copy instead of signup or account recovery copy for %s',
+    authErrorCode => {
+      const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
+      expect(html).not.toContain('complete your signup');
+      expect(html).not.toContain('could not find an account');
+      expect(html).toContain('Needs reconnect');
+      expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
+      expect(html.match(/>Disconnect</g)).toHaveLength(1);
+    }
+  );
+
+  it('shows specific guidance for a shared auth error with the stored status', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'ACCOUNT-ALREADY-LINKED',
+    });
+
+    expect(html).toContain('This account is already linked to another user.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+    expect(html).toContain('Needs reconnect');
+    expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
+    expect(html.match(/>Disconnect</g)).toHaveLength(1);
+  });
+
+  it('shows specific guidance for a standard OAuth error', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'OAuthCallback',
+    });
+
+    expect(html).toContain('We could not complete sign-in with your provider.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+  });
+
+  it('shows specific guidance for a common provider OAuth error', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'server_error',
+    });
+
+    expect(html).toContain('OpenAI had a temporary problem completing the connection.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+  });
+
+  it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
+    'falls back to the generic copy for the object key %s',
+    authErrorCode => {
+      const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
+      expect(html).not.toContain('function');
+    }
+  );
 
   it('names the expired linking session instead of the generic connect failure', () => {
     const html = render({ status: { state: 'disconnected' }, authErrorCode: 'TURNSTILE_REQUIRED' });
@@ -323,21 +380,22 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html).not.toContain('>Try again<');
   });
 
-  it('reports the stored live connection when a declined attempt is reported late', () => {
+  it('shows the failure alert beside the live connection when a declined attempt is reported late', () => {
     const html = render({
       status: {
         state: 'connected',
         email: 'user@example.com',
         subject: 'subject-1',
         connectedAt: CONNECTED_AT,
+        enabled: true,
       },
       authErrorCode: 'access_denied',
     });
 
-    // A live connection has nothing to recover, and a failure alert beside
-    // 'Connected as ...' would contradict it: the card reports the connection.
-    expect(html).not.toContain('data-slot="alert"');
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
     expect(html).toContain('Connected as user@example.com');
+    expect(html).toContain('role="switch"');
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
 });

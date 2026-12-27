@@ -8,10 +8,11 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
 } from '@kilocode/sts-contracts';
 import {
-  AdminDebugDataCursor,
+  AdminDebugDataResponse,
   AttributionEventResponse,
   AttributionTrackResponse,
   type AdminAttributionsQueryParams,
+  type AdminDebugDataCursor,
   type AdminDebugDataInput,
   type AdminDeleteAttributionInput,
   type AdminTrackAttributionRequest,
@@ -79,58 +80,7 @@ async function attributionAdminRequestInit(
   };
 }
 
-// Schema for debug data response from the worker
-const LineRecord = z.object({
-  id: z.number(),
-  attributions_metadata_id: z.number(),
-  line_number: z.number(),
-  line_hash: z.string(),
-});
-
-const AttributionRecord = z.object({
-  id: z.number(),
-  user_id: z.string(),
-  organization_id: z.string().nullable(),
-  project_id: z.string(),
-  branch: z.string(),
-  file_path: z.string(),
-  status: z.string(),
-  task_id: z.string().nullable(),
-  created_at: z.string(),
-  lines_added: z.array(LineRecord),
-  lines_removed: z.array(LineRecord),
-  lines_added_count: z.number().optional(),
-  lines_removed_count: z.number().optional(),
-});
-
-const DebugDataSummary = z.object({
-  total_attributions: z.number(),
-  total_lines_added: z.number(),
-  total_lines_removed: z.number(),
-  by_status: z.record(z.string(), z.number()),
-  by_branch: z.record(z.string(), z.number()),
-});
-
-const DebugDataResponse = z.discriminatedUnion('success', [
-  z.object({
-    success: z.literal(true),
-    data: z.object({
-      doKey: z.string(),
-      attributions: z.array(AttributionRecord),
-      summary: DebugDataSummary,
-      // Optional because a Worker deploy that fails or runs late leaves the
-      // previous worker answering this route without it.
-      instance_summary: DebugDataSummary.optional(),
-      nextCursor: AdminDebugDataCursor.nullable().optional(),
-    }),
-  }),
-  z.object({
-    success: z.literal(false),
-    error: z.string(),
-  }),
-]);
-
-export type AIAttributionDebugData = z.infer<typeof DebugDataResponse>;
+export type AIAttributionDebugData = z.infer<typeof AdminDebugDataResponse>;
 
 /** Discards an upstream response body without reading it. */
 async function cancelResponseBody(response: Response): Promise<void> {
@@ -473,7 +423,7 @@ export async function getAIAttributionDebugData(
     throw await upstreamStatusError(response);
   }
 
-  return parseAttributionResponse(response, DebugDataResponse);
+  return parseAttributionResponse(response, AdminDebugDataResponse);
 }
 
 /** The failure classes of one `POST /admin/attributions/track` request that callers translate. */

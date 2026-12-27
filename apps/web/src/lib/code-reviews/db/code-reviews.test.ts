@@ -4450,6 +4450,80 @@ describe('code review status writes', () => {
     expect(storedAttempt?.session_id).toBe('agent-new');
   });
 
+  it('rotates the latest attempt session for a claimed running callback on a reused attempt', async () => {
+    const reviewId = await insertReview({ status: 'running', session_id: 'agent-first' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-first',
+    });
+
+    const rotated = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'running',
+      sessionId: 'agent-replacement',
+      parent: { updates: { sessionId: 'agent-replacement' } },
+    });
+    expect(rotated.outcome).toBe('updated');
+    const runningReview = await readReview(reviewId);
+    expect(runningReview.status).toBe('running');
+    expect(runningReview.session_id).toBe('agent-replacement');
+    const rotatedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(rotatedAttempt?.status).toBe('running');
+    expect(rotatedAttempt?.session_id).toBe('agent-replacement');
+
+    const completed = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      sessionId: 'agent-replacement',
+      parent: { updates: { sessionId: 'agent-replacement' } },
+    });
+    expect(completed.outcome).toBe('updated');
+    const completedReview = await readReview(reviewId);
+    expect(completedReview.status).toBe('completed');
+    expect(completedReview.session_id).toBe('agent-replacement');
+    const completedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(completedAttempt?.status).toBe('completed');
+    expect(completedAttempt?.session_id).toBe('agent-replacement');
+  });
+
+  it('rejects a failed callback from a superseded session on a reused attempt', async () => {
+    const reviewId = await insertReview({ status: 'running', session_id: 'agent-replacement' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-replacement',
+    });
+
+    const stale = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'failed',
+      sessionId: 'agent-first',
+      errorMessage: 'stale failure',
+      terminalReason: 'sandbox_error',
+      parent: {
+        updates: {
+          sessionId: 'agent-first',
+          errorMessage: 'stale failure',
+          terminalReason: 'sandbox_error',
+        },
+      },
+    });
+
+    expect(stale.outcome).toBe('stale-session');
+    const review = await readReview(reviewId);
+    expect(review.status).toBe('running');
+    expect(review.session_id).toBe('agent-replacement');
+    expect(review.error_message).toBeNull();
+    const storedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(storedAttempt?.status).toBe('running');
+    expect(storedAttempt?.session_id).toBe('agent-replacement');
+    expect(storedAttempt?.error_message).toBeNull();
+  });
+
   it('defers an infra retry attempt without mutating it or the parent', async () => {
     const reviewId = await insertReview({ status: 'running' });
     const source = await createCodeReviewAttempt({

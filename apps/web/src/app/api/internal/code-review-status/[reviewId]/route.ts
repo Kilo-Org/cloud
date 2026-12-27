@@ -2633,7 +2633,8 @@ export async function POST(
       });
     } else {
       const transition = await transitionCodeReviewCallback({
-        ...(deferredAttemptTransition ?? callbackAttemptFields),
+        ...callbackAttemptFields,
+        ...(deferredAttemptTransition ?? {}),
         parent: { updates: parentStatusUpdates },
       });
       const modelCancellationAttemptNotClaimed =

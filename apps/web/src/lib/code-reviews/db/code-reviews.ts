@@ -1655,7 +1655,13 @@ export async function transitionCodeReviewCallback(
       const updatesLatestAttemptSession =
         params.sessionId !== undefined &&
         (resolution.previousSessionId === params.sessionId ||
-          (resolution.claimed && resolution.previousSessionId === null));
+          (resolution.claimed &&
+            (resolution.previousSessionId === null || params.status === 'running')));
+      // The orchestrator reuses an attempt id when it retries a retryable
+      // sandbox/initiate failure with a fresh session. Its running callback
+      // rotates the latest attempt to the new session, so accepting a claimed
+      // running update keeps that rotation from being treated as stale. A
+      // terminal callback from a superseded session still fails the fence.
       const staleSession =
         params.sessionId !== undefined &&
         review.session_id !== null &&

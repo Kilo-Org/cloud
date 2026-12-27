@@ -5192,6 +5192,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           codeReviewId: REVIEW_ID,
           attemptId: '00000000-0000-0000-0000-000000000502',
           status: 'failed',
+          sessionId: 'agent-old',
         })
       );
     });

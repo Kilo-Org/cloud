@@ -210,6 +210,17 @@ export const principalSchema = z
   });
 export type Principal = z.infer<typeof principalSchema>;
 
+export const CREATED_SESSION_LIST_LIMIT_DEFAULT = 50;
+export const createdSessionCursorSchema = z.strictObject({
+  createdAt: z.number().int().nonnegative(),
+  target: z.string().max(2048),
+});
+export const createdSessionLimitSchema = z.number().int().min(1).max(100);
+export const createdSessionListInputSchema = z.strictObject({
+  tenant: tenantSchema.optional(),
+  limit: createdSessionLimitSchema,
+  before: createdSessionCursorSchema.optional(),
+});
 export const exchangeRequestSchema = z.strictObject({
   version: z.literal(1),
   organizationID: z

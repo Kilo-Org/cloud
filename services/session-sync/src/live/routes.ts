@@ -17,7 +17,14 @@ import { getPresenceStub } from '../dos/SessionPresenceDO';
 import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
 import { failureCause, isRetryableDurableObjectFailure } from '../overload';
-import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
+import {
+  CREATED_SESSION_LIST_LIMIT_DEFAULT as DEFAULT_LIMIT,
+  ERROR_STATUS,
+  createdSessionCursorSchema,
+  createdSessionLimitSchema,
+  errorBody,
+  sessionIDSchema,
+} from '../protocol';
 import { rateLimit } from '../rate-limit';
 import { readRequestJson } from '../request-body';
 import { LIVE_LIMITS } from './protocol';
@@ -310,27 +317,18 @@ live.post('/presence/instances/:instanceID/commands', async c => {
   }
 });
 
-const cursorSchema = z.strictObject({
-  createdAt: z.number().int().nonnegative(),
-  target: z.string().max(2048),
-});
 live.get('/sessions', async c => {
   const credential = await liveAuth(c);
   if (credential instanceof Response) return credential;
   const auth = credential.principal;
-  const limit = z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .safeParse(c.req.query('limit') ?? 50);
+  const limit = createdSessionLimitSchema.safeParse(Number(c.req.query('limit') ?? DEFAULT_LIMIT));
   if (!limit.success) return error('invalid_request', 'Limit must be between 1 and 100');
-  let before: z.infer<typeof cursorSchema> | undefined;
+  let before: z.infer<typeof createdSessionCursorSchema> | undefined;
   const cursor = c.req.query('cursor');
   if (cursor !== undefined) {
     if (cursor.length > 4096) return error('invalid_request', 'Invalid session cursor');
     try {
-      before = cursorSchema.parse(
+      before = createdSessionCursorSchema.parse(
         JSON.parse(
           new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
             base64urlToBytes(cursor)

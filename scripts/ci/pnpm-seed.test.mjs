@@ -839,6 +839,23 @@ test('seed publish push paths cover every key input plus publisher scripts and h
   assert.deepEqual([...WORKFLOW.on.push.paths].sort(), [...expected].sort());
 });
 
+test('seed publish prepare resolves to an x64 runner from production config', () => {
+  const manifest = load(
+    readFileSync(new URL('../../config/env/github.yaml', import.meta.url), 'utf8')
+  );
+  const prepareRunner = String(WORKFLOW.jobs.prepare['runs-on']);
+  const match = /^\$\{\{\s*vars\.([A-Z0-9_]+)\s*\|\|\s*'([^']+)'\s*\}\}$/.exec(prepareRunner);
+  assert.ok(match, prepareRunner);
+  const [, variableName, fallback] = match;
+  const binding = manifest.vars[variableName];
+  assert.ok(binding, variableName);
+  assert.ok(binding.targets.includes('github:repo'));
+  assert.match(String(binding.production), /^blacksmith-\d+vcpu-ubuntu-2404$/);
+  assert.match(fallback, /^blacksmith-\d+vcpu-ubuntu-2404$/);
+  assert.equal(binding.production, 'blacksmith-4vcpu-ubuntu-2404');
+  assert.match(String(WORKFLOW.jobs.publish['runs-on']), /vars\.RUNNER_DEFAULT_LABEL/);
+});
+
 test('seed publish triggers and job gates are exactly main only', () => {
   assert.deepEqual(Object.keys(WORKFLOW.on).sort(), ['push', 'schedule', 'workflow_dispatch']);
   assert.deepEqual(Object.keys(WORKFLOW.on.push).sort(), ['branches', 'paths']);

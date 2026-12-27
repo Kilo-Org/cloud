@@ -11,8 +11,10 @@ import {
   AUTHENTICATOR_STEP_SECONDS,
   AUTHENTICATOR_WINDOW_STEPS,
   InvalidBase32Error,
+  MAX_TOTP_INPUT_LENGTH,
   currentStep,
   decodeBase32,
+  parseTotpCode,
   totpCode,
   verifyTotp,
 } from './totp';
@@ -34,6 +36,7 @@ describe('constants', () => {
     expect(AUTHENTICATOR_STEP_SECONDS).toBe(30);
     expect(AUTHENTICATOR_DIGITS).toBe(6);
     expect(AUTHENTICATOR_WINDOW_STEPS).toBe(1);
+    expect(MAX_TOTP_INPUT_LENGTH).toBe(16);
   });
 });
 
@@ -117,6 +120,35 @@ describe('totpCode', () => {
 
   it('rejects a malformed secret instead of deriving a code', async () => {
     await expect(totpCode('not-base32!', 0)).rejects.toThrow(InvalidBase32Error);
+  });
+});
+
+describe('parseTotpCode', () => {
+  it('accepts and normalizes valid codes, including padded and single-space forms', () => {
+    for (const submitted of ['123456', ' 123456 ', '\t123456\n', '123 456', '  123 456  ']) {
+      expect(parseTotpCode(submitted), submitted).toBe('123456');
+    }
+  });
+
+  it('rejects non-strings and inputs outside the accepted length range', () => {
+    const values = [undefined, null, 123456, {}, [], '1'.repeat(MAX_TOTP_INPUT_LENGTH + 1)];
+    for (const [index, value] of values.entries()) {
+      expect(parseTotpCode(value), `case ${index}`).toBeNull();
+    }
+    expect(parseTotpCode('')).toBeNull();
+    expect(parseTotpCode('12345')).toBeNull();
+  });
+
+  it('rejects non-digit codes and malformed spacing', () => {
+    for (const submitted of [
+      'abcdef',
+      '12a456',
+      '-123456',
+      '123 4 56',
+      '1'.repeat(MAX_TOTP_INPUT_LENGTH),
+    ]) {
+      expect(parseTotpCode(submitted), submitted).toBeNull();
+    }
   });
 });
 

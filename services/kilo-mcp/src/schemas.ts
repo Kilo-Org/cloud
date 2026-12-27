@@ -9,6 +9,7 @@
  * arguments.
  */
 import { z } from 'zod';
+import { parseTotpCode } from './otp/totp';
 import { MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH } from './search';
 
 /**
@@ -127,7 +128,14 @@ export const callArgsSchema = z
 export const submitOtpArgsSchema = z
   .object({
     request_id: nonWhitespaceString('request_id'),
-    otp: z.string().min(1).max(16),
+    otp: z.string().transform((value, ctx) => {
+      const normalized = parseTotpCode(value);
+      if (normalized === null) {
+        ctx.addIssue({ code: 'custom', message: 'otp must be a 6-digit code' });
+        return z.NEVER;
+      }
+      return normalized;
+    }),
   })
   .strict();
 

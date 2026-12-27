@@ -14,6 +14,7 @@
  */
 import { z } from 'zod';
 import { buildFormElicitationInputRequest, type FormElicitationInputRequests } from './elicitation';
+import { AUTHENTICATOR_DIGITS, MAX_TOTP_INPUT_LENGTH } from './otp/totp';
 
 export const OTP_ELICITATION_KEY = 'otp_approval';
 
@@ -217,8 +218,8 @@ export function buildOtpElicitationResult(options: {
             type: 'string',
             title: 'Authenticator Code',
             description: 'Current one-time code from your authenticator app.',
-            minLength: 6,
-            maxLength: 16,
+            minLength: AUTHENTICATOR_DIGITS,
+            maxLength: MAX_TOTP_INPUT_LENGTH,
           },
         },
         required: ['otp'],

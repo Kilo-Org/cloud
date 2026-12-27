@@ -1,10 +1,6 @@
 import { z } from 'zod';
 import { recordAlertFired, shouldSuppress } from './dedup';
-import {
-  readAlertEpisodeState,
-  transitionAlertEpisode,
-  writeAlertEpisodeState,
-} from './alert-episode';
+import { observePageEpisode } from './page-episode';
 import { sendAlertNotification, type AlertPayload } from './notify';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
@@ -20,7 +16,6 @@ const CONTAINER_CAPACITY_DIMENSION = {
   model: NATIVE_CONTAINER_APP,
   clientName: 'containers',
 } as const;
-const PAGE_EPISODE_SCOPE = `page:${CONTAINER_CAPACITY_DIMENSION.alertType}` as const;
 
 export type ContainerAllocations = {
   running: number;
@@ -131,87 +126,25 @@ export async function evaluateContainerAllocations(
   // those tiers describe a condition the page has already escalated.
   const { alertType, provider, model, clientName } = CONTAINER_CAPACITY_DIMENSION;
   const abovePageThreshold = allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.page;
-  const pageState = await readAlertEpisodeState(
+  await observePageEpisode(
     env.O11Y_ALERT_STATE,
-    PAGE_EPISODE_SCOPE,
-    provider,
-    model,
-    clientName
+    alertType,
+    { provider, model, clientName },
+    abovePageThreshold ? 'above' : 'below',
+    {
+      notify: () =>
+        notifyFn(
+          {
+            ...CONTAINER_CAPACITY_DIMENSION,
+            severity: 'page',
+            allocatedInstances,
+            thresholdCount: CONTAINER_ALLOCATION_THRESHOLDS.page,
+            counts,
+          },
+          env
+        ),
+    }
   );
-  const pageTransition = transitionAlertEpisode(
-    pageState.state,
-    abovePageThreshold ? 'above' : 'below'
-  );
-
-  if (!abovePageThreshold && pageState.absent) {
-    // A pre-episode page marker with no episode record means that page's
-    // episode is open; seed it as active and count this clear as the first of
-    // the three that close it. A recross before three resets the streak
-    // without paging; the third clear records the close.
-    const legacyPaged = await shouldSuppress(
-      env.O11Y_ALERT_STATE,
-      'page',
-      alertType,
-      provider,
-      model,
-      clientName
-    );
-    if (legacyPaged) {
-      const seeded = transitionAlertEpisode({ active: true, consecutiveBelowCount: 0 }, 'below');
-      await writeAlertEpisodeState(
-        env.O11Y_ALERT_STATE,
-        PAGE_EPISODE_SCOPE,
-        provider,
-        model,
-        clientName,
-        seeded.state
-      );
-    }
-  }
-  if (pageTransition.page) {
-    // A cooldown marker from before episodes means this breach was already
-    // paged; seed the episode so a deploy does not duplicate the page. A
-    // stored closed episode is not missing state, so it pages immediately
-    // even while the marker from that page is still valid.
-    const alreadyPaged =
-      pageState.absent &&
-      (await shouldSuppress(env.O11Y_ALERT_STATE, 'page', alertType, provider, model, clientName));
-    if (!alreadyPaged) {
-      await notifyFn(
-        {
-          ...CONTAINER_CAPACITY_DIMENSION,
-          severity: 'page',
-          allocatedInstances,
-          thresholdCount: CONTAINER_ALLOCATION_THRESHOLDS.page,
-          counts,
-        },
-        env
-      );
-    }
-    // Episode first: a failed marker write must not re-page the breach.
-    await writeAlertEpisodeState(
-      env.O11Y_ALERT_STATE,
-      PAGE_EPISODE_SCOPE,
-      provider,
-      model,
-      clientName,
-      pageTransition.state
-    );
-    if (!alreadyPaged) {
-      // Keep the cooldown marker so a lower severity for the same dimension is
-      // still suppressed for the cooldown window, exactly as before episodes.
-      await recordAlertFired(env.O11Y_ALERT_STATE, 'page', alertType, provider, model, clientName);
-    }
-  } else if (pageTransition.stateChanged) {
-    await writeAlertEpisodeState(
-      env.O11Y_ALERT_STATE,
-      PAGE_EPISODE_SCOPE,
-      provider,
-      model,
-      clientName,
-      pageTransition.state
-    );
-  }
 
   // Above the page threshold the page tier owns the alert; do not fall through
   // to ticket or info when the page cooldown marker has expired.

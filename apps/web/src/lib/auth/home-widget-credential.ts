@@ -5,10 +5,19 @@ import type { User } from '@kilocode/db/schema';
 import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveEffectiveOrganizationSsoPolicy,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import {
+  ssoAuthorityForUser,
+  ssoClaimsJoinCondition,
+  ssoClaimsLateral,
+  userEmailDomain,
+} from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
@@ -48,21 +57,28 @@ function unauthorized(): never {
 type WidgetPrincipalRow = Pick<
   User,
   'id' | 'blocked_at' | 'blocked_reason' | 'api_token_pepper' | 'google_user_email'
->;
+> & {
+  ssoAuthority: SsoDomainAuthority | undefined;
+};
 
 async function loadWidgetPrincipal(
   claims: Pick<WidgetClaims, 'widgetUserId' | 'deviceSessionId'>
 ): Promise<WidgetPrincipalRow | undefined> {
   // A user, live device session, and unconsumed refresh token are all required;
   // inner joins collapse the three reads into one round trip and yield no row
-  // when any link is missing, revoked, consumed, or expired.
-  const [principal] = await db
+  // when any link is missing, revoked, consumed, or expired. The domain SSO
+  // claims share that round trip; when SQL cannot prove the JS-normalized
+  // domain authority, sign-in eligibility resolves it live.
+  const ssoClaims = ssoClaimsLateral(db);
+  const [row] = await db
     .select({
       id: kilocode_users.id,
       blocked_at: kilocode_users.blocked_at,
       blocked_reason: kilocode_users.blocked_reason,
       api_token_pepper: kilocode_users.api_token_pepper,
       google_user_email: kilocode_users.google_user_email,
+      ssoClaims: ssoClaims.claims,
+      ssoDomain: userEmailDomain,
     })
     .from(kilocode_users)
     .innerJoin(
@@ -80,9 +96,21 @@ async function loadWidgetPrincipal(
         gt(device_refresh_tokens.expires_at, new Date().toISOString())
       )
     )
+    .leftJoinLateral(ssoClaims, ssoClaimsJoinCondition)
     .where(eq(kilocode_users.id, claims.widgetUserId))
     .limit(1);
-  return principal;
+  if (row === undefined) return undefined;
+  const principal = {
+    id: row.id,
+    blocked_at: row.blocked_at,
+    blocked_reason: row.blocked_reason,
+    api_token_pepper: row.api_token_pepper,
+    google_user_email: row.google_user_email,
+  };
+  return {
+    ...principal,
+    ssoAuthority: ssoAuthorityForUser(principal, row.ssoClaims, row.ssoDomain),
+  };
 }
 
 function assertActivePrincipal(
@@ -121,6 +149,9 @@ async function assertCurrentPrincipal(
   // Legacy credentials carry no SSO provenance, even for an organization.
   const eligibility = await checkDomainSignInEligibility(principal.google_user_email, {
     knownExistingUser: { google_user_email: principal.google_user_email },
+    ...(principal.ssoAuthority !== undefined
+      ? { preloadedSsoAuthority: principal.ssoAuthority }
+      : {}),
   });
   if (!eligibility.ok) unauthorized();
 }

@@ -284,7 +284,7 @@ export async function flagBotKeys(
   const keys = orgBotKeys;
   const flagged = await tx
     .update(keys)
-    .set({ status: 'flagged', flaggedAt: now, keptBy: null, keptAt: null })
+    .set({ status: 'flagged', flaggedAt: now })
     .where(
       and(
         eq(keys.createdBy, subject),

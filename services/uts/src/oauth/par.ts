@@ -3,6 +3,7 @@ import {
   UTS_PAR_PATH,
   firstPartyClient,
 } from '@kilocode/uts-contracts';
+import { DPOP_REPLAY_LIFETIME_SECONDS } from '@kilocode/verify';
 import { authenticateWebClient } from '../bff/client-auth';
 import { webClientUnavailable } from '../bff/responses';
 import { jsonResponse } from '../responses';
@@ -37,7 +38,6 @@ import {
 
 /** The client authentication parameters, which are not part of the pushed request. */
 const CLIENT_AUTH_PARAMS = ['client_assertion', 'client_assertion_type'] as const;
-const DPOP_REPLAY_LIFETIME_SECONDS = 121;
 
 const clientAuthFailed = () => oauthError('invalid_client', 400, 'client authentication failed');
 

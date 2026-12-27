@@ -6,6 +6,7 @@ import {
   isOidcScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { DPOP_REPLAY_LIFETIME_SECONDS } from '@kilocode/verify';
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
@@ -142,8 +143,8 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
       jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
       jti,
       expiresAt: sql`greatest(
-        to_timestamp(${iat}) + interval '121 seconds',
-        now() + interval '121 seconds'
+        to_timestamp(${iat}) + make_interval(secs => ${DPOP_REPLAY_LIFETIME_SECONDS}),
+        now() + make_interval(secs => ${DPOP_REPLAY_LIFETIME_SECONDS})
       )`,
     })
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })

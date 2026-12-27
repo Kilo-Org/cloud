@@ -14,6 +14,11 @@ import { decodeJws, hasJwsExtension } from './jws';
 export const DPOP_HEADER_TYPE = 'dpop+jwt';
 export const DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
 export const DPOP_MAX_PROOF_LENGTH = 4096;
+/**
+ * Replay-cache and ledger retention for a DPoP proof: the inclusive ±`TOKEN_CLOCK_SKEW_SECONDS`
+ * validity window plus one second.
+ */
+export const DPOP_REPLAY_LIFETIME_SECONDS = TOKEN_CLOCK_SKEW_SECONDS * 2 + 1;
 
 export type DpopFailureReason =
   | 'dpop_required'
@@ -61,10 +66,9 @@ export function createDpopReplayCache(maxEntries = 50_000): DpopReplayCheck {
       seen.delete(key);
     }
     if (seen.size >= maxEntries) return false;
-    // Every accepted proof satisfies |nowSeconds - iat| <= TOKEN_CLOCK_SKEW_SECONDS, so
-    // `nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2 + 1` covers the full inclusive ±skew window
-    // while keeping Map insertion order strictly monotonic with expiry.
-    const expiresAt = nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2 + 1;
+    // Covers the full inclusive ±skew window while keeping Map insertion order strictly
+    // monotonic with expiry.
+    const expiresAt = nowSeconds + DPOP_REPLAY_LIFETIME_SECONDS;
     seen.set(entryKey, expiresAt);
     return true;
   };
@@ -134,6 +138,7 @@ const DpopClaimsSchema = z.looseObject({
   htu: z.string().min(1),
   iat: z.number().int(),
   ath: DpopJktSchema.optional(),
+  nonce: z.string().optional(),
 });
 
 /** Constant-time equality over ASCII base64url strings of equal expected length. */
@@ -230,7 +235,7 @@ async function verifyDpopSignature(
 }
 
 export type DpopProofVerifyResult =
-  | { ok: true; jkt: string; jti: string; iat: number; ath?: string }
+  | { ok: true; jkt: string; jti: string; iat: number; ath?: string; nonce?: string }
   | { ok: false; reason: DpopFailureReason };
 
 /**
@@ -287,6 +292,7 @@ export async function verifyDpopProof(input: {
     jti: claims.data.jti,
     iat: claims.data.iat,
     ...(claims.data.ath !== undefined ? { ath: claims.data.ath } : {}),
+    ...(claims.data.nonce !== undefined ? { nonce: claims.data.nonce } : {}),
   };
 }
 

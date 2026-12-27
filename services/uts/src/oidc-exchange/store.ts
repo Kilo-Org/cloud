@@ -12,6 +12,7 @@ import {
   isServiceAccountUserId,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { DPOP_REPLAY_LIFETIME_SECONDS } from '@kilocode/verify';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import { advisoryHashLockSql } from '../db/advisory-locks';
@@ -723,8 +724,8 @@ function buildOidcPolicyReplayQuery(
         ${jkt}::bytea,
         ${dpopProof.jti}::text,
         greatest(
-          to_timestamp(${dpopProof.iat}) + interval '121 seconds',
-          now() + interval '121 seconds'
+          to_timestamp(${dpopProof.iat}) + make_interval(secs => ${DPOP_REPLAY_LIFETIME_SECONDS}),
+          now() + make_interval(secs => ${DPOP_REPLAY_LIFETIME_SECONDS})
         )
       where exists (select 1 from policy_active)
       on conflict (jkt, jti) do nothing

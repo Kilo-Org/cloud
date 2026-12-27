@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
 import { firstPartyProof } from '../../src/oauth/proof';
 import type * as StsContracts from '@kilocode/sts-contracts';
-import { UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
-import { computeDpopAth } from '@kilocode/verify';
+import { UTS_DPOP_ALGORITHMS, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
+import { DPOP_ALGORITHMS, DPOP_REPLAY_LIFETIME_SECONDS, computeDpopAth } from '@kilocode/verify';
 import { checkAccountBearer } from '../../src/account/bearer';
 import { accessTokenClaims, tokenResponseBody } from '../../src/token/mint';
 
@@ -66,7 +66,7 @@ describe('DPoP proof verification', () => {
   ] as const)('refuses %s with the public key of %s', async (alg, keyAlg) => {
     const { publicKey } = await generateKeyPair(keyAlg);
     const { token } = await proof({ alg, jwk: await exportJWK(publicKey) });
-    expect(await verify(request(token))).toEqual({ status: 'invalid', reason: 'proof header' });
+    expect(await verify(request(token))).toEqual({ status: 'invalid', reason: 'dpop_invalid' });
   });
 
   it('answers missing without a header', async () => {
@@ -117,19 +117,40 @@ describe('DPoP proof verification', () => {
     ['another method', { htm: 'GET' }, 'htm'],
     ['an iat over 60 seconds old', { iat: NOW - 61 }, 'iat'],
     ['an iat over 60 seconds ahead', { iat: NOW + 61 }, 'iat'],
-    ['a short jti', { jti: 'short' }, 'proof claims'],
-    ['another typ', { typ: 'JWT' }, 'proof header'],
-    ['a private key in the header', { privateMembers: true }, 'proof header'],
-    ['a private P-384 key', { alg: 'ES384', privateMembers: true }, 'proof header'],
-    ['an ES512 proof with P-521', { alg: 'ES512' }, 'proof header'],
-    ['an unknown curve', { alg: 'ES384', jwk: { crv: 'unknown' } }, 'proof header'],
-    ['a short P-384 x', { alg: 'ES384', jwk: { x: 'A'.repeat(63) } }, 'proof header'],
-    ['a long P-384 y', { alg: 'ES384', jwk: { y: 'A'.repeat(65) } }, 'proof header'],
+    ['a short jti', { jti: 'short' }, 'dpop_invalid'],
+    ['another typ', { typ: 'JWT' }, 'dpop_invalid'],
+    ['a private key in the header', { privateMembers: true }, 'dpop_invalid'],
+    ['a private P-384 key', { alg: 'ES384', privateMembers: true }, 'dpop_invalid'],
+    ['an ES512 proof with P-521', { alg: 'ES512' }, 'dpop_invalid'],
+    ['an unknown curve', { alg: 'ES384', jwk: { crv: 'unknown' } }, 'dpop_invalid'],
+    ['a short P-384 x', { alg: 'ES384', jwk: { x: 'A'.repeat(63) } }, 'dpop_invalid'],
+    ['a long P-384 y', { alg: 'ES384', jwk: { y: 'A'.repeat(65) } }, 'dpop_invalid'],
   ] satisfies [string, ProofOptions, string][])('refuses %s', async (_name, options, reason) => {
     expect(await verify(request((await proof(options)).token))).toEqual({
       status: 'invalid',
       reason,
     });
+  });
+
+  it('refuses JWS crit and b64 extension headers', async () => {
+    const { token } = await proof();
+    const [header, payload, signature] = token.split('.');
+    const decoded: Record<string, unknown> = JSON.parse(
+      Buffer.from(header ?? '', 'base64url').toString()
+    );
+    for (const extra of [{ crit: ['exp'] }, { b64: false }]) {
+      const rawHeader = JSON.stringify({ ...decoded, ...extra });
+      const forgedHeader = Buffer.from(rawHeader).toString('base64url');
+      expect(await verify(request(`${forgedHeader}.${payload}.${signature}`))).toEqual({
+        status: 'invalid',
+        reason: 'dpop_invalid',
+      });
+    }
+  });
+
+  it('shares DPoP algorithms with @kilocode/uts-contracts', () => {
+    expect(DPOP_ALGORITHMS).toEqual(UTS_DPOP_ALGORITHMS);
+    expect(DPOP_REPLAY_LIFETIME_SECONDS).toBe(121);
   });
 
   it('follows TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts for the iat window', async () => {
@@ -140,6 +161,8 @@ describe('DPoP proof verification', () => {
     });
     try {
       const { verifyDpopProof: verifyWithContracts } = await import('../../src/oauth/dpop');
+      const mockedVerify = await import('@kilocode/verify');
+      expect(mockedVerify.DPOP_REPLAY_LIFETIME_SECONDS).toBe(42 * 2 + 1);
       const atEdge = await proof({ iat: NOW + 42 });
       expect(
         (await verifyWithContracts(request(atEdge.token), 'POST', TOKEN_URL, NOW)).status
@@ -162,7 +185,7 @@ describe('DPoP proof verification', () => {
     expect((await verify(request(token, token))).status).toBe('invalid');
     const [header, payload] = token.split('.');
     const forged = `${header}.${payload}.${Buffer.alloc(64).toString('base64url')}`;
-    expect(await verify(request(forged))).toEqual({ status: 'invalid', reason: 'proof signature' });
+    expect(await verify(request(forged))).toEqual({ status: 'invalid', reason: 'dpop_invalid' });
     const symmetric = await new SignJWT({
       jti: crypto.randomUUID(),
       htm: 'POST',
@@ -171,7 +194,7 @@ describe('DPoP proof verification', () => {
     })
       .setProtectedHeader({ alg: 'HS256', typ: 'dpop+jwt' })
       .sign(new Uint8Array(32));
-    expect(await verify(request(symmetric))).toEqual({ status: 'invalid', reason: 'proof header' });
+    expect(await verify(request(symmetric))).toEqual({ status: 'invalid', reason: 'dpop_invalid' });
     expect((await verify(request('x'.repeat(5000)))).status).toBe('invalid');
   });
 
@@ -204,8 +227,12 @@ describe('DPoP proof verification', () => {
     }
   });
 
-  it('decodes a dpop_jkt parameter of 32 bytes only', () => {
-    expect(jktOfParameter(Buffer.alloc(32, 1).toString('base64url'))).toEqual(Buffer.alloc(32, 1));
+  it('decodes only canonical 32-byte dpop_jkt parameters', () => {
+    const valid = Buffer.alloc(32, 1).toString('base64url');
+    expect(jktOfParameter(valid)).toEqual(Buffer.alloc(32, 1));
+    // The final base64url character carries two significant bits; nonzero trailing bits are
+    // non-canonical and must be refused.
+    expect(jktOfParameter(`${valid.slice(0, -1)}B`)).toBeNull();
     expect(jktOfParameter('short')).toBeNull();
   });
 

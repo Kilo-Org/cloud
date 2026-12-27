@@ -3,6 +3,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
 } from '@kilocode/uts-contracts';
+import { DPOP_REPLAY_LIFETIME_SECONDS } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -3438,8 +3439,14 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
   it('batches liveness, throttled touch, and gated replay inserts into one CTE statement', async () => {
     clearOidcPolicyTouchCache();
     const statements: string[] = [];
+    const queries: Array<{ text: string; params: unknown[] }> = [];
     const result = await touchOidcPolicyAndConsumeReplay(
-      mockStore(statements, [{ active: true, dpop_consumed: true, assertion_consumed: true }]),
+      mockStore(
+        statements,
+        [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+        {},
+        queries
+      ),
       'pol-cte',
       {
         botUserId: 'bot-sa-22222222-2222-4222-8222-222222222222',
@@ -3476,7 +3483,11 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     expect(statement).toContain('where exists (select 1 from policy_active)');
     expect(statement).toContain('on conflict (jkt, jti) do nothing');
     expect(statement).toContain('to_timestamp(');
-    expect(statement).toContain("interval '121 seconds'");
+    expect(statement).toContain('make_interval(secs => )');
+    expect(statement).not.toContain("interval '121 seconds'");
+    expect(queries[2]?.params.filter(param => param === DPOP_REPLAY_LIFETIME_SECONDS)).toHaveLength(
+      2
+    );
   });
 
   it('re-checks liveness in a fresh statement when the guarded touch updates no row', async () => {

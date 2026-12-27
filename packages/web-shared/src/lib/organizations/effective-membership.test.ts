@@ -224,9 +224,9 @@ describe('loadEffectiveMembershipSsoRows', () => {
     );
 
     expect(inherited.joins.map(join => join.type)).toEqual(['innerJoin', 'innerJoin']);
-    expect(
-      inherited.joins.some(join => compiledSql(join.condition).toLowerCase().includes('deleted_at'))
-    ).toBe(true);
+    expect(compiledSql(inherited.joins[0]?.condition).toLowerCase()).toContain(
+      '"parent_organizations"."deleted_at" is null'
+    );
 
     const directWhere = compiledSql(direct.whereConditions[0]?.[0]).toLowerCase();
     expect(directWhere).toContain('not exists');

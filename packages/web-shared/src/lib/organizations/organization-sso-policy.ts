@@ -285,14 +285,16 @@ async function buildOrganizationSsoInput(
   rawOrganizationRows: readonly OrganizationSsoPreloadedRow[],
   dbOrTx: DrizzleConnection
 ): Promise<OrganizationSsoInput> {
+  const preloadedAuthorities = rawOrganizationRows.every(
+    organization => organization.authorityRows !== undefined
+  );
   const { normalizedDomains, edgeNormalizedDomains } =
     collectOrganizationSsoDomains(rawOrganizationRows);
+  const fallbackDomains = preloadedAuthorities ? edgeNormalizedDomains : normalizedDomains;
   const fallbackRows =
-    edgeNormalizedDomains.size > 0
-      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains])
-      : [];
+    fallbackDomains.size > 0 ? await loadLiveDomainAuthorities(dbOrTx, [...fallbackDomains]) : [];
   const authoritiesByDomain = buildSsoAuthoritiesByDomain(
-    rawOrganizationRows,
+    preloadedAuthorities ? rawOrganizationRows : [],
     normalizedDomains,
     fallbackRows
   );
@@ -573,8 +575,8 @@ export async function resolveEffectiveOrganizationSsoPolicies(
 /**
  * The effective SSO policies of `organizationIds`, decided from organization and parent rows the
  * caller already loaded with their inline `authorityRows`. The organization and parent tables are
- * not read again; only a stored domain whose JavaScript normalization changes it falls back to
- * `loadLiveDomainAuthorities` for a consistent authority read.
+ * not read again; a stored domain whose JavaScript normalization changes it, or a caller that
+ * omits `authorityRows`, falls back to `loadLiveDomainAuthorities` for a consistent authority read.
  */
 export async function resolveEffectiveOrganizationSsoPoliciesFromRows(
   organizationRows: readonly OrganizationSsoPreloadedRow[],

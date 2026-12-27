@@ -1013,9 +1013,19 @@ describe('SessionIngestDO live activity + cost persist', () => {
       }),
       get: vi.fn(() => {
         if (selectKind === 'row_exists') {
+          const cursor = boundNumbers[0];
+          // The cost seed's forward probe guards rows after its cursor and binds no item
+          // types; the metrics window's cut test binds the counted item types and looks
+          // below its cursor.
+          if (boundKeys.length === 0 && cursor !== undefined) {
+            return [...itemRows.values()].some(
+              row => row.item_type === 'message' && row.item_data_r2_key === null && row.id > cursor
+            )
+              ? { id: 1 }
+              : undefined;
+          }
           // The cut test: is there a counted row (message or part) older than the cursor the
           // scan stopped at?
-          const cursor = boundNumbers[0];
           return [...itemRows.values()].some(
             row =>
               (row.item_type === 'message' || row.item_type === 'part') &&
@@ -2661,6 +2671,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
           'SessionIngestDO session cost total diverges from its stored rows',
           { storedUsd: 0.5, recomputedUsd: 0.25 }
         );
+        expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.25');
       } finally {
         warn.mockRestore();
       }
@@ -2727,6 +2738,105 @@ describe('SessionIngestDO live activity + cost persist', () => {
       }
     });
 
+    it('seeds a missing running total from the stored rows on a bounded close', async () => {
+      const assistant = assistantItem('legacy-turn', 0.125);
+      const oversizedBody = JSON.stringify({
+        ...assistant.data,
+        text: 'x'.repeat(SESSION_METRICS_WINDOW_MAX_ROW_BYTES + 1),
+      });
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: [{ item_data: oversizedBody }],
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.125,
+        })
+      );
+      expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.125');
+      expect(harness.costSeedRowsRead).toBe(1);
+    });
+
+    it('falls back to the bounded window total when the close-path seed exceeds its budget', async () => {
+      const totalRows = SESSION_METRICS_WINDOW_MAX_ROWS + 1;
+      const rows = Array.from({ length: totalRows }, (_, index) =>
+        index === totalRows - 1
+          ? {
+              item_id: `message/newest-${index}`,
+              item_data: JSON.stringify(assistantItem(`newest-${index}`, 0.25).data),
+            }
+          : {
+              item_id: `message/seed-${index}`,
+              item_data: JSON.stringify(userItem(`seed-${index}`).data),
+            }
+      );
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: rows,
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.costSeedRowsRead).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
+      expect(harness.meta.has('runningAssistantCostUsd')).toBe(false);
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.25,
+        })
+      );
+    });
+
+    it('seeds a running total when the close-path seed ends exactly on its row budget', async () => {
+      const rows = Array.from({ length: SESSION_METRICS_WINDOW_MAX_ROWS }, (_, index) => {
+        if (index === 0) {
+          return {
+            item_id: 'message/oversized',
+            item_data: JSON.stringify({
+              ...userItem('oversized').data,
+              text: 'x'.repeat(SESSION_METRICS_WINDOW_MAX_ROW_BYTES + 1),
+            }),
+          };
+        }
+        return {
+          item_id: `message/exact-${index}`,
+          item_data: '{}',
+          cost_usd: index === 1 ? 0.25 : 0,
+        };
+      });
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: rows,
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.costSeedRowsRead).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
+      expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.25');
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.25,
+        })
+      );
+    });
+
     it('treats a body above the per-row ceiling as a partial read', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -2761,6 +2871,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
         );
         // A partial read has nothing to compare against the stored total.
         expect(warn).not.toHaveBeenCalled();
+        expect(harness.meta.get('runningAssistantCostUsd')).toBe('0.4');
       } finally {
         warn.mockRestore();
       }

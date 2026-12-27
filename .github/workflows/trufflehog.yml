@@ -136,27 +136,45 @@ jobs:
                 if ([.chunks, .verified_secrets, .unverified_secrets] | all(count) | not)
                 then ["invalid", 0]
                 elif .chunks == 0 then ["empty", 0]
-                elif .verified_secrets > 0 then ["verified", .unverified_secrets]
-                else ["clean", .unverified_secrets] end;
+                else ["complete", .unverified_secrets] end;
+              def gitParseFailure:
+                . == "failed to parse Git input. Recovering at the latest commit or diff..." or
+                . == "failed to parse commit date" or
+                . == "Failed to parse BinaryFileLine" or . == "Failed to parse ToFileLine" or
+                . == "failed to write to diff" or . == "failed to finalize diff";
               reduce (inputs | fromjson? | select(type == "object")) as $r
-                ({waits: 0, errors: 0, scanError: false, completions: 0};
+                ({waits: 0, binaries: 0, parses: 0, errors: 0,
+                  scanError: false, completions: 0, verified: false};
                  if $r.level == "error" then
                    .errors += 1
-                   | if $r.msg == "encountered errors during scan" then .scanError = true else . end
+                   | if $r.msg == "encountered errors during scan" then .scanError = true
+                     elif $r.msg == "error handling binary file" and
+                          ($r.error | type == "string" and (contains("exit status ") or contains("signal:")))
+                     then .binaries += 1
+                     elif ($r.msg | gitParseFailure) then .parses += 1
+                     else . end
                  else . end
                  | if $r.msg == "Error waiting for git command to complete." then .waits += 1
                    elif $r.msg == "finished scanning" then
                      .completions += 1 | .result = ($r | result)
+                     | .verified = (.verified or (($r.verified_secrets | count) and $r.verified_secrets > 0))
                    else . end)
-              | [.waits, .errors, .scanError, .completions, .result[]?] | @tsv
+              | [.verified, .waits, .binaries, .parses, .errors, .scanError, .completions, .result[]?]
+              | @tsv
             ' 2>/dev/null
           ) || status=$?
 
           [[ -n "$counts" ]] || fail 'could not parse scanner diagnostics'
-          IFS=$'\t' read -r waits errors scan_error completions result unknown <<< "$counts"
+          IFS=$'\t' read -r verified waits binaries parses errors scan_error completions result unknown <<< "$counts"
+          if [[ "$verified" == true ]]; then
+            echo '::error::Verified secret found in repository history'
+          fi
           printf 'scanner exit status: %s\n' "$status"
           printf 'git wait failures: %s\nscanner error records: %s\n' "$waits" "$errors"
+          printf 'git binary read failures: %s\ngit parse failures: %s\n' "$binaries" "$parses"
           (( waits == 0 )) || fail 'the git history read did not complete'
+          (( binaries == 0 )) || fail 'git could not read binary content'
+          (( parses == 0 )) || fail 'git history parsing did not complete'
           [[ "$scan_error" == false ]] || fail 'the scanner reported scan errors'
           if (( status > 128 && status <= 192 && status != 183 )); then
             fail 'the scanner exited with a signal status'
@@ -168,10 +186,7 @@ jobs:
           [[ "$result" != empty ]] || fail 'zero chunks scanned'
 
           printf 'Unknown results: %s\n' "$unknown"
-          if [[ "$result" == verified ]]; then
-            echo '::error::Verified secret found in repository history'
-            exit 183
-          fi
+          [[ "$verified" == false ]] || exit 183
 
       - name: Secret Scanning (commit range diff)
         if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true'

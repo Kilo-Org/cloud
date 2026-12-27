@@ -957,6 +957,28 @@ export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
 
 export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
 
+/** The HTTP status each web health outcome is answered with. */
+export const WEB_HEALTH_OUTCOME_STATUS = {
+  healthy: 200,
+  unhealthy: 503,
+  indeterminate: 200,
+} as const satisfies Readonly<Record<WebHealthOutcome, number>>;
+
+/**
+ * The endpoint's outcome when its HTTP status and outcome header agree, otherwise null. A missing,
+ * unknown, or mismatched pair is not a verdict the endpoint completed with.
+ */
+export function classifyWebHealthResponse(
+  status: number,
+  outcomeHeader: string | null
+): WebHealthOutcome | null {
+  if (outcomeHeader === null || !Object.hasOwn(WEB_HEALTH_OUTCOME_STATUS, outcomeHeader)) {
+    return null;
+  }
+  const outcome = outcomeHeader as WebHealthOutcome;
+  return status === WEB_HEALTH_OUTCOME_STATUS[outcome] ? outcome : null;
+}
+
 /**
  * The pages-dev Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
  * scoped token instead of the shared deployment secret. Only the `pages-dev` workload may send it.

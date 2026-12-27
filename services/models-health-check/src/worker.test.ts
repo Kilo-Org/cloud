@@ -23,6 +23,21 @@ function env(WEB_APP_ORIGIN: string) {
 const lifetime = () =>
   ({ waitUntil: vi.fn(), passThroughOnException: vi.fn(), props: {} }) as never;
 
+function serveHealthResponse(status: number, verdict: string | null) {
+  mint.mockReset();
+  mint.mockResolvedValue('probe.token');
+  const fetch = vi.fn(
+    async () =>
+      new Response(null, {
+        status,
+        headers: verdict === null ? {} : { [MODELS_HEALTH_OUTCOME_HEADER]: verdict },
+      })
+  );
+  vi.stubGlobal('fetch', fetch);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  return { fetch, log };
+}
+
 describe('the models health probe', () => {
   it.each([
     'https://staging-app.kilo.ai',
@@ -62,6 +77,25 @@ describe('the models health probe', () => {
     ).resolves.toBeUndefined();
     expect(mint).toHaveBeenCalledWith(STS_WEB_MODELS_HEALTH_READ, expect.anything());
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['indeterminate on 200', 200, 'indeterminate', 'indeterminate'],
+    ['unhealthy on 503', 503, 'unhealthy', 'unhealthy'],
+    ['a missing header on 200', 200, null, 'failed'],
+    ['an unknown header on 200', 200, 'degraded', 'failed'],
+    ['an unhealthy header on 200', 200, 'unhealthy', 'failed'],
+    ['a missing header on 503', 503, null, 'failed'],
+  ] as const)('classifies %s as %s', async (_case, status, verdict, outcome) => {
+    const { fetch, log } = serveHealthResponse(status, verdict);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, env(CANONICAL_ORIGIN), lifetime())
+    ).rejects.toThrow(`Model health probe: ${outcome}`);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { event: 'models_health_probe', status, outcome },
+    ]);
   });
 
   it('preserves the mint failure cause and exception name', async () => {

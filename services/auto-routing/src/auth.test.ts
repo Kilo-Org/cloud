@@ -10,7 +10,7 @@ import {
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
 } from '@kilocode/auto-routing-contracts';
-import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_SCOPE_REGISTRY, STS_SCOPE_WORKLOADS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -416,6 +416,15 @@ describe('STS token checks', () => {
     expect(STS_SCOPE_REGISTRY[AUTO_ROUTING_STS_AUDIENCE]?.scopes).toEqual(
       Object.values(ROUTE_CONTRACTS).map(contract => contract.scope)
     );
+  });
+
+  it('derives every route family workload allowlist from STS_SCOPE_WORKLOADS', () => {
+    for (const family of FAMILIES) {
+      const contract = ROUTE_CONTRACTS[family];
+      expect(contract.workloads).toBe(
+        STS_SCOPE_WORKLOADS[contract.scope as keyof typeof STS_SCOPE_WORKLOADS]
+      );
+    }
   });
 });
 

@@ -426,6 +426,7 @@ export function instrumentCloudAgentDurableObject<
             ? { sandboxId: name }
             : {};
       const prototype = (newTarget as { prototype: object }).prototype;
+      prepareDurableObjectPrototype(prototype);
       const instanceRef: { current?: T } = {};
       const sentryContext: DurableObjectSentryContext = {
         component,
@@ -451,7 +452,6 @@ export function instrumentCloudAgentDurableObject<
       });
       instanceRef.current = created;
       registerDurableObjectSentryContext(created, sentryContext);
-      prepareDurableObjectPrototype(prototype);
       wrapDurableObjectBuiltInHandlers(created, captureDurableObjectException);
       if (newTarget !== (instrumentedRef.current as unknown)) {
         // A subclass constructor runs after this trap returns, so its field

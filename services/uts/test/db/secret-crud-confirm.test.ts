@@ -298,6 +298,60 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
     expect(issued.rows).toEqual([{ status: 'issued' }]);
   });
 
+  it('binds confirmation expiry to the canonical step-up challenge and refuses a stale challenge', async () => {
+    const accountId = await insertAccount(owner);
+    const { id: sessionId, tokenHash } = await insertSession(accountId, true);
+    const assertion = await verifiedAssertion(accountId, sessionId);
+    const store = new IdentityStore(app);
+    await expect(
+      store.transaction(tx =>
+        createSecretCrudConfirmation(tx, {
+          sessionTokenHash: tokenHash,
+          action: 'secret_crud_approve',
+          requestId: crypto.randomUUID(),
+          nonce: 'n'.repeat(43),
+          target: '/workloads/web/APP_SECRET',
+          challengeHash: assertion.challengeHash,
+          rpId: 'localhost',
+        })
+      )
+    ).resolves.toMatchObject({ outcome: 'created' });
+    const expiries = await owner.query<{ confirmation: string; challenge: string }>(
+      `SELECT c.expires_at::text AS confirmation, w.expires_at::text AS challenge
+       FROM uts.secret_crud_confirmations AS c
+       JOIN uts.webauthn_challenges AS w ON w.challenge_hash = c.challenge_hash
+       WHERE c.challenge_hash = $1`,
+      [assertion.challengeHash]
+    );
+    expect(expiries.rows[0]?.confirmation).toBe(expiries.rows[0]?.challenge);
+    expect(expiries.rows[0]?.confirmation).toBeDefined();
+
+    // Expire only the canonical challenge, keeping the confirmation row's own expiry in the future.
+    await owner.query(
+      `UPDATE uts.webauthn_challenges
+       SET created_at = now() - interval '5 minutes', expires_at = now() - interval '1 second'
+       WHERE challenge_hash = $1`,
+      [assertion.challengeHash]
+    );
+    await expect(
+      store.transaction(tx =>
+        readSecretCrudConfirmation(tx, {
+          sessionTokenHash: tokenHash,
+          challengeHash: assertion.challengeHash,
+        })
+      )
+    ).resolves.toEqual({ outcome: 'unknown_challenge' });
+    await expect(
+      store.transaction(tx =>
+        completeSecretCrudConfirmation(tx, {
+          ...assertion,
+          sessionTokenHash: tokenHash,
+          codeHash: randomHash(),
+        })
+      )
+    ).resolves.toEqual({ outcome: 'challenge_used' });
+  });
+
   it('classifies a live handle-less session as no_session and a missing pending row as unknown_challenge', async () => {
     const accountId = await insertAccount(owner);
     const handleless = await insertSession(accountId, false);

@@ -1161,6 +1161,40 @@ const MAX_ACTIVITY_TOKENS_PER_USER = 200;
 
 const deliveryTokenField = z.string().min(1).max(DELIVERY_TOKEN_MAX_LENGTH);
 
+type PreferenceColumn = (typeof NOTIFICATION_PREFERENCE_COLUMNS)[NotificationCategoryKey];
+
+const NOTIFICATION_PREFERENCE_SELECTION = {
+  ...Object.fromEntries(
+    NOTIFICATION_CATEGORY_KEYS.map(key => [
+      NOTIFICATION_PREFERENCE_COLUMNS[key],
+      user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS[key]],
+    ])
+  ),
+  notification_previews: user_notification_preferences.notification_previews,
+} as Record<PreferenceColumn, (typeof user_notification_preferences)[PreferenceColumn]> & {
+  notification_previews: (typeof user_notification_preferences)['notification_previews'];
+};
+
+type NotificationPreferenceRow = Pick<
+  typeof user_notification_preferences.$inferSelect,
+  PreferenceColumn | 'notification_previews'
+>;
+
+function mapNotificationPreferenceRow(row: NotificationPreferenceRow | undefined) {
+  const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
+  const agentPushEnabled = row?.agent_push_enabled ?? defaults.agentUpdates;
+  return {
+    ...(Object.fromEntries(
+      NOTIFICATION_CATEGORY_KEYS.map(key => [
+        key,
+        row?.[NOTIFICATION_PREFERENCE_COLUMNS[key]] ?? defaults[key],
+      ])
+    ) as Record<NotificationCategoryKey, boolean>),
+    notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
+    agentPushEnabled,
+  };
+}
+
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
@@ -3488,36 +3522,13 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .query(async ({ ctx }) => {
       const [row] = await db
-        .select({
-          agent_push_enabled: user_notification_preferences.agent_push_enabled,
-          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-          session_status_enabled: user_notification_preferences.session_status_enabled,
-          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-          security_findings_enabled: user_notification_preferences.security_findings_enabled,
-          notification_previews: user_notification_preferences.notification_previews,
-        })
+        .select(NOTIFICATION_PREFERENCE_SELECTION)
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, ctx.user.id))
         .limit(1);
-      // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
-      // column `agent_push_enabled`; ship both keys for shipped-client compat.
-      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
-      const agentPushEnabled = row?.agent_push_enabled ?? defaults.agentUpdates;
       const capabilities = await computeNotificationCapabilities(ctx.user.id);
       return {
-        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
-        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
-        agentUpdates: agentPushEnabled,
-        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
-        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
-        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
-        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
-        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
-        agentPushEnabled,
+        ...mapNotificationPreferenceRow(row),
         capabilities,
       };
     }),
@@ -3592,33 +3603,10 @@ export const userRouter = createTRPCRouter({
       // Re-select the row so the response always reflects the current effective
       // values, including the legacy `agentPushEnabled` key for shipped clients.
       const [row] = await db
-        .select({
-          agent_push_enabled: user_notification_preferences.agent_push_enabled,
-          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-          session_status_enabled: user_notification_preferences.session_status_enabled,
-          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-          security_findings_enabled: user_notification_preferences.security_findings_enabled,
-          notification_previews: user_notification_preferences.notification_previews,
-        })
+        .select(NOTIFICATION_PREFERENCE_SELECTION)
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, ctx.user.id))
         .limit(1);
-      const defaults = NOTIFICATION_PREFERENCE_DEFAULTS;
-      const effectiveAgentPush = row?.agent_push_enabled ?? defaults.agentUpdates;
-      return {
-        chatMessages: row?.chat_messages_enabled ?? defaults.chatMessages,
-        agentAttention: row?.agent_attention_enabled ?? defaults.agentAttention,
-        agentUpdates: effectiveAgentPush,
-        sessionStatus: row?.session_status_enabled ?? defaults.sessionStatus,
-        kiloclawActivity: row?.kiloclaw_activity_enabled ?? defaults.kiloclawActivity,
-        balanceAlerts: row?.balance_alerts_enabled ?? defaults.balanceAlerts,
-        spendAlerts: row?.spend_alerts_enabled ?? defaults.spendAlerts,
-        securityFindings: row?.security_findings_enabled ?? defaults.securityFindings,
-        notificationPreviews: row?.notification_previews ?? defaults.notificationPreviews,
-        agentPushEnabled: effectiveAgentPush,
-      };
+      return mapNotificationPreferenceRow(row);
     }),
 });

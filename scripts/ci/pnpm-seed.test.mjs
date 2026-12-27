@@ -686,7 +686,10 @@ test('the publisher CLI publishes a verified archive against the HTTP stand-in',
       P.CURRENT_POINTER_PATH,
     ]
   );
-  assert.match(result.stdout, /"published":true/);
+  const first = JSON.parse(result.stdout.trim());
+  assert.equal(first.published, true);
+  assert.equal(first.reason, 'published');
+  assert.deepEqual(first.pointer, { version: 1, key: seed.manifest.key, generation: '77' });
   const stale = await promisify(execFile)(
     process.execPath,
     [
@@ -706,8 +709,13 @@ test('the publisher CLI publishes a verified archive against the HTTP stand-in',
     { encoding: 'utf8', env: { ...process.env, SEED_ACCESS_TOKEN: 'test-token' } }
   );
   assert.equal(stale.stderr, '');
-  assert.match(stale.stdout, /"published":false/);
-  assert.match(stale.stdout, /"reason":"stale"/);
+  const staleResult = JSON.parse(stale.stdout.trim());
+  assert.deepEqual(staleResult, {
+    bucket,
+    published: false,
+    reason: 'stale',
+    pointer: { version: 1, key: seed.manifest.key, generation: '77' },
+  });
   assert.deepEqual(
     storage.operations.map(operation => operation.path),
     [

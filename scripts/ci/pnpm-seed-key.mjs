@@ -21,7 +21,12 @@ const OPTIONAL = [NPMRC, PNPMFILE_CJS, PNPMFILE_MJS];
 export const SEED_KEY_FILES = [...REQUIRED_FILES, ...OPTIONAL];
 export const SEED_KEY_PATTERNS = ['**/package.json', 'patches/**'];
 const CREDENTIAL = /(?:^|[/:])_?(?:authtoken|auth|password|username|certfile|keyfile)$/i;
-const DELEGATED_NPMRC = new Set(['userconfig', 'globalconfig', 'configdependencies']);
+const DELEGATED_NPMRC = new Set([
+  'configdependencies',
+  'globalconfig',
+  'globalpnpmfile',
+  'userconfig',
+]);
 const FORBIDDEN_WORKSPACE = new Set([
   'configdependencies',
   'globalconfig',
@@ -119,7 +124,7 @@ function scanNpmrc(text) {
     }
     if (key.endsWith('[]')) key = key.slice(0, -2).trim();
     if (!key) fail('unsupported .npmrc configuration');
-    const lower = key.toLowerCase().replace(/^--+/, '');
+    const lower = key.toLowerCase().replace(/^-+/, '');
     if (CREDENTIAL.test(lower)) fail('unsupported credential .npmrc');
     if (DELEGATED_NPMRC.has(compactKey(lower))) {
       fail('unsupported delegated .npmrc configuration');
@@ -267,7 +272,7 @@ function collectHookClosure(roots, read) {
     const bytes = read(path, false);
     if (!bytes || !HOOK_SOURCE.test(path)) continue;
     const text = bytes.toString('utf8');
-    for (const match of text.matchAll(/['"](\/?(?:\.\.?\/[^'"`\s]*|\/[^'"`\s]*))['"]/g)) {
+    for (const match of text.matchAll(/['"`](\/?(?:\.\.?\/[^'"`\s]*|\/[^'"`\s]*))['"`]/g)) {
       const specifier = match[1];
       if (specifier.startsWith('/') || specifier.includes('\\')) {
         fail('unsupported hook reference');

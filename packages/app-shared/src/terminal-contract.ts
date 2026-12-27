@@ -111,6 +111,64 @@ export const TERMINAL_CLOSE_CODES = {
   notFound: 4004,
 } as const;
 
+/**
+ * Resolve a terminal socket URL handed back by the control plane: relative
+ * ticket paths resolve against the Worker base and HTTP schemes become the
+ * WebSocket one. An empty URL is refused rather than connecting to the base.
+ */
+export function resolveTerminalWsUrl(wsUrl: string, baseUrl: string): string {
+  if (wsUrl.length === 0) {
+    throw new Error('Terminal WebSocket URL is missing');
+  }
+
+  const url = /^(wss?|https?):\/\//i.test(wsUrl) ? new URL(wsUrl) : new URL(wsUrl, baseUrl);
+
+  if (url.protocol === 'http:') url.protocol = 'ws:';
+  else if (url.protocol === 'https:') url.protocol = 'wss:';
+
+  return url.toString();
+}
+
+function isTerminalCursorControlPayload(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== 'cursor') return false;
+  const cursor = (value as { cursor: unknown }).cursor;
+  return typeof cursor === 'number' || typeof cursor === 'string';
+}
+
+/**
+ * A socket frame that carries terminal state rather than bytes: the Worker
+ * prefixes its control payloads with a NUL byte, and a cursor update arrives
+ * as a single-key JSON object. Writing one into the terminal would paint it.
+ */
+export function isTerminalControlFrame(data: string | ArrayBuffer): boolean {
+  if (data instanceof ArrayBuffer) {
+    const bytes = new Uint8Array(data);
+    return bytes.length > 0 && bytes[0] === 0x00;
+  }
+
+  if (data.length > 0 && data.charCodeAt(0) === 0) return true;
+  if (!data.startsWith('{')) return false;
+
+  try {
+    return isTerminalCursorControlPayload(JSON.parse(data));
+  } catch {
+    return false;
+  }
+}
+
+/** Backoff for a lost terminal socket: one second, doubling, capped at five. */
+export function terminalReconnectDelayMs(
+  attempt: number,
+  options: { baseDelayMs?: number; maxDelayMs?: number } = {}
+): number {
+  const baseDelayMs = options.baseDelayMs ?? 1_000;
+  const maxDelayMs = options.maxDelayMs ?? 5_000;
+  const normalizedAttempt = Math.max(0, Math.floor(attempt));
+  return Math.min(baseDelayMs * Math.pow(2, normalizedAttempt), maxDelayMs);
+}
+
 export type TerminalCloseOutcome =
   | { kind: 'exited' }
   | { kind: 'replaced' }

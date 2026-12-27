@@ -25,9 +25,9 @@ import {
   type OrgAuthority,
   type OrgMembership,
   orgMembershipOf,
-  resolveOrgAuthority,
   sessionSsoAuthority,
   ssoAuthorityForConnection,
+  ssoAuthorityForOrganization,
 } from '../sso-authority/ports';
 import {
   resolvePersonalDomainSsoMode,
@@ -286,17 +286,21 @@ async function orgAdmission<Denied extends AdmissionDenied>(
   denied: Denied,
   requireAdmin: boolean
 ): Promise<Admission<Denied>> {
-  const answer = await resolveOrgAuthority(ports, accountId, orgId);
-  if (answer.kind === 'unavailable') return { allowed: false, outcome: 'unavailable' };
-  if (answer.kind !== 'member') return { allowed: false, outcome: denied };
-  const { organization, sso } = answer;
+  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  if (membership.kind === 'unavailable') return { allowed: false, outcome: 'unavailable' };
+  if (membership.kind !== 'ok') return { allowed: false, outcome: denied };
+  const { organization } = membership;
   const version =
-    answer.authorityVersion === undefined ? {} : { authorityVersion: answer.authorityVersion };
+    membership.authorityVersion === undefined
+      ? {}
+      : { authorityVersion: membership.authorityVersion };
   if (requireAdmin && organization.role !== 'owner' && organization.role !== 'admin')
     return { allowed: false, outcome: denied };
-  if (sso.kind === 'not_checked') return { allowed: true, sso: null, ...version };
-  if (sso.kind !== 'ok') return { allowed: false, outcome: 'org_sso_required' };
-  return { allowed: true, sso, ...version };
+  if (organization.ssoEnforcement !== 'required') return { allowed: true, sso: null, ...version };
+  const authority = await ssoAuthorityForOrganization(ports.sso, orgId);
+  if (authority.kind === 'unavailable') return { allowed: false, outcome: 'unavailable' };
+  if (authority.kind !== 'ok') return { allowed: false, outcome: 'org_sso_required' };
+  return { allowed: true, sso: authority, ...version };
 }
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };

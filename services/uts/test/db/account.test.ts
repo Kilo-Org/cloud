@@ -1798,6 +1798,37 @@ describe('org bot keys', () => {
     expect(await account.listBotKeys({ ...signedIn, orgId })).toMatchObject({ outcome: 'listed' });
   });
 
+  it('denies a non-admin before reading the SSO authority of a required organization', async () => {
+    const orgId = randomUUID();
+    const admin = await webSession();
+    const member = await webSession();
+    await membership(orgId, admin.accountId, 'admin', 'required');
+    await membership(orgId, member.accountId, 'member');
+    let ssoCalls = 0;
+    const retrying = identityStoreAccount(new IdentityStore(app), {
+      orgs: authorityFixture.orgs,
+      sso: async () => {
+        ssoCalls += 1;
+        return { outcome: 'retry' as const };
+      },
+    });
+    expect(await retrying.listBotKeys({ ...member, orgId })).toEqual({
+      outcome: 'not_org_admin',
+    });
+    expect((await retrying.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe(
+      'not_org_admin'
+    );
+    expect(ssoCalls).toBe(0);
+    expect(await retrying.listBotKeys({ ...admin, orgId })).toEqual({ outcome: 'unavailable' });
+    const throwing = identityStoreAccount(new IdentityStore(app), {
+      orgs: authorityFixture.orgs,
+      sso: async () => {
+        throw new Error('sso authority read failed');
+      },
+    });
+    expect(await throwing.listBotKeys({ ...member, orgId })).toEqual({ outcome: 'not_org_admin' });
+  });
+
   it('refuses every credential write once the original WorkOS connection is disabled', async () => {
     const orgId = randomUUID();
     const connection = `conn_${randomUUID()}`;

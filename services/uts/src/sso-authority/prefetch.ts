@@ -661,9 +661,7 @@ export async function workSourceChain(db: UtsDb, grantId: string) {
       primaryEmail: accounts.primaryEmail,
       parentAccountId: parentGrant.accountId,
       parentOrgId: parentGrant.orgId,
-      parentSsoConnectionId: sql<
-        string | null
-      >`COALESCE(${parentWorkSource.ssoConnectionId}, ${parentGrant.ssoConnectionId})`,
+      parentSsoConnectionId: effectiveSsoBinding(parentGrant, parentWorkSource).ssoConnectionId,
       parentPrimaryEmail: parentAccounts.primaryEmail,
     })
     .from(workflowGrants)
@@ -764,12 +762,8 @@ export async function workSourceExchangeCandidate(
       parentAccountId: parentGrant.accountId,
       parentOrgId: parentGrant.orgId,
       parentPrincipal: parentWorkSource.principal,
-      parentSsoConnectionId: sql<
-        string | null
-      >`COALESCE(${parentWorkSource.ssoConnectionId}, ${parentGrant.ssoConnectionId})`,
-      parentSsoOrganizationId: sql<
-        string | null
-      >`COALESCE(${parentWorkSource.ssoOrganizationId}, ${parentGrant.ssoOrganizationId})`,
+      parentSsoConnectionId: effectiveSsoBinding(parentGrant, parentWorkSource).ssoConnectionId,
+      parentSsoOrganizationId: effectiveSsoBinding(parentGrant, parentWorkSource).ssoOrganizationId,
       parentPrimaryEmail: parentAccounts.primaryEmail,
     })
     .from(grant)

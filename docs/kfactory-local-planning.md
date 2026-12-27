@@ -27,8 +27,8 @@ The API contracts are:
 Use a supported personal credential: a browser session or a personal device-session bearer token.
 Unmarked legacy bearer tokens, organization-bound sessions and delegated credentials are rejected.
 The account must have current `can_access_factory` permission on a confirmed Production
-deployment or unlabeled non-production local development. Every request rechecks the primary and
-resource owner, so cross-owner and foreign IDs return `404`.
+deployment or local development outside Vercel with a non-production `NODE_ENV`. Every request
+rechecks the primary and resource owner, so cross-owner and foreign IDs return `404`.
 
 Keep the credential in local secret storage or the environment. Never put it in prompts, task text,
 documents, configs, repository files, chat, logs or shell history. For example, after exporting a

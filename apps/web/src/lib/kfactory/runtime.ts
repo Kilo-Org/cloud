@@ -59,11 +59,15 @@ import { manualAssertions } from './transition-schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 
 function isLocalKFactoryDevelopment() {
-  const runtime = process.env;
-  const hasVercelDeployment = [runtime.VERCEL, runtime.VERCEL_ENV, runtime.VERCEL_TARGET_ENV].some(
-    value => value !== undefined && value !== ''
+  const unsetOrBlank = (value: string | undefined) => value === undefined || value === '';
+  const unsetOrDevelopment = (value: string | undefined) =>
+    unsetOrBlank(value) || value === 'development';
+  return (
+    process.env.NODE_ENV !== 'production' &&
+    unsetOrBlank(process.env.VERCEL) &&
+    unsetOrDevelopment(process.env.VERCEL_ENV) &&
+    unsetOrDevelopment(process.env.VERCEL_TARGET_ENV)
   );
-  return !hasVercelDeployment && runtime.NODE_ENV !== 'production';
 }
 
 export function kfactoryEnabled() {

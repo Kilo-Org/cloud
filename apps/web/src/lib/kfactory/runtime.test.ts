@@ -57,8 +57,8 @@ it.each([
   ['preview', 'preview'],
   ['preview', 'production'],
   ['staging', 'staging'],
-  ['development', undefined],
   ['production', undefined],
+  ['development', 'production'],
 ])(
   'does not initialize storage outside Vercel with non-local labels %s/%s',
   async (env, target) => {
@@ -89,6 +89,13 @@ it.each([
       runtime.VERCEL = '';
       runtime.VERCEL_ENV = '';
       runtime.VERCEL_TARGET_ENV = '';
+    },
+  ],
+  [
+    'development label',
+    () => {
+      delete process.env.VERCEL;
+      process.env.VERCEL_ENV = 'development';
     },
   ],
 ])(

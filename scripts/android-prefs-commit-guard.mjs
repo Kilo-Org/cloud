@@ -271,6 +271,10 @@ function isPrefixConsuming(code, expressionStart) {
     if (crossedNewline && !CONTINUATION_KEYWORDS.has(word)) return false;
     return CONSUMING_KEYWORDS.has(word);
   }
+  if (char === '+' || char === '-') {
+    if (crossedNewline && code[pos - 2] === char) return false;
+    return true;
+  }
   if (
     char === '(' ||
     char === '[' ||
@@ -278,8 +282,6 @@ function isPrefixConsuming(code, expressionStart) {
     char === '=' ||
     char === '<' ||
     char === '>' ||
-    char === '+' ||
-    char === '-' ||
     char === '*' ||
     char === '/' ||
     char === '%' ||

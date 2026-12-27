@@ -131,11 +131,18 @@ test('does not read a previous statement as a consuming prefix across a newline'
     '  editor.commit()',
     '  val saved =',
     '    editor.commit()',
+    '  var i = 0',
+    '  i++',
+    '  editor.commit()',
+    '  i--',
+    '  editor.commit()',
     '}',
   ].join('\n');
   assert.deepEqual(violations([['scripts/boundary.kt', source]], []), [
     'Unwaived unchecked-prefs-commit scripts/boundary.kt:4',
     'Unwaived unchecked-prefs-commit scripts/boundary.kt:6',
+    'Unwaived unchecked-prefs-commit scripts/boundary.kt:11',
+    'Unwaived unchecked-prefs-commit scripts/boundary.kt:13',
   ]);
 });
 

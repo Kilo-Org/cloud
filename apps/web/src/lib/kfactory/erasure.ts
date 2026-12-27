@@ -174,6 +174,24 @@ export async function countKFactoryOwnerBlobRows(
   return Number(content?.count ?? 0) + Number(instruction?.count ?? 0);
 }
 
+export function isKFactoryBlobMissingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = 'name' in error && typeof error.name === 'string' ? error.name : '';
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  let status: number | undefined;
+  if ('status' in error && typeof error.status === 'number') status = error.status;
+  else if ('statusCode' in error && typeof error.statusCode === 'number') status = error.statusCode;
+  return (
+    status === 404 ||
+    name === 'NotFound' ||
+    name === 'NoSuchKey' ||
+    name === 'BlobNotFoundError' ||
+    code === 'NotFound' ||
+    code === 'NoSuchKey' ||
+    code === 'BlobNotFoundError'
+  );
+}
+
 export async function eraseKFactoryOwnerData(
   db: KFactoryDatabase,
   ownerId: string

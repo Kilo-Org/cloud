@@ -1,9 +1,10 @@
 # KFactory local planning workflow
 
 This guide lets a local AI session plan, edit, resume and coordinate a private KFactory workspace
-using only a supported personal credential and the owner-scoped `/api/kfactory` HTTP API. The
-published instructions are the versioned [kfactory-planning skill](kfactory-skills/kfactory-planning/SKILL.md)
-(`kfactory-planning@1`) and the API contracts linked below. KFactory planning never launches work,
+using a supported human credential in one workspace at a time (Personal or an organization) and
+the workspace-scoped `/api/kfactory` HTTP API. The published instructions are the versioned
+[kfactory-planning skill](kfactory-skills/kfactory-planning/SKILL.md)
+(`kfactory-planning@2`) and the API contracts linked below. KFactory planning never launches work,
 executes code, opens pull requests or delivers changes; the server enforces permissions and
 workflow rules, and the local agent follows the task's pinned configuration revision.
 
@@ -24,33 +25,73 @@ The API contracts are:
 
 ## Setup and authentication
 
-Use a supported personal credential: a browser session or a personal device-session bearer token.
-Unmarked legacy bearer tokens, organization-bound sessions and delegated credentials are rejected.
-The account must have current `can_access_factory` permission on a confirmed Production
-deployment or local development outside Vercel with a non-production `NODE_ENV`. Every request
-rechecks the primary and resource owner, so cross-owner and foreign IDs return `404`.
+Use a supported human credential: a browser session or a device-session bearer token. Unmarked
+legacy bearer tokens, bot tokens, delegated credentials, Cloud Agent authorities, workload
+credentials and proxied runtime credentials are rejected. The account must have current
+`can_access_factory` permission on a confirmed Production deployment or local development outside
+Vercel with a non-production `NODE_ENV`. Blocked or deleted users are refused. Each request
+rechecks the primary account, the live organization membership for organization scope, and the
+workspace owner, so cross-workspace, foreign and wrong-org IDs return `404`.
+
+### Workspace scope: Personal and organization
+
+One grant covers both Personal and organization workspaces:
+
+- **Personal** is the signed-in user's own enabled account (`user:<caller id>`). Omit
+  `X-KiloCode-OrganizationId`.
+- **Organization** is any non-deleted organization where the caller has an active membership of
+  any role (`org:<organization id>`). Send the canonical lowercase organization UUID in
+  `X-KiloCode-OrganizationId` on **every** request, including paginated list reads, cursor
+  continue, downloads, resume reads and idempotent retries. The signed-in user remains the actor
+  for authorship, assertions, receipts and journal entries.
+- Never mix workspaces in one task, document, handoff or workflow. A missing, duplicated,
+  malformed, mismatched or foreign scope selection returns a non-disclosing `404` and never falls
+  back to Personal. A bound credential whose organization differs from the explicit header is
+  rejected. Organization requests require live membership: losing membership removes that
+  organization's access immediately without deleting its data; revoking the grant removes all
+  workspace access.
+- Cloud Agent profile binding and publication (`POST .../profile`, `POST .../publish`) are
+  Personal-only. They return `409 profile_personal_only` in organization scope; configurations,
+  revisions, tasks, documents, messages, handoffs and journal reads work in both scopes.
 
 Keep the credential in local secret storage or the environment. Never put it in prompts, task text,
 documents, configs, repository files, chat, logs or shell history. For example, after exporting a
-token from your secret manager into `KFACTORY_TOKEN` for the current process:
+token from your secret manager into `KFACTORY_TOKEN` for the current process, one wrapper covers
+both scopes (leave `KFACTORY_ORGANIZATION_ID` unset for Personal):
 
 ```bash
 export KFACTORY_BASE_URL="${KFACTORY_BASE_URL:-https://app.kilo.ai}" # use the local origin supplied by the owner when testing locally
+# Personal: leave KFACTORY_ORGANIZATION_ID unset/empty.
+# Organization: export the canonical lowercase organization UUID.
+# export KFACTORY_ORGANIZATION_ID="11111111-1111-4111-8111-111111111111"
 api() {
-  curl --silent --show-error \
-    -H "Authorization: Bearer $KFACTORY_TOKEN" \
-    "$@"
+  if [ -n "${KFACTORY_ORGANIZATION_ID:-}" ]; then
+    curl --silent --show-error \
+      -H "Authorization: Bearer $KFACTORY_TOKEN" \
+      -H "X-KiloCode-OrganizationId: $KFACTORY_ORGANIZATION_ID" \
+      "$@"
+  else
+    curl --silent --show-error \
+      -H "Authorization: Bearer $KFACTORY_TOKEN" \
+      "$@"
+  fi
 }
+
+# Runnable scope check: returns the current Personal workspace or the selected organization
+# workspace; `404` means denied, foreign or invalid scope.
+KFACTORY_ORGANIZATION_ID= api "$KFACTORY_BASE_URL/api/kfactory/tasks"
+api "$KFACTORY_BASE_URL/api/kfactory/tasks"
 ```
 
-Owner identity comes only from authentication. Never send `ownerId`, `userId` or `actor` fields,
-and never probe another owner's UUIDs. A denied or revoked request returns an empty `404` or `503`;
-stop instead of retrying with other credentials or shell history.
+Workspace identity comes only from authentication and the explicit scope selection. Never send
+`ownerId`, `userId`, `actor` or organization IDs in request bodies, and never probe another
+workspace's UUIDs. A denied or revoked request returns an empty `404` or `503`; stop instead of
+retrying with other credentials or shell history.
 
 ## Install and load the versioned local planning skill
 
 The published skill is [docs/kfactory-skills/kfactory-planning/SKILL.md](kfactory-skills/kfactory-planning/SKILL.md)
-(version `kfactory-planning@1`, frontmatter `name: kfactory-planning`, `version: 1`). Copy the
+(version `kfactory-planning@2`, frontmatter `name: kfactory-planning`, `version: 2`). Copy the
 directory into your local agent's skill location, for example:
 
 ```bash
@@ -68,7 +109,7 @@ jq -n --rawfile skill docs/kfactory-skills/kfactory-planning/SKILL.md \
   '{expectedVersion: $expectedVersion, skills: [{name: "kfactory-planning", text: $skill}]}' \
 | api -X PATCH \
   -H "Content-Type: application/json" \
-  -H "Idempotency-Key: install-kfactory-planning-v1" \
+  -H "Idempotency-Key: install-kfactory-planning-v2" \
   -d @- \
   "$KFACTORY_BASE_URL/api/kfactory/configurations/$CONFIG_ID"
 ```
@@ -102,7 +143,7 @@ Save drafts only when asked. Preview edits before applying them, respect the tas
 
 Keep the owner in control: ask before connecting or publishing profile content, and never treat a saved revision, checklist change or finished run as authorization to deliver or execute work.
 
-Call the KFactory API only with supported personal authentication. Never ask the owner to paste credentials, tokens or secrets into prompts, files or chat, and never claim access to another owner's data.
+Call the KFactory API only with supported human authentication and the explicitly selected workspace scope. Send X-KiloCode-OrganizationId explicitly for organization workspaces (omitting it selects Personal) on every call, page, download and retry. Never ask the owner to paste credentials, tokens or secrets into prompts, files or chat, and never claim access to another owner's data."
 ```
 
 Read it from the configuration revision and edit it by sending a new `prompt` with
@@ -122,7 +163,8 @@ jq -n --argjson expectedVersion "$CONFIG_VERSION" \
 
 Saving a configuration never creates, connects or publishes a Cloud Agent profile. Connecting or
 binding a profile (`POST .../profile`) and publishing a revision to it (`POST .../publish`) are
-separate explicit actions. Confirm with the owner before publishing profile content; never publish
+separate explicit actions available only in the Personal workspace; organization-scope calls
+return `409 profile_personal_only`. Confirm with the owner before publishing profile content; never publish
 from a local planning turn unless asked and confirmed.
 
 ## Pinned workflow examples
@@ -554,7 +596,7 @@ metadata only; fetch full handoff/document text from exact revision routes on de
   `expectedVersion` from the current task read, and `checklist` items with stable IDs. Preview the
   replacement first; the prior machine state and completion attribution for remaining `done: true`
   items are preserved. Checklist items never gate transitions.
-- Journal reads (`GET /tasks/{taskId}/journal?limit=20&cursor=...`) are owner-scoped cursor reads
+- Journal reads (`GET /tasks/{taskId}/journal?limit=20&cursor=...`) are workspace-scoped cursor reads
   showing actor, action, target, task/revision/document/message attribution and timestamps only;
   prompts, document text, message bodies, keys and credentials are never recorded. Previews,
   rejected requests, stale edits and idempotent replays append no journal entries. Use
@@ -566,10 +608,12 @@ metadata only; fetch full handoff/document text from exact revision routes on de
 - Every write needs `Idempotency-Key`. Replaying the same key with the same normalized body returns
   the original response without a second write. Reusing a key with a different payload returns
   `409 idempotency_conflict`: read the current state and use a new key for a genuinely new change.
-- If `can_access_factory` is revoked or KFactory is unavailable, subsequent requests with
-  the same credential return empty `404` or `503`; foreign or legacy-unowned resources remain
-  hidden. Stop and ask the owner to restore access/sign in. Do not retry with another credential,
-  probe other IDs or reveal whether a foreign resource exists.
+- If `can_access_factory` is revoked, organization membership is lost, the selected workspace
+  does not match the credential binding, or KFactory is unavailable, subsequent requests with
+  the same credential return empty `404` or `503`; foreign, cross-workspace and legacy-unowned
+  resources remain hidden. Stop and ask the owner to restore access/sign in or correct the
+  workspace scope. Do not retry with another credential, probe other IDs or reveal whether a
+  foreign resource exists.
 
 A complete planning turn reports what was read or changed with IDs/versions, what the server says
 can proceed now and what is waiting or blocked, the open questions for the owner, and whether

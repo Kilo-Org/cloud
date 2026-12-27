@@ -8,21 +8,13 @@ import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
 import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isSidebarFooterRoute } from './sidebar-footer-routes';
-import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 
-type MobileWorkspaceIndicatorProps = {
-  kfactoryAvailable?: boolean;
-};
-
-export function MobileWorkspaceIndicator({
-  kfactoryAvailable = false,
-}: MobileWorkspaceIndicatorProps) {
+export function MobileWorkspaceIndicator() {
   const trpc = useTRPC();
   const currentOrganizationId = useUrlOrganizationId();
   const pathname = usePathname();
   const { data: user } = useUser();
   const { toggleSidebar } = useSidebar();
-  const kfactoryVisible = useKFactorySidebarAccess({ user, kfactoryAvailable });
   const { data: organizations } = useQuery(
     trpc.organizations.list.queryOptions(undefined, {
       trpc: {
@@ -39,9 +31,7 @@ export function MobileWorkspaceIndicator({
   // Mirror AppSidebar: on footer routes, users with a disabled personal account
   // stay in their default organization's sidebar even without an org URL segment.
   const defaultOrganizationForFooterRoute =
-    personalAccountDisabled &&
-    !currentOrganizationId &&
-    isSidebarFooterRoute(pathname, kfactoryVisible)
+    personalAccountDisabled && !currentOrganizationId && isSidebarFooterRoute(pathname)
       ? organizations[0]
       : undefined;
   const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);

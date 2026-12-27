@@ -16,6 +16,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { taskRevisionUnitConditions, taskRevisionUnits } from './schema';
 import { kfactoryHandoffKindSchema, type KFactoryHandoffKind } from './workflows';
@@ -437,6 +438,7 @@ export async function publishKFactoryHandoff(
   store: KFactoryBlobStore,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: PublishKFactoryHandoffInput;
@@ -449,6 +451,7 @@ export async function publishKFactoryHandoff(
   | { status: 'stale_version' }
   | { status: 'unverified_attempt' }
 > {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const outputPublicationIds = input.input.outputPublicationIds ?? [];
   const implementationRefs = input.input.implementationRefs ?? [];
   const attemptId = input.input.attemptId ?? null;
@@ -466,6 +469,7 @@ export async function publishKFactoryHandoff(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'handoffs.publish',
     key: input.idempotencyKey,
     request,
@@ -634,7 +638,7 @@ export async function publishKFactoryHandoff(
           summaryContentId,
           notesContentId,
           implementationRefs,
-          createdBy: input.ownerId,
+          createdBy: actorUserId,
           createdAt: now,
         });
         for (const [position, publicationId] of outputPublicationIds.entries()) {
@@ -652,7 +656,7 @@ export async function publishKFactoryHandoff(
         }
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: version === 1 ? 'publish_handoff' : 'supersede_handoff',
           target: `handoff:${handoffId}`,
           outcome: 'accepted',
@@ -674,7 +678,7 @@ export async function publishKFactoryHandoff(
               kind: input.input.kind,
               attemptId: null,
               implementationRefs,
-              createdBy: input.ownerId,
+              createdBy: actorUserId,
               createdAt: now,
             },
             outputPublicationIds

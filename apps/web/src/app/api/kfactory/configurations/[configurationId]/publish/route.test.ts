@@ -9,6 +9,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const configurationId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const revisionId = 'f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a';
 const profileId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
@@ -67,6 +68,7 @@ describe('KFactory configuration publish route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
   });
@@ -91,6 +93,7 @@ describe('KFactory configuration publish route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'browser',
     });
     const { POST } = await publishRoute();
@@ -167,6 +170,7 @@ describe('KFactory configuration publish route', () => {
     await expect(published.json()).resolves.toEqual(confirmed);
     expect(mockPublishKFactoryConfigurationProfileForOwner).toHaveBeenCalledWith(
       ownerId,
+      actorUserId,
       configurationId,
       { idempotencyKey: 'publish-key', revisionId }
     );

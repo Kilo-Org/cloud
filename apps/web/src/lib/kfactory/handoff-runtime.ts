@@ -63,41 +63,59 @@ export function getKFactoryArtifactForOwner(
 
 export function publishKFactoryArtifactForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: PublishKFactoryArtifactInput
 ) {
   return withKFactoryDatabase(db =>
-    publishKFactoryArtifact(db, { ownerId, taskId, idempotencyKey, input })
+    publishKFactoryArtifact(db, { ownerId, actorUserId, taskId, idempotencyKey, input })
   );
 }
 
 export function acceptKFactoryArtifactForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   publicationId: string,
   idempotencyKey: string,
   input: KFactoryArtifactAcceptanceDecisionInput
 ) {
   return withKFactoryDatabase(db =>
-    acceptKFactoryArtifact(db, { ownerId, taskId, publicationId, idempotencyKey, input })
+    acceptKFactoryArtifact(db, {
+      ownerId,
+      actorUserId,
+      taskId,
+      publicationId,
+      idempotencyKey,
+      input,
+    })
   );
 }
 
 export function withdrawKFactoryArtifactForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   publicationId: string,
   idempotencyKey: string,
   input: KFactoryArtifactAcceptanceDecisionInput
 ) {
   return withKFactoryDatabase(db =>
-    withdrawKFactoryArtifact(db, { ownerId, taskId, publicationId, idempotencyKey, input })
+    withdrawKFactoryArtifact(db, {
+      ownerId,
+      actorUserId,
+      taskId,
+      publicationId,
+      idempotencyKey,
+      input,
+    })
   );
 }
 
 export function recordKFactoryArtifactConsumptionForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   publicationId: string,
   idempotencyKey: string,
@@ -106,6 +124,7 @@ export function recordKFactoryArtifactConsumptionForOwner(
   return withKFactoryDatabase(db =>
     recordKFactoryArtifactConsumption(db, {
       ownerId,
+      actorUserId,
       taskId,
       publicationId,
       idempotencyKey,
@@ -116,6 +135,7 @@ export function recordKFactoryArtifactConsumptionForOwner(
 
 export function acknowledgeKFactoryArtifactConsumptionForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   consumptionId: string,
   idempotencyKey: string,
@@ -124,6 +144,7 @@ export function acknowledgeKFactoryArtifactConsumptionForOwner(
   return withKFactoryDatabase(db =>
     acknowledgeKFactoryArtifactConsumption(db, {
       ownerId,
+      actorUserId,
       taskId,
       consumptionId,
       idempotencyKey,
@@ -163,12 +184,13 @@ export function getKFactoryArtifactConsumersForOwner(
 
 export function publishKFactoryHandoffForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: PublishKFactoryHandoffInput
 ) {
   return withKFactoryStore((db, store) =>
-    publishKFactoryHandoff(db, store, { ownerId, taskId, idempotencyKey, input })
+    publishKFactoryHandoff(db, store, { ownerId, actorUserId, taskId, idempotencyKey, input })
   );
 }
 
@@ -203,12 +225,13 @@ export function getKFactoryUnitDiscoveryForOwner(ownerId: string, taskId: string
 
 export function createKFactoryContextLinkForOwner(
   ownerId: string,
+  actorUserId: string,
   taskId: string,
   idempotencyKey: string,
   input: CreateKFactoryContextLinkInput
 ) {
   return withKFactoryDatabase(db =>
-    createKFactoryContextLink(db, { ownerId, taskId, idempotencyKey, input })
+    createKFactoryContextLink(db, { ownerId, actorUserId, taskId, idempotencyKey, input })
   );
 }
 

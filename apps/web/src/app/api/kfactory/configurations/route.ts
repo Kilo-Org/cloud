@@ -70,6 +70,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const result = await createKFactoryConfigurationForOwner(
       admission.ownerId,
+      admission.actorUserId,
       idempotencyKey.data,
       createInput
     );

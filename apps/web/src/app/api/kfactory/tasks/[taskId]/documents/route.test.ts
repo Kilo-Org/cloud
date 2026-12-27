@@ -23,6 +23,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const taskId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const documentId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
 const revisionId = 'f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a';
@@ -131,6 +132,7 @@ describe('KFactory document routes', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
   });
@@ -333,6 +335,7 @@ describe('KFactory document routes', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'browser',
     });
     await expectErrorResponse(
@@ -350,6 +353,7 @@ describe('KFactory document routes', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
     await expectErrorResponse(
@@ -394,12 +398,18 @@ describe('KFactory document routes', () => {
       expect(response.status).toBe(entry.status);
       await expect(response.json()).resolves.toEqual(summary);
     }
-    expect(mockCreateKFactoryDocumentForOwner).toHaveBeenCalledWith(ownerId, taskId, 'create-key', {
-      name: 'docs/prd.md',
-      role: 'prd',
-      mediaType: 'text/markdown',
-      content: '# Private PRD\n',
-    });
+    expect(mockCreateKFactoryDocumentForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      taskId,
+      'create-key',
+      {
+        name: 'docs/prd.md',
+        role: 'prd',
+        mediaType: 'text/markdown',
+        content: '# Private PRD\n',
+      }
+    );
 
     for (const [status, expectedStatus, expectedError] of [
       ['invalid_request', 400, 'invalid_request'],
@@ -498,6 +508,7 @@ describe('KFactory document routes', () => {
     }
     expect(mockReviseKFactoryDocumentForOwner).toHaveBeenCalledWith(
       ownerId,
+      actorUserId,
       taskId,
       documentId,
       'edit-key',
@@ -559,6 +570,7 @@ describe('KFactory document routes', () => {
     await expect(response.json()).resolves.toEqual(retired);
     expect(mockRetireKFactoryDocumentForOwner).toHaveBeenCalledWith(
       ownerId,
+      actorUserId,
       taskId,
       documentId,
       'retire-key',

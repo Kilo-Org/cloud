@@ -1,33 +1,48 @@
 ---
 name: kfactory-planning
-description: Plan with local AI against KFactory's owner-scoped API - clarify tradeoffs, preview and apply pinned tasks, documents, milestones, dependencies, assertions, handoffs, messages, checklist and journal without executing delivery work.
-version: 1
+description: Plan with local AI against KFactory's Personal and organization API - clarify tradeoffs, preview and apply pinned tasks, documents, milestones, dependencies, assertions, handoffs, messages, checklist and journal without executing delivery work.
+version: 2
 ---
 
 # KFactory local planning skill
 
-Skill version: `kfactory-planning@1`. Record this version and the task's pinned configuration
-revision in planning notes and handoffs.
+Skill version: `kfactory-planning@2`. Record this version, the active workspace scope and the task's
+pinned configuration revision in planning notes and handoffs.
 
-Use this skill to work in a private KFactory planning workspace through the owner-scoped
+Use this skill to work in one KFactory workspace at a time through the workspace-scoped
 `/api/kfactory` HTTP API from a local AI session. KFactory planning records intent, agreements,
 dependencies and owner assertions. It does not execute repository work, deploy code, merge pull
 requests or approve delivery. Server-side validation and permissions always win; follow the
 selected configuration revision's orchestrator prompt and workflow rules when they are stricter
 than this skill.
 
-## Account and credential rules
+## Account, workspace and credential rules
 
 - Base URL comes from the owner (Production is `https://app.kilo.ai`; local testing may use a
   localhost origin supplied by the owner). Never write credentials into prompts, task text,
   documents, configs, files, chat, logs or repository content.
-- Authenticate with a supported personal credential: a personal device-session bearer token
-  supplied through local secret storage or the environment, or an existing signed-in browser
-  session. Never ask the owner to paste a token, refresh token, cookie or API key into chat.
-- Owner identity comes only from authentication. Never send owner or user IDs in paths or bodies,
-  and never probe another owner's UUIDs.
-- On an authentication error, ask the owner to sign in again or configure their local secret
-  storage. Do not retry with alternate credentials or shell history secrets.
+- Authenticate with a supported human credential: a device-session bearer token supplied through
+  local secret storage or the environment, or an existing signed-in browser session. Never ask the
+  owner to paste a token, refresh token, cookie or API key into chat.
+- One `can_access_factory` grant covers the signed-in user's Personal workspace and every
+  organization where they are an active member. A grant never adds organization membership or
+  platform admin access.
+- Select the workspace explicitly and record it before any save: omit
+  `X-KiloCode-OrganizationId` for the Personal workspace (`user:<caller id>`), or send the
+  canonical lowercase organization UUID in `X-KiloCode-OrganizationId` for an organization
+  workspace (`org:<organization id>`). Send that same header on every call in the scope,
+  including list paging cursors, downloads, resume reads and idempotent retries. Never mix
+  workspaces inside one task, document, handoff or workflow; switch explicitly and expect
+  references from another workspace to be `404 not_found`.
+- Workspace ownership comes only from the authenticated request scope and the acting user comes
+  only from authentication. Never send owner, actor or user IDs or an organization ID in paths
+  or bodies; a malformed, duplicated, mismatched or foreign scope selection returns the same
+  non-disclosing `404` and never falls back to Personal. Never probe another workspace's UUIDs.
+- Cloud Agent profile binding and publication exist only in the Personal workspace;
+  organization-scope requests return `409 profile_personal_only` and expose no binding metadata.
+- On an authentication or scope error, ask the owner to sign in again, confirm the intended
+  workspace or configure their local secret storage. Do not retry with alternate credentials or
+  shell history secrets.
 
 ## Start a session from pinned state
 

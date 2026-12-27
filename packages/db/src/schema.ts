@@ -813,10 +813,6 @@ export const kilocode_users = pgTable(
       'kilocode_users_can_export_api_request_logs_requires_admin_check',
       sql`NOT ${table.can_export_api_request_logs} OR ${table.is_admin}`
     ),
-    check(
-      'kilocode_users_can_access_factory_requires_admin_check',
-      sql`NOT ${table.can_access_factory} OR ${table.is_admin}`
-    ),
     uniqueIndex('UQ_kilocode_users_openrouter_upstream_safety_identifier')
       .on(table.openrouter_upstream_safety_identifier)
       .where(sql`${table.openrouter_upstream_safety_identifier} IS NOT NULL`),
@@ -14761,6 +14757,10 @@ export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_cl
  * retried instead of being lost. Its deterministic `invitation_id` is derived
  * from `userId`, and the payload carries the trigger IDs captured before the
  * registry rows were removed.
+ *
+ * `purge_kfactory_organization` durably records a deleted organization's
+ * KFactory workspace cleanup. Its deterministic `invitation_id` is derived
+ * from `organizationId`, so repeated deletion attempts enqueue one row.
  */
 export type InviteEmailOutboxPayload = {
   invitationId: string;
@@ -14791,15 +14791,21 @@ export type WebhookTriggerErasureOutboxPayload = {
   organizationTriggers: { triggerId: string; organizationId: string }[];
 };
 
+export type KFactoryOrganizationErasureOutboxPayload = {
+  organizationId: string;
+};
+
 export type ExternalSideEffectOutboxPayload =
   | InviteEmailOutboxPayload
   | RedactedInviteEmailOutboxPayload
   | BotIdentityLinkPurgeOutboxPayload
-  | WebhookTriggerErasureOutboxPayload;
+  | WebhookTriggerErasureOutboxPayload
+  | KFactoryOrganizationErasureOutboxPayload;
 export type ExternalSideEffectOutboxOperation =
   | 'send_org_invite_email'
   | 'purge_bot_identity_links'
-  | 'purge_webhook_triggers';
+  | 'purge_webhook_triggers'
+  | 'purge_kfactory_organization';
 
 export const external_side_effect_outbox = pgTable(
   'external_side_effect_outbox',

@@ -26,7 +26,13 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 const taskId = '0f0d8a86-7c51-4e44-b3ab-24ad5a7f6d8f';
 const allowedAdmission = {
   allowed: true as const,
-  ownerId: 'owner-1',
+  ownerId: 'user:owner-1',
+  actorUserId: 'owner-1',
+  workspace: {
+    kind: 'personal' as const,
+    ownerId: 'user:owner-1' as const,
+    organizationId: null,
+  },
   credential: 'bearer' as const,
 };
 

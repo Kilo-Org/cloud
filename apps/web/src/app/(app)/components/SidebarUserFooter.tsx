@@ -10,16 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarImage, AvatarFallback } from '@radix-ui/react-avatar';
-import {
-  ChevronsUpDown,
-  Factory,
-  FileDown,
-  KeyRound,
-  LogOut,
-  Monitor,
-  Trash2,
-  UserCog,
-} from 'lucide-react';
+import { ChevronsUpDown, FileDown, KeyRound, LogOut, Monitor, Trash2, UserCog } from 'lucide-react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { getInitialsFromName } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
@@ -33,7 +24,6 @@ import {
   sidebarAccessQueryKey,
 } from '@/lib/sidebar-access-queries';
 import { SIDEBAR_FOOTER_ROUTE_PATHS } from './sidebar-footer-routes';
-import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 
 type User = {
   id: string;
@@ -45,14 +35,9 @@ type User = {
 type SidebarUserFooterProps = {
   user: User | null | undefined;
   isLoading: boolean;
-  kfactoryAvailable?: boolean;
 };
 
-export default function SidebarUserFooter({
-  user,
-  isLoading,
-  kfactoryAvailable = false,
-}: SidebarUserFooterProps) {
+export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooterProps) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useContext(QueryClientContext);
   const hadUserRef = useRef(Boolean(user));
@@ -79,15 +64,8 @@ export default function SidebarUserFooter({
     exportUIAccess?.enabled === true &&
     exportUIAccess.email === user?.google_user_email;
 
-  const showKFactory = useKFactorySidebarAccess({ user, isLoading, kfactoryAvailable });
-
   return (
-    <SidebarUserFooterView
-      user={user}
-      isLoading={isLoading}
-      dataExportEnabled={showDataExport}
-      kfactoryEnabled={showKFactory}
-    />
+    <SidebarUserFooterView user={user} isLoading={isLoading} dataExportEnabled={showDataExport} />
   );
 }
 
@@ -95,8 +73,7 @@ export function SidebarUserFooterView({
   user,
   isLoading,
   dataExportEnabled = false,
-  kfactoryEnabled = false,
-}: SidebarUserFooterProps & { dataExportEnabled?: boolean; kfactoryEnabled?: boolean }) {
+}: SidebarUserFooterProps & { dataExportEnabled?: boolean }) {
   const router = useRouter();
   const queryClient = useContext(QueryClientContext);
   const signOutBrowser = useBrowserSignOut();
@@ -164,12 +141,6 @@ export function SidebarUserFooterView({
               <Monitor className="h-4 w-4" />
               My sessions
             </DropdownMenuItem>
-            {kfactoryEnabled && (
-              <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.kfactory)}>
-                <Factory className="h-4 w-4" />
-                KFactory
-              </DropdownMenuItem>
-            )}
             <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.dataExports)}>
               {dataExportEnabled === true ? (
                 <>

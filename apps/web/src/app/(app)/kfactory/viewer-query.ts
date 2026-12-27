@@ -86,9 +86,12 @@ export function parseKFactoryViewerQuery(
   return { query, invalid };
 }
 
+export const KFACTORY_VIEWER_BASE_PATH = '/kfactory';
+
 export function buildKFactoryViewerHref(
   base: KFactoryViewerQuery,
-  patch: KFactoryViewerHrefPatch = {}
+  patch: KFactoryViewerHrefPatch = {},
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
 ): string {
   const merged = { ...base, ...patch };
   const params = new URLSearchParams();
@@ -97,140 +100,241 @@ export function buildKFactoryViewerHref(
     if (value != null) params.set(key, value);
   }
   const serialized = params.toString();
-  return serialized.length > 0 ? `/kfactory?${serialized}` : '/kfactory';
+  return serialized.length > 0 ? `${basePath}?${serialized}` : basePath;
 }
 
-export function taskHref(query: KFactoryViewerQuery, task: string, milestone?: string): string {
-  return buildKFactoryViewerHref({ task, milestone, tab: query.tab, view: query.view });
+export function taskHref(
+  query: KFactoryViewerQuery,
+  task: string,
+  milestone?: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(
+    { task, milestone, tab: query.tab, view: query.view },
+    {},
+    basePath
+  );
 }
 
-export function unitHref(query: KFactoryViewerQuery, unit: string, milestone?: string) {
-  return buildKFactoryViewerHref({
-    task: query.task,
-    milestone,
-    revision: query.revision,
-    tab: 'execution',
-    view: query.view,
-    unit,
-  });
+export function unitHref(
+  query: KFactoryViewerQuery,
+  unit: string,
+  milestone?: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+) {
+  return buildKFactoryViewerHref(
+    {
+      task: query.task,
+      milestone,
+      revision: query.revision,
+      tab: 'execution',
+      view: query.view,
+      unit,
+    },
+    {},
+    basePath
+  );
 }
 
-export function promptRevisionHref(query: KFactoryViewerQuery, revisionId: string): string {
-  return buildKFactoryViewerHref({
-    task: query.task,
-    revision: revisionId,
-    tab: 'execution',
-    view: query.view,
-  });
+export function promptRevisionHref(
+  query: KFactoryViewerQuery,
+  revisionId: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(
+    {
+      task: query.task,
+      revision: revisionId,
+      tab: 'execution',
+      view: query.view,
+    },
+    {},
+    basePath
+  );
 }
 
-export function currentPromptHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(query, { revision: null });
+export function currentPromptHref(
+  query: KFactoryViewerQuery,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { revision: null }, basePath);
 }
 
 export function configurationHref(
   query: KFactoryViewerQuery,
   configurationId: string,
-  configurationRevisionId?: string
+  configurationRevisionId?: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
 ): string {
-  return buildKFactoryViewerHref(query, {
-    configuration: configurationId,
-    configurationRevision: configurationRevisionId ?? null,
-    configurationJournalCursor: null,
-  });
+  return buildKFactoryViewerHref(
+    query,
+    {
+      configuration: configurationId,
+      configurationRevision: configurationRevisionId ?? null,
+      configurationJournalCursor: null,
+    },
+    basePath
+  );
 }
 
-export function clearConfigurationHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(query, {
-    configuration: null,
-    configurationRevision: null,
-    configurationJournalCursor: null,
-  });
+export function clearConfigurationHref(
+  query: KFactoryViewerQuery,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(
+    query,
+    {
+      configuration: null,
+      configurationRevision: null,
+      configurationJournalCursor: null,
+    },
+    basePath
+  );
 }
 
 export function configurationJournalCursorHref(
   query: KFactoryViewerQuery,
-  cursor: string | null
+  cursor: string | null,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
 ): string {
-  return buildKFactoryViewerHref(query, { configurationJournalCursor: cursor });
+  return buildKFactoryViewerHref(query, { configurationJournalCursor: cursor }, basePath);
 }
 
 export function documentHref(
   query: KFactoryViewerQuery,
   documentId: string,
-  documentRevisionId?: string
+  documentRevisionId?: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
 ): string {
-  return buildKFactoryViewerHref(query, {
-    folder: null,
-    document: documentId,
-    documentRevision: documentRevisionId ?? null,
-  });
+  return buildKFactoryViewerHref(
+    query,
+    {
+      folder: null,
+      document: documentId,
+      documentRevision: documentRevisionId ?? null,
+    },
+    basePath
+  );
 }
 
-export function folderHref(query: KFactoryViewerQuery, folder: string) {
-  return buildKFactoryViewerHref(query, {
-    folder: folder || null,
-    document: null,
-    documentRevision: null,
-  });
+export function folderHref(
+  query: KFactoryViewerQuery,
+  folder: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+) {
+  return buildKFactoryViewerHref(
+    query,
+    {
+      folder: folder || null,
+      document: null,
+      documentRevision: null,
+    },
+    basePath
+  );
 }
 
 export function handoffHref(
   query: KFactoryViewerQuery,
   handoffId: string,
-  handoffRevisionId?: string
+  handoffRevisionId?: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
 ): string {
-  return buildKFactoryViewerHref(query, {
-    handoff: handoffId,
-    handoffRevision: handoffRevisionId ?? null,
-  });
+  return buildKFactoryViewerHref(
+    query,
+    {
+      handoff: handoffId,
+      handoffRevision: handoffRevisionId ?? null,
+    },
+    basePath
+  );
 }
 
-export function clearHandoffHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(query, {
-    handoff: null,
-    handoffRevision: null,
-  });
+export function clearHandoffHref(
+  query: KFactoryViewerQuery,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(
+    query,
+    {
+      handoff: null,
+      handoffRevision: null,
+    },
+    basePath
+  );
 }
 
-export function clearHandoffRevisionHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(query, { handoffRevision: null });
+export function clearHandoffRevisionHref(
+  query: KFactoryViewerQuery,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { handoffRevision: null }, basePath);
 }
 
-export function handoffsCursorHref(query: KFactoryViewerQuery, cursor: string | null): string {
-  return buildKFactoryViewerHref(query, { handoffsCursor: cursor });
+export function handoffsCursorHref(
+  query: KFactoryViewerQuery,
+  cursor: string | null,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { handoffsCursor: cursor }, basePath);
 }
 
-export function publicationsCursorHref(query: KFactoryViewerQuery, cursor: string | null): string {
-  return buildKFactoryViewerHref(query, { publicationsCursor: cursor });
+export function publicationsCursorHref(
+  query: KFactoryViewerQuery,
+  cursor: string | null,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { publicationsCursor: cursor }, basePath);
 }
 
-export function messageHref(query: KFactoryViewerQuery, messageId: string): string {
-  return buildKFactoryViewerHref(query, { message: messageId });
+export function messageHref(
+  query: KFactoryViewerQuery,
+  messageId: string,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { message: messageId }, basePath);
 }
 
-export function clearMessageHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(query, { message: null });
+export function clearMessageHref(
+  query: KFactoryViewerQuery,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { message: null }, basePath);
 }
 
 export function messagesViewHref(
   query: KFactoryViewerQuery,
-  view: 'all' | 'open-questions'
+  view: 'all' | 'open-questions',
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
 ): string {
-  return buildKFactoryViewerHref(query, {
-    messagesView: view === 'all' ? null : view,
-    messagesCursor: null,
-  });
+  return buildKFactoryViewerHref(
+    query,
+    {
+      messagesView: view === 'all' ? null : view,
+      messagesCursor: null,
+    },
+    basePath
+  );
 }
 
-export function messagesCursorHref(query: KFactoryViewerQuery, cursor: string | null): string {
-  return buildKFactoryViewerHref(query, { messagesCursor: cursor });
+export function messagesCursorHref(
+  query: KFactoryViewerQuery,
+  cursor: string | null,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { messagesCursor: cursor }, basePath);
 }
 
-export function journalCursorHref(query: KFactoryViewerQuery, cursor: string | null): string {
-  return buildKFactoryViewerHref(query, { journalCursor: cursor });
+export function journalCursorHref(
+  query: KFactoryViewerQuery,
+  cursor: string | null,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, { journalCursor: cursor }, basePath);
 }
 
-export function refreshHref(query: KFactoryViewerQuery): string {
-  return buildKFactoryViewerHref(query);
+export function refreshHref(
+  query: KFactoryViewerQuery,
+  basePath: string = KFACTORY_VIEWER_BASE_PATH
+): string {
+  return buildKFactoryViewerHref(query, {}, basePath);
 }

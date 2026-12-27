@@ -8,22 +8,34 @@ jest.mock('@/lib/bot/identity-purge-outbox', () => ({
 jest.mock('@/lib/user/webhook-trigger-erasure', () => ({
   dispatchQueuedWebhookTriggerErasures: jest.fn(),
 }));
+jest.mock('@/lib/kfactory/organization-erasure', () => ({
+  dispatchQueuedKFactoryOrganizationErasures: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: () => mockSentryLog,
 }));
 
 import { dispatchQueuedBotIdentityLinkPurges } from '@/lib/bot/identity-purge-outbox';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
+import { dispatchQueuedKFactoryOrganizationErasures } from '@/lib/kfactory/organization-erasure';
 import { dispatchQueuedWebhookTriggerErasures } from '@/lib/user/webhook-trigger-erasure';
 import { GET } from './route';
 
 const mockInvite = jest.mocked(dispatchQueuedInviteEmails);
 const mockBot = jest.mocked(dispatchQueuedBotIdentityLinkPurges);
 const mockWebhookTriggers = jest.mocked(dispatchQueuedWebhookTriggerErasures);
+const mockKFactoryOrganizations = jest.mocked(dispatchQueuedKFactoryOrganizationErasures);
 
 const inviteSummary = { reclaimed: 0, claimed: 1, delivered: 1, retried: 0, failed: 0 };
 const botSummary = { reclaimed: 0, claimed: 2, delivered: 2, retried: 0, failed: 0 };
 const webhookTriggerSummary = { reclaimed: 0, claimed: 3, delivered: 3, retried: 0, failed: 0 };
+const kfactoryOrganizationSummary = {
+  reclaimed: 0,
+  claimed: 1,
+  delivered: 1,
+  retried: 0,
+  failed: 0,
+};
 const testCronSecret = 'synthetic-cron-secret';
 const testAuthorization = ['Bearer', testCronSecret].join(' ');
 
@@ -39,6 +51,7 @@ beforeEach(() => {
   mockInvite.mockReset().mockResolvedValue(inviteSummary);
   mockBot.mockReset().mockResolvedValue(botSummary);
   mockWebhookTriggers.mockReset().mockResolvedValue(webhookTriggerSummary);
+  mockKFactoryOrganizations.mockReset().mockResolvedValue(kfactoryOrganizationSummary);
 });
 
 test('drains all outboxes and returns their summaries', async () => {
@@ -48,12 +61,14 @@ test('drains all outboxes and returns their summaries', async () => {
   expect(mockInvite).toHaveBeenCalledTimes(1);
   expect(mockBot).toHaveBeenCalledTimes(1);
   expect(mockWebhookTriggers).toHaveBeenCalledTimes(1);
+  expect(mockKFactoryOrganizations).toHaveBeenCalledTimes(1);
   await expect(response.json()).resolves.toEqual(
     expect.objectContaining({
       success: true,
       summary: inviteSummary,
       botIdentityPurgeSummary: botSummary,
       webhookTriggerErasureSummary: webhookTriggerSummary,
+      kfactoryOrganizationErasureSummary: kfactoryOrganizationSummary,
       failed: [],
     })
   );
@@ -144,5 +159,31 @@ test('logs non-Error rejection reasons as strings', async () => {
   expect(mockSentryLog).toHaveBeenCalledWith(
     'Cron outbox drain failed: bot_identity_link_purge_outbox',
     { failures: { bot_identity_link_purge_outbox: 'synthetic string failure' } }
+  );
+});
+
+test('reports KFactory organization erasure drain failures alongside the other summaries', async () => {
+  mockKFactoryOrganizations.mockRejectedValueOnce(
+    new Error('synthetic KFactory organization failure')
+  );
+
+  const response = await GET(request());
+
+  expect(response.status).toBe(500);
+  await expect(response.json()).resolves.toEqual(
+    expect.objectContaining({
+      success: false,
+      summary: inviteSummary,
+      botIdentityPurgeSummary: botSummary,
+      webhookTriggerErasureSummary: webhookTriggerSummary,
+      kfactoryOrganizationErasureSummary: null,
+      failed: ['kfactory_organization_erasure_outbox'],
+    })
+  );
+  expect(mockSentryLog).toHaveBeenCalledWith(
+    'Cron outbox drain failed: kfactory_organization_erasure_outbox',
+    {
+      failures: { kfactory_organization_erasure_outbox: 'synthetic KFactory organization failure' },
+    }
   );
 });

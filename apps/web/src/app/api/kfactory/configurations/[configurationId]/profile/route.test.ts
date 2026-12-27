@@ -9,6 +9,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const configurationId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const profileId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
 const createdAt = '2026-12-22T00:00:00.000Z';
@@ -52,6 +53,7 @@ describe('KFactory configuration profile route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
   });
@@ -78,6 +80,7 @@ describe('KFactory configuration profile route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'browser',
     });
     const { POST } = await profileRoute();
@@ -160,6 +163,7 @@ describe('KFactory configuration profile route', () => {
     await expect(created.json()).resolves.toEqual(binding);
     expect(mockBindKFactoryConfigurationProfileForOwner).toHaveBeenCalledWith(
       ownerId,
+      actorUserId,
       configurationId,
       {
         idempotencyKey: 'bind-key',

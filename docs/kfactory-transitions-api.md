@@ -1,10 +1,21 @@
 # KFactory transitions and assertions API
 
 This contract covers on-demand task and unit machine advancement plus revocable owner assertions
-through the owner-scoped personal KFactory API. All routes share the `/api/kfactory` prefix, require
-the same personal authentication, app-origin proof for browser writes, JSON content type and
-current `can_access_factory` permission, and return `Cache-Control: private, no-store`. Reads never
-write and never fire transitions. There is no background advancement loop.
+through the workspace-scoped KFactory API. All routes share the `/api/kfactory` prefix and require a current `can_access_factory` grant on
+an active, unblocked human account plus a browser session or device-session bearer token. One grant
+covers the signed-in user's Personal workspace and every organization where they have an active
+membership. Omit `X-KiloCode-OrganizationId` for Personal (`user:<caller id>`) or send the canonical
+lowercase organization UUID in `X-KiloCode-OrganizationId` for an organization (`org:<organization id>`)
+on every call, including list pages, cursors, downloads and idempotent retries; organization calls
+must match any signed credential binding and live membership. A missing, duplicated, malformed,
+mismatched, foreign or ambiguous scope, an ungranted account or a wrong-workspace reference returns
+the same non-disclosing `404` and never falls back to Personal. Identity and workspace ownership come
+only from authentication and the explicit scope selection; owner, actor and user IDs are never
+accepted from request parameters or bodies, and content IDs, object keys and provider URLs are never
+accepted or returned. The signed-in user remains the actor for authorship, assertions, receipts and
+journal entries. Responses use `Cache-Control: private, no-store`.
+Browser writes require the app-origin proof and JSON content type. Reads never write and never fire
+transitions. There is no background advancement loop.
 
 ## Data shapes
 
@@ -163,7 +174,7 @@ publication of that document. When a newer publication exists, the pinned profil
 
 ## Assertions
 
-`POST /tasks/{taskId}/assertions` records an owner assertion for a condition declared as
+Organization-scope calls send `X-KiloCode-OrganizationId` with the same organization UUID on the assertion write and every follow-up read, transition or retry. `POST /tasks/{taskId}/assertions` records the authenticated user's assertion for a condition declared as
 `manual:assertion` in the target instance's pinned task or unit machine. It requires an
 `Idempotency-Key` header. Assertions live in the append-only `planning` namespace and are
 revocable by appending a withdrawal. Builtin conditions and dependency conditions cannot be

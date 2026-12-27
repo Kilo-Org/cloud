@@ -25,6 +25,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const taskId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const otherId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
 const revisionId = 'f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a';
@@ -137,6 +138,7 @@ describe('KFactory task routes', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
   });
@@ -262,7 +264,12 @@ describe('KFactory task routes', () => {
     );
     expect(create.status).toBe(201);
     await expect(create.json()).resolves.toEqual(summary);
-    expect(mockCreateKFactoryTaskForOwner).toHaveBeenCalledWith(ownerId, 'create-key', createBody);
+    expect(mockCreateKFactoryTaskForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      'create-key',
+      createBody
+    );
 
     mockCreateKFactoryTaskForOwner.mockResolvedValue({ status: 'replayed', response: summary });
     const replay = await POST(
@@ -295,6 +302,7 @@ describe('KFactory task routes', () => {
     await expect(patch.json()).resolves.toEqual(summary);
     expect(mockReviseKFactoryTaskForOwner).toHaveBeenCalledWith(
       ownerId,
+      actorUserId,
       taskId,
       'edit-key',
       updateBody
@@ -310,7 +318,12 @@ describe('KFactory task routes', () => {
     );
     expect(previewResponse.status).toBe(200);
     await expect(previewResponse.json()).resolves.toEqual(previewBody);
-    expect(mockPreviewKFactoryTaskForOwner).toHaveBeenCalledWith(ownerId, taskId, updateBody);
+    expect(mockPreviewKFactoryTaskForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      taskId,
+      updateBody
+    );
 
     const { GET: getRevision } = await revisionRoute();
     const revision = await getRevision(
@@ -338,6 +351,7 @@ describe('KFactory task routes', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'browser',
     });
     const { POST } = await collectionRoute();

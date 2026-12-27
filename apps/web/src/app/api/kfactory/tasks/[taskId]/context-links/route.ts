@@ -133,6 +133,7 @@ export async function POST(
   try {
     const result = await createKFactoryContextLinkForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       idempotencyKey.data,
       parsed.data

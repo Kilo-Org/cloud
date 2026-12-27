@@ -27,6 +27,7 @@ const KFACTORY_ROUTES = [
   'api/auth/kfactory/workflow-approval/route.ts',
   'api/internal/kfactory/workflow-approval/route.ts',
   '(app)/kfactory/page.tsx',
+  '(app)/organizations/[id]/kfactory/page.tsx',
   'kfactory-auth/route.ts',
   'kfactory-workflow-approval/page.tsx',
 ];

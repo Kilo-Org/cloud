@@ -14,6 +14,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import {
   configurationRevisionSkills,
@@ -46,7 +47,7 @@ export const KFACTORY_STARTER_PROMPT = [
   '',
   'Keep the owner in control: ask before connecting or publishing profile content, and never treat a saved revision, checklist change or finished run as authorization to deliver or execute work.',
   '',
-  "Call the KFactory API only with supported personal authentication. Never ask the owner to paste credentials, tokens or secrets into prompts, files or chat, and never claim access to another owner's data.",
+  "Call the KFactory API only with supported human authentication and the explicitly selected workspace scope. Send X-KiloCode-OrganizationId explicitly for organization workspaces (omitting it selects Personal) on every call, page, download and retry. Never ask the owner to paste credentials, tokens or secrets into prompts, files or chat, and never claim access to another owner's data.",
 ].join('\n');
 
 const skillNameSchema = z
@@ -265,10 +266,12 @@ export async function createKFactoryConfiguration(
   store: KFactoryBlobStore,
   input: {
     ownerId: string;
+    actorUserId?: string;
     idempotencyKey: string;
     workflow?: KFactoryWorkflowDefinition;
   }
 ): Promise<CreateKFactoryConfigurationResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const scope = 'configurations.create';
   const workflow =
     input.workflow === undefined
@@ -280,6 +283,7 @@ export async function createKFactoryConfiguration(
   const preflight = await checkKFactoryIdempotentWrite({
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope,
     key: input.idempotencyKey,
     request,
@@ -297,6 +301,7 @@ export async function createKFactoryConfiguration(
     const result = await runKFactoryIdempotentWrite({
       db,
       ownerId: input.ownerId,
+      actorId: actorUserId,
       scope,
       key: input.idempotencyKey,
       request,
@@ -325,7 +330,7 @@ export async function createKFactoryConfiguration(
         });
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'create_configuration',
           target: `configuration:${configurationId}`,
           outcome: 'accepted',
@@ -412,6 +417,7 @@ export async function reviseKFactoryConfiguration(
   store: KFactoryBlobStore,
   input: {
     ownerId: string;
+    actorUserId?: string;
     configurationId: string;
     idempotencyKey: string;
     expectedVersion: number;
@@ -420,6 +426,7 @@ export async function reviseKFactoryConfiguration(
     workflow?: KFactoryWorkflowDefinition | null;
   }
 ): Promise<ReviseKFactoryConfigurationResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const normalizedSkills =
     input.skills === undefined
       ? undefined
@@ -443,6 +450,7 @@ export async function reviseKFactoryConfiguration(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope,
     key: input.idempotencyKey,
     request,
@@ -543,7 +551,7 @@ export async function reviseKFactoryConfiguration(
         }
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'revise_configuration',
           target: `configuration:${input.configurationId}`,
           outcome: 'accepted',

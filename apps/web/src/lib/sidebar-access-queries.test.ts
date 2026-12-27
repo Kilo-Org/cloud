@@ -96,3 +96,23 @@ describe('sidebar access query cache', () => {
     ).toHaveLength(SIDEBAR_ACCESS_MAX_ENTRIES_PER_CHECK);
   });
 });
+
+describe('sidebar access workspace partitioning', () => {
+  it('keys Personal and organization KFactory access separately and invalidates both', () => {
+    const client = new QueryClient();
+    const user = { id: 'user-1', google_user_email: 'user@example.com' };
+    const personal = sidebarAccessQueryKey('kfactory', user);
+    const organization = sidebarAccessQueryKey('kfactory', user, 'org-1');
+
+    expect(personal).toEqual(['kfactory', 'uiAccess', 'user-1', 'user@example.com']);
+    expect(organization).toEqual(['kfactory', 'uiAccess', 'user-1', 'user@example.com', 'org-1']);
+    client.setQueryData(personal, { enabled: true, email: user.google_user_email });
+    client.setQueryData(organization, { enabled: true, email: user.google_user_email });
+
+    invalidateSidebarAccessQueries(client, { refetchType: 'none' });
+
+    expect(client.getQueryState(personal)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(organization)?.isInvalidated).toBe(true);
+    client.clear();
+  });
+});

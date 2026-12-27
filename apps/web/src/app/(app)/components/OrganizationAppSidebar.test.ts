@@ -2,6 +2,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const mockUseOrganizationWithMembers = jest.fn();
+const mockUseQuery = jest.fn();
+const mockKFactoryQuery = jest.fn();
 let mockIsKiloAdmin = false;
 let mockAssumedRole: 'owner' | 'admin' | 'member' | 'billing_manager' | 'KILO ADMIN' | null = null;
 let mockKiloClawNavState: {
@@ -11,8 +13,22 @@ let mockKiloClawNavState: {
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+jest.mock('@tanstack/react-query', () => ({
+  QueryClientContext: React.createContext(undefined),
+  useQuery: (...args: unknown[]) => mockUseQuery(...args),
+}));
+jest.mock('@/lib/trpc/utils', () => ({
+  useRawTRPCClient: () => ({ kfactory: { uiAccess: { query: mockKFactoryQuery } } }),
+}));
 jest.mock('@/hooks/useUser', () => ({
-  useUser: () => ({ data: { is_admin: false }, isLoading: false }),
+  useUser: () => ({
+    data: {
+      id: 'org-sidebar-user',
+      google_user_email: 'org-sidebar@example.com',
+      is_admin: false,
+    },
+    isLoading: false,
+  }),
 }));
 jest.mock('next/navigation', () => ({ usePathname: () => '/organizations/test-org' }));
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
@@ -82,6 +98,10 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     mockIsKiloAdmin = false;
     mockAssumedRole = null;
     mockKiloClawNavState = { isSuccess: false };
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: false },
+    });
   });
 
   it.each([
@@ -149,15 +169,16 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
   });
 
   it.each([false, true])(
-    'forwards kfactoryAvailable=%s to the footer without leaking it to the sidebar DOM props',
+    'uses kfactoryAvailable=%s for the sidebar link without forwarding it to the footer or DOM props',
     async kfactoryAvailable => {
       mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: 'owner' } });
 
       const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
       const html = renderSidebar(OrganizationAppSidebar, kfactoryAvailable);
 
-      expect(html).toContain(`data-kfactory-available="${String(kfactoryAvailable)}"`);
+      expect(html).toContain('data-kfactory-available="undefined"');
       expect(html).toContain('data-kfactory-leaked="false"');
+      expect(html).not.toContain('>KFactory</a>');
     }
   );
 
@@ -185,14 +206,15 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     }
   );
 
-  it('defaults kfactoryAvailable to false for the footer', async () => {
+  it('defaults kfactoryAvailable to false for the sidebar link and footer', async () => {
     mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: 'owner' } });
 
     const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
     const html = renderSidebar(OrganizationAppSidebar);
 
-    expect(html).toContain('data-kfactory-available="false"');
+    expect(html).toContain('data-kfactory-available="undefined"');
     expect(html).toContain('data-kfactory-leaked="false"');
+    expect(html).not.toContain('>KFactory</a>');
   });
 
   it('keeps owner-level links for an assumed KILO ADMIN override', async () => {
@@ -234,4 +256,105 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
       expect(html.includes('/organizations/test-org/audit-logs')).toBe(canViewAuditLogs);
     }
   );
+});
+
+describe('OrganizationAppSidebar KFactory workspace link', () => {
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+
+  function kfactoryOptions() {
+    return mockUseQuery.mock.calls
+      .map(
+        call =>
+          call[0] as {
+            queryKey?: unknown[];
+            enabled?: boolean;
+            queryFn?: (args: { signal: AbortSignal }) => Promise<unknown>;
+          }
+      )
+      .filter(options => options?.queryKey?.[0] === 'kfactory')
+      .at(-1);
+  }
+
+  function renderOrgKFactory(
+    OrganizationAppSidebar: React.ComponentType<{
+      organizationId: string;
+      kfactoryAvailable?: boolean;
+    }>
+  ) {
+    return renderToStaticMarkup(
+      React.createElement(OrganizationAppSidebar, {
+        organizationId,
+        kfactoryAvailable: true,
+      })
+    );
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockIsKiloAdmin = false;
+    mockAssumedRole = 'member';
+    mockKiloClawNavState = { isSuccess: false };
+    mockUseOrganizationWithMembers.mockReturnValue({
+      organizationId,
+      callerRole: 'member',
+      created_at: '2024-01-01T00:00:00.000Z',
+    });
+    mockKFactoryQuery.mockResolvedValue({
+      enabled: true,
+      email: 'org-sidebar@example.com',
+    });
+  });
+
+  it('puts one KFactory link after Cloud Agent with the organization route and partitioned cache key', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: 'org-sidebar@example.com' },
+    });
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderOrgKFactory(OrganizationAppSidebar);
+
+    expect(html).toContain('href="/organizations/11111111-1111-4111-8111-111111111111/kfactory"');
+    expect(html.match(/>KFactory<\/a>/g)).toHaveLength(1);
+    const order = [...html.matchAll(/>(Cloud Agent|KFactory)<\/a>/g)].map(match => match[1]);
+    expect(order).toEqual(['Cloud Agent', 'KFactory']);
+    const options = kfactoryOptions();
+    expect(options?.queryKey).toEqual([
+      'kfactory',
+      'uiAccess',
+      'org-sidebar-user',
+      'org-sidebar@example.com',
+      organizationId,
+    ]);
+    expect(options?.enabled).toBe(true);
+    const signal = new AbortController().signal;
+    if (!options?.queryFn) throw new Error('Missing KFactory query function');
+    await options.queryFn({ signal });
+    expect(mockKFactoryQuery).toHaveBeenCalledWith({ organizationId }, { signal });
+  });
+
+  it('hides the KFactory link when the server denies organization membership or the grant', async () => {
+    mockUseQuery.mockReturnValue({ isSuccess: true, data: { enabled: false } });
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderOrgKFactory(OrganizationAppSidebar);
+
+    expect(html).not.toContain('KFactory');
+    expect(html).toContain('Cloud Agent');
+  });
+
+  it('hides the KFactory link and does not query when KFactory is unavailable', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: 'org-sidebar@example.com' },
+    });
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderToStaticMarkup(
+      React.createElement(OrganizationAppSidebar, {
+        organizationId,
+        kfactoryAvailable: false,
+      })
+    );
+
+    expect(html).not.toContain('KFactory');
+    expect(kfactoryOptions()?.enabled).toBe(false);
+  });
 });

@@ -3,22 +3,32 @@ import type { KFactoryApiAdmission } from './api-access';
 
 const mockGetUserFromAuth = jest.fn();
 const mockKFactoryEnabled = jest.fn();
-const mockGetKFactoryAccess = jest.fn();
+const mockGetKFactoryStorageStatus = jest.fn();
+const mockGetCurrentKFactoryAccessState = jest.fn();
+const mockHasEffectiveOrganizationAccess = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: mockGetUserFromAuth,
 }));
+jest.mock('@/lib/admin/admin-permissions', () => ({
+  getCurrentKFactoryAccessState: mockGetCurrentKFactoryAccessState,
+}));
+jest.mock('@kilocode/worker-utils/organization-membership', () => ({
+  hasEffectiveOrganizationAccess: mockHasEffectiveOrganizationAccess,
+}));
 jest.mock('./runtime', () => ({
   kfactoryEnabled: mockKFactoryEnabled,
-  getKFactoryAccess: mockGetKFactoryAccess,
+  getKFactoryStorageStatus: mockGetKFactoryStorageStatus,
 }));
 
 const ownerId = 'oauth/kfactory-owner';
+const organizationId = '11111111-1111-4111-8111-111111111111';
+const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
 const contentUrl = 'https://app.kilo.ai/api/kfactory/content/3fc551e5-4674-4258-abc8-3a21a75807ef';
 
-function personalAuth(overrides: Record<string, unknown> = {}) {
+function authWith(overrides: Record<string, unknown> = {}) {
   return {
-    user: { id: ownerId, is_admin: true },
+    user: { id: ownerId, is_admin: true, is_bot: false },
     credential: 'human_bearer',
     deviceSessionId: 'device-1',
     authFailedResponse: null,
@@ -26,9 +36,33 @@ function personalAuth(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function admit(request: Request) {
+function personalAdmissionExpected(credential: 'browser' | 'bearer') {
+  return {
+    allowed: true,
+    actorUserId: ownerId,
+    ownerId: `user:${ownerId}`,
+    workspace: { kind: 'personal', ownerId: `user:${ownerId}`, organizationId: null },
+    credential,
+  };
+}
+
+function organizationAdmissionExpected(credential: 'browser' | 'bearer') {
+  return {
+    allowed: true,
+    actorUserId: ownerId,
+    ownerId: `org:${organizationId}`,
+    workspace: {
+      kind: 'organization',
+      ownerId: `org:${organizationId}`,
+      organizationId,
+    },
+    credential,
+  };
+}
+
+async function admit(request: Request, options?: { browserOnly?: boolean }) {
   const { admitKFactoryApiRequest } = await import('./api-access');
-  return admitKFactoryApiRequest(request);
+  return admitKFactoryApiRequest(request, options);
 }
 
 async function expectPrivateEmpty(admission: KFactoryApiAdmission, status: number) {
@@ -41,12 +75,27 @@ async function expectPrivateEmpty(admission: KFactoryApiAdmission, status: numbe
   expect(await admission.response.text()).toBe('');
 }
 
-describe('KFactory personal API admission', () => {
+function withOrganizationHeader(request?: Request) {
+  return new Request(contentUrl, {
+    method: 'GET',
+    headers: {
+      ...(request ? Object.fromEntries(request.headers.entries()) : {}),
+      'X-KiloCode-OrganizationId': organizationId,
+    },
+  });
+}
+
+describe('KFactory workspace API admission', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     mockKFactoryEnabled.mockReturnValue(true);
-    mockGetUserFromAuth.mockResolvedValue(personalAuth());
-    mockGetKFactoryAccess.mockResolvedValue('allowed');
+    mockGetUserFromAuth.mockResolvedValue(authWith());
+    mockGetKFactoryStorageStatus.mockResolvedValue('available');
+    mockGetCurrentKFactoryAccessState.mockResolvedValue({
+      status: 'allowed',
+      personalAccountDisabled: false,
+    });
+    mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
   });
 
   afterEach(() => {
@@ -60,7 +109,7 @@ describe('KFactory personal API admission', () => {
     );
     await expectPrivateEmpty(admission, 404);
     expect(mockGetUserFromAuth).not.toHaveBeenCalled();
-    expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+    expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
   });
 
   it.each([401, 403, 503])(
@@ -80,70 +129,154 @@ describe('KFactory personal API admission', () => {
       expect(admission.response.headers.get('cache-control')).toBe('private, no-store');
       expect(admission.response.headers.get('retry-after')).toBe(status === 503 ? '7' : null);
       expect(await admission.response.json()).toEqual({ error: 'Auth refusal' });
-      expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+      expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
     }
   );
 
   it.each(['session', 'uts_session', 'human_bearer'])(
-    'admits personal %s credentials and passes the real request to shared auth',
+    'admits personal %s credentials and removes the scope header from shared auth',
     async credential => {
-      mockGetUserFromAuth.mockResolvedValue(
-        personalAuth({ credential, deviceSessionId: 'device-1' })
-      );
+      mockGetUserFromAuth.mockResolvedValue(authWith({ credential, deviceSessionId: 'device-1' }));
       const request = new Request(contentUrl, {
         method: 'GET',
-        headers: { authorization: 'Bearer personal-token', cookie: 'session=abc' },
+        headers: {
+          authorization: 'Bearer personal-token',
+          cookie: 'session=abc',
+        },
       });
 
-      await expect(admit(request)).resolves.toEqual({
-        allowed: true,
-        ownerId,
-        credential: credential === 'human_bearer' ? 'bearer' : 'browser',
-      });
+      await expect(admit(request)).resolves.toEqual(
+        personalAdmissionExpected(credential === 'human_bearer' ? 'bearer' : 'browser')
+      );
 
-      expect(mockGetUserFromAuth).toHaveBeenCalledWith({
+      const authOptions = mockGetUserFromAuth.mock.calls[0]?.[0];
+      expect(authOptions).toMatchObject({
         adminOnly: false,
-        requestHeaders: request.headers,
         requestPathname: '/api/kfactory/content/3fc551e5-4674-4258-abc8-3a21a75807ef',
         requestMethod: 'GET',
+        organizationMembership: 'route',
       });
-      expect(mockGetKFactoryAccess).toHaveBeenCalledWith(ownerId);
+      expect(authOptions.requestHeaders.get('authorization')).toBe('Bearer personal-token');
+      expect(authOptions.requestHeaders.get('cookie')).toBe('session=abc');
+      expect(authOptions.requestHeaders.get('X-KiloCode-OrganizationId')).toBeNull();
+      expect(mockGetCurrentKFactoryAccessState).toHaveBeenCalledWith(ownerId);
+      expect(mockGetKFactoryStorageStatus).toHaveBeenCalled();
     }
   );
 
   it('admits standard browser sessions without a device session identifier', async () => {
     mockGetUserFromAuth.mockResolvedValue(
-      personalAuth({ credential: 'session', deviceSessionId: undefined })
+      authWith({ credential: 'session', deviceSessionId: undefined })
     );
 
-    await expect(admit(new Request(contentUrl))).resolves.toEqual({
-      allowed: true,
-      ownerId,
-      credential: 'browser',
-    });
-    expect(mockGetKFactoryAccess).toHaveBeenCalledWith(ownerId);
+    await expect(admit(new Request(contentUrl))).resolves.toEqual(
+      personalAdmissionExpected('browser')
+    );
   });
 
   it('admits normal UTS browser sessions that carry the cookie generation binding', async () => {
     mockGetUserFromAuth.mockResolvedValue(
-      personalAuth({
+      authWith({
         credential: 'uts_session',
         scopedUtsBrowserSession: true,
         deviceSessionId: undefined,
       })
     );
 
-    await expect(admit(new Request(contentUrl))).resolves.toEqual({
-      allowed: true,
-      ownerId,
-      credential: 'browser',
+    await expect(admit(new Request(contentUrl))).resolves.toEqual(
+      personalAdmissionExpected('browser')
+    );
+  });
+
+  it('admits organization scope for an active member with the explicit canonical header', async () => {
+    const request = withOrganizationHeader(
+      new Request(contentUrl, { headers: { authorization: 'Bearer personal-token' } })
+    );
+
+    await expect(admit(request)).resolves.toEqual(organizationAdmissionExpected('bearer'));
+    const authOptions = mockGetUserFromAuth.mock.calls[0]?.[0];
+    expect(authOptions.requestHeaders.get('X-KiloCode-OrganizationId')).toBeNull();
+    expect(mockHasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: ownerId,
+      organizationId,
     });
-    expect(mockGetKFactoryAccess).toHaveBeenCalledWith(ownerId);
+    expect(mockGetKFactoryStorageStatus).toHaveBeenCalled();
+  });
+
+  it('admits organization scope for a signed organization binding that matches the explicit header', async () => {
+    mockGetUserFromAuth.mockResolvedValue(
+      authWith({ signedOrganizationId: organizationId, organizationId })
+    );
+
+    await expect(admit(withOrganizationHeader())).resolves.toEqual(
+      organizationAdmissionExpected('bearer')
+    );
+  });
+
+  it('allows organization scope for a Personal-disabled account while denying Personal', async () => {
+    mockGetCurrentKFactoryAccessState.mockResolvedValue({
+      status: 'allowed',
+      personalAccountDisabled: true,
+    });
+
+    await expectPrivateEmpty(await admit(new Request(contentUrl)), 404);
+    await expect(admit(withOrganizationHeader())).resolves.toEqual(
+      organizationAdmissionExpected('bearer')
+    );
+  });
+
+  it('rejects missing, mismatched or foreign organization scope and never falls back to Personal', async () => {
+    mockGetUserFromAuth.mockResolvedValue(authWith({ signedOrganizationId: organizationId }));
+    await expectPrivateEmpty(await admit(new Request(contentUrl)), 404);
+    expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
+
+    await expectPrivateEmpty(
+      await admit(
+        new Request(contentUrl, {
+          headers: { 'X-KiloCode-OrganizationId': otherOrganizationId },
+        })
+      ),
+      404
+    );
+    expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
+
+    mockGetUserFromAuth.mockResolvedValue(authWith());
+    mockHasEffectiveOrganizationAccess.mockResolvedValue(false);
+    await expectPrivateEmpty(await admit(withOrganizationHeader()), 404);
+    expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['malformed', 'not-a-uuid'],
+    ['empty', ''],
+    ['uppercase non-canonical', 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'],
+    ['with internal whitespace', `${organizationId.slice(0, 8)} ${organizationId.slice(8)}`],
+    ['duplicated', `${organizationId},${organizationId}`],
+    ['with a second organization', `${organizationId},${otherOrganizationId}`],
+  ])('rejects a %s organization header with the same non-disclosing 404', async (_label, value) => {
+    await expectPrivateEmpty(
+      await admit(
+        new Request(contentUrl, {
+          headers: { 'X-KiloCode-OrganizationId': value },
+        })
+      ),
+      404
+    );
+    expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
+    expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+  });
+
+  it('rejects duplicate organization header values', async () => {
+    const request = new Request(contentUrl);
+    request.headers.append('X-KiloCode-OrganizationId', organizationId);
+    request.headers.append('X-KiloCode-OrganizationId', organizationId);
+
+    await expectPrivateEmpty(await admit(request), 404);
   });
 
   it('rejects unmarked legacy bearer tokens such as organization KiloClaw workload keys', async () => {
     mockGetUserFromAuth.mockResolvedValue(
-      personalAuth({ credential: 'human_bearer', deviceSessionId: undefined })
+      authWith({ credential: 'human_bearer', deviceSessionId: undefined })
     );
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -152,22 +285,18 @@ describe('KFactory personal API admission', () => {
       await admit(new Request(contentUrl, { headers: { authorization: 'Bearer unmarked-key' } })),
       404
     );
-    expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+    expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
   });
 
-  it('derives the owner only from authentication and ignores query or header identity', async () => {
+  it('derives workspace and actor only from authentication and scope selection', async () => {
     const request = new Request(`${contentUrl}?ownerId=oauth%2Fother&userId=oauth%2Fother`, {
       headers: { 'x-owner-id': 'oauth/other', 'x-user-id': 'oauth/other' },
     });
 
-    await expect(admit(request)).resolves.toEqual({
-      allowed: true,
-      ownerId,
-      credential: 'bearer',
-    });
-    expect(mockGetKFactoryAccess).toHaveBeenCalledWith(ownerId);
+    await expect(admit(request)).resolves.toEqual(personalAdmissionExpected('bearer'));
+    expect(mockGetCurrentKFactoryAccessState).toHaveBeenCalledWith(ownerId);
   });
 
   it.each([
@@ -178,60 +307,76 @@ describe('KFactory personal API admission', () => {
     ['human_bearer', { cloudAgentRuntimeProxied: true }],
     ['human_bearer', { internalApiUse: true }],
     ['human_bearer', { botId: 'bot-1' }],
-    ['human_bearer', { organizationId: 'org-1' }],
-    ['human_bearer', { signedOrganizationId: 'org-1' }],
     ['human_bearer', { tokenSource: 'cloud-agent' }],
-  ])(
-    'rejects non-personal %s credentials (%j) without storage access',
-    async (credential, extra) => {
-      mockGetUserFromAuth.mockResolvedValue(personalAuth({ credential, ...extra }));
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    ['human_bearer', { user: { id: ownerId, is_admin: false, is_bot: true } }],
+  ])('rejects non-human %s credentials (%j) without storage access', async (credential, extra) => {
+    mockGetUserFromAuth.mockResolvedValue(authWith({ credential, ...extra }));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
-      await expectPrivateEmpty(
-        await admit(new Request(contentUrl, { headers: { authorization: 'Bearer secret-token' } })),
-        404
-      );
-      expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
-      expect(warn).not.toHaveBeenCalled();
-      expect(error).not.toHaveBeenCalled();
-    }
-  );
+    await expectPrivateEmpty(
+      await admit(new Request(contentUrl, { headers: { authorization: 'Bearer secret-token' } })),
+      404
+    );
+    expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
+    expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
 
   it.each(['session', 'uts_session'])(
-    'rejects %s browser sessions carrying a non-personal marker without storage access',
+    'rejects %s browser sessions carrying a non-human marker without storage access',
     async credential => {
       const markers = [
         { cloudAgentAuthority: { ownerId } },
         { cloudAgentRuntimeProxied: true },
         { internalApiUse: true },
         { botId: 'bot-1' },
-        { organizationId: 'org-1' },
-        { signedOrganizationId: 'org-1' },
         { tokenSource: 'cloud-agent' },
+        { user: { id: ownerId, is_admin: false, is_bot: true } },
       ];
 
       for (const marker of markers) {
         jest.clearAllMocks();
         mockKFactoryEnabled.mockReturnValue(true);
-        mockGetKFactoryAccess.mockResolvedValue('allowed');
+        mockGetKFactoryStorageStatus.mockResolvedValue('available');
+        mockGetCurrentKFactoryAccessState.mockResolvedValue({
+          status: 'allowed',
+          personalAccountDisabled: false,
+        });
         mockGetUserFromAuth.mockResolvedValue(
-          personalAuth({ credential, deviceSessionId: undefined, ...marker })
+          authWith({ credential, deviceSessionId: undefined, ...marker })
         );
 
         await expectPrivateEmpty(await admit(new Request(contentUrl)), 404);
-        expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+        expect(mockGetCurrentKFactoryAccessState).not.toHaveBeenCalled();
       }
     }
   );
 
-  it.each([
-    ['denied', 404],
-    ['unavailable', 503],
-  ])('maps %s KFactory access without leaking details', async (access, status) => {
-    mockGetKFactoryAccess.mockResolvedValue(access);
+  it('denies blocked or ungranted accounts without probing storage', async () => {
+    mockGetCurrentKFactoryAccessState.mockResolvedValue({ status: 'denied' });
 
-    await expectPrivateEmpty(await admit(new Request(contentUrl)), status);
+    await expectPrivateEmpty(await admit(new Request(contentUrl)), 404);
+    await expectPrivateEmpty(await admit(withOrganizationHeader()), 404);
+    expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+  });
+
+  it('maps unavailable storage only for an authorized workspace', async () => {
+    mockGetKFactoryStorageStatus.mockResolvedValue('unavailable');
+
+    await expectPrivateEmpty(await admit(new Request(contentUrl)), 503);
+    await expectPrivateEmpty(await admit(withOrganizationHeader()), 503);
+  });
+
+  it('supports browser-only API admission for instruction downloads', async () => {
+    mockGetUserFromAuth.mockResolvedValue(authWith());
+    await expectPrivateEmpty(await admit(withOrganizationHeader(), { browserOnly: true }), 404);
+
+    mockGetUserFromAuth.mockResolvedValue(authWith({ credential: 'session' }));
+    await expect(admit(withOrganizationHeader(), { browserOnly: true })).resolves.toEqual(
+      organizationAdmissionExpected('browser')
+    );
   });
 
   it('does not log credentials, URLs, keys or payloads', async () => {
@@ -244,11 +389,7 @@ describe('KFactory personal API admission', () => {
       body: JSON.stringify({ ownerId: 'other', payload: 'private text' }),
     });
 
-    await expect(admit(request)).resolves.toEqual({
-      allowed: true,
-      ownerId,
-      credential: 'bearer',
-    });
+    await expect(admit(request)).resolves.toEqual(personalAdmissionExpected('bearer'));
     expect(log).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();

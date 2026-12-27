@@ -484,6 +484,15 @@ const SetPlatformAdminAccessSchema = z.object({
   isAdmin: z.boolean(),
 });
 
+const SearchKFactoryCandidatesSchema = z.object({
+  query: z.string().trim().min(1).max(200),
+});
+
+const SetKFactoryAccessSchema = z.object({
+  userId: z.string().min(1),
+  canAccessFactory: z.boolean(),
+});
+
 const SetAdminPermissionsSchema = z.object({
   userId: z.string().min(1),
   permissions: z
@@ -2581,6 +2590,136 @@ export const adminRouter = createTRPCRouter({
         return candidates;
       }),
 
+    searchKFactoryCandidates: superadminProcedure
+      .input(SearchKFactoryCandidatesSchema)
+      .query(async ({ input }) => {
+        const escaped = input.query.replace(/[%_\\]/g, '\\$&');
+        return db
+          .select(platformAdminUserColumns)
+          .from(kilocode_users)
+          .where(
+            or(
+              ilike(kilocode_users.google_user_email, `%${escaped}%`),
+              ilike(kilocode_users.google_user_name, `%${escaped}%`),
+              eq(kilocode_users.id, input.query)
+            )
+          )
+          .orderBy(asc(kilocode_users.google_user_email), asc(kilocode_users.id))
+          .limit(20);
+      }),
+
+    setKFactoryAccess: superadminProcedure
+      .meta({ adminAudit: { kind: 'handler', actions: ['admin.kfactory_access.set'] } })
+      .input(SetKFactoryAccessSchema)
+      .mutation(async ({ input, ctx }) => {
+        setAdminAuditTarget(userActionTarget(input.userId));
+        const actorId = ctx.user.id;
+        const targetId = input.userId;
+        const outcome = await withWebAuthorityWriter(async tx => {
+          const lockIds = [...new Set([actorId, targetId])].sort();
+          const lockedRows = await tx
+            .select()
+            .from(kilocode_users)
+            .where(inArray(kilocode_users.id, lockIds))
+            .orderBy(asc(kilocode_users.id))
+            .for('update');
+
+          const actor = lockedRows.find(row => row.id === actorId);
+          const target = lockedRows.find(row => row.id === targetId);
+
+          if (!actor || isBlockedAccount(actor) || !userIsSuperadmin(actor)) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+          }
+          if (!target) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Target user not found' });
+          }
+
+          const previous = {
+            canAccessFactory: target.can_access_factory,
+          };
+          if (target.can_access_factory === input.canAccessFactory) {
+            return {
+              changed: false as const,
+              user: toPlatformAdminUser(target),
+              previous,
+              revokedDeviceSessionIds: [] as string[],
+            };
+          }
+
+          await enqueueUserAuthority(
+            tx,
+            target.id,
+            {
+              kind: 'end-browser-sessions',
+              body: { actor: `admin:${actor.id}`, reason: 'staff_signout' },
+            },
+            {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${actor.id}`, reason: 'staff_api_reset' },
+            }
+          );
+
+          const [updatedTarget] = await tx
+            .update(kilocode_users)
+            .set({
+              can_access_factory: input.canAccessFactory,
+              web_session_pepper: crypto.randomUUID(),
+              api_token_pepper: crypto.randomUUID(),
+            })
+            .where(eq(kilocode_users.id, target.id))
+            .returning();
+
+          if (!updatedTarget) {
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to update target user',
+            });
+          }
+
+          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+            stepUp: 'permission_change',
+            deviceSession: 'staff_pepper_rotation',
+          });
+
+          await tx.insert(user_admin_notes).values({
+            kilo_user_id: target.id,
+            admin_kilo_user_id: actor.id,
+            note_content: input.canAccessFactory
+              ? 'Granted KFactory access.'
+              : 'Revoked KFactory access.',
+          });
+
+          return {
+            changed: true as const,
+            user: toPlatformAdminUser(updatedTarget),
+            previous,
+            revokedDeviceSessionIds,
+          };
+        });
+
+        if (outcome.changed && outcome.revokedDeviceSessionIds.length > 0) {
+          for (const sessionId of outcome.revokedDeviceSessionIds) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+
+        await recordAdminAction(ctx, {
+          action: 'admin.kfactory_access.set',
+          target: userActionTarget(targetId),
+          message: !outcome.changed
+            ? 'KFactory access already as requested'
+            : input.canAccessFactory
+              ? 'Granted KFactory access'
+              : 'Revoked KFactory access',
+          metadata: outcome.changed
+            ? { canAccessFactory: input.canAccessFactory, previous: outcome.previous }
+            : { canAccessFactory: input.canAccessFactory, changed: false },
+        });
+
+        return { changed: outcome.changed, user: outcome.user };
+      }),
+
     setPlatformAdminAccess: superadminProcedure
       .meta({ adminAudit: { kind: 'handler', actions: ['admin.platform_access.set'] } })
       .input(SetPlatformAdminAccessSchema)
@@ -2666,7 +2805,6 @@ export const adminRouter = createTRPCRouter({
                       can_manage_credits: false,
                       can_export_api_request_logs: false,
                       can_use_internal_read_proxy: false,
-                      can_access_factory: false,
                       web_session_pepper: crypto.randomUUID(),
                       api_token_pepper: crypto.randomUUID(),
                     }

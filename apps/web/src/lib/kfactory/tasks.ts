@@ -14,6 +14,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import {
   DEFAULT_KFACTORY_WORKFLOW_DEFINITION,
@@ -721,7 +722,7 @@ function validateDraftStructure(
 
 function buildDraftForCreate(
   input: CreateKFactoryTaskInput,
-  ownerId: string,
+  actorUserId: string,
   now: Date,
   workflow: KFactoryWorkflowDefinition
 ): DraftTask {
@@ -755,7 +756,7 @@ function buildDraftForCreate(
           position: itemPosition,
           label: { kind: 'new', text: item.label },
           done,
-          completedBy: done ? ownerId : null,
+          completedBy: done ? actorUserId : null,
           completedAt: done ? now : null,
         };
       }),
@@ -772,7 +773,7 @@ function buildDraftForCreate(
 function buildDraftForUpdate(
   previous: KFactoryTaskSnapshot,
   input: UpdateKFactoryTaskInput,
-  ownerId: string,
+  actorUserId: string,
   now: Date,
   workflow: KFactoryWorkflowDefinition
 ): DraftTask {
@@ -856,7 +857,7 @@ function buildDraftForUpdate(
                   completedBy: done
                     ? preserveCompletion
                       ? previousItem.completedBy
-                      : ownerId
+                      : actorUserId
                     : null,
                   completedAt: done ? (preserveCompletion ? previousItem.completedAt : now) : null,
                 };
@@ -1748,8 +1749,14 @@ export async function appendKFactoryTaskTransitionRevision(
 export async function createKFactoryTask(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
-  input: { ownerId: string; idempotencyKey: string; input: CreateKFactoryTaskInput }
+  input: {
+    ownerId: string;
+    actorUserId?: string;
+    idempotencyKey: string;
+    input: CreateKFactoryTaskInput;
+  }
 ): Promise<CreateKFactoryTaskResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const workflow = await resolveConfigurationPinWorkflow(
     db,
     input.ownerId,
@@ -1763,6 +1770,7 @@ export async function createKFactoryTask(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope,
     key: input.idempotencyKey,
     request,
@@ -1772,7 +1780,7 @@ export async function createKFactoryTask(
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
-  const draft = buildDraftForCreate(input.input, input.ownerId, new Date(), workflow);
+  const draft = buildDraftForCreate(input.input, actorUserId, new Date(), workflow);
   if (!validateDraftStructure(draft, { taskId: null, workflow })) {
     return { status: 'invalid_request' };
   }
@@ -1823,7 +1831,7 @@ export async function createKFactoryTask(
         await insertTaskStructure(tx, revisionId, resolved);
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'create_task',
           target: `task:${taskId}`,
           outcome: 'accepted',
@@ -1852,8 +1860,14 @@ export async function createKFactoryTask(
 export async function previewKFactoryTask(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
-  input: { ownerId: string; taskId: string; input: UpdateKFactoryTaskInput }
+  input: {
+    ownerId: string;
+    actorUserId?: string;
+    taskId: string;
+    input: UpdateKFactoryTaskInput;
+  }
 ): Promise<PreviewKFactoryTaskResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const current = await loadTaskCurrentState(db, input.ownerId, input.taskId);
   if (!current) return { status: 'not_found' };
   if (current.task.version !== input.input.expectedVersion) {
@@ -1870,7 +1884,7 @@ export async function previewKFactoryTask(
   const draft = buildDraftForUpdate(
     current.snapshot,
     input.input,
-    input.ownerId,
+    actorUserId,
     new Date(),
     workflow
   );
@@ -2099,16 +2113,19 @@ export async function reviseKFactoryTask(
   store: KFactoryBlobStore,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: UpdateKFactoryTaskInput;
   }
 ): Promise<ReviseKFactoryTaskResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = normalizeUpdateRequest(input.taskId, input.input);
   const scope = 'tasks.revise';
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope,
     key: input.idempotencyKey,
     request,
@@ -2135,7 +2152,7 @@ export async function reviseKFactoryTask(
     input.input.configurationRevisionId ?? current.snapshot.configurationRevisionId
   );
   if (!workflow) return { status: 'invalid_request' };
-  const draft = buildDraftForUpdate(current.snapshot, input.input, input.ownerId, now, workflow);
+  const draft = buildDraftForUpdate(current.snapshot, input.input, actorUserId, now, workflow);
   if (!validateDraftStructure(draft, { taskId: input.taskId, workflow })) {
     return { status: 'invalid_request' };
   }
@@ -2193,7 +2210,7 @@ export async function reviseKFactoryTask(
         await insertTaskStructure(tx, revisionId, resolved);
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'revise_task',
           target: `task:${input.taskId}`,
           outcome: 'accepted',

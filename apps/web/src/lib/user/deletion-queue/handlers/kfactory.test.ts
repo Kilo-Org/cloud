@@ -357,11 +357,13 @@ describe('handleKfactoryData', () => {
     expect(listBatchMock).toHaveBeenNthCalledWith(
       2,
       fakeDb,
-      'synthetic-owner',
+      'user:synthetic-owner',
       decodeKFactoryErasureCursor(encodeKFactoryErasureCursor(testCursor(row))),
       USER_DELETION_RESOURCE_BATCH_SIZE
     );
     expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(eraseOwnerMock).toHaveBeenCalledWith(fakeDb, 'user:synthetic-owner');
+    expect(countRowsMock).toHaveBeenCalledWith(fakeDb, 'user:synthetic-owner');
     expect(second).toEqual({
       kind: 'succeeded',
       progress: {

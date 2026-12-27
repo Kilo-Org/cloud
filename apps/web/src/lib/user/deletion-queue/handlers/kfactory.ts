@@ -10,8 +10,10 @@ import {
   decodeKFactoryErasureCursor,
   encodeKFactoryErasureCursor,
   eraseKFactoryOwnerData,
+  isKFactoryBlobMissingError,
   listKFactoryOwnerBlobBatch,
 } from '@/lib/kfactory/erasure';
+import { kfactoryPersonalOwnerId } from '@/lib/kfactory/workspace';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
 import {
   continueIfLowTime,
@@ -64,24 +66,6 @@ async function readFactoryConnectionString(
   }
 }
 
-function isMissingBlobError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const name = 'name' in error && typeof error.name === 'string' ? error.name : '';
-  const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
-  let status: number | undefined;
-  if ('status' in error && typeof error.status === 'number') status = error.status;
-  else if ('statusCode' in error && typeof error.statusCode === 'number') status = error.statusCode;
-  return (
-    status === 404 ||
-    name === 'NotFound' ||
-    name === 'NoSuchKey' ||
-    name === 'BlobNotFoundError' ||
-    code === 'NotFound' ||
-    code === 'NoSuchKey' ||
-    code === 'BlobNotFoundError'
-  );
-}
-
 function withoutCursor(progress: UserDeletionTaskProgress): UserDeletionTaskProgress {
   const next = { ...progress };
   delete next.cursor;
@@ -93,6 +77,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
   if (absence) return absence;
   const userId = request.user_id;
   if (!userId) return { kind: 'needs_attention', errorCode: 'legacy_identity_unresolved' };
+  const ownerId = kfactoryPersonalOwnerId(userId);
 
   let progress = step.progress_json;
   const stop = continueIfLowTime(context, progress);
@@ -125,7 +110,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
       try {
         batch = await listKFactoryOwnerBlobBatch(
           db,
-          userId,
+          ownerId,
           cursor,
           USER_DELETION_RESOURCE_BATCH_SIZE
         );
@@ -153,7 +138,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
         try {
           await store.delete(row.objectKey);
         } catch (error) {
-          if (isMissingBlobError(error)) continue;
+          if (isKFactoryBlobMissingError(error)) continue;
           return {
             kind: 'retry',
             errorCode: 'blob_delete_failed',
@@ -181,7 +166,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
 
     let remaining: number;
     try {
-      remaining = await countKFactoryOwnerBlobRows(db, userId);
+      remaining = await countKFactoryOwnerBlobRows(db, ownerId);
     } catch {
       return {
         kind: 'retry',
@@ -204,7 +189,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
 
     let deletedCount = 0;
     try {
-      deletedCount = await eraseKFactoryOwnerData(db, userId);
+      deletedCount = await eraseKFactoryOwnerData(db, ownerId);
     } catch {
       return {
         kind: 'retry',

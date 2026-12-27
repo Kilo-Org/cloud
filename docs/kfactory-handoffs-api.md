@@ -1,30 +1,37 @@
 # KFactory artifacts, handoffs and context API
 
-Owner-scoped personal API for publishing revisioned outputs, recording explicit owner acceptance,
-tracking consumer pins, acknowledgments and drift, publishing revisioned unit handoffs, reading
-same-task discovery, and linking non-scheduling context. Routes live under the KFactory namespace
-in `apps/web/src/app/api/kfactory`. Document revision bytes referenced by drift pointers use
-`/api/kfactory/tasks/{taskId}/documents/{documentId}/revisions/{revisionId}` and its `/download`
-suffix.
+Workspace-scoped API for publishing revisioned outputs, recording explicit workspace-owner
+acceptance, tracking consumer pins, acknowledgments and drift, publishing revisioned unit handoffs,
+reading same-task discovery, and linking non-scheduling context. Routes live under the KFactory
+namespace in `apps/web/src/app/api/kfactory`. Document revision bytes referenced by drift pointers
+use `/api/kfactory/tasks/{taskId}/documents/{documentId}/revisions/{revisionId}` and its `/download`
+suffix; organization-scope downloads must send the same `X-KiloCode-OrganizationId` header as the
+read that produced the link.
 
-This API reuses the existing personal Factory admission, private Blob content boundary,
-PostgreSQL journal and `can_access_factory` permission without adding an environment variable or
-secret.
+This API reuses the shared human credential admission, explicit workspace scope, private Blob
+content boundary, PostgreSQL journal and `can_access_factory` grant without adding an environment
+variable or secret.
 
 ## Admission, idempotency and limits
 
-Every request rechecks the enabled switch, a personal credential (browser session or verified
-active device-session bearer), the active unblocked platform admin's current
-`can_access_factory` permission, and the owner/task scope. There is no author-supplied identity:
-the owner comes from admission only and unknown or foreign resources return `404 not_found`.
+Every request rechecks the enabled switch, a human credential (browser session or verified active
+device-session bearer), the active unblocked account's current `can_access_factory` grant, any
+signed organization binding and live organization membership when `X-KiloCode-OrganizationId`
+selects an organization, and the workspace/task scope. There is no author-supplied identity: the
+workspace owner comes from admission only (Personal without the header, organization with its
+explicit canonical UUID header) and the acting user stays separate for authorship, acceptance,
+consumption and journal attribution. Missing, duplicated, malformed, mismatched or foreign scope
+selection and unknown or foreign resources return the same `404 not_found` and never fall back to
+Personal.
 
 Write requests (`POST`) require the browser-origin/content-type refusal check (browser
 credentials must be same-origin and send `application/json`, otherwise `403 cross_origin_request`
 or `415 unsupported_media_type`) and an `Idempotency-Key` header matching
 `kfactoryIdempotencyKeySchema` (1-200 printable ASCII non-space
-characters). Replaying the same key and payload returns the stored response with `200` and does
-not repeat rows or journal entries. Reusing a key with a different payload returns
-`409 idempotency_conflict`. All responses use `Cache-Control: private, no-store`; response bodies
+characters). Replays are isolated by workspace, authenticated actor and operation: replaying the
+same key and payload in the same workspace/actor returns the stored response with `200` and does not
+repeat rows or journal entries. Reusing a key with a different payload in that workspace/actor
+returns `409 idempotency_conflict`; another workspace or actor does not see the record. All responses use `Cache-Control: private, no-store`; response bodies
 never include Blob object keys, provider URLs, credentials or raw handoff summary/notes text
 (only handoff reads return text).
 

@@ -1128,6 +1128,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.cloud_agent_session.stream_ticket',
   'admin.platform_access.set',
   'admin.permissions.set',
+  'admin.kfactory_access.set',
   'admin.step_up.verified',
   'admin.passkey.enrolled',
   'admin.sign_in_method.link',

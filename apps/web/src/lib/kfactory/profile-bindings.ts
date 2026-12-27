@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { profileNameSchema } from '@kilocode/cloud-agent-profile';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { checkKFactoryIdempotentWrite, runKFactoryIdempotentWrite } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import type { KFactoryProfileStore } from './profile-store';
 import {
@@ -52,6 +53,7 @@ export type KFactoryProfileBindingError =
   | 'configuration_already_bound'
   | 'profile_already_bound'
   | 'profile_not_personal'
+  | 'profile_personal_only'
   | 'profile_name_conflict'
   | 'profile_limit_reached'
   | 'idempotency_conflict'
@@ -108,7 +110,12 @@ async function replaceObservedStaleBindingState(
 
   await tx
     .delete(configurationProfilePublications)
-    .where(eq(configurationProfilePublications.configurationId, input.configurationId));
+    .where(
+      and(
+        eq(configurationProfilePublications.configurationId, input.configurationId),
+        eq(configurationProfilePublications.ownerId, input.ownerId)
+      )
+    );
   await tx
     .delete(configurationProfileManagedItems)
     .where(eq(configurationProfileManagedItems.configurationId, input.configurationId));
@@ -126,13 +133,14 @@ async function replaceObservedStaleBindingState(
 
 async function deletePendingBinding(
   db: KFactoryDatabase,
-  input: { configurationId: string; profileId: string }
+  input: { configurationId: string; ownerId: string; profileId: string }
 ): Promise<void> {
   await db
     .delete(configurationProfileBindings)
     .where(
       and(
         eq(configurationProfileBindings.configurationId, input.configurationId),
+        eq(configurationProfileBindings.ownerId, input.ownerId),
         eq(configurationProfileBindings.profileId, input.profileId),
         eq(configurationProfileBindings.status, 'pending_create')
       )
@@ -151,6 +159,7 @@ function bindingInsertError(error: unknown): KFactoryProfileBindingError | null 
 async function finalizePendingCreate(input: {
   db: KFactoryDatabase;
   ownerId: string;
+  actorUserId: string;
   configuration: ConfigurationForBinding;
   idempotencyKey: string;
   request: unknown;
@@ -161,6 +170,7 @@ async function finalizePendingCreate(input: {
     const result = await runKFactoryIdempotentWrite({
       db: input.db,
       ownerId: input.ownerId,
+      actorId: input.actorUserId,
       scope: 'configurations.bind_profile',
       key: input.idempotencyKey,
       request: input.request,
@@ -200,7 +210,7 @@ async function finalizePendingCreate(input: {
 
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: input.actorUserId },
           action: 'create_configuration_profile',
           target: `configuration:${input.configuration.id}`,
           outcome: 'accepted',
@@ -235,6 +245,7 @@ async function recoverPendingCreate(input: {
   db: KFactoryDatabase;
   store: KFactoryProfileStore;
   ownerId: string;
+  actorUserId: string;
   configuration: ConfigurationForBinding;
   idempotencyKey: string;
   request: unknown;
@@ -246,6 +257,7 @@ async function recoverPendingCreate(input: {
     return await finalizePendingCreate({
       db: input.db,
       ownerId: input.ownerId,
+      actorUserId: input.actorUserId,
       configuration: input.configuration,
       idempotencyKey: input.idempotencyKey,
       request: input.request,
@@ -265,6 +277,7 @@ async function recoverPendingCreate(input: {
     return await finalizePendingCreate({
       db: input.db,
       ownerId: input.ownerId,
+      actorUserId: input.actorUserId,
       configuration: input.configuration,
       idempotencyKey: input.idempotencyKey,
       request: input.request,
@@ -278,6 +291,7 @@ async function recoverPendingCreate(input: {
     return await finalizePendingCreate({
       db: input.db,
       ownerId: input.ownerId,
+      actorUserId: input.actorUserId,
       configuration: input.configuration,
       idempotencyKey: input.idempotencyKey,
       request: input.request,
@@ -287,6 +301,7 @@ async function recoverPendingCreate(input: {
   }
   await deletePendingBinding(input.db, {
     configurationId: input.configuration.id,
+    ownerId: input.ownerId,
     profileId: input.profileId,
   });
   return {
@@ -299,10 +314,15 @@ export async function bindKFactoryConfigurationProfile(input: {
   db: KFactoryDatabase;
   store: KFactoryProfileStore;
   ownerId: string;
+  actorUserId?: string;
   configurationId: string;
   idempotencyKey: string;
   choice: KFactoryConfigurationProfileInput;
 }): Promise<BindKFactoryConfigurationProfileResult> {
+  if (input.ownerId.startsWith('org:')) {
+    return { status: 'error', error: 'profile_personal_only' };
+  }
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request =
     'create' in input.choice
       ? {
@@ -318,6 +338,7 @@ export async function bindKFactoryConfigurationProfile(input: {
   const idempotency = {
     db: input.db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'configurations.bind_profile',
     key: input.idempotencyKey,
     request,
@@ -362,6 +383,7 @@ export async function bindKFactoryConfigurationProfile(input: {
           db: input.db,
           store: input.store,
           ownerId: input.ownerId,
+          actorUserId,
           configuration,
           idempotencyKey: input.idempotencyKey,
           request,
@@ -425,7 +447,7 @@ export async function bindKFactoryConfigurationProfile(input: {
 
           await appendKFactoryJournalEntry(tx, {
             ownerId: input.ownerId,
-            actor: { kind: 'user', userId: input.ownerId },
+            actor: { kind: 'user', userId: actorUserId },
             action: 'connect_configuration_profile',
             target: `configuration:${input.configurationId}`,
             outcome: 'accepted',
@@ -513,6 +535,7 @@ export async function bindKFactoryConfigurationProfile(input: {
           db: input.db,
           store: input.store,
           ownerId: input.ownerId,
+          actorUserId,
           configuration,
           idempotencyKey: input.idempotencyKey,
           request,
@@ -530,6 +553,7 @@ export async function bindKFactoryConfigurationProfile(input: {
     db: input.db,
     store: input.store,
     ownerId: input.ownerId,
+    actorUserId,
     configuration,
     idempotencyKey: input.idempotencyKey,
     request,

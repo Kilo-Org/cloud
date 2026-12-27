@@ -14,24 +14,30 @@ type KFactorySidebarAccessOptions = {
   user: SidebarAccessUser;
   isLoading?: boolean;
   kfactoryAvailable?: boolean;
+  organizationId?: string;
 };
 
 /**
- * Resolves whether the KFactory destination is visible in the sidebar for the current account.
- * Global availability alone is not enough: the per-account access check must succeed and match
- * the signed-in email before the KFactory link (and its footer route) is considered visible.
+ * Resolves whether the KFactory destination is visible in the sidebar for the current
+ * workspace. Global availability alone is not enough: the per-account access check must
+ * succeed for this workspace and match the signed-in email before the KFactory link is
+ * considered visible. Passing an organization id partitions the cache by workspace.
  */
 export function useKFactorySidebarAccess({
   user,
   isLoading = false,
   kfactoryAvailable = false,
+  organizationId,
 }: KFactorySidebarAccessOptions): boolean {
   const trpcClient = useRawTRPCClient();
   const queryClient = useContext(QueryClientContext);
   const kfactoryAccess = useQuery({
-    queryKey: sidebarAccessQueryKey('kfactory', user),
+    queryKey: sidebarAccessQueryKey('kfactory', user, organizationId),
     queryFn: async ({ signal }) => {
-      const result = await trpcClient.kfactory.uiAccess.query(undefined, { signal });
+      const result = await trpcClient.kfactory.uiAccess.query(
+        organizationId === undefined ? undefined : { organizationId },
+        { signal }
+      );
       if (queryClient) pruneSidebarAccessCache(queryClient, 'kfactory');
       return result;
     },

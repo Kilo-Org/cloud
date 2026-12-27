@@ -50,12 +50,15 @@ describe('admin permissions', () => {
     expect(userCanUseInternalReadProxy(defineTestUser(permissions))).toBe(expected);
   });
 
-  it('requires both base admin and explicit KFactory access, even for Superadmins', () => {
-    expect(userCanAccessKFactory({ is_admin: false, can_access_factory: true })).toBe(false);
+  it('allows explicit KFactory access without platform admin access', () => {
+    expect(userCanAccessKFactory({ can_access_factory: false })).toBe(false);
+    expect(userCanAccessKFactory({ can_access_factory: true })).toBe(true);
+    expect(
+      userCanAccessKFactory(defineTestUser({ is_admin: false, can_access_factory: true }))
+    ).toBe(true);
     expect(userCanAccessKFactory(defineTestUser({ is_admin: true, is_super_admin: true }))).toBe(
       false
     );
-    expect(userCanAccessKFactory({ is_admin: true, can_access_factory: true })).toBe(true);
   });
 
   it('enforces every subordinate permission database invariant', async () => {
@@ -64,9 +67,9 @@ describe('admin permissions', () => {
     await expect(
       insertTestUser({ is_admin: false, can_export_api_request_logs: true })
     ).rejects.toThrow();
-    await expect(insertTestUser({ can_access_factory: true })).rejects.toMatchObject({
-      cause: { constraint: 'kilocode_users_can_access_factory_requires_admin_check' },
-    });
+
+    const nonAdmin = await insertTestUser({ is_admin: false, can_access_factory: true });
+    expect(nonAdmin.can_access_factory).toBe(true);
 
     const admin = await insertTestUser({
       is_admin: true,
@@ -82,20 +85,19 @@ describe('admin permissions', () => {
       db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id))
     ).rejects.toThrow();
 
-    await expect(
-      db
-        .update(kilocode_users)
-        .set({
-          is_admin: false,
-          is_super_admin: false,
-          can_view_sessions: false,
-          can_manage_credits: false,
-          can_export_api_request_logs: false,
-          can_use_internal_read_proxy: false,
-          can_access_factory: false,
-        })
-        .where(eq(kilocode_users.id, admin.id))
-    ).resolves.toBeDefined();
+    const [demoted] = await db
+      .update(kilocode_users)
+      .set({
+        is_admin: false,
+        is_super_admin: false,
+        can_view_sessions: false,
+        can_manage_credits: false,
+        can_export_api_request_logs: false,
+        can_use_internal_read_proxy: false,
+      })
+      .where(eq(kilocode_users.id, admin.id))
+      .returning();
+    expect(demoted?.can_access_factory).toBe(true);
   });
 
   describe('canCurrentUserViewSessions', () => {

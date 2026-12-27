@@ -45,7 +45,12 @@ export async function POST(
   if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
 
   try {
-    const result = await previewKFactoryTaskForOwner(admission.ownerId, taskId.data, parsed.data);
+    const result = await previewKFactoryTaskForOwner(
+      admission.ownerId,
+      admission.actorUserId,
+      taskId.data,
+      parsed.data
+    );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
     if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
     if (result.status === 'stale_version') return kfactoryErrorResponse(409, 'stale_version');

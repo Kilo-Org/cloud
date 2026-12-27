@@ -9,6 +9,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { artifactPublications, contextLinks } from './handoff-schema';
 import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
@@ -130,6 +131,7 @@ export async function createKFactoryContextLink(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: CreateKFactoryContextLinkInput;
@@ -140,10 +142,12 @@ export async function createKFactoryContextLink(
   | { status: 'invalid_request' }
   | { status: 'link_conflict' }
 > {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = { taskId: input.taskId, ...input.input };
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'context-links.create',
     key: input.idempotencyKey,
     request,
@@ -232,12 +236,12 @@ export async function createKFactoryContextLink(
           targetPublicationId,
           targetDocumentId,
           targetDocumentRevisionId,
-          createdBy: input.ownerId,
+          createdBy: actorUserId,
           createdAt: now,
         });
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'create_context_link',
           target: `context_link:${linkId}`,
           outcome: 'accepted',
@@ -254,7 +258,7 @@ export async function createKFactoryContextLink(
           targetPublicationId,
           targetDocumentId,
           targetDocumentRevisionId,
-          createdBy: input.ownerId,
+          createdBy: actorUserId,
           createdAt: now.toISOString(),
         };
       },

@@ -45,8 +45,8 @@ describe('KFactory published local planning skill and docs', () => {
     expect(frontmatter.name!.length).toBeLessThanOrEqual(MAX_SKILL_NAME_LENGTH);
     expect(frontmatter.description!.length).toBeGreaterThan(0);
     expect(frontmatter.description!.length).toBeLessThanOrEqual(MAX_SKILL_DESCRIPTION_LENGTH);
-    expect(skillText).toMatch(/^---\n[\s\S]*\nversion: 1\n---\n/);
-    expect(skillText).toContain('Skill version: `kfactory-planning@1`');
+    expect(skillText).toMatch(/^---\n[\s\S]*\nversion: 2\n---\n/);
+    expect(skillText).toContain('Skill version: `kfactory-planning@2`');
     expect(skillText.length).toBeLessThanOrEqual(MAX_KFACTORY_CONFIGURATION_SKILL_TEXT_CHARS);
     expect(skillText.length).toBeLessThanOrEqual(MAX_SKILL_MARKDOWN_LENGTH);
   });
@@ -82,6 +82,11 @@ describe('KFactory published local planning skill and docs', () => {
       'No write',
       'Never ask the owner to paste',
       'Never publish profile content from a local planning session unless the owner asks and confirms.',
+      'X-KiloCode-OrganizationId',
+      'user:<caller id>',
+      'org:<organization id>',
+      '409 profile_personal_only',
+      'Never mix workspaces inside one task',
       '`content` is required; `role` is optional and nullable; `name` and scope are immutable',
       '`expectedUnitVersion` is required for unit targets and must be omitted for task targets',
       '`task` entry and each `units[]` entry contain',
@@ -137,7 +142,7 @@ describe('KFactory published local planning skill and docs', () => {
     expect(configurationsDoc).toContain('### PRD-driven example');
     expect(configurationsDoc).toContain('### Maximum-safe-parallel example');
     expect(configurationsDoc).toContain('kfactory-local-planning.md');
-    expect(readDoc('docs/kfactory-skills/README.md')).toContain('kfactory-planning@1');
+    expect(readDoc('docs/kfactory-skills/README.md')).toContain('kfactory-planning@2');
     expect(readDoc('docs/kfactory-operations.md')).toContain('kfactory-local-planning.md');
   });
 });

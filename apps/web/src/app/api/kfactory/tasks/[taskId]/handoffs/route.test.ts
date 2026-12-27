@@ -19,6 +19,7 @@ jest.mock('@/lib/kfactory/handoff-runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const taskId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const handoffId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
 const revisionId = 'b9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b22';
@@ -126,7 +127,7 @@ const discoveryParams = (unitId = 'B') => ({
 describe('KFactory handoff and discovery routes', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockAdmit.mockResolvedValue({ allowed: true, ownerId, credential: 'bearer' });
+    mockAdmit.mockResolvedValue({ allowed: true, ownerId, actorUserId, credential: 'bearer' });
   });
 
   it('rejects HEAD without admitting', async () => {
@@ -251,7 +252,7 @@ describe('KFactory handoff and discovery routes', () => {
       400,
       'invalid_idempotency_key'
     );
-    mockAdmit.mockResolvedValueOnce({ allowed: true, ownerId, credential: 'browser' });
+    mockAdmit.mockResolvedValueOnce({ allowed: true, ownerId, actorUserId, credential: 'browser' });
     await expectErrorResponse(
       await POST(
         jsonRequest(url, {
@@ -329,6 +330,7 @@ describe('KFactory handoff and discovery routes', () => {
     }
     expect(mockPublishHandoff).toHaveBeenLastCalledWith(
       ownerId,
+      actorUserId,
       taskId,
       'handoff-key',
       publishBody

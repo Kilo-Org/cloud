@@ -24,10 +24,8 @@ export function userCanUseInternalReadProxy(
   return user.is_admin && user.can_use_internal_read_proxy;
 }
 
-export function userCanAccessKFactory(
-  user: Pick<User, 'is_admin' | 'can_access_factory'>
-): boolean {
-  return user.is_admin && user.can_access_factory;
+export function userCanAccessKFactory(user: Pick<User, 'can_access_factory'>): boolean {
+  return user.can_access_factory;
 }
 
 export function evaluateInternalReadProxyEligibility(
@@ -86,4 +84,33 @@ export function canCurrentUserUseInternalReadProxy(kiloUserId: string): Promise<
 
 export function canCurrentUserAccessKFactory(kiloUserId: string): Promise<boolean> {
   return currentUserHasPermission(kiloUserId, userCanAccessKFactory);
+}
+
+export type CurrentKFactoryAccessState =
+  | { status: 'allowed'; personalAccountDisabled: boolean }
+  | { status: 'denied' };
+
+// KFactory reads the acting account from the primary on every request so a grant,
+// revocation, block or disabled Personal account applies to existing sessions.
+export async function getCurrentKFactoryAccessState(
+  kiloUserId: string
+): Promise<CurrentKFactoryAccessState> {
+  const currentUser = await db.query.kilocode_users.findFirst({
+    where: eq(kilocode_users.id, kiloUserId),
+    columns: {
+      can_access_factory: true,
+      blocked_at: true,
+      blocked_reason: true,
+      personal_account_disabled: true,
+    },
+  });
+
+  if (!currentUser || isBlockedAccount(currentUser) || !userCanAccessKFactory(currentUser)) {
+    return { status: 'denied' };
+  }
+
+  return {
+    status: 'allowed',
+    personalAccountDisabled: currentUser.personal_account_disabled === true,
+  };
 }

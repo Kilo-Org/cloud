@@ -79,6 +79,7 @@ export async function PATCH(
   try {
     const result = await reviseKFactoryConfigurationForOwner(
       admission.ownerId,
+      admission.actorUserId,
       configurationId.data,
       {
         idempotencyKey: idempotencyKey.data,

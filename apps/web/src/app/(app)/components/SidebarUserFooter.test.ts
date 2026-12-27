@@ -54,7 +54,21 @@ jest.mock('@/hooks/useKiloClaw', () => ({
 }));
 jest.mock('@/components/HeaderLogo', () => () => null);
 jest.mock('./OrganizationSwitcher', () => () => null);
-jest.mock('./SidebarMenuList', () => () => null);
+jest.mock('./SidebarMenuList', () => {
+  return function MockSidebarMenuList({
+    items,
+  }: {
+    items: Array<{ title: string; url?: string }>;
+  }) {
+    return React.createElement(
+      'div',
+      null,
+      items.map(item =>
+        React.createElement('a', { key: item.title, href: item.url ?? '#' }, item.title)
+      )
+    );
+  };
+});
 jest.mock('./SidebarPromoBanner', () => () => null);
 jest.mock('next-auth/react', () => ({
   signOut: (...args: unknown[]) => mockSignOut(...args),
@@ -111,11 +125,32 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     jest.clearAllMocks();
   });
 
-  async function renderFooter(isLoading = false, currentUser = user, kfactoryAvailable = true) {
+  async function renderFooter(isLoading = false, currentUser = user) {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
     return renderToStaticMarkup(
-      React.createElement(SidebarUserFooter, { user: currentUser, isLoading, kfactoryAvailable })
+      React.createElement(SidebarUserFooter, { user: currentUser, isLoading })
     );
+  }
+
+  function kfactoryQueryOptions():
+    | {
+        enabled?: boolean;
+        retry?: boolean;
+        queryKey?: unknown[];
+        staleTime?: number;
+        gcTime?: number;
+        refetchOnMount?: boolean;
+        queryFn?: (args: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    | undefined {
+    return mockUseQuery.mock.calls
+      .map(call => call[0] as { queryKey?: unknown[] } & Record<string, never>)
+      .filter(options => options?.queryKey?.[0] === 'kfactory')
+      .at(-1) as never;
+  }
+
+  function menuOrder(html: string) {
+    return [...html.matchAll(/>(Cloud Agent|KFactory)<\/a>/g)].map(match => match[1]);
   }
 
   it('shows the export entry only for a successful enabled result for this user', async () => {
@@ -193,22 +228,23 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     );
   });
 
-  it('disables the KFactory query and hides KFactory when unavailable even with a cached positive result', async () => {
+  it('never shows KFactory in the account menu even when the cache holds a positive result', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
     });
 
-    const html = await renderFooter(false, user, false);
+    const html = await renderFooter();
 
-    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+    expect(html).not.toContain('>KFactory</a>');
     expect(html).not.toContain('>KFactory</button>');
     expect(html).toContain('Request data export');
     expect(html).toContain('Connected Accounts');
     expect(html).toContain('Sign out');
+    expect(kfactoryQueryOptions()).toBeUndefined();
   });
 
-  it('personal sidebar forwards kfactoryAvailable=false to the footer without leaking it to the sidebar DOM props', async () => {
+  it('personal sidebar hides KFactory when unavailable even with a cached positive result', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
@@ -219,12 +255,12 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     );
 
     expect(html).toContain('data-kfactory-leaked="false"');
-    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
-    expect(html).not.toContain('>KFactory</button>');
-    expect(html).toContain('Connected Accounts');
+    expect(kfactoryQueryOptions()?.enabled).toBe(false);
+    expect(html).not.toContain('>KFactory</a>');
+    expect(menuOrder(html)).toEqual(['Cloud Agent']);
   });
 
-  it('personal sidebar forwards kfactoryAvailable=true to the footer without leaking it to the sidebar DOM props', async () => {
+  it('personal sidebar puts one KFactory link immediately after Cloud Agent when allowed', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
@@ -235,39 +271,55 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     );
 
     expect(html).toContain('data-kfactory-leaked="false"');
-    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(true);
-    expect(html).toContain('>KFactory</button>');
+    expect(kfactoryQueryOptions()?.enabled).toBe(true);
+    expect(menuOrder(html)).toEqual(['Cloud Agent', 'KFactory']);
+    expect(html).toContain('href="/kfactory"');
+    expect(html.match(/>KFactory<\/a>/g)).toHaveLength(1);
   });
 
-  it('shows KFactory only for visibility matching the current account and keeps the ID out of the request', async () => {
+  it('shows KFactory only for sidebar access matching the current account and keeps the ID out of the request', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
     });
-
-    expect(await renderFooter()).toContain('>KFactory</button>');
-    const options = mockUseQuery.mock.lastCall?.[0];
-    expect(options.enabled).toBe(true);
-    expect(options.retry).toBe(false);
-    expect(options.queryKey).toEqual(['kfactory', 'uiAccess', user.id, user.google_user_email]);
-    expect(options.staleTime).toBe(30_000);
-    expect(options.gcTime).toBe(60_000);
-    expect(options.refetchOnMount).toBe(true);
+    const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
+    const html = renderToStaticMarkup(
+      React.createElement(PersonalAppSidebar, { kfactoryAvailable: true })
+    );
+    expect(html).toContain('>KFactory</a>');
+    const options = kfactoryQueryOptions();
+    expect(options).toEqual(
+      expect.objectContaining({
+        enabled: true,
+        retry: false,
+        queryKey: ['kfactory', 'uiAccess', user.id, user.google_user_email],
+        staleTime: 30_000,
+        gcTime: 60_000,
+        refetchOnMount: true,
+      })
+    );
     const signal = new AbortController().signal;
+    if (!options?.queryFn) throw new Error('Missing KFactory query function');
     await options.queryFn({ signal });
     expect(mockKFactoryQuery).toHaveBeenCalledWith(undefined, { signal });
 
     const otherUser = { ...user, id: 'other-user', google_user_email: 'other@example.com' };
-    expect(await renderFooter(false, otherUser)).not.toContain('>KFactory</button>');
-    expect(mockUseQuery.mock.lastCall?.[0].queryKey).toEqual([
-      'kfactory',
-      'uiAccess',
-      otherUser.id,
-      otherUser.google_user_email,
-    ]);
-
-    expect(await renderFooter(true)).not.toContain('>KFactory</button>');
-    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+    // PersonalAppSidebar reads useUser; a mismatched email hides the link.
+    const otherHtml = renderToStaticMarkup(
+      React.createElement(PersonalAppSidebar, { kfactoryAvailable: true })
+    );
+    expect(otherHtml).toContain('>KFactory</a>');
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: otherUser.google_user_email },
+    });
+    expect(
+      renderToStaticMarkup(React.createElement(PersonalAppSidebar, { kfactoryAvailable: true }))
+    ).not.toContain('>KFactory</a>');
   });
 
   it.each([
@@ -279,12 +331,15 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
       isPlaceholderData: true,
       data: { enabled: true, email: user.google_user_email },
     },
-  ])('hides KFactory without affecting other account links for visibility %j', async visibility => {
+  ])('hides KFactory without affecting other menu items for visibility %j', async visibility => {
     mockUseQuery.mockReturnValue(visibility);
+    const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
+    const html = renderToStaticMarkup(
+      React.createElement(PersonalAppSidebar, { kfactoryAvailable: true })
+    );
 
-    const html = await renderFooter();
-
-    expect(html).not.toContain('>KFactory</button>');
+    expect(html).not.toContain('>KFactory</a>');
+    expect(menuOrder(html)).toEqual(['Cloud Agent']);
     expect(html).toContain('Connected Accounts');
   });
 });
@@ -644,17 +699,22 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
     const client = new QueryClient();
     const root = createRoot(container);
-    const render = async (currentUser: typeof user | null = user, kfactoryAvailable = false) => {
+    const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
+    const render = async (
+      currentUser: typeof user | null = user,
+      mode: 'footer' | 'personal' = 'footer'
+    ) => {
       await act(async () => {
         root.render(
           React.createElement(
             QueryClientProvider,
             { client },
-            React.createElement(SidebarUserFooter, {
-              user: currentUser,
-              isLoading: false,
-              kfactoryAvailable,
-            })
+            mode === 'personal'
+              ? React.createElement(PersonalAppSidebar, { kfactoryAvailable: true })
+              : React.createElement(SidebarUserFooter, {
+                  user: currentUser,
+                  isLoading: false,
+                })
           )
         );
       });
@@ -784,11 +844,13 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     mockKFactoryQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
     const harness = await mountHarness();
     try {
-      await harness.render(user, true);
+      await harness.render(user, 'personal');
       await settle();
+      expect(harness.container.textContent).toContain('Cloud Agent');
+      expect(harness.container.textContent).toContain('KFactory');
       expect(
-        [...harness.container.querySelectorAll('button')].some(
-          button => button.textContent?.trim() === 'KFactory'
+        [...harness.container.querySelectorAll('a')].some(
+          anchor => anchor.textContent?.trim() === 'KFactory'
         )
       ).toBe(true);
       expect(mockKFactoryQuery).toHaveBeenCalledTimes(1);
@@ -797,13 +859,13 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
       });
 
       await harness.unmount();
-      await harness.render(user, true);
+      await harness.render(user, 'personal');
       await settle();
 
       expect(mockKFactoryQuery).toHaveBeenCalledTimes(1);
       expect(
-        [...harness.container.querySelectorAll('button')].some(
-          button => button.textContent?.trim() === 'KFactory'
+        [...harness.container.querySelectorAll('a')].some(
+          anchor => anchor.textContent?.trim() === 'KFactory'
         )
       ).toBe(true);
     } finally {

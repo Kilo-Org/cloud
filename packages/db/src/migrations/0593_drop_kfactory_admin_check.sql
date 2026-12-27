@@ -1,0 +1,1 @@
+ALTER TABLE "kilocode_users" DROP CONSTRAINT "kilocode_users_can_access_factory_requires_admin_check";

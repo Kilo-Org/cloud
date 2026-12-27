@@ -67,10 +67,76 @@ test('ignores commit text in comments, strings, raw strings, and char literals',
     '    prefs.edit().commit()',
     '  """',
     "  val ch = '.'",
-    '  val interpolation = "x ${editor.commit()}"',
     '}',
   ].join('\n');
   assert.deepEqual(violations([['scripts/text.kt', source]], []), []);
+});
+
+test('reports commit calls inside string template expressions without desynchronizing quotes', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun templates(editor: SharedPreferences.Editor, prefs: SharedPreferences) {',
+    '  val interpolation = "x ${editor.commit()}"',
+    '  val raw = """',
+    '    ${prefs.edit().commit()}',
+    '  """',
+    '  val nested = "${"a\\"b"}"',
+    '  editor.commit()',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/templates.kt', source]], []), [
+    'Unwaived unchecked-prefs-commit scripts/templates.kt:3',
+    'Unwaived unchecked-prefs-commit scripts/templates.kt:5',
+    'Unwaived unchecked-prefs-commit scripts/templates.kt:8',
+  ]);
+});
+
+test('reports unchecked commits in files using getSharedPreferences or edit() without the type name', () => {
+  const source = [
+    'class Holder {',
+    '  fun run(context: Context) {',
+    '    context.getSharedPreferences("prefs", Context.MODE_PRIVATE).edit().putBoolean("x", true).commit()',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/context.kt', source]], []), [
+    'Unwaived unchecked-prefs-commit scripts/context.kt:3',
+  ]);
+});
+
+test('reports unchecked implicit-receiver commit calls', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.Editor.flush() {',
+    '  commit()',
+    '}',
+    'fun withEditor(editor: SharedPreferences.Editor) {',
+    '  with(editor) { commit() }',
+    '  if (!commit()) println("failed")',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/implicit.kt', source]], []), [
+    'Unwaived unchecked-prefs-commit scripts/implicit.kt:3',
+    'Unwaived unchecked-prefs-commit scripts/implicit.kt:6',
+  ]);
+});
+
+test('does not read a previous statement as a consuming prefix across a newline', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun boundary(ready: Boolean, editor: SharedPreferences.Editor) {',
+    '  if (ready) return',
+    '  editor.commit()',
+    '  val key = "enabled"',
+    '  editor.commit()',
+    '  val saved =',
+    '    editor.commit()',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/boundary.kt', source]], []), [
+    'Unwaived unchecked-prefs-commit scripts/boundary.kt:4',
+    'Unwaived unchecked-prefs-commit scripts/boundary.kt:6',
+  ]);
 });
 
 test('skips Kotlin files that do not reference SharedPreferences', () => {
@@ -94,8 +160,12 @@ test('a waiver covers one occurrence and stale waivers are reported', () => {
     '}',
   ].join('\n');
   assert.deepEqual(
-    violations([['scripts/waived.kt', duplicate]], ['unchecked-prefs-commit scripts/waived.kt']),
+    violations([['scripts/waived.kt', duplicate]], ['unchecked-prefs-commit scripts/waived.kt:3']),
     ['Unwaived unchecked-prefs-commit scripts/waived.kt:4']
+  );
+  assert.deepEqual(
+    violations([['scripts/waived.kt', duplicate]], ['unchecked-prefs-commit scripts/waived.kt:4']),
+    ['Unwaived unchecked-prefs-commit scripts/waived.kt:3']
   );
   assert.deepEqual(
     violations(
@@ -105,11 +175,11 @@ test('a waiver covers one occurrence and stale waivers are reported', () => {
           'import android.content.SharedPreferences\nfun once(editor: SharedPreferences.Editor) {\n  editor.commit()\n}\n',
         ],
       ],
-      ['unchecked-prefs-commit scripts/old.kt']
+      ['unchecked-prefs-commit scripts/old.kt:7']
     ),
     [
       'Unwaived unchecked-prefs-commit scripts/new.kt:3',
-      'Remove stale waiver: unchecked-prefs-commit scripts/old.kt',
+      'Remove stale waiver: unchecked-prefs-commit scripts/old.kt:7',
     ]
   );
 });

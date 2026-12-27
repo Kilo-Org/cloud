@@ -14,16 +14,18 @@ const SKIPPED_DIRECTORIES = new Set([
 ]);
 const RULE = 'unchecked-prefs-commit';
 
-// One entry per legacy occurrence. Delete the matching entry in the same PR as the remediation.
+// One entry per legacy occurrence, identified by path and line. Delete the
+// matching entry in the same PR as the remediation.
 const baseline = [
-  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt`,
-  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt`,
-  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt`,
-  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt`,
+  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:154`,
+  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:218`,
+  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:223`,
+  `${RULE} apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:370`,
 ];
 
 const BRACKET_PAIRS = { ')': '(', ']': '[', '}': '{' };
 const IDENTIFIER = /[A-Za-z0-9_$]/;
+const LITERAL_FILLER = '\u0000';
 const CONSUMING_KEYWORDS = new Set([
   'assert',
   'check',
@@ -36,12 +38,15 @@ const CONSUMING_KEYWORDS = new Set([
   'when',
   'while',
 ]);
+// Keywords that cannot end a statement, so a newline after them continues the
+// expression instead of starting a new statement.
+const CONTINUATION_KEYWORDS = new Set(['do', 'else', 'if', 'throw', 'when', 'while']);
 
-function maskRange(chars, source, start, end) {
+function maskRange(chars, source, start, end, filler = ' ') {
   const limit = Math.min(end, source.length);
   for (let index = Math.max(0, start); index < limit; index++) {
     if (source[index] === '\n' || source[index] === '\r') continue;
-    chars[index] = ' ';
+    chars[index] = filler;
   }
 }
 
@@ -51,67 +56,97 @@ function isTripleQuote(source, index) {
 
 function stripKotlinCommentsAndLiterals(source) {
   const chars = source.split('');
-  const mask = (start, end) => maskRange(chars, source, start, end);
-  let index = 0;
-  while (index < source.length) {
-    const char = source[index];
-    if (char === '/' && source[index + 1] === '/') {
-      const start = index;
-      index += 2;
-      while (index < source.length && source[index] !== '\n' && source[index] !== '\r') {
-        index++;
+  const mask = (start, end, filler = ' ') => maskRange(chars, source, start, end, filler);
+
+  function scanString(start) {
+    const triple = isTripleQuote(source, start);
+    const quote = source[start];
+    let index = start + (triple ? 3 : 1);
+    let segment = start;
+    while (index < source.length) {
+      if (triple && isTripleQuote(source, index)) {
+        index += 3;
+        mask(segment, index, LITERAL_FILLER);
+        return index;
       }
-      mask(start, index);
-      continue;
-    }
-    if (char === '/' && source[index + 1] === '*') {
-      const start = index;
-      index += 2;
-      let depth = 1;
-      while (index < source.length && depth > 0) {
-        if (source[index] === '/' && source[index + 1] === '*') {
-          depth++;
-          index += 2;
-        } else if (source[index] === '*' && source[index + 1] === '/') {
-          depth--;
-          index += 2;
-        } else {
-          index++;
-        }
-      }
-      mask(start, index);
-      continue;
-    }
-    if (isTripleQuote(source, index)) {
-      const start = index;
-      index += 3;
-      while (index < source.length && !isTripleQuote(source, index)) {
-        index++;
-      }
-      if (index < source.length) index += 3;
-      mask(start, index);
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      const start = index;
-      index++;
-      while (index < source.length) {
+      if (!triple) {
         if (source[index] === '\\') {
           index = Math.min(index + 2, source.length);
           continue;
         }
-        if (source[index] === char) {
+        if (source[index] === quote) {
           index++;
-          break;
+          mask(segment, index, LITERAL_FILLER);
+          return index;
         }
-        if (source[index] === '\n' || source[index] === '\r') break;
-        index++;
+        if (source[index] === '\n' || source[index] === '\r') {
+          mask(segment, index, LITERAL_FILLER);
+          return index;
+        }
       }
-      mask(start, index);
-      continue;
+      if (quote === '"' && source[index] === '$' && source[index + 1] === '{') {
+        // Leave `${...}` visible so executable template expressions are scanned
+        // as code while the surrounding literal stays masked.
+        mask(segment, index, LITERAL_FILLER);
+        index = scanCode(index + 2, true);
+        segment = index;
+        continue;
+      }
+      index++;
     }
-    index++;
+    mask(segment, index, LITERAL_FILLER);
+    return index;
   }
+
+  function scanCode(start, stopOnCloseBrace) {
+    let index = start;
+    let depth = 0;
+    while (index < source.length) {
+      const char = source[index];
+      if (char === '/' && source[index + 1] === '/') {
+        const commentStart = index;
+        index += 2;
+        while (index < source.length && source[index] !== '\n' && source[index] !== '\r') {
+          index++;
+        }
+        mask(commentStart, index);
+        continue;
+      }
+      if (char === '/' && source[index + 1] === '*') {
+        const commentStart = index;
+        index += 2;
+        let commentDepth = 1;
+        while (index < source.length && commentDepth > 0) {
+          if (source[index] === '/' && source[index + 1] === '*') {
+            commentDepth++;
+            index += 2;
+          } else if (source[index] === '*' && source[index + 1] === '/') {
+            commentDepth--;
+            index += 2;
+          } else {
+            index++;
+          }
+        }
+        mask(commentStart, index);
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        index = scanString(index);
+        continue;
+      }
+      if (stopOnCloseBrace) {
+        if (char === '{') depth++;
+        else if (char === '}') {
+          if (depth === 0) return index + 1;
+          depth--;
+        }
+      }
+      index++;
+    }
+    return index;
+  }
+
+  scanCode(0, false);
   return chars.join('');
 }
 
@@ -221,13 +256,20 @@ function isSuffixConsuming(code, end) {
 }
 
 function isPrefixConsuming(code, expressionStart) {
-  let pos = skipWhitespaceBack(code, expressionStart);
+  let pos = expressionStart;
+  let crossedNewline = false;
+  while (pos > 0 && /\s/.test(code[pos - 1])) {
+    if (code[pos - 1] === '\n' || code[pos - 1] === '\r') crossedNewline = true;
+    pos--;
+  }
   if (pos === 0) return false;
   const char = code[pos - 1];
   if (IDENTIFIER.test(char)) {
     const wordEnd = pos;
     while (pos > 0 && IDENTIFIER.test(code[pos - 1])) pos--;
-    return CONSUMING_KEYWORDS.has(code.slice(pos, wordEnd));
+    const word = code.slice(pos, wordEnd);
+    if (crossedNewline && !CONTINUATION_KEYWORDS.has(word)) return false;
+    return CONSUMING_KEYWORDS.has(word);
   }
   if (
     char === '(' ||
@@ -254,8 +296,7 @@ function isPrefixConsuming(code, expressionStart) {
 function isCheckedCommit(code, callStart, callEnd) {
   if (isSuffixConsuming(code, callEnd)) return true;
   const receiver = receiverStart(code, callStart);
-  if (receiver < 0) return false;
-  return isPrefixConsuming(code, receiver);
+  return isPrefixConsuming(code, receiver < 0 ? callStart : receiver);
 }
 
 export function violations(files, waivers = baseline) {
@@ -263,18 +304,16 @@ export function violations(files, waivers = baseline) {
   const errors = [];
   for (const [path, source] of files) {
     const code = stripKotlinCommentsAndLiterals(source);
-    if (!/\bSharedPreferences\b/.test(code)) continue;
+    if (!/SharedPreferences\b|\.edit\s*\(/.test(code)) continue;
     for (const match of code.matchAll(/\bcommit\s*\(\s*\)/g)) {
       const callStart = match.index;
       const callEnd = callStart + match[0].length;
-      const receiver = receiverStart(code, callStart);
-      if (receiver < 0) continue;
       if (isCheckedCommit(code, callStart, callEnd)) continue;
-      const key = `${RULE} ${path}`;
+      const line = code.slice(0, callStart).split('\n').length;
+      const key = `${RULE} ${path}:${line}`;
       const waiverIndex = remaining.indexOf(key);
       if (waiverIndex === -1) {
-        const line = code.slice(0, callStart).split('\n').length;
-        errors.push(`Unwaived ${key}:${line}`);
+        errors.push(`Unwaived ${key}`);
       } else {
         remaining.splice(waiverIndex, 1);
       }

@@ -2496,6 +2496,7 @@ const scriptSuiteInputs = [
   'apps/web/src/lib/load-env.ts',
   'apps/web/.env.development.local.example',
   'apps/mobile/src/lib/design-gate/sampler.ts',
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt',
   'services/auto-routing/.dev.vars.example',
   'services/container-usage-meter/.dev.vars.example',
   'services/container-usage-meter/package.json',
@@ -4618,6 +4619,10 @@ if (name === 'git') {
   }
   const log = join(dir, 'commands.log');
   writeFileSync(log, '');
+  // The suite asserts the script's default parallelism, so an inherited
+  // override must not leak into the child process.
+  const env = { ...process.env };
+  delete env.TSGO_CHECKERS;
   const result = spawnSync(
     root ? 'bash' : 'sh',
     root
@@ -4627,7 +4632,7 @@ if (name === 'git') {
       cwd: dir,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...env,
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_EVENT_NAME: event,
         KILO_TYPECHECK_TRPC_BUILT: built,

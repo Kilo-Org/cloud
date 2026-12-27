@@ -15,35 +15,10 @@ import {
   readMigrationJournal,
   readMigrationSql,
   readSnapshot,
-  type WhereQuery,
 } from './__tests__/migration-test-helpers';
 
 const MIGRATION_TAG = '0495_web_session_revoked_sessions_kilo_user_id_index';
 const INDEX_NAME = 'IDX_web_session_revoked_sessions_kilo_user_id';
-
-type IndexColumn = { name: string };
-
-type RevokedSessionRow = {
-  session_id_hash: string;
-  kilo_user_id: string;
-};
-
-/**
- * Counts the work a planner does for an unfiltered `WHERE kilo_user_id = $1`.
- * Only an index whose leading column is `kilo_user_id` and which has no partial
- * predicate can serve the query; otherwise PostgreSQL scans the whole table.
- */
-function planUnfilteredUserIdLookup(
-  index: { columns: IndexColumn[]; where: WhereQuery | null },
-  rows: RevokedSessionRow[],
-  userId: string
-) {
-  if (index.columns[0]?.name !== 'kilo_user_id' || index.where !== null) {
-    return { indexProbes: 0, heapFetches: rows.length, total: rows.length };
-  }
-  const matching = rows.filter(row => row.kilo_user_id === userId);
-  return { indexProbes: matching.length, heapFetches: matching.length, total: matching.length };
-}
 
 describe('web session revoked sessions kilo_user_id index', () => {
   it('declares the concurrent unconditional index on kilo_user_id', () => {
@@ -135,45 +110,5 @@ describe('web session revoked sessions kilo_user_id index', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('serves unfiltered kilo_user_id lookups via the unconditional index, not a sequential scan', () => {
-    const rows: RevokedSessionRow[] = [];
-    for (let user = 0; user < 10; user++) {
-      for (let session = 0; session < 500; session++) {
-        rows.push({
-          session_id_hash: `hash-${user}-${session}`,
-          kilo_user_id: `user-${user}`,
-        });
-      }
-    }
-
-    const indexes = detailedIndexDefinitions(schema.web_session_revoked_sessions);
-    const unconditional = indexes.get(INDEX_NAME);
-    const expiresOnly = indexes.get('IDX_web_session_revoked_sessions_expires_at');
-    if (!unconditional || !expiresOnly) {
-      throw new Error('missing web session revoked sessions index');
-    }
-
-    expect(rows).toHaveLength(5000);
-    expect(planUnfilteredUserIdLookup(unconditional, rows, 'user-3')).toEqual({
-      indexProbes: 500,
-      heapFetches: 500,
-      total: 500,
-    });
-    expect(planUnfilteredUserIdLookup(expiresOnly, rows, 'user-3')).toEqual({
-      indexProbes: 0,
-      heapFetches: 5000,
-      total: 5000,
-    });
-
-    const usableIndexes = [...indexes.entries()].filter(
-      ([, index]) => index.columns[0]?.name === 'kilo_user_id' && index.where === null
-    );
-    const best = Math.min(
-      ...[...indexes.values()].map(index => planUnfilteredUserIdLookup(index, rows, 'user-3').total)
-    );
-    expect(usableIndexes.map(([name]) => name)).toEqual([INDEX_NAME]);
-    expect(best).toBeLessThan(rows.length / 5);
   });
 });

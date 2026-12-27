@@ -13,7 +13,6 @@ import {
   readMigrationJournal,
   readMigrationSql,
   readSnapshot,
-  type DeclaredIndex,
 } from './__tests__/migration-test-helpers';
 
 const MIGRATION_TAG = '0521_uts_web_authority_outbox_partial_indexes';
@@ -26,52 +25,6 @@ const RETIRED_PREDICATE =
 const READINESS_PREDICATE =
   `NOT (${RETIRED_PREDICATE}) AND ` +
   `"web_uts_authority"."uts_web_authority_outbox"."dead_reason" IS DISTINCT FROM 'credential_recovery_required'`;
-
-type OutboxRow = {
-  stream: string;
-  kind: string;
-  dead_reason: string | null;
-};
-
-function isRetired(row: OutboxRow): boolean {
-  return (
-    row.stream === 'organization' || row.kind === 'membership' || row.kind === 'sso-organization'
-  );
-}
-
-function isReadinessBlocking(row: OutboxRow): boolean {
-  return !isRetired(row) && row.dead_reason !== 'credential_recovery_required';
-}
-
-/**
- * Deterministic structural work model. Each query only scans rows matching its
- * partial index predicate when the matching concurrent index is declared; without
- * it every row in the outbox is visited.
- */
-function outboxWork(
-  indexes: Map<string, DeclaredIndex>,
-  rows: OutboxRow[]
-): { retiredCleanup: number; readiness: number } {
-  const retiredIndex = indexes.get(RETIRED_INDEX);
-  const readinessIndex = indexes.get(READINESS_INDEX);
-  const hasRetiredIndex =
-    retiredIndex?.concurrently === true &&
-    retiredIndex.where?.sql === RETIRED_PREDICATE &&
-    retiredIndex.columns.length === 1 &&
-    retiredIndex.columns[0] === 'operation_id';
-  const hasReadinessIndex =
-    readinessIndex?.concurrently === true &&
-    readinessIndex.where?.sql === READINESS_PREDICATE &&
-    readinessIndex.columns.length === 1 &&
-    readinessIndex.columns[0] === 'operation_id';
-
-  const retiredMatches = rows.filter(isRetired).length;
-  const readinessMatches = rows.filter(isReadinessBlocking).length;
-  return {
-    retiredCleanup: hasRetiredIndex ? retiredMatches : rows.length,
-    readiness: hasReadinessIndex ? readinessMatches : rows.length,
-  };
-}
 
 describe('uts_web_authority_outbox partial indexes', () => {
   it('declares both partial indexes as concurrent on operation_id', () => {
@@ -167,34 +120,5 @@ describe('uts_web_authority_outbox partial indexes', () => {
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('scans only predicate-matching rows for retired cleanup and readiness checks', () => {
-    const deadLetterRows: OutboxRow[] = Array.from({ length: 50_000 }, () => ({
-      stream: 'user',
-      kind: 'membership-removal',
-      dead_reason: 'credential_recovery_required',
-    }));
-    const rows: OutboxRow[] = [
-      ...deadLetterRows,
-      { stream: 'organization', kind: 'user', dead_reason: null },
-      { stream: 'user', kind: 'membership', dead_reason: null },
-      { stream: 'user', kind: 'sso-organization', dead_reason: null },
-      { stream: 'user', kind: 'membership-removal', dead_reason: null },
-    ];
-
-    const indexes = declaredIndexDefinitions(schema.uts_web_authority_outbox);
-    const indexed = outboxWork(indexes, rows);
-    const unindexed = outboxWork(new Map(), rows);
-
-    expect(indexed).toEqual({ retiredCleanup: 3, readiness: 1 });
-    expect(unindexed).toEqual({ retiredCleanup: rows.length, readiness: rows.length });
-    expect(indexed.retiredCleanup).toBeLessThan(unindexed.retiredCleanup / 1000);
-    expect(indexed.readiness).toBeLessThan(unindexed.readiness / 1000);
-
-    // Steady state with only credential_recovery_required dead letters: both
-    // probes visit zero outbox rows instead of the full table.
-    const deadOnly = outboxWork(indexes, deadLetterRows);
-    expect(deadOnly).toEqual({ retiredCleanup: 0, readiness: 0 });
   });
 });

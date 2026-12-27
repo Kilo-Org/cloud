@@ -246,6 +246,16 @@ class SyncThrowingThenableProbe {
   }
 }
 
+class SyncUndefinedFailureThenableProbe {
+  thenable(): { then(): never } {
+    return {
+      then: () => {
+        throw undefined;
+      },
+    };
+  }
+}
+
 class SynchronousCallbackThenableProbe {
   readonly consumerFailure = new RangeError('consumer-callback-failure');
 
@@ -447,6 +457,41 @@ describe('Durable Object error-only method wrapper', () => {
     );
     expect(error).toBe(probe.consumerFailure);
     expect(rpcMethodForError(probe.consumerFailure)).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('captures a synchronous thenable failure when then throws undefined', () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SyncUndefinedFailureThenableProbe.prototype, onError);
+    const probe = new SyncUndefinedFailureThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.thenable();
+    let threw = false;
+    try {
+      result.then();
+    } catch (error) {
+      threw = true;
+      expect(error).toBeUndefined();
+    }
+    expect(threw).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(undefined, context, 'thenable');
+  });
+
+  it('does not attribute a consumer callback throwing NaN to the RPC method', () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SynchronousCallbackThenableProbe.prototype, onError);
+    const probe = new SynchronousCallbackThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.thenable();
+    const error = thrownBy(() =>
+      result.then(() => {
+        throw Number.NaN;
+      })
+    );
+    expect(Number.isNaN(error)).toBe(true);
     expect(onError).not.toHaveBeenCalled();
   });
 

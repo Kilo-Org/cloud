@@ -446,7 +446,12 @@ function wrapTopLevelThenable(
               wrappedOnRejected,
             ]);
           } catch (error) {
-            if (consumerCallbackError?.value !== error && !reported) {
+            if (
+              !(
+                consumerCallbackError !== undefined && Object.is(consumerCallbackError.value, error)
+              ) &&
+              !reported
+            ) {
               reported = true;
               handleFailure(onError, error, context, rpcMethod, invocation);
             }

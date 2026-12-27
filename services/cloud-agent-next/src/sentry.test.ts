@@ -1299,6 +1299,77 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     expect(setTag).not.toHaveBeenCalled();
   });
 
+  it('captures a detached custom thenable rejection consumed by waitUntil once', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    const failure = new TypeError('wait-until-custom-thenable-failure');
+    let thenCalls = 0;
+    const customThenable: PromiseLike<never> = {
+      then(onFulfilled, onRejected) {
+        thenCalls += 1;
+        return Promise.reject(failure).then(onFulfilled, onRejected);
+      },
+    };
+    class CustomThenableWaitUntilProbeDurableObject {
+      readonly ctx: DurableObjectState;
+      readonly env: unknown;
+
+      constructor(ctx: DurableObjectState, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      backgroundThenable(): PromiseLike<never> {
+        return customThenable;
+      }
+
+      async scheduleCustomThenable(): Promise<string> {
+        this.ctx.waitUntil(this.backgroundThenable() as unknown as Promise<unknown>);
+        return 'scheduled';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      CustomThenableWaitUntilProbeDurableObject as never,
+      'session'
+    ) as unknown as new (
+      ctx: DurableObjectState,
+      env: Env
+    ) => CustomThenableWaitUntilProbeDurableObject;
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_custom_thenable_wait_until' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+
+    await expect(instance.scheduleCustomThenable()).resolves.toBe('scheduled');
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const scheduled = waitUntil.mock.calls[0]?.[0] as PromiseLike<unknown>;
+    expect(scheduled).toBeDefined();
+    expect(scheduled).not.toBe(customThenable);
+    expect(thenCalls).toBe(0);
+    expect(capture).not.toHaveBeenCalled();
+
+    const observed = await new Promise<unknown>(resolve => {
+      scheduled.then(
+        () => resolve('fulfilled'),
+        reason => resolve(reason)
+      );
+    });
+    expect(observed).toBe(failure);
+    expect(thenCalls).toBe(1);
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(failure, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+    expect(rpcMethodForError(failure)).toBeUndefined();
+  });
+
   it('captures observed waitUntil rejections as detached when the outer method recovers', async () => {
     installInstrumentMock();
     const capture = vi

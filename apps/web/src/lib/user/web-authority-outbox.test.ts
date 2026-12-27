@@ -627,6 +627,49 @@ describe('Web lifecycle authority outbox', () => {
     expect(sent).toContain(otherOperationId);
   });
 
+  it('advances past a subject that spans all candidate windows to claim another subject', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const backlogSubject = randomUUID();
+    const otherSubject = randomUUID();
+    fixtureIds.push(backlogSubject, otherSubject);
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const otherOperationId = randomUUID();
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'user', subject: backlogSubject, source_version: windowSize * 4 },
+      { stream: 'user', subject: otherSubject, source_version: 1 },
+    ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: windowSize * 4 }, (_, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: backlogSubject,
+        source_version: index + 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '20 minutes'`,
+      })),
+      {
+        operation_id: otherOperationId,
+        stream: 'user',
+        subject: otherSubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 2, done: 2 });
+    expect(sent).toContain(otherOperationId);
+  });
+
   it('deduplicates a later window subject with multiple due rows to fill the batch', async () => {
     const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
     const backlogSubject = randomUUID();

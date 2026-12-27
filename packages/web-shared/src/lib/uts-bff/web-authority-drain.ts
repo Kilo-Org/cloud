@@ -326,11 +326,12 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       `);
       lockedRows = locked.rows;
     } else {
-      // A cron drain samples a bounded window from the due index, then keeps each preselected
-      // subject's full lane priority, predecessor checks, and in-flight security reservations.
-      // Window 0 also unions a bounded sample of due urgent revocations so they preempt an
-      // older backlog even when they sort beyond the sampled due window. Later windows advance
-      // the keyset cursor until the batch is filled or the bounded scan runs out.
+      // A cron drain samples a bounded window from the due index while skipping subjects already
+      // picked in this batch, then keeps each preselected subject's full lane priority,
+      // predecessor checks, and in-flight security reservations. Window 0 also unions a bounded
+      // sample of due urgent revocations so they preempt an older backlog even when they sort
+      // beyond the sampled due window. Later windows advance the keyset cursor until the batch is
+      // filled or the bounded scan runs out.
       let after: { dueAt: string; operationId: string } | undefined;
       const pickedRows: { operation_id: string }[] = [];
       const excludedSubjects: { stream: string; subject: string }[] = [];
@@ -343,15 +344,15 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
         const excluded =
           excludedSubjects.length === 0
             ? sql``
-            : sql`WHERE NOT EXISTS (
+            : sql`AND NOT EXISTS (
                 SELECT 1 FROM (VALUES ${sql.join(
                   excludedSubjects.map(
                     ({ stream, subject }) => sql`(${stream}::text, ${subject}::text)`
                   ),
                   sql`, `
                 )}) AS already_picked(stream, subject)
-                WHERE already_picked.stream = ds.stream
-                  AND already_picked.subject = ds.subject
+                WHERE already_picked.stream = q.stream
+                  AND already_picked.subject = q.subject
               )`;
         const urgentSubjects =
           windowIndex === 0
@@ -386,18 +387,16 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
               AND q.due_at <= now()
               AND NOT ${retiredWebAuthorityRow('q')}
               ${cursor}
+              ${excluded}
             ORDER BY q.due_at, q.operation_id
             LIMIT ${CANDIDATE_WINDOW_SIZE}
           ), due_subjects AS MATERIALIZED (
             SELECT DISTINCT stream, subject FROM due_sample
             ${urgentSubjects}
-          ), eligible_subjects AS MATERIALIZED (
-            SELECT ds.stream, ds.subject FROM due_subjects ds
-            ${excluded}
           ), picked AS (
             SELECT candidate.operation_id, candidate.urgent, candidate.due_at,
               candidate.stream, candidate.subject
-            FROM eligible_subjects ds
+            FROM due_subjects ds
             CROSS JOIN LATERAL (
               ${authorityCandidates(sql`q.stream = ds.stream AND q.subject = ds.subject`)}
             ) candidate

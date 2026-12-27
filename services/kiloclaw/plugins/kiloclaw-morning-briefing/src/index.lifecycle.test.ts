@@ -499,8 +499,23 @@ async function createHarness(options?: {
   };
 }
 
-async function readJson(filePath: string): Promise<Record<string, unknown>> {
-  return JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<string, unknown>;
+async function readJson(filePath: string, timeoutMs = 2000): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const raw = await fs.readFile(filePath, 'utf8');
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch (error) {
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out waiting for ${filePath} to hold complete JSON: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
 }
 
 async function waitForReconcileState(
@@ -513,7 +528,7 @@ async function waitForReconcileState(
 
   while (Date.now() < deadline) {
     try {
-      const status = await readJson(statusPath);
+      const status = await readJson(statusPath, Math.max(1, deadline - Date.now()));
       if (status.reconcileState === expectedState) {
         return status;
       }
@@ -530,6 +545,50 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+describe('readJson', () => {
+  it('returns complete JSON once a concurrent writer finishes', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'read-json-'));
+    const target = path.join(dir, 'status.json');
+    const value = { reconcileState: 'succeeded', marker: 'x'.repeat(1000) };
+    const content = JSON.stringify(value, null, 2);
+    let completionTimer: NodeJS.Timeout | undefined;
+    try {
+      await fs.writeFile(target, content.slice(0, 40), 'utf8');
+      const readPromise = readJson(target);
+      completionTimer = setTimeout(() => {
+        void fs.writeFile(target, content, 'utf8');
+      }, 30);
+      await expect(readPromise).resolves.toEqual(value);
+    } finally {
+      clearTimeout(completionTimer);
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails with the file path when the content never holds complete JSON', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'read-json-'));
+    const target = path.join(dir, 'status.json');
+    try {
+      await fs.writeFile(target, '{"reconcileState":', 'utf8');
+      await expect(readJson(target, 100)).rejects.toThrow(
+        /Timed out waiting for .*status\.json to hold complete JSON/
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates a missing file error without waiting', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'read-json-'));
+    const target = path.join(dir, 'missing.json');
+    try {
+      await expect(readJson(target, 2000)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('morning briefing lifecycle', () => {

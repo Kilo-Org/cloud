@@ -3365,6 +3365,15 @@ jobs:
           - identity-store-4
           - migration-gate
           - issuance-receipts
+    # The warm-pool condition (every row except migration-gate, on a merge
+    # group, a push to main or a same-repository pull request, with the pool
+    # label set) is written out in ten places in this job: `runs-on`, the
+    # service `image`, three `env` values and five step `if` conditions. A
+    # job cannot read `env` in `runs-on` or in a service image, so the
+    # condition is written inline, as in the other jobs of this workflow.
+    # Change all ten together. The test "the UTS Postgres warm-pool predicate
+    # agrees across every run-time surface" in scripts/typecheck-ci.test.mjs
+    # fails when they disagree.
     runs-on: ${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
 

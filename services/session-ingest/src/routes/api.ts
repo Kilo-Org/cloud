@@ -98,6 +98,7 @@ import {
   signSessionShareToken,
 } from '../services/session-share-token';
 import { requestContext } from '../request-context';
+import { API_ROUTES } from './paths';
 import {
   SESSION_INGEST_LOCAL_ORIGIN,
   SESSION_INGEST_RECEIVER,
@@ -981,7 +982,7 @@ async function notifyWorkspaceUpdates(
 
 const workspaceNotifyScopeSchema = z.object({ organizationId: z.uuid().nullable() });
 
-api.post('/workspaces/notify', bodyLimit({ maxSize: 16 * 1024 }), async c => {
+api.post(API_ROUTES.workspacesNotify, bodyLimit({ maxSize: 16 * 1024 }), async c => {
   const body = workspaceNotifyScopeSchema
     .extend({ worktreeIds: WorkspaceUpdateIdsSchema })
     .safeParse(await c.req.json().catch(() => null));
@@ -990,7 +991,7 @@ api.post('/workspaces/notify', bodyLimit({ maxSize: 16 * 1024 }), async c => {
 });
 
 api.post(
-  '/session',
+  API_ROUTES.session,
   bodyLimit({ maxSize: 2048 }),
   zodJsonValidator(createSessionSchema),
   async c => {
@@ -1226,7 +1227,7 @@ api.post(
   }
 );
 
-api.delete('/session/:sessionId/managed-personal', async c => {
+api.delete(API_ROUTES.sessionManagedPersonal, async c => {
   const session = z
     .object({ sessionId: sessionIdSchema, cloudAgentSessionId: cloudAgentSessionIdSchema })
     .safeParse({
@@ -1245,7 +1246,7 @@ api.delete('/session/:sessionId/managed-personal', async c => {
   return deletePersonalSessionTree(c, kiloUserId, sessionId, enterStage, cloudAgentSessionId);
 });
 
-api.delete('/session/:sessionId', async c => {
+api.delete(API_ROUTES.sessionLeaf, async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = sessionIdSchema.safeParse(rawSessionId);
   if (!parsed.success) {
@@ -1579,7 +1580,7 @@ api.delete('/session/:sessionId', async c => {
     : c.json({ success: true }, 200);
 });
 
-api.post('/session/:sessionId/ingest', async c => {
+api.post(API_ROUTES.sessionIngest, async c => {
   const rawSessionId = c.req.param('sessionId');
   const sessionIdParseResult = sessionIdSchema.safeParse(rawSessionId);
   if (!sessionIdParseResult.success) {
@@ -1654,7 +1655,7 @@ api.post('/session/:sessionId/ingest', async c => {
  * session created before the canonical `ses_…` shape keeps the id it was
  * created with, and its stored transcript is exported by that id.
  */
-api.get('/session/:sessionId/export', async c => {
+api.get(API_ROUTES.sessionExport, async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = storedSessionIdSchema.safeParse(rawSessionId);
   if (!parsed.success) {
@@ -1734,7 +1735,7 @@ const storedSessionDiffReadSchema = z.union([
  * was created with, and the details surface of such a session reads its
  * changes through this route.
  */
-api.get('/session/:sessionId/diff', async c => {
+api.get(API_ROUTES.sessionDiff, async c => {
   const parsed = storedSessionIdSchema.safeParse(c.req.param('sessionId'));
   if (!parsed.success) {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
@@ -2028,7 +2029,7 @@ function classifyHistoryRead(rawHistory: unknown): SessionHistoryRead {
  * this read is what shows its stored transcript. The access check below, not
  * the id shape, decides who may read it.
  */
-api.get('/session/:sessionId/messages', async c => {
+api.get(API_ROUTES.sessionMessages, async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = storedSessionIdSchema.safeParse(rawSessionId);
   if (!parsed.success) {
@@ -2255,7 +2256,7 @@ api.get('/session/:sessionId/messages', async c => {
   );
 });
 
-api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
+api.post(API_ROUTES.sessionShare, bodyLimit({ maxSize: 1024 }), async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = sessionIdSchema.safeParse(rawSessionId);
   if (!parsed.success) {
@@ -2554,7 +2555,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   return c.json({ success: true, share_token: shareToken, public_id: publicId }, 200);
 });
 
-api.post('/session/:sessionId/unshare', async c => {
+api.post(API_ROUTES.sessionUnshare, async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = sessionIdSchema.safeParse(rawSessionId);
   if (!parsed.success) {
@@ -2725,7 +2726,7 @@ api.post('/session/:sessionId/unshare', async c => {
 const RENAME_NOTIFY_BODY_LIMIT_BYTES = 4096;
 
 api.post(
-  '/session/:sessionId/rename-notify',
+  API_ROUTES.sessionRenameNotify,
   bodyLimit({ maxSize: RENAME_NOTIFY_BODY_LIMIT_BYTES }),
   async c => {
     const rawSessionId = c.req.param('sessionId');
@@ -2909,7 +2910,7 @@ api.post(
   }
 );
 
-api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
+api.post(API_ROUTES.sessionTitle, bodyLimit({ maxSize: 1024 }), async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = sessionIdSchema.safeParse(rawSessionId);
   if (!parsed.success) {
@@ -2987,7 +2988,7 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   return c.json({ title: session.title ?? bodyParse.data.title, applied: true }, 200);
 });
 
-api.get('/sessions/active', async c => {
+api.get(API_ROUTES.sessionsActive, async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const sessionId = c.req.query('sessionId');
@@ -3006,7 +3007,7 @@ api.get('/sessions/active', async c => {
  * account-wide `/api/sessions/active` arm is never consulted after this route
  * is selected, so a scoped selection cannot silently widen to the account.
  */
-api.get('/sessions/active/scoped', async c => {
+api.get(API_ROUTES.sessionsActiveScoped, async c => {
   if (c.get('userBearer') !== 'uts') {
     return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
       'cache-control': 'no-store',
@@ -3031,7 +3032,7 @@ api.get('/sessions/active/scoped', async c => {
   }
 });
 
-api.get('/instances/active', async c => {
+api.get(API_ROUTES.instancesActive, async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const { instances } = await stub.getConnectedInstances();
@@ -3040,7 +3041,7 @@ api.get('/instances/active', async c => {
 });
 
 // CLI connects to /api/user/cli without userId in the path — userId comes from the JWT.
-api.get('/user/cli', async c => {
+api.get(API_ROUTES.userCli, async c => {
   if (c.req.header('Upgrade') !== 'websocket') {
     return c.json({ success: false, error: 'Expected WebSocket upgrade' }, 426);
   }
@@ -3062,7 +3063,7 @@ api.get('/user/cli', async c => {
 });
 
 // Web UI connects to /api/user/web without userId in the path — the websocket upgrade takes userId from the consumed ticket.
-api.get('/user/web', async c => {
+api.get(API_ROUTES.userWeb, async c => {
   if (c.req.header('Upgrade') !== 'websocket') {
     return c.json({ success: false, error: 'Expected WebSocket upgrade' }, 426);
   }
@@ -3112,8 +3113,8 @@ api.get('/user/web', async c => {
 // attributable response.
 const WEB_TICKET_MINT_BUDGET_MS = 3_000;
 
-api.post('/user/web-ticket', c => mintWebTicket(c, false));
-api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
+api.post(API_ROUTES.userWebTicket, c => mintWebTicket(c, false));
+api.post(API_ROUTES.userWebSubscriptionTicket, c => mintWebTicket(c, true));
 
 async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
   const kiloUserId = c.get('user_id');

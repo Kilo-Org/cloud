@@ -17,6 +17,8 @@ vi.mock('./middleware/kilo-jwt-auth', async importOriginal => ({
 const { app, logUnhandledRequestFailure } = await import('./app');
 const { RESOURCE_METADATA_PATH } = await import('./session-access-invalidate-auth');
 const { reportDbFailureOnce } = await import('./util/db-failure');
+const { API_PATHS, API_PREFIX, API_ROUTES, RELAY_TICKET_MINT_PATHS, routePatternToRegex } =
+  await import('./routes/paths');
 
 describe('uncaught request failure reporting', () => {
   let error: ReturnType<typeof vi.spyOn>;
@@ -103,5 +105,58 @@ describe('uncaught request failure reporting', () => {
     });
 
     expect(error).not.toHaveBeenCalled();
+  });
+});
+
+describe('shared API route paths', () => {
+  it('keeps the canonical wire paths and relay ticket mints stable', () => {
+    expect(API_PREFIX).toBe('/api');
+    expect(API_PATHS).toEqual({
+      session: '/api/session',
+      sessionLeaf: '/api/session/:sessionId',
+      sessionManagedPersonal: '/api/session/:sessionId/managed-personal',
+      sessionRenameNotify: '/api/session/:sessionId/rename-notify',
+      sessionIngest: '/api/session/:sessionId/ingest',
+      sessionExport: '/api/session/:sessionId/export',
+      sessionDiff: '/api/session/:sessionId/diff',
+      sessionMessages: '/api/session/:sessionId/messages',
+      sessionShare: '/api/session/:sessionId/share',
+      sessionUnshare: '/api/session/:sessionId/unshare',
+      sessionTitle: '/api/session/:sessionId/title',
+      workspacesNotify: '/api/workspaces/notify',
+      sessionsActive: '/api/sessions/active',
+      sessionsActiveScoped: '/api/sessions/active/scoped',
+      sessionsActiveScopedInterruptTicket: '/api/sessions/active/scoped/interrupt-ticket',
+      sessionsActiveScopedInterrupt: '/api/sessions/active/scoped/interrupt',
+      instancesActive: '/api/instances/active',
+      userCli: '/api/user/cli',
+      userWeb: '/api/user/web',
+      userWebTicket: '/api/user/web-ticket',
+      userWebSubscriptionTicket: '/api/user/web-subscription-ticket',
+    });
+    for (const [name, route] of Object.entries(API_ROUTES)) {
+      expect(route.startsWith(API_PREFIX)).toBe(false);
+      expect(`${API_PREFIX}${route}`).toBe(API_PATHS[name as keyof typeof API_PATHS]);
+    }
+    expect(RELAY_TICKET_MINT_PATHS).toEqual([
+      '/api/user/web-ticket',
+      '/api/user/web-subscription-ticket',
+    ]);
+  });
+
+  it('compiles route patterns to anchored pathname regexes', () => {
+    const leafDelete = routePatternToRegex(API_PATHS.sessionLeaf);
+    expect(leafDelete.test('/api/session/ses_123')).toBe(true);
+    expect(leafDelete.test('/api/session/ses_123/ingest')).toBe(false);
+    expect(leafDelete.test('/api/session/')).toBe(false);
+    expect(leafDelete.test('/api/session/ses_123/')).toBe(false);
+
+    const managed = routePatternToRegex(API_PATHS.sessionManagedPersonal);
+    expect(managed.test('/api/session/ses_123/managed-personal')).toBe(true);
+    expect(managed.test('/api/session/ses_123/managed-personal/extra')).toBe(false);
+
+    const rename = routePatternToRegex(API_PATHS.sessionRenameNotify);
+    expect(rename.test('/api/session/ses_123/rename-notify')).toBe(true);
+    expect(rename.test('/api/session/ses_123/rename-notify-extra')).toBe(false);
   });
 });

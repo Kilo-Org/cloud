@@ -1,6 +1,7 @@
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import type { KiloBearerRefusal } from '@kilocode/worker-utils/kilo-token-auth';
 import type { InternalServiceRefusalReason } from '@kilocode/worker-utils/internal-service-receiver';
+import { API_PATHS } from './routes/paths';
 
 type ActiveSessionsRefusal =
   | KiloBearerRefusal
@@ -14,7 +15,7 @@ type ActiveSessionsRefusal =
   | 'bearer_refused';
 
 export function isActiveSessionsRead(method: string, path: string): boolean {
-  return method === 'GET' && path === '/api/sessions/active';
+  return method === 'GET' && path === API_PATHS.sessionsActive;
 }
 
 export function observeActiveSessionsAuthRefusal(

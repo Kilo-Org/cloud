@@ -40,6 +40,7 @@ import {
   type KiloJwtAuthVariables,
 } from './middleware/kilo-jwt-auth';
 import { accountErasureApi, api } from './routes/api';
+import { API_PATHS, API_PREFIX, RELAY_TICKET_MINT_PATHS } from './routes/paths';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
 import { userDataExportApi } from './routes/user-data-export';
@@ -236,42 +237,30 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
 app.route('/', tenantRosterApi);
 
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
-app.on('POST', '/api/session', selectUtsUserRoute('write'));
-app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
-app.on('GET', '/api/user/cli', selectUtsCliRoute());
-app.on(
-  'GET',
-  ['/api/session/:sessionId/export', '/api/session/:sessionId/messages'],
-  selectUtsUserRoute('read')
-);
-app.on('GET', '/api/session/:sessionId/diff', selectUtsUserRoute('read'), selectUtsDiffRoute());
-app.on(
-  'POST',
-  ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
-  selectUtsUserRoute('share')
-);
-app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
-app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
+app.on('POST', API_PATHS.session, selectUtsUserRoute('write'));
+app.on('POST', API_PATHS.sessionIngest, selectUtsUserRoute('ingest'));
+app.on('GET', API_PATHS.userCli, selectUtsCliRoute());
+app.on('GET', [API_PATHS.sessionExport, API_PATHS.sessionMessages], selectUtsUserRoute('read'));
+app.on('GET', API_PATHS.sessionDiff, selectUtsUserRoute('read'), selectUtsDiffRoute());
+app.on('POST', [API_PATHS.sessionShare, API_PATHS.sessionUnshare], selectUtsUserRoute('share'));
+app.on('DELETE', API_PATHS.sessionLeaf, selectUtsUserRoute('delete'));
+app.on('POST', API_PATHS.sessionTitle, selectUtsUserRoute('title'));
 // The account-wide relay ticket mints (full and subscription-only): a UTS `live.connect` grant,
 // personal by construction.
-app.on(
-  'POST',
-  ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
-  selectUtsUserRoute('connect')
-);
-app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+app.on('POST', [...RELAY_TICKET_MINT_PATHS], selectUtsUserRoute('connect'));
+app.on('GET', API_PATHS.sessionsActive, requireWebRouteCredential('active', 'GET'));
 // The tenant-scoped roster is a UTS user read and has no service-credential or
 // account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
-app.on('GET', '/api/sessions/active/scoped', selectUtsActiveSessionsRoute());
+app.on('GET', API_PATHS.sessionsActiveScoped, selectUtsActiveSessionsRoute());
 app.on(
   'POST',
-  ['/api/sessions/active/scoped/interrupt-ticket', '/api/sessions/active/scoped/interrupt'],
+  [API_PATHS.sessionsActiveScopedInterruptTicket, API_PATHS.sessionsActiveScopedInterrupt],
   selectUtsUserRoute('live-command')
 );
-app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+app.on('GET', API_PATHS.instancesActive, selectUtsUserRoute('instances'));
 app.on(
   'POST',
-  '/api/session/:sessionId/rename-notify',
+  API_PATHS.sessionRenameNotify,
   selectUtsUserRoute('renameNotify'),
   requireWebRouteCredential('rename', 'POST')
 );
@@ -279,14 +268,14 @@ app.on(
 // routes (src/runtime-ingest.ts).
 app.on(
   'POST',
-  ['/api/session', '/api/session/:sessionId/ingest', '/api/session/:sessionId/title'],
+  [API_PATHS.session, API_PATHS.sessionIngest, API_PATHS.sessionTitle],
   selectRuntimeIngestRoute('POST')
 );
-app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
-app.on('POST', '/api/workspaces/notify', requireWebRouteCredential('workspaceUpdates', 'POST'));
-app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
-app.route('/api', tenantInterruptApi);
-app.route('/api', api);
+app.on('GET', API_PATHS.sessionExport, selectRuntimeIngestRoute('GET'));
+app.on('POST', API_PATHS.workspacesNotify, requireWebRouteCredential('workspaceUpdates', 'POST'));
+app.use(`${API_PREFIX}/*`, rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
+app.route(API_PREFIX, tenantInterruptApi);
+app.route(API_PREFIX, api);
 app.route('/', accountErasureApi);
 
 // Scoped session routes are internet-reachable. The caller credential authenticates the

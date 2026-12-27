@@ -59,6 +59,7 @@ import {
 } from '../active-sessions-auth-observation';
 import { webRouteCredentialMetadata } from '../web-route-auth';
 import type { RuntimeIngestSession } from '../runtime-ingest';
+import { API_PATHS, RELAY_TICKET_MINT_PATHS, routePatternToRegex } from '../routes/paths';
 
 /** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
 export type TicketSession = SessionGrant;
@@ -240,14 +241,11 @@ function unverifiedScope(token: string | undefined): string | null {
   }
 }
 
-const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
-const SESSION_RENAME_NOTIFY_PATH = /^\/api\/session\/[^/]+\/rename-notify$/;
-const CLI_WEBSOCKET_PATH = '/api/user/cli';
-const WEB_WEBSOCKET_PATH = '/api/user/web';
-const RELAY_TICKET_MINT_PATHS: readonly string[] = [
-  '/api/user/web-ticket',
-  '/api/user/web-subscription-ticket',
-];
+const SESSION_LEAF_DELETE_PATH = routePatternToRegex(API_PATHS.sessionLeaf);
+const SESSION_MANAGED_PERSONAL_DELETE_PATH = routePatternToRegex(API_PATHS.sessionManagedPersonal);
+const SESSION_RENAME_NOTIFY_PATH = routePatternToRegex(API_PATHS.sessionRenameNotify);
+const CLI_WEBSOCKET_PATH = API_PATHS.userCli;
+const WEB_WEBSOCKET_PATH = API_PATHS.userWeb;
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
@@ -755,7 +753,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   if (
     c.req.method === 'DELETE' &&
-    /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path) &&
+    SESSION_MANAGED_PERSONAL_DELETE_PATH.test(c.req.path) &&
     (claims.apiTokenPepper !== undefined ||
       auth.botId !== undefined ||
       claims.runtimeAuthorization !== undefined)
@@ -849,10 +847,10 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     if (
       (c.req.method === 'POST' && RELAY_TICKET_MINT_PATHS.includes(c.req.path)) ||
       ((c.req.method === 'GET' || c.req.method === 'HEAD') &&
-        (c.req.path === '/api/sessions/active' ||
-          c.req.path === '/api/instances/active' ||
+        (c.req.path === API_PATHS.sessionsActive ||
+          c.req.path === API_PATHS.instancesActive ||
           c.req.path === CLI_WEBSOCKET_PATH)) ||
-      (c.req.method === 'DELETE' && /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path))
+      (c.req.method === 'DELETE' && SESSION_MANAGED_PERSONAL_DELETE_PATH.test(c.req.path))
     ) {
       return legacyRefusal(organizationRefusal(), 'bearer_refused');
     }

@@ -11,6 +11,7 @@ import {
   UTS_SIGNIN_SCRIPT_PATH,
 } from '@kilocode/uts-contracts';
 import { createHash } from 'node:crypto';
+import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from './consent-form';
 import { DEVICE_FLOW_FORMAT, DEVICE_FLOW_PARAM } from './device/continuation';
 import { USER_CODE_ALPHABET, USER_CODE_GROUP_SIZE, USER_CODE_LENGTH } from './device/user-code';
 import { TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
@@ -48,6 +49,8 @@ const SCRIPT = `'use strict';
   const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
   const STEP_UP_CONTEXT = ${JSON.stringify(UTS_PASSKEY_STEP_UP_CONTEXT_HEADER)};
   const TURNSTILE_FIELD = ${JSON.stringify(TURNSTILE_RESPONSE_FIELD)};
+  const PERSONAL_ORG_VALUE = ${JSON.stringify(PERSONAL_ORG_VALUE)};
+  const SERVICE_ACCOUNT_CREATE_VALUE = ${JSON.stringify(SERVICE_ACCOUNT_CREATE_VALUE)};
   const TURNSTILE_FIELD_SELECTOR = 'input[name="' + TURNSTILE_FIELD + '"]';
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const FLOW_PARAM = ${JSON.stringify(DEVICE_FLOW_PARAM)};
@@ -1941,7 +1944,7 @@ const SCRIPT = `'use strict';
     const unavailable = document.getElementById('passkey-unavailable');
     const syncCreateRow = () => {
       if (saCreateRow === null || saCreateInput === null || saSelect === null) return;
-      const creating = !saFieldset?.hidden && saSelect.value === '__create__';
+      const creating = !saFieldset?.hidden && saSelect.value === SERVICE_ACCOUNT_CREATE_VALUE;
       saCreateRow.hidden = !creating;
       saCreateInput.required = creating;
       if (!creating) saCreateInput.value = '';
@@ -1951,7 +1954,7 @@ const SCRIPT = `'use strict';
       const selectedOrg = orgSelect !== null ? orgSelect.value : '';
       const selectedOrgOption = orgSelect?.selectedOptions?.[0] ?? null;
       const canManage = selectedOrgOption?.hasAttribute('data-can-manage-sa') === true;
-      if (selectedOrg === '' || selectedOrg === 'personal') {
+      if (selectedOrg === '' || selectedOrg === PERSONAL_ORG_VALUE) {
         saFieldset.hidden = true;
         saSelect.value = '';
         syncCreateRow();
@@ -1964,7 +1967,9 @@ const SCRIPT = `'use strict';
         group.disabled = !matches;
         if (matches) hasMatchingGroup = true;
       }
-      const createOpt = saSelect.querySelector('option[value="__create__"]');
+      const createOpt = saSelect.querySelector(
+        'option[value="' + SERVICE_ACCOUNT_CREATE_VALUE + '"]'
+      );
       if (createOpt !== null) {
         createOpt.hidden = !canManage;
         createOpt.disabled = !canManage;
@@ -1974,7 +1979,7 @@ const SCRIPT = `'use strict';
       const chosenGroup = chosenOption?.parentElement;
       if (
         (!hasMatchingGroup && !canManage) ||
-        (saSelect.value === '__create__' && !canManage) ||
+        (saSelect.value === SERVICE_ACCOUNT_CREATE_VALUE && !canManage) ||
         (chosenGroup?.tagName === 'OPTGROUP' &&
           chosenGroup.getAttribute('data-org-id') !== selectedOrg)
       ) {

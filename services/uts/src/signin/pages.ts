@@ -34,6 +34,7 @@ import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { STAFF_STEP_UP_PURPOSE_METADATA, type StaffStepUpPurpose } from './passkey/step-up-purpose';
+import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from './consent-form';
 import { SIGNIN_SCRIPT_URL } from './script';
 import { USER_CODE_GROUP_SIZE, USER_CODE_LENGTH } from './device/user-code';
 import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
@@ -1679,12 +1680,7 @@ export type OrganizationPicker = {
   requireExplicitChoice?: boolean;
 };
 
-/**
- * The picker's non-empty value for the account itself. An empty value counts as absent in a form
- * read (RFC 6749 section 3.1), which would fall back to the request's organization hint; a form
- * submission therefore names the personal choice explicitly.
- */
-export const PERSONAL_ORG_VALUE = 'personal';
+export { PERSONAL_ORG_VALUE } from './consent-form';
 
 function organizationPicker(
   picker: OrganizationPicker,
@@ -1905,9 +1901,9 @@ export function consentPage(view: ConsentView): Response {
     })
     .join('');
   const createOption = hasAnyManageableOrg
-    ? `<option value="__create__"${view.serviceAccountId === '__create__' ? ' selected' : ''}>+ Create new Service Account…</option>`
+    ? `<option value="${SERVICE_ACCOUNT_CREATE_VALUE}"${view.serviceAccountId === SERVICE_ACCOUNT_CREATE_VALUE ? ' selected' : ''}>+ Create new Service Account…</option>`
     : '';
-  const showNewNameInitially = view.serviceAccountId === '__create__';
+  const showNewNameInitially = view.serviceAccountId === SERVICE_ACCOUNT_CREATE_VALUE;
   const serviceAccountField =
     view.allowServiceAccount && (orgsWithServiceAccounts.length > 0 || hasAnyManageableOrg)
       ? `<fieldset id="consent-service-account-fieldset" class="picker">

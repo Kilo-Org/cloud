@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { user_github_app_tokens, user_github_forge_grants } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  STRANDED_GRANT_SWEEP_LIMIT,
   bindGitHubForgeGrant,
   githubForgeGrantRetirementDue,
   githubForgeGrantRetirementPending,
   resolveGitHubForgeGrant,
   retireGitHubForgeGrants,
+  strandedGrantQueueCondition,
 } from './forge-grant';
 import { storeGitHubIdentity } from './identity-store';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
@@ -17,7 +20,21 @@ import { revokeStoredGitHubUserAuthorization } from './user-authorization';
 const mockServingEnvironment = jest.fn();
 const mockUtsConnection = jest.fn();
 const mockStsServiceTokenFrom = jest.fn();
+const mockGetDeferredRedisClient = jest.fn<Promise<RedisClient>, []>();
+const forgeGrantRedisValues = new Map<string, { value: string; ex?: number }>();
+const forgeGrantRedis = {
+  get: jest.fn(async (key: string) => forgeGrantRedisValues.get(key)?.value ?? null),
+  set: jest.fn(async (key: string, value: string, opts?: { ex?: number }) => {
+    forgeGrantRedisValues.set(key, { value, ex: opts?.ex });
+    return 'OK';
+  }),
+  del: jest.fn(async (key: string) => Number(forgeGrantRedisValues.delete(key))),
+} as unknown as RedisClient;
 jest.mock('@/lib/internal-api-auth', () => ({ webStsDeployment: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/redis'),
+  getDeferredRedisClient: () => mockGetDeferredRedisClient(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
   utsBrowserSessionServingEnvironment: (...args: unknown[]) => mockServingEnvironment(...args),
@@ -74,6 +91,9 @@ beforeEach(() => {
   mockServingEnvironment.mockReturnValue('development');
   mockUtsConnection.mockReset();
   mockStsServiceTokenFrom.mockReset();
+  mockGetDeferredRedisClient.mockReset();
+  mockGetDeferredRedisClient.mockResolvedValue(forgeGrantRedis);
+  forgeGrantRedisValues.clear();
 });
 
 it('reports no connection when the user has no live standard authorization', async () => {
@@ -248,7 +268,19 @@ it('bounds retirement polls to queued rows below infinity', () => {
   expect(compiled).toContain(`"user_github_forge_grants"."next_retire_attempt_at" <= now()`);
 });
 
-it('binds active grants at infinity so unscoped retirement polls skip them until queued', async () => {
+it('rechecks infinity and the retired authorization before queueing swept grants', () => {
+  const grantId = randomUUID();
+  const condition = strandedGrantQueueCondition([grantId]);
+  if (!condition) throw new Error('missing queue condition');
+  const compiled = new PgDialect().sqlToQuery(condition);
+  expect(compiled.sql).toContain(
+    `"user_github_forge_grants"."next_retire_attempt_at" = 'infinity'::timestamptz`
+  );
+  expect(compiled.sql).toContain('not exists');
+  expect(compiled.params).toContain(grantId);
+});
+
+it('binds active grants at infinity so unscoped retirement polls skip them while live', async () => {
   const { generation, authorizationId } = await liveAuthorization();
   const grantId = randomUUID();
   await db.transaction(tx =>
@@ -263,10 +295,6 @@ it('binds active grants at infinity so unscoped retirement polls skip them until
     .where(eq(user_github_forge_grants.grant_id, grantId));
   expect(bound.next_retire_attempt_at).toBe('infinity');
 
-  await db
-    .update(user_github_app_tokens)
-    .set({ connection_generation: randomUUID() })
-    .where(eq(user_github_app_tokens.id, authorizationId));
   mockUtsConnection.mockResolvedValue({
     environment: 'production',
     issuer: 'https://uts.test',
@@ -290,7 +318,139 @@ it('binds active grants at infinity so unscoped retirement polls skip them until
       .update(user_github_forge_grants)
       .set({ next_retire_attempt_at: sql`now()` })
       .where(eq(user_github_forge_grants.grant_id, grantId));
+    await db
+      .update(user_github_app_tokens)
+      .set({ connection_generation: randomUUID() })
+      .where(eq(user_github_app_tokens.id, authorizationId));
     await retireGitHubForgeGrants();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await expect(
+      db
+        .select()
+        .from(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, grantId))
+    ).resolves.toHaveLength(0);
+  } finally {
+    fetchSpy.mockRestore();
+    await db.delete(user_github_forge_grants).where(eq(user_github_forge_grants.grant_id, grantId));
+  }
+});
+
+it('bounds each retirement sweep to a cursor window before checking authorizations', async () => {
+  const environment = 'production';
+  const cursorKey = `github-forge-grant-retirement:cursor:${environment}`;
+  const grantIds = Array.from({ length: STRANDED_GRANT_SWEEP_LIMIT + 1 }, () =>
+    randomUUID()
+  ).sort();
+  const lastGrantId = grantIds.at(-1);
+  if (lastGrantId === undefined) throw new Error('missing grant id');
+  await db.insert(user_github_forge_grants).values(
+    grantIds.map(grantId => ({
+      grant_id: grantId,
+      authorization_id: randomUUID(),
+      connection_generation: randomUUID(),
+      environment,
+      next_retire_attempt_at: sql`'infinity'::timestamptz`,
+    }))
+  );
+  mockUtsConnection.mockResolvedValue({
+    environment,
+    issuer: 'https://uts.test',
+    sts: 'https://sts.test',
+  });
+  mockStsServiceTokenFrom.mockResolvedValue('service-token');
+  const fetchSpy = jest
+    .spyOn(global, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await retireGitHubForgeGrants();
+    expect(forgeGrantRedisValues.get(cursorKey)).toEqual({
+      value: grantIds[STRANDED_GRANT_SWEEP_LIMIT - 1],
+      ex: 7 * 24 * 60 * 60,
+    });
+    const [lastAfterFirstTick] = await db
+      .select({ next_retire_attempt_at: user_github_forge_grants.next_retire_attempt_at })
+      .from(user_github_forge_grants)
+      .where(eq(user_github_forge_grants.grant_id, lastGrantId));
+    expect(lastAfterFirstTick?.next_retire_attempt_at).toBe('infinity');
+
+    await retireGitHubForgeGrants();
+    expect(forgeGrantRedisValues.has(cursorKey)).toBe(false);
+    const [lastAfterSecondTick] = await db
+      .select({ next_retire_attempt_at: user_github_forge_grants.next_retire_attempt_at })
+      .from(user_github_forge_grants)
+      .where(eq(user_github_forge_grants.grant_id, lastGrantId));
+    expect(lastAfterSecondTick?.next_retire_attempt_at).not.toBe('infinity');
+  } finally {
+    fetchSpy.mockRestore();
+    await db
+      .delete(user_github_forge_grants)
+      .where(inArray(user_github_forge_grants.grant_id, grantIds));
+  }
+});
+
+it('recovers an infinity grant whose authorization was removed by an old writer', async () => {
+  const { generation, authorizationId } = await liveAuthorization();
+  const grantId = randomUUID();
+  await db.transaction(tx =>
+    bindGitHubForgeGrant(tx, authorizationId, generation, {
+      grantId,
+      environment: 'production',
+    })
+  );
+  await db.delete(user_github_app_tokens).where(eq(user_github_app_tokens.id, authorizationId));
+  mockUtsConnection.mockResolvedValue({
+    environment: 'production',
+    issuer: 'https://uts.test',
+    sts: 'https://sts.test',
+  });
+  mockStsServiceTokenFrom.mockResolvedValue('service-token');
+  const fetchSpy = jest
+    .spyOn(global, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await retireGitHubForgeGrants();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+      grant_id: grantId,
+      target: `github-user-authorization:${generation}`,
+    });
+    await expect(
+      db
+        .select()
+        .from(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, grantId))
+    ).resolves.toHaveLength(0);
+  } finally {
+    fetchSpy.mockRestore();
+    await db.delete(user_github_forge_grants).where(eq(user_github_forge_grants.grant_id, grantId));
+  }
+});
+
+it('queues infinity grants for a revoked authorization on scoped retirement', async () => {
+  const { generation, authorizationId } = await liveAuthorization();
+  const grantId = randomUUID();
+  await db.transaction(tx =>
+    bindGitHubForgeGrant(tx, authorizationId, generation, {
+      grantId,
+      environment: 'development',
+    })
+  );
+  await db
+    .update(user_github_app_tokens)
+    .set({ revoked_at: new Date().toISOString() })
+    .where(eq(user_github_app_tokens.id, authorizationId));
+  mockUtsConnection.mockResolvedValue({
+    environment: 'development',
+    issuer: 'https://uts.test',
+    sts: 'https://sts.test',
+  });
+  mockStsServiceTokenFrom.mockResolvedValue('service-token');
+  const fetchSpy = jest
+    .spyOn(global, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await retireGitHubForgeGrants(authorizationId);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     await expect(
       db

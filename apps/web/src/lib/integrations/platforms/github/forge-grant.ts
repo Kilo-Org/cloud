@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { and, eq, isNull, lt, lte, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, lte, notExists, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   user_github_app_tokens as authorizations,
   user_github_forge_grants as grants,
@@ -12,8 +13,10 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { createGitForgeGrant, gitForgeUtsConnection } from '../git-forge-grants';
 
 type Consent = { grantId: string; environment: UtsEnvironment };
@@ -63,15 +66,151 @@ const currentConnection = and(
 const retired = () =>
   notExists(db.select({ id: authorizations.id }).from(authorizations).where(currentConnection));
 
+const RETIRE_INFINITY = sql`'infinity'::timestamptz`;
+export const STRANDED_GRANT_SWEEP_LIMIT = 100;
+const STRANDED_GRANT_SWEEP_CURSOR_KEY_PREFIX = 'github-forge-grant-retirement:cursor:';
+const STRANDED_GRANT_SWEEP_CURSOR_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * A swept grant is only queued while it is still active and retired, so a concurrent retirement
+ * that already queued it or moved it into retry backoff is never reset to `now()`.
+ */
+export const strandedGrantQueueCondition = (grantIds: string[]) =>
+  and(
+    inArray(grants.grant_id, grantIds),
+    eq(grants.next_retire_attempt_at, RETIRE_INFINITY),
+    retired()
+  );
+
 /**
  * The partial retirement index only contains queued rows (`< 'infinity'`); the explicit upper
  * bound alongside the due check lets PostgreSQL prove the partial index predicate.
  */
 export const githubForgeGrantRetirementDue = () =>
   and(
-    lt(grants.next_retire_attempt_at, sql`'infinity'::timestamptz`),
+    lt(grants.next_retire_attempt_at, RETIRE_INFINITY),
     lte(grants.next_retire_attempt_at, sql`now()`)
   );
+
+async function deferredRedis(): Promise<RedisClient | null> {
+  try {
+    return await getDeferredRedisClient();
+  } catch {
+    return null;
+  }
+}
+
+function strandedGrantSweepCursorKey(environment: string): string {
+  return `${STRANDED_GRANT_SWEEP_CURSOR_KEY_PREFIX}${environment}`;
+}
+
+async function readStrandedGrantSweepCursor(
+  redis: RedisClient | null,
+  key: string
+): Promise<string | null> {
+  if (redis === null) return null;
+  try {
+    const parsed = z.uuid().safeParse(await redis.get<string>(key));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function checkpointStrandedGrantSweepCursor(
+  redis: RedisClient | null,
+  key: string,
+  input: { previous: string | null; last: string | null; exhausted: boolean }
+): Promise<void> {
+  if (redis === null) return;
+  try {
+    if (input.exhausted) {
+      if (input.previous !== null) await redis.del(key);
+    } else if (input.last !== null && input.last !== input.previous) {
+      await redis.set(key, input.last, { ex: STRANDED_GRANT_SWEEP_CURSOR_TTL_SECONDS });
+    }
+  } catch {
+    logExceptInTest(JSON.stringify({ event: 'github_forge_grant.sweep_cursor_unavailable' }));
+  }
+}
+
+/**
+ * Queue active grants whose authorization is no longer current. Writers from before active
+ * grants were bound at `'infinity'` could retire an authorization without queueing its grant, so
+ * the cron sweeps a bounded cursor window beside the scoped lookup used after connection changes.
+ * Candidates are limited before checking their authorization, so active grants at infinity never
+ * make one tick scan the whole table; the Redis cursor resumes on the next tick and wraps at the
+ * end so every grant is visited. The cursor expires with the sweep if the cron stops running.
+ */
+async function queueStrandedGitHubForgeGrants(
+  authorizationId: string | undefined,
+  environment: string
+): Promise<void> {
+  if (authorizationId !== undefined) {
+    await db
+      .update(grants)
+      .set({ next_retire_attempt_at: sql`now()` })
+      .where(
+        and(
+          eq(grants.authorization_id, authorizationId),
+          eq(grants.next_retire_attempt_at, RETIRE_INFINITY),
+          retired()
+        )
+      );
+    return;
+  }
+  const redis = await deferredRedis();
+  const cursorKey = strandedGrantSweepCursorKey(environment);
+  const cursor = await readStrandedGrantSweepCursor(redis, cursorKey);
+  const candidates = await db
+    .select({
+      grantId: grants.grant_id,
+      authorizationId: grants.authorization_id,
+      generation: grants.connection_generation,
+    })
+    .from(grants)
+    .where(
+      and(
+        eq(grants.environment, environment),
+        eq(grants.next_retire_attempt_at, RETIRE_INFINITY),
+        cursor === null ? undefined : gt(grants.grant_id, cursor)
+      )
+    )
+    .orderBy(grants.grant_id)
+    .limit(STRANDED_GRANT_SWEEP_LIMIT);
+  const last = candidates.at(-1);
+  if (candidates.length > 0) {
+    const authorizationIds = [...new Set(candidates.map(row => row.authorizationId))];
+    const liveAuthorizations = await db
+      .select({
+        id: authorizations.id,
+        generation: authorizations.connection_generation,
+        appType: authorizations.github_app_type,
+        revokedAt: authorizations.revoked_at,
+      })
+      .from(authorizations)
+      .where(inArray(authorizations.id, authorizationIds));
+    const liveGenerationById = new Map<string, string | null>(
+      liveAuthorizations
+        .filter(row => row.appType === 'standard' && row.revokedAt === null)
+        .map(row => [row.id, row.generation] as const)
+    );
+    const strandedIds = candidates
+      .filter(row => liveGenerationById.get(row.authorizationId) !== row.generation)
+      .map(row => row.grantId);
+    if (strandedIds.length > 0) {
+      await db
+        .update(grants)
+        .set({ next_retire_attempt_at: sql`now()` })
+        .where(strandedGrantQueueCondition(strandedIds));
+    }
+  }
+  await checkpointStrandedGrantSweepCursor(redis, cursorKey, {
+    previous: cursor,
+    last: last?.grantId ?? null,
+    exhausted: candidates.length < STRANDED_GRANT_SWEEP_LIMIT,
+  });
+}
 
 export type GitHubForgeGrantResolution =
   | { kind: 'bound'; grantId: string }
@@ -169,6 +308,7 @@ export async function retireGitHubForgeGrants(authorizationId?: string): Promise
   try {
     const connection = await gitForgeUtsConnection();
     if (!connection) throw new Error('GitHub forge issuer is not configured');
+    await queueStrandedGitHubForgeGrants(authorizationId, connection.environment);
     const rows = await db
       .select({ grantId: grants.grant_id, generation: grants.connection_generation })
       .from(grants)

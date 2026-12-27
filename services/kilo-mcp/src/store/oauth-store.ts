@@ -178,11 +178,11 @@ export class KiloMcpOAuthStore
     this.ready = ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
       await this.backfillRefreshTokenRoles(ctx);
-      await this.loadRefreshTokenMacKey(ctx);
       const next = this.earliestExpiryMs();
       if (next !== null && shouldReplaceAlarm(await ctx.storage.getAlarm(), next)) {
         await ctx.storage.setAlarm(next);
       }
+      await this.loadRefreshTokenMacKey(ctx);
     });
   }
 

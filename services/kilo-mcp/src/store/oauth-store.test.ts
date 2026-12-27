@@ -1413,3 +1413,39 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
     expect(recorder.statements.some(s => WRITE_STATEMENT.test(s.query))).toBe(false);
   });
 });
+
+describe('startup lifecycle (real drizzle durable-sqlite over node:sqlite)', () => {
+  it('completes startup after the database closes during key provisioning', async () => {
+    const db = new DatabaseSync(':memory:');
+    const kv = new Map<string, unknown>();
+    let closed = false;
+    try {
+      const initState = createFakeDoState(db, undefined, kv);
+      new KiloMcpOAuthStore(initState as never, {} as never);
+      await initState.whenReady();
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, role, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('startup-row', 'u', 'g', 1, 0, 'current', LATER);
+
+      const base = createFakeDoState(db, undefined, kv);
+      const state = {
+        ...base,
+        storage: {
+          ...base.storage,
+          get: async (key: string) => {
+            if (key === 'refresh_token_mac_key') {
+              db.close();
+              closed = true;
+            }
+            return base.storage.get(key);
+          },
+        },
+      };
+      new KiloMcpOAuthStore(state as never, {} as never);
+      await state.whenReady();
+      expect(await state.storage.getAlarm()).toBe(Date.parse(LATER));
+    } finally {
+      if (!closed) db.close();
+    }
+  });
+});

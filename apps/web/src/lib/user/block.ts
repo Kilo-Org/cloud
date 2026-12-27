@@ -22,6 +22,7 @@ import {
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
+  authorityHoldTablePresent,
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
@@ -35,8 +36,9 @@ export type BlockUserParams = {
   blockedByKiloUserId?: string | null;
   /**
    * Run inside an existing transaction; defaults to a new transaction. A
-   * caller-owned transaction commits later and must call
-   * `invalidateOpenAiChatGptConnectorCache` for the user after commit.
+   * caller-owned transaction commits later and must, after commit, invalidate
+   * the user's connector cache and bot inference tokens and call
+   * `scheduleDeviceSessionRealtimeClose` to drop cached device sessions.
    */
   dbOrTx?: DrizzleTransaction;
 };
@@ -133,7 +135,6 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
   }
   const blockedIds = await blockUsers({ where, ...params, tx: params.dbOrTx });
   if (blockedIds.length > 0 && !params.dbOrTx) {
-    evictBotInferenceTokens({ subject: params.kiloUserId });
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
   }
   return blockedIds.length > 0;
@@ -146,7 +147,7 @@ type BlockUsersParams = {
   blockedByKiloUserId?: string | null;
   /** Share the original timestamp across batches in a single admin operation. */
   blockedAt?: string;
-  /** A caller-owned transaction commits later; the caller invalidates the connector cache after commit. */
+  /** A caller-owned transaction commits later; the caller invalidates caches and tokens after commit. */
   tx?: DrizzleTransaction;
 };
 
@@ -158,13 +159,6 @@ export function assertNotReservedBlockReason(reason: string) {
   if (isReservedDeletionBlockReason(reason)) {
     throw new Error('Block reason prefix is reserved for account deletion');
   }
-}
-
-async function hasAuthorityVersionsTable(tx: DrizzleTransaction): Promise<boolean> {
-  const result = await tx.execute<{ present: boolean }>(sql`
-    SELECT to_regclass('web_uts_authority.uts_web_authority_versions') IS NOT NULL AS present
-  `);
-  return result.rows[0]?.present === true;
 }
 
 async function assertNoUnpreparedHeldAuthorityMutation(
@@ -249,7 +243,7 @@ async function runBlockUsers(
   let revokedDeviceSessionIds: string[] = [];
   let deferredHeldIds: string[] = [];
   async function run(tx: DrizzleTransaction): Promise<string[]> {
-    const authorityTablePresent = webAuthorityEnabled() || (await hasAuthorityVersionsTable(tx));
+    const authorityTablePresent = await authorityHoldTablePresent(tx);
     const { ids: blockedIds, revokedDeviceSessionIds: revoked } = await applyBlock(tx, params, {
       excludeHeldEnrolled: !params.tx && authorityTablePresent,
     });

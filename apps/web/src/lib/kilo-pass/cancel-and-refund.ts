@@ -21,6 +21,7 @@ import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { assertNotReservedBlockReason, blockUser } from '@/lib/user/block';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getEndedKiloPassStreakFields } from '@/lib/kilo-pass/subscription-accounting';
@@ -62,6 +63,8 @@ export type CancelAndRefundKiloPassPreloaded = {
   };
   subscription: KiloPassSubscriptionState | null;
   scheduledChange: { stripe_schedule_id: string } | null;
+  /** Batch-resolved authority hold state for this user, when the caller preloaded it. */
+  holdRequired?: boolean;
 };
 
 export type CancelAndRefundKiloPassParams = {
@@ -226,7 +229,7 @@ export async function cancelAndRefundKiloPassForUser({
   // not get misreported as our own block.
   let didBlock = false;
   let blockOutcome: CancelAndRefundKiloPassBlockOutcome = 'already_blocked';
-  const holdRequired = await requiresWebAuthorityHold(userId);
+  const holdRequired = preloaded?.holdRequired ?? (await requiresWebAuthorityHold(userId));
   if (holdRequired) {
     const [target] = await db
       .select({
@@ -331,6 +334,7 @@ export async function cancelAndRefundKiloPassForUser({
 
   if (didBlock) {
     invalidateOpenAiChatGptConnectorCache(userId);
+    evictBotInferenceTokens({ subject: userId });
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
   }
 

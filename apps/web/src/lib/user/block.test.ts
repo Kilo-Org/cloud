@@ -17,6 +17,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
   isDeviceSessionActive,
   resetDeviceSessionCacheForTest,
@@ -795,6 +796,43 @@ describe('blockUsers hold and cache handling', () => {
       false
     );
     resetDeviceSessionCacheForTest();
+  });
+
+  test('handles a caller transaction when account copy is off and the authority versions table is missing', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'missing-table-pepper' });
+    const flags = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: '1' as const,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    try {
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`ALTER TABLE web_uts_authority.uts_web_authority_versions RENAME TO uts_web_authority_versions_missing`
+        );
+        try {
+          await expect(requiresWebAuthorityHold(user.id, tx)).resolves.toBe(false);
+          await expect(
+            blockUser({
+              kiloUserId: user.id,
+              reason: 'missing table block',
+              dbOrTx: tx,
+            })
+          ).resolves.toBe(true);
+        } finally {
+          await tx.execute(
+            sql`ALTER TABLE web_uts_authority.uts_web_authority_versions_missing RENAME TO uts_web_authority_versions`
+          );
+        }
+      });
+    } finally {
+      flags.restore();
+    }
+
+    const after = await getUser(user.id);
+    expect(after?.blocked_reason).toBe('missing table block');
+    expect(after?.api_token_pepper).not.toBe('missing-table-pepper');
   });
 
   test('rejects blockUser with a caller transaction for a hold-enrolled user when account copy is off', async () => {

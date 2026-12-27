@@ -41,7 +41,11 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
-  getWorkerDb: () => ({}),
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({ where: () => ({ limit: async () => [{ prompt_template: null }] }) }),
+    }),
+  }),
 }));
 
 vi.mock('./kilo-chat-binding', () => ({

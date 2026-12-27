@@ -4,6 +4,11 @@ import { and, eq, isNull, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_webhook_triggers } from '@kilocode/db/schema';
+import {
+  isCanonicalWebhookTriggerRow,
+  mapWebhookTriggerRowToConfig,
+  sanitizeTriggerConfigForResponse,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { resolveCloudAgentSessionIds } from '@/lib/webhook-session-resolution';
 import { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { sessionViewerProcedure } from '@/lib/trpc/admin-procedures';
@@ -54,6 +59,25 @@ function resolveScope(input: z.infer<typeof AdminTriggerScopeSchema>) {
   return { scope: 'user' as const, id: input.userId };
 }
 
+async function readTriggerRow(scope: 'user' | 'org', id: string, triggerId: string) {
+  const [trigger] = await db
+    .select()
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        eq(cloud_agent_webhook_triggers.trigger_id, triggerId),
+        scope === 'org'
+          ? eq(cloud_agent_webhook_triggers.organization_id, id)
+          : and(
+              eq(cloud_agent_webhook_triggers.user_id, id),
+              isNull(cloud_agent_webhook_triggers.organization_id)
+            )
+      )
+    )
+    .limit(1);
+  return trigger ?? null;
+}
+
 export const adminWebhookTriggersRouter = createTRPCRouter({
   list: adminProcedure.input(AdminTriggerListInput).query(async ({ input }) => {
     const { scope, id } = resolveScope(input);
@@ -92,11 +116,14 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   get: adminProcedure.input(AdminTriggerGetInput).query(async ({ input }) => {
     const { scope, id } = resolveScope(input);
 
-    const workerResult = await getWorkerTrigger(
-      scope === 'user' ? id : undefined,
-      scope === 'org' ? id : undefined,
-      input.triggerId
-    );
+    const [triggerRow, workerResult] = await Promise.all([
+      readTriggerRow(scope, id, input.triggerId),
+      getWorkerTrigger(
+        scope === 'user' ? id : undefined,
+        scope === 'org' ? id : undefined,
+        input.triggerId
+      ),
+    ]);
 
     if (workerResult.found === false) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
@@ -109,6 +136,15 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       });
     }
 
+    const canonicalRow = triggerRow && isCanonicalWebhookTriggerRow(triggerRow) ? triggerRow : null;
+    const canonicalConfig = canonicalRow
+      ? mapWebhookTriggerRowToConfig(canonicalRow, {
+          lastScheduledAt: workerResult.config.lastScheduledAt,
+          nextScheduledAt: workerResult.config.nextScheduledAt,
+        })
+      : null;
+    const config = sanitizeTriggerConfigForResponse(canonicalConfig) ?? workerResult.config;
+
     const inboundUrl = buildInboundUrl(
       scope === 'user' ? id : undefined,
       scope === 'org' ? id : undefined,
@@ -116,7 +152,7 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
     );
 
     return {
-      ...workerResult.config,
+      ...config,
       inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,

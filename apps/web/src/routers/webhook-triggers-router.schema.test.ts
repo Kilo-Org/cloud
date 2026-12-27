@@ -3,7 +3,11 @@ import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { organization_audit_logs, type User } from '@kilocode/db/schema';
+import {
+  cloud_agent_webhook_triggers,
+  organization_audit_logs,
+  type User,
+} from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
@@ -84,6 +88,7 @@ const mockListWorkerRequestSummaries = jest.fn<typeof listWorkerRequestSummaries
 const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
+const mockDbInsertValues = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
@@ -133,15 +138,18 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
         }),
       }),
       insert: mockDbInsert.mockImplementation(() => ({
-        values: () => ({
-          returning: () =>
-            Promise.resolve([
-              {
-                id: '00000000-0000-4000-8000-000000000002',
-                created_at: '2026-01-01T00:00:00.000Z',
-              },
-            ]),
-        }),
+        values: (values: unknown) => {
+          mockDbInsertValues(values);
+          return {
+            returning: () =>
+              Promise.resolve([
+                {
+                  id: '00000000-0000-4000-8000-000000000002',
+                  created_at: '2026-01-01T00:00:00.000Z',
+                },
+              ]),
+          };
+        },
       })),
       update: mockDbUpdate.mockImplementation(() => ({
         set: (values: unknown) => {
@@ -1885,6 +1893,182 @@ describe('webhook trigger variant inputs', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
   });
+
+  it('writes canonical configuration and normalized webhook auth to PostgreSQL on create', async () => {
+    mockCreateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: {
+        ...triggerConfig,
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+
+    await createCaller({ user }).create({
+      ...createInput,
+      runAsCreator: true,
+      organizationId: '00000000-0000-4000-8000-000000000001',
+      webhookAuth: { header: ' X-Secret ', secret: creatorSecret },
+      bodySchema: { type: 'object' },
+      autoCommit: true,
+      condenseOnComplete: false,
+      skipIfRunning: true,
+    });
+
+    expect(mockDbInsert).toHaveBeenCalledWith(cloud_agent_webhook_triggers);
+    const insertValues = mockDbInsertValues.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(insertValues).toMatchObject({
+      execution_user_id: user.id,
+      mode: createInput.mode,
+      model: createInput.model,
+      prompt_template: createInput.promptTemplate,
+      body_schema: { type: 'object' },
+      auto_commit: true,
+      condense_on_complete: false,
+      skip_if_running: true,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt_template: createInput.promptTemplate,
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: insertValues.webhook_auth_secret_hash,
+      })
+    );
+  });
+
+  it('updates canonical configuration and preserves the stored auth hash when secret is omitted', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: 'trigger-row',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        prompt_template: 'Run task',
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: 'existing-hash',
+      },
+    ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        promptTemplate: 'Updated prompt',
+        webhookAuthHeader: 'x-other',
+        webhookAuthConfigured: true,
+      },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        promptTemplate: 'Updated prompt',
+        webhookAuthHeader: 'x-other',
+        webhookAuthConfigured: true,
+      },
+    });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      promptTemplate: 'Updated prompt',
+      webhookAuth: { header: 'X-Other' },
+    });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt_template: 'Updated prompt',
+        webhook_auth_header: 'x-other',
+        webhook_auth_secret_hash: 'existing-hash',
+      })
+    );
+  });
+
+  it('clears both webhook auth columns when auth is removed on update', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: 'trigger-row',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        prompt_template: 'Run task',
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: 'existing-hash',
+      },
+    ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: { ...triggerConfig, webhookAuthConfigured: true },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: { ...triggerConfig, webhookAuthConfigured: false },
+    });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      webhookAuth: { header: null, secret: null },
+    });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhook_auth_header: null,
+        webhook_auth_secret_hash: null,
+      })
+    );
+  });
+
+  it('reads canonical configuration from PostgreSQL with DO runtime scheduling merged', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: 'trigger-row',
+        trigger_id: 'trigger-id',
+        user_id: user.id,
+        organization_id: null,
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_active: true,
+        target_type: 'cloud_agent',
+        cloud_agent_session_id: null,
+        kiloclaw_instance_id: null,
+        github_repo: 'owner/repo',
+        mode: 'code',
+        model: 'pg-model',
+        variant: null,
+        sandbox_allocation: null,
+        environment_id: null,
+        prompt_template: 'PG prompt',
+        profile_id: null,
+        body_schema: null,
+        auto_commit: null,
+        condense_on_complete: null,
+        skip_if_running: null,
+        execution_user_id: null,
+        uts_work_grant_id: null,
+        webhook_auth_header: null,
+        webhook_auth_secret_hash: null,
+        activation_mode: 'scheduled',
+        cron_expression: '0 9 * * *',
+        cron_timezone: 'UTC',
+      },
+    ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        model: 'stale-do-model',
+        promptTemplate: 'stale DO prompt',
+        lastScheduledAt: '2026-01-01T09:00:00.000Z',
+        nextScheduledAt: '2026-01-02T09:00:00.000Z',
+      },
+    });
+
+    await expect(createCaller({ user }).get({ triggerId: 'trigger-id' })).resolves.toMatchObject({
+      model: 'pg-model',
+      promptTemplate: 'PG prompt',
+      activationMode: 'scheduled',
+      lastScheduledAt: '2026-01-01T09:00:00.000Z',
+      nextScheduledAt: '2026-01-02T09:00:00.000Z',
+    });
+  });
 });
 
 describe('webhook trigger environment selection', () => {
@@ -3112,6 +3296,44 @@ describe('webhook trigger list editability', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it('reads editability from canonical rows without calling the worker', async () => {
+    mockSelectWhere.mockResolvedValue([
+      { ...listRow, promptTemplate: 'PG prompt', executionUserId: 'another-user' },
+    ]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: false, canEditReason: 'creator_run' }),
+    ]);
+    expect(rows[0]).not.toHaveProperty('promptTemplate');
+    expect(rows[0]).not.toHaveProperty('executionUserId');
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('only looks up legacy rows that still fall back to the worker', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        ...listRow,
+        id: '00000000-0000-4000-8000-000000000005',
+        triggerId: 'canonical-trigger',
+        promptTemplate: 'PG prompt',
+        executionUserId: user.id,
+      },
+      { ...listRow, promptTemplate: null },
+    ]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'trigger-id',
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: true, canEditReason: null });
   });
 });
 

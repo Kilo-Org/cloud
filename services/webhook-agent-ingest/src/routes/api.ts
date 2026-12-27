@@ -1,4 +1,7 @@
-import { skipIfRunningUnsupported } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  sanitizeTriggerConfigForResponse,
+  skipIfRunningUnsupported,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { HonoContext } from '../index';
@@ -12,6 +15,7 @@ import {
   TriggerConfigUpdateInput,
   formatTriggerConfigIssues,
   readTriggerConfig,
+  syncCanonicalTriggerWorkGrantId,
   validateTriggerCreateExecution,
   validateTriggerUpdateCrossFields,
 } from '../util/trigger-config';
@@ -203,6 +207,27 @@ async function readStoredConfigForResponse(
   }
 }
 
+async function syncTriggerWorkGrantId(
+  c: RouteContext,
+  doKey: string,
+  namespace: string,
+  triggerId: string
+) {
+  try {
+    await syncCanonicalTriggerWorkGrantId(getTriggerDOStub(c.env, doKey), {
+      env: c.env,
+      namespace,
+      triggerId,
+    });
+  } catch (error) {
+    logger.warn('Failed to sync trigger work grant id', {
+      namespace,
+      triggerId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function handleCreateTrigger(
   c: RouteContext,
   namespace: string,
@@ -255,6 +280,7 @@ async function handleCreateTrigger(
     }
 
     const storedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
+    await syncTriggerWorkGrantId(c, doKey, namespace, triggerId);
 
     // Generate inbound URL (encode userId for OAuth IDs that contain '/')
     const inboundUrl = namespace.startsWith('user/')
@@ -301,7 +327,13 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
-    const config = await getTriggerDOStub(c.env, doKey).getConfigForResponse();
+    const config = sanitizeTriggerConfigForResponse(
+      await readTriggerConfig(getTriggerDOStub(c.env, doKey), {
+        env: c.env,
+        namespace,
+        triggerId,
+      })
+    );
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -366,7 +398,11 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
+    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey), {
+      env: c.env,
+      namespace,
+      triggerId,
+    });
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -395,6 +431,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
     });
 
     const updatedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
+    await syncTriggerWorkGrantId(c, doKey, namespace, triggerId);
 
     return c.json(resSuccess(updatedConfig));
   } catch (error) {

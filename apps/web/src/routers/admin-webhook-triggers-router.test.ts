@@ -314,4 +314,60 @@ describe('admin webhook request policy', () => {
       message: 'Failed to fetch trigger configuration',
     });
   });
+
+  it('returns canonical PostgreSQL configuration with DO runtime scheduling merged', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const triggerId = 'canonical-trigger';
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: admin.id,
+      organization_id: null,
+      github_repo: 'owner/repo',
+      mode: 'code',
+      model: 'pg-model',
+      prompt_template: 'PG prompt',
+      activation_mode: 'scheduled',
+      cron_expression: '0 9 * * *',
+      cron_timezone: 'UTC',
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${admin.id}`,
+        userId: admin.id,
+        orgId: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'stale-do-model',
+        promptTemplate: 'stale DO prompt',
+        webhookAuthConfigured: false,
+        activationMode: 'scheduled',
+        cronExpression: '0 9 * * *',
+        cronTimezone: 'UTC',
+        lastScheduledAt: '2026-01-01T09:00:00.000Z',
+        nextScheduledAt: '2026-01-02T09:00:00.000Z',
+      },
+    });
+
+    await expect(
+      createCaller({
+        user: admin,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).get({
+        scope: 'user',
+        userId: admin.id,
+        triggerId,
+      })
+    ).resolves.toMatchObject({
+      model: 'pg-model',
+      promptTemplate: 'PG prompt',
+      lastScheduledAt: '2026-01-01T09:00:00.000Z',
+      nextScheduledAt: '2026-01-02T09:00:00.000Z',
+    });
+  });
 });

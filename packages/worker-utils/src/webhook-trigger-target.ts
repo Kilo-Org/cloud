@@ -12,6 +12,7 @@ import {
   type SandboxAllocation,
 } from './sandbox-allocation';
 import {
+  parseStoredWebhookBodySchema,
   storedWebhookBodySchema,
   webhookBodySchema,
   type WebhookBodySchema,
@@ -242,6 +243,122 @@ export type TriggerConfigResponse = {
   lastScheduledAt?: string | null | undefined;
   nextScheduledAt?: string | null | undefined;
 };
+
+/** PostgreSQL `cloud_agent_webhook_triggers` columns holding canonical trigger configuration. */
+export type WebhookTriggerCanonicalRow = {
+  trigger_id: string;
+  user_id: string | null;
+  organization_id: string | null;
+  created_at: string;
+  is_active: boolean;
+  target_type: string;
+  cloud_agent_session_id: string | null;
+  kiloclaw_instance_id: string | null;
+  github_repo: string | null;
+  mode: string | null;
+  model: string | null;
+  variant: string | null;
+  sandbox_allocation: string | null;
+  environment_id: string | null;
+  prompt_template: string | null;
+  profile_id: string | null;
+  body_schema: unknown;
+  auto_commit: boolean | null;
+  condense_on_complete: boolean | null;
+  skip_if_running: boolean | null;
+  execution_user_id: string | null;
+  uts_work_grant_id: string | null;
+  webhook_auth_header: string | null;
+  webhook_auth_secret_hash: string | null;
+  activation_mode: string;
+  cron_expression: string | null;
+  cron_timezone: string | null;
+};
+
+export type TriggerRuntimeSchedule = Pick<
+  TriggerConfigResponse,
+  'lastScheduledAt' | 'nextScheduledAt'
+>;
+
+/** A row is canonical once the eager expand migration has populated its prompt template. */
+export function isCanonicalWebhookTriggerRow<
+  T extends Pick<WebhookTriggerCanonicalRow, 'prompt_template'>,
+>(row: T): row is T & { prompt_template: string } {
+  return row.prompt_template != null;
+}
+
+/** Maps a canonical PostgreSQL row to the worker config, merging DO-only runtime scheduling. */
+export function mapWebhookTriggerRowToConfig(
+  row: WebhookTriggerCanonicalRow & { prompt_template: string },
+  runtime?: TriggerRuntimeSchedule
+): TriggerConfig {
+  const namespace = row.organization_id
+    ? `org/${row.organization_id}`
+    : `user/${row.user_id ?? ''}`;
+  const targetType = webhookTriggerTargetSchema.parse(row.target_type);
+  return {
+    triggerId: row.trigger_id,
+    namespace,
+    userId: row.user_id,
+    orgId: row.organization_id,
+    executionUserId: row.execution_user_id,
+    createdAt: row.created_at,
+    isActive: row.is_active,
+    targetType,
+    utsWorkGrantId: row.uts_work_grant_id,
+    ...(row.cloud_agent_session_id
+      ? { cloudAgentSessionId: triggerChatIdSchema.parse(row.cloud_agent_session_id) }
+      : {}),
+    kiloclawInstanceId: row.kiloclaw_instance_id,
+    githubRepo: row.github_repo,
+    mode: row.mode,
+    model: row.model,
+    variant: row.variant ?? undefined,
+    sandboxAllocation: row.sandbox_allocation
+      ? sandboxAllocationSchema.parse(row.sandbox_allocation)
+      : undefined,
+    environmentId: row.environment_id,
+    promptTemplate: row.prompt_template,
+    profileId: row.profile_id,
+    bodySchema: row.body_schema == null ? null : parseStoredWebhookBodySchema(row.body_schema),
+    autoCommit: row.auto_commit === null ? undefined : row.auto_commit,
+    condenseOnComplete: row.condense_on_complete === null ? undefined : row.condense_on_complete,
+    skipIfRunning: row.skip_if_running === true && supportsSkipIfRunning(targetType),
+    webhookAuthHeader: row.webhook_auth_header ?? undefined,
+    webhookAuthSecretHash: row.webhook_auth_secret_hash ?? undefined,
+    activationMode: row.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
+    cronExpression: row.cron_expression,
+    cronTimezone: row.cron_timezone ?? 'UTC',
+    lastScheduledAt: runtime?.lastScheduledAt ?? null,
+    nextScheduledAt: runtime?.nextScheduledAt ?? null,
+  };
+}
+
+/** Removes secrets from a config before it is returned by an API response. */
+export function sanitizeTriggerConfigForResponse(
+  config: TriggerConfig | null
+): TriggerConfigResponse | null {
+  if (!config) {
+    return null;
+  }
+
+  const {
+    webhookAuthSecretHash: _webhookAuthSecretHash,
+    utsWorkGrantId: _utsWorkGrantId,
+    ...rest
+  } = config;
+  const webhookAuthConfigured = Boolean(config.webhookAuthHeader && config.webhookAuthSecretHash);
+
+  return {
+    ...rest,
+    githubRepo: config.githubRepo ?? null,
+    mode: config.mode ?? null,
+    model: config.model ?? null,
+    cronTimezone: config.cronTimezone ?? 'UTC',
+    webhookAuthHeader: webhookAuthConfigured ? config.webhookAuthHeader : undefined,
+    webhookAuthConfigured,
+  };
+}
 
 /** Request payload accepted by the worker create-trigger endpoint. */
 export type TriggerConfigCreateInput = {

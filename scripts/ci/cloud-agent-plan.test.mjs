@@ -16,6 +16,35 @@ import {
 } from './cloud-agent-plan.mjs';
 import { evaluateFilters } from './match-path-filters.mjs';
 
+const fullRows = [
+  'unit-1+unit-2',
+  'unit-3+unit-4',
+  'unit-5+unit-6',
+  'unit-7+unit-8',
+  ...Array.from({ length: 24 }, (_, index) => `workers-${index * 2 + 1}+workers-${index * 2 + 2}`),
+  'wrapper-process',
+  'wrapper-other-1+wrapper-other-2',
+  'wrapper-other-3+wrapper-other-4',
+  'wrapper-other-5+wrapper-other-6',
+  'wrapper-other-7+wrapper-other-8',
+  'other',
+  'other-pg-1',
+  'other-pg-2',
+  'other-pg-3',
+];
+const logicalPartsFromRows = rows => rows.flatMap(row => row.split('+'));
+
+function expectedRows(parts) {
+  if (parts.length === CLOUD_AGENT_FULL_PARTS.length) return fullRows;
+  if (
+    parts.length === CLOUD_AGENT_UNIT_PARTS.length &&
+    parts.every(part => part.startsWith('unit-'))
+  ) {
+    return ['unit-1+unit-2', 'unit-3+unit-4', 'unit-5+unit-6', 'unit-7+unit-8'];
+  }
+  return [...parts];
+}
+
 const envTest = 'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
 const reportTest = 'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts';
 
@@ -84,6 +113,7 @@ test('own source widens beyond targeted leaves', () => {
       affected: {},
     });
     assert.deepEqual(plan.parts, [...CLOUD_AGENT_FULL_PARTS], ownChange[0]);
+    assert.deepEqual(plan.rows, fullRows, ownChange[0]);
     assert.deepEqual(plan.targetedFiles, [], ownChange[0]);
     assert.equal(plan.targetedFromTestOnly, false, ownChange[0]);
   }
@@ -97,6 +127,7 @@ test('own leaf test keeps targeted mode', () => {
     affected: {},
   });
   assert.deepEqual(workers.parts, ['workers-targeted']);
+  assert.deepEqual(workers.rows, ['workers-targeted']);
   assert.deepEqual(workers.targetedFiles, [workersFile]);
   assert.equal(workers.targetedFromTestOnly, false);
 
@@ -107,6 +138,7 @@ test('own leaf test keeps targeted mode', () => {
     affected: {},
   });
   assert.deepEqual(wrapper.parts, ['wrapper-targeted']);
+  assert.deepEqual(wrapper.rows, ['wrapper-targeted']);
   assert.deepEqual(wrapper.targetedFiles, [wrapperFile]);
 
   const mixed = selectionFor({
@@ -118,6 +150,7 @@ test('own leaf test keeps targeted mode', () => {
     affected: {},
   });
   assert.deepEqual(mixed.parts, ['unit-targeted', 'other-pg-1', 'other-pg-2', 'other-pg-3']);
+  assert.deepEqual(mixed.rows, ['other-pg-1', 'other-pg-2', 'other-pg-3', 'unit-targeted']);
 
   const withWorkflow = selectionFor({
     changedFiles: [
@@ -128,6 +161,7 @@ test('own leaf test keeps targeted mode', () => {
     affected: {},
   });
   assert.deepEqual(withWorkflow.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.deepEqual(withWorkflow.rows, fullRows);
 });
 
 test('invalid base selects every part', () => {
@@ -140,6 +174,7 @@ test('invalid base selects every part', () => {
       affected: {},
     });
     assert.deepEqual(plan.parts, [...CLOUD_AGENT_FULL_PARTS], eventName);
+    assert.deepEqual(plan.rows, fullRows, eventName);
     const filtered = selectionFor({
       changedFiles: [],
       eventName,
@@ -147,6 +182,7 @@ test('invalid base selects every part', () => {
       affected: {},
     });
     assert.deepEqual(filtered.parts, [...CLOUD_AGENT_FULL_PARTS], eventName);
+    assert.deepEqual(filtered.rows, fullRows, eventName);
   }
 });
 
@@ -167,6 +203,7 @@ test('dependency-only pull request selects no Agent tests', () => {
       affected: dependencyAll,
     });
     assert.deepEqual(plan.parts, [], changedFiles[0]);
+    assert.deepEqual(plan.rows, [], changedFiles[0]);
     assert.deepEqual(plan.targetedFiles, [], changedFiles[0]);
     assert.equal(plan.targetedFromTestOnly, false, changedFiles[0]);
   }
@@ -184,6 +221,7 @@ test('dependency-only pull request selects no Agent tests', () => {
       affected: {},
     });
     assert.deepEqual(plan.parts, [...CLOUD_AGENT_FULL_PARTS], file);
+    assert.deepEqual(plan.rows, fullRows, file);
     assert.deepEqual(plan.targetedFiles, [], file);
   }
 });
@@ -230,6 +268,7 @@ test('merge group selection is unchanged for a dependency-only change', () => {
       affected,
     });
     assert.deepEqual(plan.parts, expected, changedFiles[0]);
+    assert.deepEqual(plan.rows, expectedRows(expected), changedFiles[0]);
     if (targetedFiles) {
       assert.deepEqual(plan.targetedFiles, targetedFiles, changedFiles[0]);
       assert.equal(plan.targetedFromTestOnly, targetedFromTestOnly, changedFiles[0]);
@@ -242,6 +281,60 @@ test('merge group selection is unchanged for a dependency-only change', () => {
     affected: {},
   });
   assert.deepEqual(ownLeaf.parts, ['workers-targeted']);
+  assert.deepEqual(ownLeaf.rows, ['workers-targeted']);
+});
+
+test('reused main push upstream outputs select no rows while merge groups keep full work', () => {
+  const reusedFilters = evaluateFilters({
+    changedFiles: ['.github/workflows/ci.yml'],
+    baseValid: true,
+    mainReused: true,
+    eventName: 'push',
+  });
+  assert.equal(reusedFilters.cloud_agent_own, 'false');
+  assert.equal(reusedFilters.cloud_agent_next, 'false');
+  assert.equal(reusedFilters.cloud_agent_next_targeted_parts, '[]');
+  const reused = planCloudAgentParts({
+    eventName: 'push',
+    own: reusedFilters.cloud_agent_own === 'true',
+    changed: reusedFilters.cloud_agent_next === 'true',
+    targetedParts: JSON.parse(reusedFilters.cloud_agent_next_targeted_parts),
+    affected: {},
+  });
+  assert.deepEqual(reused.parts, []);
+  assert.deepEqual(reused.rows, []);
+
+  const unreusedFilters = evaluateFilters({
+    changedFiles: ['.github/workflows/ci.yml'],
+    baseValid: true,
+    mainReused: false,
+    eventName: 'push',
+  });
+  assert.equal(unreusedFilters.cloud_agent_next, 'true');
+  const unreused = planCloudAgentParts({
+    eventName: 'push',
+    own: unreusedFilters.cloud_agent_own === 'true',
+    changed: unreusedFilters.cloud_agent_next === 'true',
+    targetedParts: JSON.parse(unreusedFilters.cloud_agent_next_targeted_parts),
+    affected: {},
+  });
+  assert.deepEqual(unreused.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.deepEqual(unreused.rows, fullRows);
+
+  const mergeFilters = evaluateFilters({
+    changedFiles: ['.github/workflows/ci.yml'],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  const merge = planCloudAgentParts({
+    eventName: 'merge_group',
+    own: mergeFilters.cloud_agent_own === 'true',
+    changed: mergeFilters.cloud_agent_next === 'true',
+    targetedParts: JSON.parse(mergeFilters.cloud_agent_next_targeted_parts),
+    affected: {},
+  });
+  assert.deepEqual(merge.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.deepEqual(merge.rows, fullRows);
 });
 
 test('main push selection is unchanged', () => {
@@ -291,6 +384,7 @@ test('main push selection is unchanged', () => {
       affected,
     });
     assert.deepEqual(plan.parts, expected, changedFiles[0]);
+    assert.deepEqual(plan.rows, expectedRows(expected), changedFiles[0]);
     if (targetedFiles) {
       assert.deepEqual(plan.targetedFiles, targetedFiles, changedFiles[0]);
       assert.equal(plan.targetedFromTestOnly, targetedFromTestOnly, changedFiles[0]);
@@ -523,6 +617,7 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
           })
       );
       assert.deepEqual(JSON.parse(outputs.parts), expectedParts, label);
+      assert.deepEqual(JSON.parse(outputs.rows), expectedRows(expectedParts), label);
       assert.deepEqual(JSON.parse(outputs.targeted_files), expectedFiles ?? [], label);
       assert.equal(outputs.targeted_from_test_only, String(expectedFromTestOnly), label);
     }
@@ -531,7 +626,7 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
   }
 });
 
-test('Cloud Agent planner step fails when the planner writes no parts line', () => {
+test('Cloud Agent planner step fails when the planner writes no parts or rows line', () => {
   const workflow = load(
     readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   );
@@ -541,9 +636,18 @@ test('Cloud Agent planner step fails when the planner writes no parts line', () 
   try {
     mkdirSync(join(root, 'scripts', 'ci'), { recursive: true });
     const outputFile = join(root, 'output');
-    for (const [name, body] of [
-      ['prints nothing', ''],
-      ['prints other outputs only', "process.stdout.write('targeted_files=[]\\n');\n"],
+    for (const [name, body, pattern] of [
+      ['prints nothing', '', /wrote no parts line/],
+      [
+        'prints other outputs only',
+        "process.stdout.write('targeted_files=[]\\n');\n",
+        /wrote no parts line/,
+      ],
+      [
+        'prints parts without rows',
+        "process.stdout.write('parts=[]\\ntargeted_files=[]\\ntargeted_from_test_only=false\\n');\n",
+        /wrote no rows line/,
+      ],
     ]) {
       writeFileSync(join(root, 'scripts', 'ci', 'cloud-agent-plan.mjs'), body);
       writeFileSync(outputFile, '');
@@ -554,7 +658,7 @@ test('Cloud Agent planner step fails when the planner writes no parts line', () 
         env: { ...process.env, AFFECTED: '{}', GITHUB_OUTPUT: outputFile },
       });
       assert.notEqual(result.status, 0, name);
-      assert.match(result.stderr, /wrote no parts line/, name);
+      assert.match(result.stderr, pattern, name);
       assert.equal(readFileSync(outputFile, 'utf8'), '', name);
     }
   } finally {
@@ -570,6 +674,7 @@ test('ci:full pull request label selects every Agent part', () => {
     labels: [],
   });
   assert.deepEqual(dependencyOnly.parts, []);
+  assert.deepEqual(dependencyOnly.rows, []);
 
   const labeled = selectionFor({
     changedFiles: ['packages/db/src/schema.ts'],
@@ -578,6 +683,7 @@ test('ci:full pull request label selects every Agent part', () => {
     labels: ['ci:full'],
   });
   assert.deepEqual(labeled.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.deepEqual(labeled.rows, fullRows);
   assert.deepEqual(labeled.targetedFiles, []);
 
   const labeledLeaf = selectionFor({
@@ -587,6 +693,7 @@ test('ci:full pull request label selects every Agent part', () => {
     labels: ['ci:full'],
   });
   assert.deepEqual(labeledLeaf.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.deepEqual(labeledLeaf.rows, fullRows);
 
   const mergeGroup = selectionFor({
     changedFiles: ['packages/web-shared/src/lib/example.ts'],
@@ -595,6 +702,12 @@ test('ci:full pull request label selects every Agent part', () => {
     labels: ['ci:full'],
   });
   assert.deepEqual(mergeGroup.parts, [...CLOUD_AGENT_UNIT_PARTS]);
+  assert.deepEqual(mergeGroup.rows, [
+    'unit-1+unit-2',
+    'unit-3+unit-4',
+    'unit-5+unit-6',
+    'unit-7+unit-8',
+  ]);
 
   const push = selectionFor({
     changedFiles: ['apps/web/src/lib/example.ts'],
@@ -603,6 +716,7 @@ test('ci:full pull request label selects every Agent part', () => {
     labels: ['ci:full'],
   });
   assert.deepEqual(push.parts, ['unit-targeted']);
+  assert.deepEqual(push.rows, ['unit-targeted']);
   assert.deepEqual(push.targetedFiles, [envTest]);
   assert.equal(push.targetedFromTestOnly, true);
 });
@@ -820,10 +934,17 @@ test('full expansion is unchanged', () => {
     readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   );
   const job = workflow.jobs['cloud-agent-next'];
-  assert.equal(job.if, "needs.changes.outputs.cloud_agent_next_parts != '[]'");
+  assert.equal(job.if, "needs.changes.outputs.cloud_agent_next_rows != '[]'");
   assert.equal(
     job.strategy.matrix.part,
-    '${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}'
+    '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
+  );
+  assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
+  assert.equal(fullRows.length, 37);
+  assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 69);
+  assert.deepEqual(
+    [...new Set(logicalPartsFromRows(fullRows))].sort(),
+    [...CLOUD_AGENT_FULL_PARTS].sort()
   );
 
   const steps = Object.fromEntries(job.steps.map(step => [step.name, step]));
@@ -876,7 +997,7 @@ test('full expansion is unchanged', () => {
     [
       'Run Cloud Agent Postgres aggregate tests',
       "startsWith(matrix.part, 'other-pg-')",
-      'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloud-agent-next test:postgres --shard="$SHARD/3"',
+      'NODE_ENV=development pnpm drizzle migrate',
     ],
   ];
   for (const [name, condition, command] of expectedCommands) {
@@ -895,4 +1016,94 @@ test('full expansion is unchanged', () => {
     String(otherWrapper.run).includes("find src -name '*.test.ts' ! -name 'process.test.ts'")
   );
   assert.ok(String(otherWrapper.run).includes('awk -v shard="$SHARD"'));
+  assert.ok(String(otherWrapper.run).includes('bun test "${files[@]}"'));
+});
+
+test('cloud-agent-next full plan exposes 37 physical rows for 69 logical obligations', () => {
+  const plan = planCloudAgentParts({
+    eventName: 'merge_group',
+    baseValid: true,
+    own: false,
+    changed: true,
+    affected: {},
+  });
+  assert.deepEqual(plan.rows, fullRows);
+  assert.equal(plan.rows.length, 37);
+  assert.deepEqual(new Set(plan.rows).size, 37);
+  assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
+  assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 69);
+});
+
+test('partial cloud-agent-next selections never widen a pair partner', () => {
+  for (const [targetedParts, targetedRows] of [
+    [['workers-2'], ['workers-2']],
+    [['workers-2', 'workers-1'], ['workers-1+workers-2']],
+    [
+      ['workers-4', 'workers-1', 'workers-3'],
+      ['workers-1', 'workers-3+workers-4'],
+    ],
+    [
+      ['unit-1', 'unit-2', 'unit-5'],
+      ['unit-1+unit-2', 'unit-5'],
+    ],
+    [
+      ['unit-targeted', 'wrapper-targeted'],
+      ['unit-targeted', 'wrapper-targeted'],
+    ],
+    [
+      ['other-pg-1', 'other-pg-2', 'other-pg-3'],
+      ['other-pg-1', 'other-pg-2', 'other-pg-3'],
+    ],
+    [['wrapper-other-8', 'wrapper-other-7'], ['wrapper-other-7+wrapper-other-8']],
+    [
+      ['workers-47', 'workers-48', 'wrapper-process', 'other'],
+      ['workers-47+workers-48', 'wrapper-process', 'other'],
+    ],
+  ]) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv({
+        GITHUB_EVENT_NAME: 'push',
+        CLOUD_AGENT_TARGETED_PARTS: JSON.stringify(targetedParts),
+      }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const rowsLine = /^rows=(.*)$/m.exec(result.stdout);
+    assert.ok(rowsLine, `rows output for ${targetedParts.join(',')}`);
+    assert.deepEqual(JSON.parse(rowsLine[1]), targetedRows, targetedParts.join(','));
+    const partsLine = /^parts=(.*)$/m.exec(result.stdout);
+    assert.deepEqual(JSON.parse(partsLine[1]), targetedParts, targetedParts.join(','));
+  }
+});
+
+test('full planner CLI emits 37 physical rows covering 69 logical obligations', () => {
+  const result = spawnSync(process.execPath, [plannerScript], {
+    input: '{}',
+    encoding: 'utf8',
+    env: cliEnv({
+      GITHUB_EVENT_NAME: 'merge_group',
+      CLOUD_AGENT_NEXT_CHANGED: 'true',
+    }),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const outputs = Object.fromEntries(
+    result.stdout
+      .trim()
+      .split('\n')
+      .map(line => {
+        const index = line.indexOf('=');
+        return [line.slice(0, index), line.slice(index + 1)];
+      })
+  );
+  const parts = JSON.parse(outputs.parts);
+  const rows = JSON.parse(outputs.rows);
+  assert.equal(parts.length, 69);
+  assert.equal(rows.length, 37);
+  assert.deepEqual(rows, fullRows);
+  assert.equal(new Set(rows).size, 37);
+  const logical = logicalPartsFromRows(rows);
+  assert.equal(logical.length, 69);
+  assert.equal(new Set(logical).size, 69);
+  assert.deepEqual([...logical].sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
 });

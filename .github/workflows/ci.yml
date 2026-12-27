@@ -64,7 +64,7 @@ jobs:
       typecheck_groups_non_trpc: ${{ steps.affected.outputs.typecheck_groups_non_trpc }}
       lint_groups: ${{ steps.affected.outputs.lint_groups }}
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
-      cloud_agent_next_parts: ${{ steps.cloud_agent.outputs.parts }}
+      cloud_agent_next_rows: ${{ steps.cloud_agent.outputs.rows }}
       cloud_agent_next_targeted_files: ${{ steps.cloud_agent.outputs.targeted_files }}
       cloud_agent_next_targeted_from_test_only: ${{ steps.cloud_agent.outputs.targeted_from_test_only }}
     steps:
@@ -411,6 +411,10 @@ jobs:
           case "$plan" in
             parts=\[*) ;;
             *) echo "::error::The Cloud Agent planner wrote no parts line" >&2; exit 1 ;;
+          esac
+          case "$plan" in
+            *$'\n'rows=\[*) ;;
+            *) echo "::error::The Cloud Agent planner wrote no rows line" >&2; exit 1 ;;
           esac
           printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
 
@@ -2674,17 +2678,20 @@ jobs:
 
   cloud-agent-next:
     needs: changes
-    # cloud_agent_next_parts is the validated plan: pull requests run only
-    # own-file changes; merge_group and push keep the dependency selection.
-    if: needs.changes.outputs.cloud_agent_next_parts != '[]'
-    # The suite fans out into parallel parts; test:all chains the same suites.
+    # cloud_agent_next_rows is the validated physical plan: the logical
+    # selection (pull requests run only own-file changes; merge_group and push
+    # keep the dependency selection) packs adjacent numeric shards of one
+    # family into a single row. The row names every logical part it runs.
+    if: needs.changes.outputs.cloud_agent_next_rows != '[]'
+    # Each row runs its one or two logical parts sequentially after the shared
+    # checkout and install; test:all chains the same suites.
     strategy:
       fail-fast: false
       matrix:
-        # unit, workers, wrapper-process and other. process.test.ts alone
-        # takes about as long as the rest of the wrapper suite, so it runs as
-        # its own part.
-        part: ${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}
+        # unit, workers, wrapper-process, wrapper-other, other and other-pg.
+        # process.test.ts alone takes about as long as the rest of the wrapper
+        # suite, so it runs as its own part.
+        part: ${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}
     name: cloud-agent-next (${{ matrix.part }})
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
@@ -2816,84 +2823,250 @@ jobs:
 
       - name: Typecheck the fake-LLM harness
         if: matrix.part == 'other'
-        run: pnpm --filter cloud-agent-next typecheck:fake-llm
+        run: |
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
+          CLOUD_AGENT_LOGICAL_PART="other" pnpm --filter cloud-agent-next typecheck:fake-llm || status=$?
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part other (Typecheck the fake-LLM harness): ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (other) | `other` (Typecheck the fake-LLM harness) | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Run cloud-agent-next unit tests
         if: startsWith(matrix.part, 'unit-')
         env:
-          PART: ${{ matrix.part }}
+          ROW: ${{ matrix.part }}
           TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
           TARGETED_FROM_TEST_ONLY: ${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}
         run: |
-          if [ "$PART" = "unit-targeted" ]; then
-            mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
-            existing=()
-            missing=()
-            for f in "${files[@]}"; do
-              if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); else missing+=("$f"); fi
-            done
-            if [ "${#missing[@]}" -gt 0 ] && [ "$TARGETED_FROM_TEST_ONLY" = "true" ]; then
-              echo "::error::detector-selected cloud-agent-next test files do not exist: ${missing[*]} (EXTRA_TEST_INPUTS or test attribution drift)"
-              exit 1
+          set -uo pipefail
+          child_pid=""
+          cancel_step() {
+            if [ -n "${child_pid}" ]; then
+              kill -TERM "${child_pid}" 2>/dev/null || true
             fi
-            if [ "${#existing[@]}" -gt 0 ]; then
-              pnpm --filter cloud-agent-next test "${existing[@]}"
-            fi
-            exit 0
+            exit 130
+          }
+          trap cancel_step INT TERM
+          failed=0
+          run_cloud_agent_child() {
+            local logical="$1"
+            shift
+            (
+              export CLOUD_AGENT_LOGICAL_PART="${logical}"
+              exec "$@"
+            ) &
+            child_pid=$!
+            local status=0
+            wait "${child_pid}" || status=$?
+            child_pid=""
+            return "${status}"
+          }
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
           fi
-          SHARD="${PART#unit-}"
-          pnpm --filter cloud-agent-next test --shard="$SHARD/8"
+          record_part_result() {
+            local logical="$1" status="$2"
+            if [ "$status" -eq 0 ]; then
+              echo "Cloud Agent logical part ${logical}: passed"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '| cloud-agent-next (%s) | `%s` | passed |\n' "$ROW" "$logical" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "Cloud Agent logical part ${logical}: failed (exit ${status})"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '| cloud-agent-next (%s) | `%s` | failed (exit %s) |\n' "$ROW" "$logical" "$status" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              failed=1
+            fi
+          }
+          run_unit_part() {
+            local logical="$1"
+            if [ "$logical" = "unit-targeted" ]; then
+              mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
+              existing=()
+              missing=()
+              for f in "${files[@]}"; do
+                if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); else missing+=("$f"); fi
+              done
+              if [ "${#missing[@]}" -gt 0 ] && [ "$TARGETED_FROM_TEST_ONLY" = "true" ]; then
+                echo "::error::detector-selected cloud-agent-next test files do not exist: ${missing[*]} (EXTRA_TEST_INPUTS or test attribution drift)"
+                return 1
+              fi
+              if [ "${#existing[@]}" -gt 0 ]; then
+                run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test "${existing[@]}"
+                return $?
+              fi
+              return 0
+            fi
+            local SHARD="${logical#unit-}"
+            run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test --shard="$SHARD/8"
+          }
+          IFS='+' read -r -a logical_parts <<< "$ROW"
+          for logical in "${logical_parts[@]}"; do
+            status=0
+            run_unit_part "$logical" || status=$?
+            record_part_result "$logical" "$status"
+          done
+          exit "$failed"
 
       - name: Run cloud-agent-next Workers tests
         if: startsWith(matrix.part, 'workers-')
         env:
-          PART: ${{ matrix.part }}
+          ROW: ${{ matrix.part }}
           TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
         run: |
-          if [ "$PART" = "workers-targeted" ]; then
-            mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/test/integration/[^/]+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
-            existing=()
-            for f in "${files[@]}"; do
-              if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); fi
-            done
-            if [ "${#existing[@]}" -gt 0 ]; then
-              pnpm --filter cloud-agent-next run test:integration "${existing[@]}"
+          set -uo pipefail
+          child_pid=""
+          cancel_step() {
+            if [ -n "${child_pid}" ]; then
+              kill -TERM "${child_pid}" 2>/dev/null || true
             fi
-            exit 0
+            exit 130
+          }
+          trap cancel_step INT TERM
+          failed=0
+          run_cloud_agent_child() {
+            local logical="$1"
+            shift
+            (
+              export CLOUD_AGENT_LOGICAL_PART="${logical}"
+              exec "$@"
+            ) &
+            child_pid=$!
+            local status=0
+            wait "${child_pid}" || status=$?
+            child_pid=""
+            return "${status}"
+          }
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
           fi
-          SHARD="${PART#workers-}"
-          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/48"
+          record_part_result() {
+            local logical="$1" status="$2"
+            if [ "$status" -eq 0 ]; then
+              echo "Cloud Agent logical part ${logical}: passed"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '| cloud-agent-next (%s) | `%s` | passed |\n' "$ROW" "$logical" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "Cloud Agent logical part ${logical}: failed (exit ${status})"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '| cloud-agent-next (%s) | `%s` | failed (exit %s) |\n' "$ROW" "$logical" "$status" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              failed=1
+            fi
+          }
+          run_workers_part() {
+            local logical="$1"
+            if [ "$logical" = "workers-targeted" ]; then
+              mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/test/integration/[^/]+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
+              existing=()
+              for f in "${files[@]}"; do
+                if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); fi
+              done
+              if [ "${#existing[@]}" -gt 0 ]; then
+                run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next run test:integration "${existing[@]}"
+                return $?
+              fi
+              return 0
+            fi
+            local SHARD="${logical#workers-}"
+            run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/48"
+          }
+          IFS='+' read -r -a logical_parts <<< "$ROW"
+          for logical in "${logical_parts[@]}"; do
+            status=0
+            run_workers_part "$logical" || status=$?
+            record_part_result "$logical" "$status"
+          done
+          exit "$failed"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'
         run: |
-          build_dir=$(mktemp -d "$RUNNER_TEMP/wrapper-build.XXXXXX")
-          trap 'rm -rf "$build_dir"' EXIT
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
+          (
+            set -euo pipefail
+            build_dir=$(mktemp -d "$RUNNER_TEMP/wrapper-build.XXXXXX")
+            trap 'rm -rf "$build_dir"' EXIT
 
-          # Keep application dependencies isolated; source-map injection needs the build-only CLI.
-          tar -C services/cloud-agent-next --exclude=node_modules --exclude=dist \
-            -cf - wrapper src/shared scripts/sentry-source-maps.ts | tar -C "$build_dir" -xf -
-          cd "$build_dir/wrapper"
-          bun install --production
-          ln -sfn "$build_dir/wrapper/node_modules" "$build_dir/node_modules"
-          ln -s "$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
-          bun run build.ts --install-dir "$build_dir/bin"
+            # Keep application dependencies isolated; source-map injection needs the build-only CLI.
+            tar -C services/cloud-agent-next --exclude=node_modules --exclude=dist \
+              -cf - wrapper src/shared scripts/sentry-source-maps.ts | tar -C "$build_dir" -xf -
+            cd "$build_dir/wrapper"
+            bun install --production
+            ln -sfn "$build_dir/wrapper/node_modules" "$build_dir/node_modules"
+            ln -s "$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
+            bun run build.ts --install-dir "$build_dir/bin"
+          ) || status=$?
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part other (Build wrapper bundles): ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (other) | `other` (Build wrapper bundles) | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Test AWS runtime bundle and launch document
         if: matrix.part == 'other'
-        run: pnpm --filter cloud-agent-next test:aws-runtime-bundle
+        run: |
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
+          CLOUD_AGENT_LOGICAL_PART="other" pnpm --filter cloud-agent-next test:aws-runtime-bundle || status=$?
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part other (Test AWS runtime bundle and launch document): ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (other) | `other` (Test AWS runtime bundle and launch document) | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Test AWS templates
         if: matrix.part == 'other'
-        run: pnpm --filter cloud-agent-next test:aws-templates
+        run: |
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
+          CLOUD_AGENT_LOGICAL_PART="other" pnpm --filter cloud-agent-next test:aws-templates || status=$?
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part other (Test AWS templates): ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (other) | `other` (Test AWS templates) | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Test cloud-agent-next checkers
         if: matrix.part == 'other'
-        run: pnpm --filter cloud-agent-next test:checkers
+        run: |
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
+          CLOUD_AGENT_LOGICAL_PART="other" pnpm --filter cloud-agent-next test:checkers || status=$?
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part other (Test cloud-agent-next checkers): ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (other) | `other` (Test cloud-agent-next checkers) | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Check cloud-agent-next duplication
         if: matrix.part == 'other'
-        run: pnpm --filter cloud-agent-next check:duplication
+        run: |
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
+          CLOUD_AGENT_LOGICAL_PART="other" pnpm --filter cloud-agent-next check:duplication || status=$?
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part other (Check cloud-agent-next duplication): ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (other) | `other` (Check cloud-agent-next duplication) | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Run targeted wrapper tests
         if: matrix.part == 'wrapper-targeted'
@@ -2901,20 +3074,38 @@ jobs:
         env:
           TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
           mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/wrapper/src/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/wrapper/"; "./")' <<< "$TARGETED_FILES")
           existing=()
           for f in "${files[@]}"; do
             if [ -f "$f" ]; then existing+=("$f"); fi
           done
           if [ "${#existing[@]}" -gt 0 ]; then
-            bun test "${existing[@]}"
+            CLOUD_AGENT_LOGICAL_PART="wrapper-targeted" bun test "${existing[@]}" || status=$?
           fi
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part wrapper-targeted: ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (wrapper-targeted) | `wrapper-targeted` | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Run the wrapper process tests
         if: matrix.part == 'wrapper-process'
         working-directory: services/cloud-agent-next/wrapper
-        run: bun test ./src/control-plane/process.test.ts
+        run: |
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          status=0
+          CLOUD_AGENT_LOGICAL_PART="wrapper-process" bun test ./src/control-plane/process.test.ts || status=$?
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part wrapper-process: ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (wrapper-process) | `wrapper-process` | %s |\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       # Partition the remaining wrapper test files across 8 parallel shards;
       # process.test.ts alone runs as its own part above.
@@ -2922,24 +3113,87 @@ jobs:
         if: startsWith(matrix.part, 'wrapper-other-')
         working-directory: services/cloud-agent-next/wrapper
         env:
-          PART: ${{ matrix.part }}
+          ROW: ${{ matrix.part }}
         run: |
-          set -euo pipefail
-          SHARD="${PART#wrapper-other-}"
-          mapfile -t files < <(find src -name '*.test.ts' ! -name 'process.test.ts' | sort | awk -v shard="$SHARD" '(NR - 1) % 8 == shard - 1')
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::no other wrapper tests found for shard $SHARD" >&2
-            exit 1
+          set -uo pipefail
+          child_pid=""
+          cancel_step() {
+            if [ -n "${child_pid}" ]; then
+              kill -TERM "${child_pid}" 2>/dev/null || true
+            fi
+            exit 130
+          }
+          trap cancel_step INT TERM
+          failed=0
+          run_cloud_agent_child() {
+            local logical="$1"
+            shift
+            (
+              export CLOUD_AGENT_LOGICAL_PART="${logical}"
+              exec "$@"
+            ) &
+            child_pid=$!
+            local status=0
+            wait "${child_pid}" || status=$?
+            child_pid=""
+            return "${status}"
+          }
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
           fi
-          bun test "${files[@]}"
+          record_part_result() {
+            local logical="$1" status="$2"
+            if [ "$status" -eq 0 ]; then
+              echo "Cloud Agent logical part ${logical}: passed"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '| cloud-agent-next (%s) | `%s` | passed |\n' "$ROW" "$logical" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "Cloud Agent logical part ${logical}: failed (exit ${status})"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '| cloud-agent-next (%s) | `%s` | failed (exit %s) |\n' "$ROW" "$logical" "$status" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              failed=1
+            fi
+          }
+          run_wrapper_other_part() {
+            local logical="$1"
+            local SHARD="${logical#wrapper-other-}"
+            mapfile -t files < <(find src -name '*.test.ts' ! -name 'process.test.ts' | sort | awk -v shard="$SHARD" '(NR - 1) % 8 == shard - 1')
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "::error::no other wrapper tests found for shard $SHARD" >&2
+              return 1
+            fi
+            run_cloud_agent_child "$logical" bun test "${files[@]}"
+          }
+          IFS='+' read -r -a logical_parts <<< "$ROW"
+          for logical in "${logical_parts[@]}"; do
+            status=0
+            run_wrapper_other_part "$logical" || status=$?
+            record_part_result "$logical" "$status"
+          done
+          exit "$failed"
 
       - name: Run Cloud Agent Postgres aggregate tests
         if: startsWith(matrix.part, 'other-pg-')
         env:
-          PART: ${{ matrix.part }}
+          ROW: ${{ matrix.part }}
         run: |
-          SHARD="${PART#other-pg-}"
-          NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloud-agent-next test:postgres --shard="$SHARD/3"
+          set -uo pipefail
+          trap 'exit 130' INT TERM
+          SHARD="${ROW#other-pg-}"
+          status=0
+          if NODE_ENV=development pnpm drizzle migrate; then
+            CLOUD_AGENT_LOGICAL_PART="$ROW" pnpm --filter cloud-agent-next test:postgres --shard="$SHARD/3" || status=$?
+          else
+            status=$?
+          fi
+          result=$([ "$status" -eq 0 ] && echo passed || echo "failed (exit $status)")
+          echo "Cloud Agent logical part ${ROW}: ${result}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '| Physical job | Logical part | Result |\n| --- | --- | --- |\n| cloud-agent-next (%s) | `%s` | %s |\n' "$ROW" "$ROW" "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
   harness-sdk:
     needs: changes

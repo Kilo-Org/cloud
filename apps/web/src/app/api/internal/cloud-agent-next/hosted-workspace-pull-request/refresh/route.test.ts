@@ -197,6 +197,31 @@ describe('POST internal hosted workspace PR refresh', () => {
     });
   });
 
+  it('derives status from the recognized failure cause even when the TRPC code disagrees', async () => {
+    mockRefresh.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Malformed installation',
+        cause: { reason: 'malformed_installation' },
+      })
+    );
+    let response = await POST(request(validBody()));
+    await expect(response.json()).resolves.toEqual({ status: 'failed', retryAt: null });
+
+    mockRefresh.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: 'Budget unavailable',
+        cause: { reason: 'unavailable', retryAt: '2026-10-22T00:00:00.000Z' },
+      })
+    );
+    response = await POST(request(validBody()));
+    await expect(response.json()).resolves.toEqual({
+      status: 'unavailable',
+      retryAt: '2026-10-22T00:00:00.000Z',
+    });
+  });
+
   it('maps budget unavailability and GitHub failure', async () => {
     mockRefresh.mockRejectedValueOnce(
       new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Cached data is unchanged' })

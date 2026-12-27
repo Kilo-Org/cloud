@@ -5,6 +5,7 @@ const parseTimestamp = (value: string) => new Date(value.replace(' ', 'T'));
 const timestampMs = (value: string) => parseTimestamp(value).getTime();
 const other = { parse: (value: string) => value };
 const entry = { dataUpdatedAt: 1_750_000_000_000 };
+const getOffset = () => 0;
 const queryError = { errorUpdatedAt: 1_750_000_000_000 };
 const numericNow = Date.now();
 const numericSum = numericNow + 1_000;

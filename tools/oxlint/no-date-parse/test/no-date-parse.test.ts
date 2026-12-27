@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 const oxlintBinary = path.join(
@@ -86,4 +86,31 @@ test('accepts shared timestamp helpers and other Date or parse methods', async (
 
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
+});
+
+test('fixtures resolve their shared constants module', async () => {
+  const constants = (await import(
+    pathToFileURL(path.join(fixtureDirectory, 'constants.ts')).href
+  )) as {
+    readonly GLANCEABLE_STALE_MS: number;
+  };
+  const regression = (await import(
+    pathToFileURL(path.join(fixtureDirectory, 'regression.ts')).href
+  )) as {
+    readonly computedStaleAt: () => Date;
+    readonly normalizedIsoDate: (value: string) => Date;
+  };
+  const valid = (await import(pathToFileURL(path.join(fixtureDirectory, 'valid.ts')).href)) as {
+    readonly computedStaleAt: () => Date;
+    readonly normalizedIsoDate: (value: string) => Date;
+  };
+
+  assert.equal(constants.GLANCEABLE_STALE_MS, 1_800_000);
+  for (const fixture of [regression, valid]) {
+    assert.equal(
+      fixture.computedStaleAt().getTime(),
+      Date.UTC(2026, 0, 1) + constants.GLANCEABLE_STALE_MS
+    );
+    assert.equal(fixture.normalizedIsoDate('2026-01-02T12:34:56Z').getTime(), Date.UTC(2026, 0, 2));
+  }
 });

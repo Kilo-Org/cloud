@@ -1,0 +1,232 @@
+import { createRequire } from 'node:module';
+import React, { act, createElement, type ComponentType } from 'react';
+
+const mockMonacoEditor = jest.fn();
+const mockMutate = jest.fn();
+let mockQueryData: unknown;
+let mockCapturedMutation: unknown;
+
+jest.mock('@monaco-editor/react', () => ({
+  __esModule: true,
+  default: (...args: unknown[]) => mockMonacoEditor(...args),
+}));
+
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => ({ data: mockQueryData, isLoading: false }),
+  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useMutation: (options: unknown) => {
+    mockCapturedMutation = options;
+    return { isPending: false, mutate: mockMutate };
+  },
+}));
+
+jest.mock('@/lib/trpc/utils', () => {
+  const config = {
+    get: { queryOptions: () => ({}), queryKey: () => [] },
+    set: { mutationOptions: (options: unknown) => options },
+  };
+  return {
+    useTRPC: () => ({
+      admin: {
+        autoFreeConfig: config,
+        byokOnlyProviders: config,
+        customPricing: config,
+        preferredProviderOrder: config,
+      },
+    }),
+  };
+});
+
+jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+
+type EditorCase = {
+  name: string;
+  load: () => Promise<{ default: ComponentType }>;
+  queryData: unknown;
+  label: string;
+  heightClass: string;
+  validConfig: unknown;
+};
+
+const CASES: EditorCase[] = [
+  {
+    name: 'AutoFreeContent',
+    load: () => import('./AutoFreeContent').then(module => ({ default: module.AutoFreeContent })),
+    queryData: { config: null, fallback: { models: [] } },
+    label: 'Auto Free configuration JSON',
+    heightClass: 'h-[420px]',
+    validConfig: {
+      models: [{ model: 'openai/gpt-4o-mini', weight: 1, reasoning: {} }],
+    },
+  },
+  {
+    name: 'ByokOnlyProvidersContent',
+    load: () =>
+      import('./ByokOnlyProvidersContent').then(module => ({
+        default: module.ByokOnlyProvidersContent,
+      })),
+    queryData: { config: null },
+    label: 'BYOK-only providers configuration JSON',
+    heightClass: 'h-[560px]',
+    validConfig: {
+      rules: [
+        {
+          includes: ['claude'],
+          providers: ['anthropic'],
+          includePaidEnterprise: false,
+        },
+      ],
+    },
+  },
+  {
+    name: 'CustomPricingContent',
+    load: () =>
+      import('./CustomPricingContent').then(module => ({ default: module.CustomPricingContent })),
+    queryData: { config: null },
+    label: 'Custom pricing configuration JSON',
+    heightClass: 'h-[320px]',
+    validConfig: { free_models: ['acme/free-model'], expensive_models: [] },
+  },
+  {
+    name: 'PreferredProviderOrderContent',
+    load: () =>
+      import('./PreferredProviderOrderContent').then(module => ({
+        default: module.PreferredProviderOrderContent,
+      })),
+    queryData: { config: null },
+    label: 'Preferred provider order configuration JSON',
+    heightClass: 'h-[560px]',
+    validConfig: {
+      rules: [{ includes: ['claude'], providers: ['anthropic'] }],
+    },
+  },
+];
+
+async function withComponent(
+  load: EditorCase['load'],
+  run: (container: HTMLElement) => Promise<void>
+) {
+  const requireHere = createRequire(__filename);
+  const requireNext = createRequire(requireHere.resolve('next/package.json'));
+  const { parseHTML } = requireNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  document.oninput = null;
+  const globals = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  try {
+    const { createRoot } = await import('react-dom/client');
+    const Component = (await load()).default;
+    const container = document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(Component));
+      });
+      await run(container);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
+}
+
+function setTextarea(field: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+  if (!setter) throw new Error('Textarea value setter missing');
+  setter.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
+  const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+    candidate => candidate.textContent === text
+  );
+  if (!button) throw new Error(`Missing button: ${text}`);
+  return button;
+}
+
+beforeEach(() => {
+  mockMonacoEditor.mockReset();
+  mockMutate.mockReset();
+  mockCapturedMutation = undefined;
+});
+
+describe.each(CASES)('$name', editorCase => {
+  beforeEach(() => {
+    mockQueryData = editorCase.queryData;
+  });
+
+  it('renders a JSON textarea without invoking the Monaco editor', async () => {
+    await withComponent(editorCase.load, async container => {
+      expect(mockMonacoEditor).not.toHaveBeenCalled();
+
+      const field = container.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${editorCase.label}"]`
+      );
+      if (!field) throw new Error(`Missing textarea: ${editorCase.label}`);
+
+      expect(field.getAttribute('autoComplete')).toBe('off');
+      expect(field.getAttribute('autoCapitalize')).toBe('none');
+      expect(field.getAttribute('spellCheck')).toBe('false');
+      expect(field.className).toContain(editorCase.heightClass);
+      expect(field.className).toContain('resize-y');
+      expect(field.className).toContain('font-mono');
+      expect(field.className).toContain('text-sm');
+    });
+  });
+
+  it('rejects invalid JSON syntax, clears the error on edit, and saves valid JSON', async () => {
+    await withComponent(editorCase.load, async container => {
+      const field = container.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${editorCase.label}"]`
+      );
+      if (!field) throw new Error(`Missing textarea: ${editorCase.label}`);
+
+      await act(async () => {
+        setTextarea(field, '{');
+      });
+      await act(async () => {
+        buttonByText(container, 'Save').click();
+        for (let index = 0; index < 4; index++) await Promise.resolve();
+      });
+
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Invalid JSON syntax'
+      );
+      expect(mockMutate).not.toHaveBeenCalled();
+
+      await act(async () => {
+        setTextarea(field, JSON.stringify(editorCase.validConfig, null, 2));
+      });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      await act(async () => {
+        buttonByText(container, 'Save').click();
+        for (let index = 0; index < 4; index++) await Promise.resolve();
+      });
+
+      expect(mockMutate).toHaveBeenCalledTimes(1);
+      expect(mockMutate).toHaveBeenCalledWith({ config: editorCase.validConfig });
+      expect(mockCapturedMutation).toBeDefined();
+    });
+  });
+});

@@ -29,7 +29,10 @@ import {
 import {
   createPreparationOutputBuffer,
   materializePreparationEvent,
+  readPreparationAttempt,
+  readPreparationSteps,
 } from '../../session/preparation-history.js';
+import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import {
   createMemoryEventQueries,
   readStep,
@@ -559,6 +562,41 @@ it.each([
     expect(announce).not.toHaveBeenCalled();
   }
 );
+
+it('acknowledges a retried reset notice without settling the attempt when no turn is open', async () => {
+  const eventQueries = createMemoryEventQueries();
+  const { attemptId } = seedRunningAttempt(eventQueries);
+  const detail = 'Your workspace files were reset because the workspace was not used for 14 days.';
+  createPreparationProgressRecorder({
+    attemptId,
+    triggerMessageId: 'msg-1',
+    sessionId: 'sess-1',
+    eventQueries,
+    broadcast: () => {},
+  }).recordNotice('workspace_reset', detail);
+  const invalidateAttempt = vi.fn();
+  const broadcast = vi.fn();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: {},
+    sessionId: 'sess-1',
+    eventQueries,
+    messages: [],
+    route: { state: 'ready', attemptId },
+    preparationRecorders: new Map(),
+    preparationOutputBuffer: { invalidateAttempt },
+    setupOutputSteps: new Map(),
+    broadcast,
+  }) as unknown as SandboxSessionV2;
+
+  await expect(instance.recordWorkspaceReset({ attemptId, detail })).resolves.toBe(true);
+  expect(readPreparationAttempt(eventQueries, attemptId)?.status).toBe('running');
+  expect(
+    readPreparationSteps(eventQueries, attemptId).filter(step => step.key === 'workspace_reset')
+  ).toHaveLength(1);
+  expect(invalidateAttempt).not.toHaveBeenCalled();
+  expect(broadcast).not.toHaveBeenCalled();
+});
 
 it('forwards the remaining budget for an omitted-options hosted lease RPC', async () => {
   vi.useFakeTimers();

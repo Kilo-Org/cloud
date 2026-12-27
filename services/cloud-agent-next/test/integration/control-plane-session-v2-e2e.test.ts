@@ -283,6 +283,21 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         )
       ).toBe('completed');
 
+      // A timed-out RPC may have committed here before the Sandbox DO retries.
+      // The retry must acknowledge without reopening or duplicating the notice.
+      const snapshot = () =>
+        runInDurableObject(sessionStub, instance => ({
+          attempt: readPreparationAttempt(instance['eventQueries'], attemptId),
+          steps: readPreparationSteps(instance['eventQueries'], attemptId).filter(
+            step => step.key === 'workspace_reset'
+          ),
+        }));
+      const beforeRetry = await snapshot();
+      await expect(
+        sessionStub.recordWorkspaceReset({ attemptId, detail: resetCopy })
+      ).resolves.toBe(true);
+      expect(await snapshot()).toEqual(beforeRetry);
+
       // A reconnect reads the persisted attempt, not a live notification.
       await evictAllDurableObjects();
       const revived = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));

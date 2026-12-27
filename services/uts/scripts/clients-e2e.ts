@@ -20,10 +20,18 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { type Server, createServer } from 'node:http';
 import {
+  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_TYPE,
+  LOCAL_STS_ISSUER,
+  SERVICE_TOKEN_LIFETIME_SECONDS,
+} from '@kilocode/sts-contracts';
+import { serviceClaims } from '@kilocode/sts-contracts/testing';
+import {
   KILO_API_MCP_READ_SCOPE,
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_READ_SCOPE,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
@@ -86,27 +94,29 @@ function metadataHost(): Server {
 
 /** The run's fake STS signer: its public key set over HTTP, its tokens signed in this process. */
 async function fakeSts() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+  const { publicKey, privateKey } = await generateKeyPair(ACCESS_TOKEN_ALGORITHM, {
+    extractable: true,
+  });
   const kid = `sts-e2e-${randomUUID()}`;
-  const jwks = { keys: [{ ...(await exportJWK(publicKey)), kid, alg: 'EdDSA', use: 'sig' }] };
+  const jwks = {
+    keys: [{ ...(await exportJWK(publicKey)), kid, alg: ACCESS_TOKEN_ALGORITHM, use: 'sig' }],
+  };
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(jwks));
   }).listen(stsPort, '127.0.0.1');
   const sign = async (workload: string, scope: string) => {
     const now = Math.floor(Date.now() / 1000);
-    return await new SignJWT({
-      aud: 'uts',
-      sub: `service:${workload}`,
-      client_id: workload,
-      req: workload,
+    const claims = serviceClaims({
+      issuer: LOCAL_STS_ISSUER,
+      workload,
+      audience: UTS_ACCOUNT_AUDIENCE,
       scope,
-      jti: randomUUID(),
-      env: 'development',
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
-      .setIssuer('http://localhost:8825')
-      .setIssuedAt(now)
-      .setExpirationTime(now + 300)
+      environment: 'development',
+      issuedAt: now,
+      lifetimeSeconds: SERVICE_TOKEN_LIFETIME_SECONDS,
+    });
+    return await new SignJWT(claims)
+      .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid })
       .sign(privateKey);
   };
   return { server, sign };

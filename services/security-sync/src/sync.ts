@@ -14,7 +14,6 @@ import {
   recordSecurityAgentRepositorySyncAttempt,
   recordSecurityAgentRepositorySyncFailure,
   recordSecurityAgentRepositorySyncSuccess,
-  type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
 import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
@@ -39,8 +38,11 @@ import {
   SecurityAgentConfigSchema,
   decideAutoAnalysisEligibility,
   getSlaForSeverity,
+  isOrgSecurityOwner,
+  toSecurityAgentCommandOwner,
   type AutoAnalysisMinSeverity,
   type SecurityAgentConfig,
+  type SecurityReviewOwner,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   DEPENDABOT_ALERT_STATES,
@@ -146,10 +148,6 @@ type ParsedSecurityFinding = {
   cvss_score: number | null;
   dependency_scope: 'development' | 'runtime' | null;
 };
-
-type SecurityReviewOwner =
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never };
 
 export const SECURITY_SYNC_OWNER_BUDGET_MS = 2 * 60 * 1000;
 /** Outlives the 15-minute queue consumer wall time, so a live chunk is never taken over. */
@@ -701,27 +699,15 @@ function createAuthInvalidSyncResult(repositories: string[]): SyncResult {
   };
 }
 
-function isOrgOwner(
-  owner: SecurityReviewOwner
-): owner is { organizationId: string; userId?: never } {
-  return 'organizationId' in owner && Boolean(owner.organizationId);
-}
-
-function toSecurityAgentCommandOwner(owner: SecurityReviewOwner): SecurityAgentCommandOwner {
-  return isOrgOwner(owner)
-    ? { type: 'org', id: owner.organizationId }
-    : { type: 'user', id: owner.userId };
-}
-
 function ownerFilter(owner: SecurityReviewOwner) {
-  if (isOrgOwner(owner)) {
+  if (isOrgSecurityOwner(owner)) {
     return eq(agent_configs.owned_by_organization_id, owner.organizationId);
   }
   return eq(agent_configs.owned_by_user_id, owner.userId);
 }
 
 function integrationOwnerFilter(owner: SecurityReviewOwner) {
-  if (isOrgOwner(owner)) {
+  if (isOrgSecurityOwner(owner)) {
     return eq(platform_integrations.owned_by_organization_id, owner.organizationId);
   }
   return eq(platform_integrations.owned_by_user_id, owner.userId);
@@ -734,7 +720,7 @@ function integrationOwnerFilter(owner: SecurityReviewOwner) {
  * keeps its stored role.
  */
 function connectionRoleFilter(owner: SecurityReviewOwner) {
-  return isOrgOwner(owner)
+  return isOrgSecurityOwner(owner)
     ? organizationWorkflowGitHubConnectionSql()
     : eq(platform_integrations.github_connection_role, 'workflow');
 }
@@ -780,7 +766,7 @@ function eligibleSecuritySyncIntegration(owner: SecurityReviewOwner) {
 }
 
 function analysisOwnerStateFilter(owner: SecurityReviewOwner) {
-  if (isOrgOwner(owner)) {
+  if (isOrgSecurityOwner(owner)) {
     return eq(security_analysis_owner_state.owned_by_organization_id, owner.organizationId);
   }
   return eq(security_analysis_owner_state.owned_by_user_id, owner.userId);
@@ -795,7 +781,7 @@ class LegacyFindingMismatchError extends Error {
 }
 
 function findingRepositoryConflictTarget(owner: SecurityReviewOwner) {
-  const ownerColumn = isOrgOwner(owner)
+  const ownerColumn = isOrgSecurityOwner(owner)
     ? security_findings.owned_by_organization_id
     : security_findings.owned_by_user_id;
   return sql`(${sql.identifier(ownerColumn.name)}, ${sql.identifier(security_findings.provider_repository_id.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(ownerColumn.name)} IS NOT NULL AND ${sql.identifier(security_findings.provider_repository_id.name)} IS NOT NULL`;
@@ -929,7 +915,7 @@ export async function getOwnerConfig(
     : null;
   if (!parsedNotificationPolicy.success) {
     console.warn('Invalid security notification policy, skipping owner notification admission', {
-      ownerType: isOrgOwner(owner) ? 'org' : 'user',
+      ownerType: isOrgSecurityOwner(owner) ? 'org' : 'user',
       error: parsedNotificationPolicy.error.message,
     });
   }
@@ -1592,8 +1578,8 @@ async function upsertSecurityFinding(
 ): Promise<UpsertSecurityFindingResult> {
   const { finding, owner, platformIntegrationId, repoFullName, repositoryId, slaDueAt } = params;
   const providerRepositoryId = String(repositoryId);
-  const ownerOrganizationId = isOrgOwner(owner) ? owner.organizationId : null;
-  const ownerUserId = isOrgOwner(owner) ? null : owner.userId;
+  const ownerOrganizationId = isOrgSecurityOwner(owner) ? owner.organizationId : null;
+  const ownerUserId = isOrgSecurityOwner(owner) ? null : owner.userId;
 
   // Avoid WAL/TOAST churn on unchanged alerts. Metadata-only updates must not undo
   // a dismissal applied after the source fetch.
@@ -1633,7 +1619,7 @@ async function upsertSecurityFinding(
           WHERE proven_row.provider_repository_id = ${providerRepositoryId}
             AND proven_row.source = ${finding.source}
             AND proven_row.source_id = ${finding.source_id}
-            AND ${isOrgOwner(owner) ? sql`proven_row.owned_by_organization_id = ${owner.organizationId}` : sql`proven_row.owned_by_user_id = ${owner.userId}`})
+            AND ${isOrgSecurityOwner(owner) ? sql`proven_row.owned_by_organization_id = ${owner.organizationId}` : sql`proven_row.owned_by_user_id = ${owner.userId}`})
         AND (${stored}->>'number') = (${observed}->>'number')
         AND (${stored}->>'created_at') = (${observed}->>'created_at')
         AND (${stored}->'security_advisory'->>'ghsa_id') IS NOT DISTINCT FROM (${observed}->'security_advisory'->>'ghsa_id')
@@ -2162,8 +2148,10 @@ export async function syncAutoAnalysisQueueForFinding(
   const boundarySkip = decision.boundarySkipped;
   const unknownSeverityCount = decision.severityWasUnknown ? 1 : 0;
   let enqueueCount = 0;
-  const ownedByOrganizationId = isOrgOwner(params.owner) ? params.owner.organizationId : null;
-  const ownedByUserId = isOrgOwner(params.owner) ? null : params.owner.userId;
+  const ownedByOrganizationId = isOrgSecurityOwner(params.owner)
+    ? params.owner.organizationId
+    : null;
+  const ownedByUserId = isOrgSecurityOwner(params.owner) ? null : params.owner.userId;
 
   await db.transaction(async tx => {
     await tx
@@ -2359,8 +2347,8 @@ async function writeAuditLog(
   const { owner, actor, action, resource_type, resource_id, metadata } = params;
 
   await db.insert(security_audit_log).values({
-    owned_by_organization_id: isOrgOwner(owner) ? owner.organizationId : null,
-    owned_by_user_id: isOrgOwner(owner) ? null : owner.userId,
+    owned_by_organization_id: isOrgSecurityOwner(owner) ? owner.organizationId : null,
+    owned_by_user_id: isOrgSecurityOwner(owner) ? null : owner.userId,
     actor_id: actor?.id ?? null,
     actor_email: actor?.email ?? null,
     actor_name: actor?.name ?? null,
@@ -2459,7 +2447,7 @@ export async function syncOwner(params: {
   const startTime = Date.now();
   const ownerId =
     'organizationId' in owner ? (owner.organizationId ?? 'unknown') : (owner.userId ?? 'unknown');
-  const ownerType = isOrgOwner(owner) ? 'org' : 'user';
+  const ownerType = isOrgSecurityOwner(owner) ? 'org' : 'user';
   const ownerScoped = repoFullName === undefined;
 
   let claimRuntimeState: Record<string, unknown> | null = null;

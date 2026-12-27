@@ -1,6 +1,7 @@
 import 'server-only';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import {
   logWorkerConnectProcedure,
   statusClassOf,
@@ -13,7 +14,7 @@ import {
  * that failed long after request ingress does not get a second attempt that
  * could outlive the control plane's 15-second window.
  */
-export const WORKER_CALL_REPLAY_DEADLINE_MS = 15_000;
+export const WORKER_CALL_REPLAY_DEADLINE_MS = CONTROL_PLANE_DEADLINE_MS;
 
 /**
  * A read budget's own abort timer can fire a few milliseconds before the

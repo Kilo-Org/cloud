@@ -38,9 +38,11 @@ import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentManagementProcedures,
   isCloudAgentAuthorityHttpPathAllowed,
+  cloudAgentRepositoryListInputSchema,
   cloudAgentScopedProcedure,
   cloudAgentScopedProcedureNames,
   isCloudAgentFolderProcedure,
+  isRepositoryListProcedureAllowed,
   isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
   workspaceAnchorSessionId,
@@ -1552,6 +1554,34 @@ describe('cloud agent attachment policy', () => {
 
 describe('canonical scoped procedure names', () => {
   const organizationScope: CloudAgentAuthority = { ...scope, organizationId };
+
+  it('derives repository list input from the canonical repository procedures', () => {
+    const repositoryProcedures = Object.values(cloudAgentScopedProcedureNames.repositoryList);
+    for (const [label, authority] of [
+      ['personal', scope],
+      ['organization', organizationScope],
+    ] as const) {
+      const organization = authority.organizationId !== null;
+      const schema = cloudAgentRepositoryListInputSchema(authority);
+      for (const procedure of repositoryProcedures) {
+        const platform = Object.entries(cloudAgentScopedProcedureNames.repositoryList).find(
+          ([, value]) => value === procedure
+        )![0];
+        const allowed = isRepositoryListProcedureAllowed(procedure, organization);
+        expect(schema.safeParse({ platform }).success, `${label} ${platform}`).toBe(allowed);
+        expect(
+          cloudAgentAuthorityProcedures(authority).includes(
+            cloudAgentScopedProcedure(authority, procedure)
+          ),
+          `${label} procedure ${platform}`
+        ).toBe(allowed);
+      }
+      expect(schema.safeParse({ platform: 'github', forceRefresh: true }).success).toBe(true);
+      expect(schema.safeParse({ platform: 'bitbucket' }).success).toBe(organization);
+      expect(schema.safeParse({ platform: 'github', organizationId }).success).toBe(false);
+      expect(schema.safeParse({ platform: 'github', forceRefresh: 'yes' }).success).toBe(false);
+    }
+  });
 
   it('resolves personal and organization procedures while preserving scope-neutral paths', () => {
     expect(cloudAgentScopedProcedure(scope, 'getSession')).toBe('cloudAgentNext.getSession');

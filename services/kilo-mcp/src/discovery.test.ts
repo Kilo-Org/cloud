@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseJsonc } from 'jsonc-parser';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import worker, { SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED, providerOptions } from './index';
-import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   AI_CATALOG_MEDIA_TYPE,
+  ORGANIZATION_ID_HEADER,
   SERVER_CARD_MEDIA_TYPE,
   buildAiCatalog,
   KILO_MCP_PUBLIC_ORIGIN,
@@ -68,7 +69,7 @@ describe('MCP Server Card (SEP-2127) and AI Catalog discovery', () => {
           supportedProtocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
           headers: [
             {
-              name: 'x-kilocode-organizationid',
+              name: ORGANIZATION_ID_HEADER,
               description: 'Optional Kilo organization UUID to scope requests to an organization.',
               isRequired: false,
               isSecret: false,
@@ -131,6 +132,27 @@ describe('MCP Server Card (SEP-2127) and AI Catalog discovery', () => {
       SUPPORTED_PROTOCOL_VERSIONS_ORDERED
     );
     expect(post?.status).toBe(405);
+  });
+
+  it('derives the advertised organization header from the shared uts-contracts contract', async () => {
+    const sentinelHeader = 'x-sentinel-organization-header';
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      ORGANIZATION_ID_HEADER: sentinelHeader,
+    }));
+    try {
+      const { buildServerCard } = await import('./discovery');
+      const card = buildServerCard(
+        'https://mcp.kiloapps.io',
+        SERVER_INFO,
+        SUPPORTED_PROTOCOL_VERSIONS_ORDERED
+      );
+      expect(card.remotes[0]?.headers?.[0]?.name).toBe(sentinelHeader);
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('serves GET /.well-known/ai-catalog.json pointing to the hosted Server Card', async () => {

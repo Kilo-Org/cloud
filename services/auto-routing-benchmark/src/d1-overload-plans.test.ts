@@ -60,9 +60,10 @@ import {
 } from './profiles';
 import { applyProbeActivations } from './probe-activation';
 import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
+import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
-import { LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL } from './scheduler';
+import { LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL, SCHEDULER_LIVE_SQL } from './scheduler';
 import {
   finishPaidBenchmarkRequest,
   progressFor,
@@ -642,6 +643,19 @@ describe('paid case-run writes', () => {
 });
 
 describe('new indexes serve their production queries', () => {
+  it('keeps the canonical live-chunk status filter aligned across index DDL and scheduler SQL', () => {
+    expect(LIVE_BENCHMARK_CHUNK_STATUS_SQL).toBe("IN ('queued', 'active')");
+    for (const name of ['UQ_scheduler_chunks_live_slot', 'IX_scheduler_chunks_live_pair']) {
+      const index = sqlite
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get(name) as { sql: string } | undefined;
+      expect(index?.sql).toContain(
+        `WHERE "scheduler_chunks"."status" ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}`
+      );
+    }
+    expect(SCHEDULER_LIVE_SQL).toContain(`WHERE chunk.status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}`);
+  });
+
   it('live-chunk guards use the live-pair partial index before and after ANALYZE', async () => {
     const index = sqlite
       .prepare(

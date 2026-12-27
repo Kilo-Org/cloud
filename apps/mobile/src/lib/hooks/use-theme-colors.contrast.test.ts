@@ -171,6 +171,26 @@ describe('disabled primary action fill contrast (WCAG AA text)', () => {
     expect(ratio).toBeGreaterThanOrEqual(MIN_TEXT_RATIO);
   });
 
+  it('light theme: primaryForeground vs primaryDisabled >= 4.5:1', () => {
+    const ratio = contrastRatio(lightColors.primaryForeground, lightColors.primaryDisabled);
+    expect(ratio).toBeGreaterThanOrEqual(MIN_TEXT_RATIO);
+  });
+
+  it('dark theme: primaryForeground vs primaryDisabled >= 4.5:1', () => {
+    const ratio = contrastRatio(darkColors.primaryForeground, darkColors.primaryDisabled);
+    expect(ratio).toBeGreaterThanOrEqual(MIN_TEXT_RATIO);
+  });
+
+  it('light theme: primaryDisabled fill separates from the page >= 3:1', () => {
+    const separation = contrastRatio(lightColors.primaryDisabled, lightColors.background);
+    expect(separation).toBeGreaterThanOrEqual(MIN_NON_TEXT_RATIO);
+  });
+
+  it('dark theme: primaryDisabled fill separates from the page >= 3:1', () => {
+    const separation = contrastRatio(darkColors.primaryDisabled, darkColors.background);
+    expect(separation).toBeGreaterThanOrEqual(MIN_NON_TEXT_RATIO);
+  });
+
   it('dark theme: the disabled fill stays distinguishable from the enabled brand fill', () => {
     // The plate must read as a superseded control next to the enabled brand
     // fill, not as a second brand colour, or a disabled Start would look

@@ -4,6 +4,58 @@ import { INFERENCE_PROVIDER_NAMES } from '../inference-provider-names';
 
 export const API_METRICS_INGEST_PATH = '/ingest/api-metrics';
 
+type ColumnMap<Entries extends readonly (readonly [string, string])[]> = {
+  readonly [E in Entries[number] as E[0]]: E[1];
+};
+
+function toColumnMap<const Entries extends readonly (readonly [string, string])[]>(
+  entries: Entries
+): ColumnMap<Entries> {
+  return Object.fromEntries(entries) as ColumnMap<Entries>;
+}
+
+/**
+ * Ordered Analytics Engine field layouts for the `o11y_api_metrics` dataset.
+ * Each entry is `[field, column]`; array order is the wire order written to
+ * Analytics Engine and the column names are the single source SQL readers use.
+ */
+export const API_METRICS_BLOB_FIELDS = [
+  ['provider', 'blob1'],
+  ['resolvedModel', 'blob2'],
+  ['clientName', 'blob3'],
+  ['isError', 'blob4'],
+  ['inferenceProvider', 'blob5'],
+  ['userByok', 'blob6'],
+  ['kiloUserId', 'blob7'],
+  ['streamOutcome', 'blob8'],
+  ['organizationId', 'blob9'],
+  ['requestedModel', 'blob10'],
+  ['mode', 'blob11'],
+  ['isStreaming', 'blob12'],
+  ['isAnonymous', 'blob13'],
+  ['toolsAvailable', 'blob14'],
+  ['toolsUsed', 'blob15'],
+] as const;
+
+export const API_METRICS_DOUBLE_FIELDS = [
+  ['ttfbMs', 'double1'],
+  ['completeRequestMs', 'double2'],
+  ['statusCode', 'double3'],
+  ['toolsAvailableCount', 'double4'],
+  ['toolsUsedCount', 'double5'],
+  ['inputTokens', 'double6'],
+  ['outputTokens', 'double7'],
+  ['cacheWriteTokens', 'double8'],
+  ['cacheHitTokens', 'double9'],
+  ['totalTokens', 'double10'],
+] as const;
+
+export type ApiMetricsBlobField = (typeof API_METRICS_BLOB_FIELDS)[number][0];
+export type ApiMetricsDoubleField = (typeof API_METRICS_DOUBLE_FIELDS)[number][0];
+
+export const API_METRICS_BLOB_COLUMNS = toColumnMap(API_METRICS_BLOB_FIELDS);
+export const API_METRICS_DOUBLE_COLUMNS = toColumnMap(API_METRICS_DOUBLE_FIELDS);
+
 const PROVIDER_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const PROVIDER_NAME_MAX_LENGTH = 64;
 

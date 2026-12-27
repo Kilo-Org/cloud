@@ -731,6 +731,33 @@ describe('classifyProfileAdmission', () => {
     });
   });
 
+  it('reports a permanent sibling over a current ready row', () => {
+    const currentReady = profileRow({ model: 'm', status: 'ready' });
+    const permanentSibling = profileRow({
+      model: 'm',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'Six proven runs failed.',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 6,
+    });
+    expect(
+      classifyProfileAdmission([currentReady, permanentSibling], current, e, false)
+    ).toMatchObject({
+      kind: 'report',
+      status: 'failed',
+      failureReason: 'Six proven runs failed.',
+      failure: { kind: 'permanent', failureClass: 'provider_unavailable' },
+    });
+    expect(
+      classifyProfileAdmission([permanentSibling, currentReady], current, e, false)
+    ).toMatchObject({
+      kind: 'report',
+      status: 'failed',
+      failureReason: 'Six proven runs failed.',
+    });
+  });
+
   it('ignores a permanent row from another engine or router when admitting', () => {
     expect(
       classifyProfileAdmission(

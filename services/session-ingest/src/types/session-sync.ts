@@ -14,6 +14,8 @@ import {
   sessionStatusValueSchema,
 } from '@kilocode/session-ingest-contracts';
 
+import { isReservedItemIdRoot } from '../util/compaction';
+
 // Session ingest payload.
 // Intentionally minimal validation: enforce only identity fields needed for compaction.
 // Identity segments concatenate into `item_id` (see getItemIdentity), which is
@@ -32,17 +34,11 @@ const storageKeySegmentSchema = z
 const SESSION_STATUS_TIMESTAMP_MAX_CHARS = 64;
 
 /**
- * Item-type roots that start an item id (`message/<id>`, `part/<messageId>/<id>`,
- * `agent_notification/<id>`). An identity segment equal to one of these roots is refused.
+ * Item-type roots (`message`, `part`, `agent_notification`) are defined once in
+ * `util/compaction.ts`. An identity segment equal to one of these roots is refused.
  */
-const RESERVED_IDENTITY_SEGMENTS: Record<string, true> = {
-  message: true,
-  part: true,
-  agent_notification: true,
-};
-
 function isNotReservedIdentitySegment(segment: string): boolean {
-  return !Object.hasOwn(RESERVED_IDENTITY_SEGMENTS, segment);
+  return !isReservedItemIdRoot(segment);
 }
 
 const identitySegmentSchema = storageKeySegmentSchema.refine(isNotReservedIdentitySegment, {

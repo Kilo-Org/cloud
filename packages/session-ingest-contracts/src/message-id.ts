@@ -13,8 +13,9 @@ export const MESSAGE_ID_PREFIX = `${MESSAGE_ID_STEM}_`;
 export const MESSAGE_ID_TIME_LENGTH = 12;
 export const MESSAGE_ID_RANDOM_LENGTH = 14;
 
-export const MESSAGE_ID_LENGTH =
-  MESSAGE_ID_PREFIX.length + MESSAGE_ID_TIME_LENGTH + MESSAGE_ID_RANDOM_LENGTH;
+export const MESSAGE_ID_BODY_LENGTH = MESSAGE_ID_TIME_LENGTH + MESSAGE_ID_RANDOM_LENGTH;
+
+export const MESSAGE_ID_LENGTH = MESSAGE_ID_PREFIX.length + MESSAGE_ID_BODY_LENGTH;
 
 export const MESSAGE_ID_PATTERN = new RegExp(
   `^${MESSAGE_ID_PREFIX}[0-9a-f]{${MESSAGE_ID_TIME_LENGTH}}[0-9A-Za-z]{${MESSAGE_ID_RANDOM_LENGTH}}$`
@@ -26,6 +27,21 @@ export const MESSAGE_ID_FORMAT_DESCRIPTION =
 
 export function isCanonicalMessageId(value: string): boolean {
   return MESSAGE_ID_PATTERN.test(value);
+}
+
+const LOWERCASE_HEX_PATTERN = /^[0-9a-f]+$/;
+
+export function buildDeterministicMessageId(hexDigest: string): string {
+  if (hexDigest.length < MESSAGE_ID_BODY_LENGTH || !LOWERCASE_HEX_PATTERN.test(hexDigest)) {
+    throw new Error(
+      `buildDeterministicMessageId needs at least ${MESSAGE_ID_BODY_LENGTH} lowercase hex characters`
+    );
+  }
+  const messageId = `${MESSAGE_ID_PREFIX}${hexDigest.slice(0, MESSAGE_ID_BODY_LENGTH)}`;
+  if (!isCanonicalMessageId(messageId)) {
+    throw new Error(`buildDeterministicMessageId produced an invalid message ID: ${messageId}`);
+  }
+  return messageId;
 }
 
 /**

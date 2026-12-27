@@ -35,7 +35,7 @@ import {
   catalogCandidatePrices,
   catalogModelIsBenchmarkEligible,
 } from '../src/platform-models';
-import { OfflineSweepSchema, type OfflineSweep } from '../src/scoreboard/schema';
+import { OfflineSweepResultSchema, type OfflineSweep } from '../src/scoreboard/schema';
 import {
   createScreenBudget,
   createScreenCheckpoint,
@@ -87,7 +87,9 @@ export const ScreenResumeSchema = z.object({
       variants: z.array(
         z.object({
           variant: z.string().nullable(),
-          results: OfflineSweepSchema.shape.pairs.element.shape.results,
+          results: z.array(
+            OfflineSweepResultSchema.extend({ split: z.enum(['train', 'heldOut']) })
+          ),
         })
       ),
     })

@@ -196,6 +196,48 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     expect(isAllowedOidcHttpsUrl('https://example.com:8443')).toBeNull();
   });
 
+  it.each([
+    'https://idp.example.com?',
+    'https://idp.example.com#',
+    'https://idp.example.com?#',
+    'https://idp.example.com/issuer?',
+    'https://idp.example.com/issuer#',
+    'https://idp.example.com/issuer?#',
+  ])('rejects issuer URL with bare query or fragment marker %s', issuer => {
+    expect(isAllowedOidcHttpsUrl(issuer)).toBeNull();
+  });
+
+  it.each([
+    'https://idp.example.com#',
+    'https://idp.example.com?#',
+    'https://idp.example.com/jwks#',
+    'https://idp.example.com/jwks?v=1#',
+    'https://idp.example.com/jwks?v=1?#',
+  ])('rejects jwks_uri with a bare fragment marker %s', jwksUri => {
+    expect(isAllowedOidcJwksUrl(jwksUri)).toBeNull();
+  });
+
+  it('accepts valid issuer and jwks_uri URLs without bare delimiters', () => {
+    expect(isAllowedOidcHttpsUrl('https://idp.example.com')).not.toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://idp.example.com/issuer/')).not.toBeNull();
+    expect(isAllowedOidcJwksUrl('https://idp.example.com/jwks?v=1')).not.toBeNull();
+  });
+
+  it.each(['https://idp.example.com?', 'https://idp.example.com#', 'https://idp.example.com?#'])(
+    'rejects issuer %s before fetching discovery',
+    async issuer => {
+      let calls = 0;
+      const fetcher = (async () => {
+        calls += 1;
+        return Response.json({});
+      }) as typeof fetch;
+      await expect(fetchIssuerJwksWithStatus(issuer, { fetcher })).rejects.toThrow(
+        /public HTTPS URL/
+      );
+      expect(calls).toBe(0);
+    }
+  );
+
   it('fetches discovery + JWKS and caches per issuer', async () => {
     let calls = 0;
     const fetcher = (async (url: string | URL | Request) => {
@@ -241,6 +283,8 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     ['a non-string issuer', 42, /missing issuer/],
     ['another host', 'https://evil.example.com', /does not match/],
     ['another path', 'https://idp.example.com/other', /does not match/],
+    ['a bare query marker', 'https://idp.example.com/tenant?', /does not match/],
+    ['a bare fragment marker', 'https://idp.example.com/tenant#', /does not match/],
     ['another path case', 'https://idp.example.com/TENANT', /does not match/],
     ['another scheme', 'http://idp.example.com/tenant', /does not match/],
   ])('refuses a discovery document with %s before fetching keys', async (_name, issuer, error) => {

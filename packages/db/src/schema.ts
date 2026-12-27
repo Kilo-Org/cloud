@@ -8372,6 +8372,9 @@ export const cliSessions = pgTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_cli_sessions_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Mirror of `IDX_cli_sessions_v2_user_created` for bounded list/top-N
+    // lookups ordered by `created_at`. Built concurrently — `cli_sessions` is large.
+    index('IDX_cli_sessions_user_created').on(table.kilo_user_id, table.created_at).concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]

@@ -247,21 +247,30 @@ export const unifiedSessionsRouter = createTRPCRouter({
     }
 
     const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+    const branchLimit = effectiveLimit + 1;
+    const v1OrderColumn =
+      orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
+    const v2OrderColumn =
+      orderBy === 'updated_at' ? cli_sessions_v2.updated_at : cli_sessions_v2.created_at;
 
     const query = sql`
         SELECT * FROM (
-          SELECT ${v1Columns()}
+          (SELECT ${v1Columns()}
           FROM ${cliSessions}
           WHERE ${joinWithAnd(v1Where)}
+          ORDER BY ${v1OrderColumn} DESC
+          LIMIT ${branchLimit})
 
           UNION ALL
 
-          SELECT ${v2Columns()}
+          (SELECT ${v2Columns()}
           FROM ${cli_sessions_v2}
           WHERE ${joinWithAnd(v2Where)}
+          ORDER BY ${v2OrderColumn} DESC
+          LIMIT ${branchLimit})
         ) unified
         ORDER BY ${orderColumn} DESC
-        LIMIT ${effectiveLimit + 1}`;
+        LIMIT ${branchLimit}`;
 
     const { rows } = await db.execute<UnifiedSession>(query);
 
@@ -371,21 +380,22 @@ export const unifiedSessionsRouter = createTRPCRouter({
         WHERE ${joinWithAnd(v2Where)}`;
 
     const { rows } = await db.execute<UnifiedSession & { total_count: string }>(sql`
-        SELECT *, COUNT(*) OVER() AS total_count FROM (${unionQuery}) unified
-        ORDER BY updated_at DESC
-        LIMIT ${limit}
-        OFFSET ${offset}`);
+        WITH matched AS MATERIALIZED (${unionQuery}),
+        page AS (
+          SELECT * FROM matched
+          ORDER BY updated_at DESC
+          LIMIT ${limit}
+          OFFSET ${offset}
+        )
+        SELECT totals.total_count, page.*
+        FROM (SELECT COUNT(*) AS total_count FROM matched) totals
+        LEFT JOIN page ON true
+        ORDER BY page.updated_at DESC`);
 
-    let total: number;
-    if (rows.length > 0) {
-      total = Number(rows[0].total_count);
-    } else {
-      const countResult = await db.execute<{ count: string }>(sql`
-          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`);
-      total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
-    }
-
-    const results = rows.map(({ total_count: _totalCount, ...session }) => session);
+    const total = rows.length > 0 ? Number(rows[0].total_count) : 0;
+    const results = rows
+      .filter(row => row.session_id !== null)
+      .map(({ total_count: _totalCount, ...session }) => session);
 
     return {
       results,

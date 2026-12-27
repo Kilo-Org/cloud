@@ -1,9 +1,8 @@
-import { storedSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { STS_SESSION_INGEST_USER_DATA_EXPORT_READ } from '@kilocode/sts-contracts';
+import * as UserDataExportContract from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { z } from 'zod';
 import type { Env } from '../env';
 import {
   SESSION_INGEST_LOCAL_ORIGIN,
@@ -24,15 +23,9 @@ const receiver = createInternalServiceReceiver({
   receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_USER_DATA_EXPORT_READ.audience,
   routes: [route],
-  resourcePath: '/internal/user-data-export',
+  resourcePath: UserDataExportContract.USER_DATA_EXPORT_INTERNAL_RESOURCE_PATH,
   resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
   localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
-});
-
-const requestSchema = z.strictObject({
-  sessionId: storedSessionIdSchema,
-  kiloUserId: z.string().min(1).max(256),
-  organizationId: z.uuid().optional(),
 });
 
 const userDataExportApi = new Hono<{ Bindings: Env }>();
@@ -42,7 +35,7 @@ userDataExportApi.get(receiver.metadataPath, c => {
 });
 
 userDataExportApi.post(
-  '/internal/user-data-export/session-transcript',
+  UserDataExportContract.USER_DATA_EXPORT_SESSION_TRANSCRIPT_PATH,
   bodyLimit({ maxSize: 2048 }),
   async c => {
     const ctx = requestContext(c);
@@ -51,7 +44,9 @@ userDataExportApi.post(
     });
     if (refusal) return refusal;
 
-    const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
+    const parsed = UserDataExportContract.userDataExportSessionTranscriptRequestSchema.safeParse(
+      await c.req.json().catch(() => null)
+    );
     if (!parsed.success) {
       return c.json({ error: 'Invalid transcript request' }, 400, { 'cache-control': 'no-store' });
     }
@@ -59,20 +54,16 @@ userDataExportApi.post(
     try {
       const result = await getSessionExportForDataExport(
         c.env,
-        {
-          sessionId: parsed.data.sessionId,
-          kiloUserId: parsed.data.kiloUserId,
-          ...(parsed.data.organizationId === undefined
-            ? {}
-            : { organizationId: parsed.data.organizationId }),
-        },
+        parsed.data,
         requestContext(c),
         c.req.raw.signal
       );
       if (result.status !== 'ok') {
-        return c.json({ error: 'session_transcript_not_found' }, 404, {
-          'cache-control': 'no-store',
-        });
+        return c.json(
+          { error: UserDataExportContract.USER_DATA_EXPORT_SESSION_TRANSCRIPT_NOT_FOUND_ERROR },
+          404,
+          { 'cache-control': 'no-store' }
+        );
       }
       return c.body(result.stream, 200, {
         'content-type': 'application/json; charset=utf-8',

@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Você está vendo Meu uso em {{organization}}.",
       "thisOrganization": "esta organização",
       "viewOrgWide": "Ver uso de toda a organização"
-    }
+    },
+    "topProjects": "Principais projetos",
+    "topUsers": "Principais usuários",
+    "unattributed": "Não atribuído"
   },
   "integrations": {
     "title": "Integrações",
@@ -5430,7 +5433,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Recurso empresarial",
-    "enterpriseOnly": "Provedores e modelos estão disponíveis no plano Enterprise.",
     "readOnly": "Somente proprietários e administradores da organização podem alterar estas configurações.",
     "loadError": "Não foi possível carregar provedores e modelos",
     "tabModels": "Modelos",
@@ -5464,7 +5466,15 @@
       "eu": "União Europeia",
       "au": "Austrália",
       "jp": "Japão"
-    }
+    },
+    "autoRouting": "Roteamento automático",
+    "autoRoutingDescription": "Escolha como o Kilo seleciona modelos para Efficient e Frontier e gerencie roteadores personalizados para esta organização.",
+    "autoRoutingReadOnly": "Somente proprietários, administradores e gerentes de cobrança da organização podem alterar as configurações de roteamento automático. Você pode visualizá-las aqui.",
+    "autoRoutingModeTitle": "Modo de roteamento da plataforma",
+    "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais econômico, ou herde o modo de cada membro.",
+    "customRoutersTitle": "Roteadores personalizados",
+    "customRoutersDescription": "Encaminhe solicitações por um conjunto de modelos que você escolhe, com status de entrada e progresso do benchmark.",
+    "openAutoRouting": "Abrir roteamento automático"
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

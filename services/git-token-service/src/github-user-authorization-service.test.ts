@@ -15,6 +15,8 @@ const database = vi.hoisted(() => ({
   forgeGrantSelects: 0,
   updates: [] as Array<Record<string, unknown>>,
   updateConditions: [] as unknown[],
+  grantUpdates: [] as Array<Record<string, unknown>>,
+  grantUpdateConditions: [] as unknown[],
   updatedRow: undefined as Record<string, unknown> | undefined,
   // Test seam: lets a test store a newer credential generation, so a
   // conditional update matches no row and later reads see the stored row.
@@ -129,8 +131,17 @@ vi.mock('@kilocode/db/client', () => ({
           };
         },
       }),
-      update: () => ({
+      update: (table?: unknown) => ({
         set: (values: Record<string, unknown>) => {
+          if (table === user_github_forge_grants) {
+            database.grantUpdates.push(values);
+            return {
+              where: (condition?: unknown) => {
+                database.grantUpdateConditions.push(condition);
+                return {};
+              },
+            };
+          }
           database.updates.push(values);
           return {
             where: (condition?: unknown) => {
@@ -804,6 +815,25 @@ describe('GitHubUserAuthorizationService disconnect', () => {
 
     expect(fetch).not.toHaveBeenCalled();
     expect(database.deleted).toBe(true);
+  });
+
+  it('queues active grants for retirement when deleting the current authorization', async () => {
+    database.rows = [{ ...makeRow(), revoked_at: new Date().toISOString() }];
+    database.grantUpdates = [];
+    database.grantUpdateConditions = [];
+    vi.stubGlobal('fetch', vi.fn());
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(database.deleted).toBe(true);
+    expect(database.grantUpdates).toEqual([{ next_retire_attempt_at: expect.anything() }]);
+    const condition = new PgDialect().sqlToQuery(database.grantUpdateConditions[0] as never);
+    expect(condition.sql).toContain(
+      `"user_github_forge_grants"."next_retire_attempt_at" = 'infinity'::timestamptz`
+    );
   });
 
   it('treats remote 404 as revoked and deletes the current credential generation', async () => {
@@ -2097,6 +2127,25 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
       revocation_reason: 'github_token_rejected',
     });
     expect(typeof database.updates[0].revoked_at).toBe('string');
+  });
+
+  it('queues active grants for retirement when revoking the current generation', async () => {
+    database.grantUpdates = [];
+    database.grantUpdateConditions = [];
+    database.updatedRow = { ...makeRow(), revoked_at: new Date().toISOString() };
+    vi.stubGlobal('fetch', vi.fn());
+
+    await makeService().getUserAccessToken('user_1', {
+      op: 'reportRejected',
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(database.grantUpdates).toEqual([{ next_retire_attempt_at: expect.anything() }]);
+    const condition = new PgDialect().sqlToQuery(database.grantUpdateConditions[0] as never);
+    expect(condition.sql).toContain(
+      `"user_github_forge_grants"."next_retire_attempt_at" = 'infinity'::timestamptz`
+    );
   });
 
   it('returns the current credential when reportRejected carries a stale id or version', async () => {

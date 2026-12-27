@@ -381,8 +381,7 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `DATA_EXPORT_POSTGRES_URL` - Connection string for the separate, read-only data export database, loaded out of band and read by `apps/web/src/lib/data-export/db.ts`. Optional: when unset, data export reads are disabled and the application still starts. `[SECRET]`
 - `FACTORY_DATABASE_URL` - Optional pooled TLS connection to the dedicated `factory` PostgreSQL database as `factory_app`. Production Web STS only, no shared DB fallback. See the [KFactory operator runbook](docs/kfactory-operations.md). `[SECRET]`
 - `FACTORY_MIGRATION_DATABASE_URL` - Direct owner connection to the dedicated `factory` database for migrations only. Operator shell only, never deployed. `[SECRET]`
-- `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for KFactory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token.
-- `FACTORY_ENABLED` - Off by default. `true` allows browser and owner-scoped personal API access to KFactory only for active platform admins with **KFactory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
+- `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for KFactory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token. KFactory access is gated by the admin **KFactory access** permission (`can_access_factory`) on confirmed Production deployments or local development outside Vercel with a non-production `NODE_ENV`.
 - `DATA_EXPORT_DATABASE_CA` - Optional CA certificate content (PEM) for the data export database, for when it does not share the primary's CA. Falls back to `DATABASE_CA`; remote connections require TLS either way. [SERVER]
 
 ### Redis & Queue
@@ -883,6 +882,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `ENV_SYNC_VERCEL_OIDC_POLICY_ID` | `github:repo` | — | `pol_313e47d0-dd41-4b77-8cf1-aa1c8413adca` | Production write Vercel OIDC policy ID used by deploy-production.yml sync-vercel-env job. |
 | `EVENT_SERVICE_URL` | `eas:shared` | — | `wss://events.kiloapps.io` | Event service WebSocket URL for the mobile app. |
 | `EXPO_PUBLIC_SENTRY_ENVIRONMENT` | `eas:shared-prod` | — | `production` | Sentry environment label for production mobile builds. |
+| `FACTORY_BLOB_STORE_ID` | `vercel:kilocode-app` | — | `store_h6UeJnixiYrL6zC` | Dedicated Private Vercel Blob store for KFactory on kilocode-app Production. |
 | `FLY_APP_NAME` | `worker:kiloclaw` | — | `kiloclaw-machines` | Cloudflare Worker Wrangler non-secret variable `FLY_APP_NAME`. |
 | `FLY_IMAGE_TAG` | `worker:kiloclaw` | — | `latest` | Cloudflare Worker Wrangler non-secret variable `FLY_IMAGE_TAG`. |
 | `FLY_ORG_SLUG` | `worker:kiloclaw` | — | `kilo-679` | Cloudflare Worker Wrangler non-secret variable `FLY_ORG_SLUG`. |
@@ -962,6 +962,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_CHAT_URL` | `eas:shared` | — | `https://chat.kiloapps.io` | Kilo Chat URL for the mobile app. |
 | `KILO_CLI_API_URL` | `worker:auto-routing-benchmark` | — | `https://api.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_CLI_API_URL`. |
 | `KILO_MCP_ORG_PENDING_INTERACTIONS` | `worker:kilo-mcp` | — | `on` | Enable Kilo MCP support for organization pending-interactions scope after UTS issuer rollout. |
+| `KILO_MOBILE_SKIP_NATIVE_ASSETS` | `github:repo` | — | `1` | Skip llama.rn and react-native-enriched-markdown native asset downloads in Linux mobile check jobs ('0' disables). |
 | `KILO_OPENROUTER_BASE` | `worker:cloud-agent-next-dev` | — | `http://localhost:3000/api` | Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`. |
 | `KILO_SESSION_INGEST_URL` | `worker:cloud-agent-next-dev` | — | `http://localhost:8821` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |

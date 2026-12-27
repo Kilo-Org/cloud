@@ -8,6 +8,9 @@ export type LegacyOrganizationSsoContext = {
   legacyInteractive?: boolean;
   legacyOrganizationId?: string;
   legacySsoOrganizationId?: string;
+  interactiveGrant?: boolean;
+  ssoAuthenticated?: boolean;
+  grantSsoOrganizationId?: string;
 };
 
 /**
@@ -23,8 +26,9 @@ export async function checkLegacyOrganizationSso(
     organizationId: string | null | undefined;
   }
 ): Promise<LegacyOrganizationSsoOutcome> {
+  const interactiveGrant = params.interactiveGrant === true;
   if (
-    params.legacyInteractive !== true ||
+    (params.legacyInteractive !== true && !interactiveGrant) ||
     params.organizationId === null ||
     params.organizationId === undefined
   ) {
@@ -34,18 +38,29 @@ export async function checkLegacyOrganizationSso(
     console.error({ event: 'legacy_organization_sso_check_failed', errorClass: 'MissingBinding' });
     return 'unavailable';
   }
+  const amr = interactiveGrant
+    ? params.ssoAuthenticated === true
+      ? ['sso']
+      : undefined
+    : params.legacySsoOrganizationId !== undefined
+      ? ['sso']
+      : undefined;
+  const ssoOrganizationId = interactiveGrant
+    ? params.ssoAuthenticated === true
+      ? params.grantSsoOrganizationId
+      : undefined
+    : params.legacySsoOrganizationId;
   try {
     const admitted = await admitsInteractiveOrganizationCredential(
       getWorkerDb(params.connectionString, { statement_timeout: 2_000 }),
       {
         organizationId: params.organizationId,
-        amr: params.legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
-        ...(params.legacyOrganizationId !== undefined && {
-          tokenOrganizationId: params.legacyOrganizationId,
-        }),
-        ...(params.legacySsoOrganizationId !== undefined && {
-          ssoOrganizationId: params.legacySsoOrganizationId,
-        }),
+        amr,
+        ...(!interactiveGrant &&
+          params.legacyOrganizationId !== undefined && {
+            tokenOrganizationId: params.legacyOrganizationId,
+          }),
+        ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
       }
     );
     return admitted ? 'admitted' : 'sso_required';

@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Itti fayyadama koo {{organization}} keessatti argaa jirta.",
       "thisOrganization": "dhaabbata kana",
       "viewOrgWide": "Itti fayyadama dhaabbata guutuu ilaali"
-    }
+    },
+    "topProjects": "Pirojektoota olaanoo",
+    "topUsers": "Fayyadamtoota olaanoo",
+    "unattributed": "Kan hin ramadamne"
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Amala dhaabbata guddaa",
-    "enterpriseOnly": "Dhiyeessitoonni fi moodeloonni karoora Enterprise irratti ni argamu.",
     "readOnly": "Abbootii fi bulchitoonni dhaabbataa qofti qindaa'ina kana jijjiiruu danda'u.",
     "loadError": "Dhiyeessitoonni fi moodeloonni fe'uu hin dandeenye",
     "tabModels": "Moodeloota",
@@ -5276,7 +5278,15 @@
       "eu": "Gamtaa Awurooppaa",
       "au": "Awustraaliyaa",
       "jp": "Jaappaan"
-    }
+    },
+    "autoRouting": "Kallattii ofumaa",
+    "autoRoutingDescription": "Kilo moodeloota Efficient fi Frontier akkamitti akka filatu filadhu, akkasumas kallattiiwwan addaa dhaabbata kanaaf bulchi.",
+    "autoRoutingReadOnly": "Abbootii, bulchitoota fi bulchitoota kaffaltii dhaabbataa qofti qindaa'ina kallattii ofumaa jijjiiruu danda'u. Asitti ilaaluu dandeessa.",
+    "autoRoutingModeTitle": "Haala kallattii piilaatfoormii",
+    "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
+    "customRoutersTitle": "Kallattiiwwan addaa",
+    "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
+    "openAutoRouting": "Kallattii ofumaa bani"
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

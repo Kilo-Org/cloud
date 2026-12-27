@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
+  MESSAGE_ITEM_ID_RANGE,
   type kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
   type Kilo2Message,
@@ -37,6 +38,25 @@ export type Kilo2MessagesPage = {
 
 type Input = Parameters<typeof readSessionMessagesPage>[0];
 
+// Keep malformed payloads a read failure instead of silently dropping the row
+// the partial index excludes. Pin the malformed-message index so the broader
+// message/turn-digest index cannot displace it.
+export function assertValidMessagePayloads(storage: DurableObjectStorage, sessionId: string) {
+  const [malformed] = [
+    ...storage.sql.exec<{ id: number }>(
+      `SELECT "events"."id" FROM "events" INDEXED BY idx_events_malformed_messages
+       WHERE "events"."session_id" = ?
+         AND "events"."stream_event_type" = 'kilocode'
+         AND "events"."entity_id" >= '${MESSAGE_ITEM_ID_RANGE.start}'
+         AND "events"."entity_id" < '${MESSAGE_ITEM_ID_RANGE.end}'
+         AND json_valid("events"."payload") = 0
+       LIMIT 1`,
+      sessionId
+    ),
+  ];
+  if (malformed !== undefined) throw new Error('malformed JSON');
+}
+
 export function readConversationSource(input: Pick<Input, 'queries' | 'kiloSessionId'>) {
   const row = input.queries.findByEntityId(`conversation-source/${input.kiloSessionId}`);
   if (row === null) return undefined;
@@ -56,22 +76,7 @@ export function readKilo2MessagesPage(
   const cursor = resolveHistoryCursor(input.cursor, ownership);
   if (source.session.id !== kiloSessionId)
     throw new Error('Conversation source belongs to another session');
-  // Keep malformed payloads a read failure instead of silently dropping the row
-  // the partial index excludes. Pin the malformed-message index so the broader
-  // message/turn-digest index cannot displace it.
-  const [malformed] = [
-    ...storage.sql.exec<{ id: number }>(
-      `SELECT "events"."id" FROM "events" INDEXED BY idx_events_malformed_messages
-       WHERE "events"."session_id" = ?
-         AND "events"."stream_event_type" = 'kilocode'
-         AND "events"."entity_id" >= 'message/'
-         AND "events"."entity_id" < 'message0'
-         AND json_valid("events"."payload") = 0
-       LIMIT 1`,
-      sessionId
-    ),
-  ];
-  if (malformed !== undefined) throw new Error('malformed JSON');
+  assertValidMessagePayloads(storage, sessionId);
   const createdAt = sql<number>`json_extract(${events.payload}, '$.properties.message.time.created')`;
   const messageId = sql<string>`json_extract(${events.payload}, '$.properties.message.id')`;
   // Keep the read on the message entity range, as the v1 history reader does, and
@@ -79,8 +84,8 @@ export function readKilo2MessagesPage(
   const scope = and(
     eq(events.session_id, sessionId),
     sql`${events.stream_event_type} = 'kilocode'`,
-    sql`${events.entity_id} >= 'message/'`,
-    sql`${events.entity_id} < 'message0'`,
+    sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+    sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
     sql`json_valid(${events.payload})`,
     sql`json_extract(${events.payload}, '$.event') = 'conversation.message.updated'`,
     eq(sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`, kiloSessionId)

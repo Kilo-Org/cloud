@@ -9,7 +9,6 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
-import type { MiddlewareHandler } from 'hono';
 import type { ConnectTicketResponse } from '@kilocode/event-service';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -47,7 +46,11 @@ import {
   verifyConnectionTicket,
 } from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
-import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
+import {
+  type ConnectionTicketConsumeResponse,
+  type ConnectionTicketDO,
+  type TicketMintRequest,
+} from './do/connection-ticket-do';
 import {
   checkUtsSessionRevocation,
   eventServiceFeedEnv,
@@ -200,7 +203,7 @@ app.use(
 );
 
 // ── Structured logging context ──────────────────────────────────────────
-app.use('*', useWorkersLogger('event-service') as unknown as MiddlewareHandler);
+app.use('*', useWorkersLogger('event-service'));
 // Enable debug logs for the request only in local dev (WORKER_ENV === 'development').
 app.use('*', async (c, next) => {
   configureDevLogging(c.env);
@@ -372,13 +375,7 @@ async function mintConnectionTicket(
 }
 
 type ConnectionTicketConsume =
-  | {
-      kind: 'ok';
-      userId: string;
-      deviceSessionId?: string;
-      mintedAt: number;
-      utsSession?: UtsSession;
-    }
+  | ({ kind: 'ok' } & ConnectionTicketConsumeResponse & { mintedAt: number })
   | { kind: 'invalid' }
   | { kind: 'secret_unavailable' }
   | { kind: 'unavailable'; reason: DurableObjectFailureReason };

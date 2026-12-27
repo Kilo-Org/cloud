@@ -1,4 +1,8 @@
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import {
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
+} from '@kilocode/uts-contracts';
 import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -105,6 +109,7 @@ import {
 import {
   ANONYMIZED_DELETED_USER_ID,
   createSoftDeletedBlockedReason,
+  createSoftDeletedEmail,
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import {
@@ -179,6 +184,8 @@ import {
   kiloclaw_access_codes,
   user_feedback,
   cloud_agent_feedback,
+  app_reported_messages,
+  cliSessions,
   security_advisor_scans,
   kilo_pass_scheduled_changes,
   security_analysis_owner_state,
@@ -212,6 +219,7 @@ import {
   github_branch_pull_requests,
   github_signing_key_cleanups,
   user_github_app_tokens,
+  user_github_forge_grants,
   github_install_states,
   github_connection_attempts,
   github_app_installations,
@@ -2373,6 +2381,7 @@ function normalizedEmailCondition(address: SQLWrapper, targets: readonly string[
  * - App Store account token and retained Kilo Pass store purchase/event token fields
  * - user_feedback (deleted, including feedback text and context JSON)
  * - cloud_agent_feedback (deleted, including feedback text and recent messages)
+ * - app_reported_messages (deleted, including message and signature JSON)
  * - user_data_exports and their multipart/outbox state (external object keys
  *   are copied to durable deletion tombstones for Worker cleanup)
  * - Stripe early-fraud-warning/dispute retained user links (FK nulled)
@@ -2474,7 +2483,7 @@ export async function anonymizeCloudUserData(
     );
 
   const originalEmail = user.google_user_email;
-  const deletedEmail = `deleted+${userId}@deleted.invalid`;
+  const deletedEmail = createSoftDeletedEmail(userId);
   const originalAppStoreAccountToken = user.app_store_account_token;
 
   // ── Precondition checks (inside tx to avoid TOCTOU races) ──────────
@@ -2638,7 +2647,7 @@ export async function anonymizeCloudUserData(
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
-    SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),
+    SELECT COALESCE(r2_object_key, ${USER_DATA_EXPORT_OBJECT_KEY_PREFIX}::text || id::text || '/'::text || ${USER_DATA_EXPORT_ARCHIVE_FILENAME}::text),
       multipart_upload_id,
       CASE
         WHEN lease_expires_at > now() THEN lease_expires_at
@@ -3081,6 +3090,21 @@ export async function anonymizeCloudUserData(
         .onConflictDoNothing();
     }
   }
+  await tx
+    .update(user_github_forge_grants)
+    .set({ next_retire_attempt_at: sql`now()` })
+    .where(
+      and(
+        inArray(
+          user_github_forge_grants.authorization_id,
+          tx
+            .select({ id: user_github_app_tokens.id })
+            .from(user_github_app_tokens)
+            .where(eq(user_github_app_tokens.kilo_user_id, userId))
+        ),
+        eq(user_github_forge_grants.next_retire_attempt_at, sql`'infinity'::timestamptz`)
+      )
+    );
   await tx.delete(user_github_app_tokens).where(eq(user_github_app_tokens.kilo_user_id, userId));
   await tx.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, userId));
   // Only the connections this person owns: the organization's shared-services
@@ -3575,7 +3599,7 @@ export async function anonymizeCloudUserData(
 
   await tx
     .update(model_eval_ingestions)
-    .set({ promoted_by_email: `deleted+${userId}@deleted.invalid` })
+    .set({ promoted_by_email: deletedEmail })
     .where(sql`lower(${model_eval_ingestions.promoted_by_email}) = lower(${originalEmail})`);
 
   // Credit campaigns: strip the creator-admin reference. The campaigns
@@ -3652,6 +3676,20 @@ export async function anonymizeCloudUserData(
   // ── 4. Delete owned content and nullify FK references ───────────────
   await tx.delete(user_feedback).where(eq(user_feedback.kilo_user_id, userId));
   await tx.delete(cloud_agent_feedback).where(eq(cloud_agent_feedback.kilo_user_id, userId));
+  await tx
+    .delete(app_reported_messages)
+    .where(
+      or(
+        eq(app_reported_messages.kilo_user_id, userId),
+        inArray(
+          app_reported_messages.cli_session_id,
+          tx
+            .select({ session_id: cliSessions.session_id })
+            .from(cliSessions)
+            .where(eq(cliSessions.kilo_user_id, userId))
+        )
+      )
+    );
   await tx
     .update(stripe_early_fraud_warning_cases)
     .set({ kilo_user_id: null })

@@ -99,6 +99,7 @@ describe('baseline query builders', () => {
     const row = await queryErrorRateBaseline('anthropic/claude-sonnet-4.5', makeAeEnv());
 
     expect(row).toBeNull();
+    expect(lastSqlBody).toContain('FROM o11y_api_metrics');
     expect(lastSqlBody).toContain("'anthropic/claude-sonnet-4.5'");
     fetchSpy.mockRestore();
   });
@@ -110,6 +111,7 @@ describe('baseline query builders', () => {
     const row = await queryTtfbBaseline('openai/gpt-4o-mini', makeAeEnv());
 
     expect(row.p50_ttfb_3d).toBe(100);
+    expect(lastSqlBody).toContain('FROM o11y_api_metrics');
     expect(lastSqlBody).toContain("'openai/gpt-4o-mini'");
     fetchSpy.mockRestore();
   });
@@ -178,6 +180,7 @@ describe('model-filtered alert queries', () => {
     const rows = await queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4', 'gpt-4o', 'gpt-4']);
 
     expect(rows).toEqual([]);
+    expect(lastSqlBody).toContain('FROM o11y_api_metrics');
     expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
     expect(lastSqlBody.match(/blob2 IN/g)).toHaveLength(1);
     fetchSpy.mockRestore();
@@ -236,6 +239,7 @@ describe('model-filtered alert queries', () => {
     );
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(lastSqlBody).toContain('FROM o11y_api_metrics');
     expect(lastSqlBody).toContain("(blob2 = 'gpt-4' AND double1 > 2000)");
     expect(lastSqlBody).toContain("(blob2 = 'gpt-4o' AND double1 > 1000)");
     expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");

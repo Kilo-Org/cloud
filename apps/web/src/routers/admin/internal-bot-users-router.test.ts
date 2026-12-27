@@ -54,6 +54,7 @@ const mockBlockUser = jest.fn<(params: unknown) => Promise<boolean>>(async () =>
   callOrder.push('blockUser');
   return true;
 });
+const mockEvictBotInferenceTokens = jest.fn<(filter: unknown) => void>();
 const mockScheduleRealtimeClose = jest.fn<(params: unknown) => Promise<void>>(async () => {
   callOrder.push('realtimeClose');
 });
@@ -131,6 +132,11 @@ const mockTx = {
 
 jest.doMock('@/lib/user/block', () => ({
   blockUser: mockBlockUser,
+}));
+
+jest.doMock('@/lib/bot/inference-token-cache', () => ({
+  ...jest.requireActual<object>('@/lib/bot/inference-token-cache'),
+  evictBotInferenceTokens: mockEvictBotInferenceTokens,
 }));
 
 jest.doMock('@/lib/user/session-revocation', () => ({
@@ -293,11 +299,13 @@ afterEach(() => {
 });
 
 describe('admin internal bot users: provisionCiBots', () => {
-  it('provisions all ten per-job bots in the fixed Kilo organization', async () => {
+  const botCount = Object.keys(GATEWAY_CI_BOTS).length;
+
+  it('provisions all per-job bots in the fixed Kilo organization', async () => {
     const result = await provisionCiBots({ input: {} });
 
     expect(result.organizationId).toBe(KILO_CI_BOT_PAYER_ORGANIZATION_ID);
-    expect(result.bots).toHaveLength(10);
+    expect(result.bots).toHaveLength(botCount);
     expect(result.bots.map(bot => bot.accountId)).toEqual(
       Object.values(GATEWAY_CI_BOTS).map(bot => bot.accountId)
     );
@@ -312,14 +320,19 @@ describe('admin internal bot users: provisionCiBots', () => {
     );
     expect(result.bots.find(bot => bot.bot === 'ci-kilo-bench-eval')?.dailyLimitUsd).toBe(100);
     expect(result.bots.find(bot => bot.bot === 'ci-kilocode-docs-sync')?.dailyLimitUsd).toBe(20);
-    expect(ensureInternal).toHaveBeenCalledTimes(10);
+    expect(ensureInternal).toHaveBeenCalledTimes(botCount);
     expect(ensureInternal).toHaveBeenCalledWith(
       expect.objectContaining({
         slug: 'ci-kilocode-landing-review',
         organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
       })
     );
-    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(10);
+    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(botCount);
+    expect(insertLimitIfAbsent).toHaveBeenCalledWith(
+      KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      'bot-internal-ci-bouncer-review',
+      10
+    );
     expect(insertLimitIfAbsent).toHaveBeenCalledWith(
       KILO_CI_BOT_PAYER_ORGANIZATION_ID,
       'bot-internal-ci-kilocode-publish-version',
@@ -330,7 +343,7 @@ describe('admin internal bot users: provisionCiBots', () => {
       audience: 'uts',
       scope: UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
     });
-    expect(globalThis.fetch).toHaveBeenCalledTimes(10);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(botCount);
     const [url, init] = jest.mocked(globalThis.fetch).mock.calls[0];
     expect(String(url)).toBe('https://uts.kiloapps.io/internal/internal-bot-account');
     expect(init?.body).toBe(JSON.stringify({ bot: 'ci-kilocode-docs-sync' }));
@@ -366,8 +379,8 @@ describe('admin internal bot users: provisionCiBots', () => {
     expect(overwritten.bots.find(bot => bot.bot === 'ci-kilo-bench-smoke')?.limit).toBe('applied');
     expect(
       overwritten.bots.filter(bot => bot.bot !== 'ci-kilo-bench-smoke' && bot.limit === 'kept')
-    ).toHaveLength(9);
-    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(19);
+    ).toHaveLength(botCount - 1);
+    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(2 * botCount - 1);
   });
 
   it('fails closed before any write when the Kilo organization requires seats', async () => {
@@ -403,18 +416,18 @@ describe('admin internal bot users: provisionCiBots', () => {
     const result = await provisionCiBots({ input: {} });
     const failed = result.bots.find(bot => bot.bot === 'ci-handbook-kilo-review');
     expect(failed).toMatchObject({ cloud: 'error', uts: 'skipped', error: 'Bot user is blocked' });
-    expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
+    expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(botCount - 1);
     expect(setAuditOutcome).toHaveBeenCalledWith({
       outcome: 'failure',
       errorCode: 'batch_incomplete',
     });
     expect(auditMetadata).toHaveBeenCalledWith(
       expect.objectContaining({
-        cloudOk: 9,
+        cloudOk: botCount - 1,
         cloudFailed: 1,
-        limitOk: 9,
+        limitOk: botCount - 1,
         limitFailed: 0,
-        utsOk: 9,
+        utsOk: botCount - 1,
         utsFailed: 0,
       })
     );
@@ -431,25 +444,25 @@ describe('admin internal bot users: provisionCiBots', () => {
           );
     });
     const result = await provisionCiBots({ input: {} });
-    expect(result.bots).toHaveLength(10);
+    expect(result.bots).toHaveLength(botCount);
     expect(result.bots.find(bot => bot.bot === 'ci-kilo-bench-frontier')).toMatchObject({
       cloud: 'created',
       limit: 'applied',
       uts: 'error',
       error: 'CI bot account is unusable in UTS',
     });
-    expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
+    expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(botCount - 1);
     expect(setAuditOutcome).toHaveBeenCalledWith({
       outcome: 'failure',
       errorCode: 'batch_incomplete',
     });
     expect(auditMetadata).toHaveBeenCalledWith(
       expect.objectContaining({
-        cloudOk: 10,
+        cloudOk: botCount,
         cloudFailed: 0,
-        limitOk: 10,
+        limitOk: botCount,
         limitFailed: 0,
-        utsOk: 9,
+        utsOk: botCount - 1,
         utsFailed: 1,
       })
     );
@@ -460,11 +473,11 @@ describe('admin internal bot users: provisionCiBots', () => {
     expect(setAuditOutcome).not.toHaveBeenCalled();
     expect(auditMetadata).toHaveBeenCalledWith(
       expect.objectContaining({
-        cloudOk: 10,
+        cloudOk: botCount,
         cloudFailed: 0,
-        limitOk: 10,
+        limitOk: botCount,
         limitFailed: 0,
-        utsOk: 10,
+        utsOk: botCount,
         utsFailed: 0,
       })
     );
@@ -733,6 +746,9 @@ describe('admin internal bot users: remove', () => {
     expect(mockTxUpdateTables).toEqual([cli_sessions_v2, shared_cloud_agent_sessions]);
     expect(mockTxShareUpdateSet).toHaveBeenCalledWith({ public_id: null });
     expect(mockTxShareUpdateWhere).toHaveBeenCalledTimes(2);
+    expect(mockEvictBotInferenceTokens).toHaveBeenCalledWith({
+      subject: 'bot-internal-kwf-security-janitors',
+    });
     expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
       kiloUserId: 'bot-internal-kwf-security-janitors',
     });

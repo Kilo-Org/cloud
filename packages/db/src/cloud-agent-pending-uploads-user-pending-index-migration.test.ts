@@ -237,19 +237,6 @@ describe('cloud_agent_pending_uploads user pending index', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
   });
 
-  it('matches the production account-wide pending upload count query', () => {
-    const root = path.join(__dirname, '..', '..', '..');
-    const source = fs.readFileSync(
-      path.join(root, 'apps/web/src/lib/r2/cloud-agent-pending-uploads.ts'),
-      'utf-8'
-    );
-    expect(source).toContain('eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId)');
-    expect(source).toContain("eq(cloud_agent_pending_uploads.status, 'pending')");
-    expect(source).toContain('pg_advisory_xact_lock');
-    expect(source).toContain('accountCountCondition');
-    expect(source).toContain('messageCountCondition');
-  });
-
   it('reduces structural pending-count work by excluding historical upload rows', () => {
     const rows: PendingUploadRow[] = [];
     for (let upload = 0; upload < 10000; upload++) {

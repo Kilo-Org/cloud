@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { CRITICAL_FLOWS, FLOW_IDS, flowForRoute, TIER_WEIGHTS } from './flows';
 import {
+  CONSECUTIVE_BELOW_TO_RESOLVE,
   computeSignalFingerprint,
   EpisodeStateSchema,
+  MAX_CYCLE_TIMESTAMPS,
+  MAX_DEPLOYMENT_ID_CHARS,
+  MAX_EVIDENCE_ROUTE_CHARS,
+  MAX_MECHANISM_CHARS,
   MAX_MUTE_MS,
+  MAX_SAMPLE_ROUTES,
   SignalEpisodeWebhookPayloadSchema,
+  SignalEvidenceSchema,
   SIGNAL_FINGERPRINT_PATTERN,
 } from './signal';
 
@@ -102,6 +109,82 @@ describe('EpisodeStateSchema', () => {
     for (const state of states) {
       expect(EpisodeStateSchema.safeParse(state).success, state.state).toBe(true);
     }
+  });
+
+  it('bounds consecutiveBelowCount below the resolve threshold', () => {
+    expect(CONSECUTIVE_BELOW_TO_RESOLVE).toBe(3);
+    for (const state of ['resolving', 'chronic'] as const) {
+      expect(
+        EpisodeStateSchema.safeParse({
+          state,
+          openedAtMs: 1,
+          consecutiveBelowCount: CONSECUTIVE_BELOW_TO_RESOLVE - 1,
+          cycleTimestampsMs: [],
+        }).success
+      ).toBe(true);
+      expect(
+        EpisodeStateSchema.safeParse({
+          state,
+          openedAtMs: 1,
+          consecutiveBelowCount: CONSECUTIVE_BELOW_TO_RESOLVE,
+          cycleTimestampsMs: [],
+        }).success
+      ).toBe(false);
+    }
+    expect(
+      EpisodeStateSchema.safeParse({
+        state: 'muted',
+        mutedAtMs: 0,
+        untilMs: 1,
+        reason: 'known',
+        openedAtMs: 1,
+        activeState: 'chronic',
+        consecutiveBelowCount: CONSECUTIVE_BELOW_TO_RESOLVE,
+        cycleTimestampsMs: [],
+      }).success
+    ).toBe(false);
+    expect(
+      EpisodeStateSchema.safeParse({
+        state: 'closed',
+        consecutiveBelowCount: 0,
+        cycleTimestampsMs: Array.from({ length: MAX_CYCLE_TIMESTAMPS + 1 }, () => 1),
+      }).success
+    ).toBe(false);
+  });
+
+  it('uses shared schema caps for evidence and mechanism limits', () => {
+    expect(MAX_MECHANISM_CHARS).toBe(200);
+    expect(MAX_EVIDENCE_ROUTE_CHARS).toBe(512);
+    expect(MAX_DEPLOYMENT_ID_CHARS).toBe(128);
+    expect(MAX_SAMPLE_ROUTES).toBe(5);
+    expect(MAX_CYCLE_TIMESTAMPS).toBe(64);
+    expect(
+      SignalEvidenceSchema.safeParse({
+        distinctActors: 1,
+        okCount: 0,
+        failCount: 1,
+        windowMinutes: 1,
+        route: '/'.padEnd(MAX_EVIDENCE_ROUTE_CHARS + 1, 'r'),
+      }).success
+    ).toBe(false);
+    expect(
+      SignalEvidenceSchema.safeParse({
+        distinctActors: 1,
+        okCount: 0,
+        failCount: 1,
+        windowMinutes: 1,
+        deploymentId: 'd'.repeat(MAX_DEPLOYMENT_ID_CHARS + 1),
+      }).success
+    ).toBe(false);
+    expect(
+      SignalEvidenceSchema.safeParse({
+        distinctActors: 1,
+        okCount: 0,
+        failCount: 1,
+        windowMinutes: 1,
+        sampleRoutes: Array.from({ length: MAX_SAMPLE_ROUTES + 1 }, () => '/ok'),
+      }).success
+    ).toBe(false);
   });
 
   it('rejects a mute longer than 30 days and a mute ending before it starts', () => {

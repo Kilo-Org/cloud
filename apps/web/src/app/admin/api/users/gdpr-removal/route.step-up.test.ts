@@ -130,7 +130,9 @@ describe('POST /admin/api/users/gdpr-removal operation proof', () => {
 
     const target = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, target.id);
-    mockedEnqueue.mockResolvedValue([{ status: 'enqueued', requestId: 'request-1' }]);
+    mockedEnqueue.mockResolvedValue([
+      { status: 'enqueued', requestId: 'request-1', userId: target.id },
+    ]);
 
     const response = await POST(removal(target.id));
 

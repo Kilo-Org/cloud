@@ -2,6 +2,10 @@ import 'server-only';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  organizationRootIdSql,
+  resolveOrganizationRootId,
+} from '@kilocode/db/organization-entitlement';
+import {
   github_review_repository_assignments,
   organizations,
   platform_integrations,
@@ -58,7 +62,7 @@ export async function getGitHubReviewOrganizationFamily(
     .limit(1);
   if (!holder || holder.deleted_at !== null) return null;
 
-  const rootOrganizationId = holder.parent_organization_id ?? holder.id;
+  const rootOrganizationId = resolveOrganizationRootId(holder);
   if (rootOrganizationId !== holder.id) {
     const [root] = await client
       .select({ id: organizations.id })
@@ -197,7 +201,10 @@ function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId
         OR EXISTS (
           SELECT 1
           FROM organizations root
-          WHERE root.id = COALESCE(holder.parent_organization_id, holder.id)
+          WHERE root.id = ${organizationRootIdSql(
+            sql`holder.parent_organization_id`,
+            sql`holder.id`
+          )}
             AND root.deleted_at IS NULL
             AND (
               ${organizationId} = root.id

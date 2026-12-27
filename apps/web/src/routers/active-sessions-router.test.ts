@@ -725,6 +725,65 @@ describe('active-sessions-router', () => {
       expect(claims.relayGrant).toEqual(grant);
     });
 
+    it('signs interactive UTS grant SSO proof as sibling claims beside the strict relay claim', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const now = Math.floor(Date.now() / 1000);
+      const grant = { sid: randomUUID(), issuedAt: now - 1, expiresAt: now + 120 };
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          ticket: 'opaque-ticket',
+          expiresAt: now + 30,
+          scope: 'account',
+          sid: grant.sid,
+        })
+      );
+      const caller = activeSessionsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsGrant: grant,
+        utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_match' },
+      });
+
+      await expect(caller.createWebTicket()).resolves.toMatchObject({ token: 'opaque-ticket' });
+      const claims = jwt.verify(authorizationToken(fetchSpy), getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+      });
+      if (typeof claims === 'string') throw new Error('Expected JWT claims');
+      expect(claims).toMatchObject({
+        relayGrant: grant,
+        relayGrantSsoAuthenticated: true,
+        relayGrantSsoOrganizationId: 'org_workos_match',
+      });
+    });
+
+    it('omits interactive UTS grant SSO sibling claims without SSO proof', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const now = Math.floor(Date.now() / 1000);
+      const grant = { sid: randomUUID(), issuedAt: now - 1, expiresAt: now + 120 };
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          ticket: 'opaque-ticket',
+          expiresAt: now + 30,
+          scope: 'account',
+          sid: grant.sid,
+        })
+      );
+      const caller = activeSessionsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsGrant: grant,
+        utsInteractiveSso: { amr: ['pwd'], ssoOrganizationId: 'org_workos_other' },
+      });
+
+      await expect(caller.createWebTicket()).resolves.toMatchObject({ token: 'opaque-ticket' });
+      const claims = jwt.verify(authorizationToken(fetchSpy), getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+      });
+      if (typeof claims === 'string') throw new Error('Expected JWT claims');
+      expect(claims).not.toHaveProperty('relayGrantSsoAuthenticated');
+      expect(claims).not.toHaveProperty('relayGrantSsoOrganizationId');
+    });
+
     it('throws SERVICE_UNAVAILABLE when fetch itself fails (network error)', async () => {
       jest.spyOn(global, 'fetch').mockRejectedValue(new Error('socket hang up'));
 

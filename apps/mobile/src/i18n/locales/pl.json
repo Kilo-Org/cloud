@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Widzisz swoje użycie w {{organization}}.",
       "thisOrganization": "tej organizacji",
       "viewOrgWide": "Wyświetl użycie całej organizacji"
-    }
+    },
+    "topProjects": "Najczęściej używane projekty",
+    "topUsers": "Najaktywniejsi użytkownicy",
+    "unattributed": "Nieprzypisane"
   },
   "integrations": {
     "title": "Integracje",
@@ -5430,7 +5433,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funkcja dla przedsiębiorstw",
-    "enterpriseOnly": "Dostawcy i modele to funkcja dostępna w planie Enterprise.",
     "readOnly": "Tylko właściciele i administratorzy organizacji mogą zmieniać te ustawienia.",
     "loadError": "Nie udało się załadować dostawców i modeli",
     "tabModels": "Modele",
@@ -5464,7 +5466,15 @@
       "eu": "Unia Europejska",
       "au": "Australia",
       "jp": "Japonia"
-    }
+    },
+    "autoRouting": "Automatyczne kierowanie",
+    "autoRoutingDescription": "Wybierz, jak Kilo dobiera modele dla trybów Efficient i Frontier, oraz zarządzaj niestandardowymi routerami dla tej organizacji.",
+    "autoRoutingReadOnly": "Tylko właściciele, administratorzy i menedżerowie rozliczeń organizacji mogą zmieniać ustawienia automatycznego kierowania. Możesz je tutaj wyświetlić.",
+    "autoRoutingModeTitle": "Tryb kierowania platformy",
+    "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
+    "customRoutersTitle": "Niestandardowe routery",
+    "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
+    "openAutoRouting": "Otwórz automatyczne kierowanie"
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

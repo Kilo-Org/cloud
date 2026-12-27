@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Katselet omaa käyttöäsi organisaatiossa {{organization}}.",
       "thisOrganization": "tämä organisaatio",
       "viewOrgWide": "Näytä koko organisaation käyttö"
-    }
+    },
+    "topProjects": "Käytetyimmät projektit",
+    "topUsers": "Käytetyimmät käyttäjät",
+    "unattributed": "Kohdistamaton"
   },
   "integrations": {
     "title": "Integraatiot",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise-ominaisuus",
-    "enterpriseOnly": "Palveluntarjoajat ja mallit ovat saatavilla Enterprise-paketissa.",
     "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa näitä asetuksia.",
     "loadError": "Palveluntarjoajia ja malleja ei voitu ladata",
     "tabModels": "Mallit",
@@ -5276,7 +5278,15 @@
       "eu": "Euroopan unioni",
       "au": "Australia",
       "jp": "Japani"
-    }
+    },
+    "autoRouting": "Automaattinen reititys",
+    "autoRoutingDescription": "Valitse, miten Kilo valitsee mallit Efficient- ja Frontier-tiloihin, ja hallinnoi tämän organisaation mukautettuja reitittimiä.",
+    "autoRoutingReadOnly": "Vain organisaation omistajat, ylläpitäjät ja laskutuksen hallinnoijat voivat muuttaa automaattisen reitityksen asetuksia. Voit tarkastella niitä täällä.",
+    "autoRoutingModeTitle": "Alustan reititystila",
+    "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
+    "customRoutersTitle": "Mukautetut reitittimet",
+    "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
+    "openAutoRouting": "Avaa automaattinen reititys"
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

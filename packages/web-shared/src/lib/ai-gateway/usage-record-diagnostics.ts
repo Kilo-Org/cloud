@@ -5,14 +5,21 @@ import { pool } from '@kilocode/web-shared/lib/drizzle';
 import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { AUTO_ROUTING_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts';
-import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import {
+  CLASSIFICATION_SOURCE_CODES,
+  ROUTING_OUTCOME_CODES,
+  USAGE_WRITER_TELEMETRY,
+} from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata, UsageWriteSource } from '@kilocode/usage-contracts';
 import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
 import { autoModelTier } from './auto-model';
 import { routingLookupFields } from './routing-usage-lookups';
 
+type UsageRecordEntrypoint =
+  (typeof USAGE_WRITER_TELEMETRY.entrypoints)[keyof typeof USAGE_WRITER_TELEMETRY.entrypoints];
+
 export type UsageRecordObservationContext = {
-  entrypoint: 'gateway' | 'writer_endpoint' | 'unknown';
+  entrypoint: UsageRecordEntrypoint;
   writer_caller: UsageWriteSource | 'unknown';
 };
 
@@ -138,31 +145,43 @@ function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCovera
 export async function observeUsageRecordCompletion(
   usage: Pick<CoreUsage, 'id' | 'created_at' | 'model'>,
   write: () => Promise<UsageRecordWriteOutcome | null>,
-  context: UsageRecordObservationContext = { entrypoint: 'unknown', writer_caller: 'unknown' },
+  context: UsageRecordObservationContext = {
+    entrypoint: USAGE_WRITER_TELEMETRY.entrypoints.unknown,
+    writer_caller: 'unknown',
+  },
   metadata?: RoutingCoverageMetadata
 ): Promise<UsageRecordWriteOutcome | null> {
   const startedAt = performance.now();
-  let outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'error' = 'error';
+  let outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'error' =
+    USAGE_WRITER_TELEMETRY.outcomes.error;
   try {
     const result = await write();
-    outcome = result ? (result.wasRedelivery ? 'duplicate' : 'recorded') : 'not_recorded';
+    outcome = result
+      ? result.wasRedelivery
+        ? USAGE_WRITER_TELEMETRY.outcomes.duplicate
+        : USAGE_WRITER_TELEMETRY.outcomes.recorded
+      : USAGE_WRITER_TELEMETRY.outcomes.notRecorded;
     return result;
   } finally {
     // Observability must not turn a completed write into a retry or replace its exception.
     try {
-      const level = outcome === 'recorded' || outcome === 'duplicate' ? 'info' : 'warn';
+      const level =
+        outcome === USAGE_WRITER_TELEMETRY.outcomes.recorded ||
+        outcome === USAGE_WRITER_TELEMETRY.outcomes.duplicate
+          ? 'info'
+          : 'warn';
       const sampleRate = level === 'info' ? completionSuccessSampleRate() : 1;
       if (sampleRate === 1 || Math.random() < sampleRate) {
         const createdAt = Date.parse(usage.created_at);
         console[level](
           JSON.stringify({
             level,
-            event: 'usage_record_completion',
-            sample_rate: sampleRate,
+            [USAGE_WRITER_TELEMETRY.fields.event]: USAGE_WRITER_TELEMETRY.events.completion,
+            [USAGE_WRITER_TELEMETRY.fields.sampleRate]: sampleRate,
             usage_id: usage.id,
-            outcome,
-            entrypoint: context.entrypoint,
-            writer_caller: context.writer_caller,
+            [USAGE_WRITER_TELEMETRY.fields.outcome]: outcome,
+            [USAGE_WRITER_TELEMETRY.fields.entrypoint]: context.entrypoint,
+            [USAGE_WRITER_TELEMETRY.fields.writerCaller]: context.writer_caller,
             duration_ms: Math.round(performance.now() - startedAt),
             ...(Number.isFinite(createdAt)
               ? { event_age_ms: Math.max(0, Date.now() - createdAt) }

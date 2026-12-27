@@ -6,6 +6,7 @@ import {
   createPublicShareTextProjector,
   decodeKiloSdkMessagesCursor,
   getSessionShareExpiresAt,
+  hasPotentialPrivateWorkspaceMarker,
   projectPrivateWorkspaceObject,
   sessionIdSchema,
   sessionShareDurationSchema,
@@ -61,8 +62,12 @@ import type { IngestBatch } from '../types/session-sync';
 import { lockScopedUploadAccess } from '../ingest/scoped-upload';
 import type { SessionDataItem } from '../types/session-sync';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
+  getAgentNotificationItemIdentity,
   getItemIdentity,
+  getMessageItemIdentity,
   getPreviousPartItemIdentity,
+  parseMessageItemIdentity,
   streamMessagePartRows,
 } from '../util/compaction';
 import { isItemWithinMessageCut } from '../util/message-cut';
@@ -79,6 +84,9 @@ import {
   extractStatusFromItem,
   extractStatusOccurredAtFromItem,
   extractStatusTransitionIdFromItem,
+  assignExtractedPrLink,
+  emptyPrLinkIncoming,
+  type PrLinkChangeKey,
 } from './session-ingest-extractors';
 import {
   assistantExcerptIsComplete,
@@ -107,8 +115,15 @@ import {
   terminationReasonForClose,
   type TerminationReason,
 } from './session-metrics';
-import { readSessionMetricsWindow } from './session-metrics-window';
-import { readStoredRunningAssistantCostUsd } from './running-cost-seed';
+import {
+  readSessionMetricsWindow,
+  SESSION_METRICS_WINDOW_MAX_BYTES,
+  SESSION_METRICS_WINDOW_MAX_ROWS,
+} from './session-metrics-window';
+import {
+  readStoredRunningAssistantCostUsd,
+  seedStoredRunningAssistantCostUsd,
+} from './running-cost-seed';
 import migrations from '../../drizzle/migrations';
 import { hasStoredTable, migrationsCurrent } from './migrations';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
@@ -198,11 +213,7 @@ type ExtractableMetaKey =
   | 'status'
   | 'statusOccurredAt'
   | 'statusTransitionId'
-  | 'prPlatform'
-  | 'prUrl'
-  | 'prNumber'
-  | 'prHeadRef'
-  | 'prHeadSha';
+  | PrLinkChangeKey;
 
 function writeIngestMetaIfChanged(
   db: DrizzleSqliteDODatabase,
@@ -1167,11 +1178,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       status: undefined,
       statusOccurredAt: undefined,
       statusTransitionId: undefined,
-      prPlatform: undefined,
-      prUrl: undefined,
-      prNumber: undefined,
-      prHeadRef: undefined,
-      prHeadSha: undefined,
+      ...emptyPrLinkIncoming(),
     };
 
     const lifecycleEvents: IngestLifecycleEvent[] = [];
@@ -1385,7 +1392,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         // the caller reports a terminal local decision. The ingest response will emit the
         // signal below whenever this row's state is `pending`.
         if (item.type === 'agent_notification') {
-          const identity = `agent_notification/${item.data.id}`;
+          const identity = getAgentNotificationItemIdentity(item.data.id);
           const inserted = this.db
             .insert(agentNotificationDispatch)
             .values({ identity, state: 'pending', created_at: Date.now() })
@@ -1451,11 +1458,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         // map always receives all five keys together.
         const prLink = extractSessionPrLink(item);
         if (prLink !== undefined) {
-          incomingByKey.prPlatform = prLink.prPlatform;
-          incomingByKey.prUrl = prLink.prUrl;
-          incomingByKey.prNumber = prLink.prNumber;
-          incomingByKey.prHeadRef = prLink.prHeadRef;
-          incomingByKey.prHeadSha = prLink.prHeadSha;
+          assignExtractedPrLink(incomingByKey, prLink);
         }
 
         if (ingestVersion >= 1) {
@@ -1627,45 +1630,28 @@ export class SessionIngestDO extends DurableObject<Env> {
           { occurredAt: previousStatusOccurredAt, transitionId: previousStatusTransitionId }
         );
 
+      // Postgres owns validation and replay idempotency: every extracted metadata key
+      // leaves the DO on every delivery, even when it equals the local value or a
+      // previous write was refused. DO SQLite keeps only the local state it still
+      // needs: status transition ordering, attention signals, live summary folding,
+      // and the conservative orgId/personal-diff fence.
       const changes: Changes = [];
+      let localStatusChange: { name: 'status'; value: string | null } | undefined;
       for (const key of Object.keys(incomingByKey) as ExtractableMetaKey[]) {
-        if (
-          historicalStatus &&
-          (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId')
-        )
-          continue;
         const incoming = incomingByKey[key];
         if (incoming === undefined) continue;
-        const meta = writeIngestMetaIfChanged(this.db, {
-          key,
-          incomingValue: incoming,
-        });
-        if (meta.changed) {
-          changes.push({ name: key, value: meta.value });
-        }
-      }
-      const localStatusChange = changes.find(change => change.name === 'status');
-      if (
-        incomingByKey.status !== undefined &&
-        (historicalStatus ||
-          changes.some(
-            change =>
-              change.name === 'status' ||
-              change.name === 'statusOccurredAt' ||
-              change.name === 'statusTransitionId'
-          ))
-      ) {
-        if (!changes.some(change => change.name === 'status')) {
-          changes.push({ name: 'status', value: incomingByKey.status });
-        }
-        if (!changes.some(change => change.name === 'statusOccurredAt')) {
-          changes.push({ name: 'statusOccurredAt', value: incomingByKey.statusOccurredAt ?? null });
-        }
-        if (!changes.some(change => change.name === 'statusTransitionId')) {
-          changes.push({
-            name: 'statusTransitionId',
-            value: incomingByKey.statusTransitionId ?? null,
+        changes.push({ name: key, value: incoming });
+        if (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId') {
+          if (historicalStatus) continue;
+          const meta = writeIngestMetaIfChanged(this.db, {
+            key,
+            incomingValue: incoming,
           });
+          if (key === 'status' && meta.changed) {
+            localStatusChange = { name: 'status', value: meta.value };
+          }
+        } else if (key === 'orgId') {
+          writeIngestMetaIfChanged(this.db, { key, incomingValue: incoming });
         }
       }
 
@@ -2059,7 +2045,7 @@ export class SessionIngestDO extends DurableObject<Env> {
    */
   markAgentNotificationDispatched(notificationId: string): void {
     if (!this.hasStoredSchema()) return;
-    const identity = `agent_notification/${notificationId}`;
+    const identity = getAgentNotificationItemIdentity(notificationId);
     this.db
       .update(agentNotificationDispatch)
       .set({ state: 'dispatched' })
@@ -2146,7 +2132,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         .from(ingestItems)
         .where(
           and(
-            eq(ingestItems.item_id, `message/${messageId}`),
+            eq(ingestItems.item_id, getMessageItemIdentity(messageId)),
             isNull(ingestItems.item_data_r2_key),
             sql`length(${ingestItems.item_data}) <= ${BRIEFING_MAX_INLINE_BYTES}`
           )
@@ -2598,7 +2584,7 @@ export class SessionIngestDO extends DurableObject<Env> {
             if (replacePublicText === null) return raw;
             // Fast path: skip JSON parse/serialize when no private workspace marker appears
             // and no metadata collection is required.
-            if (!collectMetadata && !/workspace|worktree_|sessions|%/i.test(raw)) return raw;
+            if (!collectMetadata && !hasPotentialPrivateWorkspaceMarker(raw)) return raw;
             let parsed: unknown;
             try {
               parsed = JSON.parse(raw);
@@ -3012,11 +2998,17 @@ export class SessionIngestDO extends DurableObject<Env> {
     // The running total moves with each accepted batch. A read that counted every stored row
     // recomputes the cost from the rows: a divergence means some path wrote message rows
     // without adjusting the total, which the monotonic persist could never correct. A partial
-    // read cannot recompute the whole cost, so the stored total is the exact figure there.
-    const storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+    // read cannot recompute the whole cost, so the stored total is the exact figure there; a
+    // session without one is seeded from its stored rows, never from the partial window. The
+    // close-path seed shares the metrics window's read budget; when a long history exceeds it,
+    // the bounded window total stands in for the seed and no partial total is stored.
+    let storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
     if (!window.bounded) {
-      if (
-        storedRunningCostUsd !== null &&
+      if (storedRunningCostUsd === null) {
+        if (Number.isFinite(computed.totalCost)) {
+          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
+        }
+      } else if (
         Number.isFinite(computed.totalCost) &&
         Math.abs(storedRunningCostUsd - computed.totalCost) > COST_DIVERGENCE_TOLERANCE_USD
       ) {
@@ -3024,6 +3016,16 @@ export class SessionIngestDO extends DurableObject<Env> {
           storedUsd: storedRunningCostUsd,
           recomputedUsd: computed.totalCost,
         });
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
+      }
+    } else if (storedRunningCostUsd === null) {
+      const seed = seedStoredRunningAssistantCostUsd(this.db, {
+        maxRows: SESSION_METRICS_WINDOW_MAX_ROWS,
+        maxBodyBytes: SESSION_METRICS_WINDOW_MAX_BYTES,
+      });
+      if (seed.complete) {
+        storedRunningCostUsd = seed.totalCostUsd;
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, storedRunningCostUsd);
       }
     }
     const metrics =
@@ -3943,7 +3945,10 @@ export class SessionIngestDO extends DurableObject<Env> {
       .select({ id: ingestItems.id })
       .from(ingestItems)
       .where(
-        and(eq(ingestItems.item_type, 'message'), eq(ingestItems.item_id, `message/${messageId}`))
+        and(
+          eq(ingestItems.item_type, 'message'),
+          eq(ingestItems.item_id, getMessageItemIdentity(messageId))
+        )
       )
       .get();
     return row !== undefined;
@@ -4293,7 +4298,9 @@ function* iterateExportEntries(
       }
       yield { kind: 'message', row: msgRow };
 
-      const msgId = msgRow.item_id.slice('message/'.length);
+      const msgId =
+        parseMessageItemIdentity(msgRow.item_id) ??
+        msgRow.item_id.slice(MESSAGE_ITEM_ID_PREFIX.length);
       for (const partRow of streamMessagePartRows<PartExportRow>({
         messageId: msgId,
         order: 'ingest',

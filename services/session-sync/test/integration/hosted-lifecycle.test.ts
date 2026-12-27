@@ -1,3 +1,4 @@
+import { SESSION_TITLE_MAX_CHARS } from '@kilocode/session-ingest-contracts';
 import {
   createExecutionContext,
   runDurableObjectAlarm,
@@ -1691,6 +1692,56 @@ describe('hosted metadata', () => {
         request: { version: 1, principal, generatedTitle: 'Should not clobber CLI title' },
       })
     ).toMatchObject({ ok: true, value: { session: { title: 'Existing CLI title' } } });
+  });
+
+  it('clips legacy over-bound stored titles in bindings and tenant summaries', async () => {
+    const principal = personal(`hosted-legacy-title-${crypto.randomUUID()}`);
+    const { sessionID, stub } = await precreated(principal);
+    const summary = () =>
+      getTenantStub(testEnv, { type: 'user', id: principal.userID }).lookupSession({
+        sessionID,
+      });
+    const overBound = (char: string) => char.repeat(SESSION_TITLE_MAX_CHARS + 7);
+
+    const override = overBound('o');
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(session)
+        .set({ title_override: override, generated_title: overBound('g') })
+        .run();
+    });
+    const overrideBinding = await stub.updateHostedMetadata({
+      sessionID,
+      request: { version: 1, principal, status: 'busy' },
+    });
+    expect(overrideBinding).toMatchObject({
+      ok: true,
+      value: { session: { title: override.slice(0, SESSION_TITLE_MAX_CHARS) } },
+    });
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: override.slice(0, SESSION_TITLE_MAX_CHARS) },
+    });
+
+    const generated = overBound('g');
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(session)
+        .set({ title_override: null, generated_title: generated })
+        .run();
+    });
+    const generatedBinding = await stub.updateHostedMetadata({
+      sessionID,
+      request: { version: 1, principal, status: 'idle' },
+    });
+    expect(generatedBinding).toMatchObject({
+      ok: true,
+      value: { session: { title: generated.slice(0, SESSION_TITLE_MAX_CHARS) } },
+    });
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: generated.slice(0, SESSION_TITLE_MAX_CHARS) },
+    });
   });
 
   it('updates hosted status and coalesces activity summaries', async () => {

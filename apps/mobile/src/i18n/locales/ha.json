@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Kuna ganin Amfanina a {{organization}}.",
       "thisOrganization": "wannan ƙungiyar",
       "viewOrgWide": "Duba amfanin ƙungiya gaba ɗaya"
-    }
+    },
+    "topProjects": "Manyan ayyuka",
+    "topUsers": "Manyan masu amfani",
+    "unattributed": "Ba a sanya wa ba"
   },
   "integrations": {
     "title": "Haɗe-haɗe",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Siffa ta manyan kamfanoni",
-    "enterpriseOnly": "Masu bayarwa da samfura suna samuwa a shirin Enterprise.",
     "readOnly": "Masu ƙungiya da masu gudanarwa ne kawai za su iya canza waɗannan saitunan.",
     "loadError": "Ba a iya loda masu bayarwa da samfura ba",
     "tabModels": "Samfura",
@@ -5276,7 +5278,15 @@
       "eu": "Ƙungiyar Tarayyar Turai",
       "au": "Ostiraliya",
       "jp": "Jafan"
-    }
+    },
+    "autoRouting": "Tura ta atomatik",
+    "autoRoutingDescription": "Zaɓi yadda Kilo ke zaɓar samfura don Efficient da Frontier, kuma sarrafa masu tura na musamman don wannan ƙungiya.",
+    "autoRoutingReadOnly": "Masu ƙungiya, masu gudanarwa, da masu kula da lissafin kuɗi ne kawai za su iya canza saitunan tura ta atomatik. Kana iya duba su a nan.",
+    "autoRoutingModeTitle": "Yanayin tura na dandamali",
+    "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
+    "customRoutersTitle": "Masu tura na musamman",
+    "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
+    "openAutoRouting": "Buɗe Tura ta atomatik"
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

@@ -3,6 +3,7 @@ import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
 import {
   BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
+  PROBE_BODY_MAX_BYTES,
   PROBE_GATEWAY_ENDPOINTS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
@@ -57,7 +58,7 @@ const FINAL_ANSWER =
   '\n\nIMPORTANT: Your final message must contain ONLY the answer in the exact requested format - no explanations, no preamble, no extra words.';
 
 describe('parseContainerRunResponse token usage', () => {
-  it('exposes separate token categories to CLI consumers', () => {
+  it('stores uncached input beside cached reads for CLI consumers', () => {
     const result = parseContainerRunResponse(
       {
         exitCode: 0,
@@ -66,7 +67,7 @@ describe('parseContainerRunResponse token usage', () => {
         stdoutLines: [
           JSON.stringify({
             type: 'step_finish',
-            part: { tokens: { input: 11, cache: { read: 22 }, output: 33, reasoning: 44 } },
+            part: { tokens: { input: 11, cache: { read: 22 }, output: 44, reasoning: 55 } },
           }),
         ],
       },
@@ -76,8 +77,32 @@ describe('parseContainerRunResponse token usage', () => {
     expect(result).toMatchObject({
       inputTokens: 11,
       cachedInputTokens: 22,
-      outputTokens: 33,
-      reasoningTokens: 44,
+      outputTokens: 44,
+      reasoningTokens: 55,
+    });
+  });
+
+  it('does not resurrect a valid input total after an overflowing step', () => {
+    const step = (tokens: Record<string, unknown>) =>
+      JSON.stringify({ type: 'step_finish', part: { tokens } });
+    const result = parseContainerRunResponse(
+      {
+        exitCode: 0,
+        durationMs: 12,
+        stderrTail: '',
+        stdoutLines: [
+          step({ input: Number.MAX_SAFE_INTEGER, cache: { read: 20 } }),
+          step({ input: 10, cache: { read: 0 }, output: 44, reasoning: 55 }),
+        ],
+      },
+      Date.now(),
+      'candidate/model'
+    );
+    expect(result).toMatchObject({
+      inputTokens: null,
+      cachedInputTokens: 20,
+      outputTokens: 44,
+      reasoningTokens: 55,
     });
   });
 });
@@ -242,6 +267,33 @@ describe('runDeciderCaseViaCli', () => {
 
     const request = fetch.mock.calls[0]?.[0];
     await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
+  });
+
+  it('preserves response fields through the shared /run contract', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({
+        exitCode: 0,
+        durationMs: 10,
+        stdoutLines: [],
+        stderrTail: '',
+        inferenceAttempted: true,
+        stop: { reason: 'infra_unavailable', status: 503 },
+      })
+    );
+    const { env } = createEnv(fetch);
+
+    const result = await runDeciderCaseViaCli(env, {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.test',
+    });
+
+    expect(result).toMatchObject({
+      inferenceAttempted: true,
+      stop: { reason: 'infra_unavailable', status: 503 },
+    });
   });
 
   it('containerRunBody resolves legacy reasoningEffort when variant is absent', () => {
@@ -1060,6 +1112,13 @@ describe('paid generation header', () => {
     }
   );
 
+  it('rejects generations outside the canonical callback identity bounds', () => {
+    expect(encodePaidGenerationHeader({ ...generation, token: 'claim-token', rep: -1 })).toBeNull();
+    expect(
+      encodePaidGenerationHeader({ ...generation, token: 'claim-token', runId: 'r'.repeat(257) })
+    ).toBeNull();
+  });
+
   it('is sent with a decider run that has a ledgered start', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
@@ -1322,6 +1381,28 @@ describe('fetchProbeThroughRunner', () => {
       expect(failure.reason).toBe(reason);
     }
   );
+
+  it('refuses a multibyte body whose UTF-8 bytes exceed the budget', async () => {
+    const fetch = vi.fn();
+    const { env } = createEnv(fetch);
+    const body = '\u00e9'.repeat(PROBE_BODY_MAX_BYTES / 2 + 1);
+
+    await expect(fetchProbeThroughRunner(env, { ...probeParams, body })).rejects.toThrow(
+      'probe request rejected'
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts a multibyte body whose UTF-8 bytes exactly meet the budget', async () => {
+    const fetch = vi.fn(async (_request: Request) => new Response('event: done\n'));
+    const { env } = createEnv(fetch);
+    const body = '\u00e9'.repeat(PROBE_BODY_MAX_BYTES / 2);
+
+    await expect(fetchProbeThroughRunner(env, { ...probeParams, body })).resolves.toBeInstanceOf(
+      Response
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ['an endpoint outside the case route', { endpoint: 'https://evil.test/x' as 'responses' }],

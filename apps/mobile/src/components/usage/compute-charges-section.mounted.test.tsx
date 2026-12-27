@@ -3,19 +3,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { type ComputeCharges, type ComputeChargesGroupBy } from '@/lib/hooks/use-compute-charges';
-import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
-import { type UsageRange } from '@/lib/hooks/usage-window';
-import { act, type ReactTestRenderer } from '@/test/renderer';
-import { renderWithProviders } from '@/test/render-with-providers';
+import { act } from '@/test/renderer';
 
 import { ComputeChargesSection } from './compute-charges-section';
-
-type HookArgs = {
-  scope: UsageScope;
-  range: UsageRange;
-  groupBy: ComputeChargesGroupBy;
-  page: number;
-};
+import {
+  ALL_ORGS,
+  buttonsWithTestId,
+  charges,
+  findAll,
+  first,
+  firstRowFrame,
+  type HookArgs,
+  MEMBERSHIP_SCOPE,
+  mount,
+  ORG,
+  PERSONAL,
+  press,
+  type RowFrameProps,
+} from './compute-charges-section.test-helpers';
 
 const hook = vi.hoisted(() => ({
   result: {
@@ -53,67 +58,6 @@ vi.mock('./usage-format', () => ({
   formatComputeHourlyRate: (value: number) => `rate:${value}`,
 }));
 
-const PERSONAL: UsageScope = { kind: 'personal' };
-const ORG: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide: true };
-const ALL_ORGS: UsageScope = {
-  kind: 'all-organizations',
-  organizationIds: ['org-1', 'org-child-1'],
-};
-
-function charges(overrides: Partial<ComputeCharges> = {}): ComputeCharges {
-  return {
-    rows: [
-      {
-        day: '2026-12-18',
-        sessionId: 'workspace_session_1',
-        memberId: 'user-1',
-        memberName: 'Ada Lovelace',
-        skuId: 'sku-1',
-        skuName: 'Medium sandbox',
-        rateCentsPerSecond: 0.2,
-        seconds: 3600,
-        amountMicrodollars: 7_200_000,
-      },
-    ],
-    hasMore: true,
-    truncated: false,
-    payer: { type: 'user', id: 'user-1' },
-    ...overrides,
-  };
-}
-
-async function mount(scope: UsageScope, range: UsageRange) {
-  const ui = await renderWithProviders(createElement(ComputeChargesSection, { scope, range }));
-  return ui;
-}
-
-function findAll(renderer: ReactTestRenderer, type: string) {
-  return renderer.root.findAll(node => Object.is(node.type, type));
-}
-
-function first(renderer: ReactTestRenderer, type: string) {
-  const node = findAll(renderer, type)[0];
-  if (node === undefined) {
-    throw new Error(`Expected a ${type} node`);
-  }
-  return node;
-}
-
-type RowFrameProps = {
-  title: string;
-  subtitle: { text: string };
-  secondSubtitle?: { text: string; face: string };
-  trailing: { text: string };
-};
-
-function firstRowFrame(renderer: ReactTestRenderer): RowFrameProps {
-  const node = findAll(renderer, 'RowFrame')[0];
-  if (node === undefined) {
-    throw new Error('Expected a RowFrame node');
-  }
-  return node.props as RowFrameProps;
-}
-
 function lastCall(): HookArgs {
   const call = hook.calls.at(-1);
   if (call === undefined) {
@@ -122,16 +66,10 @@ function lastCall(): HookArgs {
   return call;
 }
 
-function buttonsWithTestId(renderer: ReactTestRenderer, testID: string) {
-  return findAll(renderer, 'Button').filter(node => node.props.testID === testID);
-}
-
-function press(renderer: ReactTestRenderer, testID: string): void {
-  const button = renderer.root.find(
-    node => Object.is(node.type, 'Button') && node.props.testID === testID
-  );
+function selectGroupBy(renderer: Parameters<typeof first>[0], value: ComputeChargesGroupBy): void {
+  const group = first(renderer, 'SegmentedControl');
   act(() => {
-    (button.props.onPress as () => void)();
+    (group.props.onChange as (value: ComputeChargesGroupBy) => void)(value);
   });
 }
 
@@ -159,20 +97,75 @@ describe('ComputeChargesSection states', () => {
   });
 
   it('reads the selected organization for a personal-context membership', async () => {
-    const scope: UsageScope = {
-      kind: 'personal',
-      includeOrgs: true,
-      organizationId: 'org-2',
-    };
     hook.result.data = charges();
-    const ui = await mount(scope, '30d');
+    const ui = await mount(MEMBERSHIP_SCOPE, '30d');
 
-    expect(lastCall().scope).toEqual(scope);
+    expect(lastCall().scope).toEqual(MEMBERSHIP_SCOPE);
+    expect(firstRowFrame(ui.renderer).secondSubtitle).toEqual({
+      text: 'Ada Lovelace',
+      face: 'default',
+    });
     const texts = findAll(ui.renderer, 'Text').map(node => node.props.children);
     expect(texts).toContain(
       i18n.t('usage.compute.payerNotice', { payer: i18n.t('common.organization') })
     );
     ui.unmount();
+  });
+
+  it('shows member attribution for a personal-context membership across groupings and fallbacks', async () => {
+    hook.result.data = charges();
+    const ui = await mount(MEMBERSHIP_SCOPE, '30d');
+
+    expect(firstRowFrame(ui.renderer).secondSubtitle).toEqual({
+      text: 'Ada Lovelace',
+      face: 'default',
+    });
+    selectGroupBy(ui.renderer, 'session');
+    expect(firstRowFrame(ui.renderer).secondSubtitle).toEqual({
+      text: 'workspace_session_1 · Ada Lovelace',
+      face: 'mono',
+    });
+    ui.unmount();
+
+    const baseRow = charges().rows[0];
+    if (baseRow === undefined) {
+      throw new Error('Expected a fixture compute charge row');
+    }
+    hook.result.data = charges({
+      rows: [
+        { ...baseRow, memberName: null, memberId: 'user-2' },
+        { ...baseRow, memberName: null, memberId: null },
+      ],
+    });
+    const fallbackUi = await mount(MEMBERSHIP_SCOPE, '30d');
+    const rows = findAll(fallbackUi.renderer, 'RowFrame').map(node => node.props as RowFrameProps);
+    expect(rows.map(row => row.secondSubtitle)).toEqual([
+      { text: 'user-2', face: 'default' },
+      { text: i18n.t('usage.compute.unassignedMember'), face: 'default' },
+    ]);
+    fallbackUi.unmount();
+  });
+
+  it('omits member context for a pure personal scope in day grouping', async () => {
+    hook.result.data = charges();
+    const ui = await mount(PERSONAL, '30d');
+
+    expect(firstRowFrame(ui.renderer).secondSubtitle).toBeUndefined();
+    ui.unmount();
+  });
+
+  it('reserves skeleton lines matching member attribution for pending reads', async () => {
+    const personalUi = await mount(PERSONAL, '30d');
+    expect(findAll(personalUi.renderer, 'RowSkeleton').map(node => node.props.lines)).toEqual([
+      2, 2, 2, 2, 2,
+    ]);
+    personalUi.unmount();
+
+    const membershipUi = await mount(MEMBERSHIP_SCOPE, '30d');
+    expect(findAll(membershipUi.renderer, 'RowSkeleton').map(node => node.props.lines)).toEqual([
+      3, 3, 3, 3, 3,
+    ]);
+    membershipUi.unmount();
   });
 
   it('shows row skeletons while the first read is pending', async () => {
@@ -284,10 +277,7 @@ describe('ComputeChargesSection states', () => {
     hook.result.data = charges();
     const ui = await mount(ORG, '30d');
 
-    const group = first(ui.renderer, 'SegmentedControl');
-    act(() => {
-      (group.props.onChange as (value: ComputeChargesGroupBy) => void)('session');
-    });
+    selectGroupBy(ui.renderer, 'session');
 
     const row = firstRowFrame(ui.renderer);
     expect(row.secondSubtitle).toEqual({
@@ -318,10 +308,7 @@ describe('ComputeChargesSection pagination', () => {
 
     press(ui.renderer, 'compute-charges-next');
     expect(lastCall().page).toBe(1);
-    const group = first(ui.renderer, 'SegmentedControl');
-    act(() => {
-      (group.props.onChange as (value: ComputeChargesGroupBy) => void)('session');
-    });
+    selectGroupBy(ui.renderer, 'session');
     expect(lastCall()).toMatchObject({ range: '90d', groupBy: 'session', page: 0 });
 
     press(ui.renderer, 'compute-charges-next');

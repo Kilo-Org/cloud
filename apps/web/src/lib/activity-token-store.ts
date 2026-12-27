@@ -237,16 +237,22 @@ export async function canonicalizeStoredActivityTokens(
   if (removedIds.length > 0) {
     await tx.delete(user_activity_tokens).where(inArray(user_activity_tokens.id, removedIds));
   }
-  for (const update of updates) {
-    if (!update.clearSession) {
-      await tx.execute(
-        sql`update "user_activity_tokens" set "token" = ${update.targetToken}, "operation_sequence" = ${update.maxSequence} where "id" = ${update.id}`
-      );
-      continue;
-    }
-    await tx.execute(
-      sql`update "user_activity_tokens" set "token" = ${update.targetToken}, "operation_sequence" = ${update.maxSequence}, "session_id" = null where "id" = ${update.id}`
+  if (updates.length > 0) {
+    const values = sql.join(
+      updates.map(
+        update =>
+          sql`(${update.id}::uuid, ${update.targetToken}::text, ${update.maxSequence}::bigint, ${update.clearSession}::boolean)`
+      ),
+      sql`, `
     );
+    await tx.execute(sql`
+      update "user_activity_tokens" as token_row
+      set "token" = planned.token,
+          "operation_sequence" = planned.operation_sequence,
+          "session_id" = case when planned.clear_session then null else token_row.session_id end
+      from (values ${values}) as planned(id, token, operation_sequence, clear_session)
+      where token_row.id = planned.id
+    `);
   }
   return rows.length;
 }

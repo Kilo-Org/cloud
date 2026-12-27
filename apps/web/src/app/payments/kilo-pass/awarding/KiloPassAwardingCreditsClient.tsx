@@ -14,7 +14,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import {
   getKiloPassHostingRecoveryCopy,
   type KiloPassHostingRecoveryReason,
-} from '@/app/(app)/claw/components/billing/billing-types';
+} from '@/lib/kilo-pass/hosting-recovery';
 
 const POLL_INTERVAL_MS = 1000;
 const MAX_POLL_INTERVAL_MS = 10_000;

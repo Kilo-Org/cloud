@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Waxaad arkaysaa Isticmaalkayga gudaha {{organization}}.",
       "thisOrganization": "ururkan",
       "viewOrgWide": "Eeg isticmaalka ururka oo dhan"
-    }
+    },
+    "topProjects": "Mashaariicda ugu badan",
+    "topUsers": "Isticmaalayaasha ugu badan",
+    "unattributed": "Aan la qoondayn"
   },
   "integrations": {
     "title": "Isku-xidhka",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Astaanta ganacsi weyn",
-    "enterpriseOnly": "Bixiyeyaasha iyo moodeellada waxay diyaar ku yihiin qorshaha Enterprise.",
     "readOnly": "Kaliya milkiilayaasha iyo maamulayaasha ururka ayaa beddeli kara dejintan.",
     "loadError": "Bixiyeyaasha iyo moodeellada lama soo dejisan karin",
     "tabModels": "Moodeellada",
@@ -5276,7 +5278,15 @@
       "eu": "Midowga Yurub",
       "au": "Australiya",
       "jp": "Jabbaan"
-    }
+    },
+    "autoRouting": "Jiheynta otomaatigga ah",
+    "autoRoutingDescription": "Dooro sida Kilo u dooranayo moodeellada loogu talagalay Efficient iyo Frontier, oo maamul jiheeyayaasha gaarka ah ee ururkan.",
+    "autoRoutingReadOnly": "Kaliya milkiilayaasha ururka, maamulayaasha, iyo maamulayaasha biilasha ayaa beddeli kara dejinta jiheynta otomaatigga ah. Halkan ayaad ka arki kartaa.",
+    "autoRoutingModeTitle": "Habka jiheynta madasha",
+    "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
+    "customRoutersTitle": "Jiheeyayaal gaar ah",
+    "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
+    "openAutoRouting": "Fur jiheynta otomaatigga ah"
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

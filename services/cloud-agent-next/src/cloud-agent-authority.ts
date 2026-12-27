@@ -417,11 +417,8 @@ const workerPreparationMetadataSchema = z
     githubIntegrationId: z.uuid().optional(),
     // These fields are resolved by the web app, not accepted by the scoped MCP tool.
     stackOnWorktreeId: z.never().optional(),
-    baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-      .optional(),
+    baseBranch: z.string().min(1).max(contracts.MAX_GIT_BRANCH_LENGTH).optional(),
+    baseSha: contracts.fullCommitShaCaseInsensitiveSchema.optional(),
     parentWorktreeId: contracts.cloudAgentWorktreeIdSchema.optional(),
   })
   .passthrough();

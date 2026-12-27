@@ -30,7 +30,15 @@ import {
   verifyTicket,
   type LiveTicket,
 } from '../live/ticket';
-import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
+import {
+  liveCommandIDSchema,
+  liveCommandBodySchema,
+  liveCommandSchema,
+  liveInstanceIDSchema,
+  sessionIDSchema,
+  tenantSchema,
+  type Tenant,
+} from '../protocol';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, phase } from '../metrics';
 
@@ -73,7 +81,7 @@ const attachmentSchema = z.strictObject({
   ticket: presenceTicketSchema,
   subscribed: z.boolean(),
   lastHeartbeatAt: z.number(),
-  instanceID: z.string().min(1).max(128).optional(),
+  instanceID: liveInstanceIDSchema.optional(),
   rateAt: z.number(),
   rateCount: z.number().int().nonnegative(),
   seq: z.number().int().nonnegative(),
@@ -97,12 +105,9 @@ const watchSchema = z.strictObject({
 });
 type Watch = z.infer<typeof watchSchema>;
 const watchInputSchema = watchSchema.omit({ expiresAt: true }).extend({ watching: z.boolean() });
-const commandSchema = z.strictObject({
+const commandSchema = liveCommandSchema.extend({
   channel: z.literal('commands'),
-  type: z.string().min(1).max(256),
-  commandID: z.string().min(1).max(256),
-  instanceID: z.string().min(1).max(128),
-  body: z.unknown().default(null).refine(isBoundedJson),
+  instanceID: liveInstanceIDSchema,
 });
 type CommandFailure = {
   ok: false;
@@ -126,13 +131,13 @@ const frameSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('subscribe') }),
   z.strictObject({
     type: z.literal('heartbeat'),
-    instanceID: z.string().min(1).max(128),
+    instanceID: liveInstanceIDSchema,
     advertisement: advertisementSchema,
   }),
   z.strictObject({
     type: z.literal('reply'),
-    commandID: z.string().min(1).max(256),
-    body: z.unknown().default(null).refine(isBoundedJson),
+    commandID: liveCommandIDSchema,
+    body: liveCommandBodySchema,
   }),
 ]);
 

@@ -10,6 +10,8 @@ import {
   deferChunk,
   finishChunk,
   hasUnsettledChunks,
+  listSettledSchedulerRuns,
+  markSettledRunInitialized,
   recoverChunks,
   scheduleRunChunks,
   schedulerConfig,
@@ -393,6 +395,64 @@ describe('scheduler (production migrations and real SQLite)', () => {
       .prepare("UPDATE scheduler_chunks SET status = 'failed', slot = NULL WHERE status = 'active'")
       .run();
     expect(await hasUnsettledChunks(db, 'dead-lane-settle')).toBe(false);
+  });
+
+  it('marks an already-settled run whose remaining chunks belong to a dead-lettered lane', async () => {
+    insertRun(sqlite, 'dead-lane-marker');
+    sqlite.prepare('INSERT INTO scheduler_runs (run_id) VALUES (?)').run('dead-lane-marker');
+    const insertChunk = sqlite.prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids,
+        status)
+      VALUES (?, ?, ?, ?, '[]', 0, ?, '["case"]', ?)`);
+    insertChunk.run('dead-lane-marker-0', 'dead-lane-marker', 'dead/model', '', 0, 'pending');
+    insertChunk.run('dead-lane-marker-1', 'dead-lane-marker', 'live/model', '', 0, 'pending');
+    sqlite
+      .prepare(`INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at)
+        VALUES ('dead-lane-marker', 'dead/model', '', 0, 0, 0, ?)`)
+      .run(new Date(NOW).toISOString());
+
+    sqlite.prepare('DELETE FROM scheduler_runs WHERE run_id = ?').run('dead-lane-marker');
+    await markSettledRunInitialized(db, 'dead-lane-marker');
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM scheduler_runs WHERE run_id = ?')
+        .get('dead-lane-marker')
+    ).toEqual({ n: 0 });
+
+    sqlite
+      .prepare("UPDATE scheduler_chunks SET status = 'completed' WHERE model = 'live/model'")
+      .run();
+    await markSettledRunInitialized(db, 'dead-lane-marker');
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM scheduler_runs WHERE run_id = ?')
+        .get('dead-lane-marker')
+    ).toEqual({ n: 1 });
+  });
+
+  it('does not list a settled-looking run whose failed chunk still owes lane-death recovery', async () => {
+    for (const [runId, chunkStatus] of [
+      ['settled-run', 'completed'],
+      ['unrecorded-failed-run', 'failed'],
+    ] as const) {
+      insertRun(sqlite, runId);
+      sqlite.prepare('INSERT INTO scheduler_runs (run_id) VALUES (?)').run(runId);
+      sqlite
+        .prepare(`INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,
+          case_ids, status) VALUES (?, ?, 'lane/model', '', '[]', 0, 0, '["case"]', ?)`)
+        .run(`${runId}-0`, runId, chunkStatus);
+    }
+
+    expect(await listSettledSchedulerRuns(db, 10)).toEqual(['settled-run']);
+
+    sqlite
+      .prepare(`INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at)
+        VALUES ('unrecorded-failed-run', 'lane/model', '', 0, 0, 0, ?)`)
+      .run(new Date(NOW).toISOString());
+    expect((await listSettledSchedulerRuns(db, 10)).sort()).toEqual([
+      'settled-run',
+      'unrecorded-failed-run',
+    ]);
   });
 });
 

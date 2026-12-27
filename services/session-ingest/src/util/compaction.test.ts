@@ -1,12 +1,22 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionDataItem } from '../types/session-sync';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
+  MESSAGE_ITEM_ID_RANGE,
+  MESSAGE_ITEM_ID_ROOT,
+  RESERVED_ITEM_ID_ROOTS,
+  getAgentNotificationItemIdentity,
+  getAgentNotificationItemIdentityRange,
   getItemIdentity,
+  getMessageItemIdentity,
+  getMessageItemIdentityRange,
   getPartItemIdentityPrefixRange,
   getPartItemIdentityRange,
   getPartItemIdentityRanges,
   getPreviousPartItemIdentity,
   getPreviousPartItemIdentityRange,
+  isReservedItemIdRoot,
+  parseMessageItemIdentity,
   parsePartItemIdentity,
   previousPartLayoutOverlapsPartPrefix,
   streamMessagePartRows,
@@ -56,6 +66,41 @@ describe('getPartItemIdentityRange', () => {
     expect(previousPartLayoutOverlapsPartPrefix('part/msg_a')).toBe(true);
     expect(previousPartLayoutOverlapsPartPrefix('msg_a')).toBe(false);
     expect(previousPartLayoutOverlapsPartPrefix('par')).toBe(false);
+  });
+});
+
+describe('message and agent_notification identities', () => {
+  it('builds and parses message identities', () => {
+    expect(getMessageItemIdentity('msg_42')).toBe(`${MESSAGE_ITEM_ID_PREFIX}msg_42`);
+    expect(getMessageItemIdentity('msg_42')).toBe('message/msg_42');
+    expect(parseMessageItemIdentity('message/msg_42')).toBe('msg_42');
+    expect(parseMessageItemIdentity('part/msg_42/prt_1')).toBeNull();
+    expect(parseMessageItemIdentity('message/msg_42/extra')).toBeNull();
+    expect(parseMessageItemIdentity('message/')).toBeNull();
+  });
+
+  it('returns the exact binary prefix range of message identities', () => {
+    expect(MESSAGE_ITEM_ID_ROOT).toBe('message');
+    expect(MESSAGE_ITEM_ID_PREFIX).toBe('message/');
+    expect(MESSAGE_ITEM_ID_RANGE).toEqual({ start: 'message/', end: 'message0' });
+    expect(getMessageItemIdentityRange()).toEqual(MESSAGE_ITEM_ID_RANGE);
+  });
+
+  it('builds agent_notification identities and returns their prefix range', () => {
+    expect(getAgentNotificationItemIdentity('note_1')).toBe('agent_notification/note_1');
+    expect(getAgentNotificationItemIdentityRange()).toEqual({
+      start: 'agent_notification/',
+      end: 'agent_notification0',
+    });
+  });
+
+  it('marks exactly the declared item roots as reserved identity segments', () => {
+    expect(RESERVED_ITEM_ID_ROOTS).toEqual(['message', 'part', 'agent_notification']);
+    for (const root of RESERVED_ITEM_ID_ROOTS) {
+      expect(isReservedItemIdRoot(root)).toBe(true);
+    }
+    expect(isReservedItemIdRoot('session')).toBe(false);
+    expect(isReservedItemIdRoot('toString')).toBe(false);
   });
 });
 

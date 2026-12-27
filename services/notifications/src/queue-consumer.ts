@@ -6,14 +6,10 @@ import {
   toDiagnosticError,
   withDiagnosticStage,
 } from './lib/diagnostic-error';
-import type { ReceiptCheckResult, TicketTokenPair } from './lib/expo-push';
+import type { ReceiptCheckMessage, ReceiptCheckResult } from './lib/expo-push';
 import { checkPushReceipts } from './lib/expo-push';
 import { deleteStalePushRegistrations } from './lib/stale-push-tokens';
 import { readNotificationsSecret } from './secrets';
-
-type ReceiptCheckMessage = {
-  ticketTokenPairs: TicketTokenPair[];
-};
 
 export async function queue(
   batch: MessageBatch<ReceiptCheckMessage>,

@@ -5305,7 +5305,10 @@
       "myUsageNotice": "Qed tara Użu tiegħi f'{{organization}}.",
       "thisOrganization": "din l-organizzazzjoni",
       "viewOrgWide": "Ara l-użu tal-organizzazzjoni kollha"
-    }
+    },
+    "topProjects": "Il-proġetti l-aktar użati",
+    "topUsers": "L-utenti l-aktar attivi",
+    "unattributed": "Mhux attribwit"
   },
   "integrations": {
     "title": "Integrazzjonijiet",
@@ -5524,7 +5527,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Karatteristika tal-intrapriża",
-    "enterpriseOnly": "Il-fornituri u l-mudelli huma disponibbli fil-pjan Enterprise.",
     "readOnly": "Sidien u amministraturi tal-organizzazzjoni biss jistgħu jbiddlu dawn l-impostazzjonijiet.",
     "loadError": "Il-fornituri u l-mudelli ma setgħux jitgħabbew",
     "tabModels": "Mudelli",
@@ -5558,7 +5560,15 @@
       "eu": "Unjoni Ewropea",
       "au": "Awstralja",
       "jp": "Ġappun"
-    }
+    },
+    "autoRouting": "Instradament awtomatiku",
+    "autoRoutingDescription": "Agħżel kif Kilo jagħżel il-mudelli għal Efficient u Frontier, u ġestixxi routers personalizzati għal din l-organizzazzjoni.",
+    "autoRoutingReadOnly": "Sidien tal-organizzazzjoni, amministraturi u maniġers tal-fatturazzjoni biss jistgħu jbiddlu l-impostazzjonijiet tal-instradament awtomatiku. Tista' tarahom hawn.",
+    "autoRoutingModeTitle": "Modalità tal-instradament tal-pjattaforma",
+    "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
+    "customRoutersTitle": "Routers personalizzati",
+    "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

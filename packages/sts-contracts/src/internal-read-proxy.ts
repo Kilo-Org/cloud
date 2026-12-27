@@ -367,7 +367,14 @@ export type InternalReadProxyEligibilityResponse = z.infer<
 const SqlParamValueSchema = z.union([z.string(), z.number().finite(), z.boolean(), z.null()]);
 
 export const InternalReadProxyDbQueryRequestSchema = z.strictObject({
-  sql: z.string().trim().min(1).max(INTERNAL_READ_PROXY_SQL_MAX_BYTES),
+  sql: z
+    .string()
+    .trim()
+    .min(1)
+    .max(INTERNAL_READ_PROXY_SQL_MAX_BYTES)
+    .refine(
+      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES
+    ),
   params: z.array(SqlParamValueSchema).max(64).optional(),
   timeoutMs: z
     .number()
@@ -380,7 +387,14 @@ export const InternalReadProxyDbQueryRequestSchema = z.strictObject({
 export type InternalReadProxyDbQueryRequest = z.infer<typeof InternalReadProxyDbQueryRequestSchema>;
 
 export const InternalReadProxyDbExplainRequestSchema = z.strictObject({
-  sql: z.string().trim().min(1).max(INTERNAL_READ_PROXY_SQL_MAX_BYTES),
+  sql: z
+    .string()
+    .trim()
+    .min(1)
+    .max(INTERNAL_READ_PROXY_SQL_MAX_BYTES)
+    .refine(
+      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES
+    ),
   params: z.array(SqlParamValueSchema).max(64).optional(),
   timeoutMs: z
     .number()

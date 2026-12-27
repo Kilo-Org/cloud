@@ -6,6 +6,7 @@ import type {
   mcpServerConfigFragmentSchema,
   profileAgentResponseSchema,
   profileCommandResponseSchema,
+  profileInstructionMetadataSchema,
   profileInstructionResponseSchema,
   profileKiloCommandResponseSchema,
   profileMcpServerResponseSchema,
@@ -67,6 +68,9 @@ export type ProfileSkillResponse = z.infer<typeof profileSkillResponseSchema>;
 export type ProfileAgentResponse = z.infer<typeof profileAgentResponseSchema>;
 
 export type ProfileKiloCommandResponse = z.infer<typeof profileKiloCommandResponseSchema>;
+
+/** Instruction metadata returned by list reads that never select file contents. */
+export type ProfileInstructionMetadata = z.infer<typeof profileInstructionMetadataSchema>;
 
 /**
  * Instruction response (as returned from the API). The name is the rules

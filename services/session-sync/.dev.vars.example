@@ -1,5 +1,4 @@
 # Copy to .dev.vars for wrangler dev. Use local development values only.
 NEXTAUTH_SECRET=""
 SESSION_SYNC_SECRET=""
-# @from INTERNAL_API_SECRET
-INTERNAL_API_SECRET_PROD=""
+CLIENT_GEO_HASH_KEY=""

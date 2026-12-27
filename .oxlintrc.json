@@ -5,8 +5,13 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    { "name": "zod-utf8-byte-length", "specifier": "./tools/oxlint/zod-utf8-byte-length/index.ts" },
     { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
     { "name": "clipboard-write", "specifier": "./tools/oxlint/clipboard-write/index.ts" },
+    {
+      "name": "no-render-browser-globals",
+      "specifier": "./tools/oxlint/no-render-browser-globals/index.ts"
+    },
     {
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
@@ -31,6 +36,10 @@
     {
       "name": "service-response-body",
       "specifier": "./tools/oxlint/service-response-body/index.ts"
+    },
+    {
+      "name": "service-request-body",
+      "specifier": "./tools/oxlint/service-request-body/index.ts"
     },
     {
       "name": "fetch-response-body",
@@ -65,6 +74,10 @@
       "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
     },
     {
+      "name": "query-retry-codes",
+      "specifier": "./tools/oxlint/query-retry-codes/index.ts"
+    },
+    {
       "name": "hono-body-limit",
       "specifier": "./tools/oxlint/hono-body-limit/index.ts"
     },
@@ -85,8 +98,16 @@
       "specifier": "./tools/oxlint/pagination-int/index.ts"
     },
     {
+      "name": "git-url-normalization",
+      "specifier": "./tools/oxlint/git-url-normalization/index.ts"
+    },
+    {
       "name": "guarded-request-json",
       "specifier": "./tools/oxlint/guarded-request-json/index.ts"
+    },
+    {
+      "name": "http-status-408",
+      "specifier": "./tools/oxlint/http-status-408/index.ts"
     }
   ],
   "options": {
@@ -206,7 +227,8 @@
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
     "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
     "drizzle/credential-delete-owner": "error",
-    "no-unguarded-parse-in-math/no-unguarded-parse-in-math": "error"
+    "no-unguarded-parse-in-math/no-unguarded-parse-in-math": "error",
+    "zod-utf8-byte-length/require-utf8-byte-length": "error"
   },
   "overrides": [
     {
@@ -266,6 +288,38 @@
       }
     },
     {
+      // HTTP status classifiers that treat 4xx responses as permanent while
+      // excluding 429 (Too Many Requests) must also exclude 408 (Request
+      // Timeout) so clients can retry timed-out requests. The rule matches
+      // conjunctive permanent-classifier chains; disjunctive retryable
+      // classifiers are deferred, as are the pre-existing production sites
+      // below.
+      "files": ["services/**/*.ts", "apps/web/src/**/*.ts", "packages/**/*.ts"],
+      "excludeFiles": [
+        // Pre-existing production classifiers deferred for separate review.
+        "services/internal-read-proxy/src/upstream.ts",
+        "services/security-auto-analysis/src/gateway-model.ts",
+        "services/cloud-agent-next/scripts/runtime-publish-store.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/credential-broker-client.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/project-token-handles.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "http-status-408/require-408-retryable-with-429": "error"
+      }
+    },
+    {
       // Verification parsers read protocol bytes with TextDecoder before JSON.parse,
       // so invalid UTF-8 must fail closed instead of being replaced with U+FFFD.
       "files": ["packages/verify/src/**/*.ts"],
@@ -279,6 +333,16 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Client components must not read browser globals during render; those reads
+      // can diverge between server rendering and client hydration. The claw tree is
+      // end-of-life and off-limits to repository tooling, so those files are excluded.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": ["apps/web/src/app/(app)/claw/**/*.tsx"],
+      "rules": {
+        "no-render-browser-globals/no-render-browser-globals": "error"
       }
     },
     {
@@ -562,6 +626,36 @@
       }
     },
     {
+      // React Query retry predicates that filter tRPC error codes through
+      // getQueryErrorCode() must delegate to isRetryableQueryError or
+      // NON_RETRYABLE_QUERY_ERROR_CODES instead of checking a partial subset of
+      // non-retryable codes. End-of-life product trees are excluded because
+      // repository tooling may not edit them.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "query-retry-codes/require-canonical-non-retryable-codes": "error"
+      }
+    },
+    {
       // Components defined inside another function get a new identity on every
       // render, so React unmounts and remounts them instead of updating. Tests,
       // fixtures, and end-of-life Kiloclaw trees stay outside this rule.
@@ -656,6 +750,29 @@
       }
     },
     {
+      // Incoming HTTP request bodies in cloud-agent-next must be read through
+      // bounded stream helpers so a large or slow request cannot buffer
+      // unbounded bytes. Pre-existing production sites below are deferred for
+      // separate bounded-body migration review.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "services/cloud-agent-next/src/balance-validation.ts",
+        "services/cloud-agent-next/src/server.ts",
+        "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-request-body/no-unbounded-request-body-read": "error"
+      }
+    },
+    {
       // Hono route handlers that parse JSON request bodies must register
       // hono/body-limit bodyLimit middleware so a request cannot buffer an
       // unbounded body. Tests and fixtures exercise invalid shapes and stay
@@ -708,12 +825,13 @@
       }
     },
     {
-      // Fetch response bodies in cloud-agent-next, encryption, and UTS must be
-      // canceled, consumed, or returned before an early exit so unread response
-      // streams do not leak.
+      // Fetch response bodies in cloud-agent-next, encryption, git-token-service,
+      // and UTS must be canceled, consumed, or returned before an early exit so
+      // unread response streams do not leak.
       "files": [
         "packages/encryption/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
         "services/uts/src/**/*.ts"
       ],
       "excludeFiles": [
@@ -789,6 +907,21 @@
       ],
       "rules": {
         "trpc-error-envelope/require-shape-aware-reader": "error"
+      }
+    },
+    {
+      // Git URL helpers parse clone URLs whose host and `.git` suffix may appear
+      // in any case. Keep suffix handling case-insensitive and lowercase hosts
+      // before comparing them with known git platform hosts.
+      "files": [
+        "packages/worker-utils/src/git-url.ts",
+        "packages/worker-utils/src/gitlab-url.ts",
+        "packages/worker-utils/src/normalize-git-url.ts",
+        "apps/web/src/components/cloud-agent-next/utils/git-utils.ts"
+      ],
+      "rules": {
+        "git-url-normalization/require-case-insensitive-git-suffix": "error",
+        "git-url-normalization/require-lowercase-git-host": "error"
       }
     },
     {

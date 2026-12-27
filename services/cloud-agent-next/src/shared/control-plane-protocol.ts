@@ -23,7 +23,7 @@ import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
-import { optionalReviewBaseBranchSchema } from './git-branch.js';
+import { MAX_GIT_BRANCH_LENGTH, optionalReviewBaseBranchSchema } from './git-branch.js';
 import {
   branchSelectionFields,
   gitAuthorSchema,
@@ -43,8 +43,7 @@ import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
-
-const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
+import { cloudAgentWorktreeIdSchema, workspaceAnchorSessionIdSchema } from './kilo-session-id';
 
 export const CONTROL_PLANE_PROTOCOL_VERSION = 3;
 
@@ -1257,7 +1256,7 @@ export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeEx
    * as the workspace's observed branch; it never changes the requested
    * upstream branch that gates auto-commit on main/master.
    */
-  branch: z.string().min(1).max(256).optional(),
+  branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** The repository whose branch was observed; absent for a legacy single root. */
   branchRepoFullName: z.string().min(1).max(500).optional(),
 });
@@ -1271,7 +1270,7 @@ export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutco
 export const controlPlaneOutcomeDiagnosticSchema = z
   .object({
     assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
-    branch: z.string().min(1).max(256).optional(),
+    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     branchRepoFullName: z.string().min(1).max(500).optional(),
   })
   .strict();
@@ -2392,7 +2391,7 @@ export const sandboxPrepareSpecSchema = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
     /** Session identity reserved for the workspace's first chat. */
-    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    sessionId: workspaceAnchorSessionIdSchema,
     directory: z.string().min(1).max(1024),
     /** Canonical root alias for relative paths and the default process cwd. */
     rootAlias: z.literal('/workspace'),
@@ -2452,7 +2451,7 @@ export type SandboxPrepareResult = z.infer<typeof sandboxPrepareResultSchema>;
  */
 export const sandboxPrepareCredentialsSchema = z
   .object({
-    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    sessionId: workspaceAnchorSessionIdSchema,
     git: z
       .object({
         token: z.string().min(1).max(4096),

@@ -19,6 +19,7 @@ import {
 import { sha256Base64Url } from '../crypto/hash';
 import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
 import {
+  BOUNCER_PLAN_WORKLOAD,
   CLOUDFLARE_DEPLOY_GRANT,
   CloudflareDeployGrantSchema,
   DB_MIGRATION_LEASE_GRANT,
@@ -609,6 +610,20 @@ export function loadPolicyDocuments(
       }
       const scriptTags = entry.deployGrant?.scriptTags;
       if (scriptTags === undefined) continue;
+      if (entry.workload === BOUNCER_PLAN_WORKLOAD) {
+        // Even a lazy index must validate the read-only grant before sharing the owner's tags.
+        policyForFile(`${BOUNCER_PLAN_WORKLOAD}.yaml`);
+        const owner = ordered.find(other => other.workload === 'ci-deploy-bouncer');
+        for (const script of ['bouncer', 'bouncer-watch']) {
+          if (
+            !scriptTags[script] ||
+            scriptTags[script] !== owner?.deployGrant?.scriptTags?.[script]
+          ) {
+            throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
+          }
+        }
+        continue;
+      }
       for (const [script, tag] of Object.entries(scriptTags)) {
         const dedicated = reservedPins.byScript.get(script);
         if (dedicated !== undefined && entry.workload !== dedicated.ownerWorkload) {

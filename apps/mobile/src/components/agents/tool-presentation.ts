@@ -1,3 +1,9 @@
+/**
+ * The built-in tool presentations shared by the transcript card, the detail
+ * sheet body, and the run row icon. Aliases collapse onto the presentation
+ * they render; every other id — including prototype-inherited names — falls
+ * back to `'generic'`.
+ */
 export type ToolPresentationKind =
   | 'read'
   | 'edit'
@@ -11,6 +17,8 @@ export type ToolPresentationKind =
   | 'todo'
   | 'task'
   | 'suggest';
+
+type BuiltInToolPresentationKind = ToolPresentationKind | 'generic';
 
 /** One representative tool name for each presentation kind. */
 export const CANONICAL_TOOL_NAMES = [
@@ -53,4 +61,8 @@ export function getToolPresentationKind(tool: string): ToolPresentationKind | un
   return Object.hasOwn(TOOL_PRESENTATION_KIND, tool)
     ? TOOL_PRESENTATION_KIND[tool as keyof typeof TOOL_PRESENTATION_KIND]
     : undefined;
+}
+
+export function resolveToolPresentationKind(tool: string): BuiltInToolPresentationKind {
+  return getToolPresentationKind(tool) ?? 'generic';
 }

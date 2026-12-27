@@ -100,6 +100,7 @@ export function buildProductionDeployWorkloadGrants(compiled) {
       throw new Error(`Invalid cloudflare-deploy ttlSeconds for workload ${policy.workload}`);
     }
     const hasScriptTags = Boolean(grant.scriptTags && Object.keys(grant.scriptTags).length > 0);
+    const workerGroup = grant.permissionGroups?.find(group => group.scope === 'worker');
     const baseScope = buildEffectiveGrantScope(grant, hasScriptTags);
     const scopeByScriptTag = new Map();
     for (const [scriptName, tag] of Object.entries(grant.scriptTags ?? {})) {
@@ -111,6 +112,8 @@ export function buildProductionDeployWorkloadGrants(compiled) {
       zoneGroupIds: baseScope.zoneGroupIds,
       zones: baseScope.zones,
       scriptTags: new Set(Object.values(grant.scriptTags ?? {})),
+      workerGroupId: workerGroup ? workerGroup.id : INDIVIDUAL_WORKERS_EDITOR_GROUP_ID,
+      requireAllScripts: workerGroup !== undefined,
       scopeByScriptTag,
       hasScriptTags,
       allowAllScripts: grant.allowAllScripts === true,
@@ -207,7 +210,7 @@ export function isEphemeralStsDeployToken(token, now, workloadGrants = STS_DEPLO
       ) {
         const scriptEntries = Object.entries(resourceValue);
         if (scriptEntries.length === 0) return false;
-        if (!groupIds.every(id => id === INDIVIDUAL_WORKERS_EDITOR_GROUP_ID)) return false;
+        if (groupIds.length !== 1 || groupIds[0] !== grant.workerGroupId) return false;
         for (const [scriptKey, scriptVal] of scriptEntries) {
           if (!scriptKey.startsWith(scriptPrefix) || scriptVal !== '*') return false;
           const tag = scriptKey.slice(scriptPrefix.length);
@@ -234,6 +237,7 @@ export function isEphemeralStsDeployToken(token, now, workloadGrants = STS_DEPLO
   let effectiveScope = grant;
   if (grant.hasScriptTags) {
     if (selectedScriptTags.size === 0) return false;
+    if (grant.requireAllScripts && selectedScriptTags.size !== grant.scriptTags.size) return false;
     if (!grant.allowAllScripts && selectedScriptTags.size !== 1) return false;
     if (selectedScriptTags.size === 1 && grant.scopeByScriptTag) {
       const [onlyTag] = selectedScriptTags;

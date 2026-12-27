@@ -14,10 +14,8 @@ jest.mock('@/lib/stytch', () => ({
   handleSignupPromotion: (...args: unknown[]) => mockHandleSignupPromotion(...args),
 }));
 
-const mockLookupCampaignBySlug = jest.fn();
 jest.mock('@/lib/credit-campaigns', () => ({
   ...jest.requireActual('@/lib/credit-campaigns-shared'),
-  lookupCampaignBySlug: (...args: unknown[]) => mockLookupCampaignBySlug(...args),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -54,7 +52,6 @@ describe('POST /api/auth/account-verification', () => {
     mockedGetUserFromAuth.mockResolvedValue(authenticated());
     mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
     mockHandleSignupPromotion.mockResolvedValue(undefined);
-    mockLookupCampaignBySlug.mockResolvedValue({ slug: 'summit', id: 1 });
   });
 
   it.each<[string, Record<string, string | undefined>]>([
@@ -188,7 +185,6 @@ describe('POST /api/auth/account-verification', () => {
     );
 
     expect(await response.json()).toEqual({ status: true, redirectUrl: '/get-started' });
-    expect(mockLookupCampaignBySlug).toHaveBeenCalledWith('summit');
     expect(mockHandleSignupPromotion).toHaveBeenCalledWith(USER, true, {
       kind: 'credit-campaign',
       slug: 'summit',
@@ -203,7 +199,6 @@ describe('POST /api/auth/account-verification', () => {
     );
 
     expect(await response.json()).toEqual({ status: true, redirectUrl: '/get-started' });
-    expect(mockLookupCampaignBySlug).not.toHaveBeenCalled();
     expect(mockHandleSignupPromotion).toHaveBeenCalledWith(USER, true, null);
   });
 

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
+  toQueueTraceCarrier,
   traceHeaders,
   traceLogFields,
   validateTracestate,
@@ -130,5 +132,68 @@ describe('trace serialization and log fields', () => {
     const context = parseTraceContext(new Headers({ traceparent: VALID_TRACEPARENT }));
     expect(traceLogFields(context)).toEqual({ traceId: TRACE_ID });
     expect(traceLogFields(undefined)).toEqual({});
+  });
+});
+
+describe('toQueueTraceCarrier', () => {
+  it('returns an empty object when untraced', () => {
+    expect(toQueueTraceCarrier(undefined)).toEqual({});
+  });
+
+  it('includes traceparent and omits tracestate when absent', () => {
+    expect(toQueueTraceCarrier({ traceparent: VALID_TRACEPARENT, traceId: TRACE_ID })).toEqual({
+      trace_context: { traceparent: VALID_TRACEPARENT },
+    });
+  });
+
+  it('includes both traceparent and tracestate when present', () => {
+    expect(
+      toQueueTraceCarrier({
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+        traceId: TRACE_ID,
+      })
+    ).toEqual({
+      trace_context: {
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+      },
+    });
+  });
+});
+
+describe('parseQueueTraceContext', () => {
+  it('parses a valid carrier', () => {
+    expect(
+      parseQueueTraceContext({
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+      })
+    ).toEqual({
+      traceparent: VALID_TRACEPARENT,
+      tracestate: 'congo=t61rcWkgMzE',
+      traceId: TRACE_ID,
+    });
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['array', []],
+    ['string', 'x'],
+    ['missing traceparent', {}],
+    ['non-string traceparent', { traceparent: 42 }],
+    ['malformed traceparent', { traceparent: 'not-a-traceparent' }],
+  ])('returns undefined for %s', (_description, raw) => {
+    expect(parseQueueTraceContext(raw)).toBeUndefined();
+  });
+
+  it('drops a malformed tracestate while preserving a valid traceparent', () => {
+    expect(
+      parseQueueTraceContext({
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'evil=1\r\nX-Injected: yes',
+      })
+    ).toEqual({ traceparent: VALID_TRACEPARENT, traceId: TRACE_ID });
   });
 });

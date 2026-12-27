@@ -3,6 +3,8 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import {
   BenchmarkRunCancelResponseSchema,
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES,
+  isPaidBenchmarkActiveRequestStatus,
   PaidBenchmarkAdminListResponseSchema,
   PaidBenchmarkAdminProgressResponseSchema,
   PaidBenchmarkAdminPauseResponseSchema,
@@ -66,7 +68,7 @@ export const REQUESTS_FILTER_STATUSES: Record<
   readonly PaidBenchmarkAdminRequestStatus[] | null
 > = {
   all: null,
-  in_progress: ['preparing', 'active'],
+  in_progress: PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES,
   paused: ['paused'],
   failed: ['failed'],
   completed: ['completed'],
@@ -262,9 +264,7 @@ export function BenchmarkRequestsSection({
       const data = query.state.data;
       if (!data || data.pages.length !== 1) return false;
       const page = data.pages[0];
-      return page.requests.some(
-        request => request.status === 'active' || request.status === 'preparing'
-      )
+      return page.requests.some(request => isPaidBenchmarkActiveRequestStatus(request.status))
         ? REQUESTS_POLL_INTERVAL_MS
         : false;
     },
@@ -794,7 +794,7 @@ function PauseButton({
   onPause: () => void;
   className?: string;
 }) {
-  const canPause = request.status === 'preparing' || request.status === 'active';
+  const canPause = isPaidBenchmarkActiveRequestStatus(request.status);
   if (!canPause) return null;
   return (
     <Button

@@ -56,17 +56,17 @@ import {
 } from '@kilocode/sts-contracts';
 
 import type { AxiomClient, AxiomQueryResult } from './axiom';
-import { FLAP_WINDOW_MS } from './episode-machine';
+import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './runner';
 import {
-  parseSignalConfig,
-  runSignalRunner,
-  StoredSignalEpisodeSchema,
-  type StoredSignalEpisode,
-} from './runner';
+  closedEpisodeRetentionCutoffMs,
+  isValidEpisodeWrite,
+  planRefusalKeySightings,
+  planServedRouteSightings,
+  refusalKeyRetentionCutoffMs,
+  servedRouteRetentionCutoffMs,
+} from './state-history';
 import {
-  HISTORY_REFRESH_MS,
   REFUSAL_KEY_RETENTION_MS,
-  SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
   type RefusalBaselineRecord,
   type RefusalKeySighting,
@@ -665,10 +665,6 @@ export type ReplaySignalState = {
   commit(commit: ReplaySignalRunCommit): void;
 };
 
-function isStale(stored: number | null, next: number): boolean {
-  return stored === null || next - stored >= HISTORY_REFRESH_MS;
-}
-
 /**
  * In-memory signal state with the production store's commit semantics
  * (`SignalStateDO.commitSignalRun` minus the lease): episodes are validated
@@ -690,56 +686,46 @@ export function createReplaySignalState(): ReplaySignalState {
   const deployments = new Map<string, DeploymentRecord>();
 
   function applyServedSightings(sightings: readonly ServedRouteSighting[]): void {
-    const merged = new Map<string, { first: number; last: number; lastOk: number | null }>();
-    for (const sighting of sightings) {
-      const entry = merged.get(sighting.routeKey);
-      const okAt = sighting.ok ? sighting.atMs : null;
-      const priorOk = entry?.lastOk ?? null;
-      merged.set(sighting.routeKey, {
-        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
-        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
-        lastOk: priorOk === null ? okAt : okAt === null ? priorOk : Math.max(priorOk, okAt),
-      });
-    }
-    for (const [routeKey, next] of merged) {
-      const stored = served.get(routeKey);
-      if (stored === undefined) {
-        served.set(routeKey, {
-          firstSeenAtMs: next.first,
-          lastSeenAtMs: next.last,
-          lastOkAtMs: next.lastOk,
+    const { writes } = planServedRouteSightings({
+      sightings,
+      storedCount: served.size,
+      getStored: routeKey => served.get(routeKey),
+    });
+    for (const write of writes) {
+      if (write.action === 'insert') {
+        served.set(write.routeKey, {
+          firstSeenAtMs: write.firstSeenAtMs,
+          lastSeenAtMs: write.lastSeenAtMs,
+          lastOkAtMs: write.lastOkAtMs,
         });
         continue;
       }
-      const first = Math.min(stored.firstSeenAtMs, next.first);
-      const refreshLast = isStale(stored.lastSeenAtMs, next.last);
-      const refreshOk = next.lastOk !== null && isStale(stored.lastOkAtMs, next.lastOk);
-      if (first === stored.firstSeenAtMs && !refreshLast && !refreshOk) continue;
-      stored.firstSeenAtMs = first;
-      stored.lastSeenAtMs = Math.max(stored.lastSeenAtMs, next.last);
-      stored.lastOkAtMs = refreshOk ? next.lastOk : stored.lastOkAtMs;
+      const stored = served.get(write.routeKey);
+      if (stored === undefined) continue;
+      stored.firstSeenAtMs = write.firstSeenAtMs;
+      stored.lastSeenAtMs = write.lastSeenAtMs;
+      stored.lastOkAtMs = write.lastOkAtMs;
     }
   }
 
   function applyRefusalSightings(sightings: readonly RefusalKeySighting[]): void {
-    const merged = new Map<string, { first: number; last: number }>();
-    for (const sighting of sightings) {
-      const entry = merged.get(sighting.refusalKey);
-      merged.set(sighting.refusalKey, {
-        first: Math.min(entry?.first ?? sighting.atMs, sighting.atMs),
-        last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
-      });
-    }
-    for (const [refusalKey, next] of merged) {
-      const stored = refusals.get(refusalKey);
-      if (stored === undefined) {
-        refusals.set(refusalKey, { firstSeenAtMs: next.first, lastSeenAtMs: next.last });
+    const { writes } = planRefusalKeySightings({
+      sightings,
+      storedCount: refusals.size,
+      getStored: refusalKey => refusals.get(refusalKey),
+    });
+    for (const write of writes) {
+      if (write.action === 'insert') {
+        refusals.set(write.refusalKey, {
+          firstSeenAtMs: write.firstSeenAtMs,
+          lastSeenAtMs: write.lastSeenAtMs,
+        });
         continue;
       }
-      const first = Math.min(stored.firstSeenAtMs, next.first);
-      if (first === stored.firstSeenAtMs && !isStale(stored.lastSeenAtMs, next.last)) continue;
-      stored.firstSeenAtMs = first;
-      stored.lastSeenAtMs = Math.max(stored.lastSeenAtMs, next.last);
+      const stored = refusals.get(write.refusalKey);
+      if (stored === undefined) continue;
+      stored.firstSeenAtMs = write.firstSeenAtMs;
+      stored.lastSeenAtMs = write.lastSeenAtMs;
     }
   }
 
@@ -782,13 +768,7 @@ export function createReplaySignalState(): ReplaySignalState {
       for (const episode of commit.episodes) {
         // Validated on write as in the Durable Object: a row the next load would reject is
         // never stored, so it cannot replace a good row and take its history with it.
-        const valid = StoredSignalEpisodeSchema.safeParse({
-          episode: episode.episode,
-          finding: episode.finding,
-          dispatchedOpen: episode.dispatchedOpen,
-          ...(episode.baselineSeeded === true ? { baselineSeeded: true } : {}),
-        } satisfies StoredSignalEpisode);
-        if (!valid.success) continue;
+        if (!isValidEpisodeWrite(episode)) continue;
         episodes.set(episode.fingerprint, {
           record: structuredClone(episode),
           updatedAtMs: commit.nowMs,
@@ -802,18 +782,18 @@ export function createReplaySignalState(): ReplaySignalState {
       for (const [fingerprint, entry] of episodes) {
         if (
           entry.record.episode.state === 'closed' &&
-          entry.updatedAtMs < commit.nowMs - FLAP_WINDOW_MS
+          entry.updatedAtMs < closedEpisodeRetentionCutoffMs(commit.nowMs)
         ) {
           episodes.delete(fingerprint);
         }
       }
       for (const [routeKey, record] of served) {
-        if (record.lastSeenAtMs < commit.nowMs - SERVED_ROUTE_RETENTION_MS - HISTORY_REFRESH_MS) {
+        if (record.lastSeenAtMs < servedRouteRetentionCutoffMs(commit.nowMs)) {
           served.delete(routeKey);
         }
       }
       for (const [refusalKey, record] of refusals) {
-        if (record.lastSeenAtMs < commit.nowMs - REFUSAL_KEY_RETENTION_MS - HISTORY_REFRESH_MS) {
+        if (record.lastSeenAtMs < refusalKeyRetentionCutoffMs(commit.nowMs)) {
           refusals.delete(refusalKey);
         }
       }

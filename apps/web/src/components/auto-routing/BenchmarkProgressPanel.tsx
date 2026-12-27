@@ -2,6 +2,7 @@
 
 // Web Jest compiles JSX with the classic runtime, which needs React in scope.
 import React from 'react';
+import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   PaidBenchmarkCase,
   PaidBenchmarkCaseStatus,
@@ -78,7 +79,7 @@ export function BenchmarkProgressPanel({
 }: Props) {
   const totals = progressTotals(progress);
   const visible = filterCases(cases, filter);
-  const inFlight = progress.status === 'preparing' || progress.status === 'active';
+  const inFlight = isPaidBenchmarkActiveRequestStatus(progress.status);
   const pending = progress.pendingModelRequests ?? 0;
 
   return (

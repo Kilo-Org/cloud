@@ -5,6 +5,30 @@ import path from 'node:path';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
 import {
+  closePinnedDescriptor,
+  createPinnedDirectoryAt,
+  ensureTrustedChildDirectory,
+  lstatPinnedChildAt,
+  openPinnedDirectory,
+  openPinnedDirectoryAtResult,
+  openPinnedFileAtResult,
+  openPinnedWriteFileAt,
+  openTrustedFileAt,
+  pinTrustedHome,
+  pinnedDescriptorPath,
+  pinnedDirectoryOpenFlags,
+  renameTrustedEntryAt,
+  unlinkPinnedEntryAt,
+  unlinkTrustedFileAt,
+} from './control-plane/sandbox-files.js';
+import {
+  createWorkloadSpawn,
+  grantWorkloadReadAccess,
+  separatesFromWrapper,
+  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  type WorkloadIdentity,
+} from './control-plane/workload-identity.js';
+import {
   MAX_RECORDED_SKIPPED_DIFFS,
   type RestoreDiffSkip,
   type RestoreSkipReason,
@@ -16,6 +40,493 @@ import {
   logToFile,
   runProcess,
 } from './utils.js';
+
+const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_ATTR_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_LFS_SKIP_SMUDGE: '1',
+};
+
+const STRIPPED_GIT_ENV_KEYS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_PAGER',
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_ASKPASS',
+  'GIT_ATTR_GLOBAL',
+  'GIT_ATTR_SOURCE',
+  'GIT_ATTR_SYSTEM',
+]);
+
+const ISOLATED_GIT_GLOBAL_ARGS = [
+  '--no-pager',
+  '--no-optional-locks',
+  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
+] as const;
+
+function isolatedGitEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  const source = env ?? process.env;
+  const result: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    // GIT_CONFIG_PARAMETERS and every other GIT_CONFIG_* override would
+    // circumvent the isolated config files (including a repository-defined
+    // merge driver).
+    if (key === 'GIT_CONFIG' || key.startsWith('GIT_CONFIG_')) continue;
+    if (STRIPPED_GIT_ENV_KEYS.has(key)) continue;
+    result[key] = value;
+  }
+  return { ...result, ...ISOLATED_GIT_ENV };
+}
+
+// Repository-local configuration that is safe to keep for patch application and
+// index resets. Driver definitions (merge.*.driver, filter.*), command hooks,
+// and includes stay out of the shadow configuration so selecting them from
+// attributes cannot execute anything.
+const SAFE_LOCAL_GIT_CONFIG_KEYS = new Set([
+  'apply.ignorewhitespace',
+  'core.autocrlf',
+  'core.bare',
+  'core.eol',
+  'core.filemode',
+  'core.ignorecase',
+  'core.longpaths',
+  'core.precomposeunicode',
+  'core.protecthfs',
+  'core.protectntfs',
+  'core.quotepath',
+  'core.repositoryformatversion',
+  'core.safecrlf',
+  'core.sharedrepository',
+  'core.sparsecheckout',
+  'core.sparsecheckoutcone',
+  'core.symlinks',
+  'core.worktree',
+]);
+const SAFE_LOCAL_GIT_CONFIG_PREFIXES = ['extensions.'] as const;
+
+const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
+const MAX_GIT_HEAD_BYTES = 4096;
+
+type RestoreGitContext = {
+  baseEnv: NodeJS.ProcessEnv;
+  workspaceEnvs: Map<string, Promise<NodeJS.ProcessEnv>>;
+  shadowDirs: string[];
+  workload: WorkloadIdentity | undefined;
+};
+
+function createRestoreGitContext(
+  env: NodeJS.ProcessEnv | undefined,
+  workload: WorkloadIdentity | undefined
+): RestoreGitContext {
+  return { baseEnv: isolatedGitEnv(env), workspaceEnvs: new Map(), shadowDirs: [], workload };
+}
+
+function isolatedGitGlobalArgs(context: RestoreGitContext): string[] {
+  return context.workload === undefined
+    ? [...ISOLATED_GIT_GLOBAL_ARGS]
+    : [...ISOLATED_GIT_GLOBAL_ARGS, '-c', 'safe.directory=*'];
+}
+
+function gitSpawnIdentity(context: RestoreGitContext): { uid?: number; gid?: number } {
+  return context.workload === undefined
+    ? {}
+    : { uid: context.workload.uid, gid: context.workload.gid };
+}
+
+function serializeGitConfigValue(value: string): string {
+  let escaped = '';
+  for (const char of value) {
+    if (char === '\\') escaped += '\\\\';
+    else if (char === '"') escaped += '\\"';
+    else if (char === '\n') escaped += '\\n';
+    else if (char === '\r') escaped += '\\r';
+    else if (char === '\t') escaped += '\\t';
+    else if (char === '\b') escaped += '\\b';
+    else escaped += char;
+  }
+  return `"${escaped}"`;
+}
+
+function workspaceRelativePath(workspacePath: string, target: string): string | null {
+  const relative = path.relative(workspacePath, target);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
+  }
+  return relative;
+}
+
+/**
+ * Opens a repository metadata directory without following any symlink along
+ * the path, so a process that can write the workspace cannot swap it for a
+ * directory that points elsewhere between lookup and use.
+ */
+function openPinnedWorkspaceDirectory(workspacePath: string, target: string): number | null {
+  const lexicalRoot = path.resolve(workspacePath);
+  const lexicalTarget = path.resolve(lexicalRoot, target);
+  const relative = workspaceRelativePath(lexicalRoot, lexicalTarget);
+  if (relative !== null) {
+    const roots = new Set<string>([lexicalRoot]);
+    try {
+      roots.add(fs.realpathSync(lexicalRoot));
+    } catch {
+      // Fall through to resolving the target path directly.
+    }
+    const input = relative.split(path.sep).join('/');
+    for (const root of roots) {
+      const fd = openPinnedDirectory(root, input);
+      if (fd !== null) return fd;
+    }
+  }
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(lexicalTarget);
+  } catch {
+    return null;
+  }
+  const root = path.parse(resolved).root;
+  const relativeResolved = path.relative(root, resolved);
+  return openPinnedDirectory(root, relativeResolved.split(path.sep).join('/'));
+}
+
+type PinnedMetadataFile = { ok: true; content: Buffer } | { ok: false; missing: boolean };
+
+function readPinnedMetadataFile(
+  parentFd: number,
+  name: string,
+  maxBytes: number
+): PinnedMetadataFile {
+  const opened = openPinnedFileAtResult(parentFd, name);
+  if (!opened.ok) return { ok: false, missing: opened.code === 'ENOENT' };
+  try {
+    const stat = fs.fstatSync(opened.fd);
+    if (!stat.isFile() || stat.size > maxBytes) return { ok: false, missing: false };
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const bytesRead = fs.readSync(opened.fd, buffer, offset, stat.size - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return { ok: true, content: buffer.subarray(0, offset) };
+  } finally {
+    closePinnedDescriptor(opened.fd);
+  }
+}
+
+function isSafeShadowEntryName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
+  );
+}
+
+function listPinnedDirectory(fd: number): string[] {
+  return fs.readdirSync(pinnedDescriptorPath(fd));
+}
+
+async function readSanitizedGitConfig(
+  context: RestoreGitContext,
+  sourceFd: number,
+  name: string,
+  sourceDir: string,
+  scratchDir: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  const pinned = readPinnedMetadataFile(sourceFd, name, MAX_GIT_CONFIG_BYTES);
+  // Missing config is absent; a symlink, special file, or oversized config is
+  // treated as empty so nothing outside the pinned descriptor is read.
+  if (!pinned.ok) return pinned.missing ? null : '';
+  const inputPath = path.join(scratchDir, `.${name}.input`);
+  fs.writeFileSync(inputPath, pinned.content, { mode: 0o600 });
+  try {
+    const proc = Bun.spawn(
+      ['git', 'config', '--file', inputPath, '--no-includes', '--null', '--list'],
+      {
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'ignore',
+        signal,
+        env: context.baseEnv,
+      }
+    );
+    const stdout = await new Response(proc.stdout).text().catch(() => '');
+    const exitCode = await proc.exited;
+    signal?.throwIfAborted();
+    if (exitCode !== 0) return '';
+    return sanitizeGitConfigOutput(stdout, sourceDir);
+  } finally {
+    try {
+      fs.rmSync(inputPath, { force: true });
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
+function sanitizeGitConfigOutput(stdout: string, sourceDir: string): string {
+  let output = '';
+  for (const record of stdout.split('\0')) {
+    if (!record) continue;
+    const separator = record.indexOf('\n');
+    const key = separator === -1 ? record : record.slice(0, separator);
+    let value = separator === -1 ? '' : record.slice(separator + 1);
+    if (!SAFE_LOCAL_GIT_CONFIG_KEYS.has(key)) {
+      if (!SAFE_LOCAL_GIT_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix))) continue;
+    }
+    const dot = key.indexOf('.');
+    if (dot <= 0 || dot === key.length - 1) continue;
+    const section = key.slice(0, dot);
+    const variable = key.slice(dot + 1);
+    if (!/^[a-z][a-z0-9-]*$/.test(section) || !/^[a-z][a-z0-9-]*$/.test(variable)) continue;
+    // The shadow git directory lives outside the workspace, so a relative
+    // core.worktree must be rewritten against the original git directory to
+    // keep pointing at the same working tree.
+    if (
+      key === 'core.worktree' &&
+      value !== '' &&
+      !path.isAbsolute(value) &&
+      !value.startsWith('~')
+    ) {
+      value = path.resolve(sourceDir, value);
+    }
+    output += `[${section}]\n\t${variable} = ${serializeGitConfigValue(value)}\n`;
+  }
+  return output;
+}
+
+async function createShadowGitDir(
+  context: RestoreGitContext,
+  workspacePath: string,
+  sourceDir: string,
+  options: { includeInfo: boolean; skipComm: boolean },
+  signal?: AbortSignal
+): Promise<string> {
+  const sourceFd = openPinnedWorkspaceDirectory(workspacePath, sourceDir);
+  if (sourceFd === null) {
+    throw new Error('Invalid repository metadata');
+  }
+  // Keep the shadow outside the workload-writable workspace so the workload
+  // cannot rename it and substitute configuration of its own.
+  let shadowDir: string;
+  try {
+    shadowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-restore-git-'));
+  } catch (err) {
+    closePinnedDescriptor(sourceFd);
+    throw err;
+  }
+  context.shadowDirs.push(shadowDir);
+  try {
+    const skip = new Set(['config', 'config.worktree']);
+    if (options.includeInfo) skip.add('info');
+    if (options.skipComm) skip.add('commondir');
+    for (const entry of listPinnedDirectory(sourceFd)) {
+      if (skip.has(entry) || !isSafeShadowEntryName(entry)) continue;
+      if (entry === 'HEAD') {
+        // Git validates HEAD without following symlinks, so mirror its contents.
+        const head = readPinnedMetadataFile(sourceFd, entry, MAX_GIT_HEAD_BYTES);
+        if (!head.ok) throw new Error('Invalid repository metadata');
+        fs.writeFileSync(path.join(shadowDir, entry), head.content);
+        continue;
+      }
+      const child = lstatPinnedChildAt(sourceFd, entry);
+      if (!child.ok) {
+        if (child.code === 'ENOENT') continue;
+        throw new Error('Invalid repository metadata');
+      }
+      if (child.stat.isSymbolicLink()) throw new Error('Invalid repository metadata');
+      fs.symlinkSync(path.join(sourceDir, entry), path.join(shadowDir, entry));
+    }
+    const config = await readSanitizedGitConfig(
+      context,
+      sourceFd,
+      'config',
+      sourceDir,
+      shadowDir,
+      signal
+    );
+    fs.writeFileSync(path.join(shadowDir, 'config'), config ?? '');
+    const worktreeConfig = await readSanitizedGitConfig(
+      context,
+      sourceFd,
+      'config.worktree',
+      sourceDir,
+      shadowDir,
+      signal
+    );
+    if (worktreeConfig !== null) {
+      fs.writeFileSync(path.join(shadowDir, 'config.worktree'), worktreeConfig);
+    }
+    if (options.includeInfo) {
+      const shadowInfoDir = path.join(shadowDir, 'info');
+      fs.mkdirSync(shadowInfoDir);
+      const sourceInfoDir = path.join(sourceDir, 'info');
+      const openedInfo = openPinnedDirectoryAtResult(sourceFd, 'info');
+      if (openedInfo.ok) {
+        try {
+          for (const entry of listPinnedDirectory(openedInfo.fd)) {
+            if (entry === 'attributes' || !isSafeShadowEntryName(entry)) continue;
+            const infoChild = lstatPinnedChildAt(openedInfo.fd, entry);
+            if (!infoChild.ok) {
+              if (infoChild.code === 'ENOENT') continue;
+              throw new Error('Invalid repository metadata');
+            }
+            if (infoChild.stat.isSymbolicLink()) continue;
+            fs.symlinkSync(path.join(sourceInfoDir, entry), path.join(shadowInfoDir, entry));
+          }
+        } finally {
+          closePinnedDescriptor(openedInfo.fd);
+        }
+      }
+    }
+  } catch (err) {
+    fs.rmSync(shadowDir, { recursive: true, force: true });
+    const index = context.shadowDirs.indexOf(shadowDir);
+    if (index >= 0) context.shadowDirs.splice(index, 1);
+    throw err;
+  } finally {
+    closePinnedDescriptor(sourceFd);
+  }
+  if (context.workload !== undefined) {
+    await grantShadowTreeAccess(context.workload, shadowDir);
+  }
+  return shadowDir;
+}
+
+/**
+ * Grants the workload group read/traverse access to the wrapper-owned shadow
+ * git metadata without giving it write access. Symlinks point at the workspace
+ * under the workload's own ownership and are left untouched.
+ */
+async function grantShadowTreeAccess(workload: WorkloadIdentity, directory: string): Promise<void> {
+  await grantWorkloadReadAccess(workload, directory);
+  for (const entry of fs.readdirSync(directory)) {
+    const child = path.join(directory, entry);
+    const stat = fs.lstatSync(child);
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isDirectory()) {
+      await grantShadowTreeAccess(workload, child);
+    } else if (stat.isFile()) {
+      await grantWorkloadReadAccess(workload, child, directory);
+    }
+  }
+}
+
+/**
+ * Points git at shadow git directories whose configuration contains only safe
+ * repository settings and whose info directories omit attributes. Repository
+ * driver definitions in `.git/config`/`config.worktree` and `.git/info/attributes`
+ * therefore cannot run during patch application or index resets.
+ */
+async function prepareIsolatedGitWorkspace(
+  context: RestoreGitContext,
+  workspacePath: string,
+  signal?: AbortSignal
+): Promise<NodeJS.ProcessEnv> {
+  signal?.throwIfAborted();
+  const probe = Bun.spawn(
+    [
+      'git',
+      ...isolatedGitGlobalArgs(context),
+      'rev-parse',
+      '--absolute-git-dir',
+      '--git-common-dir',
+    ],
+    {
+      cwd: workspacePath,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'ignore',
+      signal,
+      env: context.baseEnv,
+      ...gitSpawnIdentity(context),
+    }
+  );
+  const stdout = await new Response(probe.stdout).text();
+  const exitCode = await probe.exited;
+  signal?.throwIfAborted();
+  if (exitCode !== 0) return context.baseEnv;
+  const [gitDirValue, commonDirValue] = stdout.split('\n').map(line => line.trim());
+  if (!gitDirValue || !commonDirValue) return context.baseEnv;
+  const gitDir = path.resolve(workspacePath, gitDirValue);
+  const commonDir = path.resolve(workspacePath, commonDirValue);
+  const indexFile = path.join(gitDir, 'index');
+  if (gitDir === commonDir) {
+    const shadowDir = await createShadowGitDir(
+      context,
+      workspacePath,
+      commonDir,
+      { includeInfo: true, skipComm: false },
+      signal
+    );
+    return {
+      ...context.baseEnv,
+      GIT_DIR: shadowDir,
+      GIT_COMMON_DIR: shadowDir,
+      GIT_INDEX_FILE: indexFile,
+    };
+  }
+  const shadowCommonDir = await createShadowGitDir(
+    context,
+    workspacePath,
+    commonDir,
+    { includeInfo: true, skipComm: false },
+    signal
+  );
+  const shadowGitDir = await createShadowGitDir(
+    context,
+    workspacePath,
+    gitDir,
+    { includeInfo: false, skipComm: true },
+    signal
+  );
+  return {
+    ...context.baseEnv,
+    GIT_DIR: shadowGitDir,
+    GIT_COMMON_DIR: shadowCommonDir,
+    GIT_INDEX_FILE: indexFile,
+  };
+}
+
+function isolatedGitEnvForWorkspace(
+  context: RestoreGitContext,
+  workspacePath: string,
+  signal?: AbortSignal
+): Promise<NodeJS.ProcessEnv> {
+  const key = path.resolve(workspacePath);
+  let pending = context.workspaceEnvs.get(key);
+  if (!pending) {
+    pending = prepareIsolatedGitWorkspace(context, key, signal);
+    context.workspaceEnvs.set(key, pending);
+  }
+  return pending;
+}
 
 export type { RestoreDiffSkip, RestoreSkipReason };
 
@@ -52,6 +563,8 @@ export type RestoreSessionOptions = {
   restoreFiles?: boolean;
   /** The git roots of a multi-repository route; without it every diff applies at the workspace path. */
   roots?: RestoreRoots;
+  /** Unprivileged workload identity to drop to for import and workspace git commands. */
+  workload?: WorkloadIdentity;
   env?: NodeJS.ProcessEnv;
   importTimeoutMs?: number;
   importTerminationGraceMs?: number;
@@ -155,7 +668,8 @@ function resolveKilocodeToken(env: NodeJS.ProcessEnv): string | undefined {
 export async function seedSessionIngestRegistration(
   kiloSessionId: string,
   env: NodeJS.ProcessEnv,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: { workload?: WorkloadIdentity } = {}
 ): Promise<void> {
   signal?.throwIfAborted();
   if (
@@ -174,26 +688,91 @@ export async function seedSessionIngestRegistration(
     throw new Error('Ingest registration requires an explicit absolute XDG_DATA_HOME');
   }
 
-  const directory = path.join(dataHome, 'kilo', 'storage', 'session_share');
-  await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+  const workload =
+    options.workload !== undefined && separatesFromWrapper(options.workload)
+      ? options.workload
+      : undefined;
+  const owner =
+    workload !== undefined && process.getuid?.() === 0
+      ? { uid: workload.uid, gid: workload.gid }
+      : undefined;
+  const allowedUid = workload?.uid;
+  const resolvedDataHome = path.resolve(dataHome);
+  const directory = path.join(resolvedDataHome, 'kilo', 'storage', 'session_share');
+  const home =
+    env.HOME !== undefined && env.HOME.length > 0 ? path.resolve(env.HOME) : workload?.home;
+  const resolvedHome = home === undefined ? undefined : path.resolve(home);
+  const pinRoot =
+    resolvedHome !== undefined &&
+    (resolvedDataHome === resolvedHome || resolvedDataHome.startsWith(`${resolvedHome}${path.sep}`))
+      ? resolvedHome
+      : resolvedDataHome;
+  const segments = [
+    ...path
+      .relative(pinRoot, resolvedDataHome)
+      .split(path.sep)
+      .filter(segment => segment.length > 0),
+    'kilo',
+    'storage',
+    'session_share',
+  ];
+  await fs.promises.mkdir(resolvedDataHome, { recursive: true, mode: 0o700 });
   signal?.throwIfAborted();
-  const temporaryPath = path.join(directory, `.${kiloSessionId}.${crypto.randomUUID()}.tmp`);
-  const file = await fs.promises.open(temporaryPath, 'wx', 0o600);
+  const chainFds: number[] = [];
   try {
-    try {
-      signal?.throwIfAborted();
-      await fs.promises.writeFile(
-        file,
-        JSON.stringify({ id: kiloSessionId, ingestPath: `/api/session/${kiloSessionId}/ingest` }),
-        { encoding: 'utf8', signal }
-      );
-    } finally {
-      await file.close();
+    const dataHomePin = pinTrustedHome(pinRoot, allowedUid === undefined ? {} : { allowedUid });
+    chainFds.push(dataHomePin.fd);
+    let parentFd = dataHomePin.fd;
+    let parentPath = dataHomePin.path;
+    for (const segment of segments) {
+      const childFd = ensureTrustedChildDirectory(parentFd, segment, {
+        lexicalParent: parentPath,
+        ...(allowedUid === undefined ? {} : { allowedUid }),
+      });
+      parentFd = childFd;
+      parentPath = path.join(parentPath, segment);
+      chainFds.push(childFd);
     }
-    signal?.throwIfAborted();
-    await fs.promises.rename(temporaryPath, path.join(directory, `${kiloSessionId}.json`));
+    const directoryFd = parentFd;
+    const temporaryName = `.${kiloSessionId}.${crypto.randomUUID()}.tmp`;
+    const fileFd = openTrustedFileAt(directoryFd, temporaryName, {
+      mode: 'write',
+      createMode: 0o600,
+      lexicalParent: directory,
+      ...(allowedUid === undefined ? {} : { allowedUid }),
+    });
+    try {
+      try {
+        signal?.throwIfAborted();
+        fs.writeFileSync(
+          fileFd,
+          JSON.stringify({
+            id: kiloSessionId,
+            ingestPath: `/api/session/${kiloSessionId}/ingest`,
+          }),
+          { encoding: 'utf8' }
+        );
+        signal?.throwIfAborted();
+        if (owner !== undefined) fs.fchownSync(fileFd, owner.uid, owner.gid);
+      } finally {
+        fs.closeSync(fileFd);
+      }
+      signal?.throwIfAborted();
+      renameTrustedEntryAt(directoryFd, temporaryName, directoryFd, `${kiloSessionId}.json`);
+    } finally {
+      try {
+        unlinkTrustedFileAt(directoryFd, temporaryName, { lexicalParent: directory });
+      } catch {
+        // The temporary file may already have been renamed or not created.
+      }
+    }
+    if (owner !== undefined) {
+      for (const fd of chainFds) fs.fchownSync(fd, owner.uid, owner.gid);
+    }
   } finally {
-    await fs.promises.rm(temporaryPath, { force: true });
+    for (let index = chainFds.length - 1; index >= 0; index -= 1) {
+      closePinnedDescriptor(chainFds[index]);
+    }
   }
 }
 
@@ -922,18 +1501,23 @@ async function runGitApplyStreaming(
   workspacePath: string,
   chunks: Iterable<string>,
   extraArgs: string[],
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number; stderr: string }> {
   signal?.throwIfAborted();
-  const proc = Bun.spawn(['git', 'apply', ...extraArgs, '--whitespace=nowarn'], {
-    cwd: workspacePath,
-    stdin: 'pipe',
-    stdout: 'ignore',
-    stderr: 'pipe',
-    signal,
-    env,
-  });
+  const env = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
+  const proc = Bun.spawn(
+    ['git', ...isolatedGitGlobalArgs(gitContext), 'apply', ...extraArgs, '--whitespace=nowarn'],
+    {
+      cwd: workspacePath,
+      stdin: 'pipe',
+      stdout: 'ignore',
+      stderr: 'pipe',
+      signal,
+      env,
+      ...gitSpawnIdentity(gitContext),
+    }
+  );
   const stderrPromise = new Response(proc.stderr).text().catch(() => '');
   let writeError: unknown;
   try {
@@ -973,10 +1557,10 @@ async function runGitApply(
   workspacePath: string,
   patch: string,
   extraArgs: string[],
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number; stderr: string }> {
-  return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
+  return runGitApplyStreaming(workspacePath, [patch], extraArgs, gitContext, signal);
 }
 
 type PatchPathCheck = { ok: true } | { ok: false; reason: 'outside_workspace' | 'unparseable' };
@@ -1123,20 +1707,25 @@ function patchBodyReferencesPathHeader(patch: string): boolean {
 async function verifyPatchesTouchOnlyPaths(
   workspacePath: string,
   entries: ReadonlyArray<PatchVerificationEntry>,
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<PatchPathCheck> {
   if (entries.length === 0) return { ok: true };
   signal?.throwIfAborted();
   const allowedPaths = new Set(entries.map(entry => entry.relativeFile));
-  const proc = Bun.spawn(['git', 'apply', '--numstat', '-z', '--allow-empty'], {
-    cwd: workspacePath,
-    stdin: 'pipe',
-    stdout: 'pipe',
-    stderr: 'pipe',
-    signal,
-    env,
-  });
+  const env = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
+  const proc = Bun.spawn(
+    ['git', ...isolatedGitGlobalArgs(gitContext), 'apply', '--numstat', '-z', '--allow-empty'],
+    {
+      cwd: workspacePath,
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      signal,
+      env,
+      ...gitSpawnIdentity(gitContext),
+    }
+  );
   const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
   const stderrPromise = new Response(proc.stderr).text().catch(() => '');
   let writeError: unknown;
@@ -1230,83 +1819,117 @@ function resolveWorkspaceRelativePath(workspacePath: string, file: string): stri
   return normalizedFile;
 }
 
-type WorkspaceTargetCheck =
-  | { ok: true; root: string; filePath: string; missingDirectories: string[] }
-  | { ok: false };
+function workspaceRelativeSegments(relativeFile: string): string[] | null {
+  const segments = relativeFile.split('/').filter(segment => segment.length > 0);
+  if (segments.length === 0) return null;
+  if (segments.some(segment => segment === '.' || segment === '..' || segment.includes('\0'))) {
+    return null;
+  }
+  return segments;
+}
 
-function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): WorkspaceTargetCheck {
+function openWorkspaceRootPinned(workspacePath: string): number | null {
   let root: string;
   try {
     root = fs.realpathSync(path.resolve(workspacePath));
   } catch {
-    return { ok: false };
+    return null;
   }
-  const segments = relativeFile.split('/').filter(segment => segment.length > 0);
-  if (segments.length === 0) return { ok: false };
-
-  let current = root;
-  for (let index = 0; index < segments.length; index++) {
-    const segment = segments[index];
-    const isLeaf = index === segments.length - 1;
-    const next = path.join(current, segment);
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(next);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false };
-      let realAncestor: string;
-      try {
-        realAncestor = fs.realpathSync(current);
-      } catch {
-        return { ok: false };
-      }
-      if (!isWithinWorkspaceRoot(root, realAncestor)) return { ok: false };
-      const missingDirectories: string[] = [];
-      let dir = current;
-      for (let rest = index; rest < segments.length; rest++) {
-        dir = path.join(dir, segments[rest]);
-        if (rest < segments.length - 1) missingDirectories.push(dir);
-      }
-      return { ok: true, root, filePath: dir, missingDirectories };
-    }
-    if (stat.isSymbolicLink()) return { ok: false };
-    if (!isLeaf && !stat.isDirectory()) return { ok: false };
-    current = next;
-  }
-
-  let realTarget: string;
   try {
-    realTarget = fs.realpathSync(current);
+    return fs.openSync(root, pinnedDirectoryOpenFlags());
   } catch {
-    return { ok: false };
+    return null;
   }
-  if (!isWithinWorkspaceRoot(root, realTarget)) return { ok: false };
-  return { ok: true, root, filePath: current, missingDirectories: [] };
 }
 
-function createWorkspaceDirectories(root: string, directories: string[]): boolean {
-  for (const directory of directories) {
-    try {
-      fs.mkdirSync(directory);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
-      try {
-        const stat = fs.lstatSync(directory);
-        if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
-      } catch {
-        return false;
+function workspaceTargetIsWithinRoot(workspacePath: string, relativeFile: string): boolean {
+  const segments = workspaceRelativeSegments(relativeFile);
+  if (segments === null) return false;
+  const rootFd = openWorkspaceRootPinned(workspacePath);
+  if (rootFd === null) return false;
+  let current = rootFd;
+  try {
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index];
+      if (segment === undefined) return false;
+      const isLeaf = index === segments.length - 1;
+      if (isLeaf) {
+        const stat = lstatPinnedChildAt(current, segment);
+        if (!stat.ok) return stat.code === 'ENOENT';
+        return !stat.stat.isSymbolicLink();
+      }
+      const opened = openPinnedDirectoryAtResult(current, segment);
+      if (!opened.ok) return opened.code === 'ENOENT';
+      closePinnedDescriptor(current);
+      current = opened.fd;
+    }
+    return true;
+  } finally {
+    closePinnedDescriptor(current);
+  }
+}
+
+type WorkspaceParentPin =
+  | { ok: true; parentFd: number; leaf: string }
+  | { ok: false; reason: 'missing' | 'outside_workspace' | 'unavailable' };
+
+function pinWorkspaceParent(
+  workspacePath: string,
+  relativeFile: string,
+  options: { createMissingDirectories: boolean; owner?: { uid: number; gid: number } }
+): WorkspaceParentPin {
+  const segments = workspaceRelativeSegments(relativeFile);
+  if (segments === null) return { ok: false, reason: 'outside_workspace' };
+  const rootFd = openWorkspaceRootPinned(workspacePath);
+  if (rootFd === null) return { ok: false, reason: 'outside_workspace' };
+  let current = rootFd;
+  const fail = (
+    reason: Extract<WorkspaceParentPin, { ok: false }>['reason']
+  ): WorkspaceParentPin => {
+    closePinnedDescriptor(current);
+    return { ok: false, reason };
+  };
+
+  for (let index = 0; index < segments.length - 1; index++) {
+    const segment = segments[index];
+    if (segment === undefined) return fail('outside_workspace');
+    let opened = openPinnedDirectoryAtResult(current, segment);
+    let created = false;
+    if (!opened.ok) {
+      if (opened.code === 'ENOENT') {
+        if (!options.createMissingDirectories) return fail('missing');
+        const made = createPinnedDirectoryAt(current, segment, 0o777);
+        if (!made.ok) {
+          if (made.code === null) return fail('unavailable');
+          if (made.code !== 'EEXIST') return fail('unavailable');
+        } else {
+          created = true;
+        }
+        opened = openPinnedDirectoryAtResult(current, segment);
+      }
+      if (!opened.ok) {
+        return fail(
+          opened.code === 'ELOOP' || opened.code === 'ENOTDIR' ? 'outside_workspace' : 'unavailable'
+        );
       }
     }
-  }
-  if (directories.length > 0) {
-    const deepest = directories[directories.length - 1];
-    try {
-      if (!isWithinWorkspaceRoot(root, fs.realpathSync(deepest))) return false;
-    } catch {
-      return false;
+    if (created && options.owner !== undefined) {
+      try {
+        fs.fchownSync(opened.fd, options.owner.uid, options.owner.gid);
+      } catch {
+        closePinnedDescriptor(opened.fd);
+        unlinkPinnedEntryAt(current, segment, { directory: true });
+        return fail('unavailable');
+      }
     }
+    const previous = current;
+    current = opened.fd;
+    closePinnedDescriptor(previous);
   }
-  return true;
+
+  const leaf = segments[segments.length - 1];
+  if (leaf === undefined) return fail('outside_workspace');
+  return { ok: true, parentFd: current, leaf };
 }
 
 function patchModesAreRegularFiles(patch: string): boolean {
@@ -1407,8 +2030,8 @@ async function logGitPatchDiagnostics(
   workspacePath: string,
   patch: string,
   file: string,
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<void> {
   const checks: Array<{ mode: string; args: string[] }> = [
     { mode: 'stat', args: ['--stat'] },
@@ -1418,7 +2041,7 @@ async function logGitPatchDiagnostics(
   ];
 
   for (const check of checks) {
-    const result = await runGitApply(workspacePath, patch, check.args, signal, env);
+    const result = await runGitApply(workspacePath, patch, check.args, gitContext, signal);
     const stderr = result.stderr.replace(/\s+/g, ' ').slice(0, 512);
     log(
       `git patch diagnostic file=${file} mode=${check.mode} exitCode=${result.exitCode}${stderr ? ` stderr=${stderr}` : ''}`
@@ -1429,8 +2052,8 @@ async function logGitPatchDiagnostics(
 async function applyPatchBatch(
   workspacePath: string,
   diffs: SnapshotDiff[],
+  gitContext: RestoreGitContext,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv,
   preflightCache?: Map<SnapshotDiff, PatchPreflight>
 ): Promise<boolean> {
   if (diffs.length === 0) return false;
@@ -1447,7 +2070,7 @@ async function applyPatchBatch(
         log(`skipping patch outside workspace file=${diff.file}`);
         return false;
       }
-      if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
+      if (!workspaceTargetIsWithinRoot(workspacePath, normalized.relativeFile)) {
         log(`skipping patch outside workspace file=${diff.file}`);
         return false;
       }
@@ -1457,8 +2080,8 @@ async function applyPatchBatch(
     const check = await verifyPatchesTouchOnlyPaths(
       workspacePath,
       entries.map(entry => ({ patch: entry.patch, relativeFile: entry.normalized.relativeFile })),
-      signal,
-      env
+      gitContext,
+      signal
     );
     if (!check.ok) {
       log(`skipping patch touching unexpected paths files=${diffs.length}`);
@@ -1480,7 +2103,7 @@ async function applyPatchBatch(
       }
     }
     try {
-      const result = await runGitApplyStreaming(workspacePath, patches(), [], signal, env);
+      const result = await runGitApplyStreaming(workspacePath, patches(), [], gitContext, signal);
       if (result.exitCode === 0) return true;
       log(
         `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
@@ -1499,57 +2122,95 @@ async function applyPatchBatch(
 
 type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSkipReason };
 
-function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchApplyOutcome {
+function applyDiffFallback(
+  workspacePath: string,
+  diff: SnapshotDiff,
+  workload?: WorkloadIdentity
+): PatchApplyOutcome {
   const relativeFile = resolveWorkspaceRelativePath(workspacePath, diff.file);
   if (!relativeFile) return { applied: false, reason: 'outside_workspace' };
-  const target = inspectWorkspaceTarget(workspacePath, relativeFile);
-  if (!target.ok) return { applied: false, reason: 'outside_workspace' };
-  const filePath = target.filePath;
   if (diff.status === 'deleted') {
-    try {
-      fs.unlinkSync(filePath);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        return { applied: false, reason: 'unlink_failed' };
-      }
-    }
-    return { applied: true };
-  }
-  if (diff.after === undefined) return { applied: false, reason: 'missing_content' };
-  if (!createWorkspaceDirectories(target.root, target.missingDirectories)) {
-    return { applied: false, reason: 'write_failed' };
-  }
-  const flags =
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, flags, 0o666);
-    fs.writeFileSync(fd, diff.after);
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+    const pin = pinWorkspaceParent(workspacePath, relativeFile, {
+      createMissingDirectories: false,
+    });
+    if (!pin.ok) {
+      if (pin.reason === 'missing') return { applied: true };
+      if (pin.reason === 'unavailable') return { applied: false, reason: 'unlink_failed' };
       return { applied: false, reason: 'outside_workspace' };
     }
-    return { applied: false, reason: 'write_failed' };
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // best-effort close
+    try {
+      const stat = lstatPinnedChildAt(pin.parentFd, pin.leaf);
+      if (!stat.ok) {
+        if (stat.code === 'ENOENT') return { applied: true };
+        if (stat.code === null) return { applied: false, reason: 'unlink_failed' };
+        return { applied: false, reason: 'outside_workspace' };
       }
+      if (stat.stat.isSymbolicLink()) return { applied: false, reason: 'outside_workspace' };
+      const removed = unlinkPinnedEntryAt(pin.parentFd, pin.leaf);
+      if (removed.ok) return { applied: true };
+      if (removed.code === 'ENOENT') return { applied: true };
+      return { applied: false, reason: 'unlink_failed' };
+    } finally {
+      closePinnedDescriptor(pin.parentFd);
     }
   }
-  return { applied: true };
+  if (diff.after === undefined) {
+    if (!workspaceTargetIsWithinRoot(workspacePath, relativeFile)) {
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    return { applied: false, reason: 'missing_content' };
+  }
+  const owner =
+    workload !== undefined && process.getuid?.() === 0
+      ? { uid: workload.uid, gid: workload.gid }
+      : undefined;
+  const pin = pinWorkspaceParent(workspacePath, relativeFile, {
+    createMissingDirectories: true,
+    ...(owner === undefined ? {} : { owner }),
+  });
+  if (!pin.ok) {
+    if (pin.reason === 'outside_workspace') return { applied: false, reason: 'outside_workspace' };
+    return { applied: false, reason: 'write_failed' };
+  }
+  try {
+    const opened = openPinnedWriteFileAt(pin.parentFd, pin.leaf, 0o644);
+    if (!opened.ok) {
+      if (opened.code === 'ELOOP') return { applied: false, reason: 'outside_workspace' };
+      return { applied: false, reason: 'write_failed' };
+    }
+    const fd = opened.fd;
+    let removeOnFailure = opened.created;
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) return { applied: false, reason: 'write_failed' };
+      if (opened.created) {
+        if (owner !== undefined) fs.fchownSync(fd, owner.uid, owner.gid);
+      } else {
+        fs.ftruncateSync(fd, 0);
+      }
+      fs.writeFileSync(fd, diff.after);
+      removeOnFailure = false;
+      return { applied: true };
+    } catch {
+      return { applied: false, reason: 'write_failed' };
+    } finally {
+      closePinnedDescriptor(fd);
+      if (removeOnFailure) unlinkPinnedEntryAt(pin.parentFd, pin.leaf);
+    }
+  } finally {
+    closePinnedDescriptor(pin.parentFd);
+  }
 }
 
 function applyFallbackAfterPatchFailure(
   workspacePath: string,
-  diff: SnapshotDiff
+  diff: SnapshotDiff,
+  workload?: WorkloadIdentity
 ): PatchApplyOutcome {
   if (diff.status !== 'deleted' && diff.after === undefined) {
     return { applied: false, reason: 'patch_apply_failed' };
   }
-  const fallback = applyDiffFallback(workspacePath, diff);
+  const fallback = applyDiffFallback(workspacePath, diff, workload);
   if (fallback.applied) {
     log(
       diff.status === 'deleted'
@@ -1572,8 +2233,8 @@ function applyFallbackAfterPatchFailure(
 async function applyPatch(
   workspacePath: string,
   diff: SnapshotDiff,
+  gitContext: RestoreGitContext,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv,
   preflight?: PatchPreflight
 ): Promise<PatchApplyOutcome> {
   let normalized: Extract<NormalizedPatch, { ok: true }>;
@@ -1584,7 +2245,7 @@ async function applyPatch(
   } else {
     const pending = normalizePatchForWorkspace(workspacePath, diff);
     if (!pending.ok) return { applied: false, reason: pending.reason };
-    if (!inspectWorkspaceTarget(workspacePath, pending.relativeFile).ok) {
+    if (!workspaceTargetIsWithinRoot(workspacePath, pending.relativeFile)) {
       log(`skipping patch outside workspace file=${diff.file}`);
       return { applied: false, reason: 'outside_workspace' };
     }
@@ -1592,8 +2253,8 @@ async function applyPatch(
     check = await verifyPatchesTouchOnlyPaths(
       workspacePath,
       [{ patch: pending.patch, relativeFile: pending.relativeFile }],
-      signal,
-      env
+      gitContext,
+      signal
     );
   }
   if (!check.ok) {
@@ -1603,28 +2264,54 @@ async function applyPatch(
     }
     log(`git apply could not parse patch file=${diff.file}`);
     logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', normalized.patch);
-    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, signal, env);
+    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, gitContext, signal);
     signal?.throwIfAborted();
-    return applyFallbackAfterPatchFailure(workspacePath, diff);
+    return applyFallbackAfterPatchFailure(workspacePath, diff, gitContext.workload);
   }
   const patch = normalized.patch;
   signal?.throwIfAborted();
-  const threeWay = await runGitApply(workspacePath, patch, ['--3way'], signal, env);
+  const threeWay = await runGitApply(workspacePath, patch, ['--3way'], gitContext, signal);
   signal?.throwIfAborted();
   if (threeWay.exitCode === 0) return { applied: true };
   log(
     `git apply --3way failed file=${diff.file} exitCode=${threeWay.exitCode}${threeWay.stderr ? ` stderr=${threeWay.stderr}` : ''}`
   );
 
-  // A failed three-way apply can leave unmerged index entries. Reset the
-  // index before trying fallbacks, while preserving restored working-tree files.
-  const reset = Bun.spawn(['git', 'reset', '--quiet'], {
-    cwd: workspacePath,
-    stdout: 'ignore',
-    stderr: 'pipe',
-    signal,
-    env,
-  });
+  // A failed three-way apply can leave unmerged index entries. Reset the index
+  // tree before trying fallbacks without writing refs (such as ORIG_HEAD) into
+  // the wrapper-owned read-only shadow git directory, while preserving
+  // restored working-tree files. An unborn branch has no tree to read.
+  const resetEnv = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
+  const headProbe = Bun.spawn(
+    ['git', ...isolatedGitGlobalArgs(gitContext), 'rev-parse', '--verify', '--quiet', 'HEAD'],
+    {
+      cwd: workspacePath,
+      stdin: 'ignore',
+      stdout: 'ignore',
+      stderr: 'ignore',
+      signal,
+      env: resetEnv,
+      ...gitSpawnIdentity(gitContext),
+    }
+  );
+  const headExitCode = await headProbe.exited;
+  signal?.throwIfAborted();
+  const reset = Bun.spawn(
+    [
+      'git',
+      ...isolatedGitGlobalArgs(gitContext),
+      'read-tree',
+      headExitCode === 0 ? 'HEAD' : '--empty',
+    ],
+    {
+      cwd: workspacePath,
+      stdout: 'ignore',
+      stderr: 'pipe',
+      signal,
+      env: resetEnv,
+      ...gitSpawnIdentity(gitContext),
+    }
+  );
   const resetStderrPromise = new Response(reset.stderr).text();
   const resetExitCode = await reset.exited;
   const resetStderr = await resetStderrPromise;
@@ -1637,9 +2324,9 @@ async function applyPatch(
   }
 
   logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', patch);
-  await logGitPatchDiagnostics(workspacePath, patch, diff.file, signal, env);
+  await logGitPatchDiagnostics(workspacePath, patch, diff.file, gitContext, signal);
 
-  const plain = await runGitApply(workspacePath, patch, [], signal, env);
+  const plain = await runGitApply(workspacePath, patch, [], gitContext, signal);
   signal?.throwIfAborted();
   if (plain.exitCode === 0) {
     log(`git apply fallback succeeded file=${diff.file}`);
@@ -1649,7 +2336,7 @@ async function applyPatch(
     `git apply fallback failed file=${diff.file} exitCode=${plain.exitCode}${plain.stderr ? ` stderr=${plain.stderr}` : ''}`
   );
 
-  return applyFallbackAfterPatchFailure(workspacePath, diff);
+  return applyFallbackAfterPatchFailure(workspacePath, diff, gitContext.workload);
 }
 
 type SnapshotDownloadOutcome =
@@ -1790,6 +2477,11 @@ export async function restoreSession(
   const downloaded = !filePath;
   const importTimeoutMs = options.importTimeoutMs ?? KILO_IMPORT_TIMEOUT_MS;
   const env = options.env ?? process.env;
+  const workload =
+    options.workload !== undefined && separatesFromWrapper(options.workload)
+      ? options.workload
+      : undefined;
+  const gitContext = createRestoreGitContext(env, workload);
   let phase: 'downloadMs' | 'importMs' | 'diffsMs' = 'downloadMs';
   let phaseStartedAt = performance.now();
   const recordPhase = () => {
@@ -2010,13 +2702,26 @@ export async function restoreSession(
     log(
       `running kilo import kiloSessionId=${kiloSessionId} input=${downloaded ? 'downloaded' : 'provided'} cwd=${workspacePath} home=${env.HOME ?? '(unset)'} tmpPath=${tmpPath}`
     );
+    if (workload !== undefined && tempDir !== undefined) {
+      await grantWorkloadReadAccess(workload, tmpPath, tempDir);
+    }
+    const importEnv: NodeJS.ProcessEnv =
+      workload === undefined
+        ? env
+        : {
+            ...env,
+            HOME: env.HOME && env.HOME.length > 0 ? env.HOME : workload.home,
+            USER: workload.user,
+            LOGNAME: workload.user,
+          };
     const completedImport = new AbortController();
     let completionTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingOutput = '';
     const importResult = await runProcess(selectedRuntimeCli(process.env), ['import', tmpPath], {
       cwd: workspacePath,
-      env,
+      env: importEnv,
       inheritEnv: false,
+      ...(workload === undefined ? {} : { spawn: createWorkloadSpawn(workload) }),
       timeoutMs: importTimeoutMs,
       signal: options.signal
         ? AbortSignal.any([options.signal, completedImport.signal])
@@ -2148,8 +2853,8 @@ export async function restoreSession(
         await applyPatchBatch(
           first.workspace,
           group.map(item => item.diff),
+          gitContext,
           options.signal,
-          env,
           batchPreflight
         )
       ) {
@@ -2168,8 +2873,8 @@ export async function restoreSession(
           const outcome = await applyPatch(
             workspace,
             diff,
+            gitContext,
             options.signal,
-            env,
             batchPreflight.get(diff)
           );
           if (outcome.applied) {
@@ -2187,7 +2892,7 @@ export async function restoreSession(
         continue;
       }
 
-      const outcome = applyDiffFallback(workspace, diff);
+      const outcome = applyDiffFallback(workspace, diff, workload);
       if (outcome.applied) {
         applied++;
         continue;
@@ -2242,6 +2947,13 @@ export async function restoreSession(
     return { ok: true, downloaded, imported: true, diffs };
   } finally {
     recordPhase();
+    for (const shadowDir of gitContext.shadowDirs) {
+      try {
+        fs.rmSync(shadowDir, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    }
     if (tempDir) {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } else {

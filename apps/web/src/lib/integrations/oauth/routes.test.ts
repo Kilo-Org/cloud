@@ -39,9 +39,8 @@ const mockedGetDoltHubOAuthUrl = jest.mocked(getDoltHubOAuthUrl);
 const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = 'e0c2bd2a-4d1e-4c33-9a2f-6f0f2f3a5b11';
-const ORGANIZATION_ID = 'org-fixture-for-connect-route-test';
+const ORGANIZATION_ID = 'de96a4cb-f8ee-4597-9b27-c8acdf818b14';
 const AUTHORIZE_URL = 'https://www.dolthub.com/oauth/authorize?client_id=client';
-
 function connectRequest(query = ''): NextRequest {
   return new NextRequest(`http://localhost:3000/api/integrations/dolthub/connect${query}`);
 }

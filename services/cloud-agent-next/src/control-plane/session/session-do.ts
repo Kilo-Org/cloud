@@ -221,6 +221,7 @@ import {
   sameRuntimeProxyGrantFence,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
+  type RuntimeProxyHandleClaims,
 } from '../../runtime-credential-proxy.js';
 import {
   admitSandboxGrant,
@@ -365,6 +366,7 @@ import {
 const WORKTREE_GIT_PREPARE_TIMEOUT_MS = 90_000;
 const WORKTREE_GIT_PREPARE_POLL_MS = 500;
 import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
   FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
   resolveControlPlaneTimers,
 } from '../../shared/control-plane-timers.js';
@@ -1216,6 +1218,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.prototype.getFactoryQuestions,
       this.prototype.getAvailableCommands,
       this.prototype.exportWorkspaceAuthoritySeed,
+      this.prototype.getSessionSyncDescendantState,
       this.prototype.hasSessionSyncDescendant,
       this.prototype.getWakeup,
       this.prototype.getSessionHistorySource,
@@ -2840,7 +2843,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     /** The kilo session being uploaded, which may belong to a sibling root of the same scope. */
     uploadSessionID?: string,
     /** Set only by the Session Sync upload authorization; legacy ingest and export omit it. */
-    uploadIntent?: 'session-sync'
+    uploadIntent?: 'session-sync',
+    /** Claims the Worker ingress already verified for this exact UTS handle. */
+    verifiedClaims?: RuntimeProxyHandleClaims
   ): Promise<RuntimeProxyGrantResolution> {
     // A receipt records the decision, never the handle, the origin proof or the credential.
     const startedAt = Date.now();
@@ -2866,7 +2871,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         allowUtsInference,
         undefined,
         uploadSessionID,
-        uploadIntent
+        uploadIntent,
+        verifiedClaims
       );
       const denied = resolution === null || ('type' in resolution && resolution.type === 'denied');
       await receipt(denied ? 'denied' : 'allowed', denied ? 'grant_denied' : 'grant_returned');
@@ -3434,7 +3440,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     allowUtsInference: boolean,
     purpose?: 'presence-runner',
     uploadSessionID?: string,
-    uploadIntent?: 'session-sync'
+    uploadIntent?: 'session-sync',
+    verifiedClaims?: RuntimeProxyHandleClaims
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const botRuntime = await this.isReservedBot();
@@ -3501,6 +3508,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.getStoredRuntimeToken(secret, target, beforeRenew, issuer),
         mintsPerRequest: (await this.sandboxGrantScope(target)) !== null,
         issuer: await this.runtimeHandleIssuer(),
+        verifiedClaims,
       });
     } catch (error) {
       const fenceOutcome = classifyRuntimeProxyFenceError(error);
@@ -3663,29 +3671,41 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     kiloSessionId: string,
     settleMs = 0
   ): Promise<boolean> {
+    return (
+      (await this.getSessionSyncDescendantState(rootKiloSessionId, kiloSessionId, settleMs)) ===
+      'owned'
+    );
+  }
+
+  async getSessionSyncDescendantState(
+    rootKiloSessionId: string,
+    kiloSessionId: string,
+    settleMs = 0
+  ): Promise<StoredHistoryLineageState['state']> {
     await this.initialized;
-    if (this.registration?.spec.kiloSessionId !== rootKiloSessionId) return false;
+    if (this.registration?.spec.kiloSessionId !== rootKiloSessionId) return 'settled';
     // A non-finite budget would give the waiter a non-finite deadline, which a timer clamps to a
     // few milliseconds and then re-arms forever; treat it as no wait at this boundary.
     const budgetMs = Number.isFinite(settleMs) ? Math.max(0, settleMs) : 0;
     const stored = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
-    if (stored.state !== 'missing' || budgetMs <= 0) return stored.state === 'owned';
+    if (stored.state !== 'missing' || budgetMs <= 0) return stored.state;
     // The runtime forwards a session's creation to this object, and an upload can read before that
-    // delivery lands. Each wait follows the one session whose row is missing: a chain that is
-    // stored but ends elsewhere is settled and never changes, so only an absent row waits. The
-    // wait is memory only and bounded by the caller's budget; it is not a retry of an answered read.
+    // delivery lands. Each wait follows the one session whose row is missing or lacks a usable
+    // parent link that a live creation can still fill; a cycle or a chain deeper than the walk cap
+    // is settled and never changes. The wait is memory only and bounded by the caller's budget; it
+    // is not a retry of an answered read.
     const startedAt = Date.now();
     const deadline = startedAt + budgetMs;
-    const answer = (settled: boolean) => {
+    const answer = (state: StoredHistoryLineageState['state']) => {
       logger
         .withFields({
           event: 'session_sync_ownership_settle',
           sessionId: this.sessionId,
-          settled,
+          settled: state === 'owned',
           waitedMs: Date.now() - startedAt,
         })
         .info('Upload waited for descendant lineage');
-      return settled;
+      return state;
     };
     let waiter: { promise: Promise<void>; cancel: () => void } | null = null;
     try {
@@ -3693,12 +3713,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // so the waiter registers on that result. Walk again only after a wake.
       let state: StoredHistoryLineageState = stored;
       for (;;) {
-        if (state.state === 'owned') return answer(true);
-        if (state.state === 'settled') return answer(false);
+        if (state.state === 'owned') return answer('owned');
+        if (state.state === 'settled') return answer('settled');
         // The cap blocks only a new registration, after the walk above answered what is stored now.
-        if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer(false);
+        if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer('missing');
         waiter = this.waitForLineageRow(state.kiloSessionId, deadline);
-        if (waiter === null) return answer(false);
+        if (waiter === null) return answer('missing');
         await waiter.promise;
         waiter = null;
         state = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
@@ -5272,6 +5292,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       })
       .parse(input);
     if (this.registration === null) return false;
+    // A timed-out RPC may still commit here and be retried by the Sandbox DO.
+    // Recording the notice once per attempt keeps the retry from reopening the
+    // completed step or duplicating its events, and an idempotent retry returns
+    // before touching the route attempt.
+    const alreadyRecorded = readPreparationSteps(this.eventQueries, parsed.attemptId).some(
+      step => step.key === 'workspace_reset'
+    );
+    if (alreadyRecorded) return true;
     // The prepare may already have accepted the turn, so any open turn owns it.
     const head = oldestOpenMessage(this.messages);
     if (head === undefined) return false;
@@ -8281,7 +8309,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? cloudWakeupInstruction(wakeup)
         : null;
     let result: ControlPlaneDeliverResult;
-    const deadlineAt = pass.deadlineAt + (factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : 0);
+    // Non-factory sandbox-v1 deliveries still run compute admission inside the
+    // Sandbox DO, so extend the RPC deadline by that admission budget as well.
+    const admissionTimeoutMs = factory
+      ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS
+      : this.metadata?.identity.createdOnPlatform === 'sandbox-v1'
+        ? COMPUTE_ADMISSION_TIMEOUT_MS
+        : 0;
+    const deadlineAt = pass.deadlineAt + admissionTimeoutMs;
     const payload: ControlPlaneDeliverPayload = {
       sessionId: this.sessionId,
       messages: queued.map(message => {
@@ -8378,6 +8413,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // a ready route would recurse with no exit. The Sandbox answered, so the
     // pass ends any open recovery window. The status check, the next `send`
     // or `onRoute` retries.
+    // A slow admission may have consumed the base RPC deadline before the
+    // Sandbox answered, so let the follow-up prepare use the extended deadline.
+    if (admissionTimeoutMs > 0 && Date.now() >= pass.deadlineAt) pass.deadlineAt = deadlineAt;
     const view = await this.prepareSandbox(pass);
     if (view === null) return;
     if (view.state === 'ready') {

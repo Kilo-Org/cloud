@@ -163,6 +163,44 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     expect(texts(legacy)).not.toContain('Checked');
   });
 
+  it('parses PostgreSQL and date-only timestamps and omits invalid date-only values', () => {
+    const postgres = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: '2026-10-12 10:00:00.000+00',
+      scheduledAt: '2026-10-12 11:00:00.000+00',
+    }).banner;
+    expect(texts(postgres)).toContain('Checked');
+    expect(texts(postgres)).toContain('Next run');
+    const dateOnly = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: '2026-10-12',
+      scheduledAt: '2026-10-13',
+    }).banner;
+    expect(texts(dateOnly)).toContain('Checked');
+    expect(texts(dateOnly)).toContain('Next run');
+    const invalid = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: '2026-02-30',
+      scheduledAt: '2026-02-30',
+    }).banner;
+    expect(texts(invalid)).not.toContain('Checked');
+    expect(texts(invalid)).not.toContain('Next run');
+  });
+
+  it('omits malformed non-string timestamps instead of throwing', () => {
+    const malformed = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: 1_750_000_000_000 as unknown as string,
+      scheduledAt: { bad: true } as unknown as string,
+    }).banner;
+    expect(texts(malformed)).not.toContain('Checked');
+    expect(texts(malformed)).not.toContain('Next run');
+  });
+
   it('keeps the spoken count block apart from the Approve control', () => {
     const combined = collect(render(PERMISSION).banner).filter(item =>
       (Array.isArray(item.props.modifiers) ? item.props.modifiers : []).some(

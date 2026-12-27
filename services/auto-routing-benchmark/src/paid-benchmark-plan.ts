@@ -41,7 +41,7 @@ import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
 import { hasMeasuringRun } from './profile-readiness';
 import { permanentProfileFailureMatchSql } from './profile-failure';
-import { activePlatformRequestedProfileSql } from './db-schema';
+import { activePlatformRequestedProfileSql, type PaidCaseRunRowStatus } from './db-schema';
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
@@ -561,7 +561,7 @@ export async function readPairStoredDraws(
 export type OpenCaseRun = {
   case_id: string;
   rep: number;
-  status: 'queued' | 'running' | 'settled' | 'cancelled' | 'failed';
+  status: PaidCaseRunRowStatus;
   platform_covered: number;
   result_usable: number;
   /** Distinct owner units already paying this case run. */

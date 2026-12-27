@@ -101,6 +101,8 @@ export type InternalServiceReceiverConfig = {
   localOrigin?: string;
   /** Scopes to advertise beside the routes', such as a callback scope another guard checks. */
   extraScopes?: readonly string[];
+  /** Human-readable name advertised in the metadata document's `resource_name`. */
+  resourceName?: string;
 };
 
 type ReceiverConfigurationFailure = 'sts_environment' | 'resource_origin' | 'sts_issuer';
@@ -527,6 +529,7 @@ export function createInternalServiceReceiver(
         authorization_servers: [sts.issuer],
         ...bearerMethods,
         scopes_supported: options?.scopes === undefined ? scopesSupported : [...options.scopes],
+        ...(config.resourceName === undefined ? {} : { resource_name: config.resourceName }),
       },
       { headers: { 'cache-control': 'public, max-age=300' } }
     );

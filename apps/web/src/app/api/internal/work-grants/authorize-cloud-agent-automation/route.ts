@@ -1,6 +1,4 @@
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
-import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
-import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
 import {
@@ -16,14 +14,18 @@ import {
   UTS_WORK_GRANT_LINK_SCOPE,
   type AutomationRuntimeSource,
 } from '@kilocode/uts-contracts';
-import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { activeFinding, activeReview } from '../job-link';
+import {
+  admissionOutcome,
+  resolveModelAndBalanceAdmission,
+  startModelAndEligibilityChecks,
+  unwrapSettled,
+} from '../admission';
 
 // Admission callers time out at 4s, so the worker lookup must share that
 // deadline instead of spending the full 8s control-plane budget.
@@ -37,15 +39,6 @@ const grants = [
   },
   { scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' },
 ] as const;
-
-function outcome(status: 204 | 402 | 403 | 503) {
-  return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
-}
-
-function unwrapSettled<T>(result: PromiseSettledResult<T>): T {
-  if (result.status === 'rejected') throw result.reason;
-  return result.value;
-}
 
 async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) {
   const organizationId = source.organizationId;
@@ -82,7 +75,7 @@ async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) 
 export async function POST(request: Request): Promise<Response> {
   try {
     const deployment = await webStsDeployment();
-    if (deployment === null) return outcome(503);
+    if (deployment === null) return admissionOutcome(503);
     const auth = await verifyServiceToken(
       request,
       deployment,
@@ -93,7 +86,7 @@ export async function POST(request: Request): Promise<Response> {
     const parsed = AutomationRuntimeAdmissionSchema.safeParse(
       await request.json().catch(() => null)
     );
-    if (!parsed.success) return outcome(403);
+    if (!parsed.success) return admissionOutcome(403);
     const input = parsed.data;
     const { source, phase, cloudAgentSessionId, repository, modelId } = input;
     const issuerCall = auth.grant.scope === UTS_WORK_GRANT_LINK_SCOPE;
@@ -103,12 +96,12 @@ export async function POST(request: Request): Promise<Response> {
       (phase === 'initiate' && modelId === undefined) ||
       ((issuerCall || phase === 'health' || phase === 'credit') && modelId !== undefined)
     )
-      return outcome(403);
+      return admissionOutcome(403);
 
     const security = source.scope === 'cloud-agent-next:security-analysis.control';
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
     const workspace = await automationWorkspaceId(source);
-    if (unbound && cloudAgentSessionId !== workspace) return outcome(403);
+    if (unbound && cloudAgentSessionId !== workspace) return admissionOutcome(403);
 
     let linkOrTrigger: Promise<boolean>;
     let workerTrigger: {
@@ -128,7 +121,7 @@ export async function POST(request: Request): Promise<Response> {
           phase !== 'continue' &&
           phase !== 'health')
       )
-        return outcome(403);
+        return admissionOutcome(403);
       const link = {
         grant_id: source.rootGrantId,
         org: source.organizationId,
@@ -139,17 +132,17 @@ export async function POST(request: Request): Promise<Response> {
     } else {
       // The Worker checks the exact captured request and active grant on the Trigger DO. Web
       // independently verifies the configured payer's namespace and its declared target.
-      if (issuerCall || phase === 'credit' || phase === 'health') return outcome(403);
+      if (issuerCall || phase === 'credit' || phase === 'health') return admissionOutcome(403);
       const prefix =
         source.organizationId === null
           ? `user/${source.subject}/`
           : `org/${source.organizationId}/`;
-      if (!source.target.startsWith(prefix)) return outcome(403);
+      if (!source.target.startsWith(prefix)) return admissionOutcome(403);
       const triggerId = source.target.slice(prefix.length);
-      if (triggerId.length === 0) return outcome(403);
+      if (triggerId.length === 0) return admissionOutcome(403);
       const continuesAnotherWorkspace = phase === 'continue' && cloudAgentSessionId !== workspace;
       if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
-        return outcome(403);
+        return admissionOutcome(403);
       linkOrTrigger = (async () => {
         // PostgreSQL owns uniqueness/listings only. Every behavioral attribute comes
         // from the live Trigger DO configuration below.
@@ -184,14 +177,14 @@ export async function POST(request: Request): Promise<Response> {
       linkOrTrigger,
     ] as const);
     const payer = unwrapSettled(payerResult);
-    if (!payer || isBlockedAccount(payer)) return outcome(403);
+    if (!payer || isBlockedAccount(payer)) return admissionOutcome(403);
     if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
-      if (payer.is_bot !== true) return outcome(403);
+      if (payer.is_bot !== true) return admissionOutcome(403);
     } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
-      if (payer.is_bot !== false) return outcome(403);
+      if (payer.is_bot !== false) return admissionOutcome(403);
     }
-    if (!unwrapSettled(membershipResult)) return outcome(403);
-    if (!unwrapSettled(linkOrTriggerResult)) return outcome(403);
+    if (!unwrapSettled(membershipResult)) return admissionOutcome(403);
+    if (!unwrapSettled(linkOrTriggerResult)) return admissionOutcome(403);
     if (workerTrigger !== null) {
       const worker = await getWorkerTrigger(
         workerTrigger.userId,
@@ -199,58 +192,58 @@ export async function POST(request: Request): Promise<Response> {
         workerTrigger.triggerId,
         { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
       );
-      if (worker.found === 'error') return outcome(503);
-      if (!worker.found) return outcome(403);
+      if (worker.found === 'error') return admissionOutcome(503);
+      if (!worker.found) return admissionOutcome(403);
       const config = worker.config;
-      if (!config.isActive) return outcome(403);
+      if (!config.isActive) return admissionOutcome(403);
       if ((config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
-        return outcome(403);
+        return admissionOutcome(403);
       if (workerTrigger.chatSessionId !== null) {
         if (
           config.targetType !== 'cloud_agent_chat' ||
           (config.cloudAgentSessionId ?? null) !== workerTrigger.chatSessionId
         )
-          return outcome(403);
+          return admissionOutcome(403);
       } else if (config.targetType !== 'cloud_agent') {
-        return outcome(403);
+        return admissionOutcome(403);
       }
       if (workerTrigger.repository !== undefined) {
         if (
           workerTrigger.repository.platform !== 'github' ||
           config.githubRepo !== workerTrigger.repository.identity
         )
-          return outcome(403);
+          return admissionOutcome(403);
       }
     }
 
     if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
-      return outcome(204);
+      return admissionOutcome(204);
     const organizationId = source.organizationId;
     if (modelId !== undefined) {
+      const [modelCheck, eligibilityCheck] = startModelAndEligibilityChecks({
+        modelId,
+        organizationId,
+        modelPayer: { kiloUserId: source.subject, organizationId },
+        eligibilityUser: payer,
+      });
       const [modelResult, eligibilityResult] = await Promise.allSettled([
-        isGatewayModelAvailable({
-          fromDb: db,
-          modelId,
-          countryCode: null,
-          payer: { kiloUserId: source.subject, organizationId },
-        }),
-        computeCloudAgentNextBalanceCheckEligibility({
-          fromDb: db,
-          user: payer,
-          modelId,
-          organizationId: organizationId ?? undefined,
-        }),
-      ]);
-      if (!unwrapSettled(modelResult)) return outcome(403);
-      const eligibility = unwrapSettled(eligibilityResult);
-      if (eligibility.reconnectRequired) return outcome(403);
-      if (eligibility.isFree || eligibility.hasUserByokAvailable) return outcome(204);
+        modelCheck,
+        eligibilityCheck,
+      ] as const);
+      return await resolveModelAndBalanceAdmission({
+        modelResult,
+        eligibilityResult,
+        organizationId,
+        payer,
+      });
     }
-    const { balance } = await getBalanceAndOrgSettings(organizationId ?? undefined, payer);
-    return outcome(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);
+    return await resolveModelAndBalanceAdmission({
+      organizationId,
+      payer,
+    });
   } catch (error) {
     if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND'))
-      return outcome(403);
-    return outcome(503);
+      return admissionOutcome(403);
+    return admissionOutcome(503);
   }
 }

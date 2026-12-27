@@ -1,3 +1,4 @@
+import { LOCAL_SERVICE_HOST } from './issuers';
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
 import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
@@ -13,6 +14,8 @@ import {
 } from './internal-read-proxy';
 import {
   AI_ATTRIBUTION_AUDIENCE,
+  PAGES_AUDIENCE,
+  PAGES_DEV_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_AUDIENCE,
   STS_GITHUB_EGRESS_GIT_SCOPES,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
@@ -188,17 +191,6 @@ export const STS_O11Y_ALERTING_READ = stsScope('o11y', 'alerting.read');
 export const STS_O11Y_ALERTING_WRITE = stsScope('o11y', 'alerting.write');
 
 /**
- * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
- * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
- * other workload is refused, and a receiver checks the same list as defense in depth.
- */
-export const STS_SCOPE_WORKLOADS = {
-  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
-  [STS_O11Y_ALERTING_READ.scope]: ['web'],
-  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
-
-/**
  * The web app's AI attribution debug page reads one file's attribution events and debug data
  * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
  * (`apps/web/src/lib/ai-attribution-service.ts`). The Worker's `GET /admin/health` and
@@ -211,6 +203,89 @@ export const STS_AI_ATTRIBUTION_ADMIN_READ = stsScope(AI_ATTRIBUTION_AUDIENCE, '
  * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
  */
 export const STS_AI_ATTRIBUTION_ADMIN_WRITE = stsScope(AI_ATTRIBUTION_AUDIENCE, 'admin.write');
+
+/** The web app reads Auto Routing's admin routes. Only the `web` workload may send it. */
+export const STS_AUTO_ROUTING_ADMIN_READ = stsScope('auto-routing', 'admin.read');
+
+/** The web app writes through Auto Routing's admin routes. Only the `web` workload may send it. */
+export const STS_AUTO_ROUTING_ADMIN_WRITE = stsScope('auto-routing', 'admin.write');
+
+/** The AI Gateway asks Auto Routing for a routing decision. Only the `ai-gateway` workload may send it. */
+export const STS_AUTO_ROUTING_DECIDE = stsScope('auto-routing', 'decide');
+
+/**
+ * The AI Gateway asks Auto Routing for a manual request classification (`POST /classify`). Only
+ * the `ai-gateway` workload may send it; a routing decision credential does not reach that route.
+ */
+export const STS_AUTO_ROUTING_CLASSIFY = stsScope('auto-routing', 'classify');
+
+/**
+ * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
+ * `auto-routing` workloads may send it: Auto Routing from
+ * `services/auto-routing/src/benchmark-origin.ts`; the AI Gateway through web-shared's
+ * `auto-routing-table-cache.ts` and `auto-routing-benchmark-admin-client.ts`
+ * (`/admin/routing-table`); the web app from the admin `benchmark-routing-table` route,
+ * `models-router` and `custom-router-benchmarks-router`. One shared scope fits because all three
+ * read the same read-only data, and the token's subject names the caller.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = stsScope(
+  'auto-routing-benchmark',
+  'routing-tables.read'
+);
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = stsScope(
+  'auto-routing-benchmark',
+  'client-eval.execute'
+);
+
+/** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
+export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ = stsScope(
+  'auto-routing-benchmark',
+  'admin.read'
+);
+
+/**
+ * The web app writes through the Auto Routing Benchmark's admin routes. Only the `web` workload
+ * may send it.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE = stsScope(
+  'auto-routing-benchmark',
+  'admin.write'
+);
+
+/**
+ * The AI gateway requests admission for one benchmark case (`POST /internal/case-admit`).
+ * Only `ai-gateway` may mint it. The runner's HMAC capability of the same name authorizes a
+ * different route and is not an STS token.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = stsScope(
+  'auto-routing-benchmark',
+  'case-inference'
+);
+
+/**
+ * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
+ * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
+ * other workload is refused, and a receiver checks the same list as defense in depth.
+ */
+export const STS_SCOPE_WORKLOADS = {
+  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
+  [STS_O11Y_ALERTING_READ.scope]: ['web'],
+  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_READ.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_CLASSIFY.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope]: ['ai-gateway', 'auto-routing', 'web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope]: ['auto-routing'],
+  [STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope]: ['cloud-agent-next', 'uts'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = stsScope('security-sync', 'manual-sync.enqueue');
@@ -606,7 +681,44 @@ export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
+export const MODEL_EVAL_INGEST_PRODUCTION_ORIGIN =
+  'https://model-eval-ingest.engineering-e11.workers.dev';
 export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
+export const CODE_REVIEW_PRODUCTION_ORIGIN =
+  'https://kilo-code-review-worker.engineering-e11.workers.dev';
+export const PAGES_PRODUCTION_ORIGIN = 'https://pages.kiloapps.io';
+export const O11Y_PRODUCTION_ORIGIN = 'https://o11y.kiloapps.io';
+export { LOCAL_SERVICE_HOST as O11Y_LOCAL_HOST };
+export const O11Y_LOCAL_PORT = 8829;
+export const O11Y_LOCAL_ORIGIN = `http://${LOCAL_SERVICE_HOST}:${O11Y_LOCAL_PORT}`;
+export const PAGES_DEV_PRODUCTION_ORIGIN = 'https://pages-dev.kiloapps.io';
+
+/** One Pages deployment's canonical audience, public origin, workload identity and UTS scope. */
+export type PagesDeployment = {
+  readonly audience: string;
+  readonly origin: string;
+  readonly workload: string;
+  readonly utsScope: string;
+};
+
+/**
+ * The Pages deployments that may sign people in with their Kilo session, keyed by audience. Each
+ * deployment's public origin, STS workload identity and UTS scope live here once.
+ */
+export const PAGES_DEPLOYMENTS = {
+  [PAGES_AUDIENCE]: {
+    audience: PAGES_AUDIENCE,
+    origin: PAGES_PRODUCTION_ORIGIN,
+    workload: PAGES_AUDIENCE,
+    utsScope: `${PAGES_AUDIENCE}:tools.use`,
+  },
+  [PAGES_DEV_AUDIENCE]: {
+    audience: PAGES_DEV_AUDIENCE,
+    origin: PAGES_DEV_PRODUCTION_ORIGIN,
+    workload: PAGES_DEV_AUDIENCE,
+    utsScope: `${PAGES_DEV_AUDIENCE}:tools.use`,
+  },
+} as const satisfies Readonly<Record<string, PagesDeployment>>;
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes. The Cloud Agent
@@ -696,21 +808,6 @@ export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = stsScope(
  */
 export const STS_KILO_CHAT_MESSAGES_POST_AS_USER = stsScope('kilo-chat', 'messages.post-as-user');
 
-/** The web app reads Auto Routing's admin routes. Only the `web` workload may send it. */
-export const STS_AUTO_ROUTING_ADMIN_READ = stsScope('auto-routing', 'admin.read');
-
-/** The web app writes through Auto Routing's admin routes. Only the `web` workload may send it. */
-export const STS_AUTO_ROUTING_ADMIN_WRITE = stsScope('auto-routing', 'admin.write');
-
-/** The AI Gateway asks Auto Routing for a routing decision. Only the `ai-gateway` workload may send it. */
-export const STS_AUTO_ROUTING_DECIDE = stsScope('auto-routing', 'decide');
-
-/**
- * The AI Gateway asks Auto Routing for a manual request classification (`POST /classify`). Only
- * the `ai-gateway` workload may send it; a routing decision credential does not reach that route.
- */
-export const STS_AUTO_ROUTING_CLASSIFY = stsScope('auto-routing', 'classify');
-
 /** Auto Routing reads the gateway's organization model policy for a member. */
 export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = stsScope(
   'ai-gateway',
@@ -721,51 +818,6 @@ export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = stsScope(
 export const STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE = stsScope(
   'ai-gateway',
   'benchmark-case.inference'
-);
-
-/**
- * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
- * `auto-routing` workloads may send it: Auto Routing from
- * `services/auto-routing/src/benchmark-origin.ts`; the AI Gateway through web-shared's
- * `auto-routing-table-cache.ts` and `auto-routing-benchmark-admin-client.ts`
- * (`/admin/routing-table`); the web app from the admin `benchmark-routing-table` route,
- * `models-router` and `custom-router-benchmarks-router`. One shared scope fits because all three
- * read the same read-only data, and the token's subject names the caller.
- */
-export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = stsScope(
-  'auto-routing-benchmark',
-  'routing-tables.read'
-);
-
-/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
-export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = stsScope(
-  'auto-routing-benchmark',
-  'client-eval.execute'
-);
-
-/** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
-export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ = stsScope(
-  'auto-routing-benchmark',
-  'admin.read'
-);
-
-/**
- * The web app writes through the Auto Routing Benchmark's admin routes. Only the `web` workload
- * may send it.
- */
-export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE = stsScope(
-  'auto-routing-benchmark',
-  'admin.write'
-);
-
-/**
- * The AI gateway requests admission for one benchmark case (`POST /internal/case-admit`).
- * Only `ai-gateway` may mint it. The runner's HMAC capability of the same name authorizes a
- * different route and is not an STS token.
- */
-export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = stsScope(
-  'auto-routing-benchmark',
-  'case-inference'
 );
 
 /**
@@ -957,15 +1009,38 @@ export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
 
 export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
 
+/** The HTTP status each web health outcome is answered with. */
+export const WEB_HEALTH_OUTCOME_STATUS = {
+  healthy: 200,
+  unhealthy: 503,
+  indeterminate: 200,
+} as const satisfies Readonly<Record<WebHealthOutcome, number>>;
+
 /**
- * The pages-dev Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
- * scoped token instead of the shared deployment secret. Only the `pages-dev` workload may send it.
+ * The endpoint's outcome when its HTTP status and outcome header agree, otherwise null. A missing,
+ * unknown, or mismatched pair is not a verdict the endpoint completed with.
+ */
+export function classifyWebHealthResponse(
+  status: number,
+  outcomeHeader: string | null
+): WebHealthOutcome | null {
+  if (outcomeHeader === null || !Object.hasOwn(WEB_HEALTH_OUTCOME_STATUS, outcomeHeader)) {
+    return null;
+  }
+  const outcome = outcomeHeader as WebHealthOutcome;
+  return status === WEB_HEALTH_OUTCOME_STATUS[outcome] ? outcome : null;
+}
+
+/**
+ * The Pages Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
+ * scoped token instead of the shared deployment secret. Only the `pages` and `pages-dev`
+ * workloads may send it.
  */
 export const STS_WEB_PAGES_AUTH_EXCHANGE = stsScope('web', 'pages-auth.exchange');
 
 /**
  * The same Worker searches or resolves one organization member at
- * `/api/pages-auth/organization-members`. Only `pages-dev` may send it.
+ * `/api/pages-auth/organization-members`. Only the `pages` and `pages-dev` workloads may send it.
  */
 export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = stsScope(
   'web',

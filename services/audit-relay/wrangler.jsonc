@@ -1,9 +1,10 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Top level is PRODUCTION.
+  // Top level is PRODUCTION and the canonical source of truth for runtime compatibility and
+  // Durable Object topology; test/wrangler-config.test.ts guards test and local config parity.
   "name": "audit-relay",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
-  "main": "src/index.ts",
+  "main": "./src/index.ts",
   // Capped at the newest date the pinned miniflare/workerd binary supports, so tests and
   // `wrangler dev` run the same runtime as production. Raise it with the wrangler bump.
   "compatibility_date": "2026-06-03",

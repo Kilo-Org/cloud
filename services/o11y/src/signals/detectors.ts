@@ -9,18 +9,28 @@
  * so a historical replay and a live tick produce identical findings. All
  * findings are cardinality-bounded.
  */
+import { z } from 'zod';
+
 import {
+  DetectorIdSchema,
+  FlowIdSchema,
+  SignalClassSchema,
+  SignalEvidenceSchema,
+  SignalFingerprintSchema,
+  SignalSeveritySchema,
+  SurfaceSchema,
   computeSignalFingerprint,
   DETECTOR_SIGNAL_CLASS,
+  MAX_DEPLOYMENT_ID_CHARS,
+  MAX_EVIDENCE_ROUTE_CHARS,
+  MAX_MECHANISM_CHARS,
+  MAX_SAMPLE_ROUTES,
   flowForProcedure,
   flowForRefusalEvent,
   flowForRoute,
   type CriticalFlow,
   type DetectorId,
-  type FlowId,
-  type SignalClass,
   type SignalEvidence,
-  type SignalSeverity,
   type Surface,
 } from '@kilocode/app-shared/observability';
 
@@ -36,7 +46,7 @@ import {
   servedKey,
   type SignalEventRow,
 } from './noise-filters';
-import type { RefusalSourceId } from './state-types';
+import { PRIMARY_REFUSAL_SOURCE_ID, REFUSAL_SOURCE_IDS, type RefusalSourceId } from './state-types';
 
 export const MIN_DISTINCT_ACTORS = 3;
 export const ZERO_SUCCESS_MIN_ACTORS = 5;
@@ -53,27 +63,30 @@ export const REPETITION_MAX_SUCCESS_RATIO = 0.05;
 export const RELEASE_DELTA_WINDOW_MINUTES = 60;
 export const RELEASE_DELTA_MIN_RATIO_MULTIPLE = 2;
 export const RELEASE_DELTA_MIN_PERCENTAGE_POINTS = 0.05;
-/** Wire cap from `SignalEpisodeWebhookPayloadSchema` (`mechanism` max 200). */
-export const MAX_MECHANISM_CHARS = 200;
-/** Wire cap from `SignalEvidenceSchema` (`route` / `sampleRoutes` max 512). */
-export const MAX_EVIDENCE_ROUTE_CHARS = 512;
-/** Wire caps from `SignalEvidenceSchema` (`deploymentId` max 128, `sampleRoutes` max 5). */
-export const MAX_DEPLOYMENT_ID_CHARS = 128;
-export const MAX_SAMPLE_ROUTES = 5;
-
-export type SignalFinding = {
-  detectorId: DetectorId;
-  signalClass: SignalClass;
-  fingerprint: string;
-  surface: Surface;
-  severity: SignalSeverity;
-  mechanism: string;
-  failure: string;
-  flowId?: FlowId;
-  /** Internal provenance for per-source baseline/availability gating; never on the wire. */
-  source?: RefusalSourceId;
-  evidence: SignalEvidence;
+export {
+  MAX_DEPLOYMENT_ID_CHARS,
+  MAX_EVIDENCE_ROUTE_CHARS,
+  MAX_MECHANISM_CHARS,
+  MAX_SAMPLE_ROUTES,
 };
+
+/** The persisted shape of a finding: what a later close payload is built from. */
+export const SignalFindingSchema = z
+  .object({
+    detectorId: DetectorIdSchema,
+    signalClass: SignalClassSchema,
+    fingerprint: SignalFingerprintSchema,
+    surface: SurfaceSchema,
+    severity: SignalSeveritySchema,
+    mechanism: z.string().min(1).max(200),
+    failure: z.string().min(1).max(200),
+    flowId: FlowIdSchema.optional(),
+    /** Internal provenance for per-source baseline/availability gating; never on the wire. */
+    source: z.enum(REFUSAL_SOURCE_IDS).optional(),
+    evidence: SignalEvidenceSchema,
+  })
+  .strict();
+export type SignalFinding = z.infer<typeof SignalFindingSchema>;
 
 type DetectorContext = {
   surface?: Surface;
@@ -436,13 +449,14 @@ export const NEW_REFUSAL_FAILURE = 'refusal_reason_absent_prior_14d';
  * refusal into the prior set.
  */
 export function refusalIdentity(surface: Surface, key: string, source?: RefusalSourceId): string {
-  const sourceScope = source !== undefined && source !== 'vercel' ? `${source}\u001f` : '';
+  const sourceScope =
+    source !== undefined && source !== PRIMARY_REFUSAL_SOURCE_ID ? `${source}\u001f` : '';
   return `${surface}\u001f${sourceScope}${key}`;
 }
 
-/** Source-scoped mechanism for extra sources; `vercel` keeps the legacy `new_refusal:<key>` form. */
+/** Source-scoped mechanism for extra sources; the primary keeps the legacy `new_refusal:<key>` form. */
 function newRefusalMechanism(source: RefusalSourceId | undefined, key: string): string {
-  return source !== undefined && source !== 'vercel'
+  return source !== undefined && source !== PRIMARY_REFUSAL_SOURCE_ID
     ? `new_refusal:${source}:${key}`
     : `new_refusal:${key}`;
 }

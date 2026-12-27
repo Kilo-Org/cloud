@@ -1,4 +1,4 @@
-import { Hono, type MiddlewareHandler } from 'hono';
+import { Hono } from 'hono';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import { TriggerDO } from './dos/TriggerDO';
 import { logger } from './util/logger';
@@ -20,11 +20,7 @@ export type HonoContext = {
 
 const app = new Hono<HonoContext>();
 
-// TODO: remove cast once workers-tagged-logger publishes a version compiled against hono >=4.12.7
-// workers-tagged-logger@1.0.0 was compiled against an older hono whose Handler
-// type is structurally incompatible with hono >=4.12.7 (missing [GET_MATCH_RESULT]).
-// The runtime middleware is fully compatible; only the .d.ts is stale.
-app.use('*', useWorkersLogger('webhook-agent') as unknown as MiddlewareHandler);
+app.use('*', useWorkersLogger('webhook-agent'));
 
 app.get('/health', c => {
   return c.json(

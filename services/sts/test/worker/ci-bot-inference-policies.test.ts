@@ -132,6 +132,15 @@ const CASES: Case[] = [
     events: ['workflow_dispatch'],
     requireRefProtected: true,
   },
+  {
+    workload: 'ci-bouncer-review',
+    repository: 'Kilo-Org/bouncer',
+    repositoryId: '1395255492',
+    environment: 'bouncer-review',
+    workflow: 'deploy.yml',
+    events: ['schedule'],
+    requireRefProtected: true,
+  },
 ];
 
 const workflow = (c: Case, ref = MAIN) => `${c.repository}/.github/workflows/${c.workflow}@${ref}`;
@@ -252,6 +261,11 @@ describe.each(CASES)('$workload', c => {
     }
   });
 
+  it('refuses a fork running the same workflow', async () => {
+    const fork = { ...c, repository: 'fork/repo', repositoryId: '1' };
+    expect(await verify(production, claims(fork))).toMatchObject({ status: 'denied' });
+  });
+
   it('refuses another ref and an unlisted event', async () => {
     for (const ref of ['refs/heads/v2', 'refs/heads/feature', 'refs/tags/v1.0.0']) {
       expect(
@@ -264,10 +278,9 @@ describe.each(CASES)('$workload', c => {
         ref
       ).toMatchObject({ status: 'denied' });
     }
-    const events = ['push', 'schedule', 'workflow_dispatch', 'workflow_run'].filter(
-      event => !c.events.includes(event)
-    );
-    for (const event of events) {
+    const events = ['pull_request', 'push', 'schedule', 'workflow_dispatch', 'workflow_run'];
+    const deniedEvents = events.filter(event => !c.events.includes(event));
+    for (const event of deniedEvents) {
       expect(await verify(production, claims(c, event)), event).toMatchObject({
         status: 'denied',
         reason: 'identity_rejected',

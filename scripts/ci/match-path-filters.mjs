@@ -5,6 +5,14 @@ import { posix } from 'node:path';
 
 import { isDependencyInput, isNeutral } from '../affected-workspaces.mjs';
 
+import {
+  CAN_POSTGRES_TEST_RE,
+  CAN_TARGETED_TEST_PATTERNS,
+  CAN_UNIT_TEST_RE,
+  CAN_WORKERS_TEST_RE,
+  CAN_WRAPPER_TEST_RE,
+} from './cloud-agent-plan.mjs';
+
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 const FULL_WEB_TEST_PATTERNS = [
@@ -81,17 +89,6 @@ export const WEB_SOURCE_GUARD_TESTS = [
 ];
 const MAX_RELATED_FILES = 30;
 const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
-
-const CAN_UNIT_TEST_RE = /^services\/cloud-agent-next\/(?:src|scripts|test\/unit)\/.+\.test\.ts$/;
-const CAN_WORKERS_TEST_RE = /^services\/cloud-agent-next\/test\/integration\/[^/]+\.test\.ts$/;
-const CAN_WRAPPER_TEST_RE = /^services\/cloud-agent-next\/wrapper\/src\/.+\.test\.ts$/;
-const CAN_POSTGRES_TEST_RE = /^services\/cloud-agent-next\/test\/postgres\/.+\.test\.ts$/;
-const CAN_TARGETED_TEST_PATTERNS = [
-  CAN_UNIT_TEST_RE,
-  CAN_WORKERS_TEST_RE,
-  CAN_WRAPPER_TEST_RE,
-  CAN_POSTGRES_TEST_RE,
-];
 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
 // apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
@@ -206,12 +203,12 @@ export function loadFilters() {
 }
 
 // Jest test files apps/web/jest.config.ts can run: `**/src/**/*.test.ts(x)` under
-// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog,
-// script-outcome, script-entry-guard, managed-indexing smoke and garbage-collect,
-// stripe trust backfill, and fix-failed-top-ups tests excepted). Playwright specs
-// under apps/web/tests never run in Jest.
+// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog, ai-attribution
+// admin, script-outcome, script-entry-guard, managed-indexing smoke and
+// garbage-collect, stripe trust backfill, and fix-failed-top-ups tests
+// excepted). Playwright specs under apps/web/tests never run in Jest.
 const WEB_JEST_TEST_RE =
-  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|lib\/script-outcome\.test\.ts$|lib\/script-entry-guard\.test\.ts$|managed-indexing\/(?:smoke|garbage-collect)\.test\.ts$|d2025-07-15_fix-failed-top-ups\.test\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\.test\.ts$)).+\.test\.tsx?$/;
+  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|ai-attribution\/test-admin-attributions\.test\.ts$|lib\/script-outcome\.test\.ts$|lib\/script-entry-guard\.test\.ts$|managed-indexing\/(?:smoke|garbage-collect)\.test\.ts$|d2025-07-15_fix-failed-top-ups\.test\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\.test\.ts$)).+\.test\.tsx?$/;
 
 // Whether a Jest `web-test` file is among the test-only files the affected
 // detector attributed to the web workspace. A change outside apps/web (for

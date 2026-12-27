@@ -804,6 +804,7 @@ export function rewriteSseStream({
         }, STREAM_PROGRESS_LOG_INTERVAL_MS);
         const streamWriter: SseEventWriter = {
           send(data, eventName) {
+            if (cancelled || finished) return;
             const eventLine = eventName ? `event: ${eventName}\n` : '';
             controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
           },
@@ -882,7 +883,9 @@ export function rewriteSseStream({
             }
           },
           onComment() {
-            if (!usageOnly && terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
+            if (!usageOnly && !cancelled && !finished && terminalEvent === undefined) {
+              controller.enqueue(KEEP_ALIVE_COMMENT);
+            }
           },
         });
       } catch (error) {

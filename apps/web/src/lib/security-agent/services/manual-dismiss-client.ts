@@ -1,6 +1,12 @@
 import 'server-only';
 import { STS_SECURITY_SYNC_DISMISS_FINDING } from '@kilocode/sts-contracts';
 import {
+  MANUAL_DISMISS_FINDING_ROUTING_DISABLED_ERROR,
+  MANUAL_DISMISS_FINDING_ROUTE_PATH,
+  MANUAL_DISMISS_FINDING_SCHEMA_VERSION,
+  type ManualFindingDismissalCommandInput,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
   postSecurityWorkerCommand,
   type AcceptedSecurityWorkerCommand,
 } from './security-sync-worker-client';
@@ -21,20 +27,21 @@ type SubmitManualFindingDismissalParams = {
 export async function submitManualFindingDismissal(
   params: SubmitManualFindingDismissalParams
 ): Promise<AcceptedSecurityWorkerCommand> {
+  const body: ManualFindingDismissalCommandInput = {
+    schemaVersion: MANUAL_DISMISS_FINDING_SCHEMA_VERSION,
+    owner: params.owner,
+    actor: params.actor,
+    findingId: params.findingId,
+    installationId: params.installationId,
+    reason: params.reason,
+    comment: params.comment,
+    ...(params.operationKey !== undefined ? { operationKey: params.operationKey } : {}),
+  };
   return postSecurityWorkerCommand({
-    path: '/internal/dismiss-finding',
+    path: MANUAL_DISMISS_FINDING_ROUTE_PATH,
     scope: STS_SECURITY_SYNC_DISMISS_FINDING,
     service: 'dismissal',
-    disabledRoutingError: 'Finding dismissal Worker routing is disabled',
-    body: {
-      schemaVersion: 1,
-      owner: params.owner,
-      actor: params.actor,
-      findingId: params.findingId,
-      installationId: params.installationId,
-      reason: params.reason,
-      comment: params.comment,
-      ...(params.operationKey !== undefined ? { operationKey: params.operationKey } : {}),
-    },
+    disabledRoutingError: MANUAL_DISMISS_FINDING_ROUTING_DISABLED_ERROR,
+    body,
   });
 }

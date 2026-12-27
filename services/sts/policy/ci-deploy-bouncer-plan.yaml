@@ -1,0 +1,27 @@
+# The scheduled plan reads both Workers with one token. No script change is expected.
+workload: ci-deploy-bouncer-plan
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/bouncer
+  repositoryId: '1395255492'
+  repositoryOwnerId: '201822503'
+  environment: bouncer-plan
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main]
+  requireRefProtected: true
+  directWorkflow: true
+  events: [schedule]
+localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: bouncer-deploy-plan
+    permissionGroups: [individualWorkersContentReadOnly]
+    scriptTags:
+      bouncer: 'a542c210332645b7bad8e8424ef5cedb'
+      bouncer-watch: 'd844de0c3b4b4606bf2bc5ce8f3c381b'
+    allowAllScripts: true
+    ttlSeconds: 540
+    maxActive: 1
+    maxPerHour: 12
+    maxPerRun: 1

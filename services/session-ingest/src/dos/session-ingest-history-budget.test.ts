@@ -983,6 +983,81 @@ describe('Kilo SDK page R2 prefetch', () => {
     }
   });
 
+  it('rejects a mismatched native part row with a missing body instead of omitting it', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      seedSession(sqlite, [{ id: 'msg_native', created: 100, parts: [] }]);
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_native/msg_other_000001',
+        itemType: 'part',
+        itemData: '{}',
+        itemDataR2Key: 'missing-native-part',
+        ingestedAt: 2,
+      });
+      const db = asDrizzleDb(sqlite);
+      for (const limit of [10, undefined]) {
+        const r2 = createR2Mock({ missing: new Set(['missing-native-part']) });
+        await expect(
+          readKiloSdkMessages(db, r2.bucket, limit === undefined ? {} : { limit })
+        ).resolves.toEqual({ kind: 'invalid_data' });
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('rejects a mismatched native part row with an oversized body instead of omitting it', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      seedSession(sqlite, [{ id: 'msg_native', created: 100, parts: [] }]);
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_native/msg_other_000001',
+        itemType: 'part',
+        itemData: '{}',
+        itemDataR2Key: 'oversized-native-part',
+        ingestedAt: 2,
+      });
+      const r2 = createR2Mock({
+        headSizes: new Map([
+          ['oversized-native-part', MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES + 1],
+        ]),
+      });
+
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 })
+      ).resolves.toEqual({ kind: 'invalid_data' });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('rejects a mismatched native part row while counting parts of a missing message', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      seedSession(sqlite, [
+        {
+          id: 'msg_native',
+          created: 100,
+          infoR2Key: 'missing-native-info',
+          parts: [],
+        },
+      ]);
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_native/msg_other_000001',
+        itemType: 'part',
+        itemData: JSON.stringify(partInfo('msg_native', 'msg_other_000001', 'x')),
+        ingestedAt: 2,
+      });
+      const r2 = createR2Mock({ missing: new Set(['missing-native-info']) });
+
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 })
+      ).resolves.toEqual({ kind: 'invalid_data' });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('omits a permanently missing R2-backed part in bounded and unbounded reads', async () => {
     const sqlite = createSqliteDatabase();
     try {

@@ -3,6 +3,7 @@ import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
+  getMessageItemIdentity,
   kiloSdkSessionSnapshotOutcomeSchema,
   persistedKiloSdkMessageHistorySchema,
 } from '@kilocode/session-ingest-contracts';
@@ -316,7 +317,7 @@ export async function hydrateSessionHistory(input: {
     for (const part of parsed.parts)
       if (part.messageID !== parsed.info.id) throw new Error('Hydrated part identity mismatch');
     stage(
-      `message/${parsed.info.id}`,
+      getMessageItemIdentity(parsed.info.id),
       'message.updated',
       { info: parsed.info },
       parsed.info.time.created

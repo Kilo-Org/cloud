@@ -5023,7 +5023,10 @@
       "myUsageNotice": "{{organization}} organizasyonunda Kendi kullanımım görünümünü görüntülüyorsunuz.",
       "thisOrganization": "bu organizasyon",
       "viewOrgWide": "Organizasyon genelindeki kullanımı görüntüle"
-    }
+    },
+    "topProjects": "En çok kullanılan projeler",
+    "topUsers": "En çok kullanılan kullanıcılar",
+    "unattributed": "Atfedilmemiş"
   },
   "integrations": {
     "title": "Entegrasyonlar",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Kurumsal özellik",
-    "enterpriseOnly": "Sağlayıcılar ve modeller Enterprise planında kullanılabilir.",
     "readOnly": "Bu ayarları yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
     "loadError": "Sağlayıcılar ve modeller yüklenemedi",
     "tabModels": "Modeller",
@@ -5276,7 +5278,15 @@
       "eu": "Avrupa Birliği",
       "au": "Avustralya",
       "jp": "Japonya"
-    }
+    },
+    "autoRouting": "Otomatik yönlendirme",
+    "autoRoutingDescription": "Kilo'nun Efficient ve Frontier için modelleri nasıl seçtiğini belirleyin ve bu kuruluş için özel yönlendiricileri yönetin.",
+    "autoRoutingReadOnly": "Otomatik yönlendirme ayarlarını yalnızca kuruluş sahipleri, yöneticiler ve faturalandırma yöneticileri değiştirebilir. Bunları burada görüntüleyebilirsiniz.",
+    "autoRoutingModeTitle": "Platform yönlendirme modu",
+    "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
+    "customRoutersTitle": "Özel yönlendiriciler",
+    "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
+    "openAutoRouting": "Otomatik yönlendirmeyi aç"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

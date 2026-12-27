@@ -1,10 +1,15 @@
 import { TRPCError } from '@trpc/server';
 import { UNCONFIRMED_INITIAL_ADMISSION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { withCallScope } from '@kilocode/worker-utils';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
+// The first call is the only mutating attempt a caller may make before it has
+// an answer. Bound both the wait and the abort race so a stalled object cannot
+// hold the caller forever while a late commit stays reconcilable.
+const INITIAL_ADMISSION_CALL_DEADLINE_MS = 30_000;
 // Full session creation persists the registration and admits the initial turn,
 // so its replay needs a wider bounded window than fast reads and sends.
 const INITIAL_ADMISSION_REPLAY_BUDGET_MS = 2_000;
@@ -41,7 +46,13 @@ export async function createWithInitialAdmissionReplay(
 ) {
   const admit = () => admitOnce(getStub(), input, utsPrepareBearer, sidebarAdmission);
   try {
-    return await admit();
+    return await withCallScope(
+      {
+        deadlineAt: Date.now() + INITIAL_ADMISSION_CALL_DEADLINE_MS,
+        ...(signal === undefined ? {} : { signal }),
+      },
+      () => admit()
+    );
   } catch (firstError) {
     const rejectedAt = Date.now();
     const cfKind = confirmedTransientCloudflareErrorKind(firstError);

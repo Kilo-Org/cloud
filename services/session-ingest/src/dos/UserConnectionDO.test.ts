@@ -34,6 +34,7 @@ import {
 import type * as ExpoPushModule from '../../../notifications/src/lib/expo-push';
 import type { Env } from '../env';
 import * as utsGate from '../uts-user-gate';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 
 // Mock only the runtime base classes; the producers, coordinator, and delivery adapter stay real.
 vi.mock('cloudflare:workers', () => {
@@ -93,14 +94,25 @@ vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: sessionAccessMocks.resolveAccessibleKiloSession,
 }));
 
-const legacyOrganizationSsoMocks = vi.hoisted(() => ({
-  checkLegacyOrganizationSso: vi.fn(
-    async (_params: { legacyInteractive?: boolean }): Promise<'admitted' | 'sso_required'> =>
-      'admitted'
+const organizationSsoMocks = vi.hoisted(() => ({
+  admitsInteractiveOrganizationCredential: vi.fn(
+    async (
+      _db: unknown,
+      _params: { amr?: readonly string[]; ssoOrganizationId?: string }
+    ): Promise<boolean> => true
+  ),
+  readInteractiveOrganizationAccess: vi.fn(
+    async (
+      _db: unknown,
+      _params: { amr?: readonly string[]; ssoOrganizationId?: string }
+    ): Promise<'admitted' | 'sso_required'> => 'admitted'
   ),
 }));
 
-vi.mock('../services/legacy-organization-sso', () => legacyOrganizationSsoMocks);
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  ...organizationSsoMocks,
+}));
 
 import {
   ALARM_ATTENTION_RESET_BATCH_LIMIT,
@@ -1637,8 +1649,10 @@ describe('UserConnectionDO', () => {
       organizationId: null,
       cloudAgentSessionScopeId: null,
     });
-    legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockReset();
-    legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockResolvedValue('admitted');
+    organizationSsoMocks.admitsInteractiveOrganizationCredential.mockReset();
+    organizationSsoMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    organizationSsoMocks.readInteractiveOrganizationAccess.mockReset();
+    organizationSsoMocks.readInteractiveOrganizationAccess.mockResolvedValue('admitted');
   });
 
   afterEach(() => {
@@ -1875,9 +1889,7 @@ describe('UserConnectionDO', () => {
     it('keeps an organization workspace update away from legacy sockets without SSO admission', async () => {
       const organizationId = '00000000-0000-4000-8000-000000000001';
       setupOrganizationMembership(true);
-      legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockImplementation(async params =>
-        params.legacyInteractive === true ? 'sso_required' : 'admitted'
-      );
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
       const { doInstance, mockCtx } = setup();
       const browser = addWebSocket(mockCtx, 'browser');
       const legacy = createMockWs(['web'], {
@@ -4447,9 +4459,7 @@ describe('UserConnectionDO', () => {
 
     it('keeps organization workspace updates away from legacy sockets without SSO admission', async () => {
       const organizationId = '00000000-0000-4000-8000-000000000001';
-      legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockImplementation(async params =>
-        params.legacyInteractive === true ? 'sso_required' : 'admitted'
-      );
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
       const { doInstance, mockCtx } = setup();
       const browser = addWebSocket(mockCtx, 'browser');
       const legacy = createMockWs(['web'], {
@@ -6579,6 +6589,244 @@ describe('UserConnectionDO', () => {
         id: 'cmd-1',
         result,
       });
+    });
+  });
+
+  describe('web socket UTS grant organization SSO rechecks', () => {
+    const ORG_ID = '00000000-0000-4000-8000-000000000001';
+    const SESSION_ID = 'ses_12345678901234567890123456';
+    const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
+
+    function requireSso(
+      _db: unknown,
+      params: { amr?: readonly string[]; ssoOrganizationId?: string },
+      expectedOrganizationId?: string
+    ): boolean {
+      return (
+        params.amr?.includes('sso') === true &&
+        (expectedOrganizationId === undefined ||
+          params.ssoOrganizationId === expectedOrganizationId)
+      );
+    }
+
+    async function setupGrantSocket(
+      attachment: Record<string, unknown> = {},
+      cliSessions = [makeSession(SESSION_ID)]
+    ) {
+      const fixture = await createUtsFixture();
+      const { doInstance, mockCtx } = setup({
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      });
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cli, cliSessions);
+      cli.send.mockClear();
+      const now = Math.floor(Date.now() / 1000);
+      const web = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'web-grant',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: {
+          sub: 'usr_1',
+          sid: crypto.randomUUID(),
+          issuedAt: now - 10,
+          expiresAt: now + 60,
+        },
+        grantCheckBy: Date.now() + 30_000,
+        ...attachment,
+      });
+      mockCtx.addSocket(web);
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+        kiloSessionId: SESSION_ID,
+        organizationId: ORG_ID,
+        cloudAgentSessionScopeId: null,
+      });
+      return { fixture, doInstance, mockCtx, cli, web };
+    }
+
+    it('denies subscription for a non-SSO UTS grant socket on an SSO-required session', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params)
+      );
+      const { doInstance, cli, web } = await setupGrantSocket({
+        legacySsoOrganizationId: 'org_legacy_must_not_synthesize_sso',
+      });
+
+      await sendSubscribe(doInstance, web, SESSION_ID);
+
+      expect(allSent(cli).filter(message => message.type === 'subscribe')).toHaveLength(0);
+      expect(web.send).not.toHaveBeenCalled();
+      expect(web._attachment).toMatchObject({ subscribedSessions: [] });
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: undefined,
+        }
+      );
+    });
+
+    it('admits subscription for an SSO-authenticated UTS grant socket with matching provenance', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params, 'org_workos_match')
+      );
+      const { doInstance, cli, web } = await setupGrantSocket({
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_match',
+      });
+
+      await sendSubscribe(doInstance, web, SESSION_ID);
+
+      expect(allSent(cli)).toContainEqual(
+        expect.objectContaining({ type: 'subscribe', sessionId: SESSION_ID })
+      );
+      expect(parseSent(web)).toMatchObject({
+        type: 'system',
+        event: 'sessions.list',
+      });
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: ['sso'],
+          ssoOrganizationId: 'org_workos_match',
+        }
+      );
+    });
+
+    it('denies subscription when the UTS grant SSO provenance names another organization', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params, 'org_workos_match')
+      );
+      const { doInstance, cli, web } = await setupGrantSocket({
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_other',
+      });
+
+      await sendSubscribe(doInstance, web, SESSION_ID);
+
+      expect(allSent(cli).filter(message => message.type === 'subscribe')).toHaveLength(0);
+      expect(web.send).not.toHaveBeenCalled();
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: ['sso'],
+          ssoOrganizationId: 'org_workos_other',
+        }
+      );
+    });
+
+    it('rejects a command from a non-SSO UTS grant socket before forwarding it to the CLI', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params)
+      );
+      const { doInstance, cli, web } = await setupGrantSocket();
+
+      await sendCommand(doInstance, web, {
+        id: 'cmd-sso',
+        command: 'send_message',
+        sessionId: SESSION_ID,
+      });
+
+      expect(parseSent(web)).toEqual({
+        type: 'response',
+        id: 'cmd-sso',
+        error: {
+          source: 'relay',
+          code: 'SESSION_ACCESS_DENIED',
+          message: 'You no longer have access to this session',
+        },
+      });
+      expect(allSent(cli).filter(message => message.type === 'command')).toHaveLength(0);
+    });
+
+    it('rejects a connection-scoped organization create for a non-SSO UTS grant socket', async () => {
+      organizationSsoMocks.readInteractiveOrganizationAccess.mockResolvedValue('sso_required');
+      const { doInstance, cli, web } = await setupGrantSocket();
+
+      await sendCommand(doInstance, web, {
+        id: 'cmd-create',
+        command: 'create_session',
+        connectionId: 'cli-1',
+        data: { orgId: ORG_ID, title: 'Org session' },
+      });
+
+      expect(parseSent(web)).toEqual({
+        type: 'response',
+        id: 'cmd-create',
+        error: {
+          source: 'relay',
+          code: 'ORGANIZATION_ACCESS_DENIED',
+          message: 'You do not have access to this organization',
+        },
+      });
+      expect(allSent(cli).filter(message => message.type === 'command')).toHaveLength(0);
+      expect(organizationSsoMocks.readInteractiveOrganizationAccess).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          kiloUserId: 'usr_1',
+          organizationId: ORG_ID,
+          amr: undefined,
+        }
+      );
+    });
+
+    it('delivers organization broadcasts only to admitted UTS grant proofs and deduplicates policy reads', async () => {
+      setupOrganizationMembership(true);
+      const { doInstance, mockCtx } = setup(databaseEnv());
+      const bare = addWebSocket(mockCtx, 'bare');
+      const now = Math.floor(Date.now() / 1000);
+      const grantAttachment = (connectionId: string, extra: Record<string, unknown> = {}) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: now - 10,
+            expiresAt: now + 60,
+          },
+          grantCheckBy: Date.now() + 30_000,
+          ...extra,
+        });
+      const denied = grantAttachment('denied');
+      const deniedDuplicate = grantAttachment('denied-duplicate');
+      const admitted = grantAttachment('admitted', {
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_match',
+      });
+      for (const ws of [denied, deniedDuplicate, admitted]) mockCtx.addSocket(ws);
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params, 'org_workos_match')
+      );
+
+      const result = await doInstance.notifyWorkspaceUpdates([WORKTREE_ID], ORG_ID);
+
+      expect(result).toEqual({ delivered: 2 });
+      expect(bare.send).toHaveBeenCalledTimes(1);
+      expect(admitted.send).toHaveBeenCalledTimes(1);
+      expect(denied.send).not.toHaveBeenCalled();
+      expect(deniedDuplicate.send).not.toHaveBeenCalled();
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(2);
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: undefined,
+        }
+      );
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: ['sso'],
+          ssoOrganizationId: 'org_workos_match',
+        }
+      );
     });
   });
 

@@ -62,12 +62,15 @@ import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   triggerIdSchema,
   triggerIdCreateSchema,
-  WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
 import {
   supportsSkipIfRunning,
+  TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH,
   triggerChatIdSchema,
+  WEBHOOK_SECRET_LENGTH_MESSAGE,
+  type TriggerActivationMode,
+  type WebhookTriggerTarget,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { ExistingChatField } from './ExistingChatField';
 import { TimezoneSelector } from './TimezoneSelector';
@@ -95,14 +98,14 @@ const TRIGGER_MODE_OPTIONS = [
   },
 ];
 
-type CloudAgentTarget = 'cloud_agent' | 'cloud_agent_chat';
+type CloudAgentTarget = Exclude<WebhookTriggerTarget, 'kiloclaw_chat'>;
 
 export type TriggerFormData = {
   triggerId: string;
   targetType?: CloudAgentTarget;
   cloudAgentSessionId?: ReturnType<typeof triggerChatIdSchema.parse>;
   runAsCreator?: boolean;
-  activationMode: 'webhook' | 'scheduled';
+  activationMode: TriggerActivationMode;
   cronExpression?: string;
   cronTimezone?: string;
   githubRepo?: string;
@@ -133,7 +136,7 @@ export type TriggerFormProps = {
     targetType?: CloudAgentTarget;
     cloudAgentSessionId?: string | null;
     executionUserId?: string | null;
-    activationMode?: 'webhook' | 'scheduled';
+    activationMode?: TriggerActivationMode;
     cronExpression?: string | null;
     cronTimezone?: string | null;
     githubRepo: string;
@@ -228,7 +231,7 @@ export function TriggerForm({
     : viewer.name || viewer.email || 'Your account';
 
   // Form state
-  const [activationMode, setActivationMode] = useState<'webhook' | 'scheduled'>(
+  const [activationMode, setActivationMode] = useState<TriggerActivationMode>(
     initialData?.activationMode ?? 'webhook'
   );
   const [cronExpression, setCronExpression] = useState(initialData?.cronExpression ?? '');
@@ -1601,7 +1604,7 @@ const PromptTemplateField = memo(function PromptTemplateField({
         rows={6}
         className="resize-y font-mono text-sm"
         disabled={disabled}
-        maxLength={10000}
+        maxLength={TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH}
       />
       <div className="text-muted-foreground space-y-1 text-xs">
         <p>Available variables:</p>

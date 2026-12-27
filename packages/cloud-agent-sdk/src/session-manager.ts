@@ -7,7 +7,7 @@ import {
   WORKSPACE_STOP_RETRY_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
-import { WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
+import { isControlPlaneSessionId, WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
 import { isSelectedModelUnavailableMessage } from '@kilocode/app-shared/code-review';
 import type { CloudSessionSnapshotPage } from './types';
 import {
@@ -3534,7 +3534,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
         open.initialResolvedSession = initialResolvedSession;
         if (
           initialResolvedSession.type === 'cloud-agent' &&
-          initialResolvedSession.cloudAgentSessionId.startsWith('workspace_')
+          isControlPlaneSessionId(initialResolvedSession.cloudAgentSessionId)
         ) {
           activeCloudSessionId = initialResolvedSession.cloudAgentSessionId;
           if (config.fetchCloudSnapshotPage) {

@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Nakikita mo ang sarili mong paggamit sa {{organization}}.",
       "thisOrganization": "organisasyong ito",
       "viewOrgWide": "Tingnan ang paggamit sa buong organisasyon"
-    }
+    },
+    "topProjects": "Nangungunang mga proyekto",
+    "topUsers": "Nangungunang mga user",
+    "unattributed": "Hindi nakatalaga"
   },
   "integrations": {
     "title": "Mga Integration",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Feature ng Enterprise",
-    "enterpriseOnly": "Makukuha ang mga provider at modelo sa Enterprise plan.",
     "readOnly": "Ang mga may-ari at admin lang ng organisasyon ang puwedeng magbago ng mga setting na ito.",
     "loadError": "Hindi ma-load ang mga provider at modelo",
     "tabModels": "Mga modelo",
@@ -5276,7 +5278,15 @@
       "eu": "European Union",
       "au": "Australia",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Awtomatikong pag-route",
+    "autoRoutingDescription": "Piliin kung paano pumipili ang Kilo ng mga modelo para sa Efficient at Frontier, at pamahalaan ang mga custom na router para sa organisasyong ito.",
+    "autoRoutingReadOnly": "Ang mga may-ari, admin, at billing manager lang ng organisasyon ang puwedeng magbago ng mga setting ng awtomatikong pag-route. Puwede mong tingnan ang mga ito dito.",
+    "autoRoutingModeTitle": "Mode ng pag-route sa platform",
+    "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
+    "customRoutersTitle": "Mga custom na router",
+    "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

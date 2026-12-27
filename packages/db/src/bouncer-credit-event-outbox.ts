@@ -37,11 +37,26 @@
  * `external-side-effect-outbox.ts`; it is a dedicated table because those rows
  * are email/analytics-specific.
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations, SQL } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
 
+import {
+  DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_MAX_ATTEMPTS,
+  DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
+  outboxClaimFence,
+  outboxDeliveredSet,
+  outboxFailedSet,
+  outboxRetryOutcome,
+  outboxRetrySet,
+  purgeTerminalOutboxPair,
+  staleSendingClaimSql,
+  type OutboxClaim,
+  type OutboxRetryOutcome,
+} from './outbox-retention';
 import type * as schema from './schema';
 import {
   bouncer_credit_event_outbox,
@@ -52,14 +67,16 @@ import {
 // ----- constants -----------------------------------------------------------
 
 /** A row fails terminally after this many delivery attempts. */
-export const BOUNCER_CREDIT_EVENT_OUTBOX_MAX_ATTEMPTS = 8;
+export const BOUNCER_CREDIT_EVENT_OUTBOX_MAX_ATTEMPTS = DEFAULT_OUTBOX_MAX_ATTEMPTS;
 
 /** A `sending` claim older than this is stale and gets reclaimed. */
-export const BOUNCER_CREDIT_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS = 5 * 60 * 1000;
+export const BOUNCER_CREDIT_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS =
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
 
 /** Retry backoff constants (same shape as the analytics outbox drainer). */
-export const BOUNCER_CREDIT_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
-export const BOUNCER_CREDIT_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
+export const BOUNCER_CREDIT_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS =
+  DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS;
+export const BOUNCER_CREDIT_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS;
 
 /**
  * Retention windows for terminal rows, so the table cannot grow without bound. `delivered` is
@@ -96,31 +113,14 @@ export type EnqueueBouncerCreditEventResult = {
  * The claim token a sender holds after a claim: the row id plus the `claimed_at` the claim wrote.
  * Every claim-fenced update matches on exactly this pair.
  */
-export type BouncerCreditEventClaim = { id: string; claimedAt: string };
+export type BouncerCreditEventClaim = OutboxClaim;
 
-export type BouncerCreditEventOutboxRetryResult =
-  | { outcome: 'retried'; row: BouncerCreditEventOutboxRow }
-  | { outcome: 'failed'; row: BouncerCreditEventOutboxRow };
+export type BouncerCreditEventOutboxRetryResult = OutboxRetryOutcome<BouncerCreditEventOutboxRow>;
 
 export type PurgeBouncerCreditEventOutboxResult = {
   deliveredPurged: number;
   failedPurged: number;
 };
-
-// ----- claim fence ---------------------------------------------------------------
-
-/**
- * The fence shared by every claim-fenced statement: the row, still `sending`, still on the claim
- * token that `claimedAt` names. A late statement from a sender whose claim was reclaimed matches
- * nothing, so it changes no row.
- */
-function claimFence(claim: BouncerCreditEventClaim) {
-  return and(
-    eq(bouncer_credit_event_outbox.id, claim.id),
-    eq(bouncer_credit_event_outbox.status, 'sending'),
-    eq(bouncer_credit_event_outbox.claimed_at, claim.claimedAt)
-  );
-}
 
 // ----- enqueue ------------------------------------------------------------------
 
@@ -168,7 +168,7 @@ export async function deleteBouncerCreditEvent(
 ): Promise<boolean> {
   const deleted = await database
     .delete(bouncer_credit_event_outbox)
-    .where(claimFence(input))
+    .where(outboxClaimFence(bouncer_credit_event_outbox, input))
     .returning({ id: bouncer_credit_event_outbox.id });
   return deleted.length > 0;
 }
@@ -258,13 +258,8 @@ export async function markBouncerCreditEventDelivered(
 ): Promise<BouncerCreditEventOutboxRow | null> {
   const [updated] = await database
     .update(bouncer_credit_event_outbox)
-    .set({
-      status: 'delivered',
-      delivered_at: sql`now()`,
-      next_attempt_at: null,
-      claimed_at: null,
-    })
-    .where(claimFence(input))
+    .set(outboxDeliveredSet())
+    .where(outboxClaimFence(bouncer_credit_event_outbox, input))
     .returning();
   return updated ?? null;
 }
@@ -282,17 +277,18 @@ export async function markBouncerCreditEventRetry(
 ): Promise<BouncerCreditEventOutboxRetryResult | null> {
   const [row] = await database
     .update(bouncer_credit_event_outbox)
-    .set({
-      attempts: sql`${bouncer_credit_event_outbox.attempts} + 1`,
-      status: sql`case when ${bouncer_credit_event_outbox.attempts} + 1 >= ${BOUNCER_CREDIT_EVENT_OUTBOX_MAX_ATTEMPTS} then 'failed' else 'pending' end`,
-      next_attempt_at: sql`case
-        when ${bouncer_credit_event_outbox.attempts} + 1 >= ${BOUNCER_CREDIT_EVENT_OUTBOX_MAX_ATTEMPTS} then null
-        else now() + (least(${BOUNCER_CREDIT_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${bouncer_credit_event_outbox.attempts}::float8), ${BOUNCER_CREDIT_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
-      end`,
-      claimed_at: null,
-      last_error: input.error ?? null,
-    })
-    .where(claimFence(input))
+    .set(
+      outboxRetrySet(
+        bouncer_credit_event_outbox,
+        {
+          maxAttempts: BOUNCER_CREDIT_EVENT_OUTBOX_MAX_ATTEMPTS,
+          initialBackoffMs: BOUNCER_CREDIT_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+          maxBackoffMs: BOUNCER_CREDIT_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+        },
+        input.error ?? null
+      )
+    )
+    .where(outboxClaimFence(bouncer_credit_event_outbox, input))
     .returning();
 
   if (!row) {
@@ -300,8 +296,7 @@ export async function markBouncerCreditEventRetry(
     return null;
   }
 
-  // The outcome reads the status the update above persisted, so it cannot contradict the row.
-  return { outcome: row.status === 'failed' ? 'failed' : 'retried', row };
+  return outboxRetryOutcome(row);
 }
 
 /**
@@ -316,14 +311,8 @@ export async function markBouncerCreditEventFailed(
 ): Promise<BouncerCreditEventOutboxRow | null> {
   const [updated] = await database
     .update(bouncer_credit_event_outbox)
-    .set({
-      status: 'failed',
-      attempts: sql`${bouncer_credit_event_outbox.attempts} + 1`,
-      next_attempt_at: null,
-      claimed_at: null,
-      last_error: input.error ?? null,
-    })
-    .where(claimFence(input))
+    .set(outboxFailedSet(bouncer_credit_event_outbox, input.error ?? null))
+    .where(outboxClaimFence(bouncer_credit_event_outbox, input))
     .returning();
   return updated ?? null;
 }
@@ -348,7 +337,7 @@ export async function reclaimStaleBouncerCreditEvents(
       SELECT ${bouncer_credit_event_outbox.id}
       FROM ${bouncer_credit_event_outbox}
       WHERE ${bouncer_credit_event_outbox.status} = 'sending'
-        AND ${bouncer_credit_event_outbox.claimed_at} <= now() - (${BOUNCER_CREDIT_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS} * interval '1 millisecond')
+        AND ${staleSendingClaimSql(bouncer_credit_event_outbox.claimed_at, BOUNCER_CREDIT_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS)}
       ORDER BY ${bouncer_credit_event_outbox.claimed_at} ASC, ${bouncer_credit_event_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
@@ -357,41 +346,6 @@ export async function reclaimStaleBouncerCreditEvents(
 }
 
 // ----- purge and retention -------------------------------------------------------
-
-/**
- * Deletes up to `limit` terminal rows of one `status` whose `timestampColumn` is older than
- * `retentionDays`, oldest first, and returns how many were deleted.
- */
-async function purgeTerminalRows(
-  database: BouncerCreditEventOutboxDatabase,
-  params: {
-    status: 'delivered' | 'failed';
-    timestampColumn: 'delivered_at' | 'created_at';
-    retentionDays: number;
-    limit: number;
-  }
-): Promise<number> {
-  const timestamp =
-    params.timestampColumn === 'delivered_at'
-      ? bouncer_credit_event_outbox.delivered_at
-      : bouncer_credit_event_outbox.created_at;
-  const statusPredicate =
-    params.status === 'delivered'
-      ? sql`${bouncer_credit_event_outbox.status} = 'delivered'`
-      : sql`${bouncer_credit_event_outbox.status} = 'failed'`;
-  const deleted = await database
-    .delete(bouncer_credit_event_outbox)
-    .where(sql`${bouncer_credit_event_outbox.id} IN (
-      SELECT ${bouncer_credit_event_outbox.id}
-      FROM ${bouncer_credit_event_outbox}
-      WHERE ${statusPredicate}
-        AND ${timestamp} < now() - make_interval(days => ${params.retentionDays})
-      ORDER BY ${timestamp} ASC
-      LIMIT ${params.limit}
-    )`)
-    .returning({ id: bouncer_credit_event_outbox.id });
-  return deleted.length;
-}
 
 /**
  * Deletes terminal rows past their retention window, so the outbox cannot grow
@@ -404,17 +358,10 @@ export async function purgeExpiredBouncerCreditEvents(
   database: BouncerCreditEventOutboxDatabase,
   limit: number
 ): Promise<PurgeBouncerCreditEventOutboxResult> {
-  const deliveredPurged = await purgeTerminalRows(database, {
-    status: 'delivered',
-    timestampColumn: 'delivered_at',
-    retentionDays: BOUNCER_CREDIT_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
+  return purgeTerminalOutboxPair(database, {
+    table: bouncer_credit_event_outbox,
+    deliveredRetentionDays: BOUNCER_CREDIT_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
+    failedRetentionDays: BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
     limit,
   });
-  const failedPurged = await purgeTerminalRows(database, {
-    status: 'failed',
-    timestampColumn: 'created_at',
-    retentionDays: BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
-    limit,
-  });
-  return { deliveredPurged, failedPurged };
 }

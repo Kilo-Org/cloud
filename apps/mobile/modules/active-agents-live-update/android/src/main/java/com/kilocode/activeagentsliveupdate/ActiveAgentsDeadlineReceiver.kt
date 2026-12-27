@@ -125,7 +125,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
 
       // The installed widget provider starts its durable headless worker for each instance.
       // That handler re-reads the stored snapshot, including any intervening privacy blank.
-      val provider = ComponentName(context.packageName, "${context.packageName}.widget.ActiveAgentsWidget")
+      val provider = ComponentName(context.packageName, "${context.packageName}.widget.${BuildConfig.ANDROID_WIDGET_NAME}")
       val ids = AppWidgetManager.getInstance(context).getAppWidgetIds(provider)
       if (ids.isEmpty()) return
       context.sendBroadcast(

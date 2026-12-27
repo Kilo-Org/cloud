@@ -26,9 +26,9 @@ The API contracts are:
 
 Use a supported personal credential: a browser session or a personal device-session bearer token.
 Unmarked legacy bearer tokens, organization-bound sessions and delegated credentials are rejected.
-The account must have current `can_access_factory` permission and the deployment must have
-`FACTORY_ENABLED=true`. Every request rechecks the primary and resource owner, so cross-owner and
-foreign IDs return `404`.
+The account must have current `can_access_factory` permission on a confirmed Production
+deployment or local development outside Vercel with a non-production `NODE_ENV`. Every request
+rechecks the primary and resource owner, so cross-owner and foreign IDs return `404`.
 
 Keep the credential in local secret storage or the environment. Never put it in prompts, task text,
 documents, configs, repository files, chat, logs or shell history. For example, after exporting a
@@ -566,7 +566,7 @@ metadata only; fetch full handoff/document text from exact revision routes on de
 - Every write needs `Idempotency-Key`. Replaying the same key with the same normalized body returns
   the original response without a second write. Reusing a key with a different payload returns
   `409 idempotency_conflict`: read the current state and use a new key for a genuinely new change.
-- If `can_access_factory` is revoked or KFactory is disabled/unavailable, subsequent requests with
+- If `can_access_factory` is revoked or KFactory is unavailable, subsequent requests with
   the same credential return empty `404` or `503`; foreign or legacy-unowned resources remain
   hidden. Stop and ask the owner to restore access/sign in. Do not retry with another credential,
   probe other IDs or reveal whether a foreign resource exists.

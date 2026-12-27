@@ -1,6 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { unblockedAccountSql, unblockedOrganizationOwnerRecipientSql } from '@kilocode/db';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
-import { eq, and, inArray, isNull } from 'drizzle-orm';
+import { eq, and, inArray } from 'drizzle-orm';
 
 export type SecurityNotificationOwner =
   | { organizationId: string; userId?: never }
@@ -68,13 +69,7 @@ export async function resolveNotificationRecipientUserIdsForOwners(
     const rows = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
-      .where(
-        and(
-          inArray(kilocode_users.id, userIds),
-          isNull(kilocode_users.blocked_at),
-          isNull(kilocode_users.blocked_reason)
-        )
-      );
+      .where(and(inArray(kilocode_users.id, userIds), unblockedAccountSql()));
 
     for (const row of rows) {
       recipients.get(userNotificationOwnerKey(row.id))?.add(row.id);
@@ -93,10 +88,7 @@ export async function resolveNotificationRecipientUserIdsForOwners(
       .where(
         and(
           inArray(organization_memberships.organization_id, organizationIds),
-          eq(organization_memberships.role, 'owner'),
-          isNull(organizations.deleted_at),
-          isNull(kilocode_users.blocked_at),
-          isNull(kilocode_users.blocked_reason)
+          unblockedOrganizationOwnerRecipientSql()
         )
       );
 

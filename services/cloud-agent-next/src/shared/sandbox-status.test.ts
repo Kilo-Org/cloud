@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  cloudAgentSessionIdSchema,
+  workspaceAnchorSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { AWS_EC2_INSTANCE_TYPES } from '@kilocode/worker-utils/aws-ec2';
 import {
   getSandboxProviderLabel,
@@ -52,6 +56,10 @@ const privateFields = {
 };
 
 describe('SandboxStatusSessionIdSchema', () => {
+  it('shares the canonical workspace session ID schema', () => {
+    expect(cloudAgentSessionIdSchema).toBe(workspaceAnchorSessionIdSchema);
+  });
+
   it.each([
     'workspace_12345678-1234-4234-9234-123456789abc',
     'workspace_ABCDEF01-2345-6789-ABCD-EF0123456789',

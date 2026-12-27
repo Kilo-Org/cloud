@@ -1,3 +1,4 @@
+import { USER_DATA_EXPORT_ARCHIVE_FILENAME } from '@kilocode/uts-contracts';
 import { i18n } from '@/i18n';
 import { getShareFailureKind, shareRemoteFile } from '@/lib/share-remote-file';
 import { selectShareFailureMessage } from '@/lib/share-failure-message';
@@ -10,9 +11,6 @@ const DATA_EXPORT_CACHE_DIRECTORY = 'data-exports';
  * share budget.
  */
 const DATA_EXPORT_DEADLINE_MS = 5 * 60_000;
-
-/** The name the export worker gives the artifact it serves. */
-const DATA_EXPORT_FILENAME = 'kilo-data-export.jsonl.gz';
 
 /**
  * Copy for a failed export download. A retryable failure is answered by taking
@@ -43,7 +41,7 @@ export async function shareDataExport({
     url: downloadUrl,
     cacheDirectoryName: DATA_EXPORT_CACHE_DIRECTORY,
     cacheKey: exportId,
-    filename: DATA_EXPORT_FILENAME,
+    filename: USER_DATA_EXPORT_ARCHIVE_FILENAME,
     deadlineMs: DATA_EXPORT_DEADLINE_MS,
     maxBytes: null,
   });

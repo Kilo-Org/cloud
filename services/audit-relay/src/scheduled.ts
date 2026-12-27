@@ -22,8 +22,14 @@ const STREAMS_PER_PAGE = 128;
 const MAX_PAGES = 8;
 const CONCURRENT_STREAMS = 8;
 
+/** Hourly scan of registered streams for custody holes. */
+export const HOLE_SWEEP_CRON = '0 * * * *';
+
 /** The Infisical audit export runs after the hour has closed, between hole sweeps. */
 export const INFISICAL_AUDIT_CRON = '10 * * * *';
+
+/** Every cron expression handled by `handleScheduled`; matches wrangler.jsonc production triggers. */
+export const SCHEDULED_CRONS = [HOLE_SWEEP_CRON, INFISICAL_AUDIT_CRON] as const;
 
 /** Only the hourly cron scans. Queue deliveries do not register streams or inspect their order. */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
@@ -46,7 +52,7 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
       throw new Error(`infisical_audit_export_failed:${result.detail}`);
     return;
   }
-  if (controller.cron !== '0 * * * *') return;
+  if (controller.cron !== HOLE_SWEEP_CRON) return;
   const readCursorCap = await mintDoCapability(
     env,
     'VerifierDO',

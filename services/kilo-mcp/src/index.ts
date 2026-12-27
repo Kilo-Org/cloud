@@ -2,9 +2,10 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_PUBLIC_ORIGIN,
   isGuardedMcpTarget,
-  isMcpDelegatedReadPath,
   mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForCatalogTarget,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
   MCP_DELEGATED_READ_PATHS,
@@ -109,6 +110,7 @@ import {
   verifyOtpRequestState,
   type InputRequiredResult,
 } from './mrtr';
+import { AUTHENTICATOR_DIGITS, MAX_TOTP_INPUT_LENGTH, parseTotpCode } from './otp/totp';
 import {
   completeCatalogResourceArgument,
   completionCompleteParamsSchema,
@@ -608,6 +610,8 @@ const PROTECTED_TOOLS = [
         },
         otp: {
           type: 'string',
+          minLength: AUTHENTICATOR_DIGITS,
+          maxLength: MAX_TOTP_INPUT_LENGTH,
           description:
             'The current one-time code the user reads from their authenticator app for this Kilo account.',
         },
@@ -1303,20 +1307,20 @@ async function runTool(
           },
         };
       }
-      const rawOtp = elicitation.content?.['otp'];
-      if (typeof rawOtp !== 'string' || rawOtp.trim().length === 0 || rawOtp.length > 16) {
+      const otp = parseTotpCode(elicitation.content?.['otp']);
+      if (otp === null) {
         return {
           kind: 'input_required',
           result: buildOtpElicitationResult({
             path,
             requestState: mrtrContext.requestState,
-            retryMessage: `Enter a valid authenticator code to approve "${path}".`,
+            retryMessage: `Enter a valid ${AUTHENTICATOR_DIGITS}-digit authenticator code to approve "${path}".`,
           }),
         };
       }
       const claimed = await claimAndExecuteProtectedRequest({
         requestId: verifiedState.rid,
-        otp: rawOtp.trim(),
+        otp,
         auth,
         deps,
         trace,
@@ -2270,13 +2274,7 @@ export function resolveUtsStepUpScope(
     : undefined;
   if (invokeRow !== undefined) {
     const decoded = decodeStringifiedInput(invokeRow.inputSchema, input);
-    const inputlessModel =
-      invokeRow.path === 'models.list' || isMcpDelegatedReadPath(invokeRow.path);
-    const schemas =
-      inputlessModel && Object.keys(invokeRow.inputSchema).length === 0
-        ? []
-        : [invokeRow.inputSchema];
-    const tenant = mcpInvokeTenantForTarget(invokeRow.path, schemas);
+    const tenant = mcpInvokeTenantForCatalogTarget(invokeRow.path, invokeRow.inputSchema);
     if (mcpInvokeTenantMatches(auth.organizationId ?? null, decoded, tenant)) {
       return KILO_MCP_CATALOG_INVOKE_SCOPE;
     }
@@ -2287,10 +2285,10 @@ function originForbiddenResponse(message: string): Response {
   return jsonRpcError(null, INVALID_REQUEST, message, undefined, 403);
 }
 
-function expectedHostnameFromEnv(
+export function expectedHostnameFromEnv(
   env: Pick<Env, 'WEB_BASE_URL' | 'WORKER_ENV'>
 ): string | undefined {
-  if (env.WORKER_ENV === 'production') return 'mcp.kiloapps.io';
+  if (env.WORKER_ENV === 'production') return new URL(KILO_MCP_PUBLIC_ORIGIN).hostname;
   try {
     const host = new URL(env.WEB_BASE_URL).hostname.toLowerCase();
     if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') {
@@ -2698,7 +2696,7 @@ function providerOptionsFor(resource: string): OAuthProviderOptions<Env> {
  * serves non-request callers (the Durable Object's grant revocation).
  */
 export const providerOptions: OAuthProviderOptions<Env> = providerOptionsFor(
-  'https://mcp.kiloapps.io/mcp'
+  `${KILO_MCP_PUBLIC_ORIGIN}/mcp`
 );
 
 function fetchWithProvider(

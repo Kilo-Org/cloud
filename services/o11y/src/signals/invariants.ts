@@ -21,6 +21,10 @@
 import { z } from 'zod';
 
 import { computeSignalFingerprint } from '@kilocode/app-shared/observability';
+import {
+  SCHEDULED_JOB_COMPLETED_EVENT,
+  SCHEDULED_JOB_EVENT_VERSION,
+} from '@kilocode/worker-utils/scheduled-job-observability';
 
 import type { SignalFinding } from './detectors';
 import { SIGNAL_DATASET } from './telemetry';
@@ -47,6 +51,7 @@ export const MONITORED_JOBS: readonly MonitoredJob[] = [
   { jobName: 'web.backfill_users', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_admin_action_audit_logs', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_api_request_log', maxGapMinutes: HOURLY },
+  { jobName: 'web.cleanup_app_reported_messages', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_auth_audit_logs', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_auth_tokens', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.cleanup_bot_requests', maxGapMinutes: DAILY },
@@ -101,10 +106,10 @@ export function stuckJobApl(nowMs: number): string {
     `['${SIGNAL_DATASET}']`,
     `| where _time between (datetime(${iso(nowMs - STUCK_JOB_LOOKBACK_MINUTES * MINUTE_MS)}) .. datetime(${iso(nowMs)}))`,
     "  and ['vercel.environment'] == 'production'",
-    "  and message has 'scheduled_job.completed'",
+    `  and message has '${SCHEDULED_JOB_COMPLETED_EVENT}'`,
     '| extend jobEvent = parse_json(message)',
     '| extend eventName = tostring(jobEvent.event_name), eventVersion = toint(jobEvent.event_version), outcome = tostring(jobEvent.outcome), parsedJobName = tostring(jobEvent.job_name)',
-    "| where eventName == 'scheduled_job.completed' and eventVersion == 1",
+    `| where eventName == '${SCHEDULED_JOB_COMPLETED_EVENT}' and eventVersion == ${SCHEDULED_JOB_EVENT_VERSION}`,
     `  and outcome == 'succeeded' and parsedJobName in (${jobList})`,
     "| summarize lastCompletedMs=tolong(datetime_diff('millisecond', todatetime(max(_time)), datetime(1970-01-01))) by jobName=parsedJobName",
     // One past the runner's 500-row limit so createAxiomClient detects truncation.

@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Matote savo naudojimą organizacijoje {{organization}}.",
       "thisOrganization": "ši organizacija",
       "viewOrgWide": "Peržiūrėti visos organizacijos naudojimą"
-    }
+    },
+    "topProjects": "Populiariausi projektai",
+    "topUsers": "Aktyviausi naudotojai",
+    "unattributed": "Nepriskirta"
   },
   "integrations": {
     "title": "Integracijos",
@@ -5430,7 +5433,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Įmonės funkcija",
-    "enterpriseOnly": "Teikėjai ir modeliai prieinami „Enterprise“ plane.",
     "readOnly": "Tik organizacijos savininkai ir administratoriai gali keisti šiuos nustatymus.",
     "loadError": "Nepavyko įkelti teikėjų ir modelių",
     "tabModels": "Modeliai",
@@ -5464,7 +5466,15 @@
       "eu": "Europos Sąjunga",
       "au": "Australija",
       "jp": "Japonija"
-    }
+    },
+    "autoRouting": "Automatinis maršrutizavimas",
+    "autoRoutingDescription": "Pasirinkite, kaip Kilo parenka modelius „Efficient“ ir „Frontier“, ir valdykite pasirinktinius maršrutizatorius šiai organizacijai.",
+    "autoRoutingReadOnly": "Tik organizacijos savininkai, administratoriai ir atsiskaitymų valdytojai gali keisti automatinio maršrutizavimo nustatymus. Čia galite juos peržiūrėti.",
+    "autoRoutingModeTitle": "Platformos maršrutizavimo režimas",
+    "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
+    "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
+    "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

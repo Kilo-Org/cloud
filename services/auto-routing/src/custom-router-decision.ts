@@ -1,4 +1,5 @@
 import {
+  customRouterBenchmarkContext,
   customRouterCandidateModel,
   customRouterEntryDispatch,
   customRouterEntryKey,
@@ -21,7 +22,6 @@ import { formatError } from '@kilocode/worker-utils';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
-  customRouterBenchmarkContext,
   fetchCustomRouterEpoch,
   fetchCustomRouterTable,
   fetchCustomRouterTableVersion,

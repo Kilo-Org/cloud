@@ -5,18 +5,20 @@ import {
   BENCHMARK_CASE_PROTOCOL_ENV,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
+  BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS,
   BENCHMARK_CONTROL_TOKEN_HEADER,
   BENCHMARK_DELIVERY_STATE_HEADER,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
   BenchmarkInferenceApiSchema,
+  DEFAULT_BENCHMARK_ORG_ID,
   benchmarkCaseProtocolConfig,
+  exceedsUtf8ByteLimit,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
 import {
-  CONTAINER_DELIVERY_WINDOW_MS,
   CONTAINER_NOT_REACHED_PREFIX,
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
@@ -46,6 +48,7 @@ const CASE_PROTOCOL_ENV = JSON.stringify(benchmarkCaseProtocolConfig());
 // margin only bounds a request whose caller vanished before its signal fired.
 const PROBE_TIMEOUT_MARGIN_MS = 5_000;
 const INTERNAL_HOST = 'container';
+const CONTAINER_PORT = 3000;
 // A clean synchronous `/run` leaves no callback delivery pending in the container, so a short
 // post-run grace replaces the full `sleepAfter` fallback for that case.
 const POST_RUN_IDLE_STOP_DELAY_SECONDS = 30;
@@ -60,7 +63,8 @@ const UNSCOPED_CONTAINER_SCOPE = 'unscoped';
 // The shared delivery window bounds a background result delivery that is still retrying
 // after `/run` answered. Work that started before a caller disappeared can also run for the
 // CLI timeout plus that delivery window, so its recycle guard lasts at least that long.
-const CONTAINER_ABORTED_WORK_WINDOW_MS = DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS;
+const CONTAINER_ABORTED_WORK_WINDOW_MS =
+  DECIDER_CLI_TIMEOUT_MS + BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS;
 const CONTAINER_WORK_UNTIL_STORAGE_KEY = 'container-work-until';
 const PERSISTED_WORK_DEADLINE_ID = 0;
 const BACKGROUND_WORK_DEADLINE_ID = 1;
@@ -85,7 +89,10 @@ const ProbeRequestSchema = z.object({
   execution: PaidCaseGenerationSchema,
   endpoint: BenchmarkInferenceApiSchema,
   inference: CaseInferenceSchema,
-  body: z.string().max(BENCHMARK_PROBE_BODY_MAX_BYTES),
+  body: z
+    .string()
+    .max(BENCHMARK_PROBE_BODY_MAX_BYTES)
+    .refine(value => !exceedsUtf8ByteLimit(value, BENCHMARK_PROBE_BODY_MAX_BYTES)),
   timeoutMs: z
     .number()
     .int()
@@ -151,16 +158,18 @@ async function readCapped(response: Response, signal: AbortSignal): Promise<Capp
 }
 
 export class BenchRunnerContainer extends Container<Env> {
-  defaultPort = 3000;
+  defaultPort = CONTAINER_PORT;
   // Only requests into the container renew this timer; the container's own result posts do
   // not. It covers the CLI timeout plus the whole result-delivery schedule in server.mjs.
-  sleepAfter = `${(DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`;
+  sleepAfter = `${(DECIDER_CLI_TIMEOUT_MS + BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`;
   // The CLI resolves every gateway endpoint from KILO_API_URL. Production
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.
   envVars: Record<string, string> = {
+    PORT: String(CONTAINER_PORT),
     KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
     KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    KILO_BENCHMARK_DEFAULT_ORG_ID: DEFAULT_BENCHMARK_ORG_ID,
     [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,
   };
   // Direct probe calls run in this object, not in the container, so the generation's abort
@@ -531,8 +540,10 @@ export class BenchRunnerContainer extends Container<Env> {
     this.controlToken = null;
     for (const release of [...this.activeResponseStreams]) release();
     this.envVars = {
+      PORT: String(CONTAINER_PORT),
       KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
       KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+      KILO_BENCHMARK_DEFAULT_ORG_ID: DEFAULT_BENCHMARK_ORG_ID,
       [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,
     };
     await Promise.all([
@@ -584,7 +595,7 @@ export class BenchRunnerContainer extends Container<Env> {
 
   private async recordCancelResponse(response: Response): Promise<void> {
     if (this.deliveryWorkPending(response)) {
-      await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+      await this.markContainerWorkPending(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS);
     }
   }
 
@@ -598,7 +609,7 @@ export class BenchRunnerContainer extends Container<Env> {
   // leaves any deadline from earlier work untouched.
   private async recordRunDeliveryWork(lease: number, response: Response): Promise<void> {
     if (this.deliveryWorkPending(response)) {
-      await this.settleContainerWork(lease, CONTAINER_DELIVERY_WINDOW_MS);
+      await this.settleContainerWork(lease, BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS);
     } else {
       await this.settleContainerWork(lease, null);
     }
@@ -807,7 +818,7 @@ export class BenchRunnerContainer extends Container<Env> {
       return response;
     } catch (error) {
       const notReached = error instanceof Error && isContainerNotReachedBody(error.message);
-      if (!notReached) await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+      if (!notReached) await this.markContainerWorkPending(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS);
       throw error;
     }
   }

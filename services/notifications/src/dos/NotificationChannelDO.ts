@@ -24,7 +24,12 @@ import {
 import { eq } from 'drizzle-orm';
 
 import { isPushSinkEnabled } from '../lib/push-sink';
-import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
+import type {
+  ExpoPushMessage,
+  ReceiptCheckMessage,
+  SendResult,
+  TicketTokenPair,
+} from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
 import { deleteStalePushRegistrations, type StalePushRegistration } from '../lib/stale-push-tokens';
 import { glanceableDeliveryDeps } from '../lib/glanceable-delivery-deps';
@@ -51,8 +56,6 @@ import {
 } from '../lib/dispatch-error';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
-
-type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send

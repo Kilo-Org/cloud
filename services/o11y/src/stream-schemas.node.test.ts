@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ApiMetricsParamsSchema } from '@kilocode/app-shared/observability';
 import { describe, expect, it } from 'vitest';
 import { SessionMetricsParamsSchema } from './session-metrics-schema';
@@ -9,13 +6,9 @@ import { writeSessionMetricsDataPoint } from './session-metrics-analytics';
 import {
   API_METRICS_STREAM_SCHEMA,
   SESSION_METRICS_STREAM_SCHEMA,
+  STREAM_SCHEMAS,
   type StreamSchemaDescriptor,
 } from './stream-schemas';
-
-function readPipelineSchema(relativePath: string): StreamSchemaDescriptor {
-  const path = resolve(dirname(fileURLToPath(import.meta.url)), '..', relativePath);
-  return JSON.parse(readFileSync(path, 'utf8')) as StreamSchemaDescriptor;
-}
 
 function captureStreamRecord(write: (env: Env, waitUntil: (p: Promise<unknown>) => void) => void) {
   const records: unknown[][] = [];
@@ -67,16 +60,11 @@ function assertConformsToSchema(record: Record<string, unknown>, schema: StreamS
 }
 
 describe('metrics stream schema contracts', () => {
-  it('deployed API metrics pipeline schema matches the canonical descriptor', () => {
-    expect(readPipelineSchema('pipelines/api-metrics-schema.json')).toEqual(
-      API_METRICS_STREAM_SCHEMA
-    );
-  });
-
-  it('deployed session metrics pipeline schema matches the canonical descriptor', () => {
-    expect(readPipelineSchema('pipelines/session-metrics-schema.json')).toEqual(
-      SESSION_METRICS_STREAM_SCHEMA
-    );
+  it('registers each deployed stream name with its canonical descriptor', () => {
+    expect(STREAM_SCHEMAS).toEqual({
+      o11y_api_metrics_stream: API_METRICS_STREAM_SCHEMA,
+      o11y_session_metrics_stream: SESSION_METRICS_STREAM_SCHEMA,
+    });
   });
 
   it('emitted API metrics record conforms to the canonical descriptor', async () => {

@@ -374,6 +374,68 @@ async function retireUnusedAfterWrite(
   if (prepared && used) await retireUnusedWorkGrants(prepared.preEnrolled, used);
 }
 
+type ConsentApply = (
+  row: AgentConfigRow,
+  previous?: AgentConfigRow
+) => Promise<WorkGrantRetirement[]>;
+
+type AgentConfigWriteContext = {
+  tx: DrizzleTransaction;
+  prepared: PreparedReviewWorkGrantConsent | undefined;
+  preEnrolled: PreEnrolledWorkGrants | undefined;
+  predecessor: AgentConfigRow | undefined;
+  apply: ConsentApply | undefined;
+};
+
+type AgentConfigWriteOutcome = {
+  retirements: WorkGrantRetirement[] | undefined;
+  used: ReadonlySet<WorkGrantTarget> | undefined;
+};
+
+async function runAgentConfigWrite<T extends AgentConfigWriteOutcome>(input: {
+  owner: AgentConfigOwner;
+  agentType: string;
+  platform: string;
+  enabled: boolean;
+  workGrantConsent?: ReviewWorkGrantConsent;
+  consentInput: { config?: unknown; isEnabled?: boolean };
+  readPredecessor: boolean;
+  write: (context: AgentConfigWriteContext) => Promise<T>;
+}): Promise<T> {
+  const prepared = await prepareReviewWorkGrantConsent(input.workGrantConsent, input.consentInput);
+  let outcome: T;
+  try {
+    outcome = await withPreparedConsent(prepared, preEnrolled =>
+      db.transaction(async tx => {
+        await lockAgentConfigForOwner(tx, input.owner, input.agentType, input.platform);
+        let predecessor: AgentConfigRow | undefined;
+        if (input.readPredecessor) {
+          [predecessor] = await tx
+            .select()
+            .from(agent_configs)
+            .where(and(...agentConfigOwnerConditions(input.owner, input.agentType, input.platform)))
+            .for('update');
+        }
+        await assertAgentConfigCanBeEnabled({
+          owner: input.owner,
+          platform: input.platform,
+          agentType: input.agentType,
+          enabled: input.enabled,
+          executor: tx,
+        });
+        const apply = await input.workGrantConsent?.(tx, preEnrolled);
+        return input.write({ tx, prepared, preEnrolled, predecessor, apply });
+      })
+    );
+  } catch (error) {
+    await retireAllPreEnrolled(prepared);
+    throw error;
+  }
+  if (outcome.retirements !== undefined) await publishWorkGrantRetirements(outcome.retirements);
+  await retireUnusedAfterWrite(prepared, outcome.used);
+  return outcome;
+}
+
 type DeferredSettlementOptions = { removeGitLabProjectIds?: readonly number[] };
 
 type DeferredSettlementController = {
@@ -586,98 +648,67 @@ export async function upsertAgentConfigForOwner(
     created_by: data.createdBy,
   };
 
-  const prepared = await prepareReviewWorkGrantConsent(data.workGrantConsent, {
-    config,
-    isEnabled: data.isEnabled,
-  });
-  let deferred: DeferredSettlementController | undefined;
-  let written;
-  try {
-    written = await withPreparedConsent(prepared, preEnrolled =>
-      db.transaction(async tx => {
-        await lockAgentConfigForOwner(tx, data.owner, data.agentType, data.platform);
-        const [predecessor] = await tx
-          .select()
-          .from(agent_configs)
-          .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
-          .for('update');
-        await assertAgentConfigCanBeEnabled({
-          owner: data.owner,
-          platform: data.platform,
-          agentType: data.agentType,
-          enabled: data.isEnabled === true,
-          executor: tx,
+  const written = await runAgentConfigWrite({
+    owner: data.owner,
+    agentType: data.agentType,
+    platform: data.platform,
+    enabled: data.isEnabled === true,
+    workGrantConsent: data.workGrantConsent,
+    consentInput: { config, isEnabled: data.isEnabled },
+    readPredecessor: true,
+    write: async ({ tx, prepared, preEnrolled, predecessor, apply }) => {
+      // PostgreSQL keeps the inserting/updating transaction id in the row's `xmax`: zero means this
+      // statement inserted it. It is returned from the upsert itself, so a concurrent writer cannot
+      // change the answer.
+      const [row] = await tx
+        .insert(agent_configs)
+        .values(values)
+        .onConflictDoUpdate({
+          target: agentConfigConflictTarget(data.owner),
+          set: updateSet,
+        })
+        .returning({
+          ...getTableColumns(agent_configs),
+          inserted: sql<boolean>`(${agent_configs}.xmax = 0)`,
         });
-        const apply = await data.workGrantConsent?.(tx, preEnrolled);
-        // PostgreSQL keeps the inserting/updating transaction id in the row's `xmax`: zero means this
-        // statement inserted it. It is returned from the upsert itself, so a concurrent writer cannot
-        // change the answer.
-        const [row] = await tx
-          .insert(agent_configs)
-          .values(values)
-          .onConflictDoUpdate({
-            target: agentConfigConflictTarget(data.owner),
-            set: updateSet,
-          })
-          .returning({
-            ...getTableColumns(agent_configs),
-            inserted: sql<boolean>`(${agent_configs}.xmax = 0)`,
-          });
-        if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
-          const used = preEnrolled
-            ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
-            : undefined;
-          return { retirements: [], row, predecessor, used };
-        }
-        // A deferred write holds the settlement so the caller can run it inside its forge-binding
-        // transaction, committing the `runtime_state` swap and outbox retirements atomically with
-        // the binding; the retirements are published only after that transaction commits.
-        if (data.deferRetirements && row) {
-          deferred = createDeferredSettlementController(
-            prepared,
-            {
-              owner: data.owner,
-              agentType: data.agentType,
-              platform: data.platform,
-              row,
-              previous: predecessor,
-              workGrantConsent: data.workGrantConsent,
-            },
-            preEnrolled
-          );
-          return {
-            retirements: undefined,
-            row,
-            predecessor,
-            used: undefined,
-          };
-        }
-        const retirements = await completeReviewConfigWrite(tx, row, apply, predecessor);
+      if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
         const used = preEnrolled
-          ? row
-            ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
-            : new Set<WorkGrantTarget>()
+          ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
           : undefined;
-        return {
-          retirements,
-          row,
-          predecessor,
-          used,
-        };
-      })
-    );
-  } catch (error) {
-    await retireAllPreEnrolled(prepared);
-    throw error;
-  }
-  if (written.retirements !== undefined) await publishWorkGrantRetirements(written.retirements);
-  await retireUnusedAfterWrite(prepared, written.used);
-
+        return { retirements: [], row, predecessor, used, deferred: undefined };
+      }
+      // A deferred write holds the settlement so the caller can run it inside its forge-binding
+      // transaction, committing the `runtime_state` swap and outbox retirements atomically with
+      // the binding; the retirements are published only after that transaction commits.
+      if (data.deferRetirements && row) {
+        const deferred = createDeferredSettlementController(
+          prepared,
+          {
+            owner: data.owner,
+            agentType: data.agentType,
+            platform: data.platform,
+            row,
+            previous: predecessor,
+            workGrantConsent: data.workGrantConsent,
+          },
+          preEnrolled
+        );
+        return { retirements: undefined, row, predecessor, used: undefined, deferred };
+      }
+      const retirements = await completeReviewConfigWrite(tx, row, apply, predecessor);
+      const used = preEnrolled
+        ? row
+          ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
+          : new Set<WorkGrantTarget>()
+        : undefined;
+      return { retirements, row, predecessor, used, deferred: undefined };
+    },
+  });
   await ensureCodeReviewBotUser(data.owner, data.agentType);
   return {
     ...written.row,
     predecessor: written.predecessor,
-    ...(deferred ?? idleDeferredSettlement),
+    ...(written.deferred ?? idleDeferredSettlement),
   };
 }
 
@@ -701,65 +732,50 @@ export async function createOrEnableAgentConfigForOwner(data: {
       ? withPlatformRepositoryMode(data.platform, data.config)
       : data.config;
 
-  const prepared = await prepareReviewWorkGrantConsent(data.workGrantConsent, {
-    config,
-    isEnabled: true,
-  });
-  let outcome;
-  try {
-    outcome = await withPreparedConsent(prepared, preEnrolled =>
-      db.transaction(async tx => {
-        await lockAgentConfigForOwner(tx, data.owner, data.agentType, data.platform);
-        await assertAgentConfigCanBeEnabled({
-          owner: data.owner,
+  await runAgentConfigWrite({
+    owner: data.owner,
+    agentType: data.agentType,
+    platform: data.platform,
+    enabled: true,
+    workGrantConsent: data.workGrantConsent,
+    consentInput: { config, isEnabled: true },
+    readPredecessor: false,
+    write: async ({ tx, preEnrolled, apply }) => {
+      const [row] = await tx
+        .insert(agent_configs)
+        .values({
+          ...agentConfigOwnerValues(data.owner),
+          agent_type: data.agentType,
           platform: data.platform,
-          agentType: data.agentType,
-          enabled: true,
-          executor: tx,
-        });
-        const apply = await data.workGrantConsent?.(tx, preEnrolled);
-        const [row] = await tx
-          .insert(agent_configs)
-          .values({
-            ...agentConfigOwnerValues(data.owner),
-            agent_type: data.agentType,
-            platform: data.platform,
-            config,
+          config,
+          is_enabled: true,
+          created_by: data.createdBy,
+        })
+        .onConflictDoUpdate({
+          target: agentConfigConflictTarget(data.owner),
+          set: {
             is_enabled: true,
-            created_by: data.createdBy,
-          })
-          .onConflictDoUpdate({
-            target: agentConfigConflictTarget(data.owner),
-            set: {
-              is_enabled: true,
-              ...(data.agentType === 'code_review'
-                ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
-                : {}),
-              ...(data.platform === 'gitlab' && data.agentType === 'code_review'
-                ? {
-                    config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} THEN 0 ELSE 1 END`,
-                  }
-                : {}),
-              updated_at: new Date().toISOString(),
-            },
-          })
-          .returning();
-        const retirements = await completeReviewConfigWrite(tx, row, apply);
-        const used = preEnrolled
-          ? row
-            ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
-            : new Set<WorkGrantTarget>()
-          : undefined;
-        return { retirements, used };
-      })
-    );
-  } catch (error) {
-    await retireAllPreEnrolled(prepared);
-    throw error;
-  }
-  await publishWorkGrantRetirements(outcome.retirements);
-  await retireUnusedAfterWrite(prepared, outcome.used);
-
+            ...(data.agentType === 'code_review'
+              ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+              : {}),
+            ...(data.platform === 'gitlab' && data.agentType === 'code_review'
+              ? {
+                  config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} THEN 0 ELSE 1 END`,
+                }
+              : {}),
+            updated_at: new Date().toISOString(),
+          },
+        })
+        .returning();
+      const retirements = await completeReviewConfigWrite(tx, row, apply);
+      const used = preEnrolled
+        ? row
+          ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
+          : new Set<WorkGrantTarget>()
+        : undefined;
+      return { retirements, used };
+    },
+  });
   await ensureCodeReviewBotUser(data.owner, data.agentType);
 }
 
@@ -794,108 +810,91 @@ export async function setAgentEnabledForOwner(
   workGrantConsent?: ReviewWorkGrantConsent,
   options: { deferRetirements?: boolean } = {}
 ) {
-  const prepared = await prepareReviewWorkGrantConsent(workGrantConsent, { isEnabled });
-  let deferred: DeferredSettlementController | undefined;
-  let written;
-  try {
-    written = await withPreparedConsent(prepared, preEnrolled =>
-      db.transaction(async tx => {
-        await lockAgentConfigForOwner(tx, owner, agentType, platform);
-        const [predecessor] = await tx
-          .select()
-          .from(agent_configs)
-          .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
-          .for('update');
-        await assertAgentConfigCanBeEnabled({
-          owner,
-          platform,
-          agentType,
-          enabled: isEnabled,
-          executor: tx,
-        });
-        const apply = await workGrantConsent?.(tx, preEnrolled);
-        const clearActionRequiredAtomically =
-          agentType === 'code_review' && !options.deferRetirements;
-        const [row] = await tx
-          .update(agent_configs)
-          .set({
-            is_enabled: isEnabled,
-            ...(clearActionRequiredAtomically
-              ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
-              : {}),
-            ...(platform === 'gitlab' && agentType === 'code_review'
-              ? {
-                  config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} = ${isEnabled} THEN 0 ELSE 1 END`,
-                }
-              : {}),
-            updated_at: new Date().toISOString(),
-          })
-          .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
-          .returning();
-        if (options.deferRetirements && row) {
-          const heldRow = row;
-          deferred = createDeferredSettlementController(
-            prepared,
-            {
-              owner,
-              agentType,
-              platform,
-              row: heldRow,
-              workGrantConsent,
-              prepareSettlementRow: async (heldTx, current, settlementOptions) => {
-                const removedProjectIds = settlementOptions?.removeGitLabProjectIds ?? [];
-                const shouldPruneConfig =
-                  platform === 'gitlab' &&
-                  agentType === 'code_review' &&
-                  removedProjectIds.length > 0;
-                // A deferred GitLab enable clears the action-required marker here,
-                // inside the settlement transaction, so a failed enrolment leaves the
-                // previous disabled/action-required row intact while a successful
-                // settlement commits the enabled flag and cleared marker atomically.
-                if (!shouldPruneConfig && agentType !== 'code_review') {
-                  return heldRow;
-                }
-                const [updated] = await heldTx
-                  .update(agent_configs)
-                  .set({
-                    ...(shouldPruneConfig
-                      ? {
-                          config: removeGitLabProjectsFromConfig(current.config, removedProjectIds),
-                        }
-                      : {}),
-                    ...(agentType === 'code_review'
-                      ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
-                      : {}),
-                    updated_at: new Date().toISOString(),
-                  })
-                  .where(eq(agent_configs.id, current.id))
-                  .returning();
-                return updated ?? null;
-              },
+  const written = await runAgentConfigWrite({
+    owner,
+    agentType,
+    platform,
+    enabled: isEnabled,
+    workGrantConsent,
+    consentInput: { isEnabled },
+    readPredecessor: true,
+    write: async ({ tx, prepared, preEnrolled, predecessor, apply }) => {
+      const clearActionRequiredAtomically =
+        agentType === 'code_review' && !options.deferRetirements;
+      const [row] = await tx
+        .update(agent_configs)
+        .set({
+          is_enabled: isEnabled,
+          ...(clearActionRequiredAtomically
+            ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+            : {}),
+          ...(platform === 'gitlab' && agentType === 'code_review'
+            ? {
+                config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} = ${isEnabled} THEN 0 ELSE 1 END`,
+              }
+            : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
+        .returning();
+      if (options.deferRetirements && row) {
+        const heldRow = row;
+        const deferred = createDeferredSettlementController(
+          prepared,
+          {
+            owner,
+            agentType,
+            platform,
+            row: heldRow,
+            workGrantConsent,
+            prepareSettlementRow: async (heldTx, current, settlementOptions) => {
+              const removedProjectIds = settlementOptions?.removeGitLabProjectIds ?? [];
+              const shouldPruneConfig =
+                platform === 'gitlab' &&
+                agentType === 'code_review' &&
+                removedProjectIds.length > 0;
+              // A deferred GitLab enable clears the action-required marker here,
+              // inside the settlement transaction, so a failed enrolment leaves the
+              // previous disabled/action-required row intact while a successful
+              // settlement commits the enabled flag and cleared marker atomically.
+              if (!shouldPruneConfig && agentType !== 'code_review') {
+                return heldRow;
+              }
+              const [updated] = await heldTx
+                .update(agent_configs)
+                .set({
+                  ...(shouldPruneConfig
+                    ? {
+                        config: removeGitLabProjectsFromConfig(current.config, removedProjectIds),
+                      }
+                    : {}),
+                  ...(agentType === 'code_review'
+                    ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+                    : {}),
+                  updated_at: new Date().toISOString(),
+                })
+                .where(eq(agent_configs.id, current.id))
+                .returning();
+              return updated ?? null;
             },
-            preEnrolled
-          );
-          return { retirements: undefined, row, predecessor, used: undefined };
-        }
-        const retirements = await completeReviewConfigWrite(tx, row, apply);
-        const used = preEnrolled
-          ? row
-            ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
-            : new Set<WorkGrantTarget>()
-          : undefined;
-        return { retirements, row, predecessor, used };
-      })
-    );
-  } catch (error) {
-    await retireAllPreEnrolled(prepared);
-    throw error;
-  }
-  if (written.retirements !== undefined) await publishWorkGrantRetirements(written.retirements);
-  await retireUnusedAfterWrite(prepared, written.used);
+          },
+          preEnrolled
+        );
+        return { retirements: undefined, row, predecessor, used: undefined, deferred };
+      }
+      const retirements = await completeReviewConfigWrite(tx, row, apply);
+      const used = preEnrolled
+        ? row
+          ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
+          : new Set<WorkGrantTarget>()
+        : undefined;
+      return { retirements, row, predecessor, used, deferred: undefined };
+    },
+  });
   return {
     ...written.row,
     predecessor: written.predecessor,
-    ...(deferred ?? idleDeferredSettlement),
+    ...(written.deferred ?? idleDeferredSettlement),
   };
 }
 

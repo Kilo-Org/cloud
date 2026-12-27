@@ -552,6 +552,22 @@ describe('authority version propagation', () => {
       expect(new Headers(fetchSpy.mock.calls[2]?.[1]?.headers).get('x-uts-authority-version')).toBe(
         '1'
       );
+      // A zero version is a real version and passes through; a missing one is no answer.
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ ...authority('required'), organization_authority_version: 0 })
+      );
+      await expect(sso({ kind: 'organization', appOrganizationId: ORG })).resolves.toMatchObject({
+        outcome: 'ok',
+        organization_authority_version: 0,
+      });
+      fetchSpy.mockResolvedValueOnce(Response.json(authority('required')));
+      await expect(sso({ kind: 'organization', appOrganizationId: ORG })).resolves.toEqual({
+        outcome: 'retry',
+      });
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'not_found' }));
+      await expect(sso({ kind: 'organization', appOrganizationId: ORG })).resolves.toEqual({
+        outcome: 'not_found',
+      });
     } finally {
       fetchSpy.mockRestore();
     }
@@ -903,6 +919,14 @@ describe('stsSignInOrgAdmission', () => {
       expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
         kind: 'unavailable',
       });
+
+      // An explicit ok answer without the requested version is no admission.
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'invited' })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'unavailable',
+      });
     } finally {
       fetchSpy.mockRestore();
     }
@@ -920,24 +944,51 @@ describe('stsSignInOrgAdmission', () => {
 
       fetchSpy.mockResolvedValueOnce(
         Response.json(
-          { outcome: 'ok', organizations: [] },
+          { outcome: 'ok', organizations: [], authority_version: 0 },
           { headers: { 'x-uts-pending-workos-invite': '1' } }
         )
       );
       expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
         kind: 'invited',
+        authorityVersion: 0,
       });
 
-      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'ok', organizations: [] }));
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [], authority_version: 1 })
+      );
       expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
         kind: 'denied',
+        authorityVersion: 1,
+      });
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({
+          outcome: 'ok',
+          organizations: [listed('required')],
+          authority_version: 2,
+        })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'member',
+        authorityVersion: 2,
+      });
+
+      // Legacy ok answers without the requested version cannot be fenced either way.
+      fetchSpy.mockResolvedValueOnce(
+        Response.json(
+          { outcome: 'ok', organizations: [] },
+          { headers: { 'x-uts-pending-workos-invite': '1' } }
+        )
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'unavailable',
       });
 
       fetchSpy.mockResolvedValueOnce(
         Response.json({ outcome: 'ok', organizations: [listed('required')] })
       );
       expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
-        kind: 'member',
+        kind: 'unavailable',
       });
 
       fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'not_found' }));
@@ -966,17 +1017,23 @@ describe('stsSignInOrgAdmission', () => {
 
       fetchSpy.mockResolvedValueOnce(
         Response.json(
-          { outcome: 'ok', organizations: [], signInAdmission: 'denied' },
+          { outcome: 'ok', organizations: [], authority_version: 5, signInAdmission: 'denied' },
           { headers: { 'x-uts-pending-workos-invite': '1' } }
         )
       );
       expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
         kind: 'denied',
+        authorityVersion: 5,
       });
 
       // A verdict that contradicts its own list admits nobody: retry, never `member`.
       fetchSpy.mockResolvedValueOnce(
-        Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'member' })
+        Response.json({
+          outcome: 'ok',
+          organizations: [],
+          authority_version: 6,
+          signInAdmission: 'member',
+        })
       );
       expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
         kind: 'unavailable',

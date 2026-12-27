@@ -186,6 +186,31 @@ describe('parseGitUrl', () => {
     expect(parseGitUrl('https://github.com/a/b')?.repo).toBe('b');
     expect(parseGitUrl('git@github.com:a/b.git')?.repo).toBe('b');
   });
+
+  it('handles mixed-case hosts and .git suffixes', () => {
+    expect(parseGitUrl('git@GitHub.com:Org/Repo.GIT')).toEqual({
+      platform: 'github',
+      owner: 'Org',
+      repo: 'Repo',
+    });
+    expect(parseGitUrl('https://GitHub.com/Org/Repo.GIT')).toEqual({
+      platform: 'github',
+      owner: 'Org',
+      repo: 'Repo',
+    });
+    expect(parseGitUrl('https://GitLab.com/Group/Project.GIT')).toEqual({
+      platform: 'gitlab',
+      owner: 'Group',
+      repo: 'Project',
+    });
+    expect(
+      parseGitUrl('git@GitLab.Example.com:Team/Repo.GIT', 'https://gitlab.example.com')
+    ).toEqual({
+      platform: 'gitlab',
+      owner: 'Team',
+      repo: 'Repo',
+    });
+  });
 });
 
 describe('repoFullNameFromGitUrl', () => {
@@ -213,6 +238,9 @@ describe('canonicalGitLabCloneUrl', () => {
 
   it('does not append .git twice', () => {
     expect(canonicalGitLabCloneUrl('https://gitlab.com/group/project.git')).toBe(
+      'https://gitlab.com/group/project.git'
+    );
+    expect(canonicalGitLabCloneUrl('https://gitlab.com/group/project.GIT')).toBe(
       'https://gitlab.com/group/project.git'
     );
   });
@@ -297,6 +325,8 @@ describe('parseGitHubOwnerRepo', () => {
     ['https://github.com/Kilo/repo/', { owner: 'Kilo', repo: 'repo' }],
     ['git@github.com:Kilo/repo.git/', { owner: 'Kilo', repo: 'repo' }],
     ['ssh://git@github.com/Kilo/repo.git', { owner: 'Kilo', repo: 'repo' }],
+    ['https://GitHub.com/Kilo/repo.GIT', { owner: 'Kilo', repo: 'repo' }],
+    ['git@GitHub.com:Kilo/repo.GIT', { owner: 'Kilo', repo: 'repo' }],
   ])('parses %s', (url, expected) => {
     expect(parseGitHubOwnerRepo(url)).toEqual(expected);
   });

@@ -4067,9 +4067,63 @@ describe('cloudAgentNextRouter hosted workspace procedures', () => {
     await expect(
       caller.getHostedTurnResult({ sessionId: kiloSessionId, organizationId } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.getHostedWorkspaceChangeFile({
+        workspaceId,
+        path: 'src/index.ts',
+        expectedRevision: 1,
+        kilocodeOrganizationId: organizationId,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.getHostedWorkspaceChangeFile({
+        workspaceId,
+        path: 'src/index.ts',
+        expectedRevision: 1,
+        organizationId,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.getHostedWorkspacePullRequest({
+        workspaceId,
+        kilocodeOrganizationId: organizationId,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.getHostedWorkspacePullRequest({ workspaceId, organizationId } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.refreshHostedWorkspacePullRequest({
+        workspaceId,
+        kilocodeOrganizationId: organizationId,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.refreshHostedWorkspacePullRequest({ workspaceId, organizationId } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/index.ts',
+        expectedHeadSha: 'a'.repeat(40),
+        kilocodeOrganizationId: organizationId,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/index.ts',
+        expectedHeadSha: 'a'.repeat(40),
+        organizationId,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockGetHostedWorkspaceStatus).not.toHaveBeenCalled();
     expect(mockGetHostedWorkspaceChanges).not.toHaveBeenCalled();
     expect(mockGetHostedTurnResult).not.toHaveBeenCalled();
+    expect(mockGetHostedWorkspaceChangeFile).not.toHaveBeenCalled();
+    expect(mockGetHostedWorkspacePullRequest).not.toHaveBeenCalled();
+    expect(mockRefreshHostedWorkspacePullRequest).not.toHaveBeenCalled();
+    expect(mockGetHostedWorkspacePullRequestFile).not.toHaveBeenCalled();
   });
 
   it.each([

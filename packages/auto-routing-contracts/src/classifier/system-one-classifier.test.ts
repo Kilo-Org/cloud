@@ -5,6 +5,10 @@ import {
   ClassifierRunError,
   classifyInRegion,
   classifyWithSystemOne,
+  createSystemOneClient,
+  OPENROUTER_APP_TITLE,
+  OPENROUTER_ATTRIBUTION_HEADERS,
+  OPENROUTER_HTTP_REFERER,
   OPENROUTER_SYSTEM_ONE_URL,
   VERCEL_SYSTEM_ONE_URL,
 } from './system-one-classifier';
@@ -484,5 +488,28 @@ describe('buildClassifierRequest', () => {
       buildClassifierRequest({ ...input, latestUserPromptPrefix: input.userPromptPrefix }, 'm')
         .state.latestUserPromptPrefix
     ).toBeNull();
+  });
+});
+
+describe('OpenRouter attribution', () => {
+  it('uses the canonical Kilo Code attribution headers', () => {
+    expect(OPENROUTER_HTTP_REFERER).toBe('https://kilocode.ai');
+    expect(OPENROUTER_APP_TITLE).toBe('Kilo Code');
+    expect(OPENROUTER_ATTRIBUTION_HEADERS).toEqual({
+      'HTTP-Referer': 'https://kilocode.ai',
+      'X-Title': 'Kilo Code',
+    });
+  });
+
+  it('returns a fresh mutable attribution header copy per client', () => {
+    const first = createSystemOneClient('example-client-one');
+    const second = createSystemOneClient('example-client-two');
+    first.attributionHeaders['X-Title'] = 'mutated';
+    expect(second.attributionHeaders).toEqual(OPENROUTER_ATTRIBUTION_HEADERS);
+    expect(OPENROUTER_ATTRIBUTION_HEADERS['X-Title']).toBe('Kilo Code');
+  });
+
+  it('rejects an empty API key', () => {
+    expect(() => createSystemOneClient('')).toThrow('OPENROUTER_API_KEY is not configured');
   });
 });

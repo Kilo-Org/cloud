@@ -43,7 +43,18 @@ import {
   cloudAgentLiveRecencyAt,
 } from '@kilocode/db/schema';
 import { createSessionAssociatedPr } from '@kilocode/db';
-import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { associatedPrSchema, formatAssociatedPr } from '@/lib/session-associated-pr';
@@ -619,6 +630,14 @@ type CandidateReads = {
   hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
 };
 
+function hasOpenCloudAgentRun(cloudAgentSessionId: SQLWrapper): SQL<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${cloud_agent_session_runs}
+    WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cloudAgentSessionId}
+      AND ${cloud_agent_session_runs.terminal_at} IS NULL
+  )`;
+}
+
 /**
  * Cloud-agent candidate rows for one user and organization scope.
  *
@@ -662,16 +681,8 @@ export function cloudCandidateQuery({
   //    until it flips to idle and reappears in the warm-idle window, i.e.
   //    it shows up only "temporarily when finished".
   const livePredicate = or(
-    sql`EXISTS (
-      SELECT 1 FROM ${cloud_agent_session_runs}
-      WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-        AND ${cloud_agent_session_runs.terminal_at} IS NULL
-    )`,
-    and(
-      eq(cli_sessions_v2.status, 'idle'),
-      gt(cli_sessions_v2.status_updated_at, CLOUD_AGENT_LIVE_CUTOFF)
-    ),
-    gt(cli_sessions_v2.last_activity_at, CLOUD_AGENT_LIVE_CUTOFF)
+    hasOpenCloudAgentRun(cli_sessions_v2.cloud_agent_session_id),
+    sql`${cloudAgentLiveRecencyAt(cli_sessions_v2)} > ${CLOUD_AGENT_LIVE_CUTOFF}`
   );
 
   const live_s = alias(cli_sessions_v2, 'live_s');
@@ -685,12 +696,7 @@ export function cloudCandidateQuery({
     SELECT ${live_s.session_id}
     FROM ${cli_sessions_v2} AS ${live_s}
     WHERE ${liveRoot}
-      AND EXISTS (
-        SELECT 1
-        FROM ${cloud_agent_session_runs}
-        WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${live_s.cloud_agent_session_id}
-          AND ${cloud_agent_session_runs.terminal_at} IS NULL
-      )
+      AND ${hasOpenCloudAgentRun(live_s.cloud_agent_session_id)}
     UNION
     SELECT ${live_s.session_id}
     FROM ${cli_sessions_v2} AS ${live_s}
@@ -718,11 +724,7 @@ export function cloudCandidateQuery({
       // upgrades a non-attention stored status to `busy`
       // (`resolveCloudCandidateStatus`). The recency branches of
       // `livePredicate` admit rows whose stored status already reads busy.
-      run_open: sql<boolean>`EXISTS (
-        SELECT 1 FROM ${cloud_agent_session_runs}
-        WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-          AND ${cloud_agent_session_runs.terminal_at} IS NULL
-      )`,
+      run_open: hasOpenCloudAgentRun(cli_sessions_v2.cloud_agent_session_id),
       session_pr_platform: cli_sessions_v2.platform,
       session_pr_url: cli_sessions_v2.pr_url,
       session_pr_number: cli_sessions_v2.pr_number,

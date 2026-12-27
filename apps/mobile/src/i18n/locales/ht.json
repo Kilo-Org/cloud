@@ -5023,7 +5023,10 @@
       "myUsageNotice": "W ap wè Itilizasyon mwen nan {{organization}}.",
       "thisOrganization": "òganizasyon sa a",
       "viewOrgWide": "Wè itilizasyon pou tout òganizasyon an"
-    }
+    },
+    "topProjects": "Pwojè ki pi itilize",
+    "topUsers": "Itilizatè ki pi itilize",
+    "unattributed": "Pa atribiye"
   },
   "integrations": {
     "title": "Entegrasyon",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Fonksyon antrepriz",
-    "enterpriseOnly": "Founisè ak modèl disponib nan plan Enterprise la.",
     "readOnly": "Sèlman pwopriyetè ak administratè òganizasyon an ka chanje paramèt sa yo.",
     "loadError": "Founisè ak modèl pa t kapab chaje",
     "tabModels": "Modèl",
@@ -5276,7 +5278,15 @@
       "eu": "Inyon Ewopeyen",
       "au": "Ostrali",
       "jp": "Japon"
-    }
+    },
+    "autoRouting": "Woutaj otomatik",
+    "autoRoutingDescription": "Chwazi ki jan Kilo chwazi modèl pou Efficient ak Frontier, epi jere woutè pèsonalize pou òganizasyon sa a.",
+    "autoRoutingReadOnly": "Sèlman pwopriyetè, administratè, ak manadjè faktirasyon òganizasyon an ka chanje paramèt woutaj otomatik yo. Ou ka gade yo isit la.",
+    "autoRoutingModeTitle": "Mòd woutaj platfòm nan",
+    "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
+    "customRoutersTitle": "Woutè pèsonalize",
+    "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
+    "openAutoRouting": "Louvri woutaj otomatik"
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

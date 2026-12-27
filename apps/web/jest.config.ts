@@ -65,8 +65,6 @@ const config: Config = {
     '<rootDir>/../../packages/web-shared',
     '<rootDir>/../ai-gateway',
     '<rootDir>/../../packages/db/src',
-    '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
-    '<rootDir>/../../dev/seed/lib',
     ...(isDevLocalTestRun ? ['<rootDir>/../../dev/local'] : []),
   ],
   testMatch: [
@@ -75,12 +73,9 @@ const config: Config = {
     '**/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
     '**/src/components/cloud-agent-next/worktree-review-state.test.mts',
     '**/src/components/cloud-agent-next/worktree-review.test.mts',
-    '<rootDir>/../ai-gateway/**/*.test.mjs',
     // The workspace-tests job runs the other packages/db suites without a database.
     '!**/packages/db/src/**',
     '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
-    '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
-    '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
     ...(isDevLocalTestRun ? devLocalJestCompatibleTests : []),
   ],
   testPathIgnorePatterns: [
@@ -94,15 +89,17 @@ const config: Config = {
     '<rootDir>/../../packages/encryption/',
     '<rootDir>/../../packages/worker-utils/',
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
-    // the mcp-catalog, script-outcome, script-entry-guard, managed-indexing smoke,
-    // stripe trust backfill, and fix-failed-top-ups tests, which only exercise pure library code,
-    // plus managed-indexing garbage-collect, a DB-backed test with a mocked Milvus client.
-    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|managed-indexing/garbage-collect\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
+    // the mcp-catalog, script-outcome, script-entry-guard, openrouter test-inference,
+    // managed-indexing smoke, ai-attribution admin test, stripe trust backfill,
+    // fix-failed-top-ups, and link-workos tests, which only exercise pure library
+    // code or mocked modules, plus managed-indexing garbage-collect, a DB-backed test
+    // with a mocked Milvus client.
+    '<rootDir>/src/scripts/(?!mcp-catalog/|openrouter/test-inference\\.test\\.ts$|ai-attribution/test-admin-attributions\\.test\\.ts$|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|managed-indexing/garbage-collect\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$|orgs/link-workos\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
   transformIgnorePatterns: [
-    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
+    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@|@linear\\+sdk@))',
   ],
 
   // Parallel execution configuration
@@ -142,6 +139,8 @@ export default useBlacksmithTestSelection
             'apps/web/src/app/globals.css',
             'apps/web/public/.well-known/**',
             'apps/web/public/site.webmanifest',
+            'apps/web/next.config.mjs',
+            'apps/web/src/app/api/internal/sts-canary/**',
             'apps/web/src/tests/setup/**',
             'apps/web/.env',
             'apps/web/.env.test',

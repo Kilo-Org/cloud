@@ -7,7 +7,7 @@ import { useTRPC } from '@/lib/trpc';
 
 export type {
   AgentProfileDetail,
-  AgentProfileInstructionRow,
+  AgentProfileInstructionMetadataRow,
   AgentProfileListItem,
 } from '@/lib/hooks/agent-profile-types';
 export { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
@@ -234,12 +234,33 @@ export function useAgentProfileKiloCommands(profileId: string, organizationId?: 
   });
 }
 
-/** A single profile's instruction files. See `vars`. */
-export function useAgentProfileInstructions(profileId: string, organizationId?: string) {
+/** A single profile's instruction metadata (no content). See `vars`. */
+export function useAgentProfileInstructionsMetadata(profileId: string, organizationId?: string) {
   const trpc = useTRPC();
   return useQuery({
-    ...trpc.agentProfiles.instructions.queryOptions({ profileId, organizationId }),
+    ...trpc.agentProfiles.instructionsMetadata.queryOptions({ profileId, organizationId }),
     ...PROFILE_READ_OPTIONS,
+  });
+}
+
+/**
+ * One instruction with its full content, fetched only while an instruction is
+ * selected for editing or read-only viewing. Passing `null` keeps it idle.
+ */
+export function useAgentProfileInstruction(
+  profileId: string,
+  instructionId: string | null,
+  organizationId?: string
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.agentProfiles.instruction.queryOptions({
+      profileId,
+      instructionId: instructionId ?? '',
+      organizationId,
+    }),
+    ...PROFILE_READ_OPTIONS,
+    enabled: instructionId !== null,
   });
 }
 

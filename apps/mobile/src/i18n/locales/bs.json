@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Vidite vlastitu potrošnju u organizaciji {{organization}}.",
       "thisOrganization": "ova organizacija",
       "viewOrgWide": "Prikaži potrošnju na nivou organizacije"
-    }
+    },
+    "topProjects": "Najčešći projekti",
+    "topUsers": "Najčešći korisnici",
+    "unattributed": "Nedodijeljeno"
   },
   "integrations": {
     "title": "Integracije",
@@ -5336,7 +5339,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise funkcija",
-    "enterpriseOnly": "Pružaoci i modeli su dostupni na Enterprise planu.",
     "readOnly": "Samo vlasnici i administratori organizacije mogu mijenjati ove postavke.",
     "loadError": "Učitavanje pružalaca i modela nije uspjelo",
     "tabModels": "Modeli",
@@ -5370,7 +5372,15 @@
       "eu": "Evropska unija",
       "au": "Australija",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Automatsko usmjeravanje",
+    "autoRoutingDescription": "Odaberite kako Kilo bira modele za Efficient i Frontier i upravljajte prilagođenim ruterima za ovu organizaciju.",
+    "autoRoutingReadOnly": "Samo vlasnici, administratori i menadžeri naplate organizacije mogu mijenjati postavke automatskog usmjeravanja. Ovdje ih možete pregledati.",
+    "autoRoutingModeTitle": "Način usmjeravanja platforme",
+    "autoRoutingModeDescription": "Odaberite najbolju tačnost po dolaru, najbolju tačnost ili najjeftinije, ili naslijedite način usmjeravanja svakog člana.",
+    "customRoutersTitle": "Prilagođeni ruteri",
+    "customRoutersDescription": "Usmjeravajte zahtjeve kroz skup modela koji odaberete, sa statusom stavke i napretkom benchmarka.",
+    "openAutoRouting": "Otvori automatsko usmjeravanje"
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

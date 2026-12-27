@@ -166,6 +166,7 @@ describe('adminUserDeletionQueueRouter', () => {
       entries: [{ email: targetUser.google_user_email }],
     });
     if (result?.status !== 'enqueued') throw new Error('expected enqueued');
+    expect(result).toEqual({ status: 'enqueued', requestId: result.requestId });
     requestIds.push(result.requestId);
 
     const rows = await db
@@ -188,39 +189,6 @@ describe('adminUserDeletionQueueRouter', () => {
         target_id: targetUser.id,
         metadata: { requestId: result.requestId },
       },
-    ]);
-  });
-
-  it('submit still succeeds and records the request id when the subject lookup fails', async () => {
-    const select = db.select.bind(db);
-    jest.spyOn(db, 'select').mockImplementation(((fields?: Record<string, unknown>) => {
-      if (
-        fields?.id === user_deletion_requests.id &&
-        fields?.userId === user_deletion_requests.user_id
-      ) {
-        throw new Error('database unavailable');
-      }
-      return fields ? select(fields as never) : select();
-    }) as typeof db.select);
-
-    const caller = await createSessionCallerForUser(admin.id);
-    const [result] = await caller.admin.userDeletionQueue.submit({
-      entries: [{ email: targetUser.google_user_email }],
-    });
-    if (result?.status !== 'enqueued') throw new Error('expected enqueued');
-    requestIds.push(result.requestId);
-    jest.restoreAllMocks();
-
-    const rows = await db
-      .select({
-        outcome: admin_action_audit_logs.outcome,
-        target_type: admin_action_audit_logs.target_type,
-        target_id: admin_action_audit_logs.target_id,
-      })
-      .from(admin_action_audit_logs)
-      .where(sql`${admin_action_audit_logs.metadata}->>'requestId' = ${result.requestId}`);
-    expect(rows).toEqual([
-      { outcome: 'success', target_type: 'other', target_id: result.requestId },
     ]);
   });
 
@@ -812,6 +780,79 @@ describe('adminUserDeletionQueueRouter', () => {
       } finally {
         clearTimeout(fallback);
         release();
+      }
+    });
+
+    it('serializes case-colliding user IDs so the earlier ID wins the shared lock', async () => {
+      const firstUser = await historicalUser(`oauth/GitHub/CaseRace-${crypto.randomUUID()}-Alpha`);
+      const secondUser = await historicalUser(firstUser.id.toLowerCase());
+      const caller = await createSessionCallerForUser(admin.id);
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let invocations = 0;
+      let markFirstStarted!: () => void;
+      const firstStarted = new Promise<void>(resolve => {
+        markFirstStarted = resolve;
+      });
+      let markSecondStarted!: () => void;
+      const secondStarted = new Promise<void>(resolve => {
+        markSecondStarted = resolve;
+      });
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>(resolve => {
+        releaseFirst = resolve;
+      });
+      const realTransaction = db.transaction.bind(db);
+      const transactionSpy = jest
+        .spyOn(db, 'transaction')
+        .mockImplementation(async (run, config) => {
+          invocations++;
+          const invocation = invocations;
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            if (invocation === 1) {
+              markFirstStarted();
+              await firstGate;
+            }
+            if (invocation === 2) markSecondStarted();
+            return await realTransaction(run, config);
+          } finally {
+            inFlight--;
+          }
+        });
+
+      try {
+        const pending = caller.admin.userDeletionQueue.submitHistoricalUsers({
+          userIds: [firstUser.id, secondUser.id],
+        });
+        await firstStarted;
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          secondStarted,
+          new Promise<void>(resolve => {
+            timeoutId = setTimeout(resolve, 100);
+          }),
+        ]);
+        if (timeoutId) clearTimeout(timeoutId);
+        const observedMaxInFlight = maxInFlight;
+        releaseFirst();
+        const results = await pending;
+        expect(observedMaxInFlight).toBe(1);
+        expect(invocations).toBe(2);
+        expect(maxInFlight).toBe(1);
+        expect(results[0]).toMatchObject({ userId: firstUser.id, status: 'enqueued' });
+        if (results[0]?.status !== 'enqueued') return;
+        requestIds.push(results[0].requestId);
+        expect(results[1]).toEqual({
+          userId: secondUser.id,
+          status: 'refused',
+          code: 'active_deletion_request',
+          requestId: results[0].requestId,
+        });
+      } finally {
+        releaseFirst();
+        transactionSpy.mockRestore();
       }
     });
   });

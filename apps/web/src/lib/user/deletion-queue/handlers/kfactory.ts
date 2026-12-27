@@ -33,7 +33,6 @@ function kfactoryErasureConfigRequired(): boolean {
     isConfirmedVercelProduction(process.env);
   return (
     production ||
-    process.env.FACTORY_ENABLED === 'true' ||
     Boolean(process.env.FACTORY_BLOB_STORE_ID?.trim()) ||
     'FACTORY_DATABASE_URL' in process.env
   );

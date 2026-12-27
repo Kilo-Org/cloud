@@ -10,6 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import type { db as defaultDb, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
   getKiloPassStateForUser,
   type KiloPassSubscriptionState,
@@ -20,10 +21,12 @@ import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { assertNotReservedBlockReason, blockUser } from '@/lib/user/block';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getEndedKiloPassStreakFields } from '@/lib/kilo-pass/subscription-accounting';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import type { CancelAndRefundKiloPassBlockOutcome } from '@/lib/admin/kilo-pass-bulk-cancel';
 
 type Db = typeof defaultDb;
@@ -60,6 +63,8 @@ export type CancelAndRefundKiloPassPreloaded = {
   };
   subscription: KiloPassSubscriptionState | null;
   scheduledChange: { stripe_schedule_id: string } | null;
+  /** Batch-resolved authority hold state for this user, when the caller preloaded it. */
+  holdRequired?: boolean;
 };
 
 export type CancelAndRefundKiloPassParams = {
@@ -224,6 +229,27 @@ export async function cancelAndRefundKiloPassForUser({
   // not get misreported as our own block.
   let didBlock = false;
   let blockOutcome: CancelAndRefundKiloPassBlockOutcome = 'already_blocked';
+  const holdRequired = preloaded?.holdRequired ?? (await requiresWebAuthorityHold(userId));
+  if (holdRequired) {
+    const [target] = await db
+      .select({
+        is_super_admin: kilocode_users.is_super_admin,
+        blocked_reason: kilocode_users.blocked_reason,
+        blocked_at: kilocode_users.blocked_at,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId));
+    if (target?.is_super_admin && !isBlockedAccount(target)) {
+      blockOutcome = 'superadmin_not_blocked';
+    } else {
+      didBlock = await blockUser({
+        kiloUserId: userId,
+        reason,
+        blockedByKiloUserId: adminKiloUserId,
+      });
+      blockOutcome = didBlock ? 'blocked' : 'already_blocked';
+    }
+  }
   const settleCancellation = async (tx: DrizzleTransaction) => {
     const endedAt = new Date().toISOString();
     await tx
@@ -240,26 +266,28 @@ export async function cancelAndRefundKiloPassForUser({
       resumedAt: endedAt,
     });
 
-    const [target] = await tx
-      .select({
-        is_super_admin: kilocode_users.is_super_admin,
-        blocked_reason: kilocode_users.blocked_reason,
-        blocked_at: kilocode_users.blocked_at,
-      })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, userId))
-      .for('update');
+    if (!holdRequired) {
+      const [target] = await tx
+        .select({
+          is_super_admin: kilocode_users.is_super_admin,
+          blocked_reason: kilocode_users.blocked_reason,
+          blocked_at: kilocode_users.blocked_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId))
+        .for('update');
 
-    if (target?.is_super_admin && !isBlockedAccount(target)) {
-      blockOutcome = 'superadmin_not_blocked';
-    } else {
-      didBlock = await blockUser({
-        kiloUserId: userId,
-        reason,
-        blockedByKiloUserId: adminKiloUserId,
-        dbOrTx: tx,
-      });
-      blockOutcome = didBlock ? 'blocked' : 'already_blocked';
+      if (target?.is_super_admin && !isBlockedAccount(target)) {
+        blockOutcome = 'superadmin_not_blocked';
+      } else {
+        didBlock = await blockUser({
+          kiloUserId: userId,
+          reason,
+          blockedByKiloUserId: adminKiloUserId,
+          dbOrTx: tx,
+        });
+        blockOutcome = didBlock ? 'blocked' : 'already_blocked';
+      }
     }
 
     const retired = await retireCreditBalance(tx, {
@@ -305,6 +333,8 @@ export async function cancelAndRefundKiloPassForUser({
   const balanceResetAmountUsd = await withWebAuthorityWriter(settleCancellation, { database: db });
 
   if (didBlock) {
+    invalidateOpenAiChatGptConnectorCache(userId);
+    evictBotInferenceTokens({ subject: userId });
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
   }
 

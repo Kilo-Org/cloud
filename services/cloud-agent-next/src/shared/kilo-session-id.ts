@@ -73,6 +73,8 @@ export const workspaceAnchorSessionIdSchema = z.templateLiteral([
   z.uuid(),
 ]);
 
+export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+
 /**
  * The canonical ID of the first chat attached to a workspace. A worktree is
  * named after the UUID of the chat that created it, so `worktree_<uuid>` and

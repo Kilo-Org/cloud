@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Estás viendo Mi uso en {{organization}}.",
       "thisOrganization": "esta organización",
       "viewOrgWide": "Ver el uso de toda la organización"
-    }
+    },
+    "topProjects": "Proyectos principales",
+    "topUsers": "Usuarios principales",
+    "unattributed": "Sin atribuir"
   },
   "integrations": {
     "title": "Integraciones",
@@ -5336,7 +5339,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Función de Enterprise",
-    "enterpriseOnly": "Los proveedores y modelos están disponibles en el plan Enterprise.",
     "readOnly": "Solo los propietarios y administradores de la organización pueden cambiar esta configuración.",
     "loadError": "No se pudieron cargar los proveedores y modelos",
     "tabModels": "Modelos",
@@ -5370,7 +5372,15 @@
       "eu": "Unión Europea",
       "au": "Australia",
       "jp": "Japón"
-    }
+    },
+    "autoRouting": "Enrutamiento automático",
+    "autoRoutingDescription": "Elige cómo Kilo selecciona modelos para Efficient y Frontier, y gestiona enrutadores personalizados para esta organización.",
+    "autoRoutingReadOnly": "Solo los propietarios, administradores y gestores de facturación de la organización pueden cambiar la configuración de enrutamiento automático. Puedes verla aquí.",
+    "autoRoutingModeTitle": "Modo de enrutamiento de la plataforma",
+    "autoRoutingModeDescription": "Elige Mejor precisión por dólar, Mejor precisión o Más económico, o hereda el modo de cada miembro.",
+    "customRoutersTitle": "Enrutadores personalizados",
+    "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
+    "openAutoRouting": "Abrir enrutamiento automático"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

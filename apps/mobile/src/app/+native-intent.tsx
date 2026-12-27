@@ -103,15 +103,13 @@ export function redirectSystemPath({
     // Dev-only branch, folder, mode and repository sheets, opened with the
     // bridge the composer writes (`dev/<picker>-picker-fixture/<state>`).
     const agentChatPickerRoute = agentChatPickerFixtureRoute(path);
-    if (agentChatPickerRoute) {
-      return agentChatPickerRoute;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (agentChatPickerRoute) return agentChatPickerRoute;
     // Dev-only sign-in states (`dev/login-fixture/<state>`): a screen of its own
     // that writes the resumed sign-in record before the sign-in screen mounts.
     const loginFixture = loginFixtureRoute(path);
-    if (loginFixture) {
-      return loginFixture;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (loginFixture) return loginFixture;
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
     if (chatFixture) {
@@ -363,14 +361,24 @@ export function redirectSystemPath({
     }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
-    const usageBreakdownFixture =
+    const usageBreakdown =
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
-    if (usageBreakdownFixture) {
-      return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
+    // each link opens one fixed ranked-breakdown state without a backend.
+    const usageBreakdowns =
+      /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
     const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;
+    // Dev-only organization Auto routing handoff states
+    // (`kiloapp:///dev/org-auto-routing-fixture/<state>`).
+    const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

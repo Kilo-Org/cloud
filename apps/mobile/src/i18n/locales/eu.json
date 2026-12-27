@@ -5023,7 +5023,10 @@
       "myUsageNotice": "{{organization}} erakundean Nire erabilera ikusten ari zara.",
       "thisOrganization": "erakunde hau",
       "viewOrgWide": "Ikusi erakunde osoaren erabilera"
-    }
+    },
+    "topProjects": "Proiektu erabilienak",
+    "topUsers": "Erabiltzaile nagusiak",
+    "unattributed": "Esleitu gabea"
   },
   "integrations": {
     "title": "Integrazioak",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise eginbidea",
-    "enterpriseOnly": "Hornitzaileak eta ereduak Enterprise planean daude erabilgarri.",
     "readOnly": "Erakundearen jabeek eta administratzaileek soilik alda ditzakete ezarpen hauek.",
     "loadError": "Ezin izan dira kargatu hornitzaileak eta ereduak",
     "tabModels": "Ereduak",
@@ -5276,7 +5278,15 @@
       "eu": "Europar Batasuna",
       "au": "Australia",
       "jp": "Japonia"
-    }
+    },
+    "autoRouting": "Bideratze automatikoa",
+    "autoRoutingDescription": "Aukeratu Kilok nola hautatzen dituen ereduak Efficient eta Frontier moduetarako, eta kudeatu erakunde honen bideratzaile pertsonalizatuak.",
+    "autoRoutingReadOnly": "Erakundearen jabeek, administratzaileek eta fakturazio-kudeatzaileek soilik alda ditzakete bideratze automatikoaren ezarpenak. Hemen ikus ditzakezu.",
+    "autoRoutingModeTitle": "Plataformaren bideratze-modua",
+    "autoRoutingModeDescription": "Aukeratu Zehaztasunik onena dolar bakoitzeko, Zehaztasunik onena edo Merkeena, edo heredatu kide bakoitzaren modua.",
+    "customRoutersTitle": "Bideratzaile pertsonalizatuak",
+    "customRoutersDescription": "Bideratu eskaerak aukeratzen dituzun eredu-multzo baten artean, sarrera-egoerarekin eta benchmarkaren aurrerapenarekin.",
+    "openAutoRouting": "Ireki bideratze automatikoa"
   },
   "settingsSearch": {
     "placeholder": "Hobespenen bilaketa",

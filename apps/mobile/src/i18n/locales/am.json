@@ -5023,7 +5023,10 @@
       "myUsageNotice": "በ{{organization}} ውስጥ የእኔን አጠቃቀም እያዩ ነው።",
       "thisOrganization": "ይህ ድርጅት",
       "viewOrgWide": "በድርጅቱ ሁሉ ያለውን አጠቃቀም ይመልከቱ"
-    }
+    },
+    "topProjects": "ዋና ፕሮጀክቶች",
+    "topUsers": "ዋና ተጠቃሚዎች",
+    "unattributed": "ያልተመደበ"
   },
   "integrations": {
     "title": "ውህደቶች",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "የኢንተርፕራይዝ ባህሪ",
-    "enterpriseOnly": "አቅራቢዎች እና ሞዴሎች በኢንተርፕራይዝ ፕላን ይገኛሉ።",
     "readOnly": "እነዚህን ቅንብሮች መቀየር የሚችሉት የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው።",
     "loadError": "አቅራቢዎችን እና ሞዴሎችን መጫን አልተቻለም",
     "tabModels": "ሞዴሎች",
@@ -5276,7 +5278,15 @@
       "eu": "የአውሮፓ ህብረት",
       "au": "አውስትራሊያ",
       "jp": "ጃፓን"
-    }
+    },
+    "autoRouting": "ራስ-ሰር ማዘዋወር",
+    "autoRoutingDescription": "Kilo ለEfficient እና Frontier ሞዴሎችን የሚመርጥበትን መንገድ ይምረጡ፣ እና ለዚህ ድርጅት ብጁ ራውተሮችን ያስተዳድሩ።",
+    "autoRoutingReadOnly": "የራስ-ሰር ማዘዋወር ቅንብሮችን መቀየር የሚችሉት የድርጅቱ ባለቤቶች፣ አስተዳዳሪዎች እና የክፍያ አስተዳዳሪዎች ብቻ ናቸው። እነሱን እዚህ ማየት ይችላሉ።",
+    "autoRoutingModeTitle": "የመድረክ ማዘዋወር ሁነታ",
+    "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
+    "customRoutersTitle": "ብጁ ራውተሮች",
+    "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

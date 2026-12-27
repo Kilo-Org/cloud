@@ -1,6 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
 import { timingSafeEqual } from '@kilocode/encryption';
-import { scheduleAlarmAt } from '@kilocode/worker-utils';
+import {
+  CONNECTION_TICKET_KEY_PREFIX,
+  CONNECTION_TICKET_SHARD_MARKER_KEY,
+  CONNECTION_TICKET_SWEEP_BUCKET_MS,
+  connectionTicketStorageKey,
+  connectionTicketSweepTarget,
+  deleteConnectionTicketStorageKeysInBatches,
+  hashedStorageKey,
+  scheduleAlarmAt,
+} from '@kilocode/worker-utils';
 import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 
@@ -10,45 +19,43 @@ import { interruptTicketSchema, type InterruptTicket } from '../types/tenant-ros
 
 const LEGACY_TICKET_KEY = 'ticket';
 const LEGACY_INTERRUPT_KEY = 'interrupt';
-const TICKET_KEY_PREFIX = 'ticket:';
+const TICKET_KEY_PREFIX = CONNECTION_TICKET_KEY_PREFIX;
 const INTERRUPT_KEY_PREFIX = 'interrupt:';
-const SHARD_MARKER_KEY = '_shard';
-const STORAGE_DELETE_BATCH_SIZE = 128;
+const SHARD_MARKER_KEY = CONNECTION_TICKET_SHARD_MARKER_KEY;
 const STORAGE_LIST_PAGE_SIZE = 1_000;
-export const SHARD_SWEEP_INTERVAL_MS = 10_000;
+export const SHARD_SWEEP_INTERVAL_MS = CONNECTION_TICKET_SWEEP_BUCKET_MS;
 
-function shardSweepTarget(expiresAt: number): number {
-  return Math.ceil(expiresAt / SHARD_SWEEP_INTERVAL_MS) * SHARD_SWEEP_INTERVAL_MS;
+function ticketStorageKey(secret: string): Promise<string> {
+  return connectionTicketStorageKey(secret);
 }
 
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+function interruptStorageKey(secret: string): Promise<string> {
+  return hashedStorageKey(INTERRUPT_KEY_PREFIX, secret);
 }
 
-async function ticketStorageKey(secret: string): Promise<string> {
-  return `${TICKET_KEY_PREFIX}${await sha256Hex(secret)}`;
-}
-
-async function interruptStorageKey(secret: string): Promise<string> {
-  return `${INTERRUPT_KEY_PREFIX}${await sha256Hex(secret)}`;
-}
-
-const ticketStateSchema = z.object({
-  // The account this ticket relays for. The relay is account-wide by contract, so the tenant is
-  // explicit and never inferred from a heartbeat.
-  tenant: z.literal('account').default('account'),
-  userId: z.string().min(1),
-  deviceSessionId: z.uuid().optional(),
-  expiresAt: z.number().int(),
-  secret: z.string().min(1),
-  // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
-  // token path, which names only the account.
-  session: sessionGrantSchema.optional(),
-  // Present when the mint verified an unbound interactive legacy Kilo user credential.
-  legacyInteractive: z.boolean().optional(),
-  legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
-});
+const ticketStateSchema = z
+  .object({
+    // The account this ticket relays for. The relay is account-wide by contract, so the tenant is
+    // explicit and never inferred from a heartbeat.
+    tenant: z.literal('account').default('account'),
+    userId: z.string().min(1),
+    deviceSessionId: z.uuid().optional(),
+    expiresAt: z.number().int(),
+    secret: z.string().min(1),
+    // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
+    // token path, which names only the account.
+    session: sessionGrantSchema.optional(),
+    // Present when the mint verified an unbound interactive legacy Kilo user credential.
+    legacyInteractive: z.boolean().optional(),
+    legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
+    // Present when the mint verified a UTS `live.connect`/`live-command` grant with SSO proof.
+    grantSsoAuthenticated: z.boolean().optional(),
+    grantSsoOrganizationId: ssoOrganizationIdSchema.optional(),
+  })
+  .refine(
+    state => state.grantSsoOrganizationId === undefined || state.grantSsoAuthenticated === true,
+    { path: ['grantSsoOrganizationId'], message: 'SSO organization requires SSO authentication' }
+  );
 
 type TicketState = z.infer<typeof ticketStateSchema>;
 export type TicketMintRequest = TicketState;
@@ -60,6 +67,8 @@ export type ConnectionTicketConsumeResponse = {
   session?: z.infer<typeof sessionGrantSchema>;
   legacyInteractive?: boolean;
   legacySsoOrganizationId?: string;
+  grantSsoAuthenticated?: boolean;
+  grantSsoOrganizationId?: string;
 };
 
 export class ConnectionTicketDO extends DurableObject<Env> {
@@ -81,14 +90,8 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   private async armAlarmFor(expiresAt: number, isShard: boolean): Promise<void> {
-    const target = isShard ? shardSweepTarget(expiresAt) : expiresAt;
+    const target = isShard ? connectionTicketSweepTarget(expiresAt) : expiresAt;
     await scheduleAlarmAt(this.ctx.storage, target);
-  }
-
-  private async deleteKeysInBatches(keys: string[]): Promise<void> {
-    for (let index = 0; index < keys.length; index += STORAGE_DELETE_BATCH_SIZE) {
-      await this.ctx.storage.delete(keys.slice(index, index + STORAGE_DELETE_BATCH_SIZE));
-    }
   }
 
   async mintInterrupt(ticket: InterruptTicket): Promise<void> {
@@ -173,13 +176,15 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     };
 
     logPhase('entered');
+    const stored: TicketState = { ...input };
+    if (stored.grantSsoAuthenticated !== true) delete stored.grantSsoOrganizationId;
     const key = await ticketStorageKey(input.secret);
     const isShard = await this.resolveIsShard();
     if (isShard) {
-      await this.ctx.storage.put<TicketState>(key, input);
+      await this.ctx.storage.put<TicketState>(key, stored);
     } else {
       // Dual-write the legacy slot so rolled-back code can still redeem (and reaps both keys).
-      await this.ctx.storage.put<TicketState>({ [key]: input, [LEGACY_TICKET_KEY]: input });
+      await this.ctx.storage.put<TicketState>({ [key]: stored, [LEGACY_TICKET_KEY]: stored });
     }
     this.mintGeneration += 1;
     logPhase('put_complete');
@@ -259,6 +264,10 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       ...(stored.legacySsoOrganizationId !== undefined
         ? { legacySsoOrganizationId: stored.legacySsoOrganizationId }
         : {}),
+      ...(stored.grantSsoAuthenticated === true ? { grantSsoAuthenticated: true } : {}),
+      ...(stored.grantSsoAuthenticated === true && stored.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: stored.grantSsoOrganizationId }
+        : {}),
     } satisfies ConnectionTicketConsumeResponse;
   }
 
@@ -320,7 +329,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
       // Flush per page to bound memory; on unnamed objects `deleteAll` below still reaps the rest.
       if (pageExpiredKeys.length > 0) {
-        await this.deleteKeysInBatches(pageExpiredKeys);
+        await deleteConnectionTicketStorageKeysInBatches(this.ctx.storage, pageExpiredKeys);
       }
       if (page.size < STORAGE_LIST_PAGE_SIZE) break;
       startAfter = lastKey;
@@ -338,7 +347,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       return;
     }
 
-    const target = isShard ? shardSweepTarget(earliestExpiry) : earliestExpiry;
+    const target = isShard ? connectionTicketSweepTarget(earliestExpiry) : earliestExpiry;
     if (this.mintGeneration !== generationBefore) {
       await scheduleAlarmAt(this.ctx.storage, target);
       return;

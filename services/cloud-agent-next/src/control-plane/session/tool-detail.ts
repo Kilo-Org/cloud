@@ -1,4 +1,5 @@
 import {
+  getMessageItemIdentity,
   kilo2ConversationMessageSchema,
   sessionIdSchema,
   toolPartDetailRequestSchema,
@@ -53,7 +54,7 @@ export function readToolPartDetail(input: {
   const { queries, sessionId, kiloSessionId, messageId } = input;
   const owned = (row: { session_id: string; mutation_cursor?: number | null } | null) =>
     row !== null && row.session_id === sessionId && row.mutation_cursor != null;
-  const messageRow = queries.findByEntityId(`message/${messageId}`);
+  const messageRow = queries.findByEntityId(getMessageItemIdentity(messageId));
   if (!owned(messageRow) || messageRow === null) return { kind: 'not_found' };
   const messagePayload = readNativeEventPayload(messageRow.payload);
 

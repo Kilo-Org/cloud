@@ -38,6 +38,11 @@ const MAX_PENDING_CONTROL_REQUESTS = 64;
 /** Wrapper scan bound plus headroom, below the generic control request budget. */
 const PREVIEW_SERVICES_CONTROL_TIMEOUT_MS = 6_000;
 
+/** Upper bound on waiting for the serial queue before a native live read is dispatched. */
+const NATIVE_READ_QUEUE_TIMEOUT_MS = 5_000;
+
+const NATIVE_READ_QUEUE_TIMED_OUT = 'Timed out waiting for the sandbox control queue';
+
 const PRE_SEND_NOT_READY_MESSAGES = new Set([WRAPPER_NOT_CONNECTED, WRAPPER_WRITE_FAILED]);
 
 export type WrapperFrameValidation = { ok: true; frame: ControlPlaneWrapperFrame } | { ok: false };
@@ -484,16 +489,53 @@ export async function requestKilo(
   input: ControlPlaneKiloRequestInput
 ): Promise<ControlPlaneControlResult> {
   const parsed = controlPlaneKiloRequestInputSchema.parse(input);
-  const handoff = await platform.enqueue(async () => {
-    const frame: ControlPlaneWrapperFrame = {
-      type: 'kilo.request',
-      requestId: crypto.randomUUID(),
-      session: parsed.session,
-      operation: parsed.operation,
-    };
-    return beginControlRequest(db, owners, frame);
+  const timeoutMs = Math.min(owners.pending.timeoutMs(), NATIVE_READ_QUEUE_TIMEOUT_MS);
+  let expired = false;
+  return new Promise<ControlPlaneControlResult>((resolve, reject) => {
+    let settled = false;
+    const queueTimeout = controlRequestFailure('not_ready', NATIVE_READ_QUEUE_TIMED_OUT, true);
+    const deadline = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      expired = true;
+      resolve(queueTimeout);
+    }, timeoutMs);
+    try {
+      void platform
+        .enqueue(async () => {
+          if (expired) return undefined;
+          const frame: ControlPlaneWrapperFrame = {
+            type: 'kilo.request',
+            requestId: crypto.randomUUID(),
+            session: parsed.session,
+            operation: parsed.operation,
+          };
+          return beginControlRequest(db, owners, frame);
+        })
+        .then(
+          queued => {
+            clearTimeout(deadline);
+            if (settled) return;
+            settled = true;
+            if (queued === undefined) {
+              resolve(queueTimeout);
+              return;
+            }
+            resolve('error' in queued ? queued.error : queued.promise);
+          },
+          error => {
+            clearTimeout(deadline);
+            if (settled) return;
+            settled = true;
+            reject(error);
+          }
+        );
+    } catch (error) {
+      clearTimeout(deadline);
+      settled = true;
+      reject(error);
+    }
   });
-  return 'error' in handoff ? handoff.error : handoff.promise;
 }
 
 /**

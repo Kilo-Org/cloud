@@ -1,6 +1,8 @@
 import { and, asc, desc, eq, gt, gte, inArray, lt, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
+  MESSAGE_ITEM_ID_RANGE,
+  getMessageItemIdentity,
   kilo2ConversationMessageSchema,
   type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
@@ -37,13 +39,17 @@ function rootMessageFromRow(row: StoredEvent | null, scope: Scope, messageId: st
 }
 
 function readRootMessage(queries: EntityReader, scope: Scope, messageId: string) {
-  return rootMessageFromRow(queries.findByEntityId(`message/${messageId}`), scope, messageId);
+  return rootMessageFromRow(
+    queries.findByEntityId(getMessageItemIdentity(messageId)),
+    scope,
+    messageId
+  );
 }
 
 // Literal bounds (not bound parameters) so SQLite can match idx_events_messages_session_id.
 const messageRows = and(
-  sql`${events.entity_id} >= 'message/'`,
-  sql`${events.entity_id} < 'message0'`
+  sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+  sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`
 );
 const rootSession = (kiloSessionId: string) =>
   sql`json_extract(${events.payload}, '$.properties.sessionID') = ${kiloSessionId}`;
@@ -113,7 +119,7 @@ function findNextTurnBoundaryId(
     return found === undefined ? null : (byEntityId.get(found) ?? null);
   };
   for (const laterId of laterMessageIds) {
-    batch.push(`message/${laterId}`);
+    batch.push(getMessageItemIdentity(laterId));
     if (batch.length < NEXT_TURN_BATCH_SIZE) continue;
     const found = flush();
     if (found !== null) return found;
@@ -193,7 +199,7 @@ export function readTurnDigest(input: {
 }): { text: string; truncated: boolean } {
   const scope = { sessionId: input.sessionId, kiloSessionId: input.kiloSessionId };
   const { messageId } = input.message;
-  const targetRow = input.queries.findByEntityId(`message/${messageId}`);
+  const targetRow = input.queries.findByEntityId(getMessageItemIdentity(messageId));
   const user = rootMessageFromRow(targetRow, scope, messageId);
   const fromId = turnStartRow(input.db, targetRow, scope, messageId);
   const beforeId =

@@ -8,6 +8,7 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   computeCreditLotAllocations,
   computeExpiration,
+  creditOwnerCondition,
   CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
   nextExpirationPointerCondition,
@@ -32,15 +33,6 @@ type AdjustmentResult = {
   creditTransactionId: string;
   amountMicrodollars: number;
 };
-
-function ownerFilter(owner: CreditOwner) {
-  return owner.type === 'organization'
-    ? eq(credit_transactions.organization_id, owner.id)
-    : and(
-        eq(credit_transactions.kilo_user_id, owner.id),
-        isNull(credit_transactions.organization_id)
-      );
-}
 
 const expirationLotColumns = {
   id: credit_transactions.id,
@@ -355,7 +347,7 @@ async function normalizeCreditLots(tx: DrizzleTransaction, owner: CreditOwner, s
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(owner),
+        creditOwnerCondition(owner),
         gt(credit_transactions.amount_microdollars, 0),
         sql`${credit_transactions.paid_credit_policy} IS DISTINCT FROM 'settlement'`,
         notExists(
@@ -428,7 +420,7 @@ export async function refreshExpirationPointer(tx: DrizzleTransaction, owner: Cr
   const [next] = await tx
     .select({ expiry_date: credit_transactions.expiry_date })
     .from(credit_transactions)
-    .where(nextExpirationPointerCondition(tx, ownerFilter(owner)))
+    .where(nextExpirationPointerCondition(tx, creditOwnerCondition(owner)))
     .orderBy(asc(credit_transactions.expiry_date), asc(credit_transactions.id))
     .limit(1);
   if (owner.type === 'user') {
@@ -461,7 +453,7 @@ async function existingAdjustment(tx: DrizzleTransaction, owner: CreditOwner, ca
   const [existing] = await tx
     .select()
     .from(credit_transactions)
-    .where(and(ownerFilter(owner), eq(credit_transactions.credit_category, category)))
+    .where(and(creditOwnerCondition(owner), eq(credit_transactions.credit_category, category)))
     .limit(1);
   return existing;
 }
@@ -517,7 +509,12 @@ export async function refundCreditTransaction(
   const [source] = await tx
     .select()
     .from(credit_transactions)
-    .where(and(ownerFilter(params.owner), eq(credit_transactions.id, params.sourceTransactionId)))
+    .where(
+      and(
+        creditOwnerCondition(params.owner),
+        eq(credit_transactions.id, params.sourceTransactionId)
+      )
+    )
     .limit(1);
   if (!source || source.amount_microdollars <= 0)
     throw new Error('Credit source transaction not found');
@@ -540,7 +537,7 @@ export async function refundCreditTransaction(
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(params.owner),
+        creditOwnerCondition(params.owner),
         eq(credit_transactions.source_transaction_id, source.id),
         lt(credit_transactions.refund_principal_microdollars, 0)
       )
@@ -556,7 +553,7 @@ export async function refundCreditTransaction(
           .from(credit_transactions)
           .where(
             and(
-              ownerFilter(params.owner),
+              creditOwnerCondition(params.owner),
               inArray(
                 credit_transactions.source_transaction_id,
                 priorRefunds.map(refund => refund.id)
@@ -780,7 +777,7 @@ export async function restoreCreditRefund(
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(params.owner),
+        creditOwnerCondition(params.owner),
         inArray(credit_transactions.id, [params.sourceTransactionId, params.refundTransactionId])
       )
     );
@@ -793,7 +790,7 @@ export async function restoreCreditRefund(
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(params.owner),
+        creditOwnerCondition(params.owner),
         eq(credit_transactions.credit_category, refundDebtAllocationCategory(refund.id))
       )
     )

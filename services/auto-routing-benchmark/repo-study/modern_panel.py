@@ -537,20 +537,7 @@ def evaluate(out, task, label, candidate_patch, *, context=None):
 
 
 def valid_grade(task, case, gold):
-    if case.get("resolved") is not gold or case.get("patch_successfully_applied") is not True:
-        return False
-    statuses = case.get("tests_status", {})
-    for kind in ["FAIL_TO_PASS", "PASS_TO_PASS"]:
-        observed = statuses.get(kind, {})
-        success, failure = observed.get("success", []), observed.get("failure", [])
-        if sorted(success + failure) != sorted(task[kind]):
-            return False
-        if kind == "PASS_TO_PASS" or gold:
-            if failure:
-                return False
-        elif not failure or success:
-            return False
-    return True
+    return study.grade_error(case, task, expected_resolved=gold, require_pass_to_pass=True, require_all_fail_to_pass_fail=not gold) is None
 
 
 def current_attempts_valid(attempts, *, context=None):
@@ -583,7 +570,7 @@ def validate(out, ids, *, context=None):
                 try:
                     receipt = context.evaluate(out, task, label, task["patch"] if label.startswith("gold") else "")
                     attempt["receipts"][label] = receipt
-                    case = receipt["result"][1][task["instance_id"]]
+                    case = study.evaluation_case(receipt.get("result"), task["instance_id"])
                     if not valid_grade(task, case, label.startswith("gold")):
                         attempt["semantic_failures"].append(label)
                     private_save(path, {"eligible": False, "fixture_sha256": study.digest(task), "image_id": image_id, "receipts": attempt["receipts"], "attempts": attempts})
@@ -593,7 +580,7 @@ def validate(out, ids, *, context=None):
                     if retryable and not attempt["semantic_failures"]:
                         attempt["retryable_pretest_failure"] = True
                     break
-            cases = {label: receipt["result"][1][task["instance_id"]] for label, receipt in attempt["receipts"].items()}
+            cases = {label: study.evaluation_case(receipt.get("result"), task["instance_id"]) for label, receipt in attempt["receipts"].items()}
             attempt["eligible"] = not attempt["errors"] and not attempt["semantic_failures"] and repeated_grades_consistent(cases)
             if not attempt["eligible"] and not attempt["errors"]:
                 attempt["semantic_failures"].append("inconsistent_repeated_grades")
@@ -835,7 +822,6 @@ def _lexical_resolve(path, members):
 
 
 def scan_archive(chunks, payload, *, base_testbed=None):
-    forbidden = {"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"}
     errors, hits, links, exclusions, informational, symlink_entries = [], [], [], [], [], []
     candidates = {item["text"].encode().strip(): item for item in payload["needles"] if item["kind"] == "added_line"}
     present = set()
@@ -872,7 +858,7 @@ def scan_archive(chunks, payload, *, base_testbed=None):
             if trailing[0] in {"proc", "sys", "dev"}:
                 continue
             name = trailing[-1]
-            if name in forbidden:
+            if name in study.FORBIDDEN_IMAGE_FILENAMES:
                 hits.append({"path": path, "kind": "forbidden_filename"})
             if member.isdir():
                 members[path] = ("dir",)
@@ -954,7 +940,7 @@ def scan_archive(chunks, payload, *, base_testbed=None):
             exclusions.append({"path": path, "reason": "symlink cycle has no resolved regular-file contents"})
             continue
         links.append({"path": path, "target": target, "raw_target": raw_target, "dangling": target not in present_paths})
-        if name in forbidden or target.rsplit("/", 1)[-1] in forbidden:
+        if name in study.FORBIDDEN_IMAGE_FILENAMES or target.rsplit("/", 1)[-1] in study.FORBIDDEN_IMAGE_FILENAMES:
             hits.append({"path": path, "kind": "forbidden_symlink"})
         target_parts = [part for part in target.split("/") if part]
         if target_parts and target_parts[0] in {"proc", "sys", "dev"}:
@@ -970,7 +956,7 @@ def scan_archive(chunks, payload, *, base_testbed=None):
                 break
             seen.add(resolved)
             resolved = hardlink_targets[resolved]
-        if name in forbidden or target.rsplit("/", 1)[-1] in forbidden or (resolved is not None and resolved.rsplit("/", 1)[-1] in forbidden):
+        if name in study.FORBIDDEN_IMAGE_FILENAMES or target.rsplit("/", 1)[-1] in study.FORBIDDEN_IMAGE_FILENAMES or (resolved is not None and resolved.rsplit("/", 1)[-1] in study.FORBIDDEN_IMAGE_FILENAMES):
             hits.append({"path": path, "kind": "forbidden_hardlink"})
         if resolved is None or resolved not in scanned_paths:
             errors.append({"path": path, "operation": "inspect_or_read", "error": "hardlink target content was not scanned", "target": target})
@@ -1023,7 +1009,7 @@ def container_audit(out, task, image, container, directory, *, context=None):
     contract = study.CONTAINER_ISOLATION
     if attrs.get("Image") != image.id or attrs.get("Mounts") or host.get("NetworkMode") != contract["network_mode"] or host.get("CapDrop") != contract["cap_drop"] or host.get("CapAdd") not in (None, contract["cap_add"]) or not all(opt in (host.get("SecurityOpt") or []) for opt in contract["security_opt"]) or host.get("Privileged") is not False:
         raise RuntimeError("Actual container isolation differs from contract")
-    credential_names = [value.split("=", 1)[0] for value in attrs["Config"].get("Env", []) if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I)]
+    credential_names = study.credential_environment_variables(attrs["Config"].get("Env", []))
     if credential_names:
         private_save(out / directory / f"{task['instance_id']}.json", {"fixture_sha256": study.digest(task), "image_id": image.id, "clean": False, "forbidden_hits": [{"kind": "credential_environment_variable", "name": name} for name in credential_names], "implementation_hashes": context.implementation_hashes()})
         raise RuntimeError("Image contains a credential-like environment variable")
@@ -1226,7 +1212,7 @@ def retained_grades_valid(out, task, fixture, image_id, *, context=None):
             return False
         if receipt.get("image_id") != image_id or receipt.get("fixture_sha256") != study.digest(task) or receipt.get("harness_revision") != context.config()["harness_revision"] or receipt.get("implementation_hashes") != context.implementation_hashes():
             return False
-        case = receipt.get("result", [None, {}])[1].get(task["instance_id"], {})
+        case = study.evaluation_case(receipt.get("result"), task["instance_id"])
         if not valid_grade(task, case, label.startswith("gold")):
             return False
         artifacts = receipt.get("artifacts", {})
@@ -1236,7 +1222,7 @@ def retained_grades_valid(out, task, fixture, image_id, *, context=None):
             path = (out / name).resolve()
             if not path.is_relative_to(out.resolve()) or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 return False
-            if path.name == "report.json" and study.load(path) != receipt["result"][1]:
+            if path.name == "report.json" and (not isinstance(receipt.get("result"), (list, tuple)) or len(receipt["result"]) != 2 or study.load(path) != receipt["result"][1]):
                 return False
             if path.name == "isolation.json":
                 isolation = study.load(path)

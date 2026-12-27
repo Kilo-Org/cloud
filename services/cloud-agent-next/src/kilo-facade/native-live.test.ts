@@ -12,13 +12,22 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-const { getSandboxSessionStubMock } = vi.hoisted(() => ({
+const { getSandboxSessionStubMock, loggerWithFieldsMock, loggerWarnMock } = vi.hoisted(() => ({
   getSandboxSessionStubMock: vi.fn(),
+  loggerWithFieldsMock: vi.fn(),
+  loggerWarnMock: vi.fn(),
 }));
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: getSandboxSessionStubMock,
   resolveLegacySessionStub: vi.fn(),
+}));
+
+vi.mock('../logger.js', () => ({
+  logger: {
+    withFields: loggerWithFieldsMock.mockReturnValue({ warn: loggerWarnMock }),
+    warn: loggerWarnMock,
+  },
 }));
 
 import type { ControlPlaneNativeOperation } from '../shared/control-plane-protocol.js';
@@ -42,6 +51,10 @@ function readParams(operation: ControlPlaneNativeOperation, read: NativeLiveRead
     read,
   };
 }
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 describe('readNativeLiveOperation', () => {
   it('returns the native todo list without exposing sandbox paths', async () => {
@@ -473,6 +486,106 @@ describe('readNativeLiveOperation', () => {
       retryable: true,
     });
   });
+
+  it('reports a rejected production read with classified reset diagnostics and the unchanged outcome', async () => {
+    const kiloRequest = vi.fn(async () => {
+      throw new Error('Durable Object reset because its code was updated.');
+    });
+    getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
+
+    const outcome = await readNativeLiveOperation({
+      env: {} as never,
+      userId: 'usr_1',
+      cloudAgentSessionId,
+      kiloSessionId,
+      operation: { name: 'session.todo' },
+    });
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      code: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+      message: 'Cloud Agent Kilo runtime is not live',
+      retryable: true,
+    });
+    expect(kiloRequest).toHaveBeenCalledTimes(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledTimes(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      logTag: 'native_live_read_failed',
+      operation: 'session.todo',
+      reason: 'reset',
+      error: 'Durable Object reset because its code was updated.',
+      stack: expect.any(String),
+    });
+    expect(loggerWarnMock).toHaveBeenCalledTimes(1);
+    expect(loggerWarnMock).toHaveBeenCalledWith('Native live read RPC failed');
+  });
+
+  it('reports an unexpected rejection with bounded redacted diagnostics and no request payload', async () => {
+    const secretValue = 'abc.def';
+    const secretField = ['pass', 'word'].join('');
+    const rejection = [
+      'Unexpected failure',
+      `${secretField}=${secretValue}`,
+      'x'.repeat(5000),
+    ].join(' ');
+    const kiloRequest = vi.fn(async () => {
+      throw new Error(rejection);
+    });
+    getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
+
+    const outcome = await readNativeLiveOperation({
+      env: {} as never,
+      userId: 'usr_1',
+      cloudAgentSessionId,
+      kiloSessionId,
+      operation: { name: 'session.messages', limit: 7 },
+    });
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      code: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+      message: 'Cloud Agent Kilo runtime is not live',
+      retryable: true,
+    });
+    expect(kiloRequest).toHaveBeenCalledTimes(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledTimes(1);
+    const diagnostic = loggerWithFieldsMock.mock.calls[0]?.[0];
+    expect(diagnostic).toMatchObject({
+      logTag: 'native_live_read_failed',
+      operation: 'session.messages',
+      reason: 'unexpected',
+    });
+    expect(diagnostic).not.toHaveProperty('limit');
+    expect(diagnostic?.error).not.toContain(secretValue);
+    expect(new TextEncoder().encode(diagnostic?.error).byteLength).toBeLessThanOrEqual(4096);
+    expect(new TextEncoder().encode(diagnostic?.stack).byteLength).toBeLessThanOrEqual(16 * 1024);
+    expect(JSON.stringify(loggerWithFieldsMock.mock.calls)).not.toContain(secretValue);
+    expect(loggerWarnMock).toHaveBeenCalledWith('Native live read RPC failed');
+  });
+
+  it.each(['not_ready', 'not_found', 'runtime_offline'] as const)(
+    'does not log exception diagnostics for an expected %s result',
+    async code => {
+      const kiloRequest = vi.fn(async () => ({
+        ok: false as const,
+        error: { code, message: 'Live runtime is not ready', retryable: true },
+      }));
+      getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
+
+      const outcome = await readNativeLiveOperation({
+        env: {} as never,
+        userId: 'usr_1',
+        cloudAgentSessionId,
+        kiloSessionId,
+        operation: { name: 'session.status' },
+      });
+
+      expect(outcome).toEqual({ kind: 'not_ready', message: 'Live runtime is not ready' });
+      expect(kiloRequest).toHaveBeenCalledTimes(1);
+      expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+      expect(loggerWarnMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('reads through the Session DO and never prepares a sandbox', async () => {
     const kiloRequest = vi.fn(async (operation: ControlPlaneNativeOperation) => ({

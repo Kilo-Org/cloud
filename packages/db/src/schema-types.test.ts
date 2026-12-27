@@ -8,6 +8,7 @@ import {
 } from '@kilocode/app-shared/commerce';
 import {
   SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityAuditLogAction as APP_SHARED_SECURITY_AUDIT_LOG_ACTION,
   SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
   securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
 } from '@kilocode/app-shared/security-agent';
@@ -43,6 +44,7 @@ import { z } from 'zod';
 import * as schema from './schema';
 import {
   AUTO_ANALYSIS_FAILURE_CODES,
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
   AgentConfigSchema,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
@@ -110,6 +112,7 @@ import {
   SANDBOX_SUGGESTED_ACTIONS,
   SandboxSuggestedActionSchema,
   SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityAuditLogAction,
   SecurityFindingNotificationKind,
   securityFindingNotificationKindSchema,
   SecurityFindingAnalysisSchema,
@@ -151,6 +154,36 @@ describe('security analysis queue failure code constraint', () => {
 
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
+    expect(rendered).toBe(expected);
+  });
+});
+
+describe('security audit log action contract', () => {
+  it('re-exports the canonical action object by reference', () => {
+    expect(SecurityAuditLogAction).toBe(APP_SHARED_SECURITY_AUDIT_LOG_ACTION);
+  });
+});
+
+describe('security analysis queue status contract', () => {
+  it('pins the lifecycle status values and their constraint ordering', () => {
+    expect(SECURITY_ANALYSIS_QUEUE_STATUSES).toEqual([
+      'queued',
+      'pending',
+      'running',
+      'failed',
+      'completed',
+    ]);
+  });
+
+  it('renders the database check from the canonical status tuple', () => {
+    const config = getTableConfig(schema.security_analysis_queue);
+    const constraint = config.checks.find(
+      check => check.name === 'security_analysis_queue_status_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expected = `"security_analysis_queue"."queue_status" IN (${SECURITY_ANALYSIS_QUEUE_STATUSES.map(status => `'${status}'`).join(', ')})`;
     expect(rendered).toBe(expected);
   });
 });

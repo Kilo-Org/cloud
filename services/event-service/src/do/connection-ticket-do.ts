@@ -1,5 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
-import { scheduleAlarmAt } from '@kilocode/worker-utils';
+import {
+  CONNECTION_TICKET_KEY_PREFIX,
+  CONNECTION_TICKET_SHARD_MARKER_KEY,
+  connectionTicketStorageKey,
+  connectionTicketSweepTarget,
+  deleteConnectionTicketStorageKeysInBatches,
+  scheduleAlarmAt,
+} from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { utsSessionSchema, type UtsSession } from '../uts-session';
 
@@ -27,22 +34,12 @@ export type { UtsSession };
 const encoder = new TextEncoder();
 
 const legacyTicketKey = 'ticket';
-const ticketKeyPrefix = 'ticket:';
-const shardMarkerKey = '_shard';
-const TICKET_SWEEP_BUCKET_MS = 10_000;
+const ticketKeyPrefix = CONNECTION_TICKET_KEY_PREFIX;
+const shardMarkerKey = CONNECTION_TICKET_SHARD_MARKER_KEY;
 const STORAGE_LIST_PAGE_SIZE = 128;
-const STORAGE_DELETE_BATCH_SIZE = 128;
 
-async function ticketStorageKey(secret: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(secret));
-  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(
-    ''
-  );
-  return `${ticketKeyPrefix}${hex}`;
-}
-
-function bucketSweepAt(expiresAt: number): number {
-  return Math.ceil(expiresAt / TICKET_SWEEP_BUCKET_MS) * TICKET_SWEEP_BUCKET_MS;
+function ticketStorageKey(secret: string): Promise<string> {
+  return connectionTicketStorageKey(secret);
 }
 
 function secretsMatch(stored: string, presented: string): boolean {
@@ -101,12 +98,6 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     return run;
   }
 
-  private async deleteKeysInBatches(keys: string[]): Promise<void> {
-    for (let index = 0; index < keys.length; index += STORAGE_DELETE_BATCH_SIZE) {
-      await this.ctx.storage.delete(keys.slice(index, index + STORAGE_DELETE_BATCH_SIZE));
-    }
-  }
-
   private consumeResponse(stored: unknown, secret: string): ConnectionTicketConsumeResponse | null {
     const parsed = ticketStateSchema.safeParse(stored);
     if (
@@ -142,7 +133,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       );
       this.isShardCached = true;
       this.mintGeneration += 1;
-      await this.armAlarm(bucketSweepAt(input.expiresAt));
+      await this.armAlarm(connectionTicketSweepTarget(input.expiresAt));
       return;
     }
     // Dual-write the legacy slot so rolled-back code can still redeem, and never mark a
@@ -257,13 +248,15 @@ export class ConnectionTicketDO extends DurableObject<Env> {
           pageExpired.push(key);
         }
       }
-      if (pageExpired.length > 0) await this.deleteKeysInBatches(pageExpired);
+      if (pageExpired.length > 0) {
+        await deleteConnectionTicketStorageKeysInBatches(this.ctx.storage, pageExpired);
+      }
       if (page.size < STORAGE_LIST_PAGE_SIZE) break;
       startAfter = lastKey;
     }
 
     if (nextExpiry !== null) {
-      await this.armAlarm(bucketSweepAt(nextExpiry));
+      await this.armAlarm(connectionTicketSweepTarget(nextExpiry));
     } else {
       // Keep the shard and its marker warm; never `deleteAll()` a named shard.
       await this.clearAlarmIfIdle(genBefore);

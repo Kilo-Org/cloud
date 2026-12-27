@@ -20,6 +20,7 @@ import {
   runReplayTick,
 } from './replay-client';
 import {
+  EXTRA_REFUSAL_SOURCE_IDS,
   REFUSAL_KEY_RETENTION_MS,
   REFUSAL_SOURCE_IDS,
   type RefusalSourceId,
@@ -538,12 +539,8 @@ describe('refusal source queries', () => {
     const { client, calls } = fakeClient({ rows: { refusals: [] } });
     const evaluation = await evaluateSignals(client, snapshot(), T0, { sources: ['vercel'] });
     expect(evaluation.sourceStatus.vercel).toBe('ok');
-    for (const source of [
-      'kilo_audit',
-      'vercel_events',
-      'cloudflare_logpush',
-      'cloudflare_workers_uts',
-    ] as const) {
+    expect(Object.keys(evaluation.sourceStatus).sort()).toEqual([...REFUSAL_SOURCE_IDS].sort());
+    for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
       expect(evaluation.sourceStatus[source]).toBe('skipped');
       expect(evaluation.unavailableSources.has(source)).toBe(true);
     }

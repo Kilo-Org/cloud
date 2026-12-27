@@ -107,10 +107,17 @@ describe('usage filter state', () => {
       models: ['acme/model'],
       excludedInferenceProviders: ['openai'],
     };
-    expect(pickUsageFiltersInput(filters)).toEqual({
+    const picked = pickUsageFiltersInput(filters);
+    expect(picked).toStrictEqual({
       models: ['acme/model'],
       excludedInferenceProviders: ['openai'],
     });
-    expect(pickUsageFiltersInput(createEmptyUsageFilters())).toEqual({});
+    expect(Object.keys(picked).sort()).toStrictEqual(['excludedInferenceProviders', 'models']);
+  });
+
+  it('omits empty filter keys instead of emitting undefined-valued properties', () => {
+    const empty = pickUsageFiltersInput(createEmptyUsageFilters());
+    expect(empty).toStrictEqual({});
+    expect(Object.keys(empty)).toStrictEqual([]);
   });
 });

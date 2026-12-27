@@ -33,6 +33,30 @@ export const BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 export const BENCHMARK_CASE_RESULT_BODY_MAX_BYTES = 8 * 1024 * 1024;
 export const BENCHMARK_PROBE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 export const BENCHMARK_PROBE_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Whether the UTF-8 encoding of `value` exceeds `maxBytes`, stopping early instead of
+ * allocating the encoded bytes. Unpaired surrogates count as the 3-byte replacement
+ * character, matching `TextEncoder`.
+ */
+export function exceedsUtf8ByteLimit(value: string, maxBytes: number): boolean {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else bytes += 3;
+    } else bytes += 3;
+    if (bytes > maxBytes) return true;
+  }
+  return false;
+}
+
 export const BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS = 128_000;
 /** Admission facts the gateway always returns. */
 export const BENCHMARK_ADMISSION_HEADERS = [
@@ -84,13 +108,35 @@ export function isBenchmarkCaseStopReason(value: unknown): value is BenchmarkCas
   return BENCHMARK_CASE_STOP_REASONS.some(reason => reason === value);
 }
 
-export const BenchmarkCaseInvocationSchema = z.object({
-  engineIdentity: z.string().min(1).max(128),
+/** Identity bounds shared by the signed invocation and result-claim credentials. */
+export const BenchmarkCaseIdentitySchema = z.object({
   runId: z.string().min(1).max(256),
   model: z.string().min(1).max(200),
   variant: z.string().max(100),
   caseId: z.string().min(1).max(256),
   repetition: z.int().nonnegative(),
+});
+
+const { runId, model, variant, caseId, repetition, ...extraIdentityShape } =
+  BenchmarkCaseIdentitySchema.shape;
+
+export const BenchmarkCaseResultClaimSchema = z.object({
+  // The encoded header preserves the original field order for stored claims.
+  runId,
+  model,
+  variant,
+  rep: repetition,
+  caseId,
+  ...extraIdentityShape,
+  token: z.string().min(1).max(4096),
+  attemptStartedAt: z.int().nonnegative(),
+});
+export type BenchmarkCaseResultClaim = z.infer<typeof BenchmarkCaseResultClaimSchema>;
+
+export const BenchmarkCaseInvocationSchema = z.object({
+  // The encoded header and capability parts preserve the original field order.
+  engineIdentity: z.string().min(1).max(128),
+  ...BenchmarkCaseIdentitySchema.shape,
   generation: z.int().positive(),
   startedAt: z.int().positive(),
 });
@@ -341,6 +387,22 @@ export const BENCHMARK_CASE_RESULT_SCOPE = 'auto-routing-benchmark:case-result';
 export const BENCHMARK_CASE_PROTOCOL_ENV = 'KILO_BENCHMARK_CASE_PROTOCOL';
 export const BENCHMARK_CASE_PROTOCOL_VERSION = 1;
 
+/**
+ * Canonical container result-delivery timing. The retry schedule and per-attempt timeout are
+ * injected into the container through the protocol snapshot; the delivery window derives from
+ * them so the worker/DO wait and recycle windows can never fall behind the retry schedule.
+ */
+export const BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS = [
+  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
+] as const;
+export const BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = 10_000;
+export const BENCHMARK_RESULT_DELIVERY_HEADROOM_MS = 95_000;
+export const BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS =
+  (BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.length + 1) *
+    BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS +
+  BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) +
+  BENCHMARK_RESULT_DELIVERY_HEADROOM_MS;
+
 export type BenchmarkCaseProtocolConfig = {
   version: typeof BENCHMARK_CASE_PROTOCOL_VERSION;
   caseCapabilityTtlMs: number;
@@ -348,6 +410,10 @@ export type BenchmarkCaseProtocolConfig = {
   bodyMaxBytes: number;
   probeBodyMaxBytes: number;
   probeResponseMaxBytes: number;
+  resultDelivery: {
+    retryDelaysMs: number[];
+    attemptTimeoutMs: number;
+  };
   headers: {
     admission: string;
     usageId: string;
@@ -373,6 +439,10 @@ export function benchmarkCaseProtocolConfig(): BenchmarkCaseProtocolConfig {
     bodyMaxBytes: BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
     probeBodyMaxBytes: BENCHMARK_PROBE_BODY_MAX_BYTES,
     probeResponseMaxBytes: BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+    resultDelivery: {
+      retryDelaysMs: [...BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS],
+      attemptTimeoutMs: BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+    },
     headers: {
       admission: BENCHMARK_ADMISSION_HEADER,
       usageId: BENCHMARK_USAGE_ID_HEADER,

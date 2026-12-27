@@ -5,6 +5,7 @@
  * Snapshots seed the transcript; WebSocket replay closes the snapshot gap while
  * service-state notifications are batched until bootstrap completes.
  */
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { ToolDisplayMode } from './tool-detail-marker';
 import { createAgentBoardReader } from './agent-board';
 import { createBackgroundActivityReader } from './background-activity';
@@ -164,7 +165,7 @@ const MAX_SESSION_INFO_VERSIONS = 1024;
 
 function createCloudAgentTransport(config: CloudAgentTransportConfig): TransportFactory {
   const websocketBaseUrl = config.websocketBaseUrl;
-  const workspaceSession = config.sessionId.startsWith('workspace_');
+  const workspaceSession = isControlPlaneSessionId(config.sessionId);
   if (workspaceSession && !config.fetchCloudSnapshotPage) {
     throw new Error('Cloud Agent workspace sessions require fetchCloudSnapshotPage');
   }

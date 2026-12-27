@@ -279,11 +279,16 @@ export type SendSessionReadyNotificationResult = z.infer<
 // `sendCloudAgentSessionNotification`; intentionally not folded into that
 // RPC so the existing completed/failed/interrupted enum stays unchanged.
 
+// Shared with session ingest's `agent_notification` item schema; declared once
+// here so the RPC and ingest limits cannot drift.
+export const AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH = 64;
+export const AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH = 500;
+
 export const sendAgentSessionNotificationInputSchema = z.object({
   userId: nonEmptyStringSchema,
   cliSessionId: nonEmptyStringSchema,
-  notificationId: nonEmptyStringSchema.max(64),
-  message: nonEmptyStringSchema.max(500),
+  notificationId: nonEmptyStringSchema.max(AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH),
+  message: nonEmptyStringSchema.max(AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH),
 });
 export type SendAgentSessionNotificationParams = z.infer<
   typeof sendAgentSessionNotificationInputSchema

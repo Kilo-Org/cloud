@@ -1,14 +1,26 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
-  existingChatWorkspaceSettingsError,
+  formatTriggerConfigIssues,
   hasExistingChatWorkspaceSettings,
-  skipIfRunningUnsupported,
-  supportsSkipIfRunning,
+  isValidTimezone,
+  TRIGGER_CRON_EXPRESSION_MAX_LENGTH,
+  TRIGGER_CRON_TIMEZONE_MAX_LENGTH,
+  TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH,
+  TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH_MESSAGE,
+  triggerActivationModeSchema,
   triggerChatIdRequired,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
+  validateCronExpression,
+  validateTriggerCreateCron,
+  validateTriggerCreateExecution,
+  validateTriggerTargetSettings,
+  validateTriggerUpdateCrossFields,
+  webhookAuthCreateSchema,
+  webhookAuthUpdateSchema,
   webhookTriggerTargetSchema,
+  webhookTriggerVariantSchema,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { checkWorkspaceChatTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
@@ -61,21 +73,14 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
 import { resolveCloudAgentSessionIds } from '@/lib/webhook-session-resolution';
-import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import {
   triggerIdSchema,
   triggerIdCreateSchema,
   webhookTriggerModeSchema,
-  WEBHOOK_SECRET_LENGTH_MESSAGE,
   type WebhookTriggerEditRestriction,
 } from '@/lib/webhook-trigger-validation';
-import { meetsWebhookSecretStrength } from '@kilocode/app-shared/utils';
-import {
-  validateCronExpression,
-  enforcesMinimumInterval,
-  isValidTimezone,
-} from '@/lib/cron-validation';
+import { createCron } from '@/lib/cron-validation';
 import {
   createWorkerTrigger,
   getWorkerTrigger,
@@ -117,7 +122,7 @@ export const WebhookTriggerCreateInput = z
     githubRepo: z.string().min(1, 'GitHub repo is required').optional(),
     mode: webhookTriggerModeSchema.optional(),
     model: z.string().min(1, 'Model is required').optional(),
-    variant: agentVariantSchema.optional(),
+    variant: webhookTriggerVariantSchema.optional(),
     sandboxAllocation: sandboxAllocationSchema.optional(),
     environmentId: z.string().uuid().nullable().optional(),
     profileId: z.string().uuid().nullable().optional(),
@@ -125,148 +130,89 @@ export const WebhookTriggerCreateInput = z
     // Shared fields
     promptTemplate: z
       .string()
+      .trim()
       .min(1, 'Prompt template is required')
-      .max(10000, 'Prompt template must be 10,000 characters or less'),
+      .max(TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH, TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH_MESSAGE),
     autoCommit: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
     skipIfRunning: z.boolean().optional(),
-    webhookAuth: z
-      .object({
-        header: z.string().trim().min(1, 'Webhook auth header is required'),
-        secret: z.string().trim().min(1, 'Webhook auth secret is required'),
-      })
-      .optional(),
+    webhookAuth: webhookAuthCreateSchema.optional(),
     // Activation mode: 'webhook' (default) or 'scheduled' (cron-based). Immutable after creation.
-    activationMode: z.enum(['webhook', 'scheduled']).default('webhook'),
-    cronExpression: z.string().max(100).optional(),
-    cronTimezone: z.string().max(50).optional().default('UTC'),
+    activationMode: triggerActivationModeSchema.default('webhook'),
+    cronExpression: z.string().max(TRIGGER_CRON_EXPRESSION_MAX_LENGTH).optional(),
+    cronTimezone: z.string().max(TRIGGER_CRON_TIMEZONE_MAX_LENGTH).optional().default('UTC'),
   })
   .superRefine((data, ctx) => {
-    if (
-      data.bodySchema != null &&
-      (data.targetType === 'kiloclaw_chat' || data.activationMode !== 'webhook')
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Body validation is only available for Cloud Agent webhooks',
-        path: ['bodySchema'],
-      });
-    }
-    if (data.runAsCreator) {
-      if (!data.organizationId || data.targetType === 'kiloclaw_chat') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Run as creator is only available for organization Cloud Agent triggers',
-          path: ['runAsCreator'],
-        });
-      }
-      if (data.activationMode === 'webhook' && !data.webhookAuth) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Webhook authentication is required when running as the creator',
-          path: ['webhookAuth'],
-        });
-      }
-    }
-    if (data.webhookAuth && !meetsWebhookSecretStrength(data.webhookAuth.secret)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: WEBHOOK_SECRET_LENGTH_MESSAGE,
-        path: ['webhookAuth', 'secret'],
-      });
-    }
-    if (data.activationMode === 'scheduled') {
-      if (!data.cronExpression) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Cron expression is required for scheduled triggers',
-          path: ['cronExpression'],
-        });
-      } else {
-        const validation = validateCronExpression(data.cronExpression);
-        if (!validation.valid) {
-          ctx.addIssue({
-            code: 'custom',
-            message: validation.error ?? 'Invalid cron expression',
-            path: ['cronExpression'],
-          });
-        } else if (!enforcesMinimumInterval(data.cronExpression, data.cronTimezone ?? 'UTC')) {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'Schedule interval must be at least 1 minute',
-            path: ['cronExpression'],
-          });
-        }
-      }
-      if (data.cronTimezone && !isValidTimezone(data.cronTimezone)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Invalid timezone',
-          path: ['cronTimezone'],
-        });
-      }
-      if (data.webhookAuth) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Webhook auth is not applicable for scheduled triggers',
-          path: ['webhookAuth'],
-        });
-      }
-    }
+    const issues = [
+      ...validateTriggerTargetSettings({
+        targetType: data.targetType,
+        activationMode: data.activationMode,
+        bodySchema: data.bodySchema,
+        sandboxAllocation: data.sandboxAllocation,
+        environmentId: data.environmentId,
+        skipIfRunning: data.skipIfRunning,
+        existingChatWorkspaceSettings:
+          data.targetType === 'cloud_agent_chat' && hasExistingChatWorkspaceSettings(data),
+      }),
+      ...validateTriggerCreateExecution({
+        targetType: data.targetType,
+        activationMode: data.activationMode,
+        executionUserId: data.runAsCreator ? 'creator' : undefined,
+        hasWebhookAuth: data.webhookAuth !== undefined,
+        isOrganization: data.organizationId !== undefined,
+      }).map(issue =>
+        issue.path[0] === 'executionUserId'
+          ? { ...issue, path: ['runAsCreator', ...issue.path.slice(1)] }
+          : issue
+      ),
+      ...validateTriggerCreateCron(
+        {
+          activationMode: data.activationMode,
+          cronExpression: data.cronExpression,
+          cronTimezone: data.cronTimezone,
+          hasWebhookAuth: data.webhookAuth !== undefined,
+        },
+        createCron
+      ),
+    ];
+
     if (data.targetType === 'cloud_agent' && !data.githubRepo) {
-      ctx.addIssue({ code: 'custom', message: 'GitHub repo is required', path: ['githubRepo'] });
+      issues.push({
+        path: ['githubRepo'],
+        message: 'githubRepo is required for cloud_agent triggers',
+      });
     }
     if (data.targetType !== 'kiloclaw_chat') {
-      if (!data.mode) ctx.addIssue({ code: 'custom', message: 'Mode is required', path: ['mode'] });
-      if (!data.model)
-        ctx.addIssue({ code: 'custom', message: 'Model is required', path: ['model'] });
+      if (!data.mode) {
+        issues.push({ path: ['mode'], message: 'mode is required for cloud_agent triggers' });
+      }
+      if (!data.model) {
+        issues.push({ path: ['model'], message: 'model is required for cloud_agent triggers' });
+      }
     }
     if (data.targetType === 'cloud_agent_chat') {
       if (!data.cloudAgentSessionId) {
-        ctx.addIssue({
-          code: 'custom',
-          message: triggerChatIdRequired,
-          path: ['cloudAgentSessionId'],
-        });
-      }
-      if (data.organizationId && !data.runAsCreator) {
-        ctx.addIssue({
-          code: 'custom',
-          message: triggerChatRequiresCreator,
-          path: ['runAsCreator'],
-        });
-      }
-      if (hasExistingChatWorkspaceSettings(data)) {
-        ctx.addIssue({ code: 'custom', message: existingChatWorkspaceSettingsError });
+        issues.push({ path: ['cloudAgentSessionId'], message: triggerChatIdRequired });
       }
     } else if (data.cloudAgentSessionId !== undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'A chat ID is only used for an existing chat target.',
+      issues.push({
         path: ['cloudAgentSessionId'],
+        message: 'A chat ID is only used for an existing chat target.',
       });
     }
-    if (data.targetType === 'kiloclaw_chat') {
-      if (!data.kiloclawInstanceId)
-        ctx.addIssue({
-          code: 'custom',
-          message: 'KiloClaw instance is required',
-          path: ['kiloclawInstanceId'],
-        });
-      if (data.sandboxAllocation !== undefined) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Sandbox allocation is not applicable for KiloClaw Chat triggers',
-          path: ['sandboxAllocation'],
-        });
-      }
-      if (data.environmentId != null) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Environment selection is not applicable for KiloClaw Chat triggers',
-          path: ['environmentId'],
-        });
-      }
+    if (data.targetType === 'kiloclaw_chat' && !data.kiloclawInstanceId) {
+      issues.push({
+        path: ['kiloclawInstanceId'],
+        message: 'kiloclawInstanceId is required for kiloclaw_chat triggers',
+      });
+    }
+
+    for (const issue of issues) {
+      ctx.addIssue({
+        code: 'custom',
+        message: issue.message,
+        path: issue.path,
+      });
     }
   });
 
@@ -281,39 +227,33 @@ export const WebhookTriggerUpdateInput = z
       .optional(),
     mode: webhookTriggerModeSchema.optional(),
     model: z.string().min(1).optional(),
-    variant: agentVariantSchema.nullable().optional(),
+    variant: webhookTriggerVariantSchema.nullable().optional(),
     sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
     environmentId: z.string().uuid().nullable().optional(),
-    promptTemplate: z.string().min(1).max(10000).optional(),
+    promptTemplate: z
+      .string()
+      .trim()
+      .min(1)
+      .max(TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH, TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH_MESSAGE)
+      .optional(),
     profileId: z.string().uuid().nullable().optional(),
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().nullable().optional(),
     condenseOnComplete: z.boolean().nullable().optional(),
     skipIfRunning: z.boolean().optional(),
     isActive: z.boolean().optional(),
-    webhookAuth: z
-      .object({
-        header: z.string().trim().min(1).nullable().optional(),
-        secret: z.string().trim().min(1).nullable().optional(),
-      })
-      .optional(),
+    webhookAuth: webhookAuthUpdateSchema.optional(),
     // activationMode is immutable — not included in update
-    cronExpression: z.string().max(100).optional(),
-    cronTimezone: z.string().max(50).optional(),
+    cronExpression: z.string().max(TRIGGER_CRON_EXPRESSION_MAX_LENGTH).optional(),
+    cronTimezone: z.string().max(TRIGGER_CRON_TIMEZONE_MAX_LENGTH).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.cronExpression !== undefined) {
-      const validation = validateCronExpression(data.cronExpression);
+      const validation = validateCronExpression(data.cronExpression, createCron);
       if (!validation.valid) {
         ctx.addIssue({
           code: 'custom',
           message: validation.error ?? 'Invalid cron expression',
-          path: ['cronExpression'],
-        });
-      } else if (!enforcesMinimumInterval(data.cronExpression, data.cronTimezone ?? 'UTC')) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Schedule interval must be at least 1 minute',
           path: ['cronExpression'],
         });
       }
@@ -637,12 +577,6 @@ function assertCanDeleteExecutionUserTrigger(
   });
 }
 
-function assertWebhookSecretStrength(secret: string): void {
-  if (!meetsWebhookSecretStrength(secret)) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: WEBHOOK_SECRET_LENGTH_MESSAGE });
-  }
-}
-
 async function assertExistingChatTarget(
   cloudAgentSessionId: string | null | undefined,
   userId: string,
@@ -854,13 +788,6 @@ async function assertSandboxAllocationAvailable(
     code: 'BAD_REQUEST',
     message: unavailableReason ?? 'Sandbox allocation is not available',
   });
-}
-
-function assertSkipIfRunningTarget(target: string, skipIfRunning: boolean | undefined) {
-  if (skipIfRunning && !supportsSkipIfRunning(target)) {
-    console.warn({ event: 'webhook_trigger_skip_option_rejected' });
-    throw new TRPCError({ code: 'BAD_REQUEST', message: skipIfRunningUnsupported });
-  }
 }
 
 export const webhookTriggersRouter = createTRPCRouter({
@@ -1184,7 +1111,6 @@ export const webhookTriggersRouter = createTRPCRouter({
     .input(WebhookTriggerCreateInput)
     .mutation(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);
-      assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided
@@ -1436,8 +1362,6 @@ export const webhookTriggersRouter = createTRPCRouter({
       const liveActivationMode = liveConfig.activationMode;
       const liveGithubRepo = liveConfig.githubRepo;
       const liveCloudAgentSessionId = liveConfig.cloudAgentSessionId ?? null;
-      assertSkipIfRunningTarget(liveTargetType, input.skipIfRunning);
-      if (input.webhookAuth?.secret) assertWebhookSecretStrength(input.webhookAuth.secret);
 
       // Fail closed over every update field: anything other than the identity
       // and activation flag changes the trigger's configuration.
@@ -1455,32 +1379,40 @@ export const webhookTriggersRouter = createTRPCRouter({
         assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole, isDeactivationOnly);
       }
 
+      if (!isDeactivationOnly) {
+        const crossFieldIssues = validateTriggerUpdateCrossFields(
+          input,
+          {
+            targetType: liveTargetType,
+            activationMode: liveActivationMode,
+            executionUserId,
+            sandboxAllocation: liveConfig.sandboxAllocation,
+            environmentId: liveConfig.environmentId,
+            bodySchema: liveConfig.bodySchema,
+            cronExpression: liveConfig.cronExpression,
+            cronTimezone: liveConfig.cronTimezone,
+            webhookAuthHeader: liveConfig.webhookAuthHeader,
+            webhookAuthConfigured: liveConfig.webhookAuthConfigured,
+          },
+          createCron
+        );
+        if (crossFieldIssues.length > 0) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: formatTriggerConfigIssues(crossFieldIssues),
+          });
+        }
+      }
+
       if (liveTargetType === 'cloud_agent_chat' && !isDeactivationOnly) {
         if (input.organizationId && !executionUserId) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: triggerChatRequiresCreator });
-        }
-        if (hasExistingChatWorkspaceSettings(input)) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: existingChatWorkspaceSettingsError });
         }
         await assertExistingChatTarget(
           liveCloudAgentSessionId,
           executionUserId ?? userId,
           input.organizationId
         );
-      }
-
-      if (input.sandboxAllocation !== undefined && liveTargetType === 'kiloclaw_chat') {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Sandbox allocation is not applicable for KiloClaw Chat triggers',
-        });
-      }
-
-      if (input.environmentId != null && liveTargetType === 'kiloclaw_chat') {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Environment selection is not applicable for KiloClaw Chat triggers',
-        });
       }
 
       if (input.sandboxAllocation !== undefined && input.sandboxAllocation !== null) {
@@ -1490,16 +1422,6 @@ export const webhookTriggersRouter = createTRPCRouter({
           input.sandboxAllocation,
           liveGithubRepo ?? undefined
         );
-      }
-
-      if (
-        input.bodySchema != null &&
-        (liveTargetType === 'kiloclaw_chat' || liveActivationMode !== 'webhook')
-      ) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Body validation is only available for Cloud Agent webhooks',
-        });
       }
 
       if (input.profileId) {

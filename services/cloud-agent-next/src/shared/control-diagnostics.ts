@@ -10,6 +10,7 @@ import {
   controlErrorCodes,
   worktreeDeletePayloadSchema,
 } from './sandbox-control-protocol.js';
+import { toolExecutionStatusSchema } from './tool-execution-status.js';
 
 export const OWNED_PROCESS_CLEANUP_UNREAPED = 'Owned process cleanup unreaped';
 export const CONTROL_LOG_MAX_BATCH_BYTES = 256 * 1024;
@@ -465,7 +466,7 @@ export const controlDiagnosticFieldsSchema = z
     messageId: identifier.optional(),
     attemptId: z.string().uuid().optional(),
     partId: identifier.optional(),
-    toolStatus: z.enum(['pending', 'running', 'completed', 'error']).optional(),
+    toolStatus: toolExecutionStatusSchema.optional(),
     probeStatus: z.enum(['found', 'missing', 'unavailable']).optional(),
     probeStage: z.enum(['pre_deadline', 'deadline']).optional(),
     outputBytes: count.optional(),

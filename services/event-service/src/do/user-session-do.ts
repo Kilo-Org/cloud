@@ -16,6 +16,7 @@ import {
   utsSocketAuthorizationExpired,
   utsSocketHeaderState,
   utsSocketLiveness,
+  utsSocketLivenessSchema,
   utsSocketUncheckedGap,
   type UtsSocketLivenessState,
   type UtsSocketRecord,
@@ -53,27 +54,17 @@ type SerializedState = {
   deviceSessionId?: string;
 } & UtsSocketLivenessState;
 
+const UTS_LIVENESS_KEYS = Object.keys(
+  utsSocketLivenessSchema.shape
+) as (keyof UtsSocketLivenessState)[];
+
 function pickUtsLiveness(state: UtsSocketLivenessState): UtsSocketLivenessState {
-  const {
-    utsSid,
-    utsSub,
-    utsOrg,
-    utsIssuedAt,
-    utsExpiresAt,
-    utsKid,
-    utsAuthorizedAt,
-    utsRevocationCheckedAt,
-  } = state;
-  return {
-    ...(utsSid !== undefined ? { utsSid } : {}),
-    ...(utsSub !== undefined ? { utsSub } : {}),
-    ...(utsOrg !== undefined ? { utsOrg } : {}),
-    ...(utsIssuedAt !== undefined ? { utsIssuedAt } : {}),
-    ...(utsExpiresAt !== undefined ? { utsExpiresAt } : {}),
-    ...(utsKid !== undefined ? { utsKid } : {}),
-    ...(utsAuthorizedAt !== undefined ? { utsAuthorizedAt } : {}),
-    ...(utsRevocationCheckedAt !== undefined ? { utsRevocationCheckedAt } : {}),
-  };
+  const picked: Record<string, unknown> = {};
+  for (const key of UTS_LIVENESS_KEYS) {
+    const value = state[key];
+    if (value !== undefined) picked[key] = value;
+  }
+  return picked;
 }
 
 export class UserSessionDO extends DurableObject<Env> {

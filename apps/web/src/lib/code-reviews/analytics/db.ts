@@ -16,7 +16,7 @@ import {
 } from '@kilocode/db/schema-types';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   NON_TERMINAL_CODE_REVIEW_STATUSES,
   isNonTerminalCodeReviewStatus,
@@ -399,7 +399,7 @@ export type CodeReviewAnalyticsDashboard = {
   };
 };
 
-type AnalyticsQueryDb = Pick<typeof db, 'execute' | 'select'>;
+type AnalyticsQueryDb = Pick<DrizzleConnection, 'execute' | 'select'>;
 
 type DashboardInput = {
   db: AnalyticsQueryDb;

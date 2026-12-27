@@ -1,9 +1,29 @@
 import { expect, it, vi } from 'vitest';
 import { drizzle } from 'drizzle-orm/pg-proxy';
+import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 
 const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
-import { checkOwnedHistoryLineage } from './history-lineage.js';
+import {
+  checkOwnedHistoryLineage,
+  readStoredHistoryLineage,
+  readStoredHistoryLineageState,
+} from './history-lineage.js';
+
+/** A Drizzle-shaped reader that answers the lineage walk's row lookups in order. */
+function lineageDb(rows: { parentID?: unknown }[]): DrizzleSqliteDODatabase {
+  let index = 0;
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          get: () => rows[index++],
+        }),
+      }),
+    }),
+  };
+  return db as unknown as DrizzleSqliteDODatabase;
+}
 
 it('resolves child history lineage in a single scoped recursive query', async () => {
   const statements: { sql: string; params: unknown[] }[] = [];
@@ -86,4 +106,41 @@ it('reports an absent row as unregistered', async () => {
       kiloSessionId: 'ses_child',
     })
   ).resolves.toEqual({ status: 'unregistered' });
+});
+
+it('treats a stored row without a parent link as missing so a live creation can fill it', () => {
+  const state = readStoredHistoryLineageState(
+    lineageDb([{ parentID: null }]),
+    'ses_root',
+    'ses_child'
+  );
+  expect(state).toEqual({ state: 'missing', kiloSessionId: 'ses_child' });
+  expect(
+    readStoredHistoryLineage(lineageDb([{ parentID: null }]), 'ses_root', 'ses_child')
+  ).toBeUndefined();
+});
+
+it('keeps a chain ending at a parentless ancestor waitable', () => {
+  const state = readStoredHistoryLineageState(
+    lineageDb([{ parentID: 'ses_parent' }, { parentID: null }]),
+    'ses_root',
+    'ses_child'
+  );
+  expect(state).toEqual({ state: 'missing', kiloSessionId: 'ses_parent' });
+});
+
+it('treats a stored lineage cycle as settled', () => {
+  const state = readStoredHistoryLineageState(
+    lineageDb([{ parentID: 'ses_sibling' }, { parentID: 'ses_child' }]),
+    'ses_root',
+    'ses_child'
+  );
+  expect(state).toEqual({ state: 'settled' });
+  expect(
+    readStoredHistoryLineage(
+      lineageDb([{ parentID: 'ses_sibling' }, { parentID: 'ses_child' }]),
+      'ses_root',
+      'ses_child'
+    )
+  ).toBeNull();
 });

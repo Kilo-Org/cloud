@@ -22,6 +22,10 @@ export const KILO_API_AUDIENCE = 'kilo-api';
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 /** Audience of the Cloud Agent Next service and its UTS resource server. */
 export const CLOUD_AGENT_NEXT_AUDIENCE = 'cloud-agent-next';
+/** Audience and STS workload identity of the production Pages deployment. */
+export const PAGES_AUDIENCE = 'pages';
+/** Audience and STS workload identity of the `pages-dev` Pages deployment. */
+export const PAGES_DEV_AUDIENCE = 'pages-dev';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
 /** Keep signing EdDSA until all readers accept both algorithms. */

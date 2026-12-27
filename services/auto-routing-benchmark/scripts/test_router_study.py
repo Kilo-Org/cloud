@@ -22,6 +22,15 @@ router_study = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(router_study)
 
 
+class QuoteFreshnessLimit(unittest.TestCase):
+    def test_pricing_max_age_uses_canonical_constant(self):
+        driver = str(DRIVER)
+        if driver not in sys.path:
+            sys.path.insert(0, driver)
+        import text_tariffs
+        self.assertEqual(router_study.PRICING_MAX_AGE_SECONDS, text_tariffs.QUOTE_MAX_AGE_SECONDS)
+
+
 def load_study():
     if not (DRIVER / "study.py").is_file():
         raise unittest.SkipTest("Set ROUTER_STUDY_DRIVER_DIR to the pinned repo-study driver")
@@ -74,6 +83,44 @@ class CampaignPolicySource(unittest.TestCase):
         self.assertEqual(router_study.RUN_CAP_USD, campaign.RUN_CAP_USD)
         self.assertIs(router_study.MODES, campaign.MODES)
         self.assertEqual(router_study.MODES, ("efficient", "frontier"))
+
+    def test_global_budget_cap_constants_are_consolidated(self):
+        expected = {
+            "phase_money_reservation": router_study.CAP_PHASE_MONEY_RESERVATION,
+            "aggregate_money_reservation": router_study.CAP_AGGREGATE_MONEY_RESERVATION,
+            "cost_forecast_reservation": router_study.CAP_COST_FORECAST_RESERVATION,
+            "pilot_cap_reservation": router_study.CAP_PILOT_CAP_RESERVATION,
+            "recorded_stop": router_study.CAP_RECORDED_STOP,
+            "unknown_charge_stop": router_study.CAP_UNKNOWN_CHARGE_STOP,
+            "dispatch_stop": router_study.CAP_DISPATCH_STOP,
+            "never_retry": router_study.CAP_NEVER_RETRY,
+            "global_candidate_cap": router_study.CAP_GLOBAL_CANDIDATE_CAP,
+        }
+        for name, value in expected.items():
+            self.assertEqual(value, name)
+        self.assertEqual(router_study.GLOBAL_RESERVATION_CAPS, frozenset({
+            router_study.CAP_PHASE_MONEY_RESERVATION,
+            router_study.CAP_AGGREGATE_MONEY_RESERVATION,
+            router_study.CAP_COST_FORECAST_RESERVATION,
+            router_study.CAP_PILOT_CAP_RESERVATION,
+        }))
+        self.assertEqual(router_study.GLOBAL_STOP_CAPS, frozenset({
+            router_study.CAP_RECORDED_STOP,
+            router_study.CAP_UNKNOWN_CHARGE_STOP,
+            router_study.CAP_DISPATCH_STOP,
+            router_study.CAP_NEVER_RETRY,
+            router_study.CAP_GLOBAL_CANDIDATE_CAP,
+        }))
+        self.assertEqual(router_study.LEGACY_GLOBAL_BUDGET_CAPS, frozenset({
+            "admitted_envelope_reservation",
+            "whole_plan_financing_reservation",
+            "financed_envelope_reservation",
+        }))
+        self.assertEqual(router_study.GLOBAL_BUDGET_CAPS, router_study.GLOBAL_STOP_CAPS | router_study.GLOBAL_RESERVATION_CAPS | router_study.LEGACY_GLOBAL_BUDGET_CAPS)
+        self.assertTrue(router_study.GLOBAL_STOP_CAPS.isdisjoint(router_study.GLOBAL_RESERVATION_CAPS))
+        self.assertTrue(router_study.LEGACY_GLOBAL_BUDGET_CAPS.isdisjoint(router_study.GLOBAL_STOP_CAPS | router_study.GLOBAL_RESERVATION_CAPS))
+        self.assertNotIn("run_money_reservation", router_study.GLOBAL_BUDGET_CAPS)
+        self.assertNotIn("run_token_reservation", router_study.GLOBAL_BUDGET_CAPS)
 
     def test_ledger_validation_derives_from_single_mode_tuple(self):
         campaign = router_study.CAMPAIGN
@@ -1333,7 +1380,7 @@ class Analysis(unittest.TestCase):
             folder = Path(temporary) / "rollouts/run"
             folder.mkdir(parents=True)
             (folder / "evaluation.json").write_text(json.dumps({"grade_valid": False, "reason": "budget_limited"}))
-            for cap in ("recorded_stop", "unknown_charge_stop", "dispatch_stop", "never_retry", "global_candidate_cap", "phase_money_reservation", "aggregate_money_reservation"):
+            for cap in sorted(router_study.GLOBAL_BUDGET_CAPS):
                 with self.subTest(cap=cap):
                     (folder / "result.json").write_text(json.dumps({"status": "budget_limited", "resources": {"caps_fired": [cap]}}))
                     self.assertEqual(router_study.outcome(temporary, row, bills, {"known": "solver"}), (None, "global_stop_truncated"))

@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- batched teardown keeps request limits and per-token reconciliation together */
+import { canonicalizeApnsDeviceToken } from '@kilocode/notifications/schemas';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
@@ -146,14 +147,6 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 const LOOKUP_TOKENS_PER_REQUEST = 100;
 const REGISTRATIONS_PER_REQUEST = 200;
 
-/** APNs device tokens are hexadecimal and the server matches them case-insensitively. */
-const APNS_DEVICE_TOKEN_PATTERN = /^[a-fA-F0-9]{32,512}$/;
-
-/** Lowercase an APNs hex token; leave every other activity token spelling untouched. */
-function canonicalizeActivityToken(token: string): string {
-  return APNS_DEVICE_TOKEN_PATTERN.test(token) ? token.toLowerCase() : token;
-}
-
 function chunk<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let start = 0; start < items.length; start += size) {
@@ -183,7 +176,7 @@ function registrationsByToken(
 ): Map<string, ObservedRegistration[]> {
   const tokensByCanonical = new Map<string, string[]>();
   for (const token of chunkTokens) {
-    const canonical = canonicalizeActivityToken(token);
+    const canonical = canonicalizeApnsDeviceToken(token);
     const matches = tokensByCanonical.get(canonical);
     if (matches === undefined) {
       tokensByCanonical.set(canonical, [token]);
@@ -196,7 +189,7 @@ function registrationsByToken(
   );
   for (const row of activity) {
     if (sessionId === undefined || row.sessionId === sessionId) {
-      const matches = tokensByCanonical.get(canonicalizeActivityToken(row.token));
+      const matches = tokensByCanonical.get(canonicalizeApnsDeviceToken(row.token));
       if (matches !== undefined) {
         const registration = { id: row.id, updatedAt: row.updatedAt };
         for (const token of matches) {

@@ -1,4 +1,14 @@
-import { SecretUnavailableError } from '@kilocode/secrets-client';
+import {
+  legacyBindingNotConfiguredMessage,
+  SecretUnavailableError,
+  WORKER_SECRETS_CONFIG_ERROR_MESSAGES,
+  WorkerSecretsConfigError,
+} from '@kilocode/secrets-client';
+import {
+  BROKER_PROOF_CONFIG_ERROR_MESSAGES,
+  BrokerProofConfigError,
+  type BrokerProofConfigErrorCode,
+} from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   persistSandboxAnalysisForAttempt,
@@ -18,9 +28,11 @@ import {
   SecurityAnalysisCallbackPayloadSchema,
   type SecurityAnalysisCallbackPayload,
 } from './callbacks.js';
+import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { logger } from './logger.js';
 import { dispatchSecurityLifecycleEventForFinding } from './remediation.js';
 import { SessionIngestHttpError, UpstreamResponseValidationError } from './session-result.js';
+import { SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES } from './secrets.js';
 
 const failedPayload = {
   sessionId: 'session-123',
@@ -1521,6 +1533,61 @@ describe('classifyAnalysisCallbackError', () => {
       retryable: false,
     });
   });
+
+  it('classifies every owner-provided configuration message as non-retryable', () => {
+    const messages = [
+      ...Object.values(BROKER_PROOF_CONFIG_ERROR_MESSAGES),
+      ...Object.values(WORKER_SECRETS_CONFIG_ERROR_MESSAGES),
+      ...Object.values(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES),
+      legacyBindingNotConfiguredMessage('NEXTAUTH_SECRET'),
+      legacyBindingNotConfiguredMessage('CALLBACK_TOKEN_SECRET'),
+      legacyBindingNotConfiguredMessage('INTERNAL_API_SECRET'),
+      'database_not_configured',
+    ];
+    for (const message of messages) {
+      expect(classifyAnalysisCallbackError(new Error(message), 'callback_finalization')).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'Error',
+      });
+    }
+  });
+
+  it('classifies structured broker proof errors with their bounded codes', () => {
+    const codes: BrokerProofConfigErrorCode[] = [
+      'BROKER_PROOF_KEY_MISSING',
+      'BROKER_PROOF_KEY_MALFORMED',
+      'BROKER_PROOF_CALLER_INVALID',
+      'BROKER_PROOF_ENVIRONMENT_INVALID',
+    ];
+    for (const code of codes) {
+      expect(
+        classifyAnalysisCallbackError(new BrokerProofConfigError(code), 'callback_finalization')
+      ).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'BrokerProofConfigError',
+        errorCode: code,
+      });
+    }
+  });
+
+  it('classifies structured worker secrets config errors with their bounded codes', () => {
+    const codes = ['STS_BINDING_MISSING', 'BROKER_PROOF_MISMATCH'] as const;
+    for (const code of codes) {
+      expect(
+        classifyAnalysisCallbackError(new WorkerSecretsConfigError(code), 'callback_finalization')
+      ).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'WorkerSecretsConfigError',
+        errorCode: code,
+      });
+    }
+  });
 });
 
 describe('finalizeFailedAnalysisCallback', () => {
@@ -1810,6 +1877,38 @@ describe('mapAnalysisCallbackFailure', () => {
       errorMessage: 'upstream 503',
       failureCode: 'UPSTREAM_5XX',
     });
+  });
+
+  it.each([
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['Upstream 5XX TIMEOUT', 'NETWORK_TIMEOUT'],
+    ['request timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['request failed with 502', 'UPSTREAM_5XX'],
+    ['request failed with 503', 'UPSTREAM_5XX'],
+    ['request failed with 504', 'UPSTREAM_5XX'],
+    ['request failed with 5xx', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+  ] as const)('classifies callback message %s as %s', (errorMessage, failureCode) => {
+    expect(mapAnalysisCallbackFailure({ status: 'failed', errorMessage }).failureCode).toBe(
+      failureCode
+    );
+  });
+
+  it.each([
+    [undefined, undefined],
+    ['', undefined],
+    ['operation timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['HTTP 502', 'UPSTREAM_5XX'],
+    ['HTTP 503', 'UPSTREAM_5XX'],
+    ['HTTP 504', 'UPSTREAM_5XX'],
+    ['Upstream 5XX error', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+    ['permission denied', undefined],
+  ] as const)('shared classifier maps %s to %s', (message, failureCode) => {
+    expect(classifyAnalysisFailureMessage(message)).toBe(failureCode);
   });
 });
 

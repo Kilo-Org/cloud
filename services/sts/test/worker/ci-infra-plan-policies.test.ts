@@ -206,6 +206,19 @@ describe('shipped infra plan policies', () => {
     }
   );
 
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+    '%s rejects a pinned github-app-token grant whose maxPerRun is omitted',
+    workload => {
+      const source = SOURCES[workload];
+      if (source === undefined) throw new Error(`missing bouncer source`);
+      const changed = source.replace(/\n {4}maxPerRun: 1/, '');
+      expect(changed).not.toBe(source);
+      expect(() => loadPolicies({ [`${workload}.yaml`]: changed })).toThrow(
+        /infra plan policy must match/
+      );
+    }
+  );
+
   it('refuses the inventory installation on other GitHub workflows', () => {
     const source = ciInfraBouncerApply
       .replace('workload: ci-infra-bouncer-apply', 'workload: ci-other')
@@ -399,6 +412,26 @@ describe('shipped infra plan policies', () => {
         `${workload} Write/Edit permission groups`
       ).toEqual([]);
     }
+  });
+
+  it('accepts a manual bouncer apply only in the dedicated GitHub environment', async () => {
+    const apply = INFRA_PLAN_POLICIES.find(pin => pin.workload === 'ci-infra-bouncer-apply');
+    if (!apply) throw new Error('missing bouncer apply policy');
+    const { verify } = await fixture();
+    const dispatch = (environment: string) =>
+      verify(
+        claims(apply, { event: 'workflow_dispatch', workflow: 'infra-apply.yml', environment })
+      );
+    for (const environment of ['production', 'infra-drift']) {
+      expect(await dispatch(environment), environment).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+    expect(await dispatch('production-infra-apply')).toMatchObject({
+      status: 'verified',
+      workload: 'ci-infra-bouncer-apply',
+    });
   });
 
   it.each(INFRA_PLAN_POLICIES)('$workload accepts its pinned events on main', async workload => {

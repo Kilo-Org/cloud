@@ -91,6 +91,7 @@ export const ROUTING_MODE_OVERRIDE_CODES = {
 export const ROUTING_CANDIDATES_MAX_LENGTH = 10;
 export const ROUTING_CANDIDATE_MODEL_MAX_LENGTH = 512;
 export const ROUTING_CANDIDATE_VARIANT_MAX_LENGTH = 128;
+export const ROUTING_CANDIDATE_COUNT_MAX = 2147483647;
 
 const reportModel = z
   .string()
@@ -153,7 +154,7 @@ export const RoutingUsageMetadataSchema = z.object({
     .number()
     .int()
     .min(0)
-    .max(2147483647)
+    .max(ROUTING_CANDIDATE_COUNT_MAX)
     .nullable()
     .default(null)
     .catch(null),

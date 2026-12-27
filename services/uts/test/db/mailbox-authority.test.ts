@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { AccountImportRequest } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { identityStoreWebSessions } from '../../src/bff/store';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { openBrowserSession, signInWithMethod } from '../../src/signin/identity-settlement';
 import { remainingMethods } from '../../src/subjects/credential-authority';
@@ -189,6 +190,12 @@ it('ends credentials from the old mailbox without ending OAuth API credentials o
     {}
   );
   const oauthSession = await insertBrowserSession(owner, subject);
+  const oauthHandle = randomBytes(32);
+  await owner.query(
+    `UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now(),
+       handle_auth_time = now(), handle_amr = '{oauth}' WHERE id = $1`,
+    [oauthSession, oauthHandle]
+  );
   const credentials = async (session: string) => {
     const { rows } = await owner.query<{ id: string }>(
       `INSERT INTO uts.personal_access_tokens
@@ -258,6 +265,20 @@ it('ends credentials from the old mailbox without ending OAuth API credentials o
       { id: migrated, status: 'active' },
     ])
   );
+  const webSessions = identityStoreWebSessions(
+    new IdentityStore(await db.connect('uts_app_a')),
+    authorityFixture.ports
+  );
+  expect(
+    await webSessions.read({
+      handleHash: oauthHandle,
+      assertion: {
+        jkt: randomBytes(32),
+        jti: randomUUID(),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    })
+  ).toMatchObject({ outcome: 'active', session: { sessionId: oauthSession } });
 });
 
 it('revokes a consent the old mailbox approved and ends sandbox grants on a mailbox move', async () => {
@@ -419,10 +440,12 @@ it('revokes non-email credentials, consents, and families on a move into an SSO-
   // A consent approved through the requiring organization's SSO session, and its SSO family,
   // must survive the move.
   const ssoSession = await insertBrowserSession(owner, subject);
+  const ssoHandle = randomBytes(32);
   await owner.query(
-    `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2,
-       sso_organization_id = $3 WHERE id = $1`,
-    [ssoSession, connection, workosOrganizationId]
+    `UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}',
+       handle_hash = $2, handle_issued_at = now(), handle_auth_time = now(),
+       sso_connection_id = $3, sso_organization_id = $4 WHERE id = $1`,
+    [ssoSession, ssoHandle, connection, workosOrganizationId]
   );
   const ssoClientId = `https://client.example.com/${randomUUID()}`;
   await owner.query(
@@ -479,6 +502,20 @@ it('revokes non-email credentials, consents, and families on a move into an SSO-
       { id: ssoFamilyId, status: 'active' },
     ])
   );
+  const webSessions = identityStoreWebSessions(
+    new IdentityStore(await db.connect('uts_app_a')),
+    authorityFixture.ports
+  );
+  expect(
+    await webSessions.read({
+      handleHash: ssoHandle,
+      assertion: {
+        jkt: randomBytes(32),
+        jti: randomUUID(),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    })
+  ).toMatchObject({ outcome: 'active', session: { sessionId: ssoSession } });
 });
 
 it('counts a WorkOS method only for the organization whose policy requires SSO', async () => {

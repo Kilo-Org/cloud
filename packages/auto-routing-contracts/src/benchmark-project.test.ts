@@ -27,12 +27,18 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS,
   BENCHMARK_CONTROL_TOKEN_HEADER,
   BENCHMARK_DELIVERY_STATE_HEADER,
   BENCHMARK_INFERENCE_APIS,
   BENCHMARK_PAYER_TYPES,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+  BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+  BENCHMARK_RESULT_DELIVERY_HEADROOM_MS,
+  BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS,
+  BenchmarkCaseIdentitySchema,
+  BenchmarkCaseInvocationSchema,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
@@ -40,10 +46,30 @@ import {
   BenchmarkPayerTypeSchema,
   BenchmarkUsageReceiptSchema,
   benchmarkCaseProtocolConfig,
+  exceedsUtf8ByteLimit,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
 
 const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
+
+describe('exceedsUtf8ByteLimit', () => {
+  it('matches TextEncoder at and around each UTF-8 encoding width', () => {
+    expect(exceedsUtf8ByteLimit('', 0)).toBe(false);
+    for (const value of [
+      'a',
+      '\u00e9',
+      '\u20ac',
+      '\u{1f600}',
+      '\ud800',
+      '\udc00',
+      '\ud83d\u{1f600}',
+    ]) {
+      const bytes = new TextEncoder().encode(value).byteLength;
+      expect(exceedsUtf8ByteLimit(value, bytes)).toBe(false);
+      expect(exceedsUtf8ByteLimit(value, bytes - 1)).toBe(true);
+    }
+  });
+});
 
 describe('benchmark inference wire contract', () => {
   it('keeps the case-stop header and reasons canonical', () => {
@@ -101,6 +127,10 @@ describe('benchmark inference wire contract', () => {
       bodyMaxBytes: BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
       probeBodyMaxBytes: BENCHMARK_PROBE_BODY_MAX_BYTES,
       probeResponseMaxBytes: BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+      resultDelivery: {
+        retryDelaysMs: [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000],
+        attemptTimeoutMs: 10_000,
+      },
       headers: {
         admission: 'x-kilo-benchmark-admission',
         usageId: 'x-kilo-benchmark-usage-id',
@@ -113,6 +143,17 @@ describe('benchmark inference wire contract', () => {
       },
       stopReasons: [...BENCHMARK_CASE_STOP_REASONS],
     });
+    expect(BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS).toEqual([
+      1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
+    ]);
+    expect(BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS).toBe(10_000);
+    expect(BENCHMARK_RESULT_DELIVERY_HEADROOM_MS).toBe(95_000);
+    expect(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS).toBe(420_000);
+    const retryScheduleMs =
+      (BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.length + 1) *
+        BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS +
+      BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0);
+    expect(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS).toBeGreaterThan(retryScheduleMs);
   });
 
   it('keeps one canonical benchmark payer type vocabulary', () => {
@@ -196,6 +237,39 @@ describe('benchmark project id', () => {
   it('treats the platform value as reserved but not a pool', () => {
     expect(isBenchmarkProjectId(BENCHMARK_PLATFORM_PROJECT_ID)).toBe(true);
     expect(parseBenchmarkProjectId(BENCHMARK_PLATFORM_PROJECT_ID)).toBeNull();
+  });
+});
+
+describe('benchmark case invocation schema', () => {
+  it('keeps the encoded identity key order and derives from the shared identity bounds', () => {
+    const parsed = BenchmarkCaseInvocationSchema.parse({
+      engineIdentity: 'engine',
+      runId: 'run',
+      model: 'openai/gpt-4o',
+      variant: '',
+      caseId: 'case',
+      repetition: 0,
+      generation: 1,
+      startedAt: 1,
+    });
+    expect(Object.keys(parsed)).toEqual(Object.keys(BenchmarkCaseInvocationSchema.shape));
+    expect(Object.keys(BenchmarkCaseIdentitySchema.shape)).toEqual([
+      'runId',
+      'model',
+      'variant',
+      'caseId',
+      'repetition',
+    ]);
+    expect(Object.keys(parsed)).toEqual([
+      'engineIdentity',
+      'runId',
+      'model',
+      'variant',
+      'caseId',
+      'repetition',
+      'generation',
+      'startedAt',
+    ]);
   });
 });
 

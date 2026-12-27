@@ -4124,6 +4124,48 @@
       "when": 1798244000000,
       "tag": "0588_user_deletion_queue_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 589,
+      "version": "7",
+      "when": 1798245000000,
+      "tag": "0589_user_activity_tokens_lower_token_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 590,
+      "version": "7",
+      "when": 1798246000000,
+      "tag": "0590_kilo_pass_store_events_provider_transaction_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 591,
+      "version": "7",
+      "when": 1798247000000,
+      "tag": "0591_app_reported_messages_ownership_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 592,
+      "version": "7",
+      "when": 1798248000000,
+      "tag": "0592_user_notification_history_id_tiebreaker_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 593,
+      "version": "7",
+      "when": 1798249000000,
+      "tag": "0593_user_github_forge_grants_retirement_partial_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 594,
+      "version": "7",
+      "when": 1798250000000,
+      "tag": "0594_cli_sessions_user_created_index",
+      "breakpoints": true
     }
   ]
 }

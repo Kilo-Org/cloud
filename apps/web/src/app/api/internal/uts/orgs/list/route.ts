@@ -24,9 +24,12 @@ import {
   type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { loadEffectiveMembershipSsoRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
-import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveEffectiveOrganizationSsoPoliciesFromRows,
+  type OrganizationSsoPreloadedRow,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
@@ -71,9 +74,10 @@ async function listOrganizations(
 ): Promise<{ body: UtsOrgsListResponse; pendingWorkosInvite: boolean }> {
   return db.transaction(
     async tx => {
-      // All three single-row lookups key on appUserId through primary/unique keys, so the two
-      // left joins each match at most one row and the snapshot read stays one round trip.
-      const [user] = await tx
+      // The single-row lookups key on appUserId through primary/unique keys, so each left join
+      // matches at most one row and the snapshot read stays one round trip. The authority-version
+      // join is added only when the caller opted in to reading the field.
+      const userQuery = tx
         .select({
           blocked_at: users.blocked_at,
           blocked_reason: users.blocked_reason,
@@ -81,7 +85,9 @@ async function listOrganizations(
           google_user_email: users.google_user_email,
           normalized_email: users.normalized_email,
           service_account_status: organization_service_accounts.status,
-          authority_version: uts_web_authority_versions.source_version,
+          authority_version: includeAuthorityVersion
+            ? uts_web_authority_versions.source_version
+            : sql<number | null>`null`,
         })
         .from(users)
         .leftJoin(
@@ -91,15 +97,17 @@ async function listOrganizations(
             isNull(organization_service_accounts.deleted_at)
           )
         )
-        .leftJoin(
-          uts_web_authority_versions,
-          and(
-            eq(uts_web_authority_versions.stream, 'user'),
-            eq(uts_web_authority_versions.subject, appUserId)
+        .$dynamic();
+      const userWithAuthorityVersion = includeAuthorityVersion
+        ? userQuery.leftJoin(
+            uts_web_authority_versions,
+            and(
+              eq(uts_web_authority_versions.stream, 'user'),
+              eq(uts_web_authority_versions.subject, appUserId)
+            )
           )
-        )
-        .where(eq(users.id, appUserId))
-        .limit(1);
+        : userQuery;
+      const [user] = await userWithAuthorityVersion.where(eq(users.id, appUserId)).limit(1);
       if (!user || isBlockedAccount(user)) {
         return {
           body: explicitAdmission
@@ -123,8 +131,9 @@ async function listOrganizations(
       const authorityVersion = includeAuthorityVersion ? (user.authority_version ?? 0) : undefined;
       const normalizedOrgId = appOrganizationId?.toLowerCase();
       // A named organization is looked up by key, independent of the picker limit. The same read
-      // handles direct and inherited memberships; if both apply, keep the higher-priority role.
-      const rows = await loadEffectiveMembershipNames(appUserId, normalizedOrgId, tx);
+      // handles direct and inherited memberships together with their inline SSO policy inputs;
+      // if both apply, keep the higher-priority role.
+      const rows = await loadEffectiveMembershipSsoRows(appUserId, normalizedOrgId, tx);
       if (rows.length === 0) {
         const pendingWorkosInvite =
           signinPurpose &&
@@ -178,8 +187,34 @@ async function listOrganizations(
         );
         list.length = UTS_ORGS_LIST_MAX;
       }
-      const policies = await resolveEffectiveOrganizationSsoPolicies(
-        list.map(({ id }) => id),
+      const policyOrganizationIds = list.map(({ id }) => id);
+      const policyOrganizationIdSet = new Set(policyOrganizationIds);
+      const policyRows: OrganizationSsoPreloadedRow[] = [];
+      const seenPolicyOrganizationIds = new Set<string>();
+      for (const row of rows) {
+        if (
+          !policyOrganizationIdSet.has(row.organizationId) ||
+          seenPolicyOrganizationIds.has(row.organizationId)
+        )
+          continue;
+        seenPolicyOrganizationIds.add(row.organizationId);
+        policyRows.push({
+          id: row.organizationId,
+          deletedAt: row.deletedAt,
+          domains: row.domains,
+          parentOrganizationId: row.parentOrganizationId,
+          parentId: row.parentId,
+          parentDeletedAt: row.parentDeletedAt,
+          parentDomains: row.parentDomains,
+          parentParentOrganizationId: row.parentParentOrganizationId,
+          workosOrganizationId: row.workosOrganizationId,
+          parentWorkosOrganizationId: row.parentWorkosOrganizationId,
+          authorityRows: row.authorityRows,
+        });
+      }
+      const policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
+        policyRows,
+        policyOrganizationIds,
         tx
       );
       const serviceAccountsByOrg = new Map<string, UtsOrgServiceAccount[]>();

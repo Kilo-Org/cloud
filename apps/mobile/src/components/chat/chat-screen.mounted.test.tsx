@@ -13,6 +13,7 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
+import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { backendTargetId, CREDITS_FAILURE_KEY, localTargetId } from '@/lib/chat/backend-target';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 
@@ -24,6 +25,12 @@ import { type AddCreditsDestination } from '@/lib/credits/add-credits-destinatio
  * one. That moment has to read as a loading transcript, and the empty state
  * belongs to a chat that has finished opening and really has nothing in it.
  */
+
+type Selection = {
+  readonly model: string;
+  readonly effort: 'low' | 'medium' | 'high' | null;
+  readonly variant: string | null;
+};
 
 const state = vi.hoisted(() => ({
   status: 'opening' as 'opening' | 'idle' | 'working',
@@ -47,6 +54,10 @@ const state = vi.hoisted(() => ({
   send: vi.fn(),
   model: 'm1',
   effort: null as 'low' | 'medium' | 'high' | null,
+  selection: null as Selection | null,
+  version: 0,
+  listeners: new Set<() => void>(),
+  selectTarget: (_selection: Selection | null): undefined => undefined,
   images: false,
   record: {
     createdAt: 1,
@@ -136,31 +147,45 @@ vi.mock('@/lib/billing/external-purchase-link', () => ({
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: externalLink.open }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://example.com' }));
 
-vi.mock('@/lib/chat/use-chat', () => ({
-  useChatPlace: () => chatPlace.value,
-  useChat: () => ({
-    state: {
-      sessionId: 's1',
-      model: state.model,
-      effort: state.effort,
-      turns: [],
-      answering: [],
-      status: state.status,
-      asked: state.asked,
-      askedFrom: state.askedFrom,
-      askedAnswer: state.askedAnswer,
-      displaced: state.displaced,
-      waiting: [],
-      failed: state.failed,
-      failureKey: state.failureKey,
-      record: state.record,
+vi.mock('@/lib/chat/use-chat', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    state.listeners.add(listener);
+    return () => {
+      state.listeners.delete(listener);
+    };
+  };
+  return {
+    useChatPlace: () => chatPlace.value,
+    useChat: () => {
+      useSyncExternalStore(subscribe, () => state.version);
+      return {
+        state: {
+          sessionId: 's1',
+          model: state.model,
+          effort: state.effort,
+          selection: state.selection,
+          turns: [],
+          answering: [],
+          status: state.status,
+          asked: state.asked,
+          askedFrom: state.askedFrom,
+          askedAnswer: state.askedAnswer,
+          displaced: state.displaced,
+          waiting: [],
+          failed: state.failed,
+          failureKey: state.failureKey,
+          record: state.record,
+        },
+        send: state.send,
+        stop: vi.fn(),
+        retry: state.retry,
+        selectTarget: state.selectTarget,
+      };
     },
-    send: state.send,
-    stop: vi.fn(),
-    retry: state.retry,
-  }),
-  useChatList: () => ({ chats: [], rename: vi.fn() }),
-}));
+    useChatList: () => ({ chats: [], rename: vi.fn() }),
+  };
+});
 vi.mock('@/lib/chat/turns', () => ({
   asMessages: () => state.messages,
   askedMessageId: (sessionId: string) => `${sessionId}:asked`,
@@ -173,11 +198,24 @@ vi.mock('@/lib/organization-context', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'u1' }),
 }));
+const modelUi = vi.hoisted(() => ({
+  models: [] as ModelOption[],
+  isLoading: false,
+  isError: false,
+  refetch: vi.fn(),
+}));
 vi.mock('@/lib/hooks/use-available-models', () => ({
-  useAvailableModels: () => ({ models: [], isLoading: false, isError: false }),
+  useAvailableModels: () => modelUi,
 }));
 vi.mock('@/lib/hooks/use-session-model-options', () => ({
-  useSessionModelOptions: () => ({ options: [] }),
+  useSessionModelOptions: () => ({
+    options: modelUi.models.map(model => ({
+      ...model,
+      displayId: model.id,
+      showGatewayMetadata: true,
+    })),
+    isLoading: modelUi.isLoading,
+  }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: 'black', mutedForeground: 'grey' }),
@@ -315,8 +353,22 @@ beforeEach(() => {
   backendUi.profiles = [];
   backendUi.alert.mockClear();
   backendUi.loaded = true;
+  modelUi.models = [];
+  modelUi.isLoading = false;
+  modelUi.isError = false;
+  modelUi.refetch.mockClear();
   state.model = 'm1';
   state.effort = null;
+  state.selection = null;
+  state.version = 0;
+  state.listeners.clear();
+  state.selectTarget = selection => {
+    state.selection = selection;
+    state.version += 1;
+    for (const listener of state.listeners) {
+      listener();
+    }
+  };
   state.images = false;
   keyboard.progress = 0;
   device.fontScale = 1;
@@ -783,6 +835,7 @@ describe('images in a chat', () => {
 
 const composerOf = (tree: ReactTestRenderer) =>
   tree.root.find(node => (node.type as string) === 'ChatComposer').props as {
+    model: string;
     variant: string;
     onModelSelect: (model: string, variant: string) => void;
     onSend: (text: string) => void;
@@ -844,6 +897,163 @@ describe('the thinking effort of a chat', () => {
     });
 
     expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('clears the effort when the picked variant is cleared', async () => {
+    state.status = 'idle';
+    state.model = target;
+    state.effort = 'high';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, '');
+    });
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: null, variant: '' });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('resolves an effort the chosen model does not offer to null', async () => {
+    state.status = 'idle';
+    state.model = target;
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'extreme');
+    });
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: null, variant: 'extreme' });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model: target, effort: null }, []);
+  });
+
+  it('follows canonical state when a move clears the pending selection', async () => {
+    state.status = 'idle';
+    state.model = target;
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    expect(composerOf(tree).variant).toBe('high');
+
+    act(() => {
+      state.model = 'm1';
+      state.effort = null;
+      state.selectTarget(null);
+    });
+    expect(composerOf(tree).model).toBe('m1');
+    expect(composerOf(tree).variant).toBe('');
+
+    act(() => {
+      composerOf(tree).onSend('After move');
+    });
+    expect(state.send).toHaveBeenCalledWith('After move', { model: 'm1', effort: null }, []);
+  });
+
+  it('keeps the picked variant when its effort alone cannot name it', async () => {
+    state.status = 'idle';
+    const model = 'kilo/variant';
+    state.model = model;
+    modelUi.models = [
+      {
+        id: model,
+        name: 'Variant',
+        variants: ['deep', 'odd'],
+        variantEfforts: { deep: 'xhigh' },
+        isPreferred: false,
+      },
+    ];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(model, 'odd');
+    });
+
+    expect(composerOf(tree).variant).toBe('odd');
+    expect(state.selection).toEqual({ model, effort: null, variant: 'odd' });
+
+    act(() => {
+      composerOf(tree).onSend('Plain');
+    });
+    expect(state.send).toHaveBeenCalledWith('Plain', { model, effort: null }, []);
+  });
+
+  it('resolves a deferred pick against the current session effort', async () => {
+    state.status = 'idle';
+    state.model = 'm1';
+    state.effort = 'low';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const right = header.props.headerRight as ReactElement<{
+      children: readonly ReactElement<{ onSelectModel?: (model: string) => void }>[];
+    }>;
+    const provider = right.props.children.find(
+      child => typeof child.props.onSelectModel === 'function'
+    );
+    if (provider?.props.onSelectModel === undefined) {
+      throw new TypeError('the header has no provider control');
+    }
+    const pick = provider.props.onSelectModel;
+
+    act(() => {
+      pick(target);
+    });
+    expect(backendUi.alert).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      state.effort = 'medium';
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    act(() => {
+      backendUi.alert.mock.calls
+        .at(-1)?.[2]
+        ?.find(action => action.onPress)
+        ?.onPress?.();
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: 'medium', variant: null });
+  });
+
+  it('resolves a deferred pick against the current model catalog', async () => {
+    state.status = 'idle';
+    state.model = 'm1';
+    state.effort = 'low';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    expect(backendUi.alert).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      backendUi.profiles = [];
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    act(() => {
+      backendUi.alert.mock.calls
+        .at(-1)?.[2]
+        ?.find(action => action.onPress)
+        ?.onPress?.();
+    });
+
+    expect(state.selection).toEqual({ model: target, effort: 'low', variant: 'high' });
   });
 });
 

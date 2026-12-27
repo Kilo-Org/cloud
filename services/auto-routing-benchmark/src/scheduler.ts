@@ -284,8 +284,8 @@ export async function markSettledRunInitialized(db: D1Database, runId: string): 
       `INSERT INTO scheduler_runs (run_id)
       SELECT ?1
       WHERE NOT EXISTS (
-        SELECT 1 FROM scheduler_chunks
-        WHERE run_id = ?1 AND status IN ('pending', 'queued', 'active')
+        SELECT 1 FROM scheduler_chunks AS chunk
+        WHERE chunk.run_id = ?1 AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
       )
       ON CONFLICT DO NOTHING`
     )
@@ -1461,10 +1461,9 @@ export const SCHEDULER_SETTLED_RUN_PREDICATE = `(
 
 /** SQL for {@link listSettledSchedulerRuns}; exported for the query-plan regression test. */
 export const SCHEDULER_SETTLED_RUNS_SQL = `
-  SELECT id FROM benchmark_runs WHERE kind = 'decider' AND status = 'running'
-    AND EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = benchmark_runs.id)
-    AND NOT EXISTS (SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = benchmark_runs.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE})
+  SELECT run.id FROM benchmark_runs AS run
+  WHERE run.kind = 'decider' AND run.status = 'running'
+    AND ${SCHEDULER_SETTLED_RUN_PREDICATE}
   LIMIT ?
 `;
 

@@ -19,24 +19,12 @@ import {
   SecurityNotificationSeveritySchema,
   SecurityNotificationWarningDaysSchema,
 } from '@kilocode/worker-utils/security-notification-policy';
-import {
-  SandboxSuggestedActionSchema,
-  SecurityFindingAnalysisSchema,
-  SecurityFindingSandboxAnalysisSchema,
-  SecurityFindingTriageSchema,
-  TriageConfidenceSchema,
-  TriageSuggestedActionSchema,
-} from '@kilocode/db/schema-types';
+import { SecurityFindingAnalysisSchema } from '@kilocode/db/schema-types';
 export {
   AnalysisModeSchema,
   AutoDismissConfidenceThresholdSchema,
   RepositorySelectionModeSchema,
-  SandboxSuggestedActionSchema,
   SecurityFindingAnalysisSchema,
-  SecurityFindingSandboxAnalysisSchema,
-  SecurityFindingTriageSchema,
-  TriageConfidenceSchema,
-  TriageSuggestedActionSchema,
 };
 
 export { SecuritySeveritySchema };
@@ -151,13 +139,6 @@ export const AnalysisStatusSchema = z.enum(SECURITY_FINDING_ANALYSIS_STATUSES);
 
 export const AnalysisResponseSchema = SecurityFindingAnalysisSchema;
 
-/** @deprecated Use AnalysisResponseSchema with triage field instead. */
-export const AnalysisResponseLegacySchema = z.object({
-  rawMarkdown: z.string().min(1),
-  analyzedAt: z.string(),
-  modelUsed: z.string().optional(),
-});
-
 export const StartAnalysisInputSchema = z.object({
   findingId: z.string().uuid(),
   model: z.string().optional(),
@@ -212,11 +193,6 @@ export type GetFindingInput = z.infer<typeof GetFindingInputSchema>;
 export type GetFindingStatusesInput = z.infer<typeof GetFindingStatusesInputSchema>;
 export type SetEnabledInput = z.infer<typeof SetEnabledInputSchema>;
 export type AnalysisResponse = z.infer<typeof AnalysisResponseSchema>;
-export type AnalysisResponseLegacy = z.infer<typeof AnalysisResponseLegacySchema>;
-export type SecurityFindingTriageResponse = z.infer<typeof SecurityFindingTriageSchema>;
-export type SecurityFindingSandboxAnalysisResponse = z.infer<
-  typeof SecurityFindingSandboxAnalysisSchema
->;
 export type StartAnalysisInput = z.infer<typeof StartAnalysisInputSchema>;
 export type StartRemediationInput = z.infer<typeof StartRemediationInputSchema>;
 export type RetryRemediationInput = z.infer<typeof RetryRemediationInputSchema>;

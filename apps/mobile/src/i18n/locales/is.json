@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Þú sérð notkun mína í {{organization}}.",
       "thisOrganization": "þetta fyrirtæki",
       "viewOrgWide": "Skoða notkun fyrir allt fyrirtækið"
-    }
+    },
+    "topProjects": "Mest notuðu verkefni",
+    "topUsers": "Mest notuðu notendur",
+    "unattributed": "Óúthlutað"
   },
   "integrations": {
     "title": "Samþættingar",
@@ -5242,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Fyrirtækjaeiginleiki",
-    "enterpriseOnly": "Veitendur og líkön eru í boði með Enterprise-áskrift.",
     "readOnly": "Aðeins eigendur og stjórnendur samtaka geta breytt þessum stillingum.",
     "loadError": "Ekki tókst að hlaða veitendum og líkönum",
     "tabModels": "Líkön",
@@ -5276,7 +5278,15 @@
       "eu": "Evrópusambandið",
       "au": "Ástralía",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Sjálfvirk leiðsla",
+    "autoRoutingDescription": "Veldu hvernig Kilo velur líkön fyrir Efficient og Frontier og stjórnaðu sérsniðnum beinum fyrir þessi samtök.",
+    "autoRoutingReadOnly": "Aðeins eigendur samtaka, stjórnendur og gjaldstjórnendur geta breytt stillingum fyrir sjálfvirka leiðslu. Þú getur skoðað þær hér.",
+    "autoRoutingModeTitle": "Leiðavalshamur vettvangsins",
+    "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
+    "customRoutersTitle": "Sérsniðnir beinar",
+    "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
+    "openAutoRouting": "Opna sjálfvirka leiðslu"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

@@ -56,6 +56,66 @@ export const KILO_PASS_ORG_PROCESSING_CONDITIONS = [
 ] as const;
 
 /**
+ * Canonical Organization Kilo Pass summary states.
+ *
+ * These are computed API/service/UI contract values, not persisted in PostgreSQL.
+ */
+export const KiloPassOrgSummaryState = {
+  Unavailable: 'unavailable',
+  PendingPayment: 'pending_payment',
+  Active: 'active',
+  CancelAtPeriodEnd: 'cancel_at_period_end',
+  Ended: 'ended',
+  Blocked: 'blocked',
+  Failed: 'failed',
+} as const;
+
+export type KiloPassOrgSummaryState =
+  (typeof KiloPassOrgSummaryState)[keyof typeof KiloPassOrgSummaryState];
+
+export const KILO_PASS_ORG_SUMMARY_STATES = [
+  KiloPassOrgSummaryState.Unavailable,
+  KiloPassOrgSummaryState.PendingPayment,
+  KiloPassOrgSummaryState.Active,
+  KiloPassOrgSummaryState.CancelAtPeriodEnd,
+  KiloPassOrgSummaryState.Ended,
+  KiloPassOrgSummaryState.Blocked,
+  KiloPassOrgSummaryState.Failed,
+] as const;
+
+/**
+ * Canonical Organization Kilo Pass conditions needing admin attention.
+ * Customer-facing copy stays with each surface.
+ */
+export type KiloPassOrgConditionKind =
+  | 'manual'
+  | 'blocked'
+  | 'overallocated'
+  | 'failed'
+  | 'payment_review';
+
+const KILO_PASS_ORG_PROCESSING_CONDITION_KINDS: Record<
+  KiloPassOrgProcessingCondition,
+  KiloPassOrgConditionKind | null
+> = {
+  [KiloPassOrgProcessingCondition.Ready]: null,
+  [KiloPassOrgProcessingCondition.Manual]: 'manual',
+  [KiloPassOrgProcessingCondition.Blocked]: 'blocked',
+  [KiloPassOrgProcessingCondition.Overallocated]: 'overallocated',
+  [KiloPassOrgProcessingCondition.Failed]: 'failed',
+  [KiloPassOrgProcessingCondition.SuspendedForReview]: 'payment_review',
+};
+
+export function classifyKiloPassOrgProcessingCondition(
+  condition: KiloPassOrgProcessingCondition | null | undefined
+): KiloPassOrgConditionKind | null {
+  if (condition == null) {
+    return null;
+  }
+  return KILO_PASS_ORG_PROCESSING_CONDITION_KINDS[condition];
+}
+
+/**
  * Canonical Organization Kilo Pass bonus states.
  *
  * These are computed API/service/UI contract values, not persisted in PostgreSQL.

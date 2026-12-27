@@ -79,6 +79,23 @@ describe('billing context', () => {
     });
   });
 
+  it('enforces the shared sequence bounds on pending heartbeats', async () => {
+    const storage = memoryStorage();
+    const context = await setBillingContext(storage, input);
+
+    await expect(
+      updateBillingContext(storage, {
+        ...context,
+        pendingHeartbeat: { seq: 2_147_483_648, usageSinceLast: 1, measuredAtMs: 1_000 },
+      })
+    ).rejects.toThrow();
+    await updateBillingContext(storage, {
+      ...context,
+      pendingHeartbeat: { seq: 2_147_483_647, usageSinceLast: 1, measuredAtMs: 1_000 },
+    });
+    expect((await getBillingContext(storage))?.pendingHeartbeat?.seq).toBe(2_147_483_647);
+  });
+
   it('enforces the shared stop exit-code bounds on pending stops', async () => {
     const storage = memoryStorage();
     const context = await setBillingContext(storage, input);

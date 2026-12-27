@@ -2,6 +2,9 @@ import {
   AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH,
   AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
   AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
+  AUTO_ROUTING_CLASSIFY_PATH,
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
   AUTO_ROUTING_PRODUCTION_ORIGIN,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -9,6 +12,7 @@ import {
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
+  STS_SCOPE_WORKLOADS,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -42,13 +46,25 @@ export type RouteContract = { scope: string; workloads: readonly string[] };
 
 export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
   /** The web admin pages and the web routing-mode API read the classifier and routing settings. */
-  adminRead: { scope: STS_AUTO_ROUTING_ADMIN_READ.scope, workloads: ['web'] },
+  adminRead: {
+    scope: STS_AUTO_ROUTING_ADMIN_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_READ.scope],
+  },
   /** The same web routes change them. */
-  adminWrite: { scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope, workloads: ['web'] },
+  adminWrite: {
+    scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_WRITE.scope],
+  },
   /** The AI gateway's LLM proxy asks for a routing decision. */
-  decide: { scope: STS_AUTO_ROUTING_DECIDE.scope, workloads: ['ai-gateway'] },
+  decide: {
+    scope: STS_AUTO_ROUTING_DECIDE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_DECIDE.scope],
+  },
   /** The AI gateway asks for a manual request classification; a decide token does not reach it. */
-  classify: { scope: STS_AUTO_ROUTING_CLASSIFY.scope, workloads: ['ai-gateway'] },
+  classify: {
+    scope: STS_AUTO_ROUTING_CLASSIFY.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_CLASSIFY.scope],
+  },
 };
 
 /**
@@ -63,16 +79,26 @@ const RECEIVER_ROUTES = {
 } as const satisfies Record<RouteFamily, InternalRouteContract>;
 
 /** Every route this guard governs, method and path exactly as `src/index.ts` registers them. */
-export const GOVERNED_ROUTES: readonly { method: string; path: string; family: RouteFamily }[] = [
+export const GOVERNED_ROUTES = [
   { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, family: 'adminRead' },
   { method: 'PUT', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, family: 'adminWrite' },
   { method: 'GET', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, family: 'adminRead' },
   { method: 'PUT', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, family: 'adminWrite' },
   { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH, family: 'adminRead' },
-  { method: 'POST', path: '/decide', family: 'decide' },
-  { method: 'POST', path: '/preview', family: 'decide' },
-  { method: 'POST', path: '/classify', family: 'classify' },
-];
+  { method: 'POST', path: AUTO_ROUTING_DECIDE_PATH, family: 'decide' },
+  { method: 'POST', path: AUTO_ROUTING_PREVIEW_PATH, family: 'decide' },
+  { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH, family: 'classify' },
+] as const satisfies readonly { method: string; path: string; family: RouteFamily }[];
+
+/** Stable `METHOD /path` key for each governed route, used to key handlers exhaustively. */
+export type GovernedRouteKey = (typeof GOVERNED_ROUTES)[number] extends infer Route
+  ? Route extends {
+      readonly method: infer Method extends string;
+      readonly path: infer Path extends string;
+    }
+    ? `${Method} ${Path}`
+    : never
+  : never;
 
 /** The family of a request, or null; HEAD reaches the GET handler. */
 export function routeFamily(method: string, path: string): RouteFamily | null {

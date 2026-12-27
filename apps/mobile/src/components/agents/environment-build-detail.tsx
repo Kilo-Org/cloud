@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { randomUUID } from 'expo-crypto';
 import { toast } from 'sonner-native';
@@ -213,7 +214,7 @@ export function EnvironmentBuildDetail({
             {status.published === null ? null : (
               <Text className="text-sm text-muted-foreground">
                 {t('agentChat.environment.snapshotCaptured', {
-                  when: formatDate(new Date(status.published.capturedAt), i18n.language, {
+                  when: formatDate(parseTimestamp(status.published.capturedAt), i18n.language, {
                     dateStyle: 'medium',
                     timeStyle: 'short',
                   }),

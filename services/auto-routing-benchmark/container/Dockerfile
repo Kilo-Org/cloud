@@ -10,9 +10,11 @@ FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27
 ARG KILO_CLI_VERSION=7.8.27
 ARG BENCH_UID=10001
 ARG BENCH_GID=10001
+ARG BENCH_PORT=3000
 ENV KILO_DISABLE_AUTOUPDATE=1 \
   KILO_BENCHMARK_CHILD_UID=${BENCH_UID} \
-  KILO_BENCHMARK_CHILD_GID=${BENCH_GID}
+  KILO_BENCHMARK_CHILD_GID=${BENCH_GID} \
+  PORT=${BENCH_PORT}
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 g++ make \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
@@ -26,5 +28,5 @@ COPY server.mjs ./
 RUN chown root:root /app /app/server.mjs \
   && chmod 0755 /app \
   && chmod 0600 /app/server.mjs
-EXPOSE 3000
+EXPOSE ${BENCH_PORT}
 CMD ["node", "server.mjs"]

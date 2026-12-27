@@ -2338,7 +2338,7 @@ async function writeAuditLog(
   params: {
     owner: SecurityReviewOwner;
     actor?: { id: string; email?: string | null; name?: string | null };
-    action: SecurityAuditLogAction.SyncCompleted;
+    action: typeof SecurityAuditLogAction.SyncCompleted;
     resource_type: string;
     resource_id: string;
     metadata: Record<string, unknown>;

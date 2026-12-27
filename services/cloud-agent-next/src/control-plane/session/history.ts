@@ -1,10 +1,14 @@
-import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
-import { sessionIdSchema, toolDisplayModeSchema } from '@kilocode/session-ingest-contracts';
+import {
+  MESSAGE_ITEM_ID_RANGE,
+  sessionIdSchema,
+  toolDisplayModeSchema,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
-import { isKilocodeRow, type SessionEventQueries } from './event-queries.js';
+import type { SessionEventQueries } from './event-queries.js';
 import { events } from './sqlite-schema.js';
 import {
   projectToolPartForDisplay,
@@ -12,6 +16,7 @@ import {
   type ToolDisplayMode,
 } from '../../shared/tool-display-projection.js';
 import {
+  assertValidMessagePayloads,
   readConversationSource,
   readKilo2MessagesPage,
   type Kilo2MessagesPage,
@@ -204,6 +209,7 @@ export function readSessionMessagesPage(input: {
   const { db, storage, sessionId, rootKiloSessionId, kiloSessionId } = input;
   const ownership = { sessionId, rootKiloSessionId, kiloSessionId };
   const cursor = resolveHistoryCursor(input.cursor, ownership);
+  assertValidMessagePayloads(storage, sessionId);
   const page: V1SessionMessagesPage = {
     kind: 'success',
     source: { version: 'v1' },
@@ -303,21 +309,14 @@ export function readSessionMessagesPage(input: {
     removedParts.set(removal.messageId, parts);
   }
   const beforeTuple = (tuple: { createdAt: number; messageId: string; rowId: number }) =>
-    or(
-      lt(createdAt, tuple.createdAt),
-      and(eq(createdAt, tuple.createdAt), lt(messageId, tuple.messageId)),
-      and(
-        eq(createdAt, tuple.createdAt),
-        eq(messageId, tuple.messageId),
-        lt(events.id, tuple.rowId)
-      )
-    );
+    sql`(${createdAt}, ${messageId}, ${events.id}) < (${tuple.createdAt}, ${tuple.messageId}, ${tuple.rowId})`;
   const candidateWhere = and(
     eq(events.session_id, sessionId),
-    isKilocodeRow,
-    gte(events.entity_id, 'message/'),
-    lt(events.entity_id, 'message0'),
-    eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'message.updated'),
+    sql`${events.stream_event_type} = 'kilocode'`,
+    sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+    sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
+    sql`json_valid(${events.payload})`,
+    sql`json_extract(${events.payload}, '$.event') = 'message.updated'`,
     eq(sql<string>`json_extract(${events.payload}, '$.properties.info.sessionID')`, kiloSessionId)
   );
   const candidateQuery = (

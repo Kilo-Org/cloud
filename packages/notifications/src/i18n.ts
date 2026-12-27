@@ -1,5 +1,3 @@
-import i18next from 'i18next';
-
 import af from './locales/af.json';
 import am from './locales/am.json';
 import ar from './locales/ar.json';
@@ -90,7 +88,7 @@ import zu from './locales/zu.json';
 
 /**
  * The push locale registry: one entry per catalog file, keyed by the locale tag
- * a stored device token carries. `resources` below and `resolvePushLocale` read
+ * a stored device token carries. Catalog lookup and `resolvePushLocale` read
  * this one map, so a catalog is registered for translation exactly when it can
  * be resolved, and a supported tag always has its messages behind it. Three
  * tags carry a hyphen that an import name cannot, so those keep an explicit
@@ -193,20 +191,6 @@ const pushCatalogs = {
   zu,
 };
 
-const resources = Object.fromEntries(
-  Object.entries(pushCatalogs).map(([locale, translation]) => [locale, { translation }])
-);
-
-const i18n = i18next.createInstance();
-void i18n.init({
-  resources,
-  lng: 'en',
-  fallbackLng: 'en',
-  interpolation: { escapeValue: false },
-  initAsync: false,
-  returnNull: false,
-});
-
 /** The locale tags a push catalog is registered under: every tag the resolver can return. */
 export type PushLocale = keyof typeof pushCatalogs;
 
@@ -217,6 +201,30 @@ function isPushLocale(locale: string): locale is PushLocale {
 export function resolvePushLocale(locale: string | null | undefined): PushLocale {
   if (locale != null && isPushLocale(locale)) return locale;
   return 'en';
+}
+
+function lookupCatalogEntry(catalog: unknown, key: string): string | undefined {
+  let entry: unknown = catalog;
+  for (const segment of key.split('.')) {
+    if (entry === null || typeof entry !== 'object' || !Object.hasOwn(entry, segment)) {
+      return undefined;
+    }
+    entry = (entry as Record<string, unknown>)[segment];
+  }
+  return typeof entry === 'string' ? entry : undefined;
+}
+
+function interpolatePushTemplate(
+  template: string,
+  params: Record<string, string> | undefined
+): string {
+  if (params === undefined) return template;
+  return template.replace(/\{\{(\s*[^{}\s]+\s*)\}\}/g, (match, rawName: string) => {
+    const name = rawName.trim();
+    if (!Object.hasOwn(params, name)) return match;
+    const value = params[name];
+    return typeof value === 'string' ? value : match;
+  });
 }
 
 /**
@@ -230,5 +238,9 @@ export function translatePush(
   fallback: string
 ): string {
   const lng = resolvePushLocale(locale);
-  return i18n.t(key, { ...params, lng, defaultValue: fallback });
+  const template =
+    lookupCatalogEntry(pushCatalogs[lng], key) ??
+    (lng === 'en' ? undefined : lookupCatalogEntry(pushCatalogs.en, key));
+  if (template === undefined) return fallback;
+  return interpolatePushTemplate(template, params);
 }

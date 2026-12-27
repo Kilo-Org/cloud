@@ -1,4 +1,5 @@
 import {
+  ALIAS_MODEL_PREFIX,
   BenchmarkCatalogVariantsSchema,
   getBenchmarkEffortVariants,
   getReasoningVariantKeys,
@@ -135,7 +136,8 @@ export function catalogSupportsBenchmarkPair(
   pair: { model: string; variant: string | null }
 ): boolean {
   const model = catalog.data.find(model => model.id === pair.model);
-  if (!model || model.id.startsWith('~') || !catalogModelIsBenchmarkEligible(model)) return false;
+  if (!model || model.id.startsWith(ALIAS_MODEL_PREFIX)) return false;
+  if (!catalogModelIsBenchmarkEligible(model)) return false;
   const variants = getReasoningVariantKeys(model.opencode?.variants);
   return variants.length > 0 ? variants.includes(pair.variant ?? '') : pair.variant === null;
 }
@@ -149,7 +151,7 @@ export function benchmarkPairUnavailability(
   pair: { model: string; variant: string | null }
 ): ProfileFailure | null {
   const model = catalog.data.find(model => model.id === pair.model);
-  if (!model || model.id.startsWith('~')) {
+  if (!model || model.id.startsWith(ALIAS_MODEL_PREFIX)) {
     return { failureClass: 'catalog_absent', reason: CATALOG_PAIR_UNAVAILABLE_REASON };
   }
   if (!catalogModelSupportsTools(model)) {
@@ -203,24 +205,23 @@ export function catalogModelVariants(
   return { model: model.id, variants: getBenchmarkEffortVariants(model) };
 }
 
+/** Convert a catalog model's pricing into the candidate pricing contract, or null when unpriced. */
+export function catalogModelCandidatePricing(
+  model: Pick<CatalogModel, 'pricing'>
+): CandidatePricing | null {
+  const pricing = model.pricing;
+  if (pricing?.prompt == null || pricing.completion == null) return null;
+  return {
+    promptUsdPerToken: pricing.prompt,
+    completionUsdPerToken: pricing.completion,
+    cacheReadUsdPerToken: pricing.input_cache_read ?? null,
+  };
+}
+
 export function catalogCandidatePrices(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>
 ): ReadonlyMap<string, CandidatePricing | null> {
-  return new Map(
-    catalog.data.map(model => {
-      const pricing = model.pricing;
-      return [
-        model.id,
-        pricing?.prompt != null && pricing.completion != null
-          ? {
-              promptUsdPerToken: pricing.prompt,
-              completionUsdPerToken: pricing.completion,
-              cacheReadUsdPerToken: pricing.input_cache_read ?? null,
-            }
-          : null,
-      ];
-    })
-  );
+  return new Map(catalog.data.map(model => [model.id, catalogModelCandidatePricing(model)]));
 }
 
 /**
@@ -236,8 +237,8 @@ export function catalogUsageCostUsd(
     outputTokens: number | null;
   }
 ): number | null {
-  const pricing = model.pricing;
-  if (pricing?.prompt == null || pricing.completion == null) return null;
+  const pricing = catalogModelCandidatePricing(model);
+  if (!pricing) return null;
   if (usage.inputTokens == null && usage.outputTokens == null) return null;
   const input = usage.inputTokens ?? 0;
   const cachedInput = usage.cachedInputTokens ?? 0;
@@ -247,9 +248,9 @@ export function catalogUsageCostUsd(
   }
   const cached = Math.min(cachedInput, input);
   const costUsd =
-    (input - cached) * pricing.prompt +
-    cached * (pricing.input_cache_read ?? pricing.prompt) +
-    output * pricing.completion;
+    (input - cached) * pricing.promptUsdPerToken +
+    cached * (pricing.cacheReadUsdPerToken ?? pricing.promptUsdPerToken) +
+    output * pricing.completionUsdPerToken;
   return Number.isFinite(costUsd) && costUsd >= 0 ? costUsd : null;
 }
 

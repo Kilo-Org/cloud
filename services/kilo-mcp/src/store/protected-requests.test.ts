@@ -39,9 +39,11 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   let db: DatabaseSync;
   let store: InstanceType<typeof KiloMcpOAuthStore>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     db = new DatabaseSync(':memory:');
-    store = new KiloMcpOAuthStore(createFakeDoState(db) as never, {} as never);
+    const state = createFakeDoState(db);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
   });
 
   afterEach(() => {

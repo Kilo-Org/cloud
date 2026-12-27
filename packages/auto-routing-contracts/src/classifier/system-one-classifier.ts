@@ -7,6 +7,11 @@ import {
   type NormalizedClassifierInput,
   type RegionalClassifiers,
 } from '../index';
+import {
+  classifierPromptPrefix,
+  SYSTEM_PROMPT_PREFIX_MAX_LENGTH,
+  USER_PROMPT_PREFIX_MAX_LENGTH,
+} from './prompt-prefix';
 import { classifierTaxonomy } from './taxonomy';
 
 // OpenRouter serves System One models (TypeSafe Jev, Cloudflare Clef) at
@@ -17,11 +22,26 @@ export const OPENROUTER_SYSTEM_ONE_URL = 'https://openrouter.ai/api/v1/systemone
 
 export const VERCEL_SYSTEM_ONE_URL = 'https://ai-gateway.vercel.sh/typesafe/v1/systemone';
 
+export const OPENROUTER_HTTP_REFERER = 'https://kilocode.ai';
+export const OPENROUTER_APP_TITLE = 'Kilo Code';
+export const OPENROUTER_ATTRIBUTION_HEADERS = {
+  'HTTP-Referer': OPENROUTER_HTTP_REFERER,
+  'X-Title': OPENROUTER_APP_TITLE,
+} as const;
+
 export type SystemOneClient = {
   apiKey: string;
   // OpenRouter app attribution (HTTP-Referer, X-Title).
   attributionHeaders: Record<string, string>;
 };
+
+export function createSystemOneClient(apiKey: string): SystemOneClient {
+  if (!apiKey) throw new Error('OPENROUTER_API_KEY is not configured');
+  return {
+    apiKey,
+    attributionHeaders: { ...OPENROUTER_ATTRIBUTION_HEADERS },
+  };
+}
 
 export type ClassifierRunResult = {
   cost: number | null;
@@ -58,9 +78,6 @@ export class ClassifierRunError extends Error {
     this.schemaIssueSummary = metadata.schemaIssueSummary ?? [];
   }
 }
-
-const SYSTEM_PROMPT_PREFIX_MAX_LENGTH = 200;
-const USER_PROMPT_PREFIX_MAX_LENGTH = 800;
 
 const CONTEXT = 'The state is a summary of one request that a user sent to a coding agent.';
 const PRECEDENCE =
@@ -157,16 +174,6 @@ const CLASSIFIER_QUESTIONS = {
     criteria: { true: richCriterion(toolsTrue), false: richCriterion(toolsFalse) },
   },
 } as const;
-
-function classifierPromptPrefix(
-  value: string | null | undefined,
-  maxLength: number
-): string | null {
-  if (value == null) return null;
-  const prefix = value.slice(0, maxLength);
-  const finalCodeUnit = prefix.charCodeAt(prefix.length - 1);
-  return finalCodeUnit >= 0xd800 && finalCodeUnit <= 0xdbff ? prefix.slice(0, -1) : prefix;
-}
 
 export function buildClassifierState(input: NormalizedClassifierInput) {
   return {

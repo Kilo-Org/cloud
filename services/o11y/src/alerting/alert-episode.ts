@@ -22,10 +22,12 @@
  * effect. Do not describe this as exactly once.
  */
 
+import { CONSECUTIVE_BELOW_TO_RESOLVE } from '@kilocode/app-shared/observability';
 import { z } from 'zod';
 import { PAGE_COOLDOWN_SECONDS } from './slo-config';
+import { dimensionKeyVariants } from './alert-keys';
 
-export const CONSECUTIVE_BELOW_TO_RESOLVE = 3;
+export { CONSECUTIVE_BELOW_TO_RESOLVE };
 
 export const InactiveEpisodeStateSchema = z.object({
   active: z.literal(false),
@@ -74,13 +76,22 @@ export type EpisodeTransition = {
 
 const INACTIVE: AlertEpisodeState = { active: false, consecutiveBelowCount: 0 };
 
+function alertEpisodeKeyVariants(
+  scope: string,
+  provider: string,
+  model: string,
+  clientName: string
+) {
+  return dimensionKeyVariants(`o11y:episode:${scope}`, provider, model, clientName);
+}
+
 export function alertEpisodeKey(
   scope: string,
   provider: string,
   model: string,
   clientName: string
 ): string {
-  return `o11y:episode:${scope}:${provider}:${model}:${clientName}`;
+  return alertEpisodeKeyVariants(scope, provider, model, clientName).canonical;
 }
 
 export function transitionAlertEpisode(
@@ -143,7 +154,11 @@ export async function readAlertEpisodeState(
   model: string,
   clientName: string
 ): Promise<AlertEpisodeRead> {
-  const raw = await kv.get(alertEpisodeKey(scope, provider, model, clientName));
+  const { canonical, legacy } = alertEpisodeKeyVariants(scope, provider, model, clientName);
+  const raw = await kv.get(canonical);
+  if ((raw === null || raw === undefined) && legacy) {
+    return parseAlertEpisodeRaw(await kv.get(legacy));
+  }
   return parseAlertEpisodeRaw(raw);
 }
 
@@ -157,22 +172,39 @@ export async function readAlertEpisodeStates(
   scope: string,
   dimensions: Iterable<AlertEpisodeDimension>
 ): Promise<Map<string, AlertEpisodeRead>> {
-  const keys: string[] = [];
-  const seen = new Set<string>();
+  const legacyByCanonical = new Map<string, string | null>();
   for (const dimension of dimensions) {
-    const key = alertEpisodeKey(scope, dimension.provider, dimension.model, dimension.clientName);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    keys.push(key);
+    const { canonical, legacy } = alertEpisodeKeyVariants(
+      scope,
+      dimension.provider,
+      dimension.model,
+      dimension.clientName
+    );
+    if (!legacyByCanonical.has(canonical)) legacyByCanonical.set(canonical, legacy);
+  }
+
+  const fetchKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const [canonical, legacy] of legacyByCanonical) {
+    for (const key of legacy ? [canonical, legacy] : [canonical]) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      fetchKeys.push(key);
+    }
+  }
+
+  const rawValues = new Map<string, string | null>();
+  for (let offset = 0; offset < fetchKeys.length; offset += KV_BULK_GET_LIMIT) {
+    const chunk = fetchKeys.slice(offset, offset + KV_BULK_GET_LIMIT);
+    const values = await kv.get(chunk);
+    for (const key of chunk) rawValues.set(key, values.get(key) ?? null);
   }
 
   const reads = new Map<string, AlertEpisodeRead>();
-  for (let offset = 0; offset < keys.length; offset += KV_BULK_GET_LIMIT) {
-    const chunk = keys.slice(offset, offset + KV_BULK_GET_LIMIT);
-    const rawValues = await kv.get(chunk);
-    for (const key of chunk) {
-      reads.set(key, parseAlertEpisodeRaw(rawValues.get(key)));
-    }
+  for (const [canonical, legacy] of legacyByCanonical) {
+    let raw = rawValues.get(canonical) ?? null;
+    if (raw === null && legacy) raw = rawValues.get(legacy) ?? null;
+    reads.set(canonical, parseAlertEpisodeRaw(raw));
   }
   return reads;
 }
@@ -185,12 +217,19 @@ export async function writeAlertEpisodeState(
   clientName: string,
   state: AlertEpisodeState
 ): Promise<void> {
-  const key = alertEpisodeKey(scope, provider, model, clientName);
+  const { canonical, legacy } = alertEpisodeKeyVariants(scope, provider, model, clientName);
+  const serialized = JSON.stringify(state);
   if (!state.active) {
-    // Keep the explicit closed record for the legacy page cooldown so the next
+    // Keep the explicit closed record for the page cooldown so the next
     // crossing is not seeded from an old marker; it expires with that marker.
-    await kv.put(key, JSON.stringify(state), { expirationTtl: PAGE_COOLDOWN_SECONDS });
-    return;
+    await kv.put(canonical, serialized, { expirationTtl: PAGE_COOLDOWN_SECONDS });
+  } else {
+    await kv.put(canonical, serialized);
   }
-  await kv.put(key, JSON.stringify(state));
+  if (legacy) {
+    // Remove the unambiguous pre-migration fallback once canonical state
+    // exists. A legacy active episode has no TTL, so leaving it behind would
+    // resurrect a closed episode after the canonical cooldown record expires.
+    await kv.delete(legacy);
+  }
 }

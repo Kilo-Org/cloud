@@ -61,6 +61,14 @@ function test(name, fn) {
   tests.push({ name, fn });
 }
 
+test('UTS migration calls queue without replacing pending CI receipts', () => {
+  assert.deepEqual(workflow('uts-production-migrations').concurrency, {
+    group: 'uts-production-migrations',
+    'cancel-in-progress': false,
+    queue: 'max',
+  });
+});
+
 test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
   const cwd = fileURLToPath(new URL('../', import.meta.url));
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();

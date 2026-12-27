@@ -202,13 +202,15 @@ describe('callArgsSchema', () => {
 });
 
 describe('submitOtpArgsSchema', () => {
-  it('accepts a request id with a code and nothing else', () => {
+  it('accepts a valid 6-digit code, normalizing allowed whitespace', () => {
     expect(submitOtpArgsSchema.safeParse({ request_id: 'req-1', otp: '123456' }).success).toBe(
       true
     );
-    expect(
-      submitOtpArgsSchema.safeParse({ request_id: 'req-1', otp: '1'.repeat(16) }).success
-    ).toBe(true);
+    for (const otp of [' 123456 ', '123 456']) {
+      const parsed = submitOtpArgsSchema.safeParse({ request_id: 'req-1', otp });
+      expect(parsed.success, otp).toBe(true);
+      expect(parsed.data?.otp).toBe('123456');
+    }
   });
 
   it('rejects a missing, empty or whitespace-only request_id', () => {
@@ -217,12 +219,29 @@ describe('submitOtpArgsSchema', () => {
     expect(submitOtpArgsSchema.safeParse({ otp: '123456' }).success).toBe(false);
   });
 
-  it('rejects a missing, empty or over-long code', () => {
+  it('rejects malformed codes before they reach verification', () => {
     expect(submitOtpArgsSchema.safeParse({ request_id: 'req-1' }).success).toBe(false);
-    expect(submitOtpArgsSchema.safeParse({ request_id: 'req-1', otp: '' }).success).toBe(false);
-    expect(
-      submitOtpArgsSchema.safeParse({ request_id: 'req-1', otp: '1'.repeat(17) }).success
-    ).toBe(false);
+    for (const otp of [
+      '',
+      '   ',
+      '12345',
+      '1234567',
+      'abcdef',
+      '123 4 56',
+      '-123456',
+      '1'.repeat(16),
+      '1'.repeat(17),
+    ]) {
+      const parsed = submitOtpArgsSchema.safeParse({ request_id: 'req-1', otp });
+      expect(parsed.success, otp).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues[0]?.message).toBe('otp must be a 6-digit code');
+        expect(parsed.error.issues[0]?.path).toEqual(['otp']);
+        if (otp.length > 0) {
+          expect(JSON.stringify(parsed.error.issues)).not.toContain(otp);
+        }
+      }
+    }
   });
 
   it('is strict: a submit that carries a path or an input is refused, so the payload cannot change', () => {

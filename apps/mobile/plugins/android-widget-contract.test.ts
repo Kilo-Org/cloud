@@ -21,6 +21,14 @@ const {
 const widgetConfigPath = fileURLToPath(
   new URL('../src/glanceable-android/widget-config.json', import.meta.url)
 );
+const moduleBuildScripts = [
+  '../modules/home-widget-refresh/android/build.gradle',
+  '../modules/active-agents-live-update/android/build.gradle',
+].map(path => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'));
+const nativeLookups = [
+  '../modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt',
+  '../modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/ActiveAgentsDeadlineReceiver.kt',
+].map(path => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8'));
 const sharedContract = JSON.parse(
   readFileSync(fileURLToPath(new URL('./home-widget-contract.json', import.meta.url)), 'utf8')
 ) as { widgetName: string };
@@ -55,6 +63,20 @@ describe('android widget contract', () => {
     expect(widgetProviderXmlName(ANDROID_WIDGET_NAME)).toBe(
       'widgetprovider_activeagentswidget.xml'
     );
+  });
+
+  it('derives the native widget name from widget-config.json in both Android modules', () => {
+    for (const buildScript of moduleBuildScripts) {
+      expect(buildScript).toContain(
+        "new File(projectDir, '../../../src/glanceable-android/widget-config.json')"
+      );
+      expect(buildScript).toContain("buildConfigField 'String', 'ANDROID_WIDGET_NAME'");
+      expect(buildScript).toContain('"\\"${androidWidgetName}\\""');
+    }
+    for (const lookup of nativeLookups) {
+      expect(lookup).toContain('BuildConfig.ANDROID_WIDGET_NAME');
+      expect(lookup).not.toContain('widget.ActiveAgentsWidget');
+    }
   });
 
   it('normalizes mixed-case widget names consistently across helpers', () => {

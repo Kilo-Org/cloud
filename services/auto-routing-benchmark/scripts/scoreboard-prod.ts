@@ -19,7 +19,9 @@ import { DECISION_TIMING_PHASES } from '@kilocode/auto-routing-contracts';
 import {
   estimateClassifiedMetrics,
   estimateShadowMetrics,
+  PRODUCTION_AGGREGATE_COLUMNS,
   productionAggregateQuery,
+  type ProductionAggregateColumn,
   ShadowDecisionGroupSchema,
   shadowOutcomesQuery,
 } from '../src/scoreboard/production';
@@ -301,19 +303,21 @@ async function shadowMetrics(
 async function postgresMetrics(window: Window): Promise<Partial<ProdMetrics>> {
   const csv = await queryPostgres(productionAggregateQuery(window), 'csv');
   const lines = csv.trim().split(/\r?\n/);
-  if (lines.length !== 2 || lines[0] !== 'n,p50,p90,p99,mean_usd,p50_usd,cache_share') {
+  if (lines.length !== 2 || lines[0] !== PRODUCTION_AGGREGATE_COLUMNS.join(',')) {
     throw new CollectionError('invalid psql aggregate output');
   }
-  const values = lines[1].split(',').map(value => (value === '' ? null : Number(value)));
-  const [n, p50, p90, p99, mean, median, cacheShare] = z
+  const parsed = z
     .array(nullableNumber)
-    .length(7)
-    .parse(values);
-  const latency = DistSchema.parse({ n, p50, p90, p99 });
+    .length(PRODUCTION_AGGREGATE_COLUMNS.length)
+    .parse(lines[1].split(',').map(value => (value === '' ? null : Number(value))));
+  const row = Object.fromEntries(
+    PRODUCTION_AGGREGATE_COLUMNS.map((column, index) => [column, parsed[index]])
+  ) as Record<ProductionAggregateColumn, number | null>;
+  const latency = DistSchema.parse({ n: row.n, p50: row.p50, p90: row.p90, p99: row.p99 });
   return {
     modelTtftMs: latency.n ? latency : null,
-    prodPerRequestUsd: { mean, p50: median },
-    prodCacheReadShare: cacheShare,
+    prodPerRequestUsd: { mean: row.mean_usd, p50: row.p50_usd },
+    prodCacheReadShare: row.cache_share,
   };
 }
 

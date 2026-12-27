@@ -1,4 +1,6 @@
 import {
+  SECURITY_ANALYSIS_RESULT_PATH,
+  SECURITY_ANALYSIS_RESULT_RESOURCE_PATH,
   STS_ISSUERS,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
@@ -63,7 +65,7 @@ async function readResult(workload = 'security-auto-analysis', claim = fixture.c
     serviceClaims({ issuer, workload, audience: 'session-ingest', scope })
   );
   return securityAnalysisResultApi.request(
-    '/internal/security-analysis/result',
+    SECURITY_ANALYSIS_RESULT_PATH,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -74,6 +76,11 @@ async function readResult(workload = 'security-auto-analysis', claim = fixture.c
 }
 
 describe('scoped security analysis result read', () => {
+  it('pins the shared security analysis result endpoint paths', () => {
+    expect(SECURITY_ANALYSIS_RESULT_RESOURCE_PATH).toBe('/internal/security-analysis');
+    expect(SECURITY_ANALYSIS_RESULT_PATH).toBe('/internal/security-analysis/result');
+  });
+
   it('rejects other workloads and deterministic restart claims without reading a result', async () => {
     expect((await readResult('web')).status).toBe(403);
     expect(
@@ -96,7 +103,7 @@ describe('scoped security analysis result read', () => {
     const cloudAgentSessionId = `workspace_${'a'.repeat(190)}`;
     expect(cloudAgentSessionId).toHaveLength(200);
     const result = await securityAnalysisResultApi.request(
-      '/internal/security-analysis/result',
+      SECURITY_ANALYSIS_RESULT_PATH,
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -106,6 +113,30 @@ describe('scoped security analysis result read', () => {
     );
     expect(result.status).toBe(200);
     await expect(result.json()).resolves.toEqual({ text: 'Bounded analysis result' });
+  });
+
+  it('rejects a request that violates the shared result request schema before lookup', async () => {
+    const token = await signToken(
+      signer,
+      serviceClaims({
+        issuer,
+        workload: 'security-auto-analysis',
+        audience: 'session-ingest',
+        scope,
+      })
+    );
+    const result = await securityAnalysisResultApi.request(
+      SECURITY_ANALYSIS_RESULT_PATH,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...fixture, kiloSessionId: 'ses_short' }),
+      },
+      { STS_ENVIRONMENT: 'production', HYPERDRIVE: { connectionString: 'fixture' } }
+    );
+    expect(result.status).toBe(400);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(readText).not.toHaveBeenCalled();
   });
 
   it('requires the current private claim and returns only the result text', async () => {

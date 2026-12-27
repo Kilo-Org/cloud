@@ -110,6 +110,43 @@ const mailboxOnly = (email: string) => [
   { provider: 'email', provider_subject: email, verified_email: email },
 ];
 
+function ssoAccount({ withEmail }: { withEmail: boolean }) {
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const domain = `${randomUUID().slice(0, 8)}.company.test`;
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
+  const subject = randomUUID();
+  const email = `member-${subject.slice(0, 8)}@${domain}`;
+  const identities: Snapshot['verified_identities'] = [
+    {
+      provider: 'workos',
+      provider_subject: `workos_${subject}`,
+      linked_at: linkedAt,
+      verified_email: email,
+      workos_connection_id: connection,
+    },
+  ];
+  if (withEmail) identities.push(mailboxIdentity(email));
+  const snapshot: Snapshot = {
+    ...account(subject),
+    primary_email: email,
+    sso_authority: {
+      app_organization_id: org,
+      workos_connection_id: connection,
+      workos_organization_id: externalOrg,
+      role: 'member',
+    },
+    verified_identities: identities,
+  };
+  return { subject, email, snapshot };
+}
+
 const floorOf = (subject: string) => queryFloorOf(owner, subject);
 
 async function resetAudits(subject: string) {
@@ -394,7 +431,7 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
     });
   });
 
-  it('keeps an account already in recovery quarantined, adding its mailbox method without a policy read', async () => {
+  it('keeps an account already in recovery quarantined, adding its mailbox method when the domain allows it', async () => {
     const base = account();
     const { app_user_id: subject, primary_email: email } = base;
     expect(await copy({ ...base, verified_identities: [google(subject, email)] })).toMatchObject({
@@ -407,7 +444,7 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
       [subject]
     );
 
-    expect(await reset(subject, email, 101, { store: appWithoutSso })).toMatchObject({
+    expect(await reset(subject, email, 101)).toMatchObject({
       outcome: 'refused',
       error: 'credential_recovery_required',
     });
@@ -418,7 +455,87 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
       account: quarantined,
     });
     expect(await resetAudits(subject)).toEqual([
-      expect.objectContaining({ mailboxAdded: true, recoveryRequired: true }),
+      expect.objectContaining({ mailboxKept: true, mailboxAdded: true, recoveryRequired: true }),
+    ]);
+  });
+
+  it('retries without writing anything when the policy read fails for an account already in recovery', async () => {
+    const base = account();
+    const { app_user_id: subject, primary_email: email } = base;
+    expect(await copy({ ...base, verified_identities: [google(subject, email)] })).toMatchObject({
+      outcome: 'imported',
+    });
+    await insertBrowserSession(owner, subject);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+    const before = await signIn(subject);
+    const cutoff = await cutoffOf(subject);
+
+    await expect(reset(subject, email, 101, { store: appWithoutSso })).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(await signIn(subject)).toEqual(before);
+    expect(before).toMatchObject({ sessions: 1, account: quarantined });
+    expect(await cutoffOf(subject)).toBe(cutoff);
+    expect(await resetAudits(subject)).toEqual([]);
+    const { rows } = await owner.query(
+      `SELECT 1 FROM uts.subject_operations WHERE target = $1 AND operation = 'credential_reset_sync'`,
+      [subject]
+    );
+    expect(rows).toEqual([]);
+  });
+
+  it('removes the mailbox method from an account already in recovery whose domain requires SSO', async () => {
+    const { subject, email, snapshot } = ssoAccount({ withEmail: true });
+    expect(await copy(snapshot)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+
+    expect(await reset(subject, email, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await resetAudits(subject)).toEqual([
+      expect.objectContaining({ mailboxKept: false, mailboxAdded: false, recoveryRequired: true }),
+    ]);
+  });
+
+  it('never adds a mailbox method for an account already in recovery whose domain requires SSO', async () => {
+    const { subject, email, snapshot } = ssoAccount({ withEmail: false });
+    expect(await copy(snapshot)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+
+    expect(await reset(subject, email, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await resetAudits(subject)).toEqual([
+      expect.objectContaining({ mailboxKept: false, mailboxAdded: false, recoveryRequired: true }),
     ]);
   });
 
@@ -450,39 +567,8 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
     });
   });
 
-  it('quarantines an account whose domain requires SSO, keeping only its mailbox method', async () => {
-    const org = randomUUID();
-    const externalOrg = `org_${randomUUID()}`;
-    const connection = `conn_${randomUUID()}`;
-    const domain = `${randomUUID().slice(0, 8)}.company.test`;
-    authorityFixture.connection(org, {
-      workosConnectionId: connection,
-      workosOrganizationId: externalOrg,
-    });
-    authorityFixture.policy(org, 'required');
-    authorityFixture.domain(org, domain);
-    const subject = randomUUID();
-    const email = `member-${subject.slice(0, 8)}@${domain}`;
-    const snapshot: Snapshot = {
-      ...account(subject),
-      primary_email: email,
-      sso_authority: {
-        app_organization_id: org,
-        workos_connection_id: connection,
-        workos_organization_id: externalOrg,
-        role: 'member',
-      },
-      verified_identities: [
-        {
-          provider: 'workos',
-          provider_subject: `workos_${subject}`,
-          linked_at: linkedAt,
-          verified_email: email,
-          workos_connection_id: connection,
-        },
-        mailboxIdentity(email),
-      ],
-    };
+  it('quarantines an account whose domain requires SSO, removing every sign-in method', async () => {
+    const { subject, email, snapshot } = ssoAccount({ withEmail: true });
     expect(await copy(snapshot)).toMatchObject({ outcome: 'imported' });
     await insertBrowserSession(owner, subject);
 
@@ -491,11 +577,19 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
       error: 'credential_recovery_required',
     });
     expect(await signIn(subject)).toEqual({
-      methods: mailboxOnly(email),
+      methods: [],
       passkeys: 0,
       sessions: 0,
       account: quarantined,
     });
+    expect(await resetAudits(subject)).toEqual([
+      expect.objectContaining({
+        removedMethods: 2,
+        mailboxKept: false,
+        mailboxAdded: false,
+        recoveryRequired: true,
+      }),
+    ]);
   });
 
   it('retries without writing anything when the policy read fails and decides the outcome', async () => {

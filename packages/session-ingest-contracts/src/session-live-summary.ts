@@ -127,6 +127,84 @@ export const sessionLiveSummarySchema = z.object({
 
 export type SessionLiveSummary = z.infer<typeof sessionLiveSummarySchema>;
 
+/** The running value of one session's card summary. */
+export type SessionLiveSummaryState = SessionLiveSummary;
+
+/** The running value before any item arrived: nothing known yet. */
+export const EMPTY_SESSION_LIVE_SUMMARY_STATE: SessionLiveSummaryState = {
+  step: null,
+  plan: null,
+  changes: null,
+  failure: null,
+};
+
+/** Whether the two running values differ in a field the session card draws. */
+export function sessionLiveSummaryChanged(
+  previous: SessionLiveSummary,
+  next: SessionLiveSummary
+): boolean {
+  if (previous.step !== next.step) {
+    const a = previous.step;
+    const b = next.step;
+    if (a === null || b === null || a.verb !== b.verb || a.target !== b.target) return true;
+  }
+  if (previous.plan !== next.plan) {
+    const a = previous.plan;
+    const b = next.plan;
+    if (
+      a === null ||
+      b === null ||
+      a.done !== b.done ||
+      a.total !== b.total ||
+      a.current !== b.current
+    ) {
+      return true;
+    }
+  }
+  if (previous.changes !== next.changes) {
+    const a = previous.changes;
+    const b = next.changes;
+    if (
+      a === null ||
+      b === null ||
+      a.files !== b.files ||
+      a.added !== b.added ||
+      a.removed !== b.removed
+    ) {
+      return true;
+    }
+  }
+  if (previous.failure !== next.failure) {
+    const a = previous.failure;
+    const b = next.failure;
+    if (a === null || b === null || a.kind !== b.kind) return true;
+  }
+  return false;
+}
+
+/** Statuses that mean a turn is active; a busy status clears the prior turn's failure. */
+export function isBusySessionLiveStatus(status: string | null): boolean {
+  return status === 'busy' || status === 'working' || status === 'running';
+}
+
+/** Statuses that end a turn; settling hides the live step and plan. */
+export function isSettledSessionLiveStatus(status: string | null): boolean {
+  return status === 'idle' || status === 'failed';
+}
+
+/**
+ * Apply the status transition after a batch. A busy status clears the
+ * finished-turn failure; a settled status clears the live step and plan.
+ */
+export function applySessionLiveSummaryStatus(
+  state: SessionLiveSummary,
+  status: string | null
+): SessionLiveSummary {
+  if (isBusySessionLiveStatus(status)) return { ...state, failure: null };
+  if (isSettledSessionLiveStatus(status)) return { ...state, step: null, plan: null };
+  return state;
+}
+
 /**
  * Whether the code point is a layout format control: a code point with no glyph
  * of its own that does not shape adjacent characters either (directional marks

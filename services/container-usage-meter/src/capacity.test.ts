@@ -88,7 +88,8 @@ describe('checkContainerCapacity', () => {
     expect(state.sql).toMatch(/\bor\b/i);
     expect(state.sql).toContain('coalesce(');
     expect(state.sql).toContain("->>'origin'");
-    expect(state.sql).toContain("<> 'code-review'");
+    expect(state.sql).toMatch(/<> \$\d+/);
+    expect(state.sql).not.toContain("<> 'code-review'");
     const expectedLiveWindowSeconds = Math.min(
       2 * DEFAULT_BILLING_HEARTBEAT_SECONDS + 60,
       DEFAULT_STALE_INTERVAL_GRACE_SECONDS
@@ -107,6 +108,8 @@ describe('checkContainerCapacity', () => {
         'cloud-agent-next-%',
         '%code-review%',
         'crv-%',
+        'code-review',
+        'code-review',
         'instance-1',
         'instance-1',
         'instance-1',

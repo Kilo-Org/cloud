@@ -8,9 +8,15 @@ import {
 import { sql, type SQL } from 'drizzle-orm';
 import { stripVTControlCharacters } from 'node:util';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
+import { PROVIDER_UNAVAILABLE_DIAGNOSTIC, THROTTLE_DIAGNOSTIC } from './kilo-events';
+
+/** Stored marker for a Gateway configuration stop; not a wire failure class. */
+export const GATEWAY_MISCONFIGURED_FAILURE_CLASS = 'server_misconfigured' as const;
 
 export type ProfileFailure = { failureClass: BenchmarkProfileFailureClass; reason: string };
-export type BenchmarkLaneFailureClass = BenchmarkProfileFailureClass | 'server_misconfigured';
+export type BenchmarkLaneFailureClass =
+  | BenchmarkProfileFailureClass
+  | typeof GATEWAY_MISCONFIGURED_FAILURE_CLASS;
 
 type FailureTier = 'terminal' | 'model' | 'infrastructure';
 
@@ -168,6 +174,37 @@ export function profileFailureAssignments(
   };
 }
 
+/**
+ * Column assignments for a Gateway configuration stop. The stored class stays the
+ * internal marker while the wire parser maps it to `unknown`; reason truncation,
+ * timestamps, status, counters and the one-hour retry window derive from
+ * {@link profileFailureAssignments}. Without a streak the existing counters and
+ * `first_failed_at` are left untouched (a zero-progress stop is not an attempt).
+ */
+export function gatewayMisconfiguredProfileFailureAssignments(
+  failure: ProfileFailure,
+  nowIso: string,
+  streak?: number | SQL
+) {
+  const canonical = profileFailureAssignments(
+    { failureClass: 'unknown', reason: failure.reason },
+    nowIso,
+    streak ?? 0
+  );
+  const shared = {
+    failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+    failure_reason: canonical.failure_reason,
+    updated_at: canonical.updated_at,
+    completed_at: canonical.completed_at,
+    status: canonical.status,
+    retry_after: canonical.retry_after,
+  };
+  if (streak === undefined) {
+    return shared;
+  }
+  return { ...canonical, failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS };
+}
+
 /** Column assignments that clear failure history: a ready measurement or an admin re-admit. */
 export const profileFailureResetAssignments = {
   failure_reason: null,
@@ -312,7 +349,7 @@ export function parseProfileState(row: ProfileStateRow): ProfileState {
       ? {
           failureClass: parseFailureClass(row.failure_class),
           attempts:
-            row.status === 'failed' && row.failure_class === 'server_misconfigured'
+            row.status === 'failed' && row.failure_class === GATEWAY_MISCONFIGURED_FAILURE_CLASS
               ? row.failure_attempts
               : Math.max(row.failure_attempts, 1),
           firstFailedAt: row.first_failed_at ?? lastFailedAt,
@@ -379,12 +416,12 @@ export function wireProfileFailure(state: ProfileState): BenchmarkProfileFailure
 export const UNSUPPORTED_REJECTION_SHARE = 0.95;
 
 /**
- * Errors that are valid measurements or transient conditions, never a capability
- * rejection: content filters, throttles, provider 5xx, empty output, timeouts, dropped
- * connections. Matched against the raw error, before numbers are normalized away.
+ * Profile-specific errors that are valid measurements or transient conditions, never a
+ * capability rejection: content filters, empty output, timeouts, dropped connections.
+ * Throttles and provider outages come from the canonical predicates in kilo-events.ts.
+ * Matched against the raw error, before numbers are normalized away.
  */
-const NOT_A_REJECTION =
-  /content filter|too many requests|rate.?limit|throttl|\b429\b|\b(?:HTTP|status|code)\s*:?\s*5\d\d\b|internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|no output|time ?out|timed out|connection lost|try again|overloaded/i;
+const NOT_A_REJECTION = /content filter|no output|time ?out|timed out|connection lost|try again/i;
 
 /**
  * An entry whose cases nearly all failed with the same provider rejection (tool use
@@ -399,7 +436,13 @@ export function unsupportedRejection(
   for (const row of rows) {
     if (row.timed_out !== 0 || row.error === null) continue;
     const raw = stripVTControlCharacters(row.error);
-    if (NOT_A_REJECTION.test(raw)) continue;
+    if (
+      THROTTLE_DIAGNOSTIC.test(raw) ||
+      PROVIDER_UNAVAILABLE_DIAGNOSTIC.test(raw) ||
+      NOT_A_REJECTION.test(raw)
+    ) {
+      continue;
+    }
     const key = raw
       .replace(/\d+/g, '#')
       .replace(/\s+/g, ' ')

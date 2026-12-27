@@ -26,7 +26,7 @@ import { formatDate, formatPercent } from '@/lib/format';
 import { thinkingEffortLabel } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { cn } from '@/lib/utils';
+import { cn, parseTimestamp } from '@/lib/utils';
 
 import { backendLabel, modelCostLabel, ModelsSection, ToolsSection } from './chat-details-sections';
 import {
@@ -290,14 +290,14 @@ function ChatDetailsSheetBody({
           {record.createdAt === null ? null : (
             <Row label={t('codeReviewer.reviewDetail.created')}>
               <Text className="text-base font-medium text-foreground">
-                {formatDate(new Date(record.createdAt), i18n.language, DATE_TIME)}
+                {formatDate(parseTimestamp(record.createdAt), i18n.language, DATE_TIME)}
               </Text>
             </Row>
           )}
           {record.updatedAt === null ? null : (
             <Row label={t('common.updated')}>
               <Text className="text-base font-medium text-foreground">
-                {formatDate(new Date(record.updatedAt), i18n.language, DATE_TIME)}
+                {formatDate(parseTimestamp(record.updatedAt), i18n.language, DATE_TIME)}
               </Text>
             </Row>
           )}

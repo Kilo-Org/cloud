@@ -2,6 +2,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-utils';
 import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { and, eq } from 'drizzle-orm';
 import type { Env } from '../env';
@@ -134,7 +135,7 @@ async function readLegacySessionTranscript(
  */
 export async function getSessionExportForDataExport(
   env: Env,
-  input: { sessionId: string; kiloUserId: string; organizationId?: string },
+  input: UserDataExportSessionTranscriptRequest,
   ctx?: SecretsExecutionContext,
   signal?: AbortSignal
 ): Promise<DataExportSessionResult> {

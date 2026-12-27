@@ -2033,6 +2033,44 @@
     ],
     "searchBlob": "agentProfiles.get Fetch a single agent profile's full details by ID, scoped to the current user or an organization. agentprofiles get profileid organizationid profileId organizationId"
   },
+  "agentProfiles.instruction": {
+    "path": "agentProfiles.instruction",
+    "kind": "query",
+    "summary": "Returns one instruction (rules) file with its full content by instruction ID, including its name and enabled flag, scoped to the current user or an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "instructionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "profileId",
+        "instructionId"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "instruction",
+      "profileid",
+      "organizationid",
+      "instructionid"
+    ],
+    "searchBlob": "agentProfiles.instruction Returns one instruction (rules) file with its full content by instruction ID, including its name and enabled flag, scoped to the current user or an organization. agentprofiles instruction profileid organizationid instructionid profileId organizationId instructionId"
+  },
   "agentProfiles.instructions": {
     "path": "agentProfiles.instructions",
     "kind": "query",
@@ -2063,6 +2101,37 @@
       "organizationid"
     ],
     "searchBlob": "agentProfiles.instructions Returns the profile's instruction (rules) files: name, content, and enabled flag, ordered by name, optionally scoped to an organization. agentprofiles instructions profileid organizationid profileId organizationId"
+  },
+  "agentProfiles.instructionsMetadata": {
+    "path": "agentProfiles.instructionsMetadata",
+    "kind": "query",
+    "summary": "Lists an agent profile's instruction (rules) files by name with only metadata (ID, name, enabled flag, and timestamps), never file contents, optionally scoped to an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "profileId"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "instructionsmetadata",
+      "profileid",
+      "organizationid"
+    ],
+    "searchBlob": "agentProfiles.instructionsMetadata Lists an agent profile's instruction (rules) files by name with only metadata (ID, name, enabled flag, and timestamps), never file contents, optionally scoped to an organization. agentprofiles instructionsmetadata profileid organizationid profileId organizationId"
   },
   "agentProfiles.kiloCommands": {
     "path": "agentProfiles.kiloCommands",
@@ -49624,6 +49693,462 @@
     ],
     "searchBlob": "securityAuditLog.list Search and paginate security audit log entries, filtering by action type, actor email, resource type or ID, free-text metadata search, and a time range or cursor window. securityauditlog list before after action actoremail resourcetype resourceid fuzzysearch starttime endtime before after action actorEmail resourceType resourceId fuzzySearch startTime endTime"
   },
+  "sessionSync.applyBatch": {
+    "path": "sessionSync.applyBatch",
+    "kind": "mutation",
+    "summary": "Apply an atomic batch of session entity changes at a committed position and return the durable receipt.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionID": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "batch": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "sourceID": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "batchID": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "through": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "changes": {
+              "maxItems": 64,
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "op": {
+                        "type": "string",
+                        "const": "put"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "session",
+                          "message",
+                          "message-part",
+                          "inbox",
+                          "instruction-entry",
+                          "instruction-state",
+                          "instruction-blob",
+                          "asset"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "value": {}
+                    },
+                    "required": [
+                      "op",
+                      "kind",
+                      "id",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "op": {
+                        "type": "string",
+                        "const": "put"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "session",
+                          "message",
+                          "message-part",
+                          "inbox",
+                          "instruction-entry",
+                          "instruction-state",
+                          "instruction-blob",
+                          "asset"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "blob": {
+                        "type": "object",
+                        "properties": {
+                          "hash": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 8388608
+                          }
+                        },
+                        "required": [
+                          "hash",
+                          "bytes"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "kind",
+                      "id",
+                      "blob"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "op": {
+                        "type": "string",
+                        "const": "remove"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "message",
+                          "message-part",
+                          "inbox",
+                          "instruction-entry",
+                          "instruction-state",
+                          "instruction-blob",
+                          "asset"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "cause": {
+                        "type": "string",
+                        "enum": [
+                          "revert",
+                          "cancel",
+                          "instruction-removed",
+                          "consumed",
+                          "part-removed"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "kind",
+                      "id",
+                      "cause"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "version",
+            "sourceID",
+            "batchID",
+            "after",
+            "through",
+            "changes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sessionID",
+        "batch"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "applybatch",
+      "sessionid",
+      "organizationid",
+      "batch"
+    ],
+    "searchBlob": "sessionSync.applyBatch Apply an atomic batch of session entity changes at a committed position and return the durable receipt. sessionsync applybatch sessionid organizationid batch sessionID organizationId batch"
+  },
+  "sessionSync.delete": {
+    "path": "sessionSync.delete",
+    "kind": "mutation",
+    "summary": "Delete the cloud copy of a session, tombstoning it so it is not recreated automatically.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionID": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "sessionID"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "delete",
+      "sessionid",
+      "organizationid"
+    ],
+    "searchBlob": "sessionSync.delete Delete the cloud copy of a session, tombstoning it so it is not recreated automatically. sessionsync delete sessionid organizationid sessionID organizationId"
+  },
+  "sessionSync.getEntities": {
+    "path": "sessionSync.getEntities",
+    "kind": "query",
+    "summary": "Read a page of a session's current sync entities, optionally pinned to a revision and resuming from a cursor.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionID": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "sessionID"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "getentities",
+      "sessionid",
+      "organizationid",
+      "cursor",
+      "limit",
+      "revision"
+    ],
+    "searchBlob": "sessionSync.getEntities Read a page of a session's current sync entities, optionally pinned to a revision and resuming from a cursor. sessionsync getentities sessionid organizationid cursor limit revision sessionID organizationId cursor limit revision"
+  },
+  "sessionSync.getState": {
+    "path": "sessionSync.getState",
+    "kind": "query",
+    "summary": "Read a session's sync state, including its producer binding, committed position, revision, usage, status, and whether it is deleted.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionID": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "sessionID"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "getstate",
+      "sessionid",
+      "organizationid"
+    ],
+    "searchBlob": "sessionSync.getState Read a session's sync state, including its producer binding, committed position, revision, usage, status, and whether it is deleted. sessionsync getstate sessionid organizationid sessionID organizationId"
+  },
+  "sessionSync.register": {
+    "path": "sessionSync.register",
+    "kind": "mutation",
+    "summary": "Register a session with its source, binding the cloud copy when it does not already exist.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionID": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "sourceID": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "version",
+            "sourceID"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sessionID",
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "register",
+      "sessionid",
+      "organizationid",
+      "request"
+    ],
+    "searchBlob": "sessionSync.register Register a session with its source, binding the cloud copy when it does not already exist. sessionsync register sessionid organizationid request sessionID organizationId request"
+  },
+  "sessionSync.setStatus": {
+    "path": "sessionSync.setStatus",
+    "kind": "mutation",
+    "summary": "Set a session's status label at an expected status version.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionID": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "format": "starts_with",
+          "pattern": "^ses.*"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "sourceID": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "status": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z][a-z0-9_-]*$"
+            }
+          },
+          "required": [
+            "version",
+            "sourceID",
+            "after",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sessionID",
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "sessionsync",
+      "setstatus",
+      "sessionid",
+      "organizationid",
+      "request"
+    ],
+    "searchBlob": "sessionSync.setStatus Set a session's status label at an expected status version. sessionsync setstatus sessionid organizationid request sessionID organizationId request"
+  },
   "slack.getInstallation": {
     "path": "slack.getInstallation",
     "kind": "query",
@@ -52257,7 +52782,20 @@
       "type": "object",
       "properties": {
         "amountCents": {
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number",
+              "const": 2000
+            },
+            {
+              "type": "number",
+              "const": 5000
+            },
+            {
+              "type": "number",
+              "const": 10000
+            }
+          ]
         }
       }
     },

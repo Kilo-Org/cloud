@@ -1,12 +1,9 @@
 import {
   KILO_WEB_CLIENT_ID,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
-  UTS_ENDPOINTS,
   WidgetGrantRevocationsSchema,
   ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
-  feedReaderSources,
-  resourceOriginOf,
   raceRpcCall,
   utsScopeEntry,
   utsVerifierScopeRegistry,
@@ -16,22 +13,26 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   MAX_AUTHORIZATION_LENGTH,
-  createVerifier,
   failureResponse,
   type BrowserSessionCheckContext,
   type BrowserSessionRecord,
   type RecordCheckResult,
-  type UtsScopeRegistry,
   type UtsTokenRecord,
   type Verifier,
   type WaitUntil,
 } from '@kilocode/verify';
 import {
+  NO_STORE_HEADERS,
   RESOURCE_METADATA_PATH,
   WORKFLOW_CLAIMS,
   bearerChallenge,
+  createUtsOriginResolver,
+  createUtsVerifierCache,
+  metadataUrl as resourceMetadataUrl,
+  runUtsRecordCheck,
   userBearerFamily,
   utsEnvironmentOf,
+  utsMetadataResponse,
   type UserBearerEnv,
   type UtsAccessTokenClaims,
   type UtsFeedBinding,
@@ -57,19 +58,30 @@ export {
 } from '@kilocode/uts-contracts';
 export {
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  exportIdFromUserDataExportObjectKey,
   USER_DATA_EXPORT_ACTIVE_STATUSES,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_TYPE,
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
   USER_DATA_EXPORT_AUDIENCE,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
   USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH,
   USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  USER_DATA_EXPORT_LEASED_STATUSES,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
   USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
   USER_DATA_EXPORT_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   USER_DATA_EXPORT_UTS_ROUTES,
   isActiveUserDataExportStatus,
+  isLeasedUserDataExportStatus,
+  userDataExportObjectKey,
   type UserDataExportActiveStatus,
+  type UserDataExportLeasedStatus,
   type UserDataExportStatus,
   type UserDataExportUtsRouteName,
 } from '@kilocode/uts-contracts';
@@ -251,15 +263,13 @@ function unionPresent<T>(
   return [...new Set([...(first ?? []), ...(second ?? [])])];
 }
 
-const NO_STORE = { 'cache-control': 'no-store' };
-
 /** A refusal without a challenge: the organization refusals and the configuration errors. */
 function refused(status: number, error: string, reason: string): UserBearerDecision {
   return {
     kind: 'refused',
     reason,
     code: error,
-    response: Response.json({ error }, { status, headers: NO_STORE }),
+    response: Response.json({ error }, { status, headers: NO_STORE_HEADERS }),
   };
 }
 
@@ -280,7 +290,7 @@ function challenged(
     code,
     response: Response.json(body, {
       status,
-      headers: { ...NO_STORE, 'www-authenticate': header },
+      headers: { ...NO_STORE_HEADERS, 'www-authenticate': header },
     }),
   };
 }
@@ -304,57 +314,16 @@ export function createUtsUserGate<Route extends string>(
       throw new Error(`route scope ${route.scope} is not a scope of ${config.audience}`);
     }
   }
-  const resolveOrigin =
-    config.resourceOriginOf ??
-    ((environment: UtsEnvironment) => resourceOriginOf(environment, config.audience));
-  /**
-   * The audience's resource origin per environment. The origins are fixed in the contracts table,
-   * so the reverse lookup runs once per environment instead of on every request.
-   */
-  const resourceOrigins = new Map<UtsEnvironment, string | null>();
-  function originOf(environment: UtsEnvironment): string | null {
-    if (!resourceOrigins.has(environment)) {
-      resourceOrigins.set(environment, resolveOrigin(environment));
-    }
-    return resourceOrigins.get(environment) ?? null;
-  }
   const registry = config.scopeRegistry ?? utsScopeEntry;
-  const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(registry);
-  const verifiers = new WeakMap<
-    ReturnType<typeof feedReaderSources>,
-    Map<UtsEnvironment, Verifier<false>>
-  >();
+  const originOf = createUtsOriginResolver(config.audience, config.resourceOriginOf);
+  const cachedVerifier = createUtsVerifierCache({
+    audience: config.audience,
+    scopeRegistry: utsVerifierScopeRegistry(registry),
+  });
 
-  /**
-   * The environment's verifier. The first request of the isolate supplies the feed binding; the
-   * binding is the Worker's own, so every later request would supply the same one.
-   */
-  function verifierFor(configured: UtsConfig): Verifier<false> {
-    const sources = feedReaderSources(configured.feed, configured.feedAuth);
-    let byEnvironment = verifiers.get(sources);
-    if (byEnvironment === undefined) {
-      byEnvironment = new Map();
-      verifiers.set(sources, byEnvironment);
-    }
-    const held = byEnvironment.get(configured.environment);
-    if (held !== undefined) return held;
-    // UTS issuer only and no PAT port: an STS token fails its issuer check and a PAT gets 401.
-    // The library refuses a token whose `env` claim is not this environment.
-    const verifier = createVerifier({
-      audience: config.audience,
-      environment: configured.environment,
-      resourceMetadataUrl: `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`,
-      uts: {
-        issuer: UTS_ENDPOINTS[configured.environment].issuer,
-        // The key-set refresh reads only the key set; the cold-start bootstrap reads all three.
-        jwks: sources.jwks,
-        revocation: sources.feed,
-        bootstrap: sources.bootstrap,
-        scopeRegistry,
-      },
-    });
-    byEnvironment.set(configured.environment, verifier);
-    return verifier;
+  /** The environment's verifier, built once per isolate from the Worker's own feed binding. */
+  function verifierFor(configured: UtsConfig): Verifier<boolean> {
+    return cachedVerifier(configured, configured.environment);
   }
 
   async function verifyUts(
@@ -492,7 +461,9 @@ export function createUtsUserGate<Route extends string>(
    */
   function servedMetadataUrl(env: UserBearerEnv): string | null {
     const configured = utsConfig(env);
-    return 'error' in configured ? null : `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
+    return 'error' in configured
+      ? null
+      : resourceMetadataUrl(configured.resourceOrigin, configured.feed);
   }
 
   return {
@@ -528,44 +499,26 @@ export function createUtsUserGate<Route extends string>(
     },
     async checkTokenRecord(record, env, waitUntil, feed) {
       const configured = utsConfig(env);
-      if ('error' in configured) {
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
-      }
-      return await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
+      return runUtsRecordCheck('error' in configured ? null : configured, waitUntil, configured =>
         verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed })
       );
     },
 
     async checkSession(record, env, ctx) {
       const configured = utsConfig(env);
-      if ('error' in configured) {
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
-      }
-      return await runWithFeedAuthWaitUntil(configured.feedAuth, ctx.waitUntil, () =>
-        verifierFor(configured).checkBrowserSession(record, ctx)
+      return runUtsRecordCheck(
+        'error' in configured ? null : configured,
+        ctx.waitUntil,
+        configured => verifierFor(configured).checkBrowserSession(record, ctx)
       );
     },
 
     metadata(env) {
-      const configured = utsConfig(env);
-      if ('error' in configured) {
-        return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });
-      }
-      return Response.json(
-        {
-          resource: configured.resourceOrigin,
-          authorization_servers: [UTS_ENDPOINTS[configured.environment].issuer],
-          bearer_methods_supported: ['header'],
-          // A runtime-lease scope is minted for its workload, never requested by a client.
-          scopes_supported: [
-            ...new Set(
-              Object.values<UtsUserRoute>(config.routes)
-                .filter(route => route.runtimeActor === undefined)
-                .map(route => route.scope)
-            ),
-          ],
-        },
-        { headers: { 'cache-control': 'public, max-age=300' } }
+      return utsMetadataResponse(env, originOf, () =>
+        // A runtime-lease scope is minted for its workload, never requested by a client.
+        Object.values<UtsUserRoute>(config.routes)
+          .filter(route => route.runtimeActor === undefined)
+          .map(route => route.scope)
       );
     },
   };

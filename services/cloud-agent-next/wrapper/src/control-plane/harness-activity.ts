@@ -1,3 +1,5 @@
+import type { ToolExecutionStatus } from '../../../src/shared/tool-execution-status.js';
+
 /**
  * CLI-neutral evidence of model work. Each harness produces it from its own
  * native messages; turn supervision, the session supervisor, and review
@@ -15,7 +17,7 @@ export type ActivityMessage = {
 export type ActivityTool = {
   callId: string;
   name: string;
-  status: 'pending' | 'running' | 'completed' | 'error';
+  status: ToolExecutionStatus;
   /** The tool waits for the user, for example a question. */
   interactive: boolean;
   /** The session a subagent tool runs in. */

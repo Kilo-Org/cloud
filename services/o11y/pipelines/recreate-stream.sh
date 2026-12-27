@@ -6,18 +6,21 @@
 # the stream (and its pipeline). This script automates the full cycle:
 #   1. Look up current stream/pipeline IDs by name
 #   2. Delete the pipeline, then the stream (via CF API to skip interactive prompts)
-#   3. Create new stream with the schema file
+#   3. Create new stream with the schema generated from src/stream-schemas.ts
 #   4. Create new pipeline with the same SQL
 #   5. Update the stream ID in wrangler.jsonc
 #   6. Deploy the worker
 #
 # Usage:
+#   ./pipelines/recreate-stream.sh <stream-name> <pipeline-name> <sink-name>
 #   ./pipelines/recreate-stream.sh <stream-name> <schema-file> <pipeline-name> <sink-name>
+#
+# The 3-argument form generates the schema JSON from the canonical descriptors in
+# src/stream-schemas.ts. The 4-argument form uses an explicit custom schema file.
 #
 # Example:
 #   ./pipelines/recreate-stream.sh \
 #     o11y_api_metrics_stream \
-#     pipelines/api-metrics-schema.json \
 #     o11y_api_metrics_pipeline \
 #     o11y_api_metrics_sink
 #
@@ -28,18 +31,52 @@
 
 set -euo pipefail
 
-STREAM_NAME="${1:?Usage: $0 <stream-name> <schema-file> <pipeline-name> <sink-name>}"
-SCHEMA_FILE="${2:?Missing schema file path}"
-PIPELINE_NAME="${3:?Missing pipeline name}"
-SINK_NAME="${4:?Missing sink name}"
+if [[ $# -ne 3 && $# -ne 4 ]]; then
+	echo "Usage: $0 <stream-name> <pipeline-name> <sink-name>" >&2
+	echo "       $0 <stream-name> <schema-file> <pipeline-name> <sink-name>" >&2
+	exit 1
+fi
+
+STREAM_NAME="$1"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STREAM_SCHEMAS_TS="${SCRIPT_DIR}/../src/stream-schemas.ts"
+
+if [[ $# -eq 3 ]]; then
+	PIPELINE_NAME="$2"
+	SINK_NAME="$3"
+	SCHEMA_FILE="$(mktemp "${TMPDIR:-/tmp}/o11y-stream-schema.XXXXXX")"
+	trap 'rm -f "$SCHEMA_FILE"' EXIT
+
+	# Generate the schema JSON from the canonical TypeScript descriptor. Node 24 strips
+	# TypeScript types natively, so no build step is needed. Failure here happens before
+	# any Cloudflare resources are touched.
+	if ! STREAM_SCHEMAS_TS="$STREAM_SCHEMAS_TS" STREAM_NAME="$STREAM_NAME" node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const { STREAM_SCHEMAS } = await import(pathToFileURL(process.env.STREAM_SCHEMAS_TS).href);
+const streamName = process.env.STREAM_NAME;
+if (!Object.hasOwn(STREAM_SCHEMAS, streamName)) {
+  console.error(`Error: unknown stream name: ${streamName}`);
+  process.exit(1);
+}
+const schema = STREAM_SCHEMAS[streamName];
+process.stdout.write(`${JSON.stringify(schema)}\n`);
+' > "$SCHEMA_FILE"; then
+		echo "Error: failed to generate schema for stream '${STREAM_NAME}'" >&2
+		exit 1
+	fi
+else
+	SCHEMA_FILE="$2"
+	PIPELINE_NAME="$3"
+	SINK_NAME="$4"
+
+	if [[ ! -f "$SCHEMA_FILE" ]]; then
+		echo "Error: schema file not found: $SCHEMA_FILE" >&2
+		exit 1
+	fi
+fi
 
 ACCOUNT_ID="e115e769bcdd4c3d66af59d3332cb394"
 CF_API="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/pipelines/v1"
-
-if [[ ! -f "$SCHEMA_FILE" ]]; then
-	echo "Error: schema file not found: $SCHEMA_FILE" >&2
-	exit 1
-fi
 
 # Resolve API token: prefer env var, fall back to wrangler's stored OAuth token
 if [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]]; then

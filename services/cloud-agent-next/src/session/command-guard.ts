@@ -236,6 +236,18 @@ const OBFUSCATED_FLAG_PREFIXES = [
   '--$*',
 ] as const;
 
+// Shared split and obfuscated option denials for git read subcommands, covering
+// backslash-escaped, quote-split, and shell-expanded spellings of each option.
+function gitObfuscatedFlagDeniedPatterns(options: readonly string[]): string[] {
+  return [
+    ...embeddedExpansionDenies('git'),
+    ...[' ', '\t'].flatMap(sep => [
+      ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git*${sep}${prefix}`),
+      ...optionSplitPrefixes(options).map(prefix => `git*${sep}${prefix}`),
+    ]),
+  ];
+}
+
 // `rg --pre` executes an arbitrary preprocessor command for every searched file.
 // Ripgrep requires the exact `--pre` / `--pre-glob` spelling (no prefix
 // abbreviation), so `--pretty`, `--prefix`, regex `$` anchors (`rg --pcre2
@@ -623,13 +635,7 @@ const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
   // obfuscated-flag, and split-option denials. The `git` head already denies
   // any command outside these read subcommands, so naming the shared forms
   // once covers each read subcommand without duplicating them per subcommand.
-  ...embeddedExpansionDenies('git'),
-  ...[' ', '\t'].flatMap(sep => [
-    ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git*${sep}${prefix}`),
-    ...optionSplitPrefixes(['--ext-diff', '--output', '--text', '--upload-pack']).map(
-      prefix => `git*${sep}${prefix}`
-    ),
-  ]),
+  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--output', '--text', '--upload-pack']),
   ...['fetch', 'pull'].flatMap(subcommand => [
     `git ${subcommand} *--upl*`,
     `git ${subcommand} *ext::*`,
@@ -797,6 +803,81 @@ const SECURITY_AGENT_ALLOWED_COMMANDS = [
   'git grep',
 ];
 
+// Boolean short options of `git grep` that can precede `-O` in a short-option
+// bundle. The argument-taking short options (`-e`, `-f`, `-m`, and the context
+// forms) consume the rest of the token, so they cannot carry `-O` after them.
+const SECURITY_AGENT_GIT_GREP_BOOLEAN_SHORT_OPTIONS = [
+  'a',
+  'c',
+  'E',
+  'F',
+  'G',
+  'h',
+  'H',
+  'i',
+  'I',
+  'l',
+  'L',
+  'n',
+  'o',
+  'p',
+  'P',
+  'q',
+  'r',
+  's',
+  'u',
+  'v',
+  'w',
+  'W',
+  'x',
+  'z',
+] as const;
+
+// `-O` is the short form of `--open-files-in-pager`, which runs the named pager
+// on matching files. Deny the short form at every `git grep` argument position,
+// plus the bundles and split spellings the matcher can see after normalization.
+// Each pattern keeps the literal boolean flags in front of `-O` so ordinary
+// bundles such as `-in`, `-rn`, `-il`, and `-wc` stay allowed; a wildcard there
+// would match any two-letter bundle and also cross the argument separator.
+const SECURITY_AGENT_GIT_GREP_PAGER_DENIED_PATTERNS = [
+  ...[' ', '\t'].flatMap(sep => [
+    `git grep*${sep}-O*`,
+    ...SECURITY_AGENT_GIT_GREP_BOOLEAN_SHORT_OPTIONS.flatMap(flag => [
+      `git grep*${sep}-${flag}O*`,
+      `git grep*${sep}-${flag}/*`,
+      ...SECURITY_AGENT_GIT_GREP_BOOLEAN_SHORT_OPTIONS.flatMap(second => [
+        `git grep*${sep}-${flag}${second}O*`,
+        `git grep*${sep}-${flag}${second}/*`,
+      ]),
+    ]),
+  ]),
+];
+
+// The read tool refuses `.env` paths. Allowed shell commands name the same
+// files directly, and the matcher normalizes a backslash to a slash, so refuse
+// the plain path at each argument boundary plus every split spelling of the
+// name. A name such as `.envrc` keeps the read-tool outcome, and an escaped
+// leading dot (`.\env`) normalizes to `./env`, which must keep ordinary
+// relative paths like `./environment.ts`, `./env.md`, and `./env/index.ts`
+// allowed, so split spellings match a whole path component rather than a
+// prefix of a longer argument.
+const SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS = (() => {
+  const name = '.env';
+  const patterns = new Set<string>([`*${name}`, `*${name} *`, `*${name}\t*`, `*${name}.*`]);
+  for (let mask = 1; mask < 1 << (name.length - 1); mask += 1) {
+    let spelling = '';
+    for (let index = 0; index < name.length; index += 1) {
+      spelling += name.charAt(index);
+      if (index < name.length - 1 && (mask & (1 << index)) !== 0) spelling += '/';
+    }
+    patterns.add(`*${spelling}`);
+    patterns.add(`*${spelling} *`);
+    patterns.add(`*${spelling}\t*`);
+    if (spelling !== './env') patterns.add(`*${spelling}.*`);
+  }
+  return [...patterns];
+})();
+
 const SECURITY_AGENT_DENIED_COMMAND_PATTERNS = [
   ...RG_PRE_DENIED_PATTERNS,
   'uniq * *',
@@ -807,6 +888,12 @@ const SECURITY_AGENT_DENIED_COMMAND_PATTERNS = [
   'git*--ext-diff*',
   'git*--text*',
   'git*--open-files-in-pager*',
+  // `git grep --op` is the shortest unambiguous prefix of
+  // `--open-files-in-pager` for git grep.
+  'git grep *--op*',
+  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--open-files-in-pager', '--output', '--text']),
+  ...SECURITY_AGENT_GIT_GREP_PAGER_DENIED_PATTERNS,
+  ...SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS,
 ];
 
 const SECURITY_AGENT_SHELL_SYNTAX_DENIES = [
@@ -821,6 +908,8 @@ const SECURITY_AGENT_SHELL_SYNTAX_DENIES = [
   '*\n*',
   "*'*",
   '*"*',
+  '*{*..*}*',
+  '*{*,*}*',
 ];
 
 const SECURITY_REMEDIATION_ALLOWED_COMMANDS = [

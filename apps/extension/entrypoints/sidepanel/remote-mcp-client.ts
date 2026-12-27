@@ -935,27 +935,27 @@ export const connectRemoteMcpServer = async ({
 }): Promise<RemoteMcpServer> => {
   invalidateRemoteMcpSession(server.id);
   const authProvider = makeAuthProvider(server, storageArea, allowInteractiveSignIn);
-  const client = makeClient();
+  let client = makeClient();
 
   /*
    * Connect and list tools, transparently completing an interactive OAuth flow
-   * once if the SDK reports the connection is unauthorized. Only an interactive
-   * connect gets the longer timeout because it blocks on the user; a background
-   * refresh still refreshes tokens but must not pin a worker waiting on a hung
-   * request. The retry uses a fresh transport because the first one is already
-   * started.
+   * once if the SDK reports either initialization or tools/list is unauthorized.
+   * Only an interactive connect gets the longer timeout because it blocks on
+   * the user; a background refresh still refreshes tokens but must not pin a
+   * worker waiting on a hung request. The retry closes the first client and
+   * uses a fresh client and transport because the first transport is already
+   * started (and the first client may already be connected when initialize
+   * succeeded without auth before tools/list challenged with 401).
    */
   const connectAndList = async () => {
+    const initialTimeoutMs =
+      allowInteractiveSignIn && authProvider !== undefined ? AUTH_TIMEOUT_MS : CONNECT_TIMEOUT_MS;
     const transport = makeTransport(server, fetchFn, authProvider);
     try {
       await client.connect(asTransport(transport), {
-        signal: combineSignal(
-          signal,
-          allowInteractiveSignIn && authProvider !== undefined
-            ? AUTH_TIMEOUT_MS
-            : CONNECT_TIMEOUT_MS
-        ),
+        signal: combineSignal(signal, initialTimeoutMs),
       });
+      return await listAllTools(client, combineSignal(signal, initialTimeoutMs));
     } catch (error) {
       if (!(error instanceof UnauthorizedError) || authProvider === undefined) {
         throw error;
@@ -965,11 +965,14 @@ export const connectRemoteMcpServer = async ({
         throw allowInteractiveSignIn ? new Error(AUTH_INCOMPLETE_MESSAGE, { cause: error }) : error;
       }
       await transport.finishAuth(code);
-      await client.connect(asTransport(makeTransport(server, fetchFn, authProvider)), {
-        signal: combineSignal(signal, CONNECT_TIMEOUT_MS),
-      });
+      await closeClientSafely(client);
+      client = makeClient();
+      await client.connect(
+        asTransport(makeTransport(server, fetchFn, withoutInteractiveSignIn(authProvider))),
+        { signal: combineSignal(signal, CONNECT_TIMEOUT_MS) }
+      );
+      return listAllTools(client, combineSignal(signal, CONNECT_TIMEOUT_MS));
     }
-    return listAllTools(client, combineSignal(signal, CONNECT_TIMEOUT_MS));
   };
 
   try {

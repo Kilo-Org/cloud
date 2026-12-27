@@ -524,6 +524,69 @@ describe('remote MCP server connection', () => {
     expect(result.status).toBe('connected');
   });
 
+  it('completes interactive OAuth and retries when tools/list throws UnauthorizedError', async () => {
+    const { UnauthorizedError } = await import('@modelcontextprotocol/sdk/client/auth.js');
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    const storageArea = {
+      getItem: () => ({ servers: [oauthServer] }),
+      setItem: () => {},
+    };
+
+    mocks.connect.mockClear();
+    mocks.finishAuth.mockClear();
+    mocks.listTools.mockClear();
+    mocks.close.mockClear();
+    // Unauthenticated initialize succeeds; tools/list triggers OAuth redirect and throws.
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockImplementationOnce(async () => {
+      await lastTransportCall().opts.authProvider?.redirectToAuthorization(
+        new URL('https://auth.example.com/authorize')
+      );
+      throw new UnauthorizedError('tools/list requires auth');
+    });
+    mocks.finishAuth.mockResolvedValueOnce();
+    mocks.close.mockResolvedValueOnce();
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({
+      tools: [{ description: 'Echo input', inputSchema: { type: 'object' }, name: 'echo' }],
+    });
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: oauthServer,
+      storageArea,
+    });
+
+    expect(mocks.finishAuth).toHaveBeenCalledWith('x');
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(mocks.listTools).toHaveBeenCalledTimes(2);
+    expect(mocks.close).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      cachedTools: [{ description: 'Echo input', inputSchema: { type: 'object' }, name: 'echo' }],
+      status: 'connected',
+    });
+  });
+
+  it('maps tools/list UnauthorizedError to needs_auth when no code is captured', async () => {
+    const { UnauthorizedError } = await import('@modelcontextprotocol/sdk/client/auth.js');
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    mocks.finishAuth.mockClear();
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockRejectedValueOnce(new UnauthorizedError('tools/list needs auth'));
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: oauthServer,
+      storageArea: { getItem: () => ({ servers: [oauthServer] }), setItem: () => {} },
+    });
+
+    expect(mocks.finishAuth).not.toHaveBeenCalled();
+    expect(result.status).toBe('needs_auth');
+    expect(result.lastError).toBe('Sign-in did not complete. Start it again with Connect.');
+  });
+
   it('maps UnauthorizedError to needs_auth when no code is captured', async () => {
     const { UnauthorizedError } = await import('@modelcontextprotocol/sdk/client/auth.js');
     const oauthServer = baseServer({ auth: { type: 'oauth' } });

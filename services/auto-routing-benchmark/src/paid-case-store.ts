@@ -3679,6 +3679,7 @@ function closeRequestStatements(
   const statusBindings: Array<string | number | null> =
     input.status === 'failed' ? [input.reason ?? null, input.retryable ? 1 : 0] : [at];
   const closeId = `close:${input.requestId}`;
+  const terminalSql = canonicalTerminalRequestCaseValuesSql('run', PAID_CASE_UNUSABLE_REASON_SQL);
   return [
     db
       .prepare(
@@ -3769,11 +3770,10 @@ function closeRequestStatements(
           SELECT rc.request_id AS request_id, rc.engine_identity AS engine_identity,
             rc.model AS model, rc.variant AS variant, rc.rep AS rep, rc.case_id AS case_id,
             CASE WHEN run.status IN ('settled', 'failed') THEN
-              CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END
+              ${terminalSql.statusSql}
             END AS derived_status,
             CASE WHEN run.status IN ('settled', 'failed') THEN
-              CASE WHEN run.result_usable = 1 THEN NULL
-                ELSE COALESCE(run.failure_reason, ${PAID_CASE_UNUSABLE_REASON_SQL}) END
+              ${terminalSql.reasonSql}
             END AS derived_reason
           FROM paid_benchmark_request_cases AS rc
           LEFT JOIN benchmark_case_runs AS run ON ${liveRequestCaseRunJoinSql('rc', 'run')}
@@ -3796,13 +3796,11 @@ function closeRequestStatements(
     db
       .prepare(
         `UPDATE paid_benchmark_request_cases AS rc
-        SET status = 'done', reason = NULL, updated_at = ?
+        SET status = ${terminalSql.statusSql}, reason = ${terminalSql.reasonSql},
+          updated_at = ?
         FROM benchmark_case_runs AS run
         WHERE rc.request_id = ? AND rc.status = 'failed'
-          AND run.engine_identity = rc.engine_identity
-          AND run.model = rc.model AND run.variant = rc.variant
-          AND run.rep = rc.rep AND run.case_id = rc.case_id
-          AND (rc.generation IS NULL OR rc.generation <= run.generation)
+          AND ${liveRequestCaseRunJoinSql('rc', 'run')}
           AND run.status IN ('settled', 'failed') AND run.result_usable = 1`
       )
       .bind(at, input.requestId),
@@ -3876,9 +3874,8 @@ export function syncPaidRequestCaseDisplayStatements(
   input: { requestId: string; now?: number }
 ): D1PreparedStatement[] {
   const at = iso(input.now ?? Date.now());
-  const caseKeyJoin = `run.engine_identity = rc.engine_identity
-    AND run.model = rc.model AND run.variant = rc.variant
-    AND run.rep = rc.rep AND run.case_id = rc.case_id`;
+  const caseKeyJoin = liveRequestCaseRunJoinSql('rc', 'run');
+  const terminalSql = canonicalTerminalRequestCaseValuesSql('run', PAID_CASE_UNUSABLE_REASON_SQL);
   const terminal = canonicalRequestCaseDisplayTransitionSql({
     requestCaseAlias: 'rc',
     canonicalGenerationSql: 'run.generation',
@@ -3891,7 +3888,8 @@ export function syncPaidRequestCaseDisplayStatements(
     db
       .prepare(
         `UPDATE paid_benchmark_request_cases AS rc
-        SET status = 'done', reason = NULL, updated_at = ?
+        SET status = ${terminalSql.statusSql}, reason = ${terminalSql.reasonSql},
+          updated_at = ?
         FROM benchmark_case_runs AS run
         WHERE ${caseKeyJoin}
           AND rc.request_id = ? AND run.status IN ('settled', 'failed')

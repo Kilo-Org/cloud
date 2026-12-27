@@ -28,7 +28,17 @@ export async function stopProcessGroup(
       // The group exited between the check and the signal.
     }
   }
-  await Promise.race([leaderExited, delay(termTimeoutMs)]);
+  let termTimer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      leaderExited,
+      new Promise<void>(resolve => {
+        termTimer = setTimeout(resolve, termTimeoutMs);
+      }),
+    ]);
+  } finally {
+    if (termTimer !== undefined) clearTimeout(termTimer);
+  }
   while (processGroupAlive(pid) && Date.now() < deadline) {
     await delay(pollMs);
   }

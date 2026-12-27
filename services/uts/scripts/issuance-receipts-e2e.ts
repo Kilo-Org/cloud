@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,8 @@ import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
-import { stopProcessGroup } from './process-group';
+import { applyCleanupResult, cleanupFailure, portLeftListening } from './issuance-cleanup';
+import { processGroupAlive, stopProcessGroup } from './process-group';
 import { registerStopSignals } from './register-stop-signals';
 
 // Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
@@ -286,6 +288,7 @@ function beginCleanup(): Promise<void> {
   if (cleanupPromise === undefined) {
     cleanupPromise = (async () => {
       const errors: string[] = [];
+      const workerPid = worker?.pid;
       try {
         await stopWorker();
       } catch (error) {
@@ -301,7 +304,16 @@ function beginCleanup(): Promise<void> {
       } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
       }
-      if (errors.length > 0) throw new Error(`fixture cleanup failed: ${errors.join('; ')}`);
+      const leftovers: string[] = [];
+      if (workerPid !== undefined && processGroupAlive(workerPid)) {
+        leftovers.push(`worker process group ${workerPid} is still running`);
+      }
+      for (const port of [Number(base.port), inspector]) {
+        if (await portLeftListening(port)) leftovers.push(`port ${port} is still listening`);
+      }
+      if (existsSync(persist)) leftovers.push(`persist directory ${persist} still exists`);
+      const failure = cleanupFailure(leftovers, errors);
+      if (failure !== undefined) throw failure;
     })();
   }
   return cleanupPromise;
@@ -311,6 +323,7 @@ registerStopSignals(() => {
   cancelled = true;
   return beginCleanup();
 });
+let runError: unknown;
 try {
   await admin.connect();
   const consent = await seed(admin);
@@ -524,12 +537,13 @@ try {
   await refuse(await form('/token', outageExchange, { DPoP: await proof() }), 400, 'invalid_grant');
   await expectReceipts('outage replay emits no receipt', 'authorization_code', []);
 } catch (error) {
-  if (!cancelled) throw error;
-} finally {
-  try {
-    await beginCleanup();
-  } catch (error) {
-    if (!cancelled) console.error(error instanceof Error ? error.message : String(error));
-  }
+  if (!cancelled) runError = error;
 }
+let cleanupError: unknown;
+try {
+  await beginCleanup();
+} catch (error) {
+  cleanupError = error;
+}
+applyCleanupResult({ cancelled, runError, cleanupError });
 if (cancelled) await new Promise(() => {});

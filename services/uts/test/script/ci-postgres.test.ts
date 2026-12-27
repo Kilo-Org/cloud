@@ -70,6 +70,34 @@ type FakePgOptions = {
   adminPassword?: string;
 };
 
+const PG_HBA_FILE_RULES_COLUMNS = new Set([
+  'rule_number',
+  'file_name',
+  'line_number',
+  'type',
+  'database',
+  'user_name',
+  'address',
+  'netmask',
+  'auth_method',
+  'options',
+  'error',
+]);
+
+function assertRealHbaColumns(sql: string): void {
+  const match = /\bselect\s+([\s\S]+?)\s+from\s+pg_hba_file_rules\b/i.exec(sql);
+  if (match === null) return;
+  for (const part of match[1].split(',')) {
+    const column = part.trim().split(/\s+/)[0]?.replaceAll('"', '');
+    if (column === undefined || column === '') continue;
+    if (!PG_HBA_FILE_RULES_COLUMNS.has(column)) {
+      const error = new Error(`column "${column}" does not exist`) as Error & { code?: string };
+      error.code = '42703';
+      throw error;
+    }
+  }
+}
+
 function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions = {}) {
   const {
     versionNum = 170012,
@@ -107,6 +135,7 @@ function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions =
       async query(sql: string) {
         queries.push(sql);
         if (sql.includes('pg_hba_file_rules')) {
+          assertRealHbaColumns(sql);
           return { rows: hba, rowCount: hba.length };
         }
         if (sql.includes('pg_roles') || sql.includes('pg_database')) {
@@ -308,6 +337,33 @@ describe('preflightPrivatePostgres', () => {
       assert.equal(passwords.length, 2);
       assert.equal(passwords[0], good.session.password);
       assert.notEqual(passwords[1], good.session.password);
+    } finally {
+      rmSync(good.root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a preflight query that selects a column outside the real pg_hba_file_rules view', async () => {
+    const good = fakeSession();
+    try {
+      const { connect } = fakePgConnect(good.session);
+      const client = connect({
+        host: '127.0.0.1',
+        port: 55432,
+        user: 'postgres',
+        password: good.session.password,
+        database: 'postgres',
+      });
+      await client.connect();
+      await assert.rejects(
+        client.query(
+          'SELECT rule_number, not_a_real_column FROM pg_hba_file_rules ORDER BY rule_number'
+        ),
+        error => {
+          assert.equal((error as Error & { code?: string }).code, '42703');
+          assert.match((error as Error).message, /column "not_a_real_column" does not exist/);
+          return true;
+        }
+      );
     } finally {
       rmSync(good.root, { recursive: true, force: true });
     }

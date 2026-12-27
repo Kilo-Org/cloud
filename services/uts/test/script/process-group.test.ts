@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { it } from 'vitest';
 import { processGroupAlive, stopProcessGroup } from '../../scripts/process-group';
 
@@ -140,4 +141,36 @@ it('escalates to SIGKILL of the whole group at the deadline', async () => {
   } finally {
     killGroup(pid);
   }
+});
+
+it('lets a child process exit well before the deadline when the leader exits at once', () => {
+  const moduleUrl = pathToFileURL(
+    fileURLToPath(new URL('../../scripts/process-group.ts', import.meta.url).href)
+  ).href;
+  const script = `
+import { spawn } from 'node:child_process';
+import { stopProcessGroup } from ${JSON.stringify(moduleUrl)};
+const leader = spawn('bash', ['-c', 'exit 0'], { detached: true, stdio: 'ignore' });
+await new Promise(resolve => leader.once('exit', resolve));
+const started = Date.now();
+await stopProcessGroup(leader.pid, Promise.resolve(), { termTimeoutMs: 6000, killTimeoutMs: 500 });
+console.log('inner=' + (Date.now() - started));
+`;
+  const started = Date.now();
+  const result = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', script],
+    {
+      cwd: fileURLToPath(new URL('../..', import.meta.url).href),
+      encoding: 'utf8',
+      timeout: 12_000,
+    }
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(result.status, 0, `stdout=${result.stdout} stderr=${result.stderr}`);
+  assert.match(result.stdout, /inner=\d+/);
+  assert.ok(
+    elapsed < 4_000,
+    `the caller process exited after ${elapsed}ms; without clearing the losing timer it waits the full 6000ms deadline; stdout=${JSON.stringify(result.stdout)}`
+  );
 });

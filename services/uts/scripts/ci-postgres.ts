@@ -29,6 +29,8 @@ import { processGroupAlive, stopProcessGroup } from './process-group.ts';
 
 const PACKAGE_FILTER = 'cloudflare-uts';
 const ISSUANCE_SUITE = 'issuance-receipts';
+export const PG_HBA_FILE_RULES_QUERY =
+  'SELECT rule_number, auth_method FROM pg_hba_file_rules ORDER BY rule_number';
 export const SUITES = [
   'identity-store-1',
   'identity-store-2',
@@ -223,7 +225,7 @@ export async function preflightPrivatePostgres(
       if (wrongConnected) throw preflightError('wrong password was accepted by the server');
 
       const hba = await client.query<{ rule_number: number; auth_method: string }>(
-        'SELECT rule_number, auth_method FROM pg_hba_file_rules ORDER BY rule_number'
+        PG_HBA_FILE_RULES_QUERY
       );
       if (hba.rows.length === 0) throw preflightError('pg_hba_file_rules reported no rules');
       for (const rule of hba.rows) {

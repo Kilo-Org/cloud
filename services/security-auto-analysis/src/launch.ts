@@ -2,7 +2,10 @@ import { type Env } from './secrets';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
-import { SecurityFindingTriageSchema } from '@kilocode/db/schema-types';
+import {
+  SecurityFindingTriageSchema,
+  type SecurityAnalysisQueueStatus,
+} from '@kilocode/db/schema-types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -191,9 +194,9 @@ export async function buildSecurityAnalysisCallbackTarget(
 
 export type AnalysisStartTransition = {
   transitioned: boolean;
-  fromState?: 'queued' | 'pending' | 'running' | 'completed' | 'failed' | null;
+  fromState?: SecurityAnalysisQueueStatus | null;
   attemptCount?: number | null;
-  toState: 'running' | 'completed';
+  toState: Exclude<SecurityAnalysisQueueStatus, 'queued' | 'pending' | 'failed'>;
 };
 
 export type StartSecurityAnalysisResult = {

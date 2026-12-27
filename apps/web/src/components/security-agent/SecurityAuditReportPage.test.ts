@@ -109,7 +109,16 @@ describe('audit report date range', () => {
 });
 
 describe('audit report permission errors', () => {
-  function clientError(code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'INTERNAL_SERVER_ERROR') {
+  function clientError(
+    code:
+      | 'UNAUTHORIZED'
+      | 'FORBIDDEN'
+      | 'NOT_FOUND'
+      | 'BAD_REQUEST'
+      | 'METHOD_NOT_SUPPORTED'
+      | 'PAYLOAD_TOO_LARGE'
+      | 'INTERNAL_SERVER_ERROR'
+  ) {
     return TRPCClientError.from({
       error: {
         code: -32000,
@@ -142,6 +151,13 @@ describe('audit report permission errors', () => {
     expect(shouldRetryAuditReportQuery(0, clientError('FORBIDDEN'))).toBe(false);
     expect(shouldRetryAuditReportQuery(0, clientError('INTERNAL_SERVER_ERROR'))).toBe(true);
     expect(shouldRetryAuditReportQuery(3, clientError('INTERNAL_SERVER_ERROR'))).toBe(false);
+  });
+
+  it('never retries canonical non-retryable tRPC error codes', () => {
+    expect(shouldRetryAuditReportQuery(0, clientError('NOT_FOUND'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('BAD_REQUEST'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('METHOD_NOT_SUPPORTED'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('PAYLOAD_TOO_LARGE'))).toBe(false);
   });
 });
 

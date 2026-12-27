@@ -54,7 +54,7 @@ import {
   type SecurityFindingStatus,
   type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
-import { getQueryErrorCode } from '@/lib/trpc/query-error';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -213,7 +213,7 @@ export function isAuditReportPermissionError(error: unknown): boolean {
 }
 
 export function shouldRetryAuditReportQuery(failureCount: number, error: unknown): boolean {
-  return !isAuditReportPermissionError(error) && failureCount < 3;
+  return isRetryableQueryError(error) && failureCount < 3;
 }
 
 export function createAuditReportControlsState({

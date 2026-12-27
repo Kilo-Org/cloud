@@ -74,7 +74,35 @@ const ALLOWANCES = {
   // store, in a window of their own like the secret-CRUD confirmation page's.
   passkey_step_up_page: 60,
 } as const;
-const windows = new Map<string, Window>();
+type AllowanceBucket = keyof typeof ALLOWANCES;
+const windows: Readonly<Record<AllowanceBucket, Map<string, Window>>> = {
+  shared: new Map(),
+  sso: new Map(),
+  sso_idp: new Map(),
+  sso_lookup: new Map(),
+  sso_connection_lookup: new Map(),
+  sso_connection_confirm: new Map(),
+  passkey: new Map(),
+  passkey_autofill: new Map(),
+  signup_ja4_bind: new Map(),
+  signup_create: new Map(),
+  client_metadata: new Map(),
+  client_registration: new Map(),
+  token_revoke: new Map(),
+  token_introspect: new Map(),
+  email_code_entry: new Map(),
+  passkey_sign_in_verify: new Map(),
+  passkey_session_challenge: new Map(),
+  passkey_session_verify: new Map(),
+  native_token: new Map(),
+  secret_crud_lookup: new Map(),
+  signup_card_read: new Map(),
+  token_exchange: new Map(),
+  client_assertion: new Map(),
+  userinfo: new Map(),
+  secret_crud_confirm: new Map(),
+  passkey_step_up_page: new Map(),
+};
 
 export type AnonymousWrite =
   | 'passkey_sign_in_challenge'
@@ -137,7 +165,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_step_up_page: 'passkey_step_up_page',
 };
 
-/** The window key of one writer and allowance; a null address shares the `unknown` bucket. */
+/** The window key of one writer within an allowance; a null address shares the `unknown` bucket. */
 function anonymousWriteWindowKey(address: string | null, action: AnonymousWrite): string {
   const writer =
     (action === 'client_metadata_fetch' || action === 'client_registration') &&
@@ -145,11 +173,12 @@ function anonymousWriteWindowKey(address: string | null, action: AnonymousWrite)
     !address.includes(':')
       ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
       : anonymousWriter(address);
-  return `${WINDOW_OF[action]}:${writer ?? 'unknown'}`;
+  return writer ?? 'unknown';
 }
 
-/** One writer's reserved slot, bound to the exact window object it was charged to. */
+/** One writer's reserved slot, bound to its bucket and the exact window object it was charged to. */
 export type RefusalReservation = {
+  bucket: AllowanceBucket;
   key: string;
   window: Window;
   released: boolean;
@@ -176,13 +205,14 @@ export function reserveRefusal(
   action: RefusalAction,
   now = Date.now()
 ): RefusalAdmission {
+  const bucket = WINDOW_OF[action];
   const retryAfter = anonymousWriteRetryAfter(address, action, now);
   if (retryAfter !== null) return { allowed: false, retryAfterSeconds: retryAfter };
   const key = anonymousWriteWindowKey(address, action);
-  const window = windows.get(key);
+  const window = windows[bucket].get(key);
   // The synchronous charge above just created or incremented this window, so it stands.
   if (window === undefined) throw new Error('refusal window missing after reservation');
-  return { allowed: true, reservation: { key, window, released: false } };
+  return { allowed: true, reservation: { bucket, key, window, released: false } };
 }
 
 /**
@@ -193,9 +223,10 @@ export function reserveRefusal(
 export function releaseRefusal(reservation: RefusalReservation): void {
   if (reservation.released) return;
   reservation.released = true;
-  if (windows.get(reservation.key) !== reservation.window) return;
+  const bucketWindows = windows[reservation.bucket];
+  if (bucketWindows.get(reservation.key) !== reservation.window) return;
   if (reservation.window.count > 0) reservation.window.count -= 1;
-  if (reservation.window.count === 0) windows.delete(reservation.key);
+  if (reservation.window.count === 0) bucketWindows.delete(reservation.key);
 }
 
 /**
@@ -208,8 +239,9 @@ export function anonymousWriteRetryAfter(
   action: AnonymousWrite,
   now = Date.now()
 ): number | null {
+  const bucket = WINDOW_OF[action];
   const key = anonymousWriteWindowKey(address, action);
-  const retryAfter = windowRetryAfter(windows, ALLOWANCES[WINDOW_OF[action]], key, now);
+  const retryAfter = windowRetryAfter(windows[bucket], ALLOWANCES[bucket], key, now);
   if (retryAfter === null) return null;
   console.log(
     JSON.stringify({ event: 'auth_action', action, outcome: 'rate_limited', stored: false })

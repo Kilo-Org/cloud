@@ -1,9 +1,14 @@
 import { describe, expect, it } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
+  type LedgerDatabase,
   HOSTED_DELETE_INTENT,
   MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+  admitOperation,
+  getOperation,
+  isGenerationPinnedSessionDeleteRow,
   OPERATION_STATUS_ADMITTED,
   OPERATION_STATUS_COMPLETED,
   OPERATION_STATUS_FAILED,
@@ -119,6 +124,85 @@ describe('session-delete operation ledger contracts', () => {
     ]);
     expect(parseHostedDeleteBindings(null)).toEqual([]);
     expect(parseHostedDeleteBindings({ hostedBindings: 'not-an-array' })).toEqual([]);
+  });
+
+  it('shares the generation-pinned predicate across intents and read/admission paths', async () => {
+    const now = Date.now();
+    const baseRow = {
+      id: '55555555-5555-4555-8555-555555555555',
+      kilo_user_id: 'user_1',
+      organization_id: null,
+      domain: 'session',
+      operation_key: 'delete:session',
+      intent: MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+      resource_key: null,
+      taxonomy: 'reconcile-first',
+      status: OPERATION_STATUS_ADMITTED,
+      canonical_result: { generation: null },
+      admitted_at: new Date(now - 120_000).toISOString(),
+      lease_expires_at: new Date(now + 60_000).toISOString(),
+      expires_at: new Date(now - 60_000).toISOString(),
+    };
+
+    expect(isGenerationPinnedSessionDeleteRow(baseRow)).toBe(true);
+    expect(
+      isGenerationPinnedSessionDeleteRow({
+        ...baseRow,
+        intent: WORKSPACE_SESSION_DELETE_INTENT,
+        canonical_result: {},
+      })
+    ).toBe(false);
+    expect(
+      isGenerationPinnedSessionDeleteRow({ ...baseRow, organization_id: ORGANIZATION_ID })
+    ).toBe(false);
+
+    const dialect = new PgDialect();
+    let readCondition: SQL | undefined;
+    const readDb = {
+      select: () => ({
+        from: () => ({
+          where: (condition: SQL) => {
+            readCondition = condition;
+            return { limit: async () => [] };
+          },
+        }),
+      }),
+    } as unknown as LedgerDatabase;
+    await getOperation(readDb, {
+      userId: baseRow.kilo_user_id,
+      domain: baseRow.domain,
+      operationKey: baseRow.operation_key,
+    });
+    if (!readCondition) throw new Error('expected getOperation to build a predicate');
+    const readQuery = dialect.sqlToQuery(readCondition);
+    expect(readQuery.params).toContain(WORKSPACE_SESSION_DELETE_INTENT);
+    expect(readQuery.params).toContain(MANAGED_PERSONAL_SESSION_DELETE_INTENT);
+    expect(readQuery.sql).toContain('coalesce(');
+    expect(readQuery.sql).toContain(`'generation'`);
+
+    const admitDb = {
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({ returning: async () => [] }),
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: () => ({ limit: async () => [baseRow] }),
+          }),
+        }),
+      }),
+    } as unknown as LedgerDatabase;
+    const result = await admitOperation(admitDb, {
+      userId: baseRow.kilo_user_id,
+      domain: 'session',
+      intent: baseRow.intent,
+      operationKey: baseRow.operation_key,
+      taxonomy: 'reconcile-first',
+      leaseSeconds: 120,
+    });
+    expect(result.admission).toBe('duplicate_in_flight');
   });
 
   it('parses only valid session-delete progress rows', () => {

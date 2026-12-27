@@ -65,8 +65,6 @@ const config: Config = {
     '<rootDir>/../../packages/web-shared',
     '<rootDir>/../ai-gateway',
     '<rootDir>/../../packages/db/src',
-    '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
-    '<rootDir>/../../dev/seed/lib',
     ...(isDevLocalTestRun ? ['<rootDir>/../../dev/local'] : []),
   ],
   testMatch: [
@@ -75,12 +73,9 @@ const config: Config = {
     '**/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
     '**/src/components/cloud-agent-next/worktree-review-state.test.mts',
     '**/src/components/cloud-agent-next/worktree-review.test.mts',
-    '<rootDir>/../ai-gateway/**/*.test.mjs',
     // The workspace-tests job runs the other packages/db suites without a database.
     '!**/packages/db/src/**',
     '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
-    '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
-    '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
     ...(isDevLocalTestRun ? devLocalJestCompatibleTests : []),
   ],
   testPathIgnorePatterns: [

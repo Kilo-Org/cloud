@@ -348,10 +348,19 @@ describe('PostHogProvider', () => {
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
   });
 
-  it('does not initialize when window.location.pathname is restricted', async () => {
-    await mountProvider('/pricing', undefined, '/admin/users');
+  it('does not initialize or emit events when window.location.pathname is restricted', async () => {
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: 'test-account-opaque-window-route',
+      email: null,
+      name: null,
+    };
+    const entry = await mountProvider('/pricing', undefined, '/admin/users');
 
+    expect(entry.container.textContent).toBe('child');
     expect(mockPostHog.init).not.toHaveBeenCalled();
+    expect(mockPostHog.capture).not.toHaveBeenCalled();
+    expect(mockPostHog.identify).not.toHaveBeenCalled();
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
   });
 

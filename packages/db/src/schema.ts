@@ -13752,6 +13752,18 @@ export const user_notification_history = pgTable(
     // The retention prune reads the expired prefix across every account, so it
     // needs a `created_at`-first index; the user-prefixed ones cannot serve it.
     index('IDX_user_notification_history_created_at').on(table.created_at),
+    // Tie-breaker indexes added concurrently; the prefix-only indexes above
+    // stay in place during the expand rollout so no query loses its index while
+    // these build.
+    index('IDX_user_notification_history_user_created_id')
+      .on(table.user_id, table.created_at, table.id)
+      .concurrently(),
+    index('IDX_user_notification_history_user_category_created_id')
+      .on(table.user_id, table.category, table.created_at, table.id)
+      .concurrently(),
+    index('IDX_user_notification_history_created_at_id')
+      .on(table.created_at, table.id)
+      .concurrently(),
   ]
 );
 

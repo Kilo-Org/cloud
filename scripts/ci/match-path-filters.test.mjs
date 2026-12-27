@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -437,14 +438,104 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   }
 });
 
+function jestConfigArrayBody(text, marker) {
+  const markerIndex = text.indexOf(marker);
+  assert.ok(markerIndex >= 0, `apps/web/jest.config.ts must declare ${marker}`);
+  const open = text.indexOf('[', markerIndex);
+  let depth = 0;
+  let quote = '';
+  for (let index = open; index < text.length; index++) {
+    const char = text[index];
+    if (quote) {
+      if (char === '\\') index++;
+      else if (char === quote) quote = '';
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char;
+      continue;
+    }
+    if (char === '/' && text[index + 1] === '/') {
+      const newline = text.indexOf('\n', index);
+      if (newline < 0) break;
+      index = newline;
+      continue;
+    }
+    if (char === '[') depth++;
+    else if (char === ']') {
+      depth--;
+      if (depth === 0) return text.slice(open + 1, index);
+    }
+  }
+  assert.fail(`apps/web/jest.config.ts ${marker} must close`);
+}
+
+// The dev-local spread entries are selected only when a local Jest run carries a
+// `/dev/local/` argv path (`isDevLocalTestRun`); CI never does. They are the one
+// explicit exception to the outside-apps/web coverage checks below.
+const DEV_LOCAL_ROOT_SPREAD = "...(isDevLocalTestRun ? ['<rootDir>/../../dev/local'] : []),";
+const DEV_LOCAL_TEST_MATCH_SPREAD = '...(isDevLocalTestRun ? devLocalJestCompatibleTests : []),';
+
+function webJestTestMatchEntries() {
+  const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  const body = jestConfigArrayBody(text, 'testMatch: [');
+  const entries = [];
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//')) continue;
+    if (line === DEV_LOCAL_TEST_MATCH_SPREAD) continue;
+    const match = /^'([^']+)',?$/.exec(line);
+    assert.ok(match, `apps/web/jest.config.ts testMatch has an unexpected line: ${line}`);
+    entries.push(match[1]);
+  }
+  assert.ok(entries.length > 0, 'the web Jest testMatch list must not be empty');
+  return entries;
+}
+
+function webJestRoots() {
+  const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  const body = jestConfigArrayBody(text, 'roots: [');
+  const roots = [];
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//')) continue;
+    if (line === DEV_LOCAL_ROOT_SPREAD) continue;
+    const match = /^'([^']+)',?$/.exec(line);
+    assert.ok(match, `apps/web/jest.config.ts roots has an unexpected line: ${line}`);
+    roots.push(match[1]);
+  }
+  assert.ok(roots.length > 0, 'the web Jest roots list must not be empty');
+  return roots;
+}
+
+function outsideWebJestRoots() {
+  return webJestRoots()
+    .map(root => posix.normalize(root.replace('<rootDir>', 'apps/web')))
+    .filter(root => root !== 'apps/web' && !root.startsWith('apps/web/'));
+}
+
+function outsideWebTestMatchEntries() {
+  return webJestTestMatchEntries()
+    .filter(entry => !entry.startsWith('!') && /^(?:<rootDir>|\.\.)\//.test(entry))
+    .map(entry => posix.normalize(entry.replace('<rootDir>', 'apps/web')))
+    .filter(resolved => resolved !== 'apps/web' && !resolved.startsWith('apps/web/'));
+}
+
+function expandBraceGroups(pattern) {
+  const match = /\{([^}]+)\}/.exec(pattern);
+  if (!match) return [pattern];
+  return match[1]
+    .split(',')
+    .flatMap(part =>
+      expandBraceGroups(
+        pattern.slice(0, match.index) + part + pattern.slice(match.index + match[0].length)
+      )
+    );
+}
+
 function webJestDependencyEntries() {
   const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
-  const marker = text.indexOf("'**': [");
-  assert.ok(marker >= 0, 'apps/web/jest.config.ts must declare a ** dependency list');
-  const open = text.indexOf('[', marker);
-  const close = text.indexOf(']', open);
-  assert.ok(close > open, 'apps/web/jest.config.ts ** dependency list must close');
-  const body = text.slice(open + 1, close);
+  const body = jestConfigArrayBody(text, "'**': [");
   const entries = [];
   for (const match of body.matchAll(/'([^'\n]+)'/g)) entries.push(match[1]);
   const leftovers = body
@@ -466,6 +557,91 @@ test('every web Jest dependency input matches the web test gate filter', () => {
     assert.ok(
       filter.some(pattern => matchesFilterPattern(sample, pattern)),
       `web Jest dependency ${entry} must match kilocode_backend`
+    );
+  }
+});
+
+test('every outside-apps/web Jest testMatch entry matches the web test gate filter', () => {
+  const filter = loadFilters().kilocode_backend;
+  const entries = outsideWebTestMatchEntries();
+  assert.ok(entries.length > 0, 'the Jest testMatch list has an outside-apps/web entry to check');
+  for (const entry of entries) {
+    const sample = entry.replace(/\*\*/g, 'a/b').replace(/\*/g, 'a');
+    for (const path of expandBraceGroups(sample)) {
+      assert.ok(
+        filter.some(pattern => matchesFilterPattern(path, pattern)),
+        `outside web Jest testMatch ${entry} must match kilocode_backend`
+      );
+    }
+  }
+});
+
+test('every **/ Jest testMatch pattern is covered for every outside-apps/web root', () => {
+  const filter = loadFilters().kilocode_backend;
+  const roots = outsideWebJestRoots();
+  const patterns = webJestTestMatchEntries().filter(
+    entry => !entry.startsWith('!') && entry.startsWith('**/')
+  );
+  assert.ok(roots.length > 0, 'the Jest roots list has an outside-apps/web root to check');
+  assert.ok(patterns.length > 0, 'the Jest testMatch list has a **/ pattern to check');
+  const tracked = execFileSync('git', ['ls-files', ...roots], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split('\n')
+    .filter(Boolean);
+  const sample = pattern => expandBraceGroups(pattern.replace(/\*\*/g, 'a/b').replace(/\*/g, 'a'));
+  const covered = path => filter.some(pattern => matchesFilterPattern(path, pattern));
+  for (const root of roots) {
+    for (const entry of patterns) {
+      for (const path of sample(`${root}/${entry.slice(3)}`)) {
+        assert.ok(
+          covered(path),
+          `outside web Jest root ${root} with testMatch ${entry} must match kilocode_backend`
+        );
+      }
+      const leading = sample(`${root}/a/${entry.slice(3)}`);
+      const directPattern = `${root}/${entry.slice(3)}`;
+      const trackedForRoot = tracked.filter(
+        file => file.startsWith(`${root}/`) && matchesFilterPattern(file, entry)
+      );
+      for (const file of trackedForRoot) {
+        assert.ok(covered(file), `tracked web Jest test ${file} must match kilocode_backend`);
+      }
+      if (leading.some(path => !covered(path))) {
+        const leadingTracked = trackedForRoot.filter(
+          file => !matchesFilterPattern(file, directPattern)
+        );
+        assert.deepEqual(
+          leadingTracked,
+          [],
+          `leading-directory form for ${root} with ${entry} has tracked test files`
+        );
+      }
+    }
+  }
+});
+
+test('every positive Jest testMatch entry has a checked form', () => {
+  for (const entry of webJestTestMatchEntries()) {
+    if (entry.startsWith('!')) continue;
+    assert.ok(
+      entry.startsWith('**/') || entry.startsWith('<rootDir>/') || entry.startsWith('../'),
+      `unchecked Jest testMatch form: ${entry}`
+    );
+  }
+});
+
+test('a change to the web Jest config alone runs the wiring suites that hold these guards', () => {
+  for (const eventName of ['pull_request', 'merge_group', 'push']) {
+    assert.equal(
+      evaluateFilters({
+        changedFiles: ['apps/web/jest.config.ts'],
+        baseValid: true,
+        eventName,
+      }).wiring,
+      'true',
+      eventName
     );
   }
 });

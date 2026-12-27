@@ -45,6 +45,7 @@ const SUITES = [
   ['test:validate', ['pnpm', 'run', 'test:validate']],
   ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
+  ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
 ];
 
 function parseShard(argv) {

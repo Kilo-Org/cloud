@@ -21,11 +21,35 @@ export const STAFF_STEP_UP_PURPOSES = [
 
 export type StaffStepUpPurpose = (typeof STAFF_STEP_UP_PURPOSES)[number];
 
-const STAFF_STEP_UP_PURPOSE_BY_SCOPE = new Map<string, StaffStepUpPurpose>([
-  ['sts:secret-crud', 'staff:sts:secret-crud.manage'],
-  ['internal-read-proxy:staff.manage', 'staff:internal-read-proxy:staff.manage'],
-  ['uts:keys.revoke-kid', 'staff:uts:keys.revoke-kid'],
-]);
+/** The scope, recovery page label, and step-up prompt each purpose authorizes. */
+export const STAFF_STEP_UP_PURPOSE_METADATA = {
+  'staff:sts:secret-crud.manage': {
+    scope: 'sts:secret-crud',
+    pageLabel: 'admin secrets',
+    prompt: 'Confirm with your passkey to authorize secret changes on the admin secrets page.',
+  },
+  'staff:internal-read-proxy:staff.manage': {
+    scope: 'internal-read-proxy:staff.manage',
+    pageLabel: 'admin read-proxy',
+    prompt:
+      'Confirm with your passkey to authorize internal read-proxy management on the admin read-proxy page.',
+  },
+  'staff:uts:keys.revoke-kid': {
+    scope: 'uts:keys.revoke-kid',
+    pageLabel: 'admin signing-keys',
+    prompt:
+      'Confirm with your passkey to authorize signing-key revocation on the admin signing-keys page.',
+  },
+} as const satisfies Record<
+  StaffStepUpPurpose,
+  { readonly scope: string; readonly pageLabel: string; readonly prompt: string }
+>;
+
+const STAFF_STEP_UP_PURPOSE_BY_SCOPE = new Map<string, StaffStepUpPurpose>(
+  STAFF_STEP_UP_PURPOSES.map(
+    purpose => [STAFF_STEP_UP_PURPOSE_METADATA[purpose].scope, purpose] as const
+  )
+);
 
 const STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH = {
   [ADMIN_SECRETS_PATH]: 'staff:sts:secret-crud.manage',

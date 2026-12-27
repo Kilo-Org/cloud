@@ -31,6 +31,7 @@ export default defineConfig({
               '../../**/wrangler*.toml',
               '../../config/**',
               '../../dev/local/auth/workloads.json',
+              '../../infra/**',
             ],
             'test/db/**/*.test.ts': ['src/**'],
             'test/repo/**/*.test.ts': ['src/**'],

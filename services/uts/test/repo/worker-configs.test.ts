@@ -672,7 +672,10 @@ describe('the UTS configs themselves', () => {
 
   it('keeps infra/cloudflare_hyperdrive.tf aligned with the account and production Hyperdrive IDs', () => {
     const terraform = readFileSync(join(repoRoot, 'infra/cloudflare_hyperdrive.tf'), 'utf8');
-    expect(terraform).toContain(CLOUDFLARE_ACCOUNT_ID);
+    const variables = readFileSync(join(repoRoot, 'infra/variables.tf'), 'utf8');
+    const accountVariable = /variable\s+"cloudflare_account_id"\s*\{([\s\S]*?)\}/.exec(variables);
+    const accountDefault = /default\s*=\s*"([^"]+)"/.exec(accountVariable?.[1] ?? '')?.[1];
+    expect(accountDefault).toBe(CLOUDFLARE_ACCOUNT_ID);
     for (const id of Object.values(IDENTITY_STORE_HYPERDRIVE.production)) {
       expect(terraform).toContain(`id                      = "${id}"`);
     }

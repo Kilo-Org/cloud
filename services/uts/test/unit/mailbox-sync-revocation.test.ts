@@ -184,10 +184,6 @@ function configureRequiredSweep() {
   state.updates.set('runtime_delegations', { rows: [{ id: 'runtime-delegation-1' }] });
   state.executes.push(
     {
-      match: /RETURNING revoked_before::text AS cutoff/i,
-      rows: [{ cutoff: '2026-12-27T00:00:00Z' }],
-    },
-    {
       match: /UPDATE "uts"\."device_codes"/,
       rows: [{ email_match: true }, { email_match: false }],
     },
@@ -306,12 +302,8 @@ describe('mailbox sync revocation sweep', () => {
     expect(runtimeRevocation).toBeDefined();
     expect(JSON.stringify(runtimeRevocation?.params)).toContain('runtime-parent-1');
     expect(JSON.stringify(runtimeRevocation?.params)).toContain('runtime-delegation-1');
-    const subjectRevocation = revocationWrites.find(row => /revoked_before/i.test(row.text));
-    expect(subjectRevocation).toBeDefined();
-    expect(subjectRevocation?.params).toEqual(expect.arrayContaining([SUBJECT, 70]));
-    const accountCutoff = statementsForTable('accounts');
-    expect(accountCutoff).toHaveLength(1);
-    expect(accountCutoff[0]?.params).toContain(SUBJECT);
+    expect(revocationWrites.some(row => /revoked_before/i.test(row.text))).toBe(false);
+    expect(statementsForTable('accounts')).toHaveLength(0);
   });
 
   it('batches workflow grant audit events into one multi-row insert', async () => {
@@ -393,6 +385,17 @@ describe('mailbox sync revocation sweep', () => {
       expect(index, table).toBeLessThan(browserIndex);
       expect(index, table).toBeLessThan(firstFeedIndex);
     }
+    const runtimeParentIndex = state.statements.findIndex(
+      statement =>
+        statement.kind === 'update' && statement.table === 'session_ingest_runtime_parents'
+    );
+    const delegationIndex = state.statements.findIndex(
+      statement => statement.kind === 'delete' && statement.table === 'runtime_delegations'
+    );
+    expect(runtimeParentIndex).toBeGreaterThan(-1);
+    expect(delegationIndex).toBeGreaterThan(runtimeParentIndex);
+    expect(delegationIndex).toBeLessThan(browserIndex);
+    expect(delegationIndex).toBeLessThan(firstFeedIndex);
   });
 
   it('ends sandbox grants after browser-session and other revocation writes', async () => {
@@ -448,28 +451,28 @@ describe('mailbox sync revocation sweep', () => {
       statement => statement.kind === 'execute' && /'runtime_lease'/.test(statement.text)
     );
     const sandboxIndex = indexOfUpdate('sandbox_grants');
-    const subjectCutoffIndex = state.statements.findIndex(
-      statement => statement.kind === 'execute' && /revoked_before/i.test(statement.text)
-    );
-    const accountIndex = indexOfUpdate('accounts');
     const firstFeedIndex = state.statements.findIndex(statement =>
       /INSERT INTO "uts"\."revocations"/i.test(statement.text)
     );
     expect(browserIndex).toBeGreaterThan(-1);
+    expect(runtimeParentIndex).toBeGreaterThan(-1);
+    expect(runtimeParentIndex).toBeLessThan(browserIndex);
+    expect(delegationIndex).toBeGreaterThan(runtimeParentIndex);
+    expect(delegationIndex).toBeLessThan(browserIndex);
     expect(deviceIndex).toBeGreaterThan(browserIndex);
     expect(workflowIndex).toBeGreaterThan(deviceIndex);
     expect(firstFeedIndex).toBeGreaterThan(workflowIndex);
-    expect(runtimeParentIndex).toBeGreaterThan(workflowIndex);
-    expect(delegationIndex).toBeGreaterThan(runtimeParentIndex);
     expect(runtimeFeedIndex).toBeGreaterThan(delegationIndex);
+    expect(runtimeFeedIndex).toBeGreaterThan(firstFeedIndex);
     expect(sandboxIndex).toBeGreaterThan(runtimeFeedIndex);
-    expect(subjectCutoffIndex).toBeGreaterThan(sandboxIndex);
-    expect(accountIndex).toBeGreaterThan(subjectCutoffIndex);
-    expect(accountIndex).toBe(state.statements.length - 1);
+    expect(sandboxIndex).toBe(state.statements.length - 1);
     const sandboxOrder = order.indexOf('update:sandbox_grants');
     expect(sandboxOrder).toBeGreaterThan(-1);
-    expect(order.at(-1)).toBe('update:accounts');
+    expect(order.at(-1)).toBe('update:sandbox_grants');
     expect(order.indexOf('update:session_ingest_runtime_parents')).toBeLessThan(sandboxOrder);
+    expect(order.indexOf('update:session_ingest_runtime_parents')).toBeLessThan(
+      order.indexOf('update:browser_sessions')
+    );
     for (const event of [
       'revokeEmailCredentials',
       'revokePats',
@@ -531,16 +534,9 @@ describe('mailbox sync revocation sweep', () => {
     const sandboxIndex = state.statements.findIndex(
       statement => statement.kind === 'update' && statement.table === 'sandbox_grants'
     );
-    const subjectCutoffIndex = state.statements.findIndex(
-      statement => statement.kind === 'execute' && /revoked_before/i.test(statement.text)
-    );
-    const accountCutoffIndex = state.statements.findIndex(
-      statement => statement.kind === 'update' && statement.table === 'accounts'
-    );
     expect(sandboxIndex).toBeGreaterThan(-1);
-    expect(subjectCutoffIndex).toBeGreaterThan(sandboxIndex);
-    expect(accountCutoffIndex).toBeGreaterThan(subjectCutoffIndex);
-    expect(accountCutoffIndex).toBe(state.statements.length - 1);
+    expect(revocationInserts().some(row => /revoked_before/i.test(row.text))).toBe(false);
+    expect(statementsForTable('accounts')).toHaveLength(0);
     for (const event of ['flagBotKeys', 'revokeCiTrustPolicies', 'revokeThirdPartyConsents']) {
       expect(order.indexOf(event), event).toBeGreaterThan(-1);
       expect(order.indexOf('update:sandbox_grants'), event).toBeGreaterThan(order.indexOf(event));
@@ -614,8 +610,8 @@ describe('mailbox sync revocation sweep', () => {
     expect(statementsForTable('session_ingest_runtime_parents')).toHaveLength(1);
     expect(statementsForTable('runtime_delegations')).toHaveLength(1);
     expect(revocationInserts().some(row => row.text.includes("'runtime_lease'"))).toBe(true);
-    expect(revocationInserts().some(row => /revoked_before/i.test(row.text))).toBe(true);
-    expect(statementsForTable('accounts')).toHaveLength(1);
+    expect(revocationInserts().some(row => /revoked_before/i.test(row.text))).toBe(false);
+    expect(statementsForTable('accounts')).toHaveLength(0);
     const familyMatch = dialect.sqlToQuery(
       mocks.revokeThirdPartyFamilies.mock.calls[0]?.[1] as SQL
     ).sql;
@@ -1091,9 +1087,6 @@ describe('mailbox sync SCIM revocation and email code consumption', () => {
         if (/has_column_privilege/i.test(compiled.sql)) {
           return { rows: [{ allowed: true }], rowCount: 1 } as never;
         }
-        if (/RETURNING revoked_before::text AS cutoff/i.test(compiled.sql)) {
-          return { rows: [{ cutoff: '2026-12-27T00:00:00Z' }], rowCount: 1 } as never;
-        }
         if (/otherPending/.test(compiled.sql)) {
           return {
             rows: [{ otherPending: false, anyPending: false, holder: false, otherMethod: false }],
@@ -1266,14 +1259,25 @@ describe('mailbox sync SCIM revocation and email code consumption', () => {
     expect(runtimeRevocation).toBeDefined();
     expect(JSON.stringify(runtimeRevocation?.params)).toContain('runtime-parent-1');
     expect(JSON.stringify(runtimeRevocation?.params)).toContain('runtime-delegation-1');
-    const subjectRevocation = statements.find(
-      statement => statement.kind === 'execute' && /revoked_before/i.test(statement.text)
-    );
-    expect(subjectRevocation).toBeDefined();
-    expect(subjectRevocation?.params).toEqual(expect.arrayContaining([SUBJECT, 70]));
     expect(
-      statements.some(statement => statement.kind === 'update' && statement.table === 'accounts')
-    ).toBe(true);
+      statements.some(
+        statement => statement.kind === 'execute' && /revoked_before/i.test(statement.text)
+      )
+    ).toBe(false);
+    const runtimeParentIndex = statements.findIndex(
+      statement =>
+        statement.kind === 'update' && statement.table === 'session_ingest_runtime_parents'
+    );
+    const delegationIndex = statements.findIndex(
+      statement => statement.kind === 'delete' && statement.table === 'runtime_delegations'
+    );
+    const firstRevocationIndex = statements.findIndex(
+      statement =>
+        statement.kind === 'execute' && /INSERT INTO "uts"\."revocations"/i.test(statement.text)
+    );
+    expect(runtimeParentIndex).toBeGreaterThan(-1);
+    expect(delegationIndex).toBeGreaterThan(runtimeParentIndex);
+    expect(delegationIndex).toBeLessThan(firstRevocationIndex);
   });
 
   it('revokes without organization SSO exemption on an SSO-required SCIM move', async () => {

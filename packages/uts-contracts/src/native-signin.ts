@@ -1,3 +1,4 @@
+import { EMAIL_VERIFICATION_CODE_PATTERN } from '@kilocode/app-shared/auth';
 import { z } from 'zod';
 import { UTS_MAX_ATTESTATION_CHARS, UtsEmailStartAttestationTypeSchema } from './attestation';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
@@ -165,7 +166,7 @@ const emailOtpToken = z.strictObject({
   ...nativeAuthorization,
   method: z.literal('email_otp'),
   email: z.string().min(3).max(320),
-  code: z.string().regex(/^\d{6}$/u),
+  code: z.string().regex(EMAIL_VERIFICATION_CODE_PATTERN),
 });
 
 const passkeyToken = z.strictObject({

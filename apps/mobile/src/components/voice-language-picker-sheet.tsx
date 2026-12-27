@@ -21,7 +21,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
 import { useSideInsetMarginStyle, useSideInsetStyle } from '@/lib/screen-insets';
 import {
-  reconcileVoiceInputLanguageTag,
+  resolveVoiceInputLanguageSelection,
   voiceInputLanguageDisplayName,
   voiceInputLanguageEnglishName,
   voiceInputLanguageLocalizedName,
@@ -237,12 +237,16 @@ function DeviceVoiceLanguages({
   }
 
   // The stored tag may have been chosen in gateway mode (an app language), so
-  // map it onto the device's locales before checking a row: otherwise no row
-  // is checked while the settings row still names a language.
+  // resolve it through the active-mode resolver before checking a row: the
+  // settings row uses the same resolver, so the two can never drift.
+  const selection = resolveVoiceInputLanguageSelection(chosen, {
+    status: 'ready',
+    tags: languages,
+  });
   return (
     <VoiceLanguageList
       options={options}
-      chosen={reconcileVoiceInputLanguageTag(chosen, languages)}
+      chosen={selection.status === 'language' ? selection.tag : null}
       query={query}
       onSelect={onSelect}
     />
@@ -314,17 +318,22 @@ export function VoiceLanguagePickerSheet() {
   // never runs in gateway mode.
   let content: ReactNode = <SkeletonRows />;
   if (gatewayTranscriptionLoaded && chosenLoaded) {
-    content =
-      engine === 'gateway' ? (
+    if (engine === 'gateway') {
+      const selection = resolveVoiceInputLanguageSelection(chosen, {
+        status: 'ready',
+        tags: SUPPORTED_LANGUAGES,
+      });
+      content = (
         <VoiceLanguageList
           options={gatewayOptions}
-          chosen={reconcileVoiceInputLanguageTag(chosen, SUPPORTED_LANGUAGES)}
+          chosen={selection.status === 'language' ? selection.tag : null}
           query={query}
           onSelect={onSelect}
         />
-      ) : (
-        <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />
       );
+    } else {
+      content = <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />;
+    }
   }
 
   return (

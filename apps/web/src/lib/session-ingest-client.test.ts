@@ -158,6 +158,105 @@ describe('fetchSessionSnapshot', () => {
     await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual(snapshot);
   });
 
+  it('normalizes stored parts missing an id while preserving other fields', async () => {
+    const snapshot = {
+      info: { id: 'ses_abc123' },
+      messages: [
+        {
+          info: { id: 'msg_0', role: 'assistant' },
+          parts: [
+            { type: 'file', filename: 'screenshot.png', extra: 'kept' },
+            { id: 'part_with_id', type: 'text', text: 'world' },
+          ],
+        },
+      ],
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(snapshot),
+    });
+
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual({
+      info: { id: 'ses_abc123' },
+      messages: [
+        {
+          info: { id: 'msg_0', role: 'assistant' },
+          parts: [
+            { id: 'prt_snapshot_0_0', type: 'file', filename: 'screenshot.png', extra: 'kept' },
+            { id: 'part_with_id', type: 'text', text: 'world' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('keeps synthetic part ids unique without rewriting existing ids', async () => {
+    const snapshot = {
+      info: {},
+      messages: [
+        {
+          info: { id: 'msg_0' },
+          parts: [
+            { id: 'prt_snapshot_0_1', type: 'text', text: 'existing' },
+            { type: 'text', text: 'missing' },
+          ],
+        },
+        {
+          info: { id: 'msg_1' },
+          parts: [{ type: 'text', text: 'another missing' }],
+        },
+      ],
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(snapshot),
+    });
+
+    const parsed = await fetchSessionSnapshot('ses_abc123', 'user_123');
+
+    expect(parsed?.messages[0]?.parts.map(part => part.id)).toEqual([
+      'prt_snapshot_0_1',
+      'prt_snapshot_0_1_1',
+    ]);
+    expect(parsed?.messages[1]?.parts.map(part => part.id)).toEqual(['prt_snapshot_1_0']);
+  });
+
+  it('rejects non-string part ids and missing message ids', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          info: {},
+          messages: [
+            {
+              info: { id: 'msg_0' },
+              parts: [{ id: 42, type: 'text', text: 'bad id' }],
+            },
+          ],
+        }),
+    });
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).rejects.toThrow();
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          info: {},
+          messages: [
+            {
+              info: {},
+              parts: [{ type: 'text', text: 'missing message id' }],
+            },
+          ],
+        }),
+    });
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).rejects.toThrow();
+  });
+
   it('reads malformed optional message and part metadata as absent', async () => {
     const snapshot = {
       info: {},
@@ -1345,6 +1444,32 @@ describe('fetchSharedSession', () => {
       return Promise.resolve(fullSharedSessionResponse(messages));
     });
   }
+
+  it('keeps a stored part that omits its id by normalizing it at the snapshot boundary', async () => {
+    const idlessPart = {
+      sessionID: 'ses_test',
+      messageID: 'msg_1',
+      type: 'text',
+      text: 'hello from an id-less part',
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          metadata,
+          snapshot: {
+            info: {},
+            messages: [{ ...transcriptMessage, parts: [idlessPart] }],
+          },
+        }),
+    });
+
+    const shared = await fetchSharedSession('share.jwt.token');
+
+    expect(shared?.messages).toHaveLength(1);
+    expect(shared?.messages[0]?.parts).toEqual([{ ...idlessPart, id: 'prt_snapshot_0_0' }]);
+  });
 
   it('returns the metadata and the renderable transcript from one request', async () => {
     mockFetch.mockResolvedValue({

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PART_ID_PREFIX } from './rpc-contract';
 
 /**
  * Snapshot returned by the session-ingest export endpoint.
@@ -8,6 +9,8 @@ import { z } from 'zod';
  * message/part metadata fields optional where either consumer omitted them.
  * Malformed optional metadata is read as absent instead of rejecting the whole
  * snapshot, so consumers can still drop or ignore unreadable entries one by one.
+ * A part that omits its id receives a deterministic id at this boundary, so
+ * every snapshot consumer still sees a string part id.
  */
 const SessionInfoSchema = z.looseObject({
   id: z.string().optional(),
@@ -21,23 +24,64 @@ const SessionInfoSchema = z.looseObject({
     .optional(),
 });
 
+const SnapshotPartSchema = z.looseObject({
+  id: z.string().optional(),
+  type: z.string().optional().catch(undefined),
+  text: z.string().optional().catch(undefined),
+});
+
+type SnapshotPart = z.infer<typeof SnapshotPartSchema>;
+type IdentifiedSnapshotPart = SnapshotPart & { id: string };
+
+const SnapshotMessageSchema = z.looseObject({
+  info: z.looseObject({
+    id: z.string(),
+    role: z.string().optional().catch(undefined),
+  }),
+  parts: z.array(SnapshotPartSchema),
+});
+
+type SnapshotMessage = z.infer<typeof SnapshotMessageSchema>;
+type IdentifiedSnapshotMessage = SnapshotMessage & { parts: IdentifiedSnapshotPart[] };
+
+function hasPartId(part: SnapshotPart): part is IdentifiedSnapshotPart {
+  return part.id !== undefined;
+}
+
+/**
+ * Stored parts normally carry their own id, but an import from an older or
+ * damaged source can omit it. Snapshot consumers treat every part id as a
+ * string (projection, React keys, share validation), so fill a deterministic
+ * id here instead of handing id-less parts to them. Existing ids are never
+ * rewritten, and synthetic ids never collide with them.
+ */
+function normalizeSnapshotPartIds(messages: SnapshotMessage[]): IdentifiedSnapshotMessage[] {
+  const usedIds = new Set<string>();
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (hasPartId(part)) usedIds.add(part.id);
+    }
+  }
+  return messages.map((message, messageIndex) => ({
+    ...message,
+    parts: message.parts.map((part, partIndex): IdentifiedSnapshotPart => {
+      if (hasPartId(part)) return part;
+      const base = `${PART_ID_PREFIX}_snapshot_${messageIndex}_${partIndex}`;
+      let id = base;
+      let suffix = 1;
+      while (usedIds.has(id)) {
+        id = `${base}_${suffix}`;
+        suffix += 1;
+      }
+      usedIds.add(id);
+      return { ...part, id };
+    }),
+  }));
+}
+
 export const SessionSnapshotSchema = z.object({
   info: SessionInfoSchema,
-  messages: z.array(
-    z.looseObject({
-      info: z.looseObject({
-        id: z.string(),
-        role: z.string().optional().catch(undefined),
-      }),
-      parts: z.array(
-        z.looseObject({
-          id: z.string(),
-          type: z.string().optional().catch(undefined),
-          text: z.string().optional().catch(undefined),
-        })
-      ),
-    })
-  ),
+  messages: z.array(SnapshotMessageSchema).transform(normalizeSnapshotPartIds),
 });
 
 /**

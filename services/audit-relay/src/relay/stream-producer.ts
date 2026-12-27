@@ -16,7 +16,7 @@ import {
   stripAuditDeadLetterSuffix,
   type AuditBatch,
 } from '@kilocode/sts-contracts';
-import { AUDIT_ENVIRONMENTS, type AuditEnvironment } from '../env';
+import type { AuditEnvironment } from '../env';
 import {
   CREDENTIAL_ISSUANCE_SOURCE,
   CREDENTIAL_ISSUANCE_STREAM,
@@ -44,16 +44,24 @@ export { CREDENTIAL_ISSUANCE_QUEUES };
  * A dead-letter queue (`<queue>-dlq`) names the same producer as its queue.
  */
 
+type ProducerKind = keyof typeof AUDIT_QUEUES;
 type Producer = {
-  kind: 'uts' | 'sts' | 'internal-read-proxy';
+  kind: ProducerKind;
   environment: AuditEnvironment;
   deployment: AuditEnvironment;
 };
 
-type ReceiptQueue = { producer: 'web' | 'uts'; deployment: AuditEnvironment };
+type ReceiptQueue = {
+  producer: keyof (typeof CREDENTIAL_ISSUANCE_QUEUES)[AuditEnvironment];
+  deployment: AuditEnvironment;
+};
 const RECEIPT_QUEUES = new Map<string, ReceiptQueue>();
-for (const deployment of AUDIT_ENVIRONMENTS) {
-  for (const producer of ['web', 'uts'] as const) {
+for (const deployment of Object.keys(CREDENTIAL_ISSUANCE_QUEUES) as Array<
+  keyof typeof CREDENTIAL_ISSUANCE_QUEUES
+>) {
+  for (const producer of Object.keys(CREDENTIAL_ISSUANCE_QUEUES[deployment]) as Array<
+    keyof (typeof CREDENTIAL_ISSUANCE_QUEUES)[typeof deployment]
+  >) {
     const queue = CREDENTIAL_ISSUANCE_QUEUES[deployment][producer];
     const identity = { producer, deployment };
     RECEIPT_QUEUES.set(queue, identity);
@@ -113,34 +121,20 @@ export function isInternalReadProxyDelivery(queue: string, batch: unknown): bool
   );
 }
 
-const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([
-  [
-    AUDIT_QUEUES.sts.production,
-    { kind: 'sts', environment: 'production', deployment: 'production' },
-  ],
-  [
-    AUDIT_QUEUES.sts.development,
-    { kind: 'sts', environment: 'development', deployment: 'development' },
-  ],
-  [
-    AUDIT_QUEUES.uts.production,
-    { kind: 'uts', environment: 'production', deployment: 'production' },
-  ],
-  // The local UTS runs as `development` (`services/uts/wrangler.dev.jsonc`) and names that
-  // environment in its streams and sources.
-  [
-    AUDIT_QUEUES.uts.development,
-    { kind: 'uts', environment: 'development', deployment: 'development' },
-  ],
-  [
-    AUDIT_QUEUES['internal-read-proxy'].production,
-    { kind: 'internal-read-proxy', environment: 'production', deployment: 'production' },
-  ],
-  [
-    AUDIT_QUEUES['internal-read-proxy'].development,
-    { kind: 'internal-read-proxy', environment: 'development', deployment: 'development' },
-  ],
-]);
+const QUEUE_PRODUCERS = new Map<string, Producer>();
+for (const kind of Object.keys(AUDIT_QUEUES) as ProducerKind[]) {
+  for (const environment of Object.keys(AUDIT_QUEUES[kind]) as Array<
+    keyof (typeof AUDIT_QUEUES)[ProducerKind]
+  >) {
+    // The local UTS runs as `development` (`services/uts/wrangler.dev.jsonc`) and names that
+    // environment in its streams and sources, matching its canonical queue entry.
+    const queue = AUDIT_QUEUES[kind][environment];
+    const identity: Producer = { kind, environment, deployment: environment };
+    // Keyed only by the canonical primary queue. Ownership lookup strips a single `-dlq`
+    // suffix, so registering the dead-letter alias here would also admit `-dlq-dlq` queues.
+    QUEUE_PRODUCERS.set(queue, identity);
+  }
+}
 
 /**
  * `queue_not_allowed`: no producer owns the queue. `stream_not_allowed`: the stream is not one the

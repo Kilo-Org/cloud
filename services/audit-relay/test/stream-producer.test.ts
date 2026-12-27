@@ -147,6 +147,73 @@ describe('internal-read-proxy stream producer contracts', () => {
   });
 });
 
+describe('canonical audit queue ownership table', () => {
+  type Environment = 'development' | 'production';
+  type ProducerKind = keyof typeof AUDIT_QUEUES;
+  const environments: Environment[] = ['development', 'production'];
+
+  function batchFor(kind: ProducerKind, environment: Environment): AuditBatch {
+    if (kind === 'sts') {
+      return queryBatch(
+        `sts:${environment}:bundle:web`,
+        `kilo:sts:${environment}`,
+        'ai.kilo.sts.bundle.delivered'
+      );
+    }
+    if (kind === 'uts') {
+      return queryBatch(
+        auditStreamName(environment, 0),
+        utsSource(environment),
+        'ai.kilo.uts.token.issued'
+      );
+    }
+    return queryBatch(
+      INTERNAL_READ_PROXY_AUDIT_STREAMS.query(environment, 0),
+      internalReadProxyAuditSource(environment),
+      `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.executed`
+    );
+  }
+
+  const entries = (
+    Object.entries(AUDIT_QUEUES) as Array<[ProducerKind, Record<Environment, string>]>
+  ).flatMap(([kind, queues]) => environments.map(environment => ({ kind, environment, queues })));
+
+  it.each(entries)(
+    'maps canonical $kind/$environment primary and dead-letter queues to their owner',
+    ({ kind, environment, queues }) => {
+      const queue = queues[environment];
+      const otherEnvironment: Environment =
+        environment === 'production' ? 'development' : 'production';
+      const valid = batchFor(kind, environment);
+
+      for (const targetQueue of [queue, auditDeadLetterQueue(queue)]) {
+        expect(streamRefusal(valid, targetQueue, environment)).toBeNull();
+        expect(
+          streamRefusal(
+            { ...valid, stream: batchFor(kind, otherEnvironment).stream },
+            targetQueue,
+            environment
+          )
+        ).toBe('stream_not_allowed');
+        expect(
+          streamRefusal(
+            {
+              ...valid,
+              events: [{ ...valid.events[0]!, source: `kilo:other-producer:${environment}` }],
+            },
+            targetQueue,
+            environment
+          )
+        ).toBe('source_mismatch');
+      }
+
+      expect(
+        streamRefusal(valid, auditDeadLetterQueue(auditDeadLetterQueue(queue)), environment)
+      ).toBe('queue_not_allowed');
+    }
+  );
+});
+
 describe('UTS audit stream producer contracts', () => {
   const queue = AUDIT_QUEUES.uts.development;
   const source = utsSource('development');

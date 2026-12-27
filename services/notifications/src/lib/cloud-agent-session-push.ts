@@ -5,11 +5,14 @@ import {
   classifyCloudAgentSessionPush,
   cloudAgentSessionCategorySchema,
   needsInputAttentionKindForStatus,
+  notificationPreferenceCategoryForPushData,
   sendCloudAgentSessionNotificationInputSchema,
   sendSessionReadyNotificationInputSchema,
   type CloudAgentSessionCategory,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type PushData,
+  type PushNotificationCategory,
   type SendCloudAgentSessionNotificationParams,
   type SendCloudAgentSessionNotificationResult,
   type SendSessionReadyNotificationParams,
@@ -81,6 +84,27 @@ export const DEFAULT_USER_NOTIFICATION_PREFERENCES: UserNotificationPreferences 
   securityFindingsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.securityFindings,
 };
 
+/** Preference flag for each canonical push-gating category. */
+const PREFERENCE_FLAG_BY_CATEGORY = {
+  agentAttention: 'agentAttentionEnabled',
+  sessionStatus: 'sessionStatusEnabled',
+  balanceAlerts: 'balanceAlertsEnabled',
+  spendAlerts: 'spendAlertsEnabled',
+  securityFindings: 'securityFindingsEnabled',
+} as const satisfies Record<PushNotificationCategory, keyof UserNotificationPreferences>;
+
+/**
+ * Resolve the canonical category for a push payload and read its preference
+ * flag. Kinds without a settings category are never gated.
+ */
+export function isPushDataPreferenceEnabled(
+  prefs: UserNotificationPreferences,
+  data: PushData
+): boolean {
+  const category = notificationPreferenceCategoryForPushData(data);
+  return category === null || prefs[PREFERENCE_FLAG_BY_CATEGORY[category]];
+}
+
 const TITLE_MAX_LENGTH = 80;
 
 export function sanitizeTitle(title: string | null | undefined): string | null {
@@ -129,7 +153,7 @@ async function dispatchSessionPush(
   userId: string,
   cliSessionId: string,
   buildContent: (session: CloudAgentNotificationSession) => SessionPushContent,
-  preferenceColumn: (prefs: UserNotificationPreferences) => boolean,
+  preferenceData: PushData,
   deps: DispatchCloudAgentSessionPushDeps
 ): Promise<SendCloudAgentSessionNotificationResult> {
   // Preferences depend only on the user id, so start that read alongside the
@@ -165,7 +189,7 @@ async function dispatchSessionPush(
   } catch {
     return { dispatched: false, reason: 'dispatch_failed' };
   }
-  if (!preferenceColumn(prefs)) {
+  if (!isPushDataPreferenceEnabled(prefs, preferenceData)) {
     return { dispatched: false, reason: 'suppressed_preference' };
   }
 
@@ -261,7 +285,7 @@ export async function dispatchCloudAgentSessionPush(
         prUrl: session.prUrl ?? undefined,
       };
     },
-    prefs => (category === 'attention' ? prefs.agentAttentionEnabled : prefs.sessionStatusEnabled),
+    { type: 'cloud_agent_session', cliSessionId: parsed.cliSessionId, category },
     deps
   );
 }
@@ -308,7 +332,7 @@ export async function dispatchSessionReadyPush(
         category: 'status',
       };
     },
-    prefs => prefs.sessionStatusEnabled,
+    { type: 'cloud_agent_session', cliSessionId: parsed.cliSessionId, category: 'status' },
     deps
   );
 }

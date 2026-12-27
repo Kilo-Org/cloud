@@ -11,7 +11,8 @@ export const EXECUTION_RECORD_MARKER = '[execution-record]';
 export const EXECUTION_RECORDS_ENV = 'CI_EXECUTION_RECORDS';
 export const DEFAULT_MAX_JOB_RECORD_BYTES = 524_288;
 export const RECORD_WRITE_MAX_RETRY_MS = 2_000;
-export const RECORD_WRITE_CHUNK_BYTES = 4_000;
+export const RECORD_WRITE_CHUNK_BYTES = 512;
+export const MAX_REDACTION_INPUT_CHARS = 8_192;
 
 const MAX_FILE_CHARS = 512;
 const MAX_ID_CHARS = 256;
@@ -22,8 +23,14 @@ const TRUNCATION_MARKER_RESERVED_BYTES = 256;
 const SUPPORTED_REPORT_RUNNERS = new Set(['jest', 'vitest']);
 const RECOVERY_VALUES = new Set(['none', 'recovered', 'persistent', 'inconclusive']);
 const SKIPPED_STATUSES = new Set(['skipped', 'pending', 'todo', 'disabled']);
+const RECORD_STATUSES = new Set(['passed', 'failed', 'skipped', 'incomplete', 'no-tests']);
 
-const ANSI_ESCAPE_PATTERN = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, 'g');
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const ANSI_ESCAPE_PATTERN = new RegExp(
+  `${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\))`,
+  'g'
+);
 const CREDENTIAL_KEY_RE =
   '(?:[A-Za-z0-9_-]*?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password))';
 
@@ -49,7 +56,7 @@ function stripAnsi(value) {
 }
 
 export function redactSensitiveText(value) {
-  let scrubbed = stripAnsi(value);
+  let scrubbed = stripAnsi(clamp(String(value ?? ''), MAX_REDACTION_INPUT_CHARS));
   for (const [pattern, replacement] of SECRET_SCRUB_PATTERNS) {
     scrubbed = scrubbed.replace(pattern, replacement);
   }
@@ -120,8 +127,9 @@ function repoRelativeFile(filePath, root, context) {
   return 'outside-root';
 }
 
-function normalizeFingerprintText(value, bases) {
-  let text = redactSensitiveText(typeof value === 'string' ? value : String(value ?? ''));
+function normalizeFingerprintText(value, bases, redact = redactSensitiveText) {
+  const raw = typeof value === 'string' ? value : String(value ?? '');
+  let text = redact(clamp(raw, MAX_REDACTION_INPUT_CHARS));
   for (const base of bases) {
     if (typeof base !== 'string' || base.length === 0) continue;
     const posixBase = pathToPosix(resolve(base));
@@ -174,6 +182,7 @@ export function failureFingerprintFor({
   message = '',
   root = null,
   workspaceRoot = null,
+  redact = redactSensitiveText,
 } = {}) {
   const bases = [workspaceRoot, root].filter(base => typeof base === 'string' && base.length > 0);
   const parts = [];
@@ -191,13 +200,13 @@ export function failureFingerprintFor({
         : typeof assertion.title === 'string'
           ? assertion.title
           : '';
-    if (name.trim().length > 0) parts.push(`name:${normalizeFingerprintText(name, bases)}`);
+    if (name.trim().length > 0) parts.push(`name:${normalizeFingerprintText(name, bases, redact)}`);
     for (const entry of messages) {
-      parts.push(`message:${normalizeFingerprintText(entry, bases)}`);
+      parts.push(`message:${normalizeFingerprintText(entry, bases, redact)}`);
     }
   }
   if (parts.length === 0 && typeof message === 'string' && message.trim().length > 0) {
-    parts.push(`message:${normalizeFingerprintText(message, bases)}`);
+    parts.push(`message:${normalizeFingerprintText(message, bases, redact)}`);
   }
   if (parts.length === 0) parts.push('message:<none>');
   const canonical = `${typeof file === 'string' ? file : 'unknown-file'}\n${parts.join('\n')}`;
@@ -673,6 +682,9 @@ export function createExecutionRecordStream({
   onError,
   maxRetryMs = RECORD_WRITE_MAX_RETRY_MS,
   chunkBytes = RECORD_WRITE_CHUNK_BYTES,
+  now = () => performance.now(),
+  sleep,
+  writeBytes = writeSync,
 } = {}) {
   if (fd === 1) {
     try {
@@ -683,11 +695,12 @@ export function createExecutionRecordStream({
   }
   const retryDelayMs = 10;
   const waitArray = new Int32Array(new SharedArrayBuffer(4));
+  const sleepMs = sleep ?? (duration => Atomics.wait(waitArray, 0, 0, duration));
   let buffer = '';
   let bufferedBytes = 0;
   let failed = false;
   let warned = false;
-  let retriedMs = 0;
+  let retryDeadline = null;
   const reportFailure = error => {
     if (warned) return;
     warned = true;
@@ -705,17 +718,20 @@ export function createExecutionRecordStream({
     let offset = 0;
     while (offset < payload.length) {
       try {
-        const written = writeSync(fd, payload, offset, payload.length - offset);
+        const written = writeBytes(fd, payload, offset, payload.length - offset);
         if (typeof written !== 'number' || written <= 0) {
           throw new Error('record write returned no bytes');
         }
         offset += written;
       } catch (error) {
-        if (error && error.code === 'EAGAIN' && retriedMs < maxRetryMs) {
-          const delay = Math.min(retryDelayMs, maxRetryMs - retriedMs);
-          Atomics.wait(waitArray, 0, 0, delay);
-          retriedMs += delay;
-          continue;
+        if (error && error.code === 'EAGAIN') {
+          const current = now();
+          if (retryDeadline === null) retryDeadline = current + maxRetryMs;
+          const remaining = retryDeadline - current;
+          if (remaining > 0) {
+            sleepMs(Math.min(retryDelayMs, remaining));
+            continue;
+          }
         }
         failed = true;
         reportFailure(error);
@@ -838,18 +854,66 @@ function batchTrailerFor(headerEntry, rows, truncated, droppedRows) {
   };
 }
 
-function parseWireMessage(text) {
-  const cleaned = stripAnsi(String(text ?? ''));
-  const markerIndex = cleaned.indexOf(EXECUTION_RECORD_MARKER);
-  if (markerIndex === -1) return null;
-  const payload = cleaned.slice(markerIndex + EXECUTION_RECORD_MARKER.length).trim();
-  if (payload.length === 0) return null;
-  try {
-    const parsed = JSON.parse(payload);
-    return parsed !== null && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
+function isNonNegativeNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function validTrailerMessage(parsed) {
+  return (
+    typeof parsed.command === 'string' &&
+    parsed.command.length > 0 &&
+    Number.isInteger(parsed.rows) &&
+    parsed.rows >= 0 &&
+    Number.isInteger(parsed.droppedRows) &&
+    parsed.droppedRows >= 0 &&
+    typeof parsed.truncated === 'boolean'
+  );
+}
+
+function validRowMessage(parsed) {
+  const command =
+    typeof parsed.command === 'string' && parsed.command.length > 0 ? parsed.command : null;
+  if (command === null) return { valid: false, command: null };
+  const valid =
+    (parsed.file === null ||
+      (typeof parsed.file === 'string' &&
+        parsed.file.length > 0 &&
+        parsed.file.length <= MAX_FILE_CHARS)) &&
+    typeof parsed.variant === 'string' &&
+    parsed.variant.length > 0 &&
+    parsed.variant.length <= MAX_PROFILE_CHARS &&
+    Number.isInteger(parsed.attempt) &&
+    parsed.attempt >= 1 &&
+    typeof parsed.status === 'string' &&
+    RECORD_STATUSES.has(parsed.status) &&
+    (parsed.durationMs === null || isNonNegativeNumber(parsed.durationMs)) &&
+    (parsed.commandDurationMs === null || isNonNegativeNumber(parsed.commandDurationMs)) &&
+    (parsed.failureFingerprint === null ||
+      (typeof parsed.failureFingerprint === 'string' &&
+        /^[0-9a-f]{64}$/.test(parsed.failureFingerprint))) &&
+    typeof parsed.recovery === 'string' &&
+    RECOVERY_VALUES.has(parsed.recovery);
+  if (!valid) return { valid: false, command };
+  return {
+    valid: true,
+    command,
+    row: {
+      command,
+      file: parsed.file,
+      variant: parsed.variant,
+      attempt: parsed.attempt,
+      status: parsed.status,
+      durationMs: parsed.durationMs,
+      commandDurationMs: parsed.commandDurationMs,
+      failureFingerprint: parsed.failureFingerprint,
+      recovery: parsed.recovery,
+    },
+  };
+}
+
+function payloadCommand(payload) {
+  const match = /"command"\s*:\s*"([^"\\]+)"/.exec(payload);
+  return match === null ? null : match[1];
 }
 
 export function decodeExecutionRecordLines(text) {
@@ -859,23 +923,87 @@ export function decodeExecutionRecordLines(text) {
   const headers = new Map();
   const trailers = new Map();
   const rows = [];
+  const batchStats = new Map();
+  const statsFor = command => {
+    let stats = batchStats.get(command);
+    if (stats === undefined) {
+      stats = {
+        headerSeen: false,
+        headerDamaged: false,
+        trailerSeen: false,
+        trailerDamaged: false,
+        decodedRows: 0,
+        rejectedRows: 0,
+      };
+      batchStats.set(command, stats);
+    }
+    return stats;
+  };
+  let unparsedMarkerLines = 0;
+  let rejectedRows = 0;
+  let unattributedDamagedTrailer = 0;
   for (const line of String(text ?? '').split('\n')) {
-    if (!line.includes(EXECUTION_RECORD_MARKER)) continue;
-    const parsed = parseWireMessage(line);
-    if (parsed === null) continue;
+    const cleaned = stripAnsi(line);
+    const markerIndex = cleaned.indexOf(EXECUTION_RECORD_MARKER);
+    if (markerIndex === -1) continue;
+    const payload = cleaned.slice(markerIndex + EXECUTION_RECORD_MARKER.length).trim();
+    let parsed = null;
+    if (payload.length > 0) {
+      try {
+        const candidate = JSON.parse(payload);
+        if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsed = candidate;
+        }
+      } catch {
+        parsed = null;
+      }
+    }
+    if (parsed === null) {
+      unparsedMarkerLines += 1;
+      const command = payloadCommand(payload);
+      if (payload.includes(EXECUTION_RECORD_BATCH_SCHEMA)) {
+        if (command !== null) statsFor(command).headerDamaged = true;
+      } else if (payload.includes(EXECUTION_RECORD_TRAILER_SCHEMA)) {
+        if (command === null) unattributedDamagedTrailer += 1;
+        else statsFor(command).trailerDamaged = true;
+      }
+      continue;
+    }
     if (parsed.schema === EXECUTION_RECORD_BATCH_SCHEMA) {
-      if (typeof parsed.command === 'string') headers.set(parsed.command, parsed);
+      if (typeof parsed.command === 'string' && parsed.command.length > 0) {
+        headers.set(parsed.command, parsed);
+        statsFor(parsed.command).headerSeen = true;
+      } else {
+        unparsedMarkerLines += 1;
+      }
       continue;
     }
     if (parsed.schema === EXECUTION_RECORD_TRAILER_SCHEMA) {
-      if (typeof parsed.command === 'string') trailers.set(parsed.command, parsed);
+      if (validTrailerMessage(parsed)) {
+        trailers.set(parsed.command, parsed);
+        statsFor(parsed.command).trailerSeen = true;
+      } else {
+        unparsedMarkerLines += 1;
+        if (typeof parsed.command === 'string' && parsed.command.length > 0) {
+          statsFor(parsed.command).trailerDamaged = true;
+        } else {
+          unattributedDamagedTrailer += 1;
+        }
+      }
       continue;
     }
     if (parsed.schema === EXECUTION_RECORD_TRUNCATION_SCHEMA) {
       truncations.push(parsed);
       continue;
     }
-    if (typeof parsed.command === 'string' && parsed.file !== undefined) rows.push(parsed);
+    const validated = validRowMessage(parsed);
+    if (!validated.valid) {
+      rejectedRows += 1;
+      if (validated.command !== null) statsFor(validated.command).rejectedRows += 1;
+      continue;
+    }
+    statsFor(validated.command);
+    rows.push(validated.row);
   }
   for (const row of rows) {
     const source = headers.get(row.command) ?? trailers.get(row.command);
@@ -893,8 +1021,52 @@ export function decodeExecutionRecordLines(text) {
     } = source;
     const { command: _rowCommand, ...rowFields } = row;
     records.push({ schema: EXECUTION_RECORD_SCHEMA, ...identity, ...rowFields });
+    statsFor(row.command).decodedRows += 1;
   }
-  return { records, truncations, orphans, orphanCount: orphans.length };
+  const batches = [];
+  for (const [command, stats] of batchStats) {
+    const header = headers.get(command);
+    const trailer = trailers.get(command);
+    const trailerSeen = trailer !== undefined;
+    const headerDamaged = header === undefined || stats.headerDamaged;
+    const trailerDamaged = stats.trailerDamaged || (!trailerSeen && unattributedDamagedTrailer > 0);
+    batches.push({
+      command,
+      expectedRows: trailerSeen ? trailer.rows : null,
+      decodedRows: stats.decodedRows,
+      droppedRows: trailerSeen ? trailer.droppedRows : null,
+      truncated: trailerSeen ? trailer.truncated : null,
+      trailerSeen,
+      headerDamaged,
+      trailerDamaged,
+      rejectedRows: stats.rejectedRows,
+    });
+  }
+  const complete =
+    batches.length > 0 &&
+    unparsedMarkerLines === 0 &&
+    rejectedRows === 0 &&
+    orphans.length === 0 &&
+    truncations.length === 0 &&
+    batches.every(
+      batch =>
+        batch.trailerSeen &&
+        !batch.headerDamaged &&
+        !batch.trailerDamaged &&
+        batch.truncated === false &&
+        batch.droppedRows === 0 &&
+        batch.expectedRows === batch.decodedRows
+    );
+  return {
+    records,
+    truncations,
+    orphans,
+    orphanCount: orphans.length,
+    batches,
+    unparsedMarkerLines,
+    rejectedRows,
+    complete,
+  };
 }
 
 export function createExecutionRecordEmitter({

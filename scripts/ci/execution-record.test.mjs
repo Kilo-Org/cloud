@@ -26,6 +26,7 @@ import {
   RECORD_WRITE_MAX_RETRY_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
+  createExecutionRecordStream,
   createExecutionTreeResolver,
   decodeExecutionRecordLines,
   decodeScriptOutput,
@@ -33,7 +34,9 @@ import {
   executionRecordsEnabled,
   executionStatusOfEntry,
   extractFailureLines,
+  failureFingerprintFor,
   normalizeExecutionReport,
+  redactSensitiveText,
   resolveExecutionTree,
 } from './execution-record.mjs';
 import { runWithFlakeTelemetry } from './run-with-flake-telemetry.mjs';
@@ -2135,13 +2138,223 @@ test('batch trailers keep rows attributable when a header is damaged and count o
   assert.equal(decodeExecutionRecordLines(multiStream.text()).records.length, 2);
 });
 
+function singleBatchLines(records) {
+  const stream = captureStream();
+  createExecutionRecordEmitter({ stream }).emit(records);
+  return stream.text().trimEnd().split('\n');
+}
+
+function decoderRecordsFor(count, options = {}) {
+  const files = Array.from(
+    { length: count },
+    (_value, index) => `apps/web/src/file-${index}.test.ts`
+  );
+  return ciRecordsForFiles(files, {
+    runner: 'jest',
+    project: 'apps/web',
+    job: 'web-test (1/36)',
+    shard: '1',
+    variant: 'default',
+    ...options,
+  });
+}
+
+test('decoder reports a row cut by a foreign line as incomplete and unparsed', () => {
+  const records = decoderRecordsFor(3);
+  const lines = singleBatchLines(records);
+  const rowIndex = lines.findIndex(line => line.includes('apps/web/src/file-1.test.ts'));
+  const rowLine = lines[rowIndex];
+  const half = Math.floor(rowLine.length / 2);
+  lines.splice(rowIndex, 1, rowLine.slice(0, half), 'foreign runner output', rowLine.slice(half));
+  const decoded = decodeExecutionRecordLines(lines.join('\n'));
+  assert.equal(decoded.records.length, 2);
+  assert.equal(decoded.unparsedMarkerLines, 1);
+  assert.equal(decoded.complete, false);
+  assert.equal(decoded.batches.length, 1);
+  const [batch] = decoded.batches;
+  assert.equal(batch.trailerSeen, true);
+  assert.equal(batch.expectedRows, 3);
+  assert.equal(batch.decodedRows, 2);
+  assert.equal(batch.headerDamaged, false);
+  assert.equal(batch.trailerDamaged, false);
+});
+
+test('decoder reports a trailer whose rows disagree with decoded rows', () => {
+  const records = decoderRecordsFor(2);
+  const lines = singleBatchLines(records);
+  const trailerIndex = lines.findIndex(line =>
+    line.includes(`"schema":"${EXECUTION_RECORD_TRAILER_SCHEMA}"`)
+  );
+  assert.ok(trailerIndex >= 0);
+  const trailer = JSON.parse(lines[trailerIndex].slice(EXECUTION_RECORD_MARKER.length + 1));
+  trailer.rows = 9;
+  lines[trailerIndex] = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(trailer)}`;
+  const decoded = decodeExecutionRecordLines(lines.join('\n'));
+  assert.equal(decoded.records.length, 2);
+  assert.equal(decoded.unparsedMarkerLines, 0);
+  assert.equal(decoded.complete, false);
+  const [batch] = decoded.batches;
+  assert.equal(batch.trailerSeen, true);
+  assert.equal(batch.expectedRows, 9);
+  assert.equal(batch.decodedRows, 2);
+  assert.equal(batch.headerDamaged, false);
+  assert.equal(batch.trailerDamaged, false);
+});
+
+test('decoder reports a batch as incomplete when the writer stops before its trailer', () => {
+  const records = decoderRecordsFor(10);
+  let clock = 0;
+  const sleeps = [];
+  let accepted = '';
+  let acceptedBytes = 0;
+  const stream = createExecutionRecordStream({
+    fd: -1,
+    onError: () => {},
+    now: () => clock,
+    sleep: ms => {
+      sleeps.push(ms);
+      clock += ms + 3;
+    },
+    writeBytes: (_fd, buffer, offset, length) => {
+      if (acceptedBytes + length > 2_000) {
+        throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+      }
+      accepted += buffer.subarray(offset, offset + length).toString('utf8');
+      acceptedBytes += length;
+      return length;
+    },
+  });
+  createExecutionRecordEmitter({ stream }).emit(records);
+  assert.equal(stream.failed, true);
+  assert.ok(sleeps.length > 0);
+  assert.ok(clock <= RECORD_WRITE_MAX_RETRY_MS + 3, `clock ${clock}`);
+  assert.equal(accepted.endsWith('\n'), true);
+  const decoded = decodeExecutionRecordLines(accepted);
+  assert.ok(decoded.records.length > 0);
+  assert.ok(decoded.records.length < records.length);
+  assert.equal(decoded.complete, false);
+  assert.equal(decoded.batches.length, 1);
+  const [batch] = decoded.batches;
+  assert.equal(batch.trailerSeen, false);
+  assert.equal(batch.expectedRows, null);
+  assert.equal(batch.droppedRows, null);
+  assert.equal(batch.decodedRows, decoded.records.length);
+  assert.equal(batch.headerDamaged, false);
+  assert.equal(batch.trailerDamaged, false);
+});
+
+test('failure fingerprint bounds redaction input and redacts a secret near the limit', () => {
+  const limit = 8_192;
+  const seenLengths = [];
+  const longMessage = 'a'.repeat(limit + 25_000);
+  failureFingerprintFor({
+    file: 'apps/web/src/a.test.ts',
+    message: longMessage,
+    redact: value => {
+      seenLengths.push(value.length);
+      return redactSensitiveText(value);
+    },
+  });
+  assert.ok(seenLengths.length > 0);
+  assert.equal(Math.max(...seenLengths), limit);
+  assert.ok(seenLengths.every(length => length <= limit));
+  const prefix = 'a'.repeat(limit - 80);
+  const fingerprintFor = secret =>
+    failureFingerprintFor({
+      file: 'apps/web/src/a.test.ts',
+      message: `${prefix} token=${secret}`,
+    });
+  const first = fingerprintFor('secret-value-one-1234567890');
+  const second = fingerprintFor('secret-value-two-0987654321');
+  assert.equal(first, second);
+});
+
+test('decoder rejects invalid rows and counts them', () => {
+  const records = decoderRecordsFor(1);
+  const lines = singleBatchLines(records);
+  const header = parseWireLines(lines.join('\n')).find(
+    message => message.schema === EXECUTION_RECORD_BATCH_SCHEMA
+  );
+  const baseRow = {
+    command: header.command,
+    variant: 'default',
+    attempt: 1,
+    status: 'passed',
+    durationMs: 12,
+    commandDurationMs: 60_000,
+    failureFingerprint: null,
+    recovery: 'none',
+  };
+  const invalidFile = { ...baseRow, file: { path: 'apps/web/src/forged.test.ts' } };
+  const invalidStatus = { ...baseRow, file: 'apps/web/src/forged.test.ts', status: 'zzz' };
+  const trailerIndex = lines.findIndex(line =>
+    line.includes(`"schema":"${EXECUTION_RECORD_TRAILER_SCHEMA}"`)
+  );
+  lines.splice(
+    trailerIndex,
+    0,
+    `${EXECUTION_RECORD_MARKER} ${JSON.stringify(invalidFile)}`,
+    `${EXECUTION_RECORD_MARKER} ${JSON.stringify(invalidStatus)}`
+  );
+  const decoded = decodeExecutionRecordLines(lines.join('\n'));
+  assert.equal(decoded.records.length, 1);
+  assert.equal(decoded.rejectedRows, 2);
+  assert.equal(decoded.unparsedMarkerLines, 0);
+  assert.equal(decoded.complete, false);
+  const [batch] = decoded.batches;
+  assert.equal(batch.rejectedRows, 2);
+  assert.equal(batch.decodedRows, 1);
+  assert.equal(batch.expectedRows, 1);
+});
+
+test('decoder keeps header identity when a row tries to override schema, job, and runId', () => {
+  const records = decoderRecordsFor(2);
+  const lines = singleBatchLines(records);
+  const rowIndex = lines.findIndex(line => line.includes('apps/web/src/file-0.test.ts'));
+  const row = JSON.parse(lines[rowIndex].slice(EXECUTION_RECORD_MARKER.length + 1));
+  row.schema = 'forged-schema';
+  row.job = 'forged-job';
+  row.runId = 'forged-run';
+  lines[rowIndex] = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(row)}`;
+  const decoded = decodeExecutionRecordLines(lines.join('\n'));
+  assert.equal(decoded.records.length, 2);
+  assert.equal(decoded.rejectedRows, 0);
+  assert.equal(decoded.complete, true);
+  const record = decoded.records.find(entry => entry.file === 'apps/web/src/file-0.test.ts');
+  assert.ok(record);
+  assert.equal(record.schema, EXECUTION_RECORD_SCHEMA);
+  assert.equal(record.job, 'web-test (1/36)');
+  assert.equal(record.runId, '12345');
+});
+
+test('decoder strips CSI, private-mode, and OSC sequences before marker parsing', () => {
+  const records = decoderRecordsFor(2);
+  const wireLines = singleBatchLines(records);
+  const cases = [
+    {
+      label: 'CSI colour inside marker',
+      transform: line => line.replace(EXECUTION_RECORD_MARKER, '[execution-\x1b[33mrecord]'),
+    },
+    { label: 'CSI private mode suffix', transform: line => `${line}\x1b[?25h` },
+    { label: 'OSC title suffix', transform: line => `${line}\x1b]0;title\x07` },
+  ];
+  for (const { label, transform } of cases) {
+    const decoded = decodeExecutionRecordLines(wireLines.map(transform).join('\n'));
+    assert.equal(decoded.records.length, 2, label);
+    assert.equal(decoded.unparsedMarkerLines, 0, label);
+    assert.equal(decoded.complete, true, label);
+    assert.equal(decoded.batches[0].expectedRows, 2, label);
+    assert.equal(decoded.batches[0].decodedRows, 2, label);
+  }
+});
+
 test('paused stdout pipe retries boundedly with whole lines and keeps exit status', async t => {
-  assert.ok(RECORD_WRITE_CHUNK_BYTES < 4096);
+  assert.ok(RECORD_WRITE_CHUNK_BYTES <= 512);
   assert.equal(RECORD_WRITE_MAX_RETRY_MS, 2_000);
   const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'execution-record.mjs')).href;
   const script = [
     `import { createExecutionRecordEmitter, createExecutionRecordStream, normalizeExecutionReport } from ${JSON.stringify(moduleUrl)};`,
-    'const entries = Array.from({ length: 1200 }, (_value, index) => ({',
+    'const entries = Array.from({ length: 200 }, (_value, index) => ({',
     '  name: `/repo/apps/web/src/file-${index}.test.ts`,',
     "  status: 'passed',",
     "  assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }],",
@@ -2150,51 +2363,81 @@ test('paused stdout pipe retries boundedly with whole lines and keeps exit statu
     '}));',
     "const records = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report: { testResults: entries }, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1',",
     `  testedSha: '${SHA}', tree: '${'e'.repeat(40)}', commandId: 'paused-pipe-command', profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } });`,
-    'const stream = createExecutionRecordStream({ fd: 1, onError: () => {} });',
+    'const clock = { value: 0 };',
+    'const sleeps = [];',
+    'const warnings = [];',
+    'let attempts = 0;',
+    "let accepted = '';",
+    'let acceptedBytes = 0;',
+    'const stream = createExecutionRecordStream({',
+    '  fd: 1,',
+    '  onError: error => warnings.push(String(error)),',
+    '  now: () => clock.value,',
+    '  sleep: ms => { sleeps.push(ms); clock.value += ms + 3; },',
+    '  writeBytes: (_fd, buffer, offset, length) => {',
+    '    attempts += 1;',
+    '    if (acceptedBytes + length > 1400) {',
+    "      throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });",
+    '    }',
+    "    accepted += buffer.subarray(offset, offset + length).toString('utf8');",
+    '    acceptedBytes += length;',
+    '    return length;',
+    '  },',
+    '});',
     'const emitter = createExecutionRecordEmitter({ stream });',
-    'const started = Date.now();',
     'emitter.emit(records);',
-    'process.stderr.write(`ELAPSED=${Date.now() - started}\\n`);',
+    'process.stdout.write(JSON.stringify({',
+    '  clock: clock.value,',
+    '  sleeps,',
+    '  attempts,',
+    '  warnings,',
+    '  accepted,',
+    '  acceptedBytes,',
+    '  failed: stream.failed,',
+    '  emitted: emitter.stats().emittedRecords,',
+    '}));',
   ].join('\n');
-  const directory = mkdtempSync(join(tmpdir(), 'ci-paused-pipe-'));
+  const directory = mkdtempSync(join(tmpdir(), 'ci-stalled-pipe-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const scriptPath = join(directory, 'emit.mjs');
-  const errorPath = join(directory, 'stderr.txt');
   writeFileSync(scriptPath, script, 'utf8');
-  const child = spawn(
-    'bash',
-    [
-      '-c',
-      `set -o pipefail; "${process.execPath}" "${scriptPath}" 2>"${errorPath}" | (sleep 3; cat)`,
-    ],
-    { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] }
-  );
+  const child = spawn(process.execPath, [scriptPath], {
+    cwd: REPO_ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   let stderr = '';
-  let output = '';
+  let stdout = '';
   child.stderr.on('data', chunk => {
     stderr += String(chunk);
   });
   child.stdout.on('data', chunk => {
-    output += String(chunk);
+    stdout += String(chunk);
   });
   const exit = await new Promise(resolve => {
     child.on('close', (code, signal) => resolve({ code, signal }));
   });
-  const childStderr = readFileSync(errorPath, 'utf8');
-  const elapsedMatch = /ELAPSED=(\d+)/.exec(childStderr);
-  assert.ok(elapsedMatch, `missing ELAPSED in ${childStderr}`);
-  const elapsed = Number(elapsedMatch[1]);
-  assert.equal(exit.code, 0, `${stderr}\n${childStderr}`);
-  assert.equal(output.endsWith('\n'), true);
-  assert.ok(Buffer.byteLength(output) > 0);
-  assert.ok(elapsed >= RECORD_WRITE_MAX_RETRY_MS - 500, `elapsed ${elapsed}`);
-  assert.ok(elapsed < RECORD_WRITE_MAX_RETRY_MS + 500, `elapsed ${elapsed}`);
-  const lines = output.split('\n').filter(line => line.length > 0);
-  assert.ok(lines.length < 1205);
+  assert.equal(exit.code, 0, `${stderr}\n${stdout}`);
+  const summary = JSON.parse(stdout);
+  assert.equal(summary.failed, true);
+  assert.equal(summary.warnings.length, 1);
+  assert.equal(summary.sleeps.length, 154);
+  assert.equal(summary.clock, 2_002);
+  assert.ok(summary.clock <= RECORD_WRITE_MAX_RETRY_MS + 3, `clock ${summary.clock}`);
+  assert.ok(summary.sleeps.every(ms => ms > 0 && ms <= 10));
+  assert.ok(summary.attempts > summary.sleeps.length);
+  assert.ok(summary.acceptedBytes > 0);
+  assert.ok(summary.acceptedBytes <= 1400);
+  assert.equal(summary.accepted.endsWith('\n'), true);
+  const lines = summary.accepted.split('\n').filter(line => line.length > 0);
+  assert.ok(lines.length > 1 && lines.length < 202);
   for (const line of lines) {
     assert.equal(line.startsWith(`${EXECUTION_RECORD_MARKER} `), true);
     JSON.parse(line.slice(EXECUTION_RECORD_MARKER.length + 1));
   }
+  const decoded = decodeExecutionRecordLines(summary.accepted);
+  assert.equal(decoded.records.length, lines.length - 1);
+  assert.ok(decoded.records.length < 200);
+  assert.equal(decoded.complete, false);
 });
 
 test('tree resolution times out after 5s and is cached once per root', () => {

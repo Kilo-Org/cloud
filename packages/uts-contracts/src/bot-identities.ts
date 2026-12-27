@@ -7,6 +7,9 @@ export const BOT_EMAIL_DOMAIN = 'kilocode.internal';
 /** The fixed payer organization of internal workload bots (the Kilo organization). */
 export const INTERNAL_BOT_PAYER_ORGANIZATION_ID = KILO_ORGANIZATION_ID;
 
+/** The Watch workload bot slug, bound by its issuer and receivers. */
+export const BOUNCER_WATCH_SLUG = 'bouncer-watch';
+
 /** Internal bots are platform-owned workload users, not per-org product bots. */
 export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
 const INTERNAL_BOT_SLUG_SOURCE = '[a-z0-9][a-z0-9-]{0,40}';

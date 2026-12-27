@@ -1,6 +1,6 @@
 import type { SQL } from 'drizzle-orm';
 import { MAX_SESSION_MODEL_ID_LENGTH, SessionMetricsParamsSchema } from '@kilocode/worker-utils';
-import { SessionItemSchema } from '../types/session-sync';
+import { SessionItemSchema, type IngestBatch } from '../types/session-sync';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
 import { autoTurnClose } from '../test-fixtures/session-close';
@@ -174,34 +174,42 @@ describe('SessionIngestDO ingest ordering', () => {
     expect(operations).toEqual(['meta:closeReason:completed', 'alarm']);
   });
 
-  it('does not overwrite newer metadata after orphaned R2 cleanup yields', async () => {
+  it('returns metadata changes without a DO shadow after orphaned R2 cleanup yields', async () => {
     const operations: string[] = [];
     const metaValues = new Map<string, string | null>();
-    const getResults = [
-      undefined, // deleted
-      undefined, // pendingDelete
-      undefined,
-      undefined,
-      undefined,
-      { ingested_at: 0, item_data_r2_key: 'items/old' },
-      undefined,
-    ];
-    const selectQuery = {
-      from: vi.fn(() => selectQuery),
-      where: vi.fn(() => selectQuery),
-      get: vi.fn(() => getResults.shift()),
-    };
     const db = {
-      select: vi.fn(() => selectQuery),
+      select: vi.fn((columns: Record<string, unknown>) => {
+        const query = {
+          from: vi.fn(() => query),
+          where: vi.fn(() => query),
+          get: vi.fn(() =>
+            'ingested_at' in columns
+              ? {
+                  ingested_at: 0,
+                  item_data_r2_key: 'items/old',
+                  cost_usd: null,
+                  legacy_item_data: null,
+                }
+              : undefined
+          ),
+        };
+        return query;
+      }),
       insert: vi.fn(() => ({
         values: vi.fn((values: { key?: string; value?: string | null; item_id?: string }) => ({
           onConflictDoUpdate: vi.fn(() => ({
             run: vi.fn(() => {
-              if (values.key) {
+              if (values.key !== undefined) {
                 metaValues.set(values.key, values.value ?? null);
                 operations.push(`meta:${values.key}:${values.value}`);
+              } else if (values.item_id !== undefined) {
+                operations.push(`item:${values.item_id}`);
               }
             }),
+          })),
+          onConflictDoNothing: vi.fn(() => ({
+            run: vi.fn(),
+            returning: vi.fn(() => ({ get: vi.fn() })),
           })),
         })),
       })),
@@ -225,9 +233,6 @@ describe('SessionIngestDO ingest ordering', () => {
     } as unknown as DurableObjectState;
     const deleteObject = vi.fn(async () => {
       operations.push('r2Delete');
-      // Simulate a newer interleaved ingest updating metadata while stale ingest
-      // would have been awaiting R2 cleanup in the old implementation.
-      metaValues.set('title', 'Newer');
     });
     const env = {
       SESSION_INGEST_R2: {
@@ -252,8 +257,9 @@ describe('SessionIngestDO ingest ordering', () => {
       changes: [{ name: 'title', value: 'Hello' }],
     });
     expect(deleteObject).toHaveBeenCalledWith(['items/old']);
-    expect(operations.indexOf('meta:title:Hello')).toBeLessThan(operations.indexOf('r2Delete'));
-    expect(metaValues.get('title')).toBe('Newer');
+    expect(operations).toContain('r2Delete');
+    expect(operations).not.toContain('meta:title:Hello');
+    expect(metaValues.has('title')).toBe(false);
   });
 
   it('does not report metadata changes when lifecycle side effects fail', async () => {
@@ -2231,6 +2237,114 @@ describe('SessionIngestDO live activity + cost persist', () => {
     );
     if (result.accepted) expect(result.attentionSignals).toEqual([]);
   });
+
+  it('re-emits every extracted metadata key on repeated deliveries without unused shadow rows', async () => {
+    // A pre-existing retired shadow row is ignored rather than suppressing delivery.
+    const harness = makeLiveHarness({ seedMeta: { title: 'Hello' } });
+    const items: IngestBatch = [
+      { type: 'session', data: { title: 'Hello', parentID: 'ses_parent' } },
+      {
+        type: 'kilo_meta',
+        data: {
+          platform: 'cli',
+          orgId: 'org_org',
+          gitUrl: 'https://github.com/acme/repo',
+          gitBranch: 'main',
+        },
+      },
+      {
+        type: 'session_pr_link',
+        data: {
+          platform: 'github',
+          prUrl: 'https://github.com/acme/repo/pull/42',
+          prNumber: 42,
+          headRef: 'main',
+          headSha: 'abc123',
+        },
+      },
+    ];
+    const expectedChanges = [
+      { name: 'title', value: 'Hello' },
+      { name: 'parentId', value: 'ses_parent' },
+      { name: 'platform', value: 'cli' },
+      { name: 'orgId', value: 'org_org' },
+      { name: 'gitUrl', value: 'https://github.com/acme/repo' },
+      { name: 'gitBranch', value: 'main' },
+      { name: 'prPlatform', value: 'github' },
+      { name: 'prUrl', value: 'https://github.com/acme/repo/pull/42' },
+      { name: 'prNumber', value: '42' },
+      { name: 'prHeadRef', value: 'main' },
+      { name: 'prHeadSha', value: 'abc123' },
+    ];
+
+    const first = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 10_000, {
+      session: 'items/session',
+    });
+    const second = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 20_000, {
+      session: 'items/session',
+    });
+    await harness.settle();
+
+    expect(first).toMatchObject({ accepted: true });
+    expect(second).toMatchObject({ accepted: true });
+    if (first.accepted) {
+      expect(first.changes).toEqual(expectedChanges);
+      expect(first.attentionSignals).toEqual([]);
+    }
+    if (second.accepted) {
+      expect(second.changes).toEqual(expectedChanges);
+      expect(second.attentionSignals).toEqual([]);
+    }
+    expect(harness.meta.get('orgId')).toBe('org_org');
+    expect(harness.meta.get('title')).toBe('Hello');
+    for (const retiredShadowKey of [
+      'parentId',
+      'platform',
+      'gitUrl',
+      'gitBranch',
+      'prPlatform',
+      'prUrl',
+      'prNumber',
+      'prHeadRef',
+      'prHeadSha',
+    ]) {
+      expect(harness.meta.has(retiredShadowKey)).toBe(false);
+    }
+  });
+
+  it('re-emits repeated status metadata without duplicate attention signals or live-state regression', async () => {
+    const occurredAt = '2026-07-24T08:00:00.000Z';
+    const transitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+    const harness = makeLiveHarness({ seedMeta: { status: 'busy' } });
+    const items: IngestBatch = [
+      { type: 'session_status', data: { status: 'question', occurredAt, transitionId } },
+    ];
+
+    const first = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 20_000);
+    const second = await harness.durableObject.ingest(items, 'usr_live', 'ses_live', 1, 30_000);
+    await harness.settle();
+
+    const statusChanges = [
+      { name: 'status', value: 'question' },
+      { name: 'statusOccurredAt', value: occurredAt },
+      { name: 'statusTransitionId', value: transitionId },
+    ];
+    expect(first).toMatchObject({ accepted: true });
+    expect(second).toMatchObject({ accepted: true });
+    if (first.accepted) {
+      expect(first.changes).toEqual(statusChanges);
+      expect(first.attentionSignals).toHaveLength(1);
+    }
+    if (second.accepted) {
+      expect(second.changes).toEqual(statusChanges);
+      expect(second.attentionSignals).toEqual([]);
+    }
+    expect(harness.meta.get('status')).toBe('question');
+    expect(harness.meta.get('statusOccurredAt')).toBe(occurredAt);
+    expect(harness.meta.get('statusTransitionId')).toBe(transitionId);
+    expect(harness.pgCallCount).toBe(0);
+  });
+
   describe('metrics alarm lifecycle', () => {
     it.each([
       { reason: 'completed', expected: 'completed' },

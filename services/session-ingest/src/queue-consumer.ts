@@ -116,12 +116,12 @@ async function processMessage(
     }
   } catch (err) {
     // An earlier chunk may have committed to the DO before a later chunk (or the
-    // JSON parse) failed. The DO reports a metadata change only when its stored
-    // value differs, so on retry those already-persisted values won't be
-    // re-emitted — Postgres would never catch up. Flush what we have now so the
-    // two stores stay in sync. Best-effort: never mask the original error.
+    // JSON parse) failed. The DO emits every extracted metadata value on every
+    // delivery and Postgres diffs it against the locked row, so replaying the
+    // already-committed values is idempotent. Flush what we have now so a partial
+    // batch converges promptly. Best-effort: never mask the original error.
     await flushPartialMetadataChanges(env, msg, mergedChanges, ctx);
-    // Same reasoning for attention signals: a committed status transition won't
+    // Attention signals are different: a committed local status transition won't
     // re-emit on retry, so dispatch what was collected before the failure.
     scheduleAttentionSignalDispatch(
       env,

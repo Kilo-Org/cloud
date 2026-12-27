@@ -2166,6 +2166,7 @@ describe('queue organization changes', () => {
       [
         {
           status: null,
+          statusUpdatedAt: null,
           parentSessionId: null,
           cloudAgentSessionId: null,
           cloudAgentSessionScopeId: null,
@@ -2277,6 +2278,7 @@ describe('queue status notifications', () => {
       [
         {
           status: 'busy',
+          statusUpdatedAt: '2026-05-05T00:00:00.000Z',
           parentSessionId: null,
           cloudAgentSessionId: null,
           cloudAgentSessionScopeId: null,

@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { load } from 'js-yaml';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
 import * as P from './publish-pnpm-seed.mjs';
 
 const KEY_SCRIPT = fileURLToPath(new URL('./pnpm-seed-key.mjs', import.meta.url));
+const PUBLISH_SCRIPT = fileURLToPath(new URL('./publish-pnpm-seed.mjs', import.meta.url));
+const WORKFLOW = load(
+  readFileSync(new URL('../../.github/workflows/publish-ci-pnpm-seed.yml', import.meta.url), 'utf8')
+);
 const TOOL = { platform: 'linux', arch: 'x64', libc: 'glibc' };
 const VERSIONS = { nodeVersion: '24.24.0', pnpmVersion: '11.1.2' };
 const HEX = value => createHash('sha256').update(value).digest('hex');
@@ -157,8 +163,8 @@ for (const [name, breakStore, reason] of [
   [
     'store containing an entry outside v11/files and v11/index.db is rejected',
     (_repo, store) => {
-      mkdirSync(join(store, 'v11/projects'), { recursive: true });
-      writeFileSync(join(store, 'v11/projects/state.json'), 'STORE_SECRET_CONTENT');
+      mkdirSync(join(store, 'v11/cache'), { recursive: true });
+      writeFileSync(join(store, 'v11/cache/state.json'), 'STORE_SECRET_CONTENT');
     },
     /outside v11\/files and v11\/index\.db/i,
   ],
@@ -182,6 +188,29 @@ for (const [name, breakStore, reason] of [
     );
   });
 }
+
+test('v11/projects is excluded from the seed inventory and archive', async t => {
+  const { repo, store } = await storeFixture(t);
+  mkdirSync(join(store, 'v11/projects'), { recursive: true });
+  writeFileSync(join(store, 'v11/projects/state.json'), 'project metadata');
+  const prepared = await P.preparePnpmSeed({
+    storeDir: store,
+    repositoryRoot: repo.root,
+    sourceSha: repo.git('rev-parse', 'HEAD'),
+    generation: '43',
+    ...TOOL,
+    ...VERSIONS,
+  });
+  assert.equal(prepared.manifest.fileCount, 2);
+  const directory = mkdtempSync(join(tmpdir(), 'seed-archive-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const archivePath = join(directory, 'seed.tar.zst');
+  const tarPath = join(directory, 'seed.tar');
+  writeFileSync(archivePath, prepared.archive);
+  writeFileSync(tarPath, execFileSync('zstd', ['-q', '-dc', archivePath]));
+  const listing = execFileSync('tar', ['-tf', tarPath], { encoding: 'utf8' });
+  assert.doesNotMatch(listing, /v11\/projects/);
+});
 
 test('the archive is byte-identical for the same store built twice', async t => {
   const { repo, store } = await storeFixture(t);
@@ -237,6 +266,7 @@ test('manifest validation rejects each malformed field', () => {
     /sourceSha/
   );
   assert.throws(() => P.validatePnpmSeedManifest({ ...valid, key: 'g'.repeat(64) }), /key/);
+  assert.throws(() => P.validatePnpmSeedManifest({ ...valid, generation: '0' }), /generation/);
   assert.throws(() => P.validatePnpmSeedManifest({ ...valid, extra: true }), /extra/);
   assert.throws(() => P.validatePnpmSeedManifest(null), /manifest/);
 });
@@ -261,7 +291,6 @@ test('publication uploads blob and manifest create-only and the pointer last', a
   assert.deepEqual(pointer, {
     version: 1,
     key: seed.manifest.key,
-    archiveSha256: seed.manifest.archiveSha256,
     generation: '100',
   });
 });
@@ -279,7 +308,7 @@ test('a publication conflict with identical content succeeds and different conte
     error => error.code === 'object_identity_mismatch'
   );
   const otherStorage = P.createInMemorySeedStorage();
-  const other = P.validatePnpmSeedManifest({ ...seed.manifest, sourceSha: 'd'.repeat(40) });
+  const other = P.validatePnpmSeedManifest({ ...seed.manifest, archiveSha256: 'f'.repeat(64) });
   const manifestPath = P.manifestObjectPath(seed.manifest.key);
   await otherStorage.putObject(manifestPath, Buffer.from(P.serializePnpmSeedManifest(other)));
   await assert.rejects(
@@ -287,6 +316,27 @@ test('a publication conflict with identical content succeeds and different conte
     error => error.code === 'object_identity_mismatch'
   );
   assert.equal(await otherStorage.getObject(P.CURRENT_POINTER_PATH), null);
+});
+
+test('a later run with the same seed key reuses the existing manifest', async () => {
+  const seed = validSeed('repeat', '100');
+  const storage = P.createInMemorySeedStorage();
+  await P.publishPnpmSeed({ storage, ...seed });
+  const later = {
+    archive: seed.archive,
+    manifest: {
+      ...seed.manifest,
+      sourceSha: 'b'.repeat(40),
+      generation: '200',
+    },
+  };
+  const result = await P.publishPnpmSeed({ storage, ...later });
+  assert.deepEqual(
+    [result.published, result.reason, result.generation],
+    [false, 'already_current', '100']
+  );
+  const pointer = JSON.parse((await storage.getObject(P.CURRENT_POINTER_PATH)).body.toString());
+  assert.equal(pointer.generation, '100');
 });
 
 test('an older run cannot move the pointer backward', async () => {
@@ -298,8 +348,8 @@ test('an older run cannot move the pointer backward', async () => {
   assert.equal(JSON.parse(await current()).generation, '20');
   const sequential = await P.publishPnpmSeed({ storage, ...older });
   assert.deepEqual([sequential.published, sequential.reason], [false, 'stale_generation']);
-  const { key, archiveSha256 } = older.manifest;
-  const stale = { version: 1, key, archiveSha256, generation: '5' };
+  const { key } = older.manifest;
+  const stale = { version: 1, key, generation: '5' };
   let serveStale = true;
   const staleStorage = {
     async getObject(path) {
@@ -385,4 +435,134 @@ test('the GCS adapter enforces create-only and generation preconditions against 
     error => error.code === 'storage_put_failed'
   );
   assert.equal(storage.operations.length, 2);
+});
+
+test('the publisher CLI publishes a verified archive against the HTTP stand-in', async t => {
+  const { apiBase, bucket, storage } = await startStandIn(t);
+  const seed = validSeed('cli', '77');
+  const directory = mkdtempSync(join(tmpdir(), 'seed-cli-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manifestPath = join(directory, 'manifest.json');
+  const archivePath = join(directory, 'archive.tar.zst');
+  writeFileSync(manifestPath, P.serializePnpmSeedManifest(seed.manifest));
+  writeFileSync(archivePath, seed.archive);
+  const result = await promisify(execFile)(
+    process.execPath,
+    [
+      PUBLISH_SCRIPT,
+      'publish',
+      '--manifest',
+      manifestPath,
+      '--archive',
+      archivePath,
+      '--bucket',
+      bucket,
+      '--api-base',
+      apiBase,
+    ],
+    { encoding: 'utf8', env: { ...process.env, SEED_ACCESS_TOKEN: 'test-token' } }
+  );
+  assert.equal(result.stderr, '');
+  assert.deepEqual(
+    storage.operations.map(operation => operation.path),
+    [
+      P.blobObjectPath(seed.manifest.archiveSha256),
+      P.manifestObjectPath(seed.manifest.key),
+      P.CURRENT_POINTER_PATH,
+    ]
+  );
+  assert.match(result.stdout, /"published":true/);
+});
+
+test('seed publish prepare has no cloud permission, secret, cache, or mirror', () => {
+  const prepare = WORKFLOW.jobs.prepare;
+  assert.deepEqual(prepare.permissions, { contents: 'read' });
+  assert.equal(JSON.stringify(prepare).includes('id-token'), false);
+  assert.doesNotMatch(JSON.stringify([WORKFLOW.env, prepare]), /\bsecrets\s*(?:\.|\[)/i);
+  for (const [name, job] of Object.entries(WORKFLOW.jobs)) {
+    const uses = (job.steps ?? []).map(step => String(step.uses ?? ''));
+    assert.equal(
+      uses.some(item => item.includes('/checkout@') && item.includes('actions/checkout')),
+      false,
+      `${name} uses Blacksmith checkout`
+    );
+    assert.equal(
+      uses.some(item => item.startsWith('actions/cache')),
+      false,
+      `${name} restores no cache`
+    );
+    assert.equal(
+      uses.some(item => item.includes('stickydisk')),
+      false,
+      `${name} mounts no sticky disk`
+    );
+    for (const step of job.steps ?? []) {
+      if (String(step.uses ?? '').includes('/checkout@')) {
+        assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${name} disables checkout mirror`);
+        assert.equal(
+          step.with?.['persist-credentials'],
+          false,
+          `${name} drops checkout credentials`
+        );
+      }
+    }
+  }
+});
+
+test('seed publish publishes only through the checkout publisher script with fixed arguments', () => {
+  const publish = WORKFLOW.jobs.publish;
+  const runs = publish.steps
+    .map(step => step.run)
+    .filter(Boolean)
+    .map(script =>
+      script
+        .replace(/\\\n\s*/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
+  const commands = runs.map(script => script.replaceAll('publish-pnpm-seed.mjs', 'publisher.mjs'));
+  assert.equal(
+    commands.some(script => /\b(?:pnpm|npm|npx|yarn|corepack)\b/.test(script)),
+    false
+  );
+  assert.equal(
+    commands.some(script => /\binstall\b/.test(script)),
+    false
+  );
+  const nodeCommands = commands.flatMap(script => script.match(/\bnode\b/g) ?? []);
+  assert.equal(nodeCommands.length, 1);
+  const command = runs.find(script => script.includes('publish-pnpm-seed.mjs'));
+  assert.match(
+    command,
+    /node scripts\/ci\/publish-pnpm-seed\.mjs publish --manifest "\$SEED_OUT\/manifest\.json" --archive "\$SEED_OUT\/archive\.tar\.zst" --bucket kwf-ci-seed-merge-kilocode --bucket kwf-ci-seed-pr-kilocode/
+  );
+  assert.equal(
+    publish.steps.some(step => String(step.uses ?? '').startsWith('./')),
+    false,
+    'no local action runs under publication authority'
+  );
+});
+
+test('seed publish triggers and job gates are main only', () => {
+  assert.deepEqual(WORKFLOW.on.push.branches, ['main']);
+  assert.equal(WORKFLOW.on.pull_request, undefined);
+  assert.equal(WORKFLOW.on.merge_group, undefined);
+  assert.equal(WORKFLOW.on.workflow_dispatch !== undefined, true);
+  assert.deepEqual(WORKFLOW.concurrency, {
+    group: 'publish-ci-pnpm-seed',
+    'cancel-in-progress': false,
+  });
+  for (const name of ['prepare', 'publish']) {
+    const condition = String(WORKFLOW.jobs[name].if);
+    assert.match(condition, /github\.repository == 'Kilo-Org\/cloud'/);
+    assert.match(condition, /github\.ref == 'refs\/heads\/main'/);
+    assert.match(condition, /vars\.KWF_CI_SEED_PUBLISH == '1'/);
+  }
+  const manifest = load(
+    readFileSync(new URL('../../config/env/github.yaml', import.meta.url), 'utf8')
+  );
+  const binding = manifest.vars.KWF_CI_SEED_PUBLISH;
+  assert.match(binding.production, /^[01]$/);
+  assert.ok(binding.targets.includes('github:repo'));
+  assert.match(binding.description, /first manual proof|flip to '1'/);
 });

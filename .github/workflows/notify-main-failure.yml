@@ -12,6 +12,7 @@ on:
       - kilo-app Release
       - Kilo MCP catalog
       - mobile-native-build
+      - publish-ci-pnpm-seed
       - SBOM
       - Secret Scanning
       - Sync Non-Secret Env Vars

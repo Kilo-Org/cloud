@@ -135,6 +135,11 @@ vars:
     production: projects/1000529458754/locations/global/workloadIdentityPools/github-relay-deploy/providers/github-actions
     targets:
       - github:repo
+  KWF_CI_SEED_PUBLISH:
+    description: Publish the pnpm seed to the regional seed buckets after the first manual proof ('0' skips both publish-ci-pnpm-seed jobs; flip to '1' once storage and identity are verified).
+    production: '0'
+    targets:
+      - github:repo
   KWF_IOS_UPLOAD_SERVICE_ACCOUNT:
     description: Google service account used by the KWF iOS upload workflow.
     production: kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com

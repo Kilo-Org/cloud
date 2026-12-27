@@ -16,6 +16,7 @@ import { FEED_RPC_ADMISSION_POLICY_REVISION, planFeedRpcAdmission } from '../../
 import {
   FEED_DO_RPC_MINT_TIMEOUT_MS,
   FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
+  FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   FEED_OBJECT_CALL_DEADLINE_MS,
   FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS,
@@ -887,6 +888,40 @@ describe('UTS feed RPC caller admission', () => {
         await waitOnExecutionContext(ctx);
       }
     });
+
+    it.each([false, true])(
+      'forwards a head object deadline with return headroom (list=%s)',
+      async withList => {
+        vi.spyOn(Date, 'now').mockReturnValue(NOW);
+        const ctx = callerContext();
+        const presented = await proof(head, CURRENT, NOW);
+        const seen: Array<{
+          auth?: string;
+          options?: { deadlineAt?: number; list?: boolean };
+        }> = [];
+        const answer = headAnswer(NOW);
+        const stub = {
+          head: async (options?: { deadlineAt?: number; list?: boolean }, auth?: string) => {
+            seen.push({ auth, options });
+            return answer;
+          },
+        };
+        const bindings: Env = {
+          ...configuredEnv,
+          UTS_FEED_DO: { getByName: () => stub } as unknown as Env['UTS_FEED_DO'],
+        };
+        const reads = new FeedReads(ctx, bindings);
+        const result = await reads.head(0, withList ? { list: true } : undefined, presented);
+        expect(result).toEqual(answer);
+        expect(seen).toHaveLength(1);
+        expect(seen[0]?.auth).toBeDefined();
+        expect(seen[0]?.options).toEqual({
+          ...(withList ? { list: true } : {}),
+          deadlineAt: NOW + FEED_HEAD_TOTAL_CALL_DEADLINE_MS - FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS,
+        });
+        await waitOnExecutionContext(ctx);
+      }
+    );
 
     describe('list and lists call budget', () => {
       type CapturedOptions = Parameters<typeof captureNamespace>[0][number];

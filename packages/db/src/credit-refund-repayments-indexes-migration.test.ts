@@ -11,6 +11,7 @@ import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import { outstandingRefundDebts } from './credit-refund-repayments';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0488_credit_transactions_refund_principal_indexes';
@@ -271,15 +272,64 @@ describe('credit transactions refund principal indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
   });
 
-  it('aligns the index predicates and ordering with outstandingRefundDebts', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'credit-refund-repayments.ts'), 'utf-8');
-    expect(source).toContain('eq(credit_transactions.organization_id, owner.id)');
-    expect(source).toContain('eq(credit_transactions.kilo_user_id, owner.id)');
-    expect(source).toContain('isNull(credit_transactions.organization_id)');
-    expect(source).toContain('isNotNull(credit_transactions.refund_principal_microdollars)');
-    expect(source).toContain(
-      '.orderBy(asc(credit_transactions.created_at), asc(credit_transactions.id))'
-    );
+  it('aligns the index predicates and ordering with outstandingRefundDebts', async () => {
+    type SelectCall = { where: unknown; orderBy: unknown[] };
+    const fakeTransaction = () => {
+      const calls: SelectCall[] = [];
+      const tx = {
+        select() {
+          const call: SelectCall = { where: undefined, orderBy: [] };
+          calls.push(call);
+          const builder = {
+            from() {
+              return builder;
+            },
+            where(condition: unknown) {
+              call.where = condition;
+              return builder;
+            },
+            orderBy(...columns: unknown[]) {
+              call.orderBy = columns;
+              return builder;
+            },
+            then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
+              return Promise.resolve([]).then(resolve, reject);
+            },
+          };
+          return builder;
+        },
+      };
+      return { tx: tx as never, calls };
+    };
+    const dialect = new PgDialect();
+    const normalize = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+
+    for (const owner of [
+      { type: 'user' as const, id: 'user-1' },
+      { type: 'organization' as const, id: 'org-1' },
+    ]) {
+      const fake = fakeTransaction();
+      await outstandingRefundDebts(fake.tx, owner);
+      expect(fake.calls).toHaveLength(1);
+      const query = dialect.sqlToQuery(fake.calls[0]!.where as never);
+      const sql = normalize(query.sql).toLowerCase();
+      expect(sql).toContain('"credit_transactions"."refund_principal_microdollars" is not null');
+      expect(sql).toContain('"credit_transactions"."refund_principal_microdollars" <= $');
+      expect(sql).toContain('"credit_transactions"."amount_microdollars" <= $');
+      if (owner.type === 'organization') {
+        expect(sql).toContain('"credit_transactions"."organization_id" = $');
+        expect(query.params).toEqual(['org-1', 0, 0]);
+      } else {
+        expect(sql).toContain('"credit_transactions"."kilo_user_id" = $');
+        expect(sql).toContain('"credit_transactions"."organization_id" is null');
+        expect(query.params).toEqual(['user-1', 0, 0]);
+      }
+      expect(
+        fake.calls[0]!.orderBy.map(column =>
+          normalize(dialect.sqlToQuery(column as never).sql).toLowerCase()
+        )
+      ).toEqual(['"credit_transactions"."created_at" asc', '"credit_transactions"."id" asc']);
+    }
   });
 
   it('prunes non-refund owner history from both declared partial indexes', () => {

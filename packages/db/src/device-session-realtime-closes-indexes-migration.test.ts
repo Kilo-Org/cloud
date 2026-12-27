@@ -10,6 +10,12 @@ import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  claimDueDeviceSessionRealtimeCloses,
+  purgeTerminalDeviceSessionRealtimeCloses,
+  reclaimStaleDeviceSessionRealtimeCloses,
+} from './device-session-realtime-outbox';
+import type { LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0486_device_session_realtime_closes_partial_indexes';
@@ -41,10 +47,6 @@ function indexDefinitions(table: PgTable) {
 
 function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
-
-function readOutboxSource(): string {
-  return fs.readFileSync(path.join(__dirname, 'device-session-realtime-outbox.ts'), 'utf-8');
 }
 
 describe('device_session_realtime_closes partial indexes', () => {
@@ -226,26 +228,81 @@ describe('device_session_realtime_closes partial indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('matches the index keys and predicates to the outbox query predicates', () => {
-    const outbox = readOutboxSource();
-    expect(outbox).toContain(
-      `WHERE \${device_session_realtime_closes.status} = 'pending'
-        AND coalesce(\${device_session_realtime_closes.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY \${device_session_realtime_closes.created_at} ASC, \${device_session_realtime_closes.id} ASC`
+  it('matches the index keys and predicates to the outbox query predicates', async () => {
+    const dialect = new PgDialect();
+    const normalize = (sql: string) => sql.replace(/\s+/g, ' ').trim().toLowerCase();
+
+    function createFakeDatabase() {
+      const whereClauses: { operation: 'update' | 'delete'; where: SQL }[] = [];
+      const makeChain = (operation: 'update' | 'delete') => {
+        let where: SQL | undefined;
+        const chain = {
+          set() {
+            return chain;
+          },
+          where(condition: SQL) {
+            where = condition;
+            return chain;
+          },
+          returning() {
+            if (!where) throw new Error('missing where clause');
+            whereClauses.push({ operation, where });
+            return Promise.resolve([]);
+          },
+        };
+        return chain;
+      };
+      const db = {
+        update: () => makeChain('update'),
+        delete: () => makeChain('delete'),
+      };
+      return { db: db as unknown as LedgerDatabase, whereClauses };
+    }
+
+    const claimFake = createFakeDatabase();
+    await claimDueDeviceSessionRealtimeCloses(claimFake.db, 10);
+    expect(claimFake.whereClauses).toHaveLength(1);
+    const claimSql = normalize(dialect.sqlToQuery(claimFake.whereClauses[0]!.where).sql);
+    expect(claimSql).toContain(`"device_session_realtime_closes"."status" = 'pending'`);
+    expect(claimSql).toContain(
+      `coalesce("device_session_realtime_closes"."next_attempt_at", '-infinity'::timestamptz) <= now()`
     );
-    expect(outbox).toContain(`eq(device_session_realtime_closes.status, 'sending')`);
-    expect(outbox).toContain(
-      '${device_session_realtime_closes.claimed_at} <= ${staleBefore}::timestamptz'
+    expect(claimSql).toContain(
+      `order by "device_session_realtime_closes"."created_at" asc, "device_session_realtime_closes"."id" asc`
     );
-    expect(outbox).toContain(
-      `WHERE \${device_session_realtime_closes.status} = 'delivered'
-          AND \${device_session_realtime_closes.delivered_at} < now() - make_interval(days => \${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})
-        ORDER BY \${device_session_realtime_closes.delivered_at} ASC`
+
+    const reclaimFake = createFakeDatabase();
+    await reclaimStaleDeviceSessionRealtimeCloses(reclaimFake.db);
+    expect(reclaimFake.whereClauses.map(call => call.operation)).toEqual(['update', 'delete']);
+    const reclaimUpdateSql = normalize(dialect.sqlToQuery(reclaimFake.whereClauses[0]!.where).sql);
+    expect(reclaimUpdateSql).toContain(`"device_session_realtime_closes"."status" = 'sending'`);
+    expect(reclaimUpdateSql).toContain(
+      `"device_session_realtime_closes"."claimed_at" <= $1::timestamptz`
     );
-    expect(outbox).toContain(
-      `WHERE \${device_session_realtime_closes.status} = 'failed'
-          AND \${device_session_realtime_closes.created_at} < now() - make_interval(days => \${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})
-        ORDER BY \${device_session_realtime_closes.created_at} ASC`
+    expect(reclaimUpdateSql).toContain(
+      `order by "device_session_realtime_closes"."created_at" desc, "device_session_realtime_closes"."id" desc`
+    );
+    const reclaimDeleteSql = normalize(dialect.sqlToQuery(reclaimFake.whereClauses[1]!.where).sql);
+    expect(reclaimDeleteSql).toContain(
+      `"device_session_realtime_closes"."claimed_at" <= $1::timestamptz`
+    );
+
+    const purgeFake = createFakeDatabase();
+    await purgeTerminalDeviceSessionRealtimeCloses(purgeFake.db, 100);
+    expect(purgeFake.whereClauses.map(call => call.operation)).toEqual(['delete', 'delete']);
+    const failedPurgeSql = normalize(dialect.sqlToQuery(purgeFake.whereClauses[0]!.where).sql);
+    expect(failedPurgeSql).toContain(`"device_session_realtime_closes"."status" = 'failed'`);
+    expect(failedPurgeSql).toContain(
+      `"device_session_realtime_closes"."created_at" < now() - make_interval(days => $`
+    );
+    expect(failedPurgeSql).toContain(`order by "device_session_realtime_closes"."created_at" asc`);
+    const deliveredPurgeSql = normalize(dialect.sqlToQuery(purgeFake.whereClauses[1]!.where).sql);
+    expect(deliveredPurgeSql).toContain(`"device_session_realtime_closes"."status" = 'delivered'`);
+    expect(deliveredPurgeSql).toContain(
+      `"device_session_realtime_closes"."delivered_at" < now() - make_interval(days => $`
+    );
+    expect(deliveredPurgeSql).toContain(
+      `order by "device_session_realtime_closes"."delivered_at" asc`
     );
   });
 });

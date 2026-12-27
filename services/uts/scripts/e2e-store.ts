@@ -15,14 +15,39 @@ import { applyMigrations, loadMigrations } from './migrator';
  * reaches a Worker. Roles are cluster-wide, so run the end-to-end scripts one at a time.
  */
 
-/** The UTS logins the end-to-end runs bind: the mint Worker's three Hyperdrive configs. */
-const LOGINS = { app: 'uts_app_a', pat: 'uts_pat_a', reader: 'uts_reader_a' } as const;
+/** The mint Worker's local Hyperdrive bindings and their Postgres logins. */
+export const E2E_HYPERDRIVE_BINDINGS = [
+  { key: 'app', login: 'uts_app_a', binding: 'IDENTITY_STORE' },
+  { key: 'import', login: 'uts_import', binding: 'IDENTITY_STORE_IMPORT' },
+  { key: 'pat', login: 'uts_pat_a', binding: 'IDENTITY_STORE_PAT' },
+  { key: 'reader', login: 'uts_reader_a', binding: 'IDENTITY_STORE_REPLICA' },
+] as const;
+
+export type E2eHyperdriveBinding = (typeof E2E_HYPERDRIVE_BINDINGS)[number];
+export type E2eHyperdriveKey = E2eHyperdriveBinding['key'];
+export type E2eHyperdriveLogin = E2eHyperdriveBinding['login'];
+export type E2eHyperdriveUrls = Record<E2eHyperdriveKey, string>;
+
+/** The Wrangler env var that gives a local Hyperdrive binding its connection string. */
+export function hyperdriveEnvName(binding: string): string {
+  return `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`;
+}
+
+/** The mint Worker's Hyperdrive environment, from a URL per binding or one shared URL. */
+export function hyperdriveEnv(urls: E2eHyperdriveUrls | string): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    E2E_HYPERDRIVE_BINDINGS.map(({ key, binding }) => [
+      hyperdriveEnvName(binding),
+      typeof urls === 'string' ? urls : urls[key],
+    ])
+  );
+}
 
 export type E2eStore = {
   /** Admin connection to the fresh database: the run's seed and its assertions. */
   admin: pg.Client;
-  /** Hyperdrive local connection strings for the app, PAT and replica logins. */
-  urls: { app: string; pat: string; reader: string };
+  /** Hyperdrive local connection strings for each of the mint Worker's bindings. */
+  urls: E2eHyperdriveUrls;
 };
 
 /**
@@ -80,7 +105,7 @@ export async function openE2eStore(database: string): Promise<E2eStore> {
   await applyMigrations(admin, await loadMigrations());
 
   const password = randomBytes(24).toString('base64url');
-  for (const login of Object.values(LOGINS)) {
+  for (const { login } of E2E_HYPERDRIVE_BINDINGS) {
     await admin.query(
       `ALTER ROLE ${pg.escapeIdentifier(login)} PASSWORD ${pg.escapeLiteral(password)}`
     );
@@ -88,10 +113,8 @@ export async function openE2eStore(database: string): Promise<E2eStore> {
 
   return {
     admin,
-    urls: {
-      app: loginUrl(url, LOGINS.app, password),
-      pat: loginUrl(url, LOGINS.pat, password),
-      reader: loginUrl(url, LOGINS.reader, password),
-    },
+    urls: Object.fromEntries(
+      E2E_HYPERDRIVE_BINDINGS.map(({ key, login }) => [key, loginUrl(url, login, password)])
+    ) as E2eHyperdriveUrls,
   };
 }

@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { localDatabaseUrl } from '../../scripts/e2e-store';
+import {
+  E2E_HYPERDRIVE_BINDINGS,
+  type E2eHyperdriveUrls,
+  hyperdriveEnv,
+  localDatabaseUrl,
+} from '../../scripts/e2e-store';
 import { localAdminUrl } from '../../scripts/local-postgres';
 
 /**
@@ -59,6 +64,48 @@ describe('localDatabaseUrl', () => {
   ])('refuses %s', (_name, url) => {
     process.env[NAME] = url;
     expect(() => localDatabaseUrl(NAME)).toThrow();
+  });
+});
+
+describe('E2E_HYPERDRIVE_BINDINGS', () => {
+  it('matches the wrangler.dev.jsonc Hyperdrive bindings and logins', () => {
+    const source = readFileSync(join(process.cwd(), 'wrangler.dev.jsonc'), 'utf8')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/,\s*([}\]])/g, '$1');
+    const config = JSON.parse(source) as {
+      hyperdrive: { binding: string; localConnectionString: string }[];
+    };
+    expect(E2E_HYPERDRIVE_BINDINGS.map(({ binding }) => binding).sort()).toEqual(
+      config.hyperdrive.map(({ binding }) => binding).sort()
+    );
+    for (const { binding, login } of E2E_HYPERDRIVE_BINDINGS) {
+      const entry = config.hyperdrive.find(candidate => candidate.binding === binding);
+      expect(new URL(entry!.localConnectionString).username).toBe(login);
+    }
+  });
+
+  it('emits all four Hyperdrive environment variables for a URL map and a shared URL', () => {
+    const urls = Object.fromEntries(
+      E2E_HYPERDRIVE_BINDINGS.map(({ key }) => [key, `postgres://127.0.0.1:55432/uts_${key}`])
+    ) as E2eHyperdriveUrls;
+    expect(hyperdriveEnv(urls)).toEqual(
+      Object.fromEntries(
+        E2E_HYPERDRIVE_BINDINGS.map(({ key, binding }) => [
+          `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`,
+          urls[key],
+        ])
+      )
+    );
+    const shared = 'postgres://127.0.0.1:55432/uts_shared';
+    expect(hyperdriveEnv(shared)).toEqual(
+      Object.fromEntries(
+        E2E_HYPERDRIVE_BINDINGS.map(({ binding }) => [
+          `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`,
+          shared,
+        ])
+      )
+    );
+    expect(Object.keys(hyperdriveEnv(shared))).toHaveLength(4);
   });
 });
 

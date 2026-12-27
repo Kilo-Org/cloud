@@ -74,7 +74,7 @@ import {
   stopWorker,
   waitForHttp as waitForHttpPoll,
 } from './e2e-worker';
-import { type E2eStore, openE2eStore } from './e2e-store';
+import { type E2eStore, hyperdriveEnv, openE2eStore } from './e2e-store';
 
 const PORT = z.coerce
   .number()
@@ -208,15 +208,6 @@ async function waitForClosed(url: string): Promise<void> {
   throw new Error(`${url} still answers after its Worker stopped`);
 }
 
-/** The mint Worker's three Hyperdrive logins, as `wrangler dev` takes them. */
-function mintEnv(urls: E2eStore['urls']): NodeJS.ProcessEnv {
-  return {
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
-  };
-}
-
 function startMint(label: string, urls: E2eStore['urls']): void {
   mint = start(
     label,
@@ -232,7 +223,7 @@ function startMint(label: string, urls: E2eStore['urls']): void {
       '--persist-to',
       STATE,
     ],
-    mintEnv(urls)
+    hyperdriveEnv(urls)
   );
 }
 
@@ -295,7 +286,7 @@ function startKeySetReader(urls: E2eStore['urls']): void {
       '--persist-to',
       STATE,
     ],
-    mintEnv(urls)
+    hyperdriveEnv(urls)
   );
 }
 

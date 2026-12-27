@@ -367,21 +367,25 @@ describe('POST /par', () => {
       prompt: 'none',
       id_token_hint: signed.token,
     };
-    const authorizePushed = async () => {
-      const response = await call(
+    const authorizePushed = async () =>
+      await call(
         authorizeWith({ client_id: clientId, request_uri: await push(deps, fields) }),
         deps
       );
-      expect(response.status).toBe(302);
-      return new URL(response.headers.get('Location') ?? 'about:blank').searchParams;
-    };
-    expect((await authorizePushed()).get('code')).not.toBeNull();
+    const matched = await authorizePushed();
+    expect(matched.status).toBe(302);
+    expect(
+      new URL(matched.headers.get('Location') ?? 'about:blank').searchParams.get('code')
+    ).not.toBeNull();
     const stored = z.object({ params: z.string() }).parse(grants.calls[0].input).params;
     expect(new URLSearchParams(stored).get('id_token_hint')).toMatch(/^uts-hint\./);
     expect(stored).not.toContain(signed.token);
 
     approvedAccount = 'oauth/another-user';
-    expect((await authorizePushed()).get('error')).toBe('login_required');
+    const mismatched = await authorizePushed();
+    expect(mismatched.status).toBe(400);
+    expect(mismatched.headers.get('Location')).toBeNull();
+    expect(await errorOf(mismatched)).toBe('login_required');
   });
 
   it('answers 503 while the store is unreachable, so the client can retry', async () => {

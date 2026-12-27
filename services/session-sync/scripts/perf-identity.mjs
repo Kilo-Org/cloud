@@ -32,11 +32,12 @@ export const requiredStagingSecretBindings = Object.freeze([
   'NEXTAUTH_SECRET',
   'SESSION_SYNC_SECRET',
 ]);
+export const runIDPattern = /^(?=.{3,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const resourceID = /^[a-f0-9]{32}$/;
 const atom = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 export function assertManifestIdentity(manifest, deployed = false) {
   assert.equal(manifest.accountID, approvedAccountID);
-  assert(/^(?=.{3,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/.test(manifest.runID));
+  assert(runIDPattern.test(manifest.runID));
   assert.equal(manifest.workerName, `session-sync-${manifest.runID}-loadtest`);
   assert.equal(manifest.r2Bucket, manifest.workerName);
   for (const key of ['hyperdriveID', 'secretsStoreID'])

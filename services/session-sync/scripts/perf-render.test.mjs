@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { limiterConfig } from './perf-common.mjs';
+import { durableObjectBindings, limiterConfig, metricsDatasetConfig } from './perf-common.mjs';
 import { approvedAccountID } from './perf-identity.mjs';
 
 for (const scenario of [
@@ -58,6 +58,8 @@ for (const scenario of [
         const config = JSON.parse(readFileSync(manifest.configFile, 'utf8'));
         assert.equal(config.name, manifest.workerName);
         assert.deepEqual(config.ratelimits, limiterConfig(manifest.runID));
+        assert.deepEqual(config.durable_objects.bindings, durableObjectBindings());
+        assert.deepEqual(config.analytics_engine_datasets, [metricsDatasetConfig(manifest.runID)]);
         assert.equal(config.routes, undefined);
         assert(
           config.secrets_store_secrets.every(row => row.secret_name.endsWith('_STAGING_LOADTEST'))

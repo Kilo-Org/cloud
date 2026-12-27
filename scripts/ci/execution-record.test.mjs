@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -15,18 +17,24 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  DEFAULT_MAX_JOB_RECORD_BYTES,
   EXECUTION_RECORD_MARKER,
   EXECUTION_RECORD_SCHEMA,
-  EXECUTION_RECORD_TRUNCATION_SCHEMA,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
+  decodeExecutionRecordLines,
+  decodeScriptOutput,
   executionRecordKey,
   executionRecordsEnabled,
+  extractFailureLines,
   normalizeExecutionReport,
+  resolveExecutionTree,
 } from './execution-record.mjs';
 import { runWithFlakeTelemetry } from './run-with-flake-telemetry.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const FIXTURES_ROOT = join(REPO_ROOT, 'scripts', 'ci', 'execution-report-fixtures');
+const WRAPPER_CLI = join(REPO_ROOT, 'scripts', 'ci', 'run-with-flake-telemetry.mjs');
 const SHA = 'b'.repeat(40);
 const BASE_CONTEXT = {
   repoRoot: '/repo',
@@ -55,12 +63,19 @@ const FLAKE_EVENT_KEYS = [
   'workflow',
 ].sort();
 
-function findingRunner(runner) {
-  const project = runner === 'jest' ? 'apps/web' : 'apps/mobile';
-  const candidates = [
-    join(REPO_ROOT, project, 'node_modules', '.bin', runner),
-    join(REPO_ROOT, 'node_modules', '.bin', runner),
-  ];
+function findRunnerBinary(runner, repoRoot = REPO_ROOT) {
+  const candidates =
+    runner === 'jest'
+      ? [
+          join(repoRoot, 'apps', 'web', 'node_modules', '.bin', 'jest'),
+          join(repoRoot, 'node_modules', '.bin', 'jest'),
+        ]
+      : [
+          join(repoRoot, 'apps', 'mobile', 'node_modules', '.bin', 'vitest'),
+          join(repoRoot, 'packages', 'env-config', 'node_modules', '.bin', 'vitest'),
+          join(repoRoot, 'services', 'usage-ingest', 'node_modules', '.bin', 'vitest'),
+          join(repoRoot, 'node_modules', '.bin', 'vitest'),
+        ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
       try {
@@ -72,9 +87,6 @@ function findingRunner(runner) {
   }
   return null;
 }
-
-const JEST_BINARY = findingRunner('jest');
-const VITEST_BINARY = findingRunner('vitest');
 
 function passedAssertion(fullName) {
   return { fullName, title: fullName, status: 'passed', failureMessages: [] };
@@ -112,13 +124,12 @@ function jsonReport(testResults, { failed = 0 } = {}) {
   };
 }
 
+function parseRecordOutput(text) {
+  return decodeExecutionRecordLines(text);
+}
+
 function parseRecordLines(text) {
-  const records = [];
-  for (const line of text.split('\n')) {
-    if (!line.startsWith(`${EXECUTION_RECORD_MARKER} `)) continue;
-    records.push(JSON.parse(line.slice(EXECUTION_RECORD_MARKER.length + 1)));
-  }
-  return records;
+  return parseRecordOutput(text).records;
 }
 
 function captureStream() {
@@ -236,7 +247,10 @@ function makeFixtureProject(t, { runner, files, configName, configBody }) {
   for (const [name, body] of Object.entries(files)) {
     writeFileSync(join(root, name), body, 'utf8');
   }
-  const realBinary = runner === 'jest' ? JEST_BINARY : VITEST_BINARY;
+  const realBinary = findRunnerBinary(runner);
+  if (realBinary === null) {
+    throw new Error(`required ${runner} binary is not installed`);
+  }
   const binary = makeShim(root, runner, realBinary);
   t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
   const env = { ...process.env };
@@ -307,8 +321,7 @@ test('passing files survive temporary report cleanup', async t => {
 });
 
 test('first failure remains visible after a successful retry', async t => {
-  let fixture;
-  fixture = makeFakeRunner(t, {
+  const fixture = makeFakeRunner(t, {
     runner: 'jest',
     reports: [],
     exitCodes: [1, 0],
@@ -348,13 +361,19 @@ test('first failure remains visible after a successful retry', async t => {
   const attempt1Records = records.filter(record => record.attempt === 1);
   const attempt2Records = records.filter(record => record.attempt === 2);
   assert.deepEqual(
-    attempt1Records.map(record => [record.file, record.status, record.recovery]),
+    attempt1Records
+      .map(record => [record.file, record.status, record.recovery])
+      .sort((left, right) => left[0].localeCompare(right[0])),
     [
-      [fixture.repoFile('src/passing.test.ts'), 'passed', 'none'],
       [fixture.repoFile('src/flaky.test.ts'), 'failed', 'recovered'],
+      [fixture.repoFile('src/passing.test.ts'), 'passed', 'none'],
     ]
   );
-  assert.equal(attempt1Records[1].failureFingerprint.length, 64);
+  assert.equal(
+    attempt1Records.find(record => record.file === fixture.repoFile('src/flaky.test.ts'))
+      .failureFingerprint.length,
+    64
+  );
   assert.deepEqual(
     attempt2Records.map(record => [record.file, record.status, record.recovery]),
     [[fixture.repoFile('src/flaky.test.ts'), 'passed', 'recovered']]
@@ -666,7 +685,7 @@ test('bounded records contain no raw failure output or outside-root path', () =>
   );
 
   const stream = captureStream();
-  const maxBytes = 700;
+  const maxBytes = 4096;
   const emitter = createExecutionRecordEmitter({ stream, maxBytes });
   const many = Array.from(
     { length: 20 },
@@ -684,20 +703,23 @@ test('bounded records contain no raw failure output or outside-root path', () =>
         ]),
         exitCode: 0,
         elapsedMs: 10,
-        context: { ...BASE_CONTEXT, commandId: `cmd-${index}` },
+        context: { ...BASE_CONTEXT, commandId: 'cmd-many' },
       })[0]
   );
-  for (const record of many) emitter.emit([record]);
+  const result = emitter.emit(many);
   const output = stream.text();
   assert.ok(Buffer.byteLength(output, 'utf8') <= maxBytes);
-  const messages = parseRecordLines(output);
-  const marker = messages.find(message => message.schema === EXECUTION_RECORD_TRUNCATION_SCHEMA);
+  const parsed = parseRecordOutput(output);
+  const records = parsed.records;
+  assert.equal(parsed.truncations.length, 1);
+  const [marker] = parsed.truncations;
   assert.ok(marker, 'truncation marker is explicit');
   assert.equal(marker.truncated, true);
   assert.equal(marker.limitBytes, maxBytes);
-  assert.ok(
-    messages.filter(message => message.schema === EXECUTION_RECORD_SCHEMA).length < many.length
-  );
+  assert.equal(marker.emittedRecords, records.length);
+  assert.equal(marker.droppedRecords, many.length - records.length);
+  assert.equal(result.dropped, marker.droppedRecords);
+  assert.ok(records.length > 0 && records.length < many.length);
 });
 
 test('observation failure preserves existing CI exit status', async t => {
@@ -806,38 +828,42 @@ test('legacy ci-flake-v1 remains schema compatible', async t => {
     JSON.stringify({ calls: [], envs: [], reports: [attempt1, attempt2], exitCodes: [1, 0] })
   );
   const observed = [];
-  for (const enabled of ['0', '1']) {
-    writeFileSync(
-      fixture.statePath,
-      JSON.stringify({ calls: [], envs: [], reports: [attempt1, attempt2], exitCodes: [1, 0] })
-    );
-    fixture.env.CI_EXECUTION_RECORDS = enabled;
-    if (existsSync(fixture.jsonlPath)) rmSync(fixture.jsonlPath);
-    const stream = captureStream();
-    const outcome = await runWrapper({
-      runner: 'jest',
-      fixture,
-      env: fixture.env,
-      recordStream: stream,
-      fetchImpl: async () => new Response('{}', { status: 200 }),
-      now: () => new Date('2026-12-27T02:00:00.000Z'),
-    });
-    assert.equal(outcome.kind, 'flaked_and_recovered', JSON.stringify(outcome));
-    assert.equal(outcome.exitCode, 0);
-    assert.equal(outcome.events.length, 1);
-    const event = outcome.events[0];
-    assert.deepEqual(Object.keys(event).sort(), FLAKE_EVENT_KEYS);
-    const jsonlEvents = readFileSync(fixture.jsonlPath, 'utf8')
-      .trim()
-      .split('\n')
-      .map(line => JSON.parse(line));
-    assert.deepEqual(jsonlEvents, outcome.events);
-    observed.push(event);
+  const originalDateNow = Date.now;
+  Date.now = () => 1_700_000_000_000;
+  try {
+    for (const enabled of ['0', '1']) {
+      writeFileSync(
+        fixture.statePath,
+        JSON.stringify({ calls: [], envs: [], reports: [attempt1, attempt2], exitCodes: [1, 0] })
+      );
+      fixture.env.CI_EXECUTION_RECORDS = enabled;
+      if (existsSync(fixture.jsonlPath)) rmSync(fixture.jsonlPath);
+      const stream = captureStream();
+      const outcome = await runWrapper({
+        runner: 'jest',
+        fixture,
+        env: fixture.env,
+        recordStream: stream,
+        fetchImpl: async () => new Response('{}', { status: 200 }),
+        now: () => new Date('2026-12-27T02:00:00.000Z'),
+      });
+      assert.equal(outcome.kind, 'flaked_and_recovered', JSON.stringify(outcome));
+      assert.equal(outcome.exitCode, 0);
+      assert.equal(outcome.events.length, 1);
+      const event = outcome.events[0];
+      assert.deepEqual(Object.keys(event).sort(), FLAKE_EVENT_KEYS);
+      const jsonlEvents = readFileSync(fixture.jsonlPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line));
+      assert.deepEqual(jsonlEvents, outcome.events);
+      observed.push(event);
+    }
+  } finally {
+    Date.now = originalDateNow;
   }
-  assert.deepEqual(
-    observed.map(event => Object.keys(event).sort()),
-    [FLAKE_EVENT_KEYS, FLAKE_EVENT_KEYS]
-  );
+  assert.deepEqual(observed[0], observed[1]);
+  assert.equal(JSON.stringify(observed[0]), JSON.stringify(observed[1]));
 });
 
 test('execution record emission is off unless CI_EXECUTION_RECORDS is 1', () => {
@@ -847,146 +873,784 @@ test('execution record emission is off unless CI_EXECUTION_RECORDS is 1', () => 
   assert.equal(executionRecordsEnabled({ CI_EXECUTION_RECORDS: ' 1 ' }), true);
 });
 
-test(
-  'real jest fixture project records passing and deterministic failing files',
-  { skip: JEST_BINARY === null ? 'jest is not installed' : false },
-  async t => {
-    const run = async () => {
-      const fixture = makeFixtureProject(t, {
-        runner: 'jest',
-        configName: 'jest.config.cjs',
-        configBody:
-          "module.exports = { testEnvironment: 'node', testMatch: ['**/*.test.js'], transform: {} };\n",
-        files: {
-          'pass.test.js': "test('passes', () => { expect(1).toBe(1); });\n",
-          'fail.test.js':
-            "test('fails deterministically', () => { expect('left').toBe('right'); });\n",
-        },
-      });
-      fixture.env.CI_EXECUTION_RECORDS = '1';
-      const stream = captureStream();
-      const outcome = await runWrapper({
-        runner: 'jest',
-        fixture,
-        env: fixture.env,
-        recordStream: stream,
-        fetchImpl: () => assert.fail('no network for persistent failure'),
-      });
-      return { fixture, outcome, records: parseRecordLines(stream.text()) };
-    };
-    const first = await run();
-    assert.equal(first.outcome.kind, 'failed');
-    assert.equal(first.outcome.exitCode, 1);
-    assert.equal(first.outcome.reason, 'attempt2_failed');
-    const passingRecords = first.records.filter(
-      record => record.file === first.fixture.file('pass.test.js')
-    );
-    const failingRecords = first.records.filter(
-      record => record.file === first.fixture.file('fail.test.js')
-    );
-    assert.equal(passingRecords.length, 1);
-    assert.equal(passingRecords[0].status, 'passed');
-    assert.equal(passingRecords[0].durationMs === null || passingRecords[0].durationMs >= 0, true);
-    assert.equal(failingRecords.length, 2);
-    assert.deepEqual(
-      failingRecords.map(record => [record.attempt, record.status, record.recovery]),
-      [
-        [1, 'failed', 'persistent'],
-        [2, 'failed', 'persistent'],
-      ]
-    );
-    assert.equal(failingRecords[0].failureFingerprint.length, 64);
-    assert.equal(
-      failingRecords[0].failureFingerprint,
-      failingRecords[1].failureFingerprint,
-      'attempt 1 and attempt 2 fingerprints match'
-    );
-    const second = await run();
-    assert.equal(second.records[0].runner, 'jest');
-    const secondFailing = second.records.find(
-      record => record.file === second.fixture.file('fail.test.js') && record.attempt === 1
-    );
-    assert.equal(
-      failingRecords[0].failureFingerprint,
-      secondFailing.failureFingerprint,
-      'two independent runs share the fingerprint'
-    );
-  }
-);
+function readFixture(name) {
+  return JSON.parse(readFileSync(join(FIXTURES_ROOT, name), 'utf8'));
+}
 
-test(
-  'real vitest fixture project records controlled failed-file recovery',
-  { skip: VITEST_BINARY === null ? 'vitest is not installed' : false },
-  async t => {
-    const makeFixture = () =>
-      makeFixtureProject(t, {
+function normalizeFixtureRecord(fileName, runner, project, variant) {
+  const report = readFixture(fileName);
+  const expectedFailed = fileName.includes('-failed') || fileName.includes('load-failure');
+  return normalizeExecutionReport({
+    runner,
+    project,
+    variant,
+    root: `/repo/${project}`,
+    attempt: 1,
+    report,
+    exitCode: expectedFailed ? 1 : 0,
+    elapsedMs: 100,
+    context: { ...BASE_CONTEXT, repoRoot: '/repo', commandId: `fixture-${fileName}` },
+  });
+}
+
+function listTestFiles(relativeDir, pattern) {
+  const root = join(REPO_ROOT, ...relativeDir.split('/'));
+  const files = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (pattern.test(entry.name)) {
+        files.push(
+          full
+            .slice(REPO_ROOT.length + 1)
+            .split('\\')
+            .join('/')
+        );
+      }
+    }
+  };
+  walk(root);
+  return files.sort();
+}
+
+function ciRecordsForFiles(paths, { runner, project, job, shard, variant }) {
+  const report = jsonReport(
+    paths.map(path =>
+      reportEntry(`/repo/${path}`, 'passed', [passedAssertion('passes')], {
+        startTime: 1_000,
+        endTime: 1_012,
+      })
+    )
+  );
+  return normalizeExecutionReport({
+    runner,
+    project,
+    variant,
+    root: `/repo/${project}`,
+    attempt: 1,
+    report,
+    exitCode: 0,
+    elapsedMs: 60_000,
+    context: {
+      ...BASE_CONTEXT,
+      repoRoot: '/repo',
+      job,
+      shard,
+      commandId: `${job}:${project}:${shard}:attempt1`,
+      testedSha: 'a'.repeat(40),
+      tree: 'b'.repeat(40),
+      profile: {
+        runtime: runner === 'jest' ? 'node-jest' : 'node-vitest',
+        configuration: 'auto',
+        toolchain: 'node',
+        cache: 'unknown',
+        fixture: 'none',
+      },
+    },
+  });
+}
+
+function makeClosedStdoutFixture(t, { reportForProject, exitCode }) {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'ci-exec-stdout-'));
+  const project = join(repoRoot, 'apps', 'web');
+  const binDir = join(project, 'node_modules', '.bin');
+  mkdirSync(binDir, { recursive: true });
+  const binary = join(binDir, 'jest');
+  const report = reportForProject(project);
+  writeFileSync(
+    binary,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const flag = args.find(arg => arg.startsWith('--outputFile='));
+const report = ${JSON.stringify(report)};
+setTimeout(() => {
+  if (flag) fs.writeFileSync(flag.slice('--outputFile='.length), JSON.stringify(report));
+  process.exit(${exitCode});
+}, 150);
+`,
+    'utf8'
+  );
+  chmodSync(binary, 0o755);
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const env = { ...process.env };
+  delete env.AXIOM_API_TOKEN;
+  delete env.AXIOM_CI_FLAKES_DATASET;
+  delete env.AXIOM_API_URL;
+  delete env.CI_EXECUTION_RECORDS;
+  delete env.GITHUB_TREE;
+  Object.assign(env, {
+    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    GITHUB_SHA: SHA,
+    GITHUB_WORKFLOW: 'CI',
+    GITHUB_JOB: 'web-test (1/36)',
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_RUN_ID: '12345',
+    GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_WORKSPACE: repoRoot,
+    SHARD: '1',
+    CI_FLAKE_REPORT_PATH: join(repoRoot, 'ci-flakes.jsonl'),
+  });
+  return { repoRoot, project, binary, env };
+}
+
+function runClosedStdout(fixture, enabled) {
+  return new Promise(resolve => {
+    const child = spawn(
+      process.execPath,
+      [WRAPPER_CLI, '--runner', 'jest', '--root', fixture.project, '--', fixture.binary],
+      {
+        cwd: fixture.repoRoot,
+        env: { ...fixture.env, CI_EXECUTION_RECORDS: enabled },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    child.stdout.destroy();
+    let stderr = '';
+    child.stderr.on('data', chunk => {
+      stderr += String(chunk);
+    });
+    child.on('close', (code, signal) => resolve({ code, signal, stderr }));
+  });
+}
+
+test('vitest rerun keeps github-actions reporter when GITHUB_ACTIONS is true', async t => {
+  const fixture = makeFakeRunner(t, { runner: 'vitest', reports: [], exitCodes: [1, 0] });
+  const file = fixture.file('src/flaky.test.ts');
+  const attempt1 = jsonReport(
+    [reportEntry(file, 'failed', [failedAssertion('recovers', 'Error: flaky')])],
+    { failed: 1 }
+  );
+  const attempt2 = jsonReport([reportEntry(file, 'passed', [passedAssertion('recovers')])]);
+  const reset = () => {
+    writeFileSync(
+      fixture.statePath,
+      JSON.stringify({ calls: [], envs: [], reports: [attempt1, attempt2], exitCodes: [1, 0] })
+    );
+  };
+  fixture.env.GITHUB_ACTIONS = 'true';
+  reset();
+  fixture.env.CI_EXECUTION_RECORDS = '1';
+  const onOutcome = await runWrapper({
+    runner: 'vitest',
+    fixture,
+    env: fixture.env,
+    recordStream: captureStream(),
+    fetchImpl: async () => new Response('{}', { status: 200 }),
+  });
+  assert.equal(onOutcome.kind, 'flaked_and_recovered');
+  const onCalls = fixture.calls();
+  assert.deepEqual(onCalls[1].slice(0, 2), ['run', file]);
+  assert.equal(onCalls[1].includes('--reporter=github-actions'), true);
+  assert.equal(onCalls[1].includes('--reporter=default'), true);
+  assert.equal(
+    onCalls[1].some(arg => arg.startsWith('--outputFile.json=')),
+    true
+  );
+
+  reset();
+  fixture.env.CI_EXECUTION_RECORDS = '0';
+  const offOutcome = await runWrapper({
+    runner: 'vitest',
+    fixture,
+    env: fixture.env,
+    recordStream: captureStream(),
+    fetchImpl: async () => new Response('{}', { status: 200 }),
+  });
+  assert.equal(offOutcome.kind, 'flaked_and_recovered');
+  assert.deepEqual(fixture.calls()[1], ['run', file]);
+});
+
+test('script output is decoded only for failed commands', () => {
+  const decodedOnPass = decodeScriptOutput(
+    [
+      {
+        toString() {
+          throw new Error('passing output must not be decoded');
+        },
+      },
+    ],
+    true
+  );
+  assert.equal(decodedOnPass, '');
+  const failureChunks = [Buffer.from('first line\n'), Buffer.from('Error: failed')];
+  assert.equal(decodeScriptOutput(failureChunks, false), 'first line\nError: failed');
+});
+
+test('runner lookup finds the Vitest installed for the wiring job', t => {
+  const root = mkdtempSync(join(tmpdir(), 'ci-runner-lookup-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const envConfigVitest = join(root, 'packages', 'env-config', 'node_modules', '.bin', 'vitest');
+  mkdirSync(join(root, 'packages', 'env-config', 'node_modules', '.bin'), { recursive: true });
+  writeFileSync(envConfigVitest, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(findRunnerBinary('vitest', root), realpathSync(envConfigVitest));
+  rmSync(envConfigVitest);
+  const usageIngestVitest = join(
+    root,
+    'services',
+    'usage-ingest',
+    'node_modules',
+    '.bin',
+    'vitest'
+  );
+  mkdirSync(join(root, 'services', 'usage-ingest', 'node_modules', '.bin'), { recursive: true });
+  writeFileSync(usageIngestVitest, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(findRunnerBinary('vitest', root), realpathSync(usageIngestVitest));
+  assert.equal(findRunnerBinary('vitest', mkdtempSync(join(root, 'empty-'))), null);
+  const webJest = join(root, 'apps', 'web', 'node_modules', '.bin', 'jest');
+  mkdirSync(join(root, 'apps', 'web', 'node_modules', '.bin'), { recursive: true });
+  writeFileSync(webJest, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(findRunnerBinary('jest', root), realpathSync(webJest));
+});
+
+test('real runner report fixtures map statuses', () => {
+  const manifest = JSON.parse(readFileSync(join(FIXTURES_ROOT, 'manifest.json'), 'utf8'));
+  assert.match(manifest.recordedWith.jest, /^30\./);
+  assert.match(manifest.recordedWith.vitest, /^5\./);
+  const cases = [
+    ['jest-passed.json', 'jest', 'apps/web', 'default', 'passed'],
+    ['jest-failed.json', 'jest', 'apps/web', 'default', 'failed'],
+    ['jest-mixed-skip.json', 'jest', 'apps/web', 'default', 'passed'],
+    ['jest-all-skipped.json', 'jest', 'apps/web', 'default', 'skipped'],
+    ['jest-todo.json', 'jest', 'apps/web', 'default', 'skipped'],
+    ['jest-load-failure.json', 'jest', 'apps/web', 'default', 'failed'],
+    ['vitest-passed.json', 'vitest', 'apps/mobile', 'auto', 'passed'],
+    ['vitest-failed.json', 'vitest', 'apps/mobile', 'auto', 'failed'],
+    ['vitest-mixed-skip.json', 'vitest', 'apps/mobile', 'auto', 'passed'],
+    ['vitest-all-skipped.json', 'vitest', 'apps/mobile', 'auto', 'skipped'],
+    ['vitest-todo.json', 'vitest', 'apps/mobile', 'auto', 'skipped'],
+    ['vitest-load-failure.json', 'vitest', 'apps/mobile', 'auto', 'failed'],
+  ];
+  for (const [fileName, runner, project, variant, expectedStatus] of cases) {
+    const report = readFixture(fileName);
+    for (const entry of report.testResults) {
+      assert.equal(Object.hasOwn(entry, 'duration'), false, `${fileName} uses startTime/endTime`);
+    }
+    const records = normalizeFixtureRecord(fileName, runner, project, variant);
+    assert.equal(records.length, 1, fileName);
+    assert.equal(records[0].file.startsWith(`${project}/`), true, fileName);
+    assert.equal(records[0].status, expectedStatus, fileName);
+    if (records[0].status === 'failed') {
+      assert.equal(records[0].failureFingerprint.length, 64, fileName);
+    } else {
+      assert.equal(records[0].failureFingerprint, null, fileName);
+    }
+  }
+});
+
+test('duration is null when no test executed', () => {
+  for (const [fileName, runner, project] of [
+    ['jest-all-skipped.json', 'jest', 'apps/web'],
+    ['jest-todo.json', 'jest', 'apps/web'],
+    ['jest-load-failure.json', 'jest', 'apps/web'],
+    ['vitest-all-skipped.json', 'vitest', 'apps/mobile'],
+    ['vitest-todo.json', 'vitest', 'apps/mobile'],
+    ['vitest-load-failure.json', 'vitest', 'apps/mobile'],
+  ]) {
+    const records = normalizeFixtureRecord(fileName, runner, project, 'auto');
+    assert.equal(records[0].durationMs, null, fileName);
+  }
+  for (const [fileName, runner, project] of [
+    ['jest-mixed-skip.json', 'jest', 'apps/web'],
+    ['vitest-mixed-skip.json', 'vitest', 'apps/mobile'],
+  ]) {
+    const records = normalizeFixtureRecord(fileName, runner, project, 'auto');
+    assert.equal(typeof records[0].durationMs, 'number', fileName);
+    assert.ok(records[0].durationMs > 0, fileName);
+  }
+});
+
+test('script failure fingerprint uses extracted failure lines without durations', () => {
+  const passingPrefix = timingSuffix =>
+    Array.from(
+      { length: 60 },
+      (_value, index) => `ok ${index} passes (${index}.${timingSuffix}ms)`
+    ).join('\n');
+  const outputA = [
+    passingPrefix('1'),
+    '✖ fails expectation (12.3ms)',
+    'Error: expected 1 to be 2',
+    'expected: 1',
+    'actual: 2',
+    '# fail 1',
+  ].join('\n');
+  const outputB = [
+    passingPrefix('9'),
+    '✖ fails expectation (98.7ms)',
+    'Error: expected 1 to be 2',
+    'expected: 1',
+    'actual: 2',
+    '# fail 1',
+  ].join('\n');
+  const outputC = [passingPrefix('1'), '✖ fails other (12.3ms)', 'Error: expected 3 to be 4'].join(
+    '\n'
+  );
+  const build = output =>
+    buildScriptCommandRecord({
+      name: 'test:example',
+      exitCode: 1,
+      signal: null,
+      elapsedMs: 100,
+      output,
+      context: { repoRoot: '/repo' },
+      env: {
+        GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+        GITHUB_SHA: SHA,
+        GITHUB_WORKFLOW: 'CI',
+        GITHUB_JOB: 'test-scripts (1/2)',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_RUN_ID: '12345',
+        GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_WORKSPACE: '/repo',
+      },
+    });
+  const recordA = build(outputA);
+  const recordB = build(outputB);
+  const recordC = build(outputC);
+  assert.equal(recordA.failureFingerprint.length, 64);
+  assert.equal(recordA.failureFingerprint, recordB.failureFingerprint);
+  assert.notEqual(recordA.failureFingerprint, recordC.failureFingerprint);
+  const extracted = extractFailureLines(outputA);
+  assert.ok(extracted.includes('Error: expected 1 to be 2'));
+  assert.equal(extracted.includes('ok 0 passes'), false);
+  assert.equal(extracted.includes('12.3ms'), false);
+  const noFailureLines = build('ok 1 passes\nok 2 passes');
+  assert.equal(noFailureLines.failureFingerprint, null);
+});
+
+test('tree is the real git tree or null, never the commit SHA', async t => {
+  const fixture = makeFakeRunner(t, { runner: 'jest', reports: [], exitCodes: [0] });
+  const report = jsonReport([
+    reportEntry(fixture.file('src/a.test.ts'), 'passed', [passedAssertion('passes')]),
+  ]);
+  writeFileSync(
+    fixture.statePath,
+    JSON.stringify({ calls: [], envs: [], reports: [report], exitCodes: [0] })
+  );
+  const git = args => {
+    const result = spawnSync('git', ['-C', fixture.repoRoot, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git(['init', '-q']);
+  git(['add', '-A']);
+  git(['-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-q', '-m', 'init']);
+  const commitSha = git(['rev-parse', 'HEAD']);
+  const treeSha = git(['rev-parse', 'HEAD^{tree}']);
+  fixture.env.CI_EXECUTION_RECORDS = '1';
+  fixture.env.GITHUB_SHA = commitSha;
+  const stream = captureStream();
+  const outcome = await runWrapper({
+    runner: 'jest',
+    fixture,
+    env: fixture.env,
+    recordStream: stream,
+  });
+  assert.equal(outcome.kind, 'clean_pass');
+  const [record] = parseRecordLines(stream.text());
+  assert.equal(record.testedSha, commitSha);
+  assert.equal(record.tree, treeSha);
+  assert.notEqual(record.tree, commitSha);
+
+  const nonGit = makeFakeRunner(t, { runner: 'jest', reports: [], exitCodes: [0] });
+  writeFileSync(
+    nonGit.statePath,
+    JSON.stringify({ calls: [], envs: [], reports: [report], exitCodes: [0] })
+  );
+  nonGit.env.CI_EXECUTION_RECORDS = '1';
+  const nonGitStream = captureStream();
+  await runWrapper({
+    runner: 'jest',
+    fixture: nonGit,
+    env: nonGit.env,
+    recordStream: nonGitStream,
+  });
+  const [nonGitRecord] = parseRecordLines(nonGitStream.text());
+  assert.equal(nonGitRecord.tree, null);
+  assert.equal(resolveExecutionTree(fixture.repoRoot), treeSha);
+  const scriptRecord = buildScriptCommandRecord({
+    name: 'test:tree',
+    exitCode: 0,
+    context: { repoRoot: '/repo' },
+    env: { GITHUB_SHA: commitSha },
+  });
+  assert.equal(scriptRecord.tree, null);
+});
+
+test('closed stdout pipe keeps the wrapped exit status with recording on', async t => {
+  const passingFixture = makeClosedStdoutFixture(t, {
+    reportForProject: project =>
+      jsonReport([
+        reportEntry(join(project, 'src', 'pass.test.ts'), 'passed', [passedAssertion('passes')]),
+      ]),
+    exitCode: 0,
+  });
+  const offPass = await runClosedStdout(passingFixture, '0');
+  const onPass = await runClosedStdout(passingFixture, '1');
+  assert.equal(offPass.code, 0);
+  assert.equal(onPass.code, 0);
+  assert.equal(onPass.stderr.includes("Unhandled 'error' event"), false);
+  const passWarnings = onPass.stderr
+    .split('\n')
+    .filter(line => line.startsWith(`${EXECUTION_RECORD_MARKER} warning:`));
+  assert.equal(passWarnings.length, 1);
+
+  const failingFixture = makeClosedStdoutFixture(t, {
+    reportForProject: project => {
+      const entries = Array.from({ length: 4 }, (_value, index) =>
+        reportEntry(join(project, 'src', `fail-${index}.test.ts`), 'failed', [
+          failedAssertion(`fails ${index}`, `Error: systemic ${index}`),
+        ])
+      );
+      return jsonReport(entries, { failed: entries.length });
+    },
+    exitCode: 7,
+  });
+  const offFail = await runClosedStdout(failingFixture, '0');
+  const onFail = await runClosedStdout(failingFixture, '1');
+  assert.equal(offFail.code, 7);
+  assert.equal(onFail.code, 7);
+  assert.equal(onFail.code, offFail.code);
+  assert.equal(onFail.stderr.includes("Unhandled 'error' event"), false);
+  const failWarnings = onFail.stderr
+    .split('\n')
+    .filter(line => line.startsWith(`${EXECUTION_RECORD_MARKER} warning:`));
+  assert.equal(failWarnings.length, 1);
+});
+
+test('compact command batches fit the largest real shard with margin', () => {
+  const mobileFiles = listTestFiles('apps/mobile', /\.test\.[cm]?[jt]sx?$/);
+  const webFiles = [
+    ...listTestFiles('apps/web', /\.test\.[cm]?[jt]sx?$/),
+    ...listTestFiles('packages/web-shared', /\.test\.[cm]?[jt]sx?$/),
+    ...listTestFiles('apps/ai-gateway', /\.test\.[cm]?[jt]sx?$/),
+  ];
+  assert.ok(mobileFiles.length > 0, 'mobile test files exist');
+  assert.ok(webFiles.length > 0, 'web test files exist');
+  const longest = (files, count) =>
+    [...files].sort((left, right) => right.length - left.length).slice(0, count);
+  const scenarios = [
+    {
+      label: 'mobile shard',
+      paths: longest(mobileFiles, Math.ceil(mobileFiles.length / 6)),
+      options: {
         runner: 'vitest',
-        configName: 'vitest.config.mjs',
-        configBody:
-          "export default { test: { environment: 'node', globals: true, include: ['*.test.mjs'] } };\n",
-        files: {
-          'pass.test.mjs': "test('passes', () => { expect(1).toBe(1); });\n",
-          'recovered.test.mjs': [
-            "import { existsSync, writeFileSync } from 'node:fs';",
-            "import { fileURLToPath } from 'node:url';",
-            "const marker = fileURLToPath(new URL('./recovered.marker', import.meta.url));",
-            "test('recovers on rerun', () => {",
-            '  if (existsSync(marker)) { expect(1).toBe(1); return; }',
-            "  writeFileSync(marker, 'ran');",
-            '  expect(1).toBe(2);',
-            '});',
-            '',
-          ].join('\n'),
-        },
-      });
-    const onFixture = makeFixture();
-    onFixture.env.CI_EXECUTION_RECORDS = '1';
+        project: 'apps/mobile',
+        job: 'mobile-test (1/6)',
+        shard: '1',
+        variant: 'auto',
+      },
+    },
+    {
+      label: 'web full shard',
+      paths: longest(webFiles, Math.ceil(webFiles.length / 36)),
+      options: {
+        runner: 'jest',
+        project: 'apps/web',
+        job: 'web-test (1/36)',
+        shard: '1',
+        variant: 'default',
+      },
+    },
+    {
+      label: 'web related-sharded worst case',
+      paths: longest(webFiles, Math.ceil(webFiles.length / 16)),
+      options: {
+        runner: 'jest',
+        project: 'apps/web',
+        job: 'web-test (related 1/16)',
+        shard: '1',
+        variant: 'default',
+      },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const records = ciRecordsForFiles(scenario.paths, scenario.options);
     const stream = captureStream();
-    const onOutcome = await runWrapper({
-      runner: 'vitest',
-      fixture: onFixture,
-      env: onFixture.env,
-      recordStream: stream,
-      fetchImpl: async () => new Response('{}', { status: 200 }),
-      now: () => new Date('2026-12-27T03:00:00.000Z'),
-    });
-    assert.equal(onOutcome.kind, 'flaked_and_recovered');
-    assert.equal(onOutcome.exitCode, 0);
-    const records = parseRecordLines(stream.text());
-    const passing = records.filter(record => record.file === onFixture.file('pass.test.mjs'));
-    assert.equal(passing.length, 1);
-    assert.equal(passing[0].status, 'passed');
-    assert.equal(passing[0].variant, 'mobile-pure');
-    const recovered = records.filter(
-      record => record.file === onFixture.file('recovered.test.mjs')
+    const emitter = createExecutionRecordEmitter({ stream });
+    emitter.emit(records);
+    const output = stream.text();
+    const decoded = parseRecordOutput(output);
+    assert.equal(decoded.records.length, scenario.paths.length, scenario.label);
+    assert.equal(decoded.truncations.length, 0, scenario.label);
+    assert.ok(
+      Buffer.byteLength(output, 'utf8') < DEFAULT_MAX_JOB_RECORD_BYTES / 2,
+      `${scenario.label} fits with margin`
     );
-    assert.deepEqual(
-      recovered.map(record => [record.attempt, record.status, record.recovery]),
-      [
-        [1, 'failed', 'recovered'],
-        [2, 'passed', 'recovered'],
-      ]
-    );
-    assert.equal(recovered[0].failureFingerprint.length, 64);
-    const attempt1Records = records.filter(record => record.attempt === 1);
-    assert.equal(attempt1Records.filter(record => record.commandDurationMs !== null).length, 1);
     assert.equal(
-      attempt1Records.find(record => record.commandDurationMs !== null).status === 'passed',
-      true
+      output.split('"repo":"Kilo-Org/cloud"').length - 1,
+      1,
+      `${scenario.label} writes shared identity once`
     );
-
-    const offFixture = makeFixture();
-    offFixture.env.CI_EXECUTION_RECORDS = '0';
-    const offStream = captureStream();
-    const offOutcome = await runWrapper({
-      runner: 'vitest',
-      fixture: offFixture,
-      env: offFixture.env,
-      recordStream: offStream,
-      fetchImpl: async () => new Response('{}', { status: 200 }),
-    });
-    assert.equal(offOutcome.kind, 'flaked_and_recovered');
-    assert.equal(offOutcome.exitCode, 0);
-    assert.equal(offStream.text(), '');
+    const lineCount = output.split('\n').filter(line => line.length > 0).length;
+    assert.equal(lineCount, scenario.paths.length + 1, scenario.label);
   }
-);
+});
+
+test('failures and retries emit first and truncation marker carries dropped count', () => {
+  const attempt1Report = jsonReport(
+    [
+      ...Array.from({ length: 20 }, (_value, index) =>
+        reportEntry(`/repo/apps/web/src/pass-${index}.test.ts`, 'passed', [
+          passedAssertion(`passes ${index}`),
+        ])
+      ),
+      reportEntry('/repo/apps/web/src/fail-a.test.ts', 'failed', [
+        failedAssertion('fails a', 'Error: a'),
+      ]),
+      reportEntry('/repo/apps/web/src/fail-b.test.ts', 'failed', [
+        failedAssertion('fails b', 'Error: b'),
+      ]),
+    ],
+    { failed: 2 }
+  );
+  const attempt2Report = jsonReport(
+    [
+      reportEntry('/repo/apps/web/src/fail-a.test.ts', 'passed', [passedAssertion('fails a')]),
+      reportEntry('/repo/apps/web/src/fail-b.test.ts', 'failed', [
+        failedAssertion('fails b', 'Error: b'),
+      ]),
+    ],
+    { failed: 1 }
+  );
+  const attempt1 = normalizeExecutionReport({
+    runner: 'jest',
+    project: 'apps/web',
+    variant: 'default',
+    root: '/repo/apps/web',
+    attempt: 1,
+    report: attempt1Report,
+    exitCode: 1,
+    elapsedMs: 1000,
+    context: {
+      ...BASE_CONTEXT,
+      commandId: 'cmd-attempt1',
+      recovery: {
+        byFile: {
+          '/repo/apps/web/src/fail-a.test.ts': 'recovered',
+          '/repo/apps/web/src/fail-b.test.ts': 'persistent',
+        },
+      },
+    },
+  });
+  const attempt2 = normalizeExecutionReport({
+    runner: 'jest',
+    project: 'apps/web',
+    variant: 'default',
+    root: '/repo/apps/web',
+    attempt: 2,
+    report: attempt2Report,
+    exitCode: 1,
+    elapsedMs: 500,
+    context: {
+      ...BASE_CONTEXT,
+      commandId: 'cmd-attempt2',
+      recovery: {
+        byFile: {
+          '/repo/apps/web/src/fail-a.test.ts': 'recovered',
+          '/repo/apps/web/src/fail-b.test.ts': 'persistent',
+        },
+      },
+    },
+  });
+  const stream = captureStream();
+  const emitter = createExecutionRecordEmitter({ stream, maxBytes: 4096 });
+  const allRecords = [...attempt1, ...attempt2];
+  const result = emitter.emit(allRecords);
+  const parsed = parseRecordOutput(stream.text());
+  const records = parsed.records;
+  assert.equal(parsed.truncations.length, 1);
+  const [marker] = parsed.truncations;
+  assert.equal(marker.droppedRecords, allRecords.length - records.length);
+  assert.equal(result.dropped, marker.droppedRecords);
+  assert.ok(marker.droppedRecords > 0);
+  const priority = record => (record.attempt > 1 ? 0 : record.status === 'failed' ? 1 : 3);
+  for (let index = 1; index < records.length; index += 1) {
+    assert.ok(
+      priority(records[index]) >= priority(records[index - 1]),
+      'failed and retried records precede passing records'
+    );
+  }
+  assert.equal(records.filter(record => record.attempt === 2).length, 2);
+  assert.equal(
+    records.filter(record => record.attempt === 1 && record.status === 'failed').length,
+    2
+  );
+  assert.equal(records[0].attempt, 2);
+});
+
+test('rerun exiting non-zero derives recovery per file and keeps missing report inconclusive', async t => {
+  const mixed = makeFakeRunner(t, { runner: 'jest', reports: [], exitCodes: [1, 1] });
+  const pass = mixed.file('src/pass.test.ts');
+  const failA = mixed.file('src/fail-a.test.ts');
+  const failB = mixed.file('src/fail-b.test.ts');
+  const attempt1 = jsonReport(
+    [
+      reportEntry(pass, 'passed', [passedAssertion('passes')]),
+      reportEntry(failA, 'failed', [failedAssertion('fails a', 'Error: a')]),
+      reportEntry(failB, 'failed', [failedAssertion('fails b', 'Error: b')]),
+    ],
+    { failed: 2 }
+  );
+  const attempt2 = jsonReport(
+    [
+      reportEntry(failA, 'passed', [passedAssertion('fails a')]),
+      reportEntry(failB, 'failed', [failedAssertion('fails b', 'Error: b')]),
+    ],
+    { failed: 1 }
+  );
+  writeFileSync(
+    mixed.statePath,
+    JSON.stringify({ calls: [], envs: [], reports: [attempt1, attempt2], exitCodes: [1, 1] })
+  );
+  mixed.env.CI_EXECUTION_RECORDS = '1';
+  const mixedStream = captureStream();
+  const mixedOutcome = await runWrapper({
+    runner: 'jest',
+    fixture: mixed,
+    env: mixed.env,
+    recordStream: mixedStream,
+    fetchImpl: () => assert.fail('no network for failed rerun'),
+  });
+  assert.equal(mixedOutcome.kind, 'failed');
+  assert.equal(mixedOutcome.exitCode, 1);
+  assert.equal(mixedOutcome.reason, 'attempt2_failed');
+  const mixedRecords = parseRecordLines(mixedStream.text());
+  const findRecord = (records, attempt, file) =>
+    records.find(record => record.attempt === attempt && record.file === file);
+  assert.equal(
+    findRecord(mixedRecords, 1, mixed.repoFile('src/fail-a.test.ts')).recovery,
+    'recovered'
+  );
+  assert.equal(
+    findRecord(mixedRecords, 1, mixed.repoFile('src/fail-b.test.ts')).recovery,
+    'persistent'
+  );
+  assert.equal(findRecord(mixedRecords, 2, mixed.repoFile('src/fail-a.test.ts')).status, 'passed');
+  assert.equal(
+    findRecord(mixedRecords, 2, mixed.repoFile('src/fail-a.test.ts')).recovery,
+    'recovered'
+  );
+  assert.equal(
+    findRecord(mixedRecords, 2, mixed.repoFile('src/fail-b.test.ts')).recovery,
+    'persistent'
+  );
+
+  const crashed = makeFakeRunner(t, { runner: 'jest', reports: [], exitCodes: [1, 137] });
+  const crashA = crashed.file('src/fail-a.test.ts');
+  const crashB = crashed.file('src/fail-b.test.ts');
+  const crashAttempt1 = jsonReport(
+    [
+      reportEntry(crashA, 'failed', [failedAssertion('fails a', 'Error: a')]),
+      reportEntry(crashB, 'failed', [failedAssertion('fails b', 'Error: b')]),
+    ],
+    { failed: 2 }
+  );
+  writeFileSync(
+    crashed.statePath,
+    JSON.stringify({ calls: [], envs: [], reports: [crashAttempt1, null], exitCodes: [1, 137] })
+  );
+  crashed.env.CI_EXECUTION_RECORDS = '1';
+  const crashStream = captureStream();
+  const crashOutcome = await runWrapper({
+    runner: 'jest',
+    fixture: crashed,
+    env: crashed.env,
+    recordStream: crashStream,
+    fetchImpl: () => assert.fail('no network for crashed rerun'),
+  });
+  assert.equal(crashOutcome.kind, 'failed');
+  assert.equal(crashOutcome.reason, 'attempt2_failed');
+  const crashRecords = parseRecordLines(crashStream.text());
+  for (const file of [crashA, crashB]) {
+    const relative = crashed.repoFile(file.slice(crashed.root.length + 1));
+    const attempt1Record = crashRecords.find(
+      record => record.attempt === 1 && record.file === relative
+    );
+    const attempt2Record = crashRecords.find(
+      record => record.attempt === 2 && record.file === relative
+    );
+    assert.equal(attempt1Record.recovery, 'inconclusive');
+    assert.equal(attempt2Record.status, 'incomplete');
+    assert.equal(attempt2Record.recovery, 'inconclusive');
+  }
+  assert.equal(
+    crashRecords.some(record => record.recovery === 'persistent'),
+    false
+  );
+});
+
+test('real vitest fixture project records controlled failed-file recovery', async t => {
+  const makeFixture = () =>
+    makeFixtureProject(t, {
+      runner: 'vitest',
+      configName: 'vitest.config.mjs',
+      configBody:
+        "export default { test: { environment: 'node', globals: true, include: ['*.test.mjs'] } };\n",
+      files: {
+        'pass.test.mjs': "test('passes', () => { expect(1).toBe(1); });\n",
+        'recovered.test.mjs': [
+          "import { existsSync, writeFileSync } from 'node:fs';",
+          "import { fileURLToPath } from 'node:url';",
+          "const marker = fileURLToPath(new URL('./recovered.marker', import.meta.url));",
+          "test('recovers on rerun', () => {",
+          '  if (existsSync(marker)) { expect(1).toBe(1); return; }',
+          "  writeFileSync(marker, 'ran');",
+          '  expect(1).toBe(2);',
+          '});',
+          '',
+        ].join('\n'),
+      },
+    });
+  const onFixture = makeFixture();
+  onFixture.env.CI_EXECUTION_RECORDS = '1';
+  const stream = captureStream();
+  const onOutcome = await runWrapper({
+    runner: 'vitest',
+    fixture: onFixture,
+    env: onFixture.env,
+    recordStream: stream,
+    fetchImpl: async () => new Response('{}', { status: 200 }),
+    now: () => new Date('2026-12-27T03:00:00.000Z'),
+  });
+  assert.equal(onOutcome.kind, 'flaked_and_recovered');
+  assert.equal(onOutcome.exitCode, 0);
+  const records = parseRecordLines(stream.text());
+  const passing = records.filter(record => record.file === onFixture.file('pass.test.mjs'));
+  assert.equal(passing.length, 1);
+  assert.equal(passing[0].status, 'passed');
+  assert.equal(passing[0].variant, 'mobile-pure');
+  const recovered = records
+    .filter(record => record.file === onFixture.file('recovered.test.mjs'))
+    .sort((left, right) => left.attempt - right.attempt);
+  assert.deepEqual(
+    recovered.map(record => [record.attempt, record.status, record.recovery]),
+    [
+      [1, 'failed', 'recovered'],
+      [2, 'passed', 'recovered'],
+    ]
+  );
+  assert.equal(recovered[0].failureFingerprint.length, 64);
+  const attempt1Records = records.filter(record => record.attempt === 1);
+  assert.equal(attempt1Records.filter(record => record.commandDurationMs !== null).length, 1);
+  assert.equal(
+    attempt1Records.find(record => record.commandDurationMs !== null).status === 'passed',
+    true
+  );
+
+  const offFixture = makeFixture();
+  offFixture.env.CI_EXECUTION_RECORDS = '0';
+  const offStream = captureStream();
+  const offOutcome = await runWrapper({
+    runner: 'vitest',
+    fixture: offFixture,
+    env: offFixture.env,
+    recordStream: offStream,
+    fetchImpl: async () => new Response('{}', { status: 200 }),
+  });
+  assert.equal(offOutcome.kind, 'flaked_and_recovered');
+  assert.equal(offOutcome.exitCode, 0);
+  assert.equal(offStream.text(), '');
+});

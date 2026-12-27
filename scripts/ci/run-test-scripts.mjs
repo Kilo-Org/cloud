@@ -4,9 +4,12 @@ import { readdirSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import {
+  attachRecordStreamErrorHandler,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
+  decodeScriptOutput,
   executionRecordsEnabled,
+  resolveExecutionTree,
   warnExecutionRecord,
 } from './execution-record.mjs';
 
@@ -52,6 +55,7 @@ const SUITES = [
   ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
+  ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
 ];
 
 function parseShard(argv) {
@@ -103,6 +107,7 @@ const recordContext = {
   project: 'scripts',
   variant: 'named-command',
   shard: recordShard,
+  tree: null,
   profile: {
     runtime: 'node-script',
     configuration: 'named-command',
@@ -111,11 +116,21 @@ const recordContext = {
     fixture: 'none',
   },
 };
+if (recordsEnabled) {
+  recordContext.tree = resolveExecutionTree(recordContext.repoRoot);
+}
+const warnRecordOnce = error => {
+  if (!recordWarned) {
+    recordWarned = true;
+    warnExecutionRecord(error);
+  }
+};
 
 function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
   if (!recordsEnabled) return;
   try {
     if (recordEmitter === null) {
+      attachRecordStreamErrorHandler(process.stdout, warnRecordOnce);
       recordEmitter = createExecutionRecordEmitter({ stream: process.stdout });
     }
     recordEmitter.emit([
@@ -130,10 +145,7 @@ function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
       }),
     ]);
   } catch (error) {
-    if (!recordWarned) {
-      recordWarned = true;
-      warnExecutionRecord(error);
-    }
+    warnRecordOnce(error);
   }
 }
 
@@ -151,7 +163,7 @@ function runOne([name, [cmd, ...args]]) {
       process.stdout.write(
         `[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`
       );
-      const output = Buffer.concat(chunks).toString('utf8');
+      const output = decodeScriptOutput(chunks, ok);
       emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
       if (!ok) {
         failures.push({ name, output });

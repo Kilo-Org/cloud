@@ -1,0 +1,20 @@
+{
+  "recordedWith": {
+    "jest": "30.3.0",
+    "vitest": "5.1.0"
+  },
+  "fixtures": [
+    "jest-passed.json",
+    "jest-failed.json",
+    "jest-mixed-skip.json",
+    "jest-all-skipped.json",
+    "jest-todo.json",
+    "jest-load-failure.json",
+    "vitest-passed.json",
+    "vitest-failed.json",
+    "vitest-mixed-skip.json",
+    "vitest-all-skipped.json",
+    "vitest-todo.json",
+    "vitest-load-failure.json"
+  ]
+}

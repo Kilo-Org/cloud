@@ -1,11 +1,13 @@
+import { spawnSync as spawnSyncProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export const EXECUTION_RECORD_SCHEMA = 'ci-execution-record-v1';
+export const EXECUTION_RECORD_BATCH_SCHEMA = 'ci-execution-record-batch-v1';
 export const EXECUTION_RECORD_TRUNCATION_SCHEMA = 'ci-execution-record-truncation-v1';
 export const EXECUTION_RECORD_MARKER = '[execution-record]';
 export const EXECUTION_RECORDS_ENV = 'CI_EXECUTION_RECORDS';
-export const DEFAULT_MAX_JOB_RECORD_BYTES = 65_536;
+export const DEFAULT_MAX_JOB_RECORD_BYTES = 524_288;
 
 const MAX_FILE_CHARS = 512;
 const MAX_ID_CHARS = 256;
@@ -54,16 +56,25 @@ function clamp(value, maxChars) {
   return value.length > maxChars ? value.slice(0, maxChars) : value;
 }
 
+function replaceControlCharacters(value) {
+  let cleaned = '';
+  for (const character of value) {
+    const code = character.codePointAt(0);
+    cleaned += code < 0x20 || code === 0x7f ? ' ' : character;
+  }
+  return cleaned;
+}
+
 function boundedText(value, maxChars, fallback) {
   if (typeof value !== 'string') return fallback;
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  const cleaned = replaceControlCharacters(value).trim();
   if (cleaned.length === 0) return fallback;
   return clamp(cleaned, maxChars);
 }
 
 function boundedOptionalText(value, maxChars) {
   if (typeof value !== 'string') return null;
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  const cleaned = replaceControlCharacters(value).trim();
   if (cleaned.length === 0) return null;
   return clamp(cleaned, maxChars);
 }
@@ -164,7 +175,20 @@ function validDurationMs(value) {
   return Math.round(value);
 }
 
-function entryDurationMs(entry) {
+function assertionsOf(entry) {
+  return Array.isArray(entry.assertionResults)
+    ? entry.assertionResults.filter(assertion => assertion && typeof assertion === 'object')
+    : [];
+}
+
+function hasExecutedAssertion(assertions) {
+  return assertions.some(
+    assertion => typeof assertion.status === 'string' && !SKIPPED_STATUSES.has(assertion.status)
+  );
+}
+
+function entryDurationMs(entry, assertions) {
+  if (!hasExecutedAssertion(assertions)) return null;
   if (Object.hasOwn(entry, 'duration')) {
     return validDurationMs(entry.duration);
   }
@@ -176,30 +200,68 @@ function entryDurationMs(entry) {
   return null;
 }
 
-function assertionsOf(entry) {
-  return Array.isArray(entry.assertionResults)
-    ? entry.assertionResults.filter(assertion => assertion && typeof assertion === 'object')
-    : [];
+export function executionStatusOfEntry(entry) {
+  const assertions = assertionsOf(entry);
+  const statuses = assertions
+    .map(assertion => assertion.status)
+    .filter(status => typeof status === 'string');
+  if (statuses.includes('failed')) return 'failed';
+  if (statuses.includes('passed')) return 'passed';
+  if (statuses.length > 0) {
+    if (statuses.every(status => SKIPPED_STATUSES.has(status))) return 'skipped';
+    return 'incomplete';
+  }
+  if (entry.status === 'failed') return 'failed';
+  if (entry.status === 'passed' || entry.status === 'focused') return 'passed';
+  if (SKIPPED_STATUSES.has(entry.status)) return 'skipped';
+  return 'incomplete';
 }
 
-function statusOfEntry(entry) {
-  const assertions = assertionsOf(entry);
-  if (entry.status === 'failed' || assertions.some(assertion => assertion.status === 'failed')) {
-    return 'failed';
+export function resolveExecutionTree(repoRoot, spawnSyncImpl = spawnSyncProcess) {
+  if (typeof repoRoot !== 'string' || repoRoot.length === 0) return null;
+  try {
+    const result = spawnSyncImpl('git', ['-C', resolve(repoRoot), 'rev-parse', 'HEAD^{tree}'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (!result || result.status !== 0 || typeof result.stdout !== 'string') return null;
+    const value = result.stdout.trim();
+    return /^[0-9a-f]{40,64}$/.test(value) ? value : null;
+  } catch {
+    return null;
   }
-  if (
-    entry.status === 'passed' ||
-    (assertions.length > 0 && assertions.every(assertion => assertion.status === 'passed'))
-  ) {
-    return 'passed';
+}
+
+const FAILURE_LINE_PATTERNS = [
+  /^\s*(?:✖|✗|not ok\b)/i,
+  /\b(?:FAIL|FAILED)\b/,
+  /\b(?:AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|Error):/,
+  /^\s*(?:expected|actual|operator|code)\b/i,
+  /\bERR_[A-Z_]+\b/,
+  /^\s*#\s*fail\b/i,
+  /\b(?:failing tests|panic:)\b/i,
+];
+
+export function decodeScriptOutput(chunks, ok) {
+  if (ok) return '';
+  return Buffer.concat(Array.isArray(chunks) ? chunks : []).toString('utf8');
+}
+
+export function extractFailureLines(value) {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  const extracted = [];
+  for (const rawLine of value.replace(/\r\n?/g, '\n').split('\n')) {
+    const line = stripAnsi(rawLine).trim();
+    if (line.length === 0 || /^at\s/.test(line)) continue;
+    if (!FAILURE_LINE_PATTERNS.some(pattern => pattern.test(line))) continue;
+    const withoutDurations = line
+      .replace(/\b\d+(?:\.\d+)?\s*(?:ms|secs?|seconds?|s)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (withoutDurations.length > 0) extracted.push(withoutDurations);
   }
-  if (
-    SKIPPED_STATUSES.has(entry.status) ||
-    (assertions.length > 0 && assertions.every(assertion => SKIPPED_STATUSES.has(assertion.status)))
-  ) {
-    return 'skipped';
-  }
-  return 'incomplete';
+  if (extracted.length === 0) return null;
+  return clamp(extracted.join('\n'), MAX_FINGERPRINT_INPUT_CHARS);
 }
 
 function resolutionForVariant(variant, project, file) {
@@ -243,6 +305,11 @@ function recoveryForFile(recovery, keys) {
   return 'none';
 }
 
+function boundedTree(value) {
+  const text = boundedOptionalText(value, MAX_SHA_CHARS);
+  return text !== null && /^[0-9a-f]{40,64}$/.test(text) ? text : null;
+}
+
 function baseFields(context, project, attempt) {
   const job = boundedText(context?.job, MAX_ID_CHARS, 'local');
   const shardValue =
@@ -266,7 +333,7 @@ function baseFields(context, project, attempt) {
     shard: shardValue,
     commandId,
     testedSha,
-    tree: boundedText(context?.tree, MAX_SHA_CHARS, testedSha),
+    tree: boundedTree(context?.tree),
   };
 }
 
@@ -410,7 +477,7 @@ export function normalizeExecutionReport({
     }
     const file = repoRelativeFile(entry.name, root, context);
     if (file === null) continue;
-    const status = statusOfEntry(entry);
+    const status = executionStatusOfEntry(entry);
     const assertions = assertionsOf(entry);
     const failureFingerprint =
       status === 'failed'
@@ -426,7 +493,7 @@ export function normalizeExecutionReport({
     const record = buildOne({
       file,
       status,
-      durationMs: entryDurationMs(entry),
+      durationMs: entryDurationMs(entry, assertions),
       fingerprint: failureFingerprint,
       commandDurationApplied: records.length === 0,
       variantName: variant,
@@ -488,15 +555,16 @@ export function buildScriptCommandRecord({
     runAttempt: context?.runAttempt ?? env?.GITHUB_RUN_ATTEMPT,
     job: context?.job ?? env?.GITHUB_JOB,
     testedSha: context?.testedSha ?? env?.GITHUB_SHA,
-    tree: context?.tree ?? env?.GITHUB_TREE ?? context?.testedSha ?? env?.GITHUB_SHA,
+    tree: context?.tree ?? null,
     commandId,
   };
   const base = baseFields(mergedContext, project, 1);
+  const extractedFailure = status === 'failed' ? extractFailureLines(output) : null;
   const fingerprint =
-    status === 'failed'
+    extractedFailure !== null
       ? failureFingerprintFor({
           file: commandId,
-          message: typeof output === 'string' ? output : '',
+          message: extractedFailure,
           root,
           workspaceRoot,
         })
@@ -541,6 +609,92 @@ export function warnExecutionRecord(error) {
   process.stderr.write(`${EXECUTION_RECORD_MARKER} warning: ${message}\n`);
 }
 
+export function attachRecordStreamErrorHandler(stream, onError) {
+  if (!stream || typeof stream.on !== 'function') return () => {};
+  let handled = false;
+  const handler = error => {
+    if (handled) return;
+    handled = true;
+    try {
+      onError?.(error);
+    } catch {
+      // A recorder warning must never escape the recorder.
+    }
+  };
+  stream.on('error', handler);
+  return () => {
+    if (typeof stream.off === 'function') stream.off('error', handler);
+    else if (typeof stream.removeListener === 'function') stream.removeListener('error', handler);
+  };
+}
+
+function recordPriority(record) {
+  if (record.attempt > 1) return 0;
+  if (record.status === 'failed') return 1;
+  if (record.status === 'incomplete' || record.recovery !== 'none') return 2;
+  return 3;
+}
+
+function batchHeaderFor(record) {
+  return {
+    schema: EXECUTION_RECORD_BATCH_SCHEMA,
+    repo: record.repo,
+    workflow: record.workflow,
+    event: record.event,
+    runId: record.runId,
+    runAttempt: record.runAttempt,
+    job: record.job,
+    shard: record.shard,
+    commandId: record.commandId,
+    testedSha: record.testedSha,
+    tree: record.tree,
+    runner: record.runner,
+    project: record.project,
+  };
+}
+
+function batchRowFor(record) {
+  return {
+    file: record.file,
+    variant: record.variant,
+    attempt: record.attempt,
+    status: record.status,
+    durationMs: record.durationMs,
+    commandDurationMs: record.commandDurationMs,
+    failureFingerprint: record.failureFingerprint,
+    recovery: record.recovery,
+    profile: record.profile,
+  };
+}
+
+export function decodeExecutionRecordLines(text) {
+  const records = [];
+  const truncations = [];
+  let activeHeader = null;
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.startsWith(`${EXECUTION_RECORD_MARKER} `)) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line.slice(EXECUTION_RECORD_MARKER.length + 1));
+    } catch {
+      continue;
+    }
+    if (parsed === null || typeof parsed !== 'object') continue;
+    if (parsed.schema === EXECUTION_RECORD_BATCH_SCHEMA) {
+      activeHeader = parsed;
+      continue;
+    }
+    if (parsed.schema === EXECUTION_RECORD_TRUNCATION_SCHEMA) {
+      truncations.push(parsed);
+      continue;
+    }
+    if (activeHeader === null) continue;
+    const { schema: _headerSchema, ...identity } = activeHeader;
+    records.push({ schema: EXECUTION_RECORD_SCHEMA, ...identity, ...parsed });
+  }
+  return { records, truncations };
+}
+
 export function createExecutionRecordEmitter({
   stream = process.stdout,
   maxBytes = DEFAULT_MAX_JOB_RECORD_BYTES,
@@ -556,32 +710,50 @@ export function createExecutionRecordEmitter({
   return {
     emit(records) {
       if (!Array.isArray(records)) return { emitted: 0, dropped: 0, truncated };
+      const ordered = records
+        .map((record, index) => ({ record, index }))
+        .filter(({ record }) => record !== null && typeof record === 'object')
+        .sort(
+          (left, right) =>
+            recordPriority(left.record) - recordPriority(right.record) || left.index - right.index
+        );
       let emitted = 0;
-      for (const record of records) {
-        if (record === null || typeof record !== 'object') continue;
+      let activeHeaderKey = null;
+      let truncatedThisCall = false;
+      for (const { record } of ordered) {
         const key = executionRecordKey(record);
         if (seen.has(key)) continue;
-        const line = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(record)}\n`;
-        const lineBytes = Buffer.byteLength(line, 'utf8');
-        if (bytesUsed + lineBytes > recordBudget) {
+        const header = batchHeaderFor(record);
+        const headerKey = JSON.stringify(header);
+        const headerLine =
+          headerKey === activeHeaderKey
+            ? ''
+            : `${EXECUTION_RECORD_MARKER} ${JSON.stringify(header)}\n`;
+        const rowLine = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(batchRowFor(record))}\n`;
+        const needed = Buffer.byteLength(headerLine, 'utf8') + Buffer.byteLength(rowLine, 'utf8');
+        if (bytesUsed + needed > recordBudget) {
           droppedRecords += 1;
-          if (!truncated) {
-            truncated = true;
-            const marker = `${EXECUTION_RECORD_MARKER} ${JSON.stringify({
-              schema: EXECUTION_RECORD_TRUNCATION_SCHEMA,
-              truncated: true,
-              limitBytes: limit,
-              emittedRecords,
-            })}\n`;
-            stream.write(marker);
-          }
+          truncated = true;
+          truncatedThisCall = true;
           continue;
         }
-        stream.write(line);
+        if (headerLine.length > 0) stream.write(headerLine);
+        stream.write(rowLine);
+        activeHeaderKey = headerKey;
         seen.add(key);
-        bytesUsed += lineBytes;
+        bytesUsed += needed;
         emittedRecords += 1;
         emitted += 1;
+      }
+      if (truncatedThisCall) {
+        const marker = `${EXECUTION_RECORD_MARKER} ${JSON.stringify({
+          schema: EXECUTION_RECORD_TRUNCATION_SCHEMA,
+          truncated: true,
+          limitBytes: limit,
+          emittedRecords,
+          droppedRecords,
+        })}\n`;
+        stream.write(marker);
       }
       return { emitted, dropped: droppedRecords, truncated };
     },

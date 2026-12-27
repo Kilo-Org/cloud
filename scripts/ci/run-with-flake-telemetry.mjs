@@ -14,11 +14,14 @@ import { constants as osConstants, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  attachRecordStreamErrorHandler,
   createExecutionRecordEmitter,
   executionFileFor,
   executionRecordsEnabled,
+  executionStatusOfEntry,
   normalizeExecutionReport,
   redactSensitiveText,
+  resolveExecutionTree,
   warnExecutionRecord,
 } from './execution-record.mjs';
 
@@ -372,16 +375,12 @@ function exitCodeOf(result) {
   return 1;
 }
 
-/**
- * Attempt 1 runs the original command with a JSON report appended. A failure
- * in 1-3 test files reruns only those files once and records a recovered flake;
- * four or more failed files is systemic and fails fast with no retry.
- */
-function wrapperExecutionContext({ runner, root, cwd, env, project, attempt }) {
+function wrapperExecutionContext({ runner, cwd, env, project, attempt }) {
   const job = nonEmptyEnv(env, 'GITHUB_JOB', 'local');
   const shard = nonEmptyEnv(env, 'SHARD', '');
+  const repoRoot = nonEmptyEnv(env, 'GITHUB_WORKSPACE', resolve(cwd));
   return {
-    repoRoot: nonEmptyEnv(env, 'GITHUB_WORKSPACE', resolve(cwd)),
+    repoRoot,
     repo: nonEmptyEnv(env, 'GITHUB_REPOSITORY', 'local'),
     workflow: nonEmptyEnv(env, 'GITHUB_WORKFLOW', 'local'),
     event: nonEmptyEnv(env, 'GITHUB_EVENT_NAME', 'local'),
@@ -391,7 +390,7 @@ function wrapperExecutionContext({ runner, root, cwd, env, project, attempt }) {
     shard: shard.length > 0 ? shard : null,
     commandId: `${job}:${project}:${shard.length > 0 ? shard : '0'}:attempt${attempt}`,
     testedSha: nonEmptyEnv(env, 'GITHUB_SHA', 'local'),
-    tree: nonEmptyEnv(env, 'GITHUB_TREE', '') || nonEmptyEnv(env, 'GITHUB_SHA', 'local'),
+    tree: resolveExecutionTree(repoRoot),
     profile: {
       runtime: runner === 'jest' ? 'node-jest' : 'node-vitest',
       configuration: 'auto',
@@ -411,6 +410,11 @@ function wrapperProjectName(root, env) {
   return basename(resolve(root));
 }
 
+/**
+ * Attempt 1 runs the original command with a JSON report appended. A failure
+ * in 1-3 test files reruns only those files once and records a recovered flake;
+ * four or more failed files is systemic and fails fast with no retry.
+ */
 export async function runWithFlakeTelemetry({
   runner,
   root = process.cwd(),
@@ -440,19 +444,23 @@ export async function runWithFlakeTelemetry({
   }
   let recordEmitter = null;
   let recordWarned = false;
+  const warnRecordOnce = error => {
+    if (!recordWarned) {
+      recordWarned = true;
+      warnExecutionRecord(error);
+    }
+  };
   const emitRecordsSafely = build => {
     if (!recordsEnabled) return;
     try {
       const records = build();
       if (recordEmitter === null) {
+        attachRecordStreamErrorHandler(recordStream, warnRecordOnce);
         recordEmitter = createExecutionRecordEmitter({ stream: recordStream });
       }
       recordEmitter.emit(records);
     } catch (error) {
-      if (!recordWarned) {
-        recordWarned = true;
-        warnExecutionRecord(error);
-      }
+      warnRecordOnce(error);
     }
   };
   const project = wrapperProjectName(runnerRoot, env);
@@ -468,7 +476,7 @@ export async function runWithFlakeTelemetry({
       exitCode,
       elapsedMs,
       context: {
-        ...wrapperExecutionContext({ runner, root: runnerRoot, cwd, env, project, attempt }),
+        ...wrapperExecutionContext({ runner, cwd, env, project, attempt }),
         ...context,
         recovery,
       },
@@ -554,7 +562,11 @@ export async function runWithFlakeTelemetry({
       { pnpmFilter: pnpmFilterOf(command), cwd }
     );
     if (recordsEnabled) {
-      rerun = { ...rerun, args: [...rerun.args, ...reporterArgsFor(runner, rerunReportPath)] };
+      const rerunReporterArgs = [...reporterArgsFor(runner, rerunReportPath)];
+      if (runner === 'vitest' && nonEmptyEnv(env, 'GITHUB_ACTIONS', '') === 'true') {
+        rerunReporterArgs.push('--reporter=github-actions');
+      }
+      rerun = { ...rerun, args: [...rerun.args, ...rerunReporterArgs] };
     }
     // The web package's test script sets NODE_ENV=test; the direct/pnpm-exec
     // rerun must keep that environment or Jest runs under the wrong config.
@@ -574,6 +586,31 @@ export async function runWithFlakeTelemetry({
         .filter(rel => rel !== null)
     );
     const relativeOf = name => executionFileFor(name, runnerRoot, workspaceRoot);
+    const recoveryByFileFromReport = retryReport => {
+      const byFile = {};
+      for (const file of failedFiles) {
+        let value = 'inconclusive';
+        if (retryReport !== null && Array.isArray(retryReport.testResults)) {
+          const match = retryReport.testResults.find(
+            entry =>
+              entry &&
+              typeof entry === 'object' &&
+              typeof entry.name === 'string' &&
+              (resolve(entry.name) === resolve(file.name) ||
+                relativeOf(entry.name) === relativeOf(file.name))
+          );
+          if (match) {
+            const status = executionStatusOfEntry(match);
+            if (status === 'failed') value = 'persistent';
+            else if (status === 'passed') value = 'recovered';
+          }
+        }
+        byFile[file.name] = value;
+        const rel = relativeOf(file.name);
+        if (rel !== null) byFile[rel] = value;
+      }
+      return byFile;
+    };
     const retryRecords = ({ report: retryReport, exitCode, elapsedMs, byFile }) => {
       const records =
         retryReport === null
@@ -611,26 +648,21 @@ export async function runWithFlakeTelemetry({
     };
     if (exit2 !== 0) {
       emitRecordsSafely(() => {
-        const persistent = {};
-        for (const file of failedFiles) {
-          persistent[file.name] = 'persistent';
-          const rel = relativeOf(file.name);
-          if (rel !== null) persistent[rel] = 'persistent';
-        }
-        const retryReport = recordsEnabled ? parseRunnerReportFile(rerunReportPath) : null;
+        const retryReport = parseRunnerReportFile(rerunReportPath);
+        const byFile = recoveryByFileFromReport(retryReport);
         return [
           ...normalizeAttempt({
             attempt: 1,
             report,
             exitCode: exit1,
             elapsedMs: elapsed1Ms,
-            recovery: { byFile: persistent },
+            recovery: { byFile },
           }),
           ...retryRecords({
             report: retryReport,
             exitCode: exit2,
             elapsedMs: rerunElapsedMs,
-            byFile: persistent,
+            byFile,
           }),
         ];
       });
@@ -644,32 +676,7 @@ export async function runWithFlakeTelemetry({
     if (recordsEnabled) {
       emitRecordsSafely(() => {
         const retryReport = parseRunnerReportFile(rerunReportPath);
-        const byFile = {};
-        for (const file of failedFiles) {
-          let value = 'inconclusive';
-          if (retryReport !== null && Array.isArray(retryReport.testResults)) {
-            const match = retryReport.testResults.find(
-              entry =>
-                entry &&
-                typeof entry === 'object' &&
-                typeof entry.name === 'string' &&
-                (resolve(entry.name) === resolve(file.name) ||
-                  relativeOf(entry.name) === relativeOf(file.name))
-            );
-            if (match) {
-              const failedAssertion =
-                Array.isArray(match.assertionResults) &&
-                match.assertionResults.some(
-                  assertion => assertion && assertion.status === 'failed'
-                );
-              if (match.status === 'failed' || failedAssertion) value = 'persistent';
-              else if (match.status === 'passed') value = 'recovered';
-            }
-          }
-          byFile[file.name] = value;
-          const rel = relativeOf(file.name);
-          if (rel !== null) byFile[rel] = value;
-        }
+        const byFile = recoveryByFileFromReport(retryReport);
         return [
           ...normalizeAttempt({
             attempt: 1,

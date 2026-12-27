@@ -9,12 +9,7 @@ import {
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
 } from '@kilocode/auto-routing-contracts';
-import {
-  LOCAL_STS_ISSUER,
-  STS_ISSUERS,
-  STS_SCOPE_REGISTRY,
-  STS_SCOPE_WORKLOADS,
-} from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -300,12 +295,29 @@ describe('client eval', () => {
 });
 
 describe('ROUTE_CONTRACTS', () => {
-  it('derives each route family workload allowlist from the shared contract', () => {
-    for (const contract of Object.values(ROUTE_CONTRACTS)) {
-      expect(contract.workloads).toEqual(
-        STS_SCOPE_WORKLOADS[contract.scope as keyof typeof STS_SCOPE_WORKLOADS]
-      );
-    }
+  it('maps every route family to its scope and allowed workloads', () => {
+    expect(ROUTE_CONTRACTS).toEqual({
+      routingTablesRead: {
+        scope: 'auto-routing-benchmark:routing-tables.read',
+        workloads: ['ai-gateway', 'auto-routing', 'web'],
+      },
+      adminRead: {
+        scope: 'auto-routing-benchmark:admin.read',
+        workloads: ['web'],
+      },
+      adminWrite: {
+        scope: 'auto-routing-benchmark:admin.write',
+        workloads: ['web'],
+      },
+      caseAdmit: {
+        scope: 'auto-routing-benchmark:case-inference',
+        workloads: ['ai-gateway'],
+      },
+      clientEval: {
+        scope: 'auto-routing-benchmark:client-eval.execute',
+        workloads: ['auto-routing'],
+      },
+    });
   });
 });
 

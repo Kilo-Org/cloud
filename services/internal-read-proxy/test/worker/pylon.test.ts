@@ -517,7 +517,7 @@ describe('Pylon HTML-to-text projection', () => {
     };
     const small = makeInputs(1);
     const large = makeInputs(16);
-    // 16-way loaded linear max 33.541; quadratic P20 mutation 77.797 (unloaded mutation run).
+    // 16-way loaded linear max 27.780; quadratic P20 mutation 65.083 (unloaded mutation run).
     const PYLON_HTML_TAG_ENTITY_BOUND = 48;
     const growth = await measureWorkerGrowth(
       'pylon-html-tag-entity',
@@ -532,7 +532,7 @@ describe('Pylon HTML-to-text projection', () => {
     const scriptInput = (scale: number) => '<script'.repeat(500 * scale);
     const small = scriptInput(1);
     const large = scriptInput(16);
-    // 16-way loaded linear max 22.857; quadratic P10 mutation 228.257 (unloaded mutation run).
+    // 16-way loaded linear max 32.000; quadratic P10 mutation 214.400 (unloaded mutation run).
     const PYLON_UNCLOSED_SCRIPT_BOUND = 48;
     const growth = await measureWorkerGrowth(
       'pylon-unclosed-script',

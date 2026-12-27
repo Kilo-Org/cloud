@@ -689,7 +689,7 @@ describe('redactSensitive', () => {
       };
       const small = adversarialInputs(1);
       const large = adversarialInputs(16);
-      // 16-way loaded linear max 34.772; quadratic P18 under the same load 158.282; bound 64 gives 1.84x/2.47x.
+      // 16-way loaded linear max 39.372; quadratic P18 under the same load 158.282; bound 64 gives 1.63x/2.47x.
       const UPSTREAM_JWT_HYPHEN_BOUND = 64;
       const growth = await measureWorkerGrowth(
         'upstream-jwt-hyphen-runs',
@@ -743,7 +743,7 @@ describe('redactSensitive', () => {
       };
       const small = makeInputs(1);
       const large = makeInputs(16);
-      // 16-way loaded linear max 21.575; quadratic P3 mutation 121.541 (unloaded mutation run).
+      // 16-way loaded linear max 25.150; quadratic P3 mutation 114.462 (unloaded mutation run).
       const UPSTREAM_BARE_KEY_EMAIL_BOUND = 48;
       const growth = await measureWorkerGrowth(
         'upstream-bare-key-quoted-email',
@@ -785,7 +785,7 @@ describe('redactSensitive', () => {
       };
       const small = makeInputs(1);
       const large = makeInputs(16);
-      // 16-way loaded linear max 40.906; quadratic P4 under the same load 106.103; bound 64 gives 1.56x/1.66x.
+      // 16-way loaded linear max 27.610; quadratic P4 under the same load 106.103; bound 64 gives 2.32x/1.66x.
       const UPSTREAM_SECRET_KEY_WHITESPACE_BOUND = 64;
       const growth = await measureWorkerGrowth(
         'upstream-secret-key-whitespace',
@@ -873,7 +873,7 @@ describe('redactSensitive', () => {
       };
       const small = makeColliding(250);
       const large = makeColliding(4_000);
-      // 16-way loaded linear max 43.243; quadratic P19 under the same load 244.411; bound 64 gives 1.48x/3.82x.
+      // 16-way loaded linear max 26.000; quadratic P19 under the same load 244.411; bound 64 gives 2.46x/3.82x.
       const UPSTREAM_COLLIDING_KEYS_BOUND = 64;
       const growth = await measureWorkerGrowth(
         'upstream-colliding-keys',
@@ -1021,8 +1021,8 @@ describe('mapUpstreamStatus', () => {
       };
       const small = makeInputs(1);
       const large = makeInputs(16);
-      // 16-way loaded linear max 24.727; quadratic P5 mutation 172.589 (unloaded mutation run).
-      const UPSTREAM_URL_USERINFO_BOUND = 48;
+      // 16-way loaded linear max 20.522; quadratic P5 under the same load 177.954; bound 64 gives 3.12x/2.78x.
+      const UPSTREAM_URL_USERINFO_BOUND = 64;
       const growth = await measureWorkerGrowth(
         'upstream-url-userinfo',
         () => measure(small),

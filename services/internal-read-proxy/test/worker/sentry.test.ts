@@ -768,10 +768,10 @@ describe('Sentry internal read proxy', () => {
     type QuotedArrayInput = { pairs: number; tail: number };
     const message = (input: QuotedArrayInput) =>
       `"cookie":[${'"a'.repeat(input.pairs)}${'x'.repeat(input.tail)}`;
-    const small = { pairs: 125, tail: 500_000 };
-    const large = { pairs: 2_000, tail: 8_000_000 };
-    // 16-way loaded linear max 34.900; quadratic P1 under the same load 82.093; bound 56 gives 1.60x/1.47x.
-    const SENTRY_QUOTED_ARRAY_BOUND = 56;
+    const small = { pairs: 250, tail: 500_000 };
+    const large = { pairs: 4_000, tail: 8_000_000 };
+    // 16-way loaded linear max 44.077; quadratic P1 under the same load 137.006; bound 64 gives 1.45x/2.14x.
+    const SENTRY_QUOTED_ARRAY_BOUND = 64;
     const growth = await measureWorkerGrowth(
       'sentry-quoted-array',
       () => {

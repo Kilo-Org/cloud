@@ -23,6 +23,8 @@ import {
   mailboxHolderPredicate,
   passkeyRef,
   pendingMailboxMovePredicate,
+  workosAnswerOf,
+  workosConnectionQualifies,
 } from './credential-authority';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { recordImportReceipts } from './account-import-receipts';
@@ -383,15 +385,16 @@ async function coreImport(
   if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
     return recovery;
   if (absentAccountSsoReplacementNeeded(fences, required !== undefined)) {
-    const qualified = identities.filter(identity => {
-      const domain = mailboxDomain(identity.verified_email ?? email);
-      return (
+    const qualified = identities.filter(
+      identity =>
         identity.workos_connection_id !== null &&
-        live?.kind === 'ok' &&
-        live.workosConnectionIds.includes(identity.workos_connection_id) &&
-        live.verifiedDomains.includes(domain)
-      );
-    });
+        live !== null &&
+        workosConnectionQualifies(
+          workosAnswerOf(live, identity.workos_connection_id),
+          identity.verified_email ?? email,
+          authority.required.kind === 'required' ? authority.required : { kind: 'not_required' }
+        )
+    );
     if (qualified.length === 0) return recovery;
   }
   if (state.holder || state.otherMethod) return emailTaken;

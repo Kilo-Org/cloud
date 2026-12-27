@@ -170,6 +170,17 @@ export async function assertMigrationSeededAuditRunway(ledger: pg.Client): Promi
   for (const { partition } of expected.rows) expect(names).toContain(partition);
 }
 
+const NESTED_TRANSACTION_CONTROL =
+  /^\s*(?:begin|start\s+transaction|commit|end|abort|prepare\s+transaction|rollback(?!\s+to\b))\b/i;
+
+function statementText(query: unknown): string | undefined {
+  if (typeof query === 'string') return query;
+  if (query !== null && typeof query === 'object' && 'text' in query) {
+    return typeof query.text === 'string' ? query.text : undefined;
+  }
+  return undefined;
+}
+
 async function withDayTransaction<Result>(
   client: pg.Client,
   timeZone: string,
@@ -185,11 +196,8 @@ async function withDayTransaction<Result>(
     if (day === undefined) throw new Error(`expected the ${timeZone} day`);
     const originalQuery = client.query.bind(client) as (...args: unknown[]) => unknown;
     const guardedQuery = (...args: unknown[]) => {
-      const [text] = args;
-      if (
-        typeof text === 'string' &&
-        /^\s*(?:BEGIN|COMMIT|ROLLBACK)(?:\s+TRANSACTION)?\s*;?\s*$/i.test(text)
-      ) {
+      const text = statementText(args[0]);
+      if (text !== undefined && NESTED_TRANSACTION_CONTROL.test(text)) {
         return Promise.reject(new Error('withDayTransaction forbids nested transaction control'));
       }
       return originalQuery(...args);
@@ -212,7 +220,9 @@ async function withDayTransaction<Result>(
 
 /**
  * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing the Pacific day
- * of that instant. `work` runs statements on `client`; transaction control from `work` throws.
+ * of that instant. `work` runs statements on `client`; BEGIN, START TRANSACTION, COMMIT, END,
+ * ABORT, PREPARE TRANSACTION and ROLLBACK without TO from `work` throw; SAVEPOINT, RELEASE and
+ * ROLLBACK TO are allowed.
  */
 export function withPacificDayTransaction<Result>(
   client: pg.Client,
@@ -223,7 +233,9 @@ export function withPacificDayTransaction<Result>(
 
 /**
  * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing its UTC day.
- * `work` runs statements on `client`; transaction control from `work` throws.
+ * `work` runs statements on `client`; BEGIN, START TRANSACTION, COMMIT, END, ABORT,
+ * PREPARE TRANSACTION and ROLLBACK without TO from `work` throw; SAVEPOINT, RELEASE and
+ * ROLLBACK TO are allowed.
  */
 export function withUtcDayTransaction<Result>(
   client: pg.Client,

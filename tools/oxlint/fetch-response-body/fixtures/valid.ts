@@ -2,6 +2,7 @@ declare const url: string;
 declare const flag: boolean;
 declare function cancelUnreadResponseBody(response: Response): void;
 declare function readBoundedBody(body: ReadableStream, limit: number): Promise<Uint8Array>;
+declare function readBoundedJsonBody(body: ReadableStream, limit: number): Promise<unknown>;
 declare function readResponse(response: Response): Promise<string>;
 declare function risky(): Promise<void>;
 const fetchWithTimeout = async (url: string, init: RequestInit) => {
@@ -230,4 +231,33 @@ export async function labeledInnerContinueKeepsOuterResponse(fetcher: typeof fet
     return response;
   }
   return new Response('unavailable', { status: 503 });
+}
+
+export async function aliasedBodyGuardAndReadHelper() {
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    return { ok: false };
+  }
+  const stream = response.body;
+  if (!stream) return { ok: false };
+  let responseBody: unknown;
+  try {
+    responseBody = await readBoundedJsonBody(stream, 64 * 1024);
+  } catch {
+    return { ok: false };
+  }
+  if (!response.ok) return { ok: false };
+  return { ok: true, responseBody };
+}
+
+export async function aliasedBodyCancelBeforeThrow() {
+  const response = await fetch(url);
+  const stream = response.body;
+  if (flag) {
+    await stream?.cancel();
+    throw new Error('flagged');
+  }
+  return response;
 }

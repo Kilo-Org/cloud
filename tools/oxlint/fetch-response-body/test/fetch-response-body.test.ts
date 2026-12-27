@@ -67,7 +67,7 @@ test('reports every early return or throw that discards an unread fetch response
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 18);
+  assert.equal(expected.length, 19);
   assert.equal(exitCode, 1);
 });
 

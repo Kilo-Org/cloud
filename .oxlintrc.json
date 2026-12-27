@@ -798,12 +798,13 @@
       }
     },
     {
-      // Fetch response bodies in cloud-agent-next, encryption, and UTS must be
-      // canceled, consumed, or returned before an early exit so unread response
-      // streams do not leak.
+      // Fetch response bodies in cloud-agent-next, encryption, git-token-service,
+      // and UTS must be canceled, consumed, or returned before an early exit so
+      // unread response streams do not leak.
       "files": [
         "packages/encryption/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
         "services/uts/src/**/*.ts"
       ],
       "excludeFiles": [

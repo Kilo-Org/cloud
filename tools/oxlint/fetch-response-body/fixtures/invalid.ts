@@ -151,3 +151,11 @@ export async function retryContinueWithoutCancel(fetcher: typeof fetch) {
   }
   return new Response('unavailable', { status: 503 });
 }
+
+export async function unconsumedBodyAliasEarlyReturn() {
+  const response = await fetch(url);
+  const stream = response.body;
+  if (!stream) return { ok: true };
+  if (flag) return { ok: false }; // reported
+  return response;
+}

@@ -18,6 +18,7 @@ type Frame = {
 type FetchRecord = {
   name: string;
   block: Node;
+  bodyAliases: Set<string>;
   frame: Frame;
   fetchStart: number;
   catchHandlers: Node[];
@@ -48,6 +49,8 @@ const LOCAL_DEFINITION_TYPES = new Set([
 const INJECTED_FETCH_NAMES = new Set(['fetcher', 'fetchImpl']);
 
 const FETCH_REFERENCE_MEMBERS = new Set(['fetch', 'fetchImpl', 'fetcher']);
+
+const EMPTY_BODY_ALIASES: ReadonlySet<string> = new Set();
 
 function isNode(value: unknown): value is Node {
   return (
@@ -304,8 +307,13 @@ function isResponseRef(expression: ESTree.Expression, name: string): boolean {
   return false;
 }
 
-function isResponseBodyRef(expression: ESTree.Expression, name: string): boolean {
+function isResponseBodyRef(
+  expression: ESTree.Expression,
+  name: string,
+  bodyAliases: ReadonlySet<string> = EMPTY_BODY_ALIASES
+): boolean {
   const target = unwrap(expression);
+  if (target.type === 'Identifier') return bodyAliases.has(target.name);
   return (
     target.type === 'MemberExpression' &&
     memberPropertyName(target) === 'body' &&
@@ -313,15 +321,27 @@ function isResponseBodyRef(expression: ESTree.Expression, name: string): boolean
   );
 }
 
-function argumentConsumesResponse(
-  argument: ESTree.Expression | ESTree.SpreadElement,
-  name: string
-): boolean {
-  const expression = argument.type === 'SpreadElement' ? argument.argument : argument;
-  return isResponseRef(expression, name) || isResponseBodyRef(expression, name);
+function responseBodyOwner(expression: ESTree.Expression): string | null {
+  const target = unwrap(expression);
+  if (target.type !== 'MemberExpression' || memberPropertyName(target) !== 'body') return null;
+  const object = unwrap(target.object as ESTree.Expression);
+  return object.type === 'Identifier' ? object.name : null;
 }
 
-function isConsumeOrCancelCall(call: ESTree.CallExpression, name: string): boolean {
+function argumentConsumesResponse(
+  argument: ESTree.Expression | ESTree.SpreadElement,
+  name: string,
+  bodyAliases: ReadonlySet<string> = EMPTY_BODY_ALIASES
+): boolean {
+  const expression = argument.type === 'SpreadElement' ? argument.argument : argument;
+  return isResponseRef(expression, name) || isResponseBodyRef(expression, name, bodyAliases);
+}
+
+function isConsumeOrCancelCall(
+  call: ESTree.CallExpression,
+  name: string,
+  bodyAliases: ReadonlySet<string> = EMPTY_BODY_ALIASES
+): boolean {
   const callee = unwrap(call.callee);
   if (callee.type === 'MemberExpression') {
     const method = memberPropertyName(callee);
@@ -329,19 +349,21 @@ function isConsumeOrCancelCall(call: ESTree.CallExpression, name: string): boole
     if (NON_CONSUMING_METHODS.has(method)) return false;
     const object = callee.object as ESTree.Expression;
     if (BODY_METHODS.has(method) && isResponseRef(object, name)) return true;
-    if (BODY_STREAM_METHODS.has(method) && isResponseBodyRef(object, name)) return true;
+    if (BODY_STREAM_METHODS.has(method) && isResponseBodyRef(object, name, bodyAliases)) {
+      return true;
+    }
     if (
       CONSUMING_HELPER_PATTERN.test(method) &&
       (isResponseRef(object, name) ||
-        isResponseBodyRef(object, name) ||
-        call.arguments.some(argument => argumentConsumesResponse(argument, name)))
+        isResponseBodyRef(object, name, bodyAliases) ||
+        call.arguments.some(argument => argumentConsumesResponse(argument, name, bodyAliases)))
     ) {
       return true;
     }
     return false;
   }
   if (callee.type === 'Identifier' && CONSUMING_HELPER_PATTERN.test(callee.name)) {
-    return call.arguments.some(argument => argumentConsumesResponse(argument, name));
+    return call.arguments.some(argument => argumentConsumesResponse(argument, name, bodyAliases));
   }
   return false;
 }
@@ -354,12 +376,16 @@ function functionBoundary(node: Node): boolean {
   );
 }
 
-function containsConsumeOrCancel(root: Node, name: string): boolean {
+function containsConsumeOrCancel(
+  root: Node,
+  name: string,
+  bodyAliases: ReadonlySet<string> = EMPTY_BODY_ALIASES
+): boolean {
   let found = false;
   const visit = (node: Node) => {
     if (found || !isNode(node)) return;
     if (node !== root && functionBoundary(node)) return;
-    if (node.type === 'CallExpression' && isConsumeOrCancelCall(node, name)) {
+    if (node.type === 'CallExpression' && isConsumeOrCancelCall(node, name, bodyAliases)) {
       found = true;
       return;
     }
@@ -396,85 +422,104 @@ function catchFallsThrough(handler: ESTree.CatchClause): boolean {
   return !blockAlwaysExits(handler.body);
 }
 
-function guaranteedConsumeOrCancel(node: Node, name: string): boolean {
+function guaranteedConsumeOrCancel(
+  node: Node,
+  name: string,
+  bodyAliases: ReadonlySet<string> = EMPTY_BODY_ALIASES
+): boolean {
   switch (node.type) {
     case 'CallExpression': {
-      if (isConsumeOrCancelCall(node, name)) return true;
+      if (isConsumeOrCancelCall(node, name, bodyAliases)) return true;
       const callee = unwrap(node.callee);
       if (callee.type === 'MemberExpression') {
-        if (guaranteedConsumeOrCancel(callee.object as Node, name)) return true;
-      } else if (guaranteedConsumeOrCancel(callee, name)) {
+        if (guaranteedConsumeOrCancel(callee.object as Node, name, bodyAliases)) return true;
+      } else if (guaranteedConsumeOrCancel(callee, name, bodyAliases)) {
         return true;
       }
       return node.arguments.some(argument => {
         if (argument.type === 'SpreadElement') {
-          return guaranteedConsumeOrCancel(argument.argument, name);
+          return guaranteedConsumeOrCancel(argument.argument, name, bodyAliases);
         }
-        return guaranteedConsumeOrCancel(argument, name);
+        return guaranteedConsumeOrCancel(argument, name, bodyAliases);
       });
     }
     case 'ChainExpression':
     case 'ParenthesizedExpression':
-      return guaranteedConsumeOrCancel(node.expression, name);
+      return guaranteedConsumeOrCancel(node.expression, name, bodyAliases);
     case 'AwaitExpression':
-      return guaranteedConsumeOrCancel(node.argument, name);
+      return guaranteedConsumeOrCancel(node.argument, name, bodyAliases);
     case 'UnaryExpression':
       return node.operator === 'void' || node.operator === '!'
-        ? guaranteedConsumeOrCancel(node.argument, name)
+        ? guaranteedConsumeOrCancel(node.argument, name, bodyAliases)
         : false;
     case 'AssignmentExpression':
-      return guaranteedConsumeOrCancel(node.right, name);
+      return guaranteedConsumeOrCancel(node.right, name, bodyAliases);
     case 'SequenceExpression':
-      return node.expressions.some(expression => guaranteedConsumeOrCancel(expression, name));
+      return node.expressions.some(expression =>
+        guaranteedConsumeOrCancel(expression, name, bodyAliases)
+      );
     case 'ConditionalExpression':
       return (
-        guaranteedConsumeOrCancel(node.consequent, name) &&
-        guaranteedConsumeOrCancel(node.alternate, name)
+        guaranteedConsumeOrCancel(node.consequent, name, bodyAliases) &&
+        guaranteedConsumeOrCancel(node.alternate, name, bodyAliases)
       );
     case 'LogicalExpression':
-      if (node.operator === '&&' && isResponseBodyRef(node.left as ESTree.Expression, name)) {
-        return guaranteedConsumeOrCancel(node.right, name);
+      if (
+        node.operator === '&&' &&
+        isResponseBodyRef(node.left as ESTree.Expression, name, bodyAliases)
+      ) {
+        return guaranteedConsumeOrCancel(node.right, name, bodyAliases);
       }
-      return guaranteedConsumeOrCancel(node.left, name);
+      return guaranteedConsumeOrCancel(node.left, name, bodyAliases);
     case 'TSAsExpression':
     case 'TSTypeAssertion':
     case 'TSNonNullExpression':
     case 'TSSatisfiesExpression':
       return guaranteedConsumeOrCancel(
         (node as { expression: ESTree.Expression }).expression,
-        name
+        name,
+        bodyAliases
       );
     case 'ExpressionStatement':
-      return guaranteedConsumeOrCancel(node.expression, name);
+      return guaranteedConsumeOrCancel(node.expression, name, bodyAliases);
     case 'VariableDeclaration':
       return node.declarations.some(declaration =>
-        declaration.init === null ? false : guaranteedConsumeOrCancel(declaration.init, name)
+        declaration.init === null
+          ? false
+          : guaranteedConsumeOrCancel(declaration.init, name, bodyAliases)
       );
     case 'BlockStatement':
     case 'Program':
     case 'StaticBlock':
-      return node.body.some(statement => guaranteedConsumeOrCancel(statement, name));
+      return node.body.some(statement => guaranteedConsumeOrCancel(statement, name, bodyAliases));
     case 'IfStatement': {
       if (
         node.alternate === null &&
         isResponsePresenceCheck(node.test, name) &&
-        guaranteedConsumeOrCancel(node.consequent, name)
+        guaranteedConsumeOrCancel(node.consequent, name, bodyAliases)
       ) {
         return true;
       }
       return (
-        guaranteedConsumeOrCancel(node.consequent, name) &&
+        guaranteedConsumeOrCancel(node.consequent, name, bodyAliases) &&
         node.alternate !== null &&
-        guaranteedConsumeOrCancel(node.alternate, name)
+        guaranteedConsumeOrCancel(node.alternate, name, bodyAliases)
       );
     }
     case 'TryStatement': {
-      if (node.finalizer !== null && guaranteedConsumeOrCancel(node.finalizer, name)) {
+      if (node.finalizer !== null && guaranteedConsumeOrCancel(node.finalizer, name, bodyAliases)) {
         return true;
       }
-      if (!guaranteedConsumeOrCancel(node.block, name)) return false;
+      const firstStatement = node.block.body[0];
+      if (
+        firstStatement !== undefined &&
+        guaranteedConsumeOrCancel(firstStatement, name, bodyAliases)
+      ) {
+        return true;
+      }
+      if (!guaranteedConsumeOrCancel(node.block, name, bodyAliases)) return false;
       if (node.handler === null) return true;
-      if (guaranteedConsumeOrCancel(node.handler.body, name)) return true;
+      if (guaranteedConsumeOrCancel(node.handler.body, name, bodyAliases)) return true;
       return !catchFallsThrough(node.handler);
     }
     default:
@@ -484,11 +529,14 @@ function guaranteedConsumeOrCancel(node: Node, name: string): boolean {
 
 function returnsResponse(
   argument: ESTree.Expression | ESTree.SpreadElement | null,
-  name: string
+  name: string,
+  bodyAliases: ReadonlySet<string> = EMPTY_BODY_ALIASES
 ): boolean {
   if (argument === null || argument.type === 'SpreadElement') return false;
   const target = unwrap(argument);
-  if (target.type === 'Identifier' && target.name === name) return true;
+  if (target.type === 'Identifier' && (target.name === name || bodyAliases.has(target.name))) {
+    return true;
+  }
   if (target.type === 'MemberExpression') {
     return (
       memberPropertyName(target) === 'body' &&
@@ -505,13 +553,16 @@ function returnsResponse(
       isResponseConstructor &&
       firstArgument !== undefined &&
       firstArgument.type !== 'SpreadElement' &&
-      isResponseBodyRef(firstArgument, name)
+      isResponseBodyRef(firstArgument, name, bodyAliases)
     );
   }
   if (target.type === 'ObjectExpression') {
     return target.properties.some(property => {
       if (property.type === 'SpreadElement') return false;
-      return isResponseRef(property.value as ESTree.Expression, name);
+      return (
+        isResponseRef(property.value as ESTree.Expression, name) ||
+        isResponseBodyRef(property.value as ESTree.Expression, name, bodyAliases)
+      );
     });
   }
   return false;
@@ -565,11 +616,15 @@ function isResponsePresenceCheck(expression: ESTree.Expression, name: string): b
   );
 }
 
-function isBodyNullCheck(expression: ESTree.Expression, name: string): boolean {
+function isBodyNullCheck(
+  expression: ESTree.Expression,
+  name: string,
+  bodyAliases: ReadonlySet<string> = EMPTY_BODY_ALIASES
+): boolean {
   const target = unwrap(expression);
   if (target.type === 'UnaryExpression' && target.operator === '!') {
     const argument = target.argument as ESTree.Expression;
-    return isResponseBodyRef(argument, name);
+    return isResponseBodyRef(argument, name, bodyAliases);
   }
   if (target.type !== 'BinaryExpression') return false;
   if (
@@ -582,8 +637,8 @@ function isBodyNullCheck(expression: ESTree.Expression, name: string): boolean {
   }
   const equality = target.operator === '===' || target.operator === '==';
   const matches =
-    (isResponseBodyRef(target.left, name) && isNullLiteral(target.right)) ||
-    (isNullLiteral(target.left) && isResponseBodyRef(target.right, name));
+    (isResponseBodyRef(target.left, name, bodyAliases) && isNullLiteral(target.right)) ||
+    (isNullLiteral(target.left) && isResponseBodyRef(target.right, name, bodyAliases));
   return equality ? matches : false;
 }
 
@@ -599,7 +654,9 @@ function hasFinalizerGuard(
     const handler = entry.node.handler;
     const insideHandler = handler !== null && ancestors.includes(handler);
     if (!insideTryBody && !insideHandler) continue;
-    if (containsConsumeOrCancel(entry.node.finalizer, record.name)) return true;
+    if (containsConsumeOrCancel(entry.node.finalizer, record.name, record.bodyAliases)) {
+      return true;
+    }
   }
   return false;
 }
@@ -612,7 +669,7 @@ function is204Exempt(record: FetchRecord, exitNode: Node, ancestors: readonly No
     if (node === undefined || child === undefined) continue;
     if (node.type === 'IfStatement' && child === node.consequent) {
       if (isStatus204Check(node.test, record.name)) return true;
-      if (isBodyNullCheck(node.test, record.name)) return true;
+      if (isBodyNullCheck(node.test, record.name, record.bodyAliases)) return true;
     }
     if (node.type === 'SwitchCase' && node.test !== null && isLiteral204(node.test) && index > 0) {
       const switchNode = chain[index - 1];
@@ -649,7 +706,10 @@ function hasDominatingGuard(
       if (position <= 0) continue;
       for (let sibling = 0; sibling < position; sibling += 1) {
         const statement = body[sibling];
-        if (statement !== undefined && guaranteedConsumeOrCancel(statement, record.name)) {
+        if (
+          statement !== undefined &&
+          guaranteedConsumeOrCancel(statement, record.name, record.bodyAliases)
+        ) {
           return true;
         }
       }
@@ -661,14 +721,19 @@ function hasDominatingGuard(
       if (position <= 0) continue;
       for (let sibling = 0; sibling < position; sibling += 1) {
         const statement = consequent[sibling];
-        if (statement !== undefined && guaranteedConsumeOrCancel(statement, record.name)) {
+        if (
+          statement !== undefined &&
+          guaranteedConsumeOrCancel(statement, record.name, record.bodyAliases)
+        ) {
           return true;
         }
       }
       continue;
     }
     if (parent.type === 'IfStatement' && current === parent.consequent) {
-      if (guaranteedConsumeOrCancel(parent.test, record.name)) return true;
+      if (guaranteedConsumeOrCancel(parent.test, record.name, record.bodyAliases)) {
+        return true;
+      }
     }
   }
   return false;
@@ -684,7 +749,10 @@ function hasCatchConsumptionGuard(
     const handler = entry.node.handler;
     if (handler === null || !ancestors.includes(handler)) continue;
     const firstStatement = entry.node.block.body[0];
-    if (firstStatement !== undefined && guaranteedConsumeOrCancel(firstStatement, record.name)) {
+    if (
+      firstStatement !== undefined &&
+      guaranteedConsumeOrCancel(firstStatement, record.name, record.bodyAliases)
+    ) {
       return true;
     }
   }
@@ -740,10 +808,13 @@ function isExitProtected(
   tryStack: readonly TryEntry[]
 ): boolean {
   if (exitNode.type === 'ReturnStatement') {
-    if (returnsResponse(exitNode.argument, record.name)) return true;
+    if (returnsResponse(exitNode.argument, record.name, record.bodyAliases)) return true;
   }
   if (exitNode.type === 'ReturnStatement' || exitNode.type === 'ThrowStatement') {
-    if (exitNode.argument !== null && containsConsumeOrCancel(exitNode.argument, record.name)) {
+    if (
+      exitNode.argument !== null &&
+      containsConsumeOrCancel(exitNode.argument, record.name, record.bodyAliases)
+    ) {
       return true;
     }
   }
@@ -795,6 +866,7 @@ function analyzeProgram(
     frame.records.push({
       name,
       block,
+      bodyAliases: new Set(),
       frame,
       fetchStart: startOf(node),
       catchHandlers,
@@ -817,6 +889,22 @@ function analyzeProgram(
       }
     }
     return null;
+  };
+
+  const addBodyAlias = (responseName: string, alias: string, node: Node): void => {
+    const frame = currentFrame();
+    for (let index = frame.records.length - 1; index >= 0; index -= 1) {
+      const record = frame.records[index];
+      if (
+        record !== undefined &&
+        record.name === responseName &&
+        scopes.includes(record.block) &&
+        record.fetchStart <= startOf(node)
+      ) {
+        record.bodyAliases.add(alias);
+        return;
+      }
+    }
   };
 
   const handleExit = (
@@ -881,6 +969,15 @@ function analyzeProgram(
         currentFrame().declarations.push(declaration);
         if (node.init !== null && isFetchAwait(sourceCode, node.init, responseTyped)) {
           addRecord(node.id.name, node, declaration.block);
+        } else if (node.init !== null) {
+          const parent = ancestors[ancestors.length - 1];
+          const isConst =
+            parent?.type === 'VariableDeclaration' &&
+            (parent as ESTree.VariableDeclaration).kind === 'const';
+          if (isConst) {
+            const owner = responseBodyOwner(node.init);
+            if (owner !== null) addBodyAlias(owner, node.id.name, node);
+          }
         }
       } else if (
         node.type === 'AssignmentExpression' &&

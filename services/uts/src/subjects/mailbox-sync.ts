@@ -49,6 +49,7 @@ import { recordOperation, repeatedOperation, replayFeedEntries } from './operati
 import {
   consumeSignInEmailCodesForAddresses,
   emailProvenPass,
+  endRuntimeLeases,
   flagBotKeys,
   revokeCiTrustPolicies,
   revokeEmailCredentials,
@@ -121,7 +122,12 @@ export async function revokeMailboxAccess(
       AND (${match(sql.raw('code.amr'), sql.raw('code.selected_sso_organization'))})
     RETURNING (code.amr && ${emailAmr}) AS email_match
   `);
-
+  // Lock runtime lease rows before the first revocation write: a concurrent lease revocation
+  // locks its lease row and then writes its `runtime_lease` feed entry, so acquiring the
+  // feed-metadata lock first would invert the lock order. Defer that feed entry to the insert
+  // before the sandbox update below.
+  const runtimeLeaseIds: string[] = [];
+  const endedRuntimeLeases = await endRuntimeLeases(tx, subject, runtimeLeaseIds);
   const b = browserSessions;
   const browser = await tx
     .update(b)
@@ -226,6 +232,14 @@ export async function revokeMailboxAccess(
   const revokedNonSsoConsents = includesNonSso
     ? await revokeThirdPartyConsents(tx, subject, undefined, feedMode, workosOrganizationId)
     : 0;
+  if (runtimeLeaseIds.length !== 0) {
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
+  }
   // The sandbox trigger writes a revocation row, taking the feed-metadata lock. Keep it after the
   // browser-session rows and every other revocation write so the lock cannot invert with a
   // concurrent sign-out that holds a row and waits on the same feed lock.
@@ -249,6 +263,7 @@ export async function revokeMailboxAccess(
     ...credentials,
     endedWorkflowGrants: workflows.length,
     endedSandboxGrants: sandboxes.rowCount ?? 0,
+    endedRuntimeLeases,
     ...(includesNonSso
       ? {
           endedNonSsoSessions: browser.filter(row => !row.email).length,

@@ -126,11 +126,13 @@ describe('purgeExpired', () => {
     const high = recordingPurgeDb([0, 0, 0, 0, 0]);
     await purgeExpired(high.db, OUTBOX_PURGE_LIMIT * 10);
     expect(high.queries[0]?.params).toContain(OUTBOX_PURGE_LIMIT);
+    expect(high.queries[3]?.params).toContain(OUTBOX_PURGE_LIMIT);
 
     const low = recordingPurgeDb([0, 0, 0, 0, 0]);
     await purgeExpired(low.db, 0);
     expect(low.queries[0]?.params).toContain(1);
     expect(low.queries[1]?.params).toContain(1);
+    expect(low.queries[3]?.params).toContain(1);
   });
 
   it('deletes expired terminal non-sandbox ledger rows before the backstop', async () => {
@@ -146,6 +148,9 @@ describe('purgeExpired', () => {
     expect(terminalDelete.sql).toContain("'sandbox_v1'");
     expect(terminalDelete.sql).toMatch(/"status" in \(/i);
     expect(terminalDelete.sql).toContain('"expires_at" < now()');
+    expect(terminalDelete.sql).toMatch(/"expires_at" ASC/);
+    expect(terminalDelete.sql).toMatch(/LIMIT \$\d+/);
+    expect(terminalDelete.params).toContain(OUTBOX_PURGE_LIMIT);
     for (const status of ['completed', 'failed', 'no_op', 'interrupted', 'superseded']) {
       expect(terminalDelete.params).toContain(status);
     }

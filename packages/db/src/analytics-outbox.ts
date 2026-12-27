@@ -379,15 +379,17 @@ export async function purgeExpired(
     )
   );
 
-  await database
-    .delete(operation_ledgers)
-    .where(
-      and(
-        sql`${operation_ledgers.domain} <> 'sandbox_v1'`,
-        inArray(operation_ledgers.status, OPERATION_TERMINAL_STATUSES),
-        sql`${operation_ledgers.expires_at} < now()`
-      )
-    );
+  await database.delete(operation_ledgers).where(
+    sql`${operation_ledgers.id} IN (
+      SELECT ${operation_ledgers.id}
+      FROM ${operation_ledgers}
+      WHERE ${operation_ledgers.domain} <> 'sandbox_v1'
+        AND ${inArray(operation_ledgers.status, OPERATION_TERMINAL_STATUSES)}
+        AND ${operation_ledgers.expires_at} < now()
+      ORDER BY ${operation_ledgers.expires_at} ASC
+      LIMIT ${boundedLimit}
+    )`
+  );
 
   const backstop = await database
     .update(operation_ledgers)

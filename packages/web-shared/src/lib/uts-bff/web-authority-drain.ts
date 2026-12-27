@@ -328,13 +328,53 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
     } else {
       // A cron drain samples a bounded window from the due index, then keeps each preselected
       // subject's full lane priority, predecessor checks, and in-flight security reservations.
+      // Window 0 also unions a bounded sample of due urgent revocations so they preempt an
+      // older backlog even when they sort beyond the sampled due window. Later windows advance
+      // the keyset cursor until the batch is filled or the bounded scan runs out.
       let after: { dueAt: string; operationId: string } | undefined;
+      const pickedRows: { operation_id: string }[] = [];
+      const excludedSubjects: { stream: string; subject: string }[] = [];
       for (let windowIndex = 0; windowIndex < MAX_CANDIDATE_WINDOWS; windowIndex++) {
+        const remaining = WEB_AUTHORITY_BATCH_SIZE - pickedRows.length;
+        if (remaining <= 0) break;
         const cursor = after
           ? sql`AND (q.due_at, q.operation_id) > (${after.dueAt}::timestamptz, ${after.operationId}::uuid)`
           : sql``;
+        const excluded =
+          excludedSubjects.length === 0
+            ? sql``
+            : sql`WHERE NOT EXISTS (
+                SELECT 1 FROM (VALUES ${sql.join(
+                  excludedSubjects.map(
+                    ({ stream, subject }) => sql`(${stream}::text, ${subject}::text)`
+                  ),
+                  sql`, `
+                )}) AS already_picked(stream, subject)
+                WHERE already_picked.stream = ds.stream
+                  AND already_picked.subject = ds.subject
+              )`;
+        const urgentSubjects =
+          windowIndex === 0
+            ? sql`
+                UNION
+                SELECT urgent.stream, urgent.subject
+                FROM (
+                  SELECT q.stream, q.subject, q.due_at, q.operation_id
+                  FROM ${uts_web_authority_outbox} q
+                  WHERE q.dead_reason IS NULL
+                    AND q.due_at <= now()
+                    AND NOT ${retiredWebAuthorityRow('q')}
+                    AND q.kind = 'revoke'
+                    AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false)
+                  ORDER BY q.due_at, q.operation_id
+                  LIMIT ${CANDIDATE_WINDOW_SIZE}
+                ) urgent
+              `
+            : sql``;
         const sampled = await tx.execute<{
           operation_id: string | null;
+          stream: string | null;
+          subject: string | null;
           sample_count: number;
           last_due_at: string | null;
           last_operation_id: string | null;
@@ -350,9 +390,14 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
             LIMIT ${CANDIDATE_WINDOW_SIZE}
           ), due_subjects AS MATERIALIZED (
             SELECT DISTINCT stream, subject FROM due_sample
+            ${urgentSubjects}
+          ), eligible_subjects AS MATERIALIZED (
+            SELECT ds.stream, ds.subject FROM due_subjects ds
+            ${excluded}
           ), picked AS (
-            SELECT candidate.operation_id, candidate.urgent, candidate.due_at
-            FROM due_subjects ds
+            SELECT candidate.operation_id, candidate.urgent, candidate.due_at,
+              candidate.stream, candidate.subject
+            FROM eligible_subjects ds
             CROSS JOIN LATERAL (
               ${authorityCandidates(sql`q.stream = ds.stream AND q.subject = ds.subject`)}
             ) candidate
@@ -360,10 +405,10 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
               ON v.stream = candidate.stream AND v.subject = candidate.subject
             WHERE candidate.due_at <= now()
             ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-            LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
+            LIMIT ${remaining} FOR UPDATE OF v SKIP LOCKED
           )
-          SELECT picked.operation_id, sampled.sample_count, sampled.last_due_at,
-            sampled.last_operation_id
+          SELECT picked.operation_id, picked.stream, picked.subject, sampled.sample_count,
+            sampled.last_due_at, sampled.last_operation_id
           FROM (
             SELECT count(*)::int AS sample_count,
               (SELECT due_at::text FROM due_sample
@@ -377,13 +422,12 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
         `);
         const first = sampled.rows[0];
         if (!first) break;
-        const picked = sampled.rows
-          .map(row => row.operation_id)
-          .filter((operationId): operationId is string => operationId !== null);
-        if (picked.length > 0) {
-          lockedRows = picked.map(operation_id => ({ operation_id }));
-          break;
+        for (const row of sampled.rows) {
+          if (!row.operation_id || !row.stream || !row.subject) continue;
+          pickedRows.push({ operation_id: row.operation_id });
+          excludedSubjects.push({ stream: row.stream, subject: row.subject });
         }
+        if (pickedRows.length >= WEB_AUTHORITY_BATCH_SIZE) break;
         if (
           first.sample_count < CANDIDATE_WINDOW_SIZE ||
           !first.last_due_at ||
@@ -392,6 +436,7 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
           break;
         after = { dueAt: first.last_due_at, operationId: first.last_operation_id };
       }
+      lockedRows = pickedRows;
     }
     if (lockedRows.length === 0) return [];
     const ids = sql.join(

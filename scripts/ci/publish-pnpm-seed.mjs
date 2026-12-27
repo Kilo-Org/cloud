@@ -13,8 +13,8 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
 
@@ -167,16 +167,29 @@ const toolError = (tool, code) =>
       )
     : seedError('archive_failed', `${tool} failed`);
 
-async function archiveStore(storeDir) {
+export async function archivePnpmStore(storeDir, options = {}) {
+  const maxCompressedBytes = options.maxCompressedBytes ?? MAX_COMPRESSED_BYTES;
   const args = [...TAR_ARGS.split(' '), '-C', storeDir, '-cf', '-', 'v11/files', 'v11/index.db'];
   const tar = spawn('tar', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   const zstd = spawn('zstd', ZSTD_ARGS, { stdio: ['pipe', 'pipe', 'pipe'] });
   const chunks = [];
+  let total = 0;
+  let limitError = null;
   tar.stderr.resume();
   zstd.stderr.resume();
   zstd.stdin.on('error', () => {});
   tar.stdout.on('error', () => {});
-  zstd.stdout.on('data', chunk => chunks.push(chunk));
+  zstd.stdout.on('data', chunk => {
+    if (limitError) return;
+    total += chunk.length;
+    if (total > maxCompressedBytes) {
+      limitError = seedError('store_too_large', 'store exceeds bounds');
+      tar.kill();
+      zstd.kill();
+      return;
+    }
+    chunks.push(chunk);
+  });
   tar.stdout.pipe(zstd.stdin);
   const wait = (child, tool) =>
     new Promise((resolveExit, rejectExit) => {
@@ -191,8 +204,9 @@ async function archiveStore(storeDir) {
   } catch (error) {
     tar.kill();
     zstd.kill();
-    throw error;
+    throw limitError ?? error;
   }
+  if (limitError) throw limitError;
   return Buffer.concat(chunks);
 }
 
@@ -274,7 +288,7 @@ export async function preparePnpmSeed(options) {
   if (inventory.unpackedBytes > MAX_UNPACKED_BYTES || inventory.fileCount > MAX_FILE_COUNT) {
     throw seedError('store_too_large', 'store exceeds bounds');
   }
-  const archive = await archiveStore(resolve(storeDir));
+  const archive = await archivePnpmStore(resolve(storeDir));
   const manifest = validatePnpmSeedManifest({
     ...{ version: 1, repository: REPO, sourceSha, key: key.key, platform },
     ...{ arch, libc, nodeVersion, pnpmVersion: resolvedPnpm, storeVersion: STORE_VERSION },
@@ -321,15 +335,40 @@ function runChecked(command, args, options) {
   });
 }
 
+const allowedScratchParents = () => {
+  const parents = [resolve(tmpdir())];
+  if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
+  const home = resolve(homedir());
+  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
+};
+
+/** Refuse a scratch path that deletion must never touch. */
+export function assertSafeScratchDir(scratchDir, repoRoot) {
+  if (typeof scratchDir !== 'string' || !scratchDir.trim()) {
+    throw seedError('invalid_scratch', 'scratch directory required');
+  }
+  const resolved = resolve(scratchDir);
+  const reserved = new Set([resolve('/'), resolve(homedir()), resolve(repoRoot)]);
+  if (reserved.has(resolved)) {
+    throw seedError('invalid_scratch', 'scratch directory is reserved');
+  }
+  const allowed = allowedScratchParents().some(
+    parent => resolved !== parent && resolved.startsWith(`${parent}${sep}`)
+  );
+  if (!allowed) {
+    throw seedError('invalid_scratch', 'scratch directory outside allowed parent');
+  }
+  return resolved;
+}
+
 /** Validate the archive with clean frozen offline installs of full and filtered graphs. */
 export async function validatePnpmSeedCompleteness(options) {
   const { archivePath, repoRoot, scratchDir } = options;
   const archive = resolve(archivePath);
   const root = resolve(repoRoot);
-  const scratch = resolve(scratchDir);
+  const scratchBase = assertSafeScratchDir(scratchDir, root);
+  const scratch = mkdtempSync(`${scratchBase}-`);
   const repoArchive = join(scratch, 'repo.tar');
-  rmSync(scratch, { recursive: true, force: true });
-  mkdirSync(scratch, { recursive: true });
   execFileSync('git', ['archive', '--format=tar', '-o', repoArchive, 'HEAD'], { cwd: root });
   const validated = [];
   for (const graph of COMPLETENESS_GRAPHS) {
@@ -383,38 +422,69 @@ function validatePointer(body) {
   return parsed;
 }
 
-async function putCreateOnly(storage, path, body, contentType, sameIdentity) {
+async function storageObjectExists(storage, path) {
+  if (typeof storage.objectExists === 'function') return storage.objectExists(path);
+  return (await storage.getObject(path)) !== null;
+}
+
+function parseExistingManifest(body, key) {
+  let raw;
   try {
-    await storage.putObject(path, body, { contentType, ifGenerationMatch: '0' });
-    return null;
+    raw = JSON.parse(Buffer.from(body).toString('utf8'));
+  } catch {
+    throw seedError('invalid_manifest', 'invalid manifest JSON');
+  }
+  const parsed = validatePnpmSeedManifest(raw);
+  if (parsed.key !== key) throw seedError('manifest_key_mismatch', 'manifest key differs');
+  return parsed;
+}
+
+async function readExistingManifest(storage, key) {
+  const object = await storage.getObject(manifestObjectPath(key));
+  if (!object) return null;
+  const parsed = parseExistingManifest(object.body, key);
+  if (!(await storageObjectExists(storage, blobObjectPath(parsed.archiveSha256)))) {
+    throw seedError('existing_blob_missing', 'manifest blob missing');
+  }
+  return parsed;
+}
+
+async function putBlobCreateOnly(storage, path, bytes) {
+  try {
+    await storage.putObject(path, bytes, { contentType: 'application/zstd', ifGenerationMatch: '0' });
   } catch (error) {
     if (!isConflict(error)) throw error;
     const existing = await storage.getObject(path);
-    if (!existing || !sameIdentity(existing.body)) {
+    if (!existing || !Buffer.from(existing.body).equals(bytes)) {
       throw seedError('object_identity_mismatch', 'existing identity differs');
     }
-    return existing.body;
   }
 }
 
-async function updateCurrent(storage, manifest) {
+async function putManifestCreateOnly(storage, manifest, manifestPath, manifestText) {
+  try {
+    await storage.putObject(manifestPath, Buffer.from(manifestText), {
+      contentType: 'application/json',
+      ifGenerationMatch: '0',
+    });
+    return manifest;
+  } catch (error) {
+    if (!isConflict(error)) throw error;
+    const existing = await readExistingManifest(storage, manifest.key);
+    if (!existing) throw seedError('manifest_conflict_missing', 'manifest conflict without object');
+    return existing;
+  }
+}
+
+async function updateCurrent(storage, key, order) {
   for (let attempt = 0; attempt < 8; attempt++) {
     const currentObject = await storage.getObject(CURRENT_POINTER_PATH);
     const current = currentObject ? validatePointer(currentObject.body) : null;
-    if (current) {
-      const next = BigInt(manifest.generation);
-      const existing = BigInt(current.generation);
-      if (next < existing)
-        return { published: false, reason: 'stale_generation', pointer: current };
-      if (next === existing) {
-        if (current.key === manifest.key) {
-          return { published: false, reason: 'already_current', pointer: current };
-        }
-        throw seedError('generation_conflict', 'pointer generation conflict');
-      }
+    // Pointer generation is the publishing run's ordering value, never the manifest's.
+    if (current && BigInt(order) <= BigInt(current.generation)) {
+      return { published: false, reason: 'stale', pointer: current };
     }
-    const { key, generation } = manifest;
-    const pointer = { version: 1, key, generation };
+    const pointer = { version: 1, key, generation: order };
     try {
       await storage.putObject(CURRENT_POINTER_PATH, Buffer.from(`${JSON.stringify(pointer)}\n`), {
         contentType: 'application/json',
@@ -428,11 +498,12 @@ async function updateCurrent(storage, manifest) {
   throw seedError('pointer_update_conflict', 'pointer conflict');
 }
 
-/** Publication half: upload blob and manifest create-only, pointer last. */
-export async function publishPnpmSeed({ storage, manifest, archive }) {
+/** Publication half: first seed for a key wins; pointer carries the run's order. */
+export async function publishPnpmSeed({ storage, manifest, archive, order }) {
   if (typeof storage?.getObject !== 'function' || typeof storage?.putObject !== 'function') {
     throw seedError('invalid_storage', 'storage required');
   }
+  if (!isText(order, GENERATION)) throw seedError('invalid_order', 'invalid order');
   const validated = validatePnpmSeedManifest(manifest);
   if (archive === undefined || archive === null)
     throw seedError('invalid_archive', 'archive required');
@@ -441,49 +512,27 @@ export async function publishPnpmSeed({ storage, manifest, archive }) {
     throw seedError('archive_mismatch', 'archive mismatch');
   }
   const manifestText = serializePnpmSeedManifest(validated);
-  const blobPath = blobObjectPath(validated.archiveSha256);
-  const manifestPath = manifestObjectPath(validated.key);
-  const seedIdentity = value =>
-    JSON.stringify({
-      version: value.version,
-      repository: value.repository,
-      key: value.key,
-      platform: value.platform,
-      arch: value.arch,
-      libc: value.libc,
-      nodeVersion: value.nodeVersion,
-      pnpmVersion: value.pnpmVersion,
-      storeVersion: value.storeVersion,
-      archiveSha256: value.archiveSha256,
-      compressedBytes: value.compressedBytes,
-      unpackedBytes: value.unpackedBytes,
-      fileCount: value.fileCount,
-    });
-  const currentIdentity = seedIdentity(validated);
-  const sameManifest = existing => {
-    try {
-      const parsed = validatePnpmSeedManifest(JSON.parse(Buffer.from(existing).toString('utf8')));
-      return seedIdentity(parsed) === currentIdentity;
-    } catch {
-      return false;
-    }
+  let activeManifest = await readExistingManifest(storage, validated.key);
+  if (!activeManifest) {
+    await putBlobCreateOnly(storage, blobObjectPath(validated.archiveSha256), bytes);
+    activeManifest = await putManifestCreateOnly(
+      storage,
+      validated,
+      manifestObjectPath(validated.key),
+      manifestText
+    );
+  }
+  const result = await updateCurrent(storage, activeManifest.key, order);
+  if (!result.published) {
+    return { published: false, reason: result.reason, pointer: result.pointer };
+  }
+  return {
+    published: true,
+    reason: result.reason,
+    key: activeManifest.key,
+    archiveSha256: activeManifest.archiveSha256,
+    pointer: result.pointer,
   };
-  await putCreateOnly(storage, blobPath, bytes, 'application/zstd', existing =>
-    Buffer.from(existing).equals(bytes)
-  );
-  const existingManifestBody = await putCreateOnly(
-    storage,
-    manifestPath,
-    Buffer.from(manifestText),
-    'application/json',
-    sameManifest
-  );
-  const publishedManifest = existingManifestBody
-    ? validatePnpmSeedManifest(JSON.parse(Buffer.from(existingManifestBody).toString('utf8')))
-    : validated;
-  const result = await updateCurrent(storage, publishedManifest);
-  const { key, archiveSha256, generation } = publishedManifest;
-  return { key, archiveSha256, generation, ...result };
 }
 
 /** In-memory storage fake enforcing GCS ifGenerationMatch preconditions. */
@@ -496,6 +545,9 @@ export function createInMemorySeedStorage() {
     async getObject(path) {
       const object = objects.get(String(path));
       return object ? { body: Buffer.from(object.body), generation: object.generation } : null;
+    },
+    async objectExists(path) {
+      return objects.has(String(path));
     },
     async putObject(path, body, options = {}) {
       const key = String(path);
@@ -542,6 +594,13 @@ export function createGcsSeedStorage(options) {
       if (!response.ok) throw seedError('storage_get_failed', `HTTP ${response.status}`);
       const header = response.headers.get('x-goog-generation');
       return { body: Buffer.from(await response.arrayBuffer()), generation: gen(header) };
+    },
+    async objectExists(path) {
+      const url = `${base}/storage/v1/b/${bucketPath}/o/${encodeURIComponent(path)}`;
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(60000) });
+      if (response.status === 404) return false;
+      if (!response.ok) throw seedError('storage_get_failed', `HTTP ${response.status}`);
+      return true;
     },
     async putObject(path, body, options = {}) {
       const params = new URLSearchParams({ uploadType: 'media', name: path });
@@ -644,8 +703,8 @@ async function runValidateCli(values) {
 async function runPublishCli(values) {
   requireFlags(
     values,
-    ['manifest', 'archive', 'bucket'],
-    ['manifest', 'archive', 'bucket', 'api-base']
+    ['manifest', 'archive', 'order', 'bucket'],
+    ['manifest', 'archive', 'order', 'bucket', 'api-base']
   );
   const manifest = validatePnpmSeedManifest(
     JSON.parse(readFileSync(resolve(values.manifest), 'utf8'))
@@ -660,7 +719,7 @@ async function runPublishCli(values) {
       accessToken,
       apiBase: values['api-base'],
     });
-    const result = await publishPnpmSeed({ storage, manifest, archive });
+    const result = await publishPnpmSeed({ storage, manifest, archive, order: values.order });
     process.stdout.write(`${JSON.stringify({ bucket, ...result })}\n`);
   }
 }

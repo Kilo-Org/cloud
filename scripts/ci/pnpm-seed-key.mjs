@@ -4,15 +4,36 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { workspaceDirs } from '../affected-workspaces.mjs';
 import { configuredPnpmfilePaths } from './check-cache-key.mjs';
 
+export const SEED_KEY_FILES = [
+  '.nvmrc',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+];
+export const SEED_KEY_PATTERNS = ['**/package.json', 'patches/**'];
 const OPTIONAL = ['.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs'];
-const CREDENTIAL = /(?:^|[/:])_?(?:authtoken|auth|password)$|^username$|^certfile$|^keyfile$/i;
-const FORBIDDEN_WORKSPACE =
-  /^(?:["']?)(?:configdependencies|include|globalpnpmfile|global-pnpmfile)(?:["']?)\s*:/im;
+const CREDENTIAL = /(?:^|[/:])_?(?:authtoken|auth|password|username|certfile|keyfile)$/i;
+const DELEGATED_NPMRC = new Set(['userconfig', 'globalconfig', 'configdependencies']);
+const FORBIDDEN_WORKSPACE = new Set(['configdependencies', 'include', 'globalpnpmfile']);
+const FORBIDDEN_PACKAGE = new Set([
+  'configdependencies',
+  'globalconfig',
+  'globalpnpmfile',
+  'pnpmfile',
+  'userconfig',
+]);
+const HOOK_SOURCE = /\.(?:[cm]?[jt]s|tsx|jsx)$/;
+const USAGE =
+  'usage: pnpm-seed-key.mjs [--root DIR] [--platform VALUE] [--arch VALUE] ' +
+  '[--libc VALUE] [--node-version VALUE] [--pnpm-version VALUE]';
 
 const fail = reason => {
   throw new Error(reason);
@@ -23,6 +44,8 @@ const clean = reason =>
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 500) || 'unknown';
+const compactKey = value => value.toLowerCase().replace(/[-_]/g, '');
+const stripBom = value => (value.charCodeAt(0) === 0xfeff ? value.slice(1) : value);
 
 function frameUtf8(value) {
   const bytes = Buffer.from(value, 'utf8');
@@ -50,10 +73,169 @@ function tupleValue(value, name) {
   return value;
 }
 
-function parseManifest(bytes) {
-  const parsed = JSON.parse(bytes.toString('utf8'));
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail('unsupported manifest');
+function parseManifest(bytes, label) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stripBom(bytes.toString('utf8')));
+  } catch {
+    fail(`unsupported ${label}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    fail(`unsupported ${label}`);
+  }
   return parsed;
+}
+
+function scanPnpmConfig(value, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  for (const [key, child] of Object.entries(value)) {
+    if (FORBIDDEN_PACKAGE.has(compactKey(key))) fail(`unsupported ${label} pnpm configuration`);
+    if (compactKey(key) === 'pnpm') scanPnpmConfig(child, label);
+  }
+}
+
+function scanPackageManifest(manifest, label) {
+  for (const [key, child] of Object.entries(manifest)) {
+    if (FORBIDDEN_PACKAGE.has(compactKey(key))) fail(`unsupported ${label} pnpm configuration`);
+    if (compactKey(key) === 'pnpm') scanPnpmConfig(child, label);
+  }
+}
+
+function scanNpmrc(text) {
+  let sawPnpmfile = false;
+  for (const rawLine of stripBom(text).split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    const equals = trimmed.indexOf('=');
+    let key = (equals >= 0 ? trimmed.slice(0, equals) : trimmed).trim();
+    if (
+      (key.startsWith('"') && key.endsWith('"')) ||
+      (key.startsWith("'") && key.endsWith("'"))
+    ) {
+      key = key.slice(1, -1).trim();
+    }
+    if (key.endsWith('[]')) key = key.slice(0, -2).trim();
+    if (!key) fail('unsupported .npmrc configuration');
+    const lower = key.toLowerCase();
+    if (CREDENTIAL.test(lower)) fail('unsupported credential .npmrc');
+    if (DELEGATED_NPMRC.has(compactKey(lower))) {
+      fail('unsupported delegated .npmrc configuration');
+    }
+    if (lower.includes('pnpmfile')) {
+      if (key !== 'pnpmfile' || equals < 0) fail('unsupported pnpmfile configuration');
+      sawPnpmfile = true;
+    }
+  }
+  return { sawPnpmfile };
+}
+
+function decodeYamlDoubleQuoted(value) {
+  let out = '';
+  for (let index = 0; index < value.length; index++) {
+    const character = value[index];
+    if (character !== '\\') {
+      out += character;
+      continue;
+    }
+    const next = value[++index];
+    if (next === undefined) fail('unsupported pnpm workspace configuration');
+    if (next === 'x' || next === 'u' || next === 'U') {
+      const width = next === 'x' ? 2 : next === 'u' ? 4 : 8;
+      const hex = value.slice(index + 1, index + 1 + width);
+      if (hex.length !== width || !/^[0-9a-f]+$/i.test(hex)) {
+        fail('unsupported pnpm workspace configuration');
+      }
+      out += String.fromCodePoint(Number.parseInt(hex, 16));
+      index += width;
+      continue;
+    }
+    const escapes = { '0': '\0', '\\': '\\', '"': '"', '/': '/', n: '\n', r: '\r', t: '\t' };
+    if (next in escapes) {
+      out += escapes[next];
+      continue;
+    }
+    fail('unsupported pnpm workspace configuration');
+  }
+  return out;
+}
+
+function decodeYamlKey(rawKey) {
+  const key = rawKey.trim();
+  if (!key) fail('unsupported pnpm workspace configuration');
+  if (key.startsWith('"')) {
+    if (key.length < 2 || !key.endsWith('"')) fail('unsupported pnpm workspace configuration');
+    return { key: decodeYamlDoubleQuoted(key.slice(1, -1)), raw: key };
+  }
+  if (key.startsWith("'")) {
+    if (key.length < 2 || !key.endsWith("'")) fail('unsupported pnpm workspace configuration');
+    return { key: key.slice(1, -1).replace(/''/g, "'"), raw: key };
+  }
+  if (/["'\\]/.test(key)) fail('unsupported pnpm workspace configuration');
+  return { key, raw: key };
+}
+
+function topLevelKeyToken(line) {
+  if (!line || /^\s/.test(line) || line.startsWith('#')) return null;
+  if (/^[{[?&*!]/.test(line) || line.startsWith('- ') || line === '-') {
+    fail('unsupported pnpm workspace configuration');
+  }
+  let quote = null;
+  for (let index = 0; index < line.length; index++) {
+    const character = line[index];
+    if (quote) {
+      if (quote === '"' && character === '\\') {
+        index++;
+        continue;
+      }
+      if (character === quote) {
+        if (quote === "'" && line[index + 1] === "'") {
+          index++;
+          continue;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === '#') {
+      if (index === 0) return null;
+      break;
+    }
+    if (character === ':') return line.slice(0, index);
+  }
+  if (quote) fail('unsupported pnpm workspace configuration');
+  return null;
+}
+
+function scanWorkspace(text) {
+  const hadBom = text.charCodeAt(0) === 0xfeff;
+  const content = stripBom(text);
+  let sawPnpmfile = false;
+  for (const line of content.split(/\r?\n/)) {
+    const token = topLevelKeyToken(line);
+    if (token === null) continue;
+    const decoded = decodeYamlKey(token);
+    const lower = decoded.key.toLowerCase();
+    if (lower.includes('pnpmfile')) {
+      if (
+        decoded.key !== 'pnpmfile' ||
+        hadBom ||
+        decoded.raw.includes('\\') ||
+        decoded.raw !== token.trim()
+      ) {
+        fail('unsupported pnpmfile configuration');
+      }
+      sawPnpmfile = true;
+      continue;
+    }
+    if (FORBIDDEN_WORKSPACE.has(compactKey(lower))) {
+      fail('unsupported pnpm workspace configuration');
+    }
+  }
+  return { sawPnpmfile };
 }
 
 function trackedPatches(root) {
@@ -72,6 +254,37 @@ function detectLibc(platform) {
   return process.report?.getReport?.()?.header?.glibcVersionRuntime ? 'glibc' : 'musl';
 }
 
+function collectHookClosure(roots, read) {
+  const queue = [...roots];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const path = queue.shift();
+    if (visited.has(path)) continue;
+    visited.add(path);
+    const bytes = read(path, false);
+    if (!bytes || !HOOK_SOURCE.test(path)) continue;
+    const text = bytes.toString('utf8');
+    for (const match of text.matchAll(/['"](\/?(?:\.\.?\/[^'"`\s]*|\/[^'"`\s]*))['"]/g)) {
+      const specifier = match[1];
+      if (specifier.startsWith('/') || specifier.includes('\\')) {
+        fail('unsupported hook reference');
+      }
+      const target = posix.normalize(posix.join(posix.dirname(path), specifier));
+      if (
+        !target ||
+        target === '.' ||
+        target === '..' ||
+        target.startsWith('../') ||
+        target.startsWith('node_modules/') ||
+        !/\.[A-Za-z0-9]+$/.test(target)
+      ) {
+        fail('unsupported hook reference');
+      }
+      queue.push(target);
+    }
+  }
+}
+
 function collect(root) {
   const files = new Map();
   const read = (relativePath, required = true) => {
@@ -86,28 +299,35 @@ function collect(root) {
     files.set(relativePath, bytes);
     return bytes;
   };
-  const rootManifest = parseManifest(read('package.json'));
+  const rootManifest = parseManifest(read('package.json'), 'manifest');
+  scanPackageManifest(rootManifest, 'package.json');
   read('pnpm-lock.yaml');
   const workspaceText = read('pnpm-workspace.yaml').toString('utf8');
   read('.nvmrc');
   const npmrc = read('.npmrc', false);
-  if (npmrc !== null) {
-    for (const line of npmrc.toString('utf8').split(/\r?\n/)) {
-      const key = line.split('=')[0].trim().toLowerCase();
-      if (CREDENTIAL.test(key)) fail('unsupported credential .npmrc');
-    }
+  const npmrcText = npmrc === null ? null : npmrc.toString('utf8');
+  const npmrcScan = npmrcText === null ? { sawPnpmfile: false } : scanNpmrc(npmrcText);
+  if (npmrcText !== null && npmrcText.startsWith('\uFEFF') && npmrcScan.sawPnpmfile) {
+    fail('unsupported pnpmfile configuration');
   }
-  if (FORBIDDEN_WORKSPACE.test(workspaceText)) fail('unsupported pnpm workspace configuration');
+  const workspace = scanWorkspace(workspaceText);
   let workspaces;
   try {
     workspaces = workspaceDirs(root);
   } catch {
     fail('unsupported pnpm workspace');
   }
-  for (const dir of workspaces) read(`${dir}/package.json`);
+  for (const dir of workspaces) {
+    const manifest = parseManifest(read(`${dir}/package.json`), `${dir}/package.json`);
+    scanPackageManifest(manifest, `${dir}/package.json`);
+  }
   const hooks = configuredPnpmfilePaths(root);
   if (!hooks.cacheable) fail('unsupported pnpmfile configuration');
+  if ((npmrcScan.sawPnpmfile || workspace.sawPnpmfile) && hooks.paths.length === 0) {
+    fail('unsupported pnpmfile configuration');
+  }
   for (const path of [...OPTIONAL, ...hooks.paths]) read(path, false);
+  collectHookClosure([...OPTIONAL.filter(path => path.startsWith('.pnpmfile')), ...hooks.paths], read);
   const patches = trackedPatches(root);
   for (const path of patches) read(path, false);
   const paths = new Set(files.keys());
@@ -145,15 +365,49 @@ export function computePnpmSeedKey(options = {}) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const KEY_FLAGS = new Map([
+  ['--root', 'root'],
+  ['--platform', 'platform'],
+  ['--arch', 'arch'],
+  ['--libc', 'libc'],
+  ['--node-version', 'nodeVersion'],
+  ['--pnpm-version', 'pnpmVersion'],
+]);
+
+function parseCliArgs(argv) {
   const args = {};
-  for (let index = 2; index < process.argv.length; index += 2) {
-    const key = process.argv[index]
-      .replace(/^--/, '')
-      .replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
-    args[key] = process.argv[index + 1];
+  for (let index = 0; index < argv.length; index++) {
+    const token = argv[index];
+    if (typeof token !== 'string' || !token.startsWith('--')) {
+      fail(`unexpected argument: ${String(token)}`);
+    }
+    const equals = token.indexOf('=');
+    const flag = equals >= 0 ? token.slice(0, equals) : token;
+    const name = KEY_FLAGS.get(flag);
+    if (!name) fail(`unknown option: ${flag}`);
+    let value;
+    if (equals >= 0) {
+      value = token.slice(equals + 1);
+    } else {
+      value = argv[index + 1];
+      if (value === undefined || value.startsWith('--')) fail(`missing value for ${flag}`);
+      index++;
+    }
+    if (!value) fail(`missing value for ${flag}`);
+    if (Object.hasOwn(args, name)) fail(`duplicate option: ${flag}`);
+    args[name] = value;
   }
-  const result = computePnpmSeedKey(args);
-  const output = result.status === 'valid' ? result.key : `unsupported: ${result.reason}`;
-  process.stdout.write(`${output}\n`);
+  return args;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    const args = parseCliArgs(process.argv.slice(2));
+    const result = computePnpmSeedKey(args);
+    const output = result.status === 'valid' ? result.key : `unsupported: ${result.reason}`;
+    process.stdout.write(`${output}\n`);
+  } catch (error) {
+    process.stderr.write(`${USAGE}\n${clean(error?.message ?? 'invalid arguments')}\n`);
+    process.exitCode = 2;
+  }
 }

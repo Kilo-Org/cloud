@@ -3,6 +3,21 @@
 # main runs publish, preparation has no cloud identity, and publication moves
 # the current pointer last. The repository variable KWF_CI_SEED_PUBLISH gates
 # both jobs; production is '0' until the first manual proof flips it to '1'.
+#
+# Publication rules:
+# - A key names a dependency state. The first complete, validated seed published
+#   for a key wins and is immutable. A later run for the same key uploads
+#   nothing and reuses the existing manifest after checking that the blob it
+#   names exists.
+# - v1/current.json names a key and carries its own ordering value: the GitHub
+#   run id of the publishing run. Run ids grow across new runs, and a re-run of
+#   an old run keeps its old run id, so it cannot raise the pointer above a
+#   newer run. The pointer's ordering value is not the manifest's generation.
+# - The pointer is replaced only when the new ordering value is higher than the
+#   value read, inside an ifGenerationMatch precondition; a lower or equal value
+#   is a clean stale no-op that exits 0.
+# - A stale or wrong pointer can only make a host miss, never use wrong
+#   packages: the consumer compares the pointer key with the checkout key.
 name: publish-ci-pnpm-seed
 on:
   push:
@@ -21,6 +36,7 @@ on:
       - scripts/affected-workspaces.mjs
       - scripts/ci/check-cache-key.mjs
       - scripts/ci/pnpm-seed-key.mjs
+      - scripts/ci/publish-pnpm-seed.mjs
       - .github/workflows/publish-ci-pnpm-seed.yml
   schedule:
     - cron: '17 3 * * *'
@@ -30,9 +46,6 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: read
-env:
-  SEED_OUT: ${{ runner.temp }}/seed
-  SEED_STORE: ${{ runner.temp }}/seed-store
 jobs:
   prepare:
     if: >-
@@ -60,6 +73,7 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
 
       - name: Verify seed toolchain
         run: |
@@ -73,40 +87,41 @@ jobs:
       - name: Fetch clean pnpm store
         run: |
           set -euo pipefail
-          rm -rf "$SEED_STORE"
-          mkdir -p "$SEED_STORE"
-          pnpm_config_store_dir="$SEED_STORE" \
+          store="$RUNNER_TEMP/seed-store"
+          rm -rf "$store"
+          mkdir -p "$store"
+          pnpm_config_store_dir="$store" \
           pnpm_config_side_effects_cache=false \
           pnpm fetch --ignore-scripts --ignore-pnpmfile
 
       - name: Pack verified seed archive and manifest
         run: |
           set -euo pipefail
-          rm -rf "$SEED_OUT"
-          mkdir -p "$SEED_OUT"
-          generation="$(( GITHUB_RUN_ID * 1000 + GITHUB_RUN_ATTEMPT ))"
+          out="$RUNNER_TEMP/seed"
+          rm -rf "$out"
+          mkdir -p "$out"
           node scripts/ci/publish-pnpm-seed.mjs prepare \
-            --store "$SEED_STORE" \
+            --store "$RUNNER_TEMP/seed-store" \
             --repo-root "$GITHUB_WORKSPACE" \
             --source-sha "$GITHUB_SHA" \
-            --generation "$generation" \
-            --archive-out "$SEED_OUT/archive.tar.zst" \
-            --manifest-out "$SEED_OUT/manifest.json"
-          (cd "$SEED_OUT" && sha256sum archive.tar.zst manifest.json > SHA256SUMS)
+            --generation "$GITHUB_RUN_ID" \
+            --archive-out "$out/archive.tar.zst" \
+            --manifest-out "$out/manifest.json"
+          (cd "$out" && sha256sum archive.tar.zst manifest.json > SHA256SUMS)
 
       - name: Validate completeness with offline frozen installs
         run: |
           set -euo pipefail
           node scripts/ci/publish-pnpm-seed.mjs validate \
-            --archive "$SEED_OUT/archive.tar.zst" \
+            --archive "$RUNNER_TEMP/seed/archive.tar.zst" \
             --repo-root "$GITHUB_WORKSPACE" \
             --scratch "$RUNNER_TEMP/seed-validation"
 
       - name: Upload verified seed artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: pnpm-seed
-          path: ${{ env.SEED_OUT }}
+          name: pnpm-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seed
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
@@ -136,17 +151,18 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
 
       - name: Download verified seed artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: pnpm-seed
-          path: ${{ env.SEED_OUT }}
+          name: pnpm-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seed
 
       - name: Re-verify artifact digests
         run: |
           set -euo pipefail
-          cd "$SEED_OUT"
+          cd "$RUNNER_TEMP/seed"
           sha256sum --check --strict SHA256SUMS
 
       - name: Authenticate seed publisher
@@ -164,7 +180,8 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/ci/publish-pnpm-seed.mjs publish \
-            --manifest "$SEED_OUT/manifest.json" \
-            --archive "$SEED_OUT/archive.tar.zst" \
+            --manifest "$RUNNER_TEMP/seed/manifest.json" \
+            --archive "$RUNNER_TEMP/seed/archive.tar.zst" \
+            --order "$GITHUB_RUN_ID" \
             --bucket kwf-ci-seed-merge-kilocode \
             --bucket kwf-ci-seed-pr-kilocode

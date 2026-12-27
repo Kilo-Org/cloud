@@ -15,14 +15,15 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
 import {
   admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
   personalUtsBearerSsoContext,
-  resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
+  resolveEffectiveOrganizationSsoPoliciesOrThrow,
+  ssoProofFromContext,
+} from '@/lib/organizations/organization-sso-admission';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
@@ -396,26 +397,8 @@ function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx:
 }
 
 export function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts') {
-    // A UTS bearer never borrows browser-session proof; only an interactive UTS
-    // bearer carries SSO provenance, and its absence is no proof at all.
-    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: signedOrganizationIdFromContext(ctx),
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
+  return ssoProofFromContext(ctx);
 }
-
-const ORGANIZATION_SSO_UNAVAILABLE_MESSAGE = 'Organization SSO policy is unavailable';
 
 function organizationSsoUnavailable(cause?: unknown): TRPCError {
   return new TRPCError({
@@ -428,13 +411,7 @@ function organizationSsoUnavailable(cause?: unknown): TRPCError {
 async function resolveSsoPolicies(
   organizationIds: readonly string[]
 ): Promise<Map<string, EffectiveOrganizationSsoPolicy>> {
-  const canonicalIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
-  if (canonicalIds.length === 0) return new Map<string, EffectiveOrganizationSsoPolicy>();
-  try {
-    return await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
-  } catch {
-    throw organizationSsoUnavailable();
-  }
+  return resolveEffectiveOrganizationSsoPoliciesOrThrow(organizationIds);
 }
 
 /**

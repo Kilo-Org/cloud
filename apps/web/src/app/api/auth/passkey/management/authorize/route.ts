@@ -178,6 +178,14 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     );
   }
 
+  let settlement: {
+    commit: () => Promise<boolean>;
+    releaseOnError?: () => Promise<void>;
+    invalidError: 'INVALID_CODE' | 'INVALID_TICKET';
+    lostRaceReason: CleanupReason;
+    settlementErrorReason: CleanupReason;
+  };
+
   if (data.proof === 'email') {
     // ponytail: remove legacy 'sign_in_code' fallback once a new store-released
     // mobile version strictly above pre-fix 1.0.18 builds (e.g. >= 1.0.19) is
@@ -208,57 +216,37 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
     }
 
-    let minted: MintedPasskeyManagementAuthorization | undefined;
-    try {
-      minted = await mintPasskeyManagementAuthorization({
-        userId: user.id,
-        binding,
-        operation: data.operation,
-      });
-      const mintedId = minted.id;
-      const committed = await commitSignInCode(
-        data.email,
-        data.code,
-        data.challengeId,
-        emailCodePurpose
-      );
-      if (!committed) {
-        // The reservation lapsed before settlement: the code is spent, so the
-        // grant minted from it must not survive.
-        await discardPasskeyManagementAuthorization(mintedId).catch(error =>
-          reportCleanupError('discard_authorization', 'email_commit_lapsed', error, [mintedId])
-        );
-        return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
-      }
-
-      return NextResponse.json(
-        {
-          authorization: minted.token,
-          operation: minted.operation,
-          expiresIn: minted.expiresIn,
-        },
-        { status: 200, headers: { 'Cache-Control': 'no-store' } }
-      );
-    } catch (error) {
+    settlement = {
+      commit: () => commitSignInCode(data.email, data.code, data.challengeId, emailCodePurpose),
       // Nothing was delivered. Release the reservation (a settlement failure
-      // must not cost the user an attempt) and drop any grant minted for it, so
-      // a failed settlement never leaves a usable authorization behind.
-      await releaseSignInCode(data.email, data.code, data.challengeId, emailCodePurpose).catch(
-        error =>
-          reportCleanupError('release_sign_in_code', 'email_settlement_error', error, [
-            data.email,
-            data.code,
-            data.challengeId,
-          ])
-      );
-      if (minted) {
-        const mintedId = minted.id;
-        await discardPasskeyManagementAuthorization(mintedId).catch(error =>
-          reportCleanupError('discard_authorization', 'email_settlement_error', error, [mintedId])
+      // must not cost the user an attempt) before dropping any minted grant.
+      releaseOnError: async () => {
+        await releaseSignInCode(data.email, data.code, data.challengeId, emailCodePurpose).catch(
+          error =>
+            reportCleanupError('release_sign_in_code', 'email_settlement_error', error, [
+              data.email,
+              data.code,
+              data.challengeId,
+            ])
         );
-      }
-      throw error;
-    }
+      },
+      invalidError: 'INVALID_CODE',
+      lostRaceReason: 'email_commit_lapsed',
+      settlementErrorReason: 'email_settlement_error',
+    };
+  } else {
+    settlement = {
+      // Redeem the ticket the account check above read. A concurrent request can
+      // win the single redemption between the read and here; that request mints
+      // its own grant, so this one is dropped.
+      commit: async () => {
+        const redeemed = await consumeSignInTicket(data.ticket);
+        return Boolean(redeemed) && redeemed?.kilo_user_id === user.id;
+      },
+      invalidError: 'INVALID_TICKET',
+      lostRaceReason: 'passkey_ticket_lost_race',
+      settlementErrorReason: 'passkey_redemption_error',
+    };
   }
 
   let minted: MintedPasskeyManagementAuthorization | undefined;
@@ -269,16 +257,14 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       operation: data.operation,
     });
     const mintedId = minted.id;
-
-    // Redeem the ticket the account check above read. A concurrent request can
-    // win the single redemption between the read and here; that request mints
-    // its own grant, so this one is dropped.
-    const redeemed = await consumeSignInTicket(data.ticket);
-    if (!redeemed || redeemed.kilo_user_id !== user.id) {
+    const settled = await settlement.commit();
+    if (!settled) {
+      // The proof could not be settled (lapsed reservation or lost ticket
+      // race): the grant minted for it must not survive.
       await discardPasskeyManagementAuthorization(mintedId).catch(error =>
-        reportCleanupError('discard_authorization', 'passkey_ticket_lost_race', error, [mintedId])
+        reportCleanupError('discard_authorization', settlement.lostRaceReason, error, [mintedId])
       );
-      return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+      return NextResponse.json({ error: settlement.invalidError }, { status: 401 });
     }
 
     return NextResponse.json(
@@ -290,13 +276,15 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
-    // A redemption that throws instead of refusing leaves the proof unspent and
-    // the request unanswered, so the grant minted for it must not survive. The
-    // email branch above keeps the same symmetry.
+    // Nothing was delivered. Release any reservation and drop any grant minted
+    // for it, so a failed settlement never leaves a usable authorization behind.
+    await settlement.releaseOnError?.();
     if (minted) {
       const mintedId = minted.id;
       await discardPasskeyManagementAuthorization(mintedId).catch(error =>
-        reportCleanupError('discard_authorization', 'passkey_redemption_error', error, [mintedId])
+        reportCleanupError('discard_authorization', settlement.settlementErrorReason, error, [
+          mintedId,
+        ])
       );
     }
     throw error;

@@ -407,7 +407,12 @@ jobs:
           AFFECTED: ${{ steps.affected.outputs.affected }}
         run: |
           set -euo pipefail
-          printf '%s' "${AFFECTED:-}" | node scripts/ci/cloud-agent-plan.mjs >> "$GITHUB_OUTPUT"
+          plan=$(printf '%s' "${AFFECTED:-}" | node scripts/ci/cloud-agent-plan.mjs)
+          case "$plan" in
+            parts=\[*) ;;
+            *) echo "::error::The Cloud Agent planner wrote no parts line" >&2; exit 1 ;;
+          esac
+          printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
 
       - name: Detect changed workspaces with tests
         id: workspaces

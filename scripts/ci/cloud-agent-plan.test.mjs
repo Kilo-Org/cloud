@@ -531,6 +531,37 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
   }
 });
 
+test('Cloud Agent planner step fails when the planner writes no parts line', () => {
+  const workflow = load(
+    readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  );
+  const plannerStep = workflow.jobs.changes.steps.find(step => step.id === 'cloud_agent');
+  assert.ok(plannerStep, 'planner step exists');
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-planner-silent-'));
+  try {
+    mkdirSync(join(root, 'scripts', 'ci'), { recursive: true });
+    const outputFile = join(root, 'output');
+    for (const [name, body] of [
+      ['prints nothing', ''],
+      ['prints other outputs only', "process.stdout.write('targeted_files=[]\\n');\n"],
+    ]) {
+      writeFileSync(join(root, 'scripts', 'ci', 'cloud-agent-plan.mjs'), body);
+      writeFileSync(outputFile, '');
+      const result = spawnSync('bash', ['-c', plannerStep.run], {
+        cwd: root,
+        input: '',
+        encoding: 'utf8',
+        env: { ...process.env, AFFECTED: '{}', GITHUB_OUTPUT: outputFile },
+      });
+      assert.notEqual(result.status, 0, name);
+      assert.match(result.stderr, /wrote no parts line/, name);
+      assert.equal(readFileSync(outputFile, 'utf8'), '', name);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('ci:full pull request label selects every Agent part', () => {
   const dependencyOnly = selectionFor({
     changedFiles: ['packages/db/src/schema.ts'],

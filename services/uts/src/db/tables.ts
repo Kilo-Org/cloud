@@ -1,3 +1,4 @@
+import { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import {
   firstPartyClient,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -695,7 +696,10 @@ export const secretCrudConfirmations = uts.table(
     }).onDelete('cascade'),
     check(
       'secret_crud_confirmations_action_shape',
-      sql`(action = ANY (ARRAY['secret_crud_approve'::text, 'secret_crud_reject'::text]))`
+      sql`(action = ANY (ARRAY[${sql.join(
+        SECRET_CRUD_APPROVAL_ACTIONS.map(action => textLiteral(action)),
+        sql`, `
+      )}]))`
     ),
     check(
       'secret_crud_confirmations_status_shape',

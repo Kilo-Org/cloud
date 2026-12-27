@@ -5,6 +5,7 @@
  */
 
 import {
+  DPOP_ALGORITHMS,
   NO_STORE_HEADERS,
   bearerChallengeHeader,
   type BearerChallengeOptions,
@@ -135,7 +136,7 @@ export function createFailures(resourceMetadataUrl?: string): Failures {
       reason,
       headers: {
         ...NO_STORE_HEADERS,
-        'www-authenticate': `DPoP error="invalid_token", algs="EdDSA ES256 ES384"${metadata}`,
+        'www-authenticate': `DPoP error="invalid_token", algs="${DPOP_ALGORITHMS.join(' ')}"${metadata}`,
       },
       body: { error: 'invalid_token' },
     }),

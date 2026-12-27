@@ -1,5 +1,6 @@
 import {
   CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  DPOP_ALGORITHMS,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   PAGES_DEPLOYMENTS,
@@ -91,8 +92,8 @@ export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
 /** RFC 10070 `typ` header required for `private_key_jwt` client authentication assertions. */
 export const UTS_CLIENT_AUTHENTICATION_JWT_TYPE = 'client-authentication+jwt';
 
-/** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
-export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
+/** The DPoP proof algorithms UTS accepts (RFC 9449), aliased to the canonical STS contract. */
+export const UTS_DPOP_ALGORITHMS = DPOP_ALGORITHMS;
 
 /**
  * RFC 8707 resource indicator of a Kilo service: `urn:kilo:service:<audience>`. A client names

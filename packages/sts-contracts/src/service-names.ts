@@ -31,6 +31,8 @@ export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/
 /** Keep signing EdDSA until all readers accept both algorithms. */
 export const ACCESS_TOKEN_ALGORITHM = 'EdDSA';
 export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as const;
+/** RFC 9449 DPoP proof algorithms accepted by UTS and verifiers: asymmetric only. */
+export const DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
 /** JWS `typ` of every access token (RFC 9068 section 2.1). */
 export const ACCESS_TOKEN_TYPE = 'at+jwt';
 

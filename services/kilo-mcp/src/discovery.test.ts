@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import worker, { SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED } from './index';
 import {
   AI_CATALOG_MEDIA_TYPE,
+  KILO_MCP_PUBLIC_ORIGIN,
   ORGANIZATION_ID_HEADER,
   SERVER_CARD_MEDIA_TYPE,
   buildAiCatalog,
@@ -184,6 +185,29 @@ describe('MCP Server Card (SEP-2127) and AI Catalog discovery', () => {
     expect(SERVER_CARD_MEDIA_TYPE).toBe('application/mcp-server-card+json');
     expect(buildAiCatalog('https://mcp.kiloapps.io')).toEqual(expectedCatalog);
   });
+
+  it('derives the production hostname and OAuth resource from the shared public origin constant', async () => {
+    const sentinelOrigin = 'https://sentinel-mcp.example';
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      KILO_MCP_PUBLIC_ORIGIN: sentinelOrigin,
+    }));
+    try {
+      const { expectedHostnameFromEnv: deriveHost, providerOptions: derivedOptions } =
+        await import('./index');
+      expect(derivedOptions.resourceMetadata?.resource).toBe(`${sentinelOrigin}/mcp`);
+      expect(deriveHost({ WORKER_ENV: 'production', WEB_BASE_URL: 'https://app.kilo.ai' })).toBe(
+        'sentinel-mcp.example'
+      );
+      expect(
+        deriveHost({ WORKER_ENV: 'development', WEB_BASE_URL: 'https://app.kilo.ai' })
+      ).toBeUndefined();
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
 });
 
 describe('Official MCP Registry manifest (services/kilo-mcp/server.json)', () => {
@@ -203,7 +227,7 @@ describe('Official MCP Registry manifest (services/kilo-mcp/server.json)', () =>
       routes: Array<{ pattern: string }>;
     };
     const productionDomain = wrangler.routes[0]?.pattern;
-    expect(productionDomain).toBe('mcp.kiloapps.io');
+    expect(productionDomain).toBe(new URL(KILO_MCP_PUBLIC_ORIGIN).hostname);
 
     expect(manifest.$schema).toBe(
       'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json'
@@ -225,7 +249,7 @@ describe('Official MCP Registry manifest (services/kilo-mcp/server.json)', () =>
     expect(manifest.remotes).toEqual([
       {
         type: 'streamable-http',
-        url: `https://${productionDomain}/mcp`,
+        url: `${KILO_MCP_PUBLIC_ORIGIN}/mcp`,
       },
     ]);
   });

@@ -2,6 +2,7 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_PUBLIC_ORIGIN,
   isGuardedMcpTarget,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForCatalogTarget,
@@ -2284,10 +2285,10 @@ function originForbiddenResponse(message: string): Response {
   return jsonRpcError(null, INVALID_REQUEST, message, undefined, 403);
 }
 
-function expectedHostnameFromEnv(
+export function expectedHostnameFromEnv(
   env: Pick<Env, 'WEB_BASE_URL' | 'WORKER_ENV'>
 ): string | undefined {
-  if (env.WORKER_ENV === 'production') return 'mcp.kiloapps.io';
+  if (env.WORKER_ENV === 'production') return new URL(KILO_MCP_PUBLIC_ORIGIN).hostname;
   try {
     const host = new URL(env.WEB_BASE_URL).hostname.toLowerCase();
     if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') {
@@ -2695,7 +2696,7 @@ function providerOptionsFor(resource: string): OAuthProviderOptions<Env> {
  * serves non-request callers (the Durable Object's grant revocation).
  */
 export const providerOptions: OAuthProviderOptions<Env> = providerOptionsFor(
-  'https://mcp.kiloapps.io/mcp'
+  `${KILO_MCP_PUBLIC_ORIGIN}/mcp`
 );
 
 function fetchWithProvider(

@@ -1,6 +1,10 @@
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
+  STS_AUTO_ROUTING_ADMIN_READ,
+  STS_AUTO_ROUTING_ADMIN_WRITE,
+  STS_AUTO_ROUTING_CLASSIFY,
+  STS_AUTO_ROUTING_DECIDE,
   STS_ENVIRONMENTS,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_O11Y_ALERTING_READ,
@@ -437,6 +441,18 @@ describe('policy token grants', () => {
       );
     }
   );
+
+  it.each([
+    STS_AUTO_ROUTING_ADMIN_READ,
+    STS_AUTO_ROUTING_ADMIN_WRITE,
+    STS_AUTO_ROUTING_DECIDE,
+    STS_AUTO_ROUTING_CLASSIFY,
+  ])('refuses $scope for a workload outside the shared allowlist', autoRoutingScope => {
+    expectGrantThrow(
+      `scopes: ['${autoRoutingScope.scope}']\n`,
+      `scope ${autoRoutingScope.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[autoRoutingScope.scope].join(', ')}`
+    );
+  });
 
   it('refuses any policy that grants the reserved denied probe or its audience, whatever the registry says', () => {
     const probe = `scopes: ['canary:denied-probe']\n`;

@@ -203,6 +203,21 @@ export const STS_AI_ATTRIBUTION_ADMIN_READ = stsScope(AI_ATTRIBUTION_AUDIENCE, '
  */
 export const STS_AI_ATTRIBUTION_ADMIN_WRITE = stsScope(AI_ATTRIBUTION_AUDIENCE, 'admin.write');
 
+/** The web app reads Auto Routing's admin routes. Only the `web` workload may send it. */
+export const STS_AUTO_ROUTING_ADMIN_READ = stsScope('auto-routing', 'admin.read');
+
+/** The web app writes through Auto Routing's admin routes. Only the `web` workload may send it. */
+export const STS_AUTO_ROUTING_ADMIN_WRITE = stsScope('auto-routing', 'admin.write');
+
+/** The AI Gateway asks Auto Routing for a routing decision. Only the `ai-gateway` workload may send it. */
+export const STS_AUTO_ROUTING_DECIDE = stsScope('auto-routing', 'decide');
+
+/**
+ * The AI Gateway asks Auto Routing for a manual request classification (`POST /classify`). Only
+ * the `ai-gateway` workload may send it; a routing decision credential does not reach that route.
+ */
+export const STS_AUTO_ROUTING_CLASSIFY = stsScope('auto-routing', 'classify');
+
 /**
  * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
  * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
@@ -214,6 +229,10 @@ export const STS_SCOPE_WORKLOADS = {
   [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
   [STS_AI_ATTRIBUTION_ADMIN_READ.scope]: ['web'],
   [STS_AI_ATTRIBUTION_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_READ.scope]: ['web'],
+  [STS_AUTO_ROUTING_ADMIN_WRITE.scope]: ['web'],
+  [STS_AUTO_ROUTING_DECIDE.scope]: ['ai-gateway'],
+  [STS_AUTO_ROUTING_CLASSIFY.scope]: ['ai-gateway'],
   [STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope]: ['cloud-agent-next', 'uts'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
@@ -731,21 +750,6 @@ export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = stsScope(
  * Webhook Agent Ingest uses the same scope for the `postMessageAsUser` RPC.
  */
 export const STS_KILO_CHAT_MESSAGES_POST_AS_USER = stsScope('kilo-chat', 'messages.post-as-user');
-
-/** The web app reads Auto Routing's admin routes. Only the `web` workload may send it. */
-export const STS_AUTO_ROUTING_ADMIN_READ = stsScope('auto-routing', 'admin.read');
-
-/** The web app writes through Auto Routing's admin routes. Only the `web` workload may send it. */
-export const STS_AUTO_ROUTING_ADMIN_WRITE = stsScope('auto-routing', 'admin.write');
-
-/** The AI Gateway asks Auto Routing for a routing decision. Only the `ai-gateway` workload may send it. */
-export const STS_AUTO_ROUTING_DECIDE = stsScope('auto-routing', 'decide');
-
-/**
- * The AI Gateway asks Auto Routing for a manual request classification (`POST /classify`). Only
- * the `ai-gateway` workload may send it; a routing decision credential does not reach that route.
- */
-export const STS_AUTO_ROUTING_CLASSIFY = stsScope('auto-routing', 'classify');
 
 /** Auto Routing reads the gateway's organization model policy for a member. */
 export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = stsScope(

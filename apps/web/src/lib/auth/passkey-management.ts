@@ -479,6 +479,9 @@ export type PasskeyManagementSsoApprovalRequest = {
   webSessionPepper: string | null;
   /** The stored phase, so a page reports an approval that actually happened. */
   state: 'pending' | 'approved' | 'issued';
+  /** The owning account's current email and pepper, joined in the same read. */
+  ownerEmail: string;
+  ownerWebSessionPepper: string | null;
 };
 
 /**
@@ -486,7 +489,8 @@ export type PasskeyManagementSsoApprovalRequest = {
  * public, so this returns what the approval surface needs to name the account
  * and the operation, and nothing that could authorize a change on its own. The
  * stored phase is included so a page can report an approval that happened
- * instead of trusting a query flag.
+ * instead of trusting a query flag. The owning account row is joined so a
+ * missing owner yields no request and never needs a second query.
  */
 export async function readPasskeyManagementSsoRequestForApproval(
   requestId: string
@@ -498,8 +502,14 @@ export async function readPasskeyManagementSsoRequestForApproval(
       ssoOrganizationId: passkey_management_authorizations.sso_organization_id,
       webSessionPepper: passkey_management_authorizations.web_session_pepper,
       state: passkey_management_authorizations.state,
+      ownerEmail: kilocode_users.google_user_email,
+      ownerWebSessionPepper: kilocode_users.web_session_pepper,
     })
     .from(passkey_management_authorizations)
+    .innerJoin(
+      kilocode_users,
+      eq(kilocode_users.id, passkey_management_authorizations.kilo_user_id)
+    )
     .where(
       and(
         eq(passkey_management_authorizations.id, requestId),

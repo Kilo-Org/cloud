@@ -9,8 +9,13 @@ import { sql, type SQL } from 'drizzle-orm';
 import { stripVTControlCharacters } from 'node:util';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
 
+/** Stored marker for a Gateway configuration stop; not a wire failure class. */
+export const GATEWAY_MISCONFIGURED_FAILURE_CLASS = 'server_misconfigured' as const;
+
 export type ProfileFailure = { failureClass: BenchmarkProfileFailureClass; reason: string };
-export type BenchmarkLaneFailureClass = BenchmarkProfileFailureClass | 'server_misconfigured';
+export type BenchmarkLaneFailureClass =
+  | BenchmarkProfileFailureClass
+  | typeof GATEWAY_MISCONFIGURED_FAILURE_CLASS;
 
 type FailureTier = 'terminal' | 'model' | 'infrastructure';
 
@@ -168,6 +173,37 @@ export function profileFailureAssignments(
   };
 }
 
+/**
+ * Column assignments for a Gateway configuration stop. The stored class stays the
+ * internal marker while the wire parser maps it to `unknown`; reason truncation,
+ * timestamps, status, counters and the one-hour retry window derive from
+ * {@link profileFailureAssignments}. Without a streak the existing counters and
+ * `first_failed_at` are left untouched (a zero-progress stop is not an attempt).
+ */
+export function gatewayMisconfiguredProfileFailureAssignments(
+  failure: ProfileFailure,
+  nowIso: string,
+  streak?: number | SQL
+) {
+  const canonical = profileFailureAssignments(
+    { failureClass: 'unknown', reason: failure.reason },
+    nowIso,
+    streak ?? 0
+  );
+  const shared = {
+    failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+    failure_reason: canonical.failure_reason,
+    updated_at: canonical.updated_at,
+    completed_at: canonical.completed_at,
+    status: canonical.status,
+    retry_after: canonical.retry_after,
+  };
+  if (streak === undefined) {
+    return shared;
+  }
+  return { ...canonical, failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS };
+}
+
 /** Column assignments that clear failure history: a ready measurement or an admin re-admit. */
 export const profileFailureResetAssignments = {
   failure_reason: null,
@@ -312,7 +348,7 @@ export function parseProfileState(row: ProfileStateRow): ProfileState {
       ? {
           failureClass: parseFailureClass(row.failure_class),
           attempts:
-            row.status === 'failed' && row.failure_class === 'server_misconfigured'
+            row.status === 'failed' && row.failure_class === GATEWAY_MISCONFIGURED_FAILURE_CLASS
               ? row.failure_attempts
               : Math.max(row.failure_attempts, 1),
           firstFailedAt: row.first_failed_at ?? lastFailedAt,

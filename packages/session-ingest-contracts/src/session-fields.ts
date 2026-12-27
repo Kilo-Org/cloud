@@ -8,6 +8,7 @@ import { z } from 'zod';
  * session-sync agree on the shape they accept.
  */
 export const MAX_SESSION_STATUS_LENGTH = 64;
+export const ACTIVE_SESSION_STATUSES = ['busy', 'question', 'permission', 'retry'] as const;
 
 /** A writable session status label, bounded without closing the status set. */
 export const sessionStatusValueSchema = z.string().max(MAX_SESSION_STATUS_LENGTH);

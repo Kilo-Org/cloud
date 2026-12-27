@@ -23,6 +23,9 @@ import {
   createdSessionCursorSchema,
   createdSessionLimitSchema,
   errorBody,
+  liveCommandIDSchema,
+  liveCommandSchema,
+  liveInstanceIDSchema,
   sessionIDSchema,
 } from '../protocol';
 import { rateLimit } from '../rate-limit';
@@ -162,7 +165,7 @@ live.post('/sessions/:id/commands', async c => {
 live.get('/sessions/:id/commands/:commandID', async c => {
   const auth = await sessionAuth(c);
   if (auth instanceof Response) return auth;
-  const commandID = z.string().min(1).max(256).safeParse(c.req.param('commandID'));
+  const commandID = liveCommandIDSchema.safeParse(c.req.param('commandID'));
   if (!commandID.success) return error('invalid_request', 'Invalid command ID');
   const ticket = await issueCommandTicket(
     c.env,
@@ -256,17 +259,14 @@ live.get('/presence', async c => {
 live.post('/presence/instances/:instanceID/commands', async c => {
   const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
-  const instanceID = z.string().min(1).max(128).safeParse(c.req.param('instanceID'));
+  const instanceID = liveInstanceIDSchema.safeParse(c.req.param('instanceID'));
   if (!instanceID.success) return error('invalid_request', 'Invalid instance ID');
   const input = await body(c, LIVE_LIMITS.messageBytes);
   if (input instanceof Response) return input;
-  const parsed = z
-    .strictObject({
+  const parsed = liveCommandSchema
+    .extend({
       channel: z.literal('commands').optional(),
-      instanceID: z.string().optional(),
-      commandID: z.string().min(1).max(256),
-      type: z.string().min(1).max(256),
-      body: z.unknown().optional(),
+      instanceID: liveInstanceIDSchema.optional(),
     })
     .safeParse(input);
   if (

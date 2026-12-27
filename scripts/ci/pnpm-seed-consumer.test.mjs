@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -206,6 +207,68 @@ test('a non-warm runner reports the workspace store', async t => {
   assert.equal(outputs.source, 'workspace');
   assert.equal(outputs.reason, 'not-warm-runner');
   assert.equal(outputs.path, join(paths.repo, 'node_modules/.pnpm-store'));
+});
+
+test('a manifest written by the publisher prepare command selects the seed unchanged', async t => {
+  const paths = await seedFixture(t);
+  const publisherStore = join(paths.root, 'publisher-store');
+  mkdirSync(join(publisherStore, 'v11/files/ab'), { recursive: true });
+  writeFileSync(join(publisherStore, 'v11/files/ab', 'a'.repeat(64)), 'seed content\n');
+  const sqlite = await import('node:sqlite');
+  const Database = sqlite.Database ?? sqlite.DatabaseSync;
+  const db = new Database(join(publisherStore, 'v11/index.db'));
+  try {
+    db.exec("CREATE TABLE store (key TEXT PRIMARY KEY); INSERT INTO store VALUES ('x');");
+  } finally {
+    db.close();
+  }
+  const manifestPath = join(paths.root, 'publisher-manifest.json');
+  const archivePath = join(paths.root, 'publisher-archive.tar.zst');
+  const prepareOut = execFileSync(
+    process.execPath,
+    [
+      join(paths.repo, 'scripts/ci/publish-pnpm-seed.mjs'),
+      'prepare',
+      '--store',
+      publisherStore,
+      '--repo-root',
+      paths.repo,
+      '--source-sha',
+      'b'.repeat(40),
+      '--generation',
+      '7',
+      '--archive-out',
+      archivePath,
+      '--manifest-out',
+      manifestPath,
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.match(prepareOut, /"key":"[0-9a-f]{64}"/);
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.deepEqual(Object.keys(manifest).sort(), [
+    'arch',
+    'archiveSha256',
+    'compressedBytes',
+    'fileCount',
+    'generation',
+    'key',
+    'libc',
+    'nodeVersion',
+    'platform',
+    'pnpmVersion',
+    'repository',
+    'sourceSha',
+    'storeVersion',
+    'unpackedBytes',
+    'version',
+  ]);
+  copyFileSync(manifestPath, paths.manifestPath);
+  const outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'seed');
+  assert.equal(outputs.reason, 'ok');
+  assert.equal(outputs.seed_key, paths.key);
+  assert.equal(outputs.seed_key, manifest.key);
 });
 
 test('a missing manifest stays legacy with the absent reason', async t => {

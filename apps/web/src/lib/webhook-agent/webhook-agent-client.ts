@@ -1,8 +1,10 @@
 import {
   triggerConfigResponseSchema,
+  webhookProcessStatusSchema,
   type TriggerConfigCreateInput,
   type TriggerConfigResponse as SharedTriggerConfigResponse,
   type TriggerConfigUpdateInput,
+  type WebhookProcessStatus,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import 'server-only';
 import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
@@ -74,7 +76,7 @@ export type CapturedRequest = {
   sourceIp: string | null;
   startedAt: string | null;
   completedAt: string | null;
-  processStatus: 'captured' | 'inprogress' | 'success' | 'failed';
+  processStatus: WebhookProcessStatus;
   cloudAgentSessionId: string | null;
   errorMessage: string | null;
   triggerSource: 'webhook' | 'scheduled';
@@ -727,7 +729,7 @@ export async function getWorkerRequestDetails(
       sourceIp: z.string().nullable(),
       startedAt: z.string().nullable(),
       completedAt: z.string().nullable(),
-      processStatus: z.enum(['captured', 'inprogress', 'success', 'failed']),
+      processStatus: webhookProcessStatusSchema,
       cloudAgentSessionId: z.string().nullable(),
       errorMessage: z.string().nullable(),
       triggerSource: z.enum(['webhook', 'scheduled']),
@@ -754,7 +756,7 @@ export async function getWorkerRequest(
   const parsed = z
     .object({
       id: z.string(),
-      processStatus: z.enum(['captured', 'inprogress', 'success', 'failed']),
+      processStatus: webhookProcessStatusSchema,
       cloudAgentSessionId: z.string().nullable(),
     })
     .safeParse(result.data);

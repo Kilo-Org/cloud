@@ -7,6 +7,9 @@ import {
   type WebhookBodyIssue,
 } from '@kilocode/worker-utils/webhook-body-validation';
 import {
+  ACTIVE_WEBHOOK_PROCESS_STATUSES,
+  DEDUPLICATING_WEBHOOK_PROCESS_STATUSES,
+  TERMINAL_WEBHOOK_PROCESS_STATUSES,
   hasExistingChatWorkspaceSettings,
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
@@ -64,7 +67,6 @@ import {
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
-const terminalRequestStatuses = ['success', 'failed'] as const;
 // Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
@@ -900,7 +902,7 @@ export class TriggerDO extends DurableObject<Env> {
         .where(
           and(
             eq(requestsTable.idempotency_key, key),
-            inArray(requestsTable.process_status, ['captured', 'inprogress', 'success'])
+            inArray(requestsTable.process_status, DEDUPLICATING_WEBHOOK_PROCESS_STATUSES)
           )
         )
         .limit(1)
@@ -1018,7 +1020,7 @@ export class TriggerDO extends DurableObject<Env> {
           this.db
             .select({ id: requestsTable.id })
             .from(requestsTable)
-            .where(inArray(requestsTable.process_status, terminalRequestStatuses))
+            .where(inArray(requestsTable.process_status, TERMINAL_WEBHOOK_PROCESS_STATUSES))
             .orderBy(desc(requestsTable.created_at))
             .limit(sql.placeholder('unboundedLimit'))
             .offset(MAX_REQUESTS)
@@ -1622,13 +1624,13 @@ export class TriggerDO extends DurableObject<Env> {
       .delete(requestsTable)
       .where(
         and(
-          inArray(requestsTable.process_status, terminalRequestStatuses),
+          inArray(requestsTable.process_status, TERMINAL_WEBHOOK_PROCESS_STATUSES),
           notInArray(
             requestsTable.id,
             this.db
               .select({ id: requestsTable.id })
               .from(requestsTable)
-              .where(inArray(requestsTable.process_status, terminalRequestStatuses))
+              .where(inArray(requestsTable.process_status, TERMINAL_WEBHOOK_PROCESS_STATUSES))
               .orderBy(desc(requestsTable.created_at))
               .limit(MAX_REQUESTS)
           )
@@ -1814,7 +1816,7 @@ export class TriggerDO extends DurableObject<Env> {
     const row = this.db
       .select({ count: sql<number>`count(*)` })
       .from(requestsTable)
-      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
+      .where(inArray(requestsTable.process_status, ACTIVE_WEBHOOK_PROCESS_STATUSES))
       .get();
     return (row?.count ?? 0) >= MAX_INFLIGHT_REQUESTS;
   }
@@ -1827,7 +1829,7 @@ export class TriggerDO extends DurableObject<Env> {
       .from(requestsTable)
       .where(
         and(
-          inArray(requestsTable.process_status, ['captured', 'inprogress']),
+          inArray(requestsTable.process_status, ACTIVE_WEBHOOK_PROCESS_STATUSES),
           gt(requestsTable.created_at, staleBefore)
         )
       )

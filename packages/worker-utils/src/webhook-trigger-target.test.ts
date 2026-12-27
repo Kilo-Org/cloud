@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ACTIVE_WEBHOOK_PROCESS_STATUSES,
   createTriggerConfigInputSchema,
   createTriggerConfigUpdateInputSchema,
+  DEDUPLICATING_WEBHOOK_PROCESS_STATUSES,
+  isActiveWebhookProcessStatus,
+  TERMINAL_WEBHOOK_PROCESS_STATUSES,
   TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH,
+  WEBHOOK_PROCESS_STATUSES,
+  webhookProcessStatusSchema,
   triggerConfigErrors,
   triggerConfigResponseSchema,
   triggerConfigSchema,
@@ -350,5 +356,25 @@ describe('trigger update cross-field validation', () => {
   it('validates cron expression syntax with the injected factory', () => {
     expect(validateCronExpression('invalid', intervalFactory()).valid).toBe(false);
     expect(validateCronExpression('* * * * *', intervalFactory()).valid).toBe(true);
+  });
+});
+
+describe('webhook process status contract', () => {
+  it('defines the stored process statuses and derived subsets', () => {
+    expect(WEBHOOK_PROCESS_STATUSES).toEqual(['captured', 'inprogress', 'success', 'failed']);
+    expect(ACTIVE_WEBHOOK_PROCESS_STATUSES).toEqual(['captured', 'inprogress']);
+    expect(TERMINAL_WEBHOOK_PROCESS_STATUSES).toEqual(['success', 'failed']);
+    expect(DEDUPLICATING_WEBHOOK_PROCESS_STATUSES).toEqual(['captured', 'inprogress', 'success']);
+  });
+
+  it('validates statuses with the shared schema and active predicate', () => {
+    for (const status of WEBHOOK_PROCESS_STATUSES) {
+      expect(webhookProcessStatusSchema.parse(status)).toBe(status);
+    }
+    expect(webhookProcessStatusSchema.safeParse('unknown').success).toBe(false);
+    expect(WEBHOOK_PROCESS_STATUSES.filter(isActiveWebhookProcessStatus)).toEqual([
+      ...ACTIVE_WEBHOOK_PROCESS_STATUSES,
+    ]);
+    expect(isActiveWebhookProcessStatus(null)).toBe(false);
   });
 });

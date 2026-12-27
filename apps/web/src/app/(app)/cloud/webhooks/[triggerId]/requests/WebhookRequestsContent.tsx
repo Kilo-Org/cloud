@@ -9,6 +9,10 @@ import { format, formatDistanceToNow } from 'date-fns';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
 import type { EnrichedCapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  isActiveWebhookProcessStatus,
+  type WebhookProcessStatus,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import type {
   AdminWebhookRequestSummary,
   WebhookRequestSummary,
@@ -72,28 +76,26 @@ type WebhookRequestsContentProps = {
   adminUserId?: string;
 };
 
-type RequestStatus = 'captured' | 'inprogress' | 'success' | 'failed';
-
 const REQUESTS_POLL_INTERVAL_MS = 10_000;
 
 function getRequestsRefetchInterval(query: {
   state: {
-    data?: readonly { processStatus: RequestStatus }[];
+    data?: readonly { processStatus: WebhookProcessStatus }[];
     error: unknown;
   };
 }): number | false {
   if (query.state.error) return false;
   const requests = query.state.data;
   if (!requests || requests.length === 0) return false;
-  const hasActiveRequest = requests.some(
-    request => request.processStatus === 'captured' || request.processStatus === 'inprogress'
+  const hasActiveRequest = requests.some(request =>
+    isActiveWebhookProcessStatus(request.processStatus)
   );
   return hasActiveRequest ? REQUESTS_POLL_INTERVAL_MS : false;
 }
 
 function getRequestsRefetchOnMount(query: {
   state: {
-    data?: readonly { processStatus: RequestStatus }[];
+    data?: readonly { processStatus: WebhookProcessStatus }[];
     error: unknown;
   };
 }): true | 'always' {
@@ -102,7 +104,7 @@ function getRequestsRefetchOnMount(query: {
 
 /** Status badge configuration */
 const STATUS_CONFIG: Record<
-  RequestStatus,
+  WebhookProcessStatus,
   { icon: React.ComponentType<{ className?: string }>; label: string; className: string }
 > = {
   captured: {
@@ -124,7 +126,7 @@ const STATUS_CONFIG: Record<
 };
 
 /** Map status to badge styling */
-function getStatusBadge(status: RequestStatus) {
+function getStatusBadge(status: WebhookProcessStatus) {
   const config = STATUS_CONFIG[status];
   if (!config) {
     return <Badge variant="secondary">{status}</Badge>;

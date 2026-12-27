@@ -105,7 +105,6 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   PAGES_DEV_TOOLS_USE_SCOPE,
   PAGES_TOOLS_USE_SCOPE,
-  SANDBOX_V1_SCOPES,
   SANDBOX_V1_SCOPE_VALUES,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
@@ -414,10 +413,13 @@ describe('BFF attribution resource scopes', () => {
 
 describe('Sandbox v1 scope values', () => {
   it('derives the full capability list in canonical order and agrees with the guard', () => {
-    expect(SANDBOX_V1_SCOPE_VALUES).toEqual(Object.values(SANDBOX_V1_SCOPES));
+    expect(SANDBOX_V1_SCOPE_VALUES).toEqual([
+      'cloud-agent-next:sandboxes.v1.read',
+      'cloud-agent-next:sandboxes.v1.use',
+      'cloud-agent-next:sandboxes.v1.config',
+    ]);
     for (const scope of SANDBOX_V1_SCOPE_VALUES) {
       expect(isSandboxV1Scope(scope)).toBe(true);
-      expect(SANDBOX_V1_SCOPE_VALUES).toContain(scope);
     }
     expect(isSandboxV1Scope('cloud-agent-next:sandboxes.v1.unknown')).toBe(false);
   });

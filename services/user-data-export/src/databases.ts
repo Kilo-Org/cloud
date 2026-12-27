@@ -29,6 +29,9 @@ export type PendingOutboxClaim = OutboxClaim & { export_id: string; generation: 
 // available_at is the retry time or the current dispatch lease deadline. Keep updated_at
 // monotonic across every update so its exact PostgreSQL value fences older producers.
 const nextOutboxVersion = sql`GREATEST(clock_timestamp(), outbox.updated_at + interval '1 microsecond')`;
+const nextRetryAt = sql`now() + make_interval(
+  secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
+)`;
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
 
@@ -359,9 +362,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_export_outbox outbox
         SET
           attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = ${nextOutboxVersion}
         WHERE ${liveOutboxClaim(claim)}
       `);
@@ -384,9 +385,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_export_outbox outbox
         SET
           attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = ${nextOutboxVersion}
         FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
         WHERE outbox.id = claimed.id
@@ -497,9 +496,7 @@ export function createStateDb(binding: HyperdriveBinding) {
       await db.execute(sql`
         UPDATE user_data_export_object_deletions
         SET attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = now()
         WHERE object_key = ${objectKey}
       `);
@@ -516,9 +513,7 @@ export function createStateDb(binding: HyperdriveBinding) {
       await db.execute(sql`
         UPDATE user_data_export_object_deletions
         SET attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = now()
         WHERE object_key = ANY(${sql.param(objectKeys)}::text[])
       `);

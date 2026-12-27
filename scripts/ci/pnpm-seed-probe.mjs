@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Decide whether a job may use the host's verified pnpm seed. Prints four
-// GITHUB_OUTPUT lines and never fails the job.
-import { execFileSync } from 'node:child_process';
+// GITHUB_OUTPUT lines and never fails the job. Platform facts can be injected
+// only through CLI flags for tests; the action passes none.
 import { accessSync, constants, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
@@ -20,14 +20,6 @@ function parseArgs(argv) {
 function detectLibc(platform) {
   if (platform !== 'linux') return platform;
   return process.report?.getReport?.()?.header?.glibcVersionRuntime ? 'glibc' : 'musl';
-}
-
-function realPnpmVersion(root) {
-  return execFileSync('pnpm', ['--version'], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 15000,
-  }).trim();
 }
 
 function lstatOrNull(path) {
@@ -58,34 +50,64 @@ function readManifest(manifestPath) {
   }
 }
 
-function toolchainMatches(manifest, root) {
-  let pnpm;
+function checkoutToolchain(root) {
   try {
-    pnpm = realPnpmVersion(root);
+    const nodeVersion = readFileSync(join(root, '.nvmrc'), 'utf8').trim();
+    const rootManifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    const match = /^pnpm@([0-9A-Za-z.+-]+)$/.exec(String(rootManifest.packageManager ?? '').trim());
+    if (!nodeVersion || !match) return null;
+    return { nodeVersion, pnpmVersion: match[1] };
   } catch {
-    return false;
+    return null;
   }
+}
+
+function platformFacts(args) {
+  const platform = args.platform ?? process.platform;
+  return {
+    platform,
+    arch: args.arch ?? process.arch,
+    libc: args.libc ?? detectLibc(platform),
+  };
+}
+
+function toolchainMatches(manifest, expected, facts) {
   return (
-    manifest.platform === process.platform &&
-    manifest.arch === process.arch &&
-    manifest.libc === detectLibc(process.platform) &&
-    manifest.nodeVersion === process.versions.node &&
-    manifest.pnpmVersion === pnpm
+    Boolean(expected) &&
+    manifest.platform === facts.platform &&
+    manifest.arch === facts.arch &&
+    manifest.libc === facts.libc &&
+    manifest.nodeVersion === expected.nodeVersion &&
+    manifest.pnpmVersion === expected.pnpmVersion
   );
 }
 
-function storeWritable(storePath) {
-  const stat = lstatOrNull(storePath);
-  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return false;
+function storeView(storePath, storeVersion) {
+  const root = lstatOrNull(storePath);
+  if (!root || root.isSymbolicLink() || !root.isDirectory()) return 'not-writable';
   try {
     accessSync(storePath, constants.R_OK | constants.W_OK | constants.X_OK);
-    return true;
   } catch {
-    return false;
+    return 'not-writable';
   }
+  const versionPath = join(storePath, storeVersion);
+  const version = lstatOrNull(versionPath);
+  const files = lstatOrNull(join(versionPath, 'files'));
+  const index = lstatOrNull(join(versionPath, 'index.db'));
+  const valid =
+    version &&
+    !version.isSymbolicLink() &&
+    version.isDirectory() &&
+    files &&
+    !files.isSymbolicLink() &&
+    files.isDirectory() &&
+    index &&
+    !index.isSymbolicLink() &&
+    index.isFile();
+  return valid ? null : 'invalid-store';
 }
 
-function decide({ root, manifestPath, storePath, runnerName }) {
+function decide({ root, manifestPath, storePath, runnerName, args }) {
   if (!String(runnerName ?? '').startsWith('kwf-spot-')) {
     return {
       source: 'workspace',
@@ -95,18 +117,28 @@ function decide({ root, manifestPath, storePath, runnerName }) {
   }
   const { manifest, reason } = readManifest(manifestPath);
   if (!manifest) return { source: 'legacy', reason };
-  if (!toolchainMatches(manifest, root)) {
+  const expected = checkoutToolchain(root);
+  const facts = platformFacts(args);
+  if (!toolchainMatches(manifest, expected, facts)) {
     return { source: 'legacy', reason: 'unsupported-toolchain' };
   }
-  const computed = computePnpmSeedKey({ root });
+  const computed = computePnpmSeedKey({
+    root,
+    platform: facts.platform,
+    arch: facts.arch,
+    libc: facts.libc,
+    nodeVersion: expected.nodeVersion,
+    pnpmVersion: expected.pnpmVersion,
+  });
   if (computed.status !== 'valid') {
     return { source: 'legacy', reason: 'unsupported-checkout' };
   }
   if (computed.key !== manifest.key) {
     return { source: 'legacy', reason: 'key-differs', seed_key: computed.key };
   }
-  if (!storeWritable(storePath)) {
-    return { source: 'legacy', reason: 'not-writable', seed_key: computed.key };
+  const storeIssue = storeView(storePath, manifest.storeVersion);
+  if (storeIssue) {
+    return { source: 'legacy', reason: storeIssue, seed_key: computed.key };
   }
   return { source: 'seed', reason: 'ok', seed_key: computed.key, path: storePath };
 }
@@ -118,7 +150,13 @@ function main() {
   const storePath = args.store ?? '/run/kwf-seed/store';
   let outputs;
   try {
-    outputs = decide({ root, manifestPath, storePath, runnerName: process.env.RUNNER_NAME });
+    outputs = decide({
+      root,
+      manifestPath,
+      storePath,
+      runnerName: process.env.RUNNER_NAME,
+      args,
+    });
   } catch {
     outputs = { source: 'legacy', reason: 'probe-error' };
   }

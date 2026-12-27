@@ -57,9 +57,14 @@ import {
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import {
-  SecurityReviewOwnerSchema,
+  ApplyAutoRemediationCommandSchema,
+  CancelRemediationRequestSchema,
+  ManualRemediationStartRequestSchema,
   resolveSecurityAgentModels,
   toSecurityAgentCommandOwner,
+  type ApplyAutoRemediationCommand,
+  type CancelRemediationRequest,
+  type ManualRemediationStartRequest,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
@@ -137,33 +142,16 @@ const InitiateResponseSchema = z.object({
   }),
 });
 
-export const ManualRemediationStartRequestSchema = z.object({
-  schemaVersion: z.literal(1),
-  findingId: z.string().uuid(),
-  owner: SecurityReviewOwnerSchema,
-  actorUserId: z.string().min(1),
-  retry: z.boolean().optional(),
-});
-
-export type ManualRemediationStartRequest = z.infer<typeof ManualRemediationStartRequestSchema>;
-
-export const CancelRemediationRequestSchema = z.object({
-  schemaVersion: z.literal(1),
-  attemptId: z.string().uuid(),
-  owner: SecurityReviewOwnerSchema,
-  actorUserId: z.string().min(1),
-});
-
-export type CancelRemediationRequest = z.infer<typeof CancelRemediationRequestSchema>;
-
-export const ApplyAutoRemediationCommandSchema = z.object({
-  schemaVersion: z.literal(1),
-  commandId: z.string().uuid(),
-  owner: SecurityReviewOwnerSchema,
-  actorUserId: z.string().min(1),
-});
-
-export type ApplyAutoRemediationCommand = z.infer<typeof ApplyAutoRemediationCommandSchema>;
+export {
+  ApplyAutoRemediationCommandSchema,
+  CancelRemediationRequestSchema,
+  ManualRemediationStartRequestSchema,
+};
+export type {
+  ApplyAutoRemediationCommand,
+  CancelRemediationRequest,
+  ManualRemediationStartRequest,
+};
 
 export const RemediationAttemptQueueMessageSchema = z.object({
   attemptId: z.string().min(1),

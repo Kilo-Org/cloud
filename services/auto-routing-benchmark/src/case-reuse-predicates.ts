@@ -65,6 +65,15 @@ export function usableGradedResultSql(alias: string): string {
   return `${alias}.error IS NULL AND ${alias}.timed_out = 0 AND ${alias}.exit_code = 0`;
 }
 
+/** TypeScript companion to {@link usableGradedResultSql}; both must stay in parity. */
+export function isUsableGradedResult(row: {
+  error: string | null;
+  timed_out: number;
+  exit_code: number | null;
+}): boolean {
+  return row.error === null && row.timed_out === 0 && row.exit_code === 0;
+}
+
 /** A durable pending output is reusable only when it holds a clean, successful result. */
 export function reusablePendingOutputPayloadSql(alias: string): string {
   return `CASE WHEN json_valid(${alias}.payload) THEN

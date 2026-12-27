@@ -14,7 +14,11 @@ import {
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import { createSecrets } from './client';
-import { SecretUnavailableError, type SecretUnavailableReason } from './errors';
+import {
+  isSecretUnavailableReason,
+  SecretUnavailableError,
+  type SecretUnavailableReason,
+} from './errors';
 import type { Secrets, SecretsExecutionContext } from './types';
 
 export {
@@ -24,6 +28,43 @@ export {
   WORKER_ENV_ERROR_MESSAGE,
 };
 export type { BrokerProofEnv, BrokerProofOptions };
+
+export const WORKER_SECRETS_CONFIG_ERROR_CODES = [
+  'STS_BINDING_MISSING',
+  'BROKER_PROOF_MISMATCH',
+] as const;
+export type WorkerSecretsConfigErrorCode = (typeof WORKER_SECRETS_CONFIG_ERROR_CODES)[number];
+
+export const WORKER_SECRETS_CONFIG_ERROR_MESSAGES: Readonly<
+  Record<WorkerSecretsConfigErrorCode, string>
+> = {
+  STS_BINDING_MISSING: 'Cannot read secrets: the STS service binding is missing',
+  BROKER_PROOF_MISMATCH:
+    'workerSecretsFor called with mismatched broker proof options for one binding',
+};
+
+const WORKER_SECRETS_CONFIG_ERROR_BRAND = Symbol.for('kilocode.secrets.WorkerSecretsConfigError');
+
+export class WorkerSecretsConfigError extends Error {
+  readonly [WORKER_SECRETS_CONFIG_ERROR_BRAND] = true;
+  readonly code: WorkerSecretsConfigErrorCode;
+
+  constructor(code: WorkerSecretsConfigErrorCode) {
+    super(WORKER_SECRETS_CONFIG_ERROR_MESSAGES[code]);
+    this.name = 'WorkerSecretsConfigError';
+    this.code = code;
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return (
+      typeof value === 'object' && value !== null && WORKER_SECRETS_CONFIG_ERROR_BRAND in value
+    );
+  }
+}
+
+export function legacyBindingNotConfiguredMessage(name: string): string {
+  return `${name} is not configured`;
+}
 
 /**
  * The proof settings a Worker service reads from its deployment's environment selector. Only an
@@ -154,7 +195,7 @@ export async function readLegacyBinding<N extends string>(
 ): Promise<string> {
   const value = env[name];
   if (value === undefined) {
-    throw new Error(`${name} is not configured`);
+    throw new Error(legacyBindingNotConfiguredMessage(name));
   }
   return typeof value === 'string' ? value : value.get();
 }
@@ -190,17 +231,10 @@ export type SecretRefusalLabel =
   | SecretUnavailableReason
   | 'read_failed';
 
-const REFUSAL_LABELS: Record<SecretUnavailableReason, SecretRefusalLabel> = {
-  missing: 'missing',
-  not_granted: 'not_granted',
-  denied: 'denied',
-  unavailable: 'unavailable',
-};
-
 /** The fixed label a secret read error maps to, `read_failed` when it carries no typed reason. */
 export function mapSecretReadFailure(error: unknown): SecretRefusalLabel {
-  return error instanceof SecretUnavailableError && Object.hasOwn(REFUSAL_LABELS, error.reason)
-    ? REFUSAL_LABELS[error.reason]
+  return error instanceof SecretUnavailableError && isSecretUnavailableReason(error.reason)
+    ? error.reason
     : 'read_failed';
 }
 
@@ -282,7 +316,7 @@ export function workerSecretsFor(
   options: WorkerSecretsOptions
 ): Secrets {
   if (binding === undefined) {
-    throw new Error('Cannot read secrets: the STS service binding is missing');
+    throw new WorkerSecretsConfigError('STS_BINDING_MISSING');
   }
   let client = clients.get(binding);
   if (client === undefined) {
@@ -290,7 +324,7 @@ export function workerSecretsFor(
     clients.set(binding, client);
     proofByBinding.set(binding, options.brokerProof);
   } else if (!sameBrokerProof(proofByBinding.get(binding), options.brokerProof)) {
-    throw new Error('workerSecretsFor called with mismatched broker proof options for one binding');
+    throw new WorkerSecretsConfigError('BROKER_PROOF_MISMATCH');
   }
   return client;
 }

@@ -15,7 +15,11 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { KiloPassOrgBonusState, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import {
+  KiloPassOrgBonusState,
+  type KiloPassOrgSummaryState,
+  getKiloPassTierDisplayName,
+} from '@kilocode/app-shared/commerce';
 import {
   KiloPassOrgAgreementState,
   KiloPassOrgBonusMode,
@@ -52,14 +56,7 @@ import type {
   KiloPassTierValue,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
-export type OrganizationKiloPassState =
-  | 'unavailable'
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended'
-  | 'blocked'
-  | 'failed';
+export type OrganizationKiloPassState = KiloPassOrgSummaryState;
 export type OrganizationKiloPassCommercialState = KiloPassOrgAgreementState;
 export type OrganizationKiloPassProcessingCondition = KiloPassOrgProcessingCondition;
 type Tier = KiloPassTierValue;

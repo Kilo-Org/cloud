@@ -988,12 +988,20 @@ function manifestEntryChat(
   );
 }
 
+function workspaceGitUrlCandidates(gitUrl: string): readonly string[] {
+  const normalized = normalizeGitUrl(gitUrl);
+  const candidates = [gitUrl, normalized];
+  // Cached PR rows written by older normalization may still carry a `.git` suffix.
+  if (!/\.git$/i.test(normalized)) candidates.push(`${normalized}.git`);
+  return candidates;
+}
+
 function workspacePullRequestPairs(rows: readonly WorkspaceRegistryRow[]) {
   const pairs: { gitUrl: string | null; gitBranch: string | null }[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
     if (row.gitUrl === null) continue;
-    for (const gitUrl of [row.gitUrl, normalizeGitUrl(row.gitUrl)]) {
+    for (const gitUrl of workspaceGitUrlCandidates(row.gitUrl)) {
       const key = workspacePullRequestKey(gitUrl, row.gitBranch);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1008,11 +1016,11 @@ function workspacePullRequestFor(
   row: Pick<WorkspaceRegistryRow, 'gitUrl' | 'gitBranch'>
 ): WorkspacePullRequest | null {
   if (row.gitUrl === null) return null;
-  return (
-    prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch)) ??
-    prs.get(workspacePullRequestKey(normalizeGitUrl(row.gitUrl), row.gitBranch)) ??
-    null
-  );
+  for (const gitUrl of workspaceGitUrlCandidates(row.gitUrl)) {
+    const pr = prs.get(workspacePullRequestKey(gitUrl, row.gitBranch));
+    if (pr !== undefined) return pr;
+  }
+  return null;
 }
 
 /** One extra chat a pre-manifest legacy row adds beyond the manifest membership. */

@@ -51,28 +51,32 @@ vi.mock('@kilocode/db', async importOriginal => {
             fields !== null &&
             'unavailableModels' in fields;
           const freshness = fields !== undefined && !isUnavailableRead;
-          const joined = () => ({
-            where: () => ({
-              limit: async () => {
-                if (hold) await hold;
-                if (fail) throw fail;
-                if (isUnavailableRead) {
-                  return unavailableModels === null ? [] : [{ unavailableModels }];
-                }
-                return rows.map(item =>
-                  freshness
-                    ? {
-                        router: item,
-                        aliasTargets: state.aliasTargets,
-                        observedAtMs: state.observedAtMs,
-                      }
-                    : item
-                );
-              },
-            }),
-          });
+          const joined = () => {
+            const limit = async () => {
+              if (hold) await hold;
+              if (fail) throw fail;
+              if (isUnavailableRead) {
+                return unavailableModels === null ? [] : [{ unavailableModels }];
+              }
+              if (freshness) {
+                return [
+                  {
+                    router: rows[0] ?? null,
+                    aliasTargets: state.aliasTargets,
+                    observedAtMs: state.observedAtMs,
+                  },
+                ];
+              }
+              return rows;
+            };
+            return {
+              where: () => ({ limit }),
+              leftJoin: () => joined(),
+              limit,
+            };
+          };
           return {
-            from: () => ({ ...joined(), leftJoin: () => joined() }),
+            from: () => joined(),
           };
         },
       };
@@ -279,6 +283,93 @@ describe('serving definition read', () => {
     state.rows = [];
     // The cached definition must not be served: the pool row is gone.
     expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
+  });
+
+  it('keeps an authoritative observation whose TTL elapses while a slower TTL-only read is in flight', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const authHeld = Promise.withResolvers<void>();
+    const ttlHeld = Promise.withResolvers<void>();
+    state.rows = [storedRow([aliasEntry])];
+    state.holdRead = authHeld.promise;
+    const authoritative = findServingCustomRouter(env, OWNER, 'mine');
+
+    clock = 1_000_001;
+    state.rows = [storedRow([concreteEntry])];
+    state.holdRead = ttlHeld.promise;
+    const ttlRead = findCustomRouter(env, OWNER, 'mine');
+
+    // The authoritative read started first but lands after the TTL-only read started, then its
+    // observation expires before the slow TTL-only read completes.
+    authHeld.resolve();
+    expect((await authoritative)?.router.entries).toEqual([aliasEntry]);
+    clock = 1_030_000;
+    ttlHeld.resolve();
+    expect((await ttlRead)?.entries).toEqual([concreteEntry]);
+
+    // The TTL-only read started while the authoritative observation was live, so it must not
+    // replace it. Inspect at a time that authoritative entry was still live.
+    clock = 1_000_002;
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([aliasEntry]);
+    expect(state.reads).toBe(2);
+  });
+
+  it('caches a TTL-only read once the authoritative observation expires', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    state.rows = [storedRow([aliasEntry])];
+    await findServingCustomRouter(env, OWNER, 'mine');
+    expect(state.reads).toBe(1);
+
+    clock += 31_000;
+    state.rows = [storedRow([concreteEntry])];
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([concreteEntry]);
+    expect(state.reads).toBe(2);
+
+    // The expired authoritative entry no longer blocks the TTL-only read from being cached.
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([concreteEntry]);
+    expect(state.reads).toBe(2);
+  });
+
+  it('does not let a cached TTL read suppress an authoritative observation', async () => {
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.rows = [storedRow([aliasEntry])];
+    const slowAuthoritative = findServingCustomRouter(env, OWNER, 'mine');
+
+    state.rows = [storedRow([concreteEntry])];
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([concreteEntry]);
+    expect(state.reads).toBe(2);
+
+    held.resolve();
+    expect((await slowAuthoritative)?.router.entries).toEqual([aliasEntry]);
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([aliasEntry]);
+  });
+
+  it('revokes a cached router when a newer deletion carries a later database clock', async () => {
+    state.rows = [storedRow([aliasEntry])];
+    state.observedAtMs = 1_766_000_000_000;
+    expect(await findServingCustomRouter(env, OWNER, 'mine')).not.toBeNull();
+
+    state.rows = [];
+    state.observedAtMs = 1_766_000_100_000;
+    expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
+
+    expect(await findCustomRouter(env, OWNER, 'mine')).toBeNull();
+    expect(state.reads).toBe(2);
+  });
+
+  it('does not let a stale deletion erase a newer authoritative observation', async () => {
+    state.rows = [storedRow([aliasEntry])];
+    state.observedAtMs = 1_766_000_100_000;
+    expect(await findServingCustomRouter(env, OWNER, 'mine')).not.toBeNull();
+
+    state.rows = [];
+    state.observedAtMs = 1_766_000_000_000;
+    expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
+
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([aliasEntry]);
+    expect(state.reads).toBe(2);
   });
 
   it('gives each concurrent request its own read and caches the one that succeeded', async () => {

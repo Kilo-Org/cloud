@@ -437,6 +437,16 @@ describe('policy token grants', () => {
     );
   });
 
+  it.each([STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE])(
+    'refuses $scope for a workload outside the shared allowlist',
+    adminScope => {
+      expectGrantThrow(
+        `scopes: ['${adminScope.scope}']\n`,
+        `scope ${adminScope.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[adminScope.scope].join(', ')}`
+      );
+    }
+  );
+
   it('refuses any policy that grants the reserved denied probe or its audience, whatever the registry says', () => {
     const probe = `scopes: ['canary:denied-probe']\n`;
     // The shipped registry lists the probe, so only its reservation refuses it.

@@ -10,8 +10,7 @@ import {
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
   MAX_SESSION_DIFF_READ_BYTES,
   messageIdSchema,
-  sdkPartIdMatchesMessage,
-  sdkPartIdSchema,
+  persistedSdkPartIdentitySchema,
   sessionDiffFileSchema,
   type KiloSdkMessagesCursor,
   type SessionDiffFile,
@@ -830,28 +829,21 @@ type PersistedKiloSdkPartStorageIdentity = {
 };
 
 /**
- * Whether an item id is one direct, well-formed part id of `messageId`: the shared
- * `sdkPartIdSchema` accepts the part segment, its native form names this message, and the
- * id carries neither a nested segment past the part nor a U+0000.
+ * Parses one direct part row item id (`part/<messageId>/<partId>` or the legacy
+ * `<messageId>/<partId>`) for `expectedMessageId` through the shared persisted
+ * part identity contract, including native part-to-message ownership.
  */
-function isDirectPartItemId(itemId: string, messageId: string): boolean {
-  if (itemId.includes('\u0000')) return false;
-  const identity = parsePartItemIdentity(itemId);
-  if (identity === null || identity.messageId !== messageId) return false;
-  const parsed = sdkPartIdSchema.safeParse(identity.partId);
-  return parsed.success && sdkPartIdMatchesMessage({ id: parsed.data, messageID: messageId });
-}
-
 function parsePersistedKiloSdkPartStorageIdentity(
   itemId: string,
   expectedMessageId: string
 ): PersistedKiloSdkPartStorageIdentity | null {
   const identity = parsePartItemIdentity(itemId);
-  if (identity === null) return null;
-  const parsed = z
-    .object({ messageId: messageIdSchema, partId: sdkPartIdSchema })
-    .safeParse(identity);
-  return parsed.success && parsed.data.messageId === expectedMessageId ? parsed.data : null;
+  if (identity === null || identity.messageId !== expectedMessageId) return null;
+  const parsed = persistedSdkPartIdentitySchema.safeParse({
+    id: identity.partId,
+    messageID: identity.messageId,
+  });
+  return parsed.success ? { messageId: parsed.data.messageID, partId: parsed.data.id } : null;
 }
 
 /**
@@ -897,7 +889,9 @@ function countKiloSdkMessagePartRowsByMessageId(
         .limit(limit)
         .all(),
   })) {
-    if (!isDirectPartItemId(row.item_id, messageId)) return { kind: 'invalid_data' };
+    if (!parsePersistedKiloSdkPartStorageIdentity(row.item_id, messageId)) {
+      return { kind: 'invalid_data' };
+    }
     count += 1;
   }
   return { kind: 'count', count };
@@ -1606,17 +1600,8 @@ function readMessageIdentity(message: Record<string, unknown>): KiloSdkMessagesC
 function readPartIdentity(
   part: Record<string, unknown>
 ): PersistedKiloSdkPartStorageIdentity | null {
-  const parsed = z
-    .object({ id: sdkPartIdSchema, messageID: messageIdSchema })
-    .transform(value => ({ partId: value.id, messageId: value.messageID }))
-    .safeParse(part);
-  if (!parsed.success) return null;
-  // A native display part id names its own message. The client contract rejects one that
-  // names another (`persistedSdkPartIdentitySchema`), so the DO refuses it here instead of
-  // serving a transcript the client would drop.
-  return sdkPartIdMatchesMessage({ id: parsed.data.partId, messageID: parsed.data.messageId })
-    ? parsed.data
-    : null;
+  const parsed = persistedSdkPartIdentitySchema.safeParse(part);
+  return parsed.success ? { partId: parsed.data.id, messageId: parsed.data.messageID } : null;
 }
 
 function compareKiloSdkMessageInfo(

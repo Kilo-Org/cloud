@@ -56,20 +56,17 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await recreated.getRefreshToken(first, NOW)).toEqual({
         userId: 'u',
         grantId: 'g',
-        current: false,
-        previous: false,
+        role: 'superseded',
       });
       expect(await recreated.getRefreshToken(second, NOW)).toEqual({
         userId: 'u',
         grantId: 'g',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await recreated.getRefreshToken(other, NOW)).toEqual({
         userId: 'u',
         grantId: 'other',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await recreated.getRefreshToken('u:g:second', NOW)).toBeNull();
       expect(await recreated.getRefreshToken(second, LATER)).toBeNull();
@@ -126,14 +123,12 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await store.getRefreshToken(hashes[9]!, NOW)).toEqual({
         userId: 'u',
         grantId: 'rotating',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await store.getRefreshToken(hashes[8]!, NOW)).toEqual({
         userId: 'u',
         grantId: 'rotating',
-        current: false,
-        previous: true,
+        role: 'previous',
       });
       expect(await store.getRefreshToken(hashes[0]!, NOW)).toBeNull();
     });
@@ -160,14 +155,12 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await store.getRefreshToken('tied-9', NOW)).toEqual({
         userId: 'u',
         grantId: 'tied',
-        current: true,
-        previous: false,
+        role: 'current',
       });
       expect(await store.getRefreshToken('tied-8', NOW)).toEqual({
         userId: 'u',
         grantId: 'tied',
-        current: false,
-        previous: false,
+        role: 'superseded',
       });
       // The two oldest are the ones the bound is supposed to shed.
       expect(await store.getRefreshToken('tied-1', NOW)).toBeNull();
@@ -194,8 +187,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(await store.getRefreshToken(live, NOW)).toEqual({
         userId: 'u',
         grantId: 'live',
-        current: true,
-        previous: false,
+        role: 'current',
       });
     });
 
@@ -325,14 +317,12 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         expect(await started.getRefreshToken('legacy-both', NOW)).toEqual({
           userId: 'u',
           grantId: 'g',
-          current: true,
-          previous: false,
+          role: 'current',
         });
         expect(await started.getRefreshToken('already-canonical', NOW)).toEqual({
           userId: 'u',
           grantId: 'g',
-          current: false,
-          previous: false,
+          role: 'superseded',
         });
 
         // A later cold start must not scan the table again. Rows a pre-role
@@ -354,8 +344,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         expect(await reopened.getRefreshToken('post-guard-legacy', NOW)).toEqual({
           userId: 'u',
           grantId: 'g',
-          current: false,
-          previous: true,
+          role: 'previous',
         });
       } finally {
         upgraded.close();
@@ -391,21 +380,18 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         insert.run(hash, 'u', 'roles', current, previous, role, LATER);
       }
 
-      const read = async (hash: string) => {
-        const row = await store.getRefreshToken(hash, NOW);
-        return row ? { current: row.current, previous: row.previous } : null;
-      };
-      expect(await read('stale-current-superseded')).toEqual({ current: false, previous: false });
-      expect(await read('stale-current-previous')).toEqual({ current: false, previous: true });
-      expect(await read('stale-previous-current')).toEqual({ current: true, previous: false });
-      expect(await read('stale-previous-superseded')).toEqual({ current: false, previous: false });
-      expect(await read('stale-superseded-previous')).toEqual({ current: false, previous: true });
-      expect(await read('stale-superseded-current')).toEqual({ current: true, previous: false });
-      expect(await read('contradictory-role')).toEqual({ current: false, previous: false });
-      expect(await read('legacy-current-row')).toEqual({ current: true, previous: false });
-      expect(await read('legacy-both-row')).toEqual({ current: true, previous: false });
-      expect(await read('legacy-previous-row')).toEqual({ current: false, previous: true });
-      expect(await read('legacy-superseded-row')).toEqual({ current: false, previous: false });
+      const read = async (hash: string) => (await store.getRefreshToken(hash, NOW))?.role ?? null;
+      expect(await read('stale-current-superseded')).toBe('superseded');
+      expect(await read('stale-current-previous')).toBe('previous');
+      expect(await read('stale-previous-current')).toBe('current');
+      expect(await read('stale-previous-superseded')).toBe('superseded');
+      expect(await read('stale-superseded-previous')).toBe('previous');
+      expect(await read('stale-superseded-current')).toBe('current');
+      expect(await read('contradictory-role')).toBe('superseded');
+      expect(await read('legacy-current-row')).toBe('current');
+      expect(await read('legacy-both-row')).toBe('current');
+      expect(await read('legacy-previous-row')).toBe('previous');
+      expect(await read('legacy-superseded-row')).toBe('superseded');
     });
 
     it('rolls back supersession if recording the newly issued hash fails', async () => {
@@ -420,8 +406,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         expect(await store.getRefreshToken('original', NOW)).toEqual({
           userId: 'atomic',
           grantId: 'g',
-          current: true,
-          previous: false,
+          role: 'current',
         });
       } finally {
         db.exec('DROP TRIGGER fail_history');
@@ -1206,7 +1191,7 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
       peek: await store.peekProtectedRequest(request.id, 'session-retry', NOW),
     });
     const first = await readAll();
-    expect(first.refresh).toEqual({ userId: 'u', grantId: 'g', current: true, previous: false });
+    expect(first.refresh).toEqual({ userId: 'u', grantId: 'g', role: 'current' });
     expect(first.peek).toEqual({ status: 'pending' });
 
     // A duplicate delivery issues the same SELECTs and returns the same rows.

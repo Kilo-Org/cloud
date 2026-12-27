@@ -10,6 +10,8 @@ import {
   type InternalClientEvalResultRequest,
 } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 import { runDeciderCaseViaCli } from './cli-runner';
@@ -21,8 +23,11 @@ import {
   type ClientEvalDeps,
 } from './client-eval';
 import {
+  clientCaseRan,
+  clientCaseRanSql,
   deleteClientCaseUpload,
   ensureClientProfile,
+  getClientCase,
   getClientRoutingCaseResults,
   listOwnerClientProfiles,
   materializeOwnerClientProfiles,
@@ -30,6 +35,7 @@ import {
   rollUpClientCases,
 } from './client-profiles';
 import { saveBenchmarkConfig } from './config';
+import { clientCaseResults } from './db-schema';
 import { DECIDER_CASES, type DeciderCase } from './datasets/decider-cases';
 import type { DeciderJudge } from './grading';
 import { app } from './index';
@@ -521,6 +527,80 @@ describe('client eval (real SQLite)', () => {
     expect(result?.error).toBe('empty output');
   });
 
+  it('reports a timed-out upload as a timeout error in rollups and routing results', async () => {
+    expect(
+      await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 0, timedOut: true }), deps)
+    ).toEqual({ score: 0 });
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
+    expect(profile).toMatchObject({ status: 'pending', results: 1, timeouts: 1 });
+    const results = await getClientRoutingCaseResults(db, profile ? [profile] : []);
+    const result = results[0]?.results.find(r => r.caseId === exactCase.id && r.rep === 0);
+    expect(result?.error).toBe('timed out');
+  });
+
+  it('derives SQL and TypeScript success classification from one rule', async () => {
+    const profile = await ensureClientProfile(
+      db,
+      {
+        ownerType: context.ownerType,
+        ownerId: context.ownerId,
+        router: context.baseRouter,
+        entry: toCustomRouterEntryRef(localModel),
+        variant: 'low',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+      },
+      '2026-10-16T12:00:00.000Z'
+    );
+    const rows = [
+      { id: 'null-exit', exit_code: null, timed_out: 0, output: exactAnswer },
+      { id: 'empty-output', exit_code: 0, timed_out: 0, output: '' },
+      { id: 'nonzero-exit', exit_code: 1, timed_out: 0, output: exactAnswer },
+      { id: 'timed-out', exit_code: 0, timed_out: 1, output: exactAnswer },
+      { id: 'success', exit_code: 0, timed_out: 0, output: exactAnswer },
+    ];
+    const insert = sqlite.prepare(
+      `INSERT INTO client_case_results (
+        profile_id, case_id, rep, route_key, output, cost_usd, duration_ms,
+        exit_code, timed_out, score, grader_cost_usd, uploaded_at, revision
+      ) VALUES (?, ?, 0, 'implementation/feature_development', ?, 0, 1000, ?, ?, 0, 0, '', 1)`
+    );
+    for (const row of rows) {
+      insert.run(profile.id, row.id, row.output, row.exit_code, row.timed_out);
+    }
+
+    const sqlRuns = await drizzle(db)
+      .select({
+        case_id: clientCaseResults.case_id,
+        ran: sql`${clientCaseRanSql}`.mapWith(Boolean),
+      })
+      .from(clientCaseResults)
+      .orderBy(clientCaseResults.case_id);
+    const expectedRuns = rows
+      .map(row => ({
+        case_id: row.id,
+        ran: clientCaseRan({
+          exit_code: row.exit_code,
+          timed_out: row.timed_out,
+          output: row.output,
+        }),
+      }))
+      .sort((a, b) => a.case_id.localeCompare(b.case_id));
+    expect(sqlRuns).toEqual(expectedRuns);
+    expect(sqlRuns).toEqual([
+      { case_id: 'empty-output', ran: false },
+      { case_id: 'nonzero-exit', ran: false },
+      { case_id: 'null-exit', ran: false },
+      { case_id: 'success', ran: true },
+      { case_id: 'timed-out', ran: false },
+    ]);
+    for (const expected of expectedRuns) {
+      await expect(
+        getClientCase(db, { profileId: profile.id, caseId: expected.case_id, rep: 0 })
+      ).resolves.toMatchObject({ ran: expected.ran });
+    }
+  });
+
   it('scores a failed run zero without grading', async () => {
     expect(
       await gradeClientEvalResult(
@@ -933,7 +1013,9 @@ describe('client eval (real SQLite)', () => {
 
   it.each([
     { exitCode: 1, output: 'down' },
+    { exitCode: null, output: exactAnswer },
     { exitCode: 0, output: '' },
+    { exitCode: 0, output: exactAnswer, timedOut: true },
   ])('re-plans an unsuccessful case and lets a new upload replace it: %j', async failedRun => {
     expect(await gradeClientEvalResult(db, CONFIG, upload(failedRun), deps)).toEqual({ score: 0 });
     const plan = await planClientEval(db, CONFIG, context, deps.source);

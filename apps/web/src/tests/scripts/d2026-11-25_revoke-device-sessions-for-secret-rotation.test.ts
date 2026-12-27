@@ -29,7 +29,7 @@ const revokeAllLiveDeviceSessionsMock = jest.fn<
   }>
 >();
 const closeSecretRotationRevokedDeviceSessionsMock = jest.fn<
-  () => Promise<{
+  (params: RevokeParams) => Promise<{
     scanned: number;
     batches: number;
     unconfirmedRealtimeClosures: UnconfirmedClosures;
@@ -57,7 +57,8 @@ jest.mock('@/lib/auth/revoke-all-device-sessions', () => ({
   SECRET_ROTATION_REVOKED_REASON: 'secret_rotation',
   countLiveDeviceSessions: (createdBefore: Date) => countLiveDeviceSessionsMock(createdBefore),
   revokeAllLiveDeviceSessions: (params: RevokeParams) => revokeAllLiveDeviceSessionsMock(params),
-  closeSecretRotationRevokedDeviceSessions: () => closeSecretRotationRevokedDeviceSessionsMock(),
+  closeSecretRotationRevokedDeviceSessions: (params: RevokeParams) =>
+    closeSecretRotationRevokedDeviceSessionsMock(params),
   summarizeSecretRotationRealtimeCloses: (createdBefore: Date) =>
     summarizeSecretRotationRealtimeClosesMock(createdBefore),
   countSecretRotationRevokedSessions: () => countSecretRotationRevokedSessionsMock(),
@@ -241,6 +242,13 @@ describe('device-session revocation script entrypoint', () => {
     expect(cliConfirmMock).toHaveBeenCalledTimes(1);
     expect(revokeAllLiveDeviceSessionsMock).not.toHaveBeenCalled();
     expect(closeSecretRotationRevokedDeviceSessionsMock).toHaveBeenCalledTimes(1);
+    expect(closeSecretRotationRevokedDeviceSessionsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        createdBefore: expect.any(Date),
+        batchSize: 1000,
+        realtimeClose: 'enqueue',
+      })
+    );
     expect(summarizeSecretRotationRealtimeClosesMock).toHaveBeenCalledTimes(1);
     expect(countSecretRotationRevokedSessionsMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();

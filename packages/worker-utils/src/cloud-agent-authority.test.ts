@@ -555,6 +555,62 @@ describe('Cloud Agent authority contract', () => {
     );
   });
 
+  it('validates tool-part detail lookups with the shared contract bounds', () => {
+    const procedure = 'cloudAgentNext.getSessionToolPartDetail';
+    const request = {
+      sessionId: childSessionId,
+      kiloSessionId: 'ses_0123456789abAbCdEfGhIjKlMn',
+      messageId: 'message-1',
+      partId: 'part-1',
+      callId: 'call-1',
+    };
+    expect(validateCloudAgentAuthorityRequest(scope, procedure, request)).toEqual(request);
+    expect(
+      validateCloudAgentAuthorityRequest(scope, procedure, {
+        sessionId: childSessionId,
+        messageId: 'message-1',
+        partId: 'part-1',
+      })
+    ).toEqual({ sessionId: childSessionId, messageId: 'message-1', partId: 'part-1' });
+    expect(
+      validateCloudAgentAuthorityRequest(
+        { ...scope, organizationId },
+        `organizations.${procedure}`,
+        { ...request, organizationId }
+      )
+    ).toMatchObject(request);
+
+    for (const field of ['messageId', 'partId', 'callId'] as const) {
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, procedure, {
+          sessionId: childSessionId,
+          messageId: 'message-1',
+          partId: 'part-1',
+          [field]: '',
+        })
+      ).toThrow();
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, procedure, {
+          sessionId: childSessionId,
+          messageId: 'message-1',
+          partId: 'part-1',
+          [field]: 'x'.repeat(257),
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      validateCloudAgentAuthorityRequest(scope, procedure, {
+        sessionId: childSessionId,
+        messageId: 'message-1',
+        partId: 'part-1',
+        expectedRootKiloSessionId: request.kiloSessionId,
+      })
+    ).toThrow();
+    const schema = cloudAgentAuthorityInputSchema(scope, procedure);
+    expect(schema).toHaveProperty('additionalProperties', false);
+    expect(schema.required).toEqual(expect.arrayContaining(['sessionId', 'messageId', 'partId']));
+  });
+
   it('rejects follow-up configuration, commands, whitespace prompts, and malformed identities', () => {
     const request = {
       cloudAgentSessionId: childSessionId,

@@ -436,6 +436,70 @@ test('collects lambda and local taint context from default arguments', () => {
   ]);
 });
 
+test('recognizes safe-call, asserted, and parenthesized this receivers', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences?.nullableParse(): JSONObject {',
+    '  val raw = this?.getString("raw", null)',
+    '  val direct = JSONObject(this?.getString("a", null)!!)',
+    '  val asserted = JSONObject(this!!.getString("b", null)!!)',
+    '  val parens = JSONObject((this)?.getString("c", null)!!)',
+    '  return JSONObject(raw)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/this-receivers.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/this-receivers.kt:4',
+    'Unwaived unguarded-prefs-json scripts/this-receivers.kt:5',
+    'Unwaived unguarded-prefs-json scripts/this-receivers.kt:6',
+    'Unwaived unguarded-prefs-json scripts/this-receivers.kt:7',
+  ]);
+});
+
+test('scopes shadowed all to enclosing blocks and lambda parameters', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.lambdaParam(items: List<String>) {',
+    '  items.forEach { all -> JSONObject(all) }',
+    '  JSONObject(all.values.first() as String)',
+    '}',
+    'fun SharedPreferences.innerBlock() {',
+    '  run {',
+    '    val all = listOf("x")',
+    '    JSONObject(all.first())',
+    '  }',
+    '  JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/shadow-scope.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/shadow-scope.kt:4',
+    'Unwaived unguarded-prefs-json scripts/shadow-scope.kt:11',
+  ]);
+});
+
+test('continues property declarations across newlines before by', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'class DelegatedLineBreak(context: Context) {',
+    '  private val prefs',
+    '    by lazy { context.getSharedPreferences("p", Context.MODE_PRIVATE) }',
+    '  fun parse() {',
+    '    JSONObject(prefs.getString("a", null)!!)',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/by-newline.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/by-newline.kt:6',
+  ]);
+});
+
+test('stops property initializer slices at top-level semicolons', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'class Box(context: Context) { private val extras = Bundle(); private val prefs = context.getSharedPreferences("p", 0); fun parse() { JSONObject(extras.getString("key", null)) } }',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/semicolon.kt', source]], []), []);
+});
+
 test('tracked Android Kotlin modules match the exact baseline inventory', () => {
   const files = [...trackedSources()];
   const paths = files.map(([path]) => path);

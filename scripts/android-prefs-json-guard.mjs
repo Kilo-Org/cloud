@@ -167,7 +167,7 @@ function findExpressionBodyEnd(code, start, stopAtDeclarationBoundary = false) {
       brace = Math.max(0, brace - 1);
     } else if (
       stopAtDeclarationBoundary &&
-      char === ',' &&
+      (char === ',' || char === ';') &&
       paren === 0 &&
       bracket === 0 &&
       brace === 0
@@ -440,7 +440,7 @@ function findPrefsHelpers(code, ranges) {
         if (char === '\n' || char === '\r') {
           let next = pos + 1;
           while (next < code.length && /\s/.test(code[next])) next++;
-          if (!/^(?:get\s*\(|=|:)/.test(code.slice(next))) break;
+          if (!/^(?:get\s*\(|=|:|by\b)/.test(code.slice(next))) break;
         }
       }
       pos++;
@@ -517,13 +517,22 @@ function collectDeclarations(code, range, allRanges) {
     const close = matchingClose(code, open);
     if (close < 0 || close > range.bodyEnd) continue;
     const header = code.slice(open + 1, close);
+    let body = close + 1;
+    while (body < range.bodyEnd && /\s/.test(code[body])) body++;
+    let scopeEnd;
+    if (code[body] === '{') {
+      const bodyClose = matchingClose(code, body);
+      scopeEnd = bodyClose < 0 ? range.bodyEnd : Math.min(bodyClose, range.bodyEnd);
+    } else {
+      scopeEnd = Math.min(findExpressionBodyEnd(code, body), range.bodyEnd);
+    }
     const destructured = /^\s*(?:val\s+)?\(([^)]*)\)\s+in\s+([\s\S]+)$/.exec(header);
     if (destructured) {
       const names = splitTopLevel(destructured[1])
         .map(part => part.trim().split(':')[0].trim())
         .filter(name => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
       for (const name of names) {
-        declarations.push({ name, rhs: destructured[2], pos });
+        declarations.push({ name, rhs: destructured[2], pos, scopeEnd });
       }
       continue;
     }
@@ -533,16 +542,34 @@ function collectDeclarations(code, range, allRanges) {
       name: loopMatch[1],
       rhs: loopMatch[2],
       pos,
+      scopeEnd,
     });
   }
   declarations.sort((left, right) => left.pos - right.pos);
   return declarations;
 }
 
+function isThisReceiverText(text) {
+  let trimmed = text.trim();
+  let previous;
+  do {
+    previous = trimmed;
+    trimmed = trimmed.replace(/[?!]+$/, '').trim();
+    if (
+      trimmed.startsWith('(') &&
+      trimmed.endsWith(')') &&
+      matchingOpen(trimmed, trimmed.length - 1) === 0
+    ) {
+      trimmed = trimmed.slice(1, -1).trim();
+    }
+  } while (trimmed !== previous);
+  return trimmed === 'this';
+}
+
 function isPrefsText(text, context) {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (context.implicitPrefs && trimmed === 'this') return true;
+  if (context.implicitPrefs && isThisReceiverText(trimmed)) return true;
   if (PREFS_SOURCE.test(trimmed)) return true;
   for (const name of context.prefsVars) {
     if (referencesIdentifier(trimmed, name)) return true;
@@ -553,7 +580,7 @@ function isPrefsText(text, context) {
   return callsPrefsHelper(trimmed, context.prefsHelpers);
 }
 
-function hasPrefsRead(text, context, allowShadowedAll = false) {
+function hasPrefsRead(text, context, allowShadowedAll = false, sourceIndex) {
   for (const match of text.matchAll(/(?<![A-Za-z0-9_$])getString\s*\(/g)) {
     const nameIndex = match.index;
     let before = nameIndex - 1;
@@ -580,7 +607,7 @@ function hasPrefsRead(text, context, allowShadowedAll = false) {
     const dotted = before >= 0 && text[before] === '.';
     if (!dotted) {
       if (!context.implicitPrefs) continue;
-      if (context.allShadowed && !allowShadowedAll) continue;
+      if (!allowShadowedAll && isAllShadowedAt(context, sourceIndex)) continue;
       if (before >= 0 && text[before] === ':' && text[before - 1] !== '?') continue;
     }
     let next = nameIndex + match[0].length;
@@ -598,7 +625,7 @@ function hasPrefsRead(text, context, allowShadowedAll = false) {
 
 function isTextTainted(text, context, index, allowShadowedAll = false) {
   if (!text.trim()) return false;
-  if (hasPrefsRead(text, context, allowShadowedAll)) return true;
+  if (hasPrefsRead(text, context, allowShadowedAll, index)) return true;
   for (const name of context.tainted) {
     if (referencesIdentifier(text, name)) return true;
   }
@@ -666,12 +693,71 @@ function findTaintedLambdas(code, range, context) {
   return lambdas;
 }
 
+function enclosingBlockEnd(code, index, range) {
+  const stack = [];
+  for (let pos = range.bodyStart; pos < index; pos++) {
+    if (code[pos] === '{') stack.push(pos);
+    else if (code[pos] === '}') stack.pop();
+  }
+  const open = stack[stack.length - 1];
+  if (open === undefined) return range.bodyEnd;
+  const close = matchingClose(code, open);
+  return close < 0 ? range.bodyEnd : close;
+}
+
+function collectLambdaParamScopes(code, range) {
+  const scopes = [];
+  const start = range.bodyStart;
+  for (let braceStart = start; braceStart < range.bodyEnd; braceStart++) {
+    if (code[braceStart] !== '{') continue;
+    const braceEnd = matchingClose(code, braceStart);
+    if (braceEnd < 0 || braceEnd > range.bodyEnd) continue;
+    const prefix = code.slice(start, braceStart).trimEnd();
+    if (/(?:^|[^A-Za-z0-9_$])when\s*(?:\([^()]*\))?$/.test(prefix)) continue;
+    const lead = code.slice(braceStart + 1, Math.min(braceEnd, braceStart + 200));
+    const multi = /^\s*\(([^)]*)\)\s*->/.exec(lead);
+    const single = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^{}\n;]+?)?\s*->/.exec(lead);
+    let params = [];
+    if (multi) {
+      params = splitTopLevel(multi[1])
+        .map(part => part.trim().split(':')[0].trim())
+        .filter(Boolean);
+    } else if (single) {
+      params = [single[1]];
+    }
+    if (params.includes('all')) scopes.push({ start: braceStart, end: braceEnd });
+  }
+  return scopes;
+}
+
+function collectAllShadowScopes(code, range, declarations) {
+  const scopes = [];
+  if (extractParamNames(range.paramsText).includes('all')) {
+    scopes.push({ start: range.start, end: range.bodyEnd });
+  }
+  for (const declaration of declarations) {
+    if (declaration.name !== 'all') continue;
+    scopes.push({
+      start: declaration.pos,
+      end: declaration.scopeEnd ?? enclosingBlockEnd(code, declaration.pos, range),
+    });
+  }
+  scopes.push(...collectLambdaParamScopes(code, range));
+  return scopes;
+}
+
+function isAllShadowedAt(context, index) {
+  if (typeof index !== 'number') return context.allShadowed === true;
+  return (context.allShadowScopes ?? []).some(scope => index >= scope.start && index <= scope.end);
+}
+
 function buildFunctionContext(code, range, ranges, prefsHelpers, prefsProperties) {
   const declarations = collectDeclarations(code, range, ranges);
   const prefsVars = new Set(extractPrefsParams(range.paramsText));
   const implicitPrefs = range.prefsReceiver === true;
   const hasAllParam = extractParamNames(range.paramsText).includes('all');
-  const allShadowed = hasAllParam || declarations.some(declaration => declaration.name === 'all');
+  const allShadowScopes = collectAllShadowScopes(code, range, declarations);
+  const allShadowed = allShadowScopes.length > 0;
   const prefsContext = { prefsVars, prefsHelpers, prefsProperties, implicitPrefs };
   let changed = true;
   while (changed) {
@@ -695,6 +781,7 @@ function buildFunctionContext(code, range, ranges, prefsHelpers, prefsProperties
       prefsProperties,
       implicitPrefs,
       allShadowed,
+      allShadowScopes,
       tainted,
       lambdas: [...lambdas.values()],
     };
@@ -725,6 +812,7 @@ function buildFunctionContext(code, range, ranges, prefsHelpers, prefsProperties
     prefsProperties,
     implicitPrefs,
     allShadowed,
+    allShadowScopes,
     tainted,
     lambdas: [...lambdas.values()],
   };

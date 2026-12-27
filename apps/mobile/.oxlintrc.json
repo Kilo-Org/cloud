@@ -72,6 +72,10 @@
       "specifier": "../../tools/oxlint/mobile-mutation-error-toast/index.ts"
     },
     {
+      "name": "mobile-mutation-invalidation",
+      "specifier": "../../tools/oxlint/mobile-mutation-invalidation/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     }
@@ -420,6 +424,7 @@
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
     "mobile-trpc-error-envelope/require-envelope-helper": "error",
     "mobile-mutation-error-toast/require-refusal-copy": "error",
+    "mobile-mutation-invalidation/no-await-query-invalidation": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
@@ -585,6 +590,7 @@
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
         "mobile-trpc-error-envelope/require-envelope-helper": "off",
+        "mobile-mutation-invalidation/no-await-query-invalidation": "off",
         "no-json-stringify-equality/no-json-stringify-equality": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
@@ -979,6 +985,25 @@
       ],
       "rules": {
         "mobile-reduced-motion/require-reduced-motion-gate": "off"
+      }
+    },
+    {
+      // These mobile mutation modules already await query invalidation/refetch
+      // from mutation terminal callbacks; they are grandfathered here so new
+      // work uses fire-and-forget refreshes (`void`) instead.
+      "files": [
+        "src/components/organization/spend-alerts-screen.tsx",
+        "src/lib/hooks/use-bitbucket.ts",
+        "src/lib/hooks/use-integrations.ts",
+        "src/lib/hooks/use-model-preferences.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/hooks/use-organization-mutations.ts",
+        "src/lib/hooks/use-review-memory.ts",
+        "src/lib/hooks/use-security-orphaned-findings.ts",
+        "src/lib/hooks/use-todos.ts"
+      ],
+      "rules": {
+        "mobile-mutation-invalidation/no-await-query-invalidation": "off"
       }
     },
     {

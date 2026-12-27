@@ -351,6 +351,28 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
       queryKey: [['githubPrReview', 'listReviewThreads']],
     });
   });
+
+  it('onSuccess returns synchronously while query invalidation is still pending', () => {
+    const hangingInvalidate = vi.fn(() => new Promise<never>(() => undefined));
+    currentQueryClient.invalidateQueries =
+      hangingInvalidate as unknown as QueryClient['invalidateQueries'];
+
+    useCreateReviewCommentMutation(REF);
+    expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+    expect(hangingInvalidate).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    const callsAfterCreate = hangingInvalidate.mock.calls.length;
+
+    lastCapturedOptions = null;
+    useSubmitReviewMutation(REF);
+    const submitOptions = lastCapturedOptions as MutationOptions | null;
+    expect(submitOptions?.onSuccess?.()).toBeUndefined();
+    expect(hangingInvalidate.mock.calls.length).toBeGreaterThan(callsAfterCreate);
+    expect(hangingInvalidate).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+  });
 });
 
 describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
@@ -846,7 +868,7 @@ describe('review cache refresh work count (real QueryClient)', () => {
     gate.active = true;
 
     useCreateReviewCommentMutation(REF);
-    const settled = lastCapturedOptions?.onSuccess?.();
+    void lastCapturedOptions?.onSuccess?.();
     await vi.waitFor(() => {
       expect(gate.release).toBeTypeOf('function');
     });
@@ -856,13 +878,14 @@ describe('review cache refresh work count (real QueryClient)', () => {
 
     gate.active = false;
     gate.release?.();
-    await settled;
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
+    });
 
     expect(calls).toEqual([0]);
-    expect(active.observer.getCurrentResult().data).toEqual({
-      pages: [{ items: ['p0'] }],
-      pageParams: [0],
-    });
     active.unsubscribe();
   });
 
@@ -916,11 +939,14 @@ describe('review cache refresh work count (real QueryClient)', () => {
     numberOfFetches.length = 0;
 
     useSubmitReviewMutation(GITLAB_REF);
-    await lastCapturedOptions?.onSuccess?.();
+    void lastCapturedOptions?.onSuccess?.();
+
+    await vi.waitFor(() => {
+      expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
+      expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
+    });
 
     expect(numberOfFetches).toEqual([]);
-    expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
-    expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
   });
 });
 

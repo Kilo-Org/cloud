@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import {
+  DEFAULT_CLASSIFIER_MODEL,
   requestSystemOne,
   type SystemOneClient,
 } from '@kilocode/auto-routing-contracts/classifier';
@@ -8,7 +9,7 @@ import type { DeciderJudge } from './grading';
 // Untrusted judged output is bounded before it reaches the platform judge; a legitimate decider
 // answer is far shorter than this.
 export const DECIDER_JUDGE_MAX_OUTPUT_LENGTH = 32_000;
-export const DEFAULT_DECIDER_JUDGE_MODEL = 'typesafe/jev-1.13';
+export const DEFAULT_DECIDER_JUDGE_MODEL = DEFAULT_CLASSIFIER_MODEL;
 
 /** At this probability the answer is taken to steer its own grading, and scores zero. */
 const STEERS_GRADER_THRESHOLD = 0.5;

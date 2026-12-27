@@ -23,14 +23,12 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 
 const USER_ID = '00000000-0000-4000-8000-000000000001';
-const ORG_ID = 'org-slack-123';
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
 
-async function callReinstall() {
+async function callReinstall(id = ORG_ID) {
   const { GET } = await import('./route');
-  return GET(
-    new NextRequest(`https://example.test/organizations/${ORG_ID}/integrations/slack/reinstall`),
-    { params: Promise.resolve({ id: ORG_ID }) }
-  );
+  const path = `/organizations/${encodeURIComponent(id)}/integrations/slack/reinstall`;
+  return GET(new NextRequest(`https://example.test${path}`), { params: Promise.resolve({ id }) });
 }
 
 describe('GET /organizations/[id]/integrations/slack/reinstall', () => {
@@ -42,6 +40,49 @@ describe('GET /organizations/[id]/integrations/slack/reinstall', () => {
     } as never);
     mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
     mockAssertOrganizationSso.mockResolvedValue(undefined);
+  });
+
+  test.each(['../..//evil.example', '../evil.example', 'x'])(
+    'rejects invalid organization ID %s before authentication',
+    async id => {
+      const response = await callReinstall(id);
+
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.has('location')).toBe(false);
+      expect(await response.json()).toEqual({ error: 'Invalid organization ID' });
+      expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+      expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    }
+  );
+
+  test('redirects signed-out users to sign in with the reinstall callback', async () => {
+    mockedGetUserFromAuth.mockResolvedValueOnce({ user: null, authFailedResponse: null } as never);
+
+    const response = await callReinstall();
+
+    expect(response.status).toBe(307);
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(url.pathname).toBe('/users/sign_in');
+    expect(url.searchParams.get('callbackPath')).toBe(
+      `/organizations/${ORG_ID}/integrations/slack/reinstall`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  test('redirects users without management access to the Slack permission error', async () => {
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN' })
+    );
+
+    const response = await callReinstall();
+
+    expect(response.status).toBe(307);
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORG_ID}/integrations/slack?error=permission_required`
+    );
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
   });
 
   test.each(['owner', 'admin'] as const)('lets an organization %s reinstall Slack', async role => {

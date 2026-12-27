@@ -92,4 +92,33 @@ describe('resolveBaseUrl', () => {
 
     expect(resolveBaseUrl(webDir(), {})).toBe('http://10.0.0.9:3000');
   });
+
+  it('normalizes an APP_URL_OVERRIDE with a path or query to its origin', () => {
+    writeEnvFile(
+      'apps/web/.env.local',
+      'APP_URL_OVERRIDE=http://192.168.1.20:3123/some/path?x=1\n'
+    );
+
+    expect(resolveBaseUrl(webDir(), {})).toBe('http://192.168.1.20:3123');
+  });
+
+  it('keeps the local development origin when NODE_ENV is production', () => {
+    const developmentOrigin = resolveBaseUrl(webDir(), { PORT: '3100' });
+    expect(resolveBaseUrl(webDir(), { NODE_ENV: 'production', PORT: '3100' })).toBe(
+      developmentOrigin
+    );
+    expect(developmentOrigin).not.toBe('https://app.kilo.ai');
+  });
+
+  it('preserves an empty PLAYWRIGHT_BASE_URL override', () => {
+    writeEnvFile('apps/web/.env.local', 'APP_URL_OVERRIDE=http://192.168.1.20:3000\n');
+
+    expect(resolveBaseUrl(webDir(), { PLAYWRIGHT_BASE_URL: '' })).toBe('');
+  });
+
+  it('falls back to the dev port when an exported APP_URL_OVERRIDE is malformed', () => {
+    expect(resolveBaseUrl(webDir(), { APP_URL_OVERRIDE: 'not-a-url', PORT: '3100' })).toBe(
+      resolveBaseUrl(webDir(), { PORT: '3100' })
+    );
+  });
 });

@@ -44,6 +44,7 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
   KILO_API_AUDIENCE,
+  KILO_API_PROFILE_READ_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   KILO_MOBILE_REDIRECT_URI,
@@ -51,6 +52,7 @@ import {
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
   SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
   resourceOriginOf,
@@ -194,8 +196,8 @@ async function assertion(audience = issuer, jti = `jti-${randomUUID()}`) {
   return {
     client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
     client_assertion: await signJwt({
-      iss: 'kilo-web',
-      sub: 'kilo-web',
+      iss: KILO_WEB_CLIENT_ID,
+      sub: KILO_WEB_CLIENT_ID,
       aud: audience,
       iat: now(),
       exp: now() + 120,
@@ -437,7 +439,10 @@ async function run(admin: pg.Client) {
     claims.sid === grant.session_id && claims.sub === accountId && grant.subject === accountId,
     'sid is the session id, sub the subject'
   );
-  check(claims.client_id === KILO_WEB_CLIENT_ID && claims.aud === 'uts', 'kilo-web uts token');
+  check(
+    claims.client_id === KILO_WEB_CLIENT_ID && claims.aud === UTS_ACCOUNT_AUDIENCE,
+    'kilo-web uts token'
+  );
   const retryJti = `jti-${randomUUID()}`;
   const retry = await exchange(code, first.verifier, retryJti);
   const retried = BrowserSessionGrantSchema.parse(retry.body);
@@ -488,7 +493,7 @@ async function run(admin: pg.Client) {
   const mintedBody = BrowserSessionTokenSchema.parse(minted.body);
   keep(mintedBody.access_token);
   const otherScope = await sessionCall('token', grant.session_handle, {
-    scope: 'kilo-api:profile.read',
+    scope: KILO_API_PROFILE_READ_SCOPE,
     resource: 'http://localhost:3000',
   });
   const otherResource = await sessionCall('token', grant.session_handle, {

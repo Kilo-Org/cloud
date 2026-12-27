@@ -55,6 +55,7 @@ import { serialize } from 'node:v8';
 import { DatabaseSync } from 'node:sqlite';
 import { ACCESS_TOKEN_ALGORITHMS, ACCESS_TOKEN_TYPE } from '@kilocode/sts-contracts';
 import {
+  KILO_CLI_CLIENT_ID,
   SignerKeysAnswerSchema,
   UTS_ENDPOINTS,
   UTS_FEED_COUNT,
@@ -490,7 +491,7 @@ function claims(now: number): ClaimSet {
       exp: now + 600,
       aud: 'gateway',
       sub: 'user-e2e',
-      client_id: 'kilo-cli',
+      client_id: KILO_CLI_CLIENT_ID,
       iat: now,
       jti: '22222222-2222-4222-8222-222222222222',
       scope: 'gateway:models.read',

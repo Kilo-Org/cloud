@@ -12,7 +12,13 @@ import {
   credentialIssuanceSource,
   utsCredentialIssuanceReceiptSchema,
 } from '@kilocode/sts-contracts';
-import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  TokenResponseSchema,
+  UTS_ENDPOINTS,
+  UTS_PATS_MANAGE_SCOPE,
+} from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { DEV_ACCOUNT_ID, DEV_ISSUANCE_OUTBOX_PATH } from '../src/dev-paths';
@@ -45,8 +51,8 @@ assert.ok(isLoopbackHost(base) && base.protocol === 'http:' && base.port !== '')
 
 const account = DEV_ACCOUNT_ID;
 const callback = 'http://127.0.0.1:4100/callback';
-const profile = 'kilo-api:profile.read';
-const pats = 'uts:pats.manage';
+const profile = KILO_API_PROFILE_READ_SCOPE;
+const pats = UTS_PATS_MANAGE_SCOPE;
 const fixtureScope = 'fixture:read';
 const thirdParty = `https://client.example.com/${randomUUID()}`;
 const thirdPartyCallback = 'https://client.example.com/callback';
@@ -68,7 +74,7 @@ function form(path: string, fields: Record<string, string>, headers?: Record<str
 }
 
 async function authorize(scope: string, consent?: string) {
-  const client_id = consent === undefined ? 'kilo-cli' : thirdParty;
+  const client_id = consent === undefined ? KILO_CLI_CLIENT_ID : thirdParty;
   const redirect_uri = consent === undefined ? callback : thirdPartyCallback;
   const query = new URLSearchParams({
     client_id,
@@ -393,7 +399,7 @@ try {
   );
   const firstPartyRefresh = {
     grant_type: 'refresh_token',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     refresh_token: liveRefresh,
     scope: profile,
   };
@@ -444,7 +450,10 @@ try {
     newRefresh,
   ]);
 
-  const pair = await form('/device_authorization', { client_id: 'kilo-cli', scope: profile });
+  const pair = await form('/device_authorization', {
+    client_id: KILO_CLI_CLIENT_ID,
+    scope: profile,
+  });
   assert.equal(pair.status, 200);
   const { device_code, user_code } = z
     .object({ device_code: z.string(), user_code: z.string() })
@@ -452,7 +461,7 @@ try {
   await expectReceipts('pairing', 'device_code', []);
   const device = {
     grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     device_code,
   };
   await refuse(await form('/token', device, { DPoP: await proof() }), 400, 'authorization_pending');
@@ -502,7 +511,7 @@ try {
   await expectReceipts('replayed device code emits no receipt', 'device_code', []);
 
   const expiredPair = await form('/device_authorization', {
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     scope: profile,
   });
   assert.equal(expiredPair.status, 200);

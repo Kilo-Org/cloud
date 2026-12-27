@@ -34,6 +34,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
@@ -150,7 +151,7 @@ function auditEvent(): Record<string, unknown> {
       outcome: 'success',
       actor: { kind: 'user', id: 'oauth/e2e' },
       attributes: {
-        requestingService: 'kilo-cli',
+        requestingService: KILO_CLI_CLIENT_ID,
         tokenRef: randomUUID(),
         filler: randomUUID().repeat(4),
       },

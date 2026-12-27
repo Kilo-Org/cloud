@@ -22,11 +22,14 @@ import {
   BotKeyListSchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
+  KILO_CLI_CLIENT_ID,
   OAuthErrorSchema,
   PatListSchema,
   TokenResponseSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_ENDPOINTS,
+  UTS_PATS_MANAGE_SCOPE,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
@@ -73,7 +76,7 @@ async function cliGrant(scope: string, org: string | null) {
     const response = await fetch(new URL('token', base), {
       method: 'POST',
       headers: { DPoP: await key.proof() },
-      body: new URLSearchParams({ client_id: 'kilo-cli', ...form }),
+      body: new URLSearchParams({ client_id: KILO_CLI_CLIENT_ID, ...form }),
     });
     const body: unknown = await response.json();
     const tokens = TokenResponseSchema.safeParse(body).data;
@@ -94,7 +97,7 @@ async function cliGrant(scope: string, org: string | null) {
   const url = new URL('authorize', base);
   for (const [name, value] of Object.entries({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CALLBACK,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
@@ -128,13 +131,13 @@ async function cliGrant(scope: string, org: string | null) {
 }
 
 async function signIn(): Promise<{ pats: string; botKeys: string; grantId: string }> {
-  const grant = await cliGrant('uts:bot-keys.manage uts:pats.manage', null);
+  const grant = await cliGrant(`${UTS_BOT_KEYS_MANAGE_SCOPE} ${UTS_PATS_MANAGE_SCOPE}`, null);
   if (grant.authorizeError !== null) throw new Error(`authorize refused: ${grant.authorizeError}`);
   const byScope = new Map(
     (grant.exchanged.tokens?.issued_tokens ?? []).map(token => [token.scope, token.access_token])
   );
-  const pats = byScope.get('uts:pats.manage');
-  const botKeys = byScope.get('uts:bot-keys.manage');
+  const pats = byScope.get(UTS_PATS_MANAGE_SCOPE);
+  const botKeys = byScope.get(UTS_BOT_KEYS_MANAGE_SCOPE);
   if (pats === undefined || botKeys === undefined) throw new Error('missing account tokens');
   const grantId = claimsOf(pats).sid;
   log('sign-in (code + PKCE + DPoP)', { status: grant.exchanged.status, grantId });

@@ -17,6 +17,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_CLI_CLIENT_ID,
   UTS_ENDPOINTS,
   UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_KID_PREFIX,
@@ -88,11 +90,11 @@ async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: strin
   const authorize = new URL('authorize', base);
   for (const [name, value] of Object.entries({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CALLBACK,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
-    scope: 'kilo-api:profile.read',
+    scope: KILO_API_PROFILE_READ_SCOPE,
     state: 'feed-e2e',
     dpop_jkt: device.jkt,
   })) {
@@ -108,7 +110,7 @@ async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: strin
       grant_type: 'authorization_code',
       code,
       redirect_uri: CALLBACK,
-      client_id: 'kilo-cli',
+      client_id: KILO_CLI_CLIENT_ID,
       code_verifier: verifier,
     }),
   });
@@ -123,7 +125,7 @@ async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: strin
 async function revoke(refreshToken: string): Promise<number> {
   const response = await fetch(new URL('revoke', base), {
     method: 'POST',
-    body: new URLSearchParams({ token: refreshToken, client_id: 'kilo-cli' }),
+    body: new URLSearchParams({ token: refreshToken, client_id: KILO_CLI_CLIENT_ID }),
   });
   return response.status;
 }

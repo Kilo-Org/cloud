@@ -16,7 +16,13 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { request } from 'node:http';
-import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  TokenResponseSchema,
+  UTS_ENDPOINTS,
+  UTS_PATS_MANAGE_SCOPE,
+} from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { maintainRows } from '../src/audit/outbox';
@@ -175,11 +181,11 @@ async function main() {
   const challenge = sha256(verifier).toString('base64url');
   const code = await authorize({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CALLBACK,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    scope: 'kilo-api:profile.read uts:pats.manage',
+    scope: `${KILO_API_PROFILE_READ_SCOPE} ${UTS_PATS_MANAGE_SCOPE}`,
     state: 'e2e',
     dpop_jkt: device.jkt,
   });
@@ -190,7 +196,7 @@ async function main() {
       grant_type: 'authorization_code',
       code,
       redirect_uri: CALLBACK,
-      client_id: 'kilo-cli',
+      client_id: KILO_CLI_CLIENT_ID,
       code_verifier: verifier,
     },
     await device.proof('/token')
@@ -208,8 +214,8 @@ async function main() {
     {
       grant_type: 'refresh_token',
       refresh_token: grant,
-      client_id: 'kilo-cli',
-      scope: 'kilo-api:profile.read',
+      client_id: KILO_CLI_CLIENT_ID,
+      scope: KILO_API_PROFILE_READ_SCOPE,
     },
     await device.proof('/token')
   );
@@ -222,7 +228,7 @@ async function main() {
   const otherKey = await dpopKey({ issuer });
   const stolen = await post(
     '/token',
-    { grant_type: 'refresh_token', refresh_token: grant, client_id: 'kilo-cli' },
+    { grant_type: 'refresh_token', refresh_token: grant, client_id: KILO_CLI_CLIENT_ID },
     await otherKey.proof('/token')
   );
   log('refresh with another device key', { status: stolen.status, body: stolen.body });
@@ -232,8 +238,8 @@ async function main() {
   const refreshOnce = {
     grant_type: 'refresh_token',
     refresh_token: grant,
-    client_id: 'kilo-cli',
-    scope: 'kilo-api:profile.read',
+    client_id: KILO_CLI_CLIENT_ID,
+    scope: KILO_API_PROFILE_READ_SCOPE,
   };
   const firstUse = await post('/token', refreshOnce, once);
   const replayed = await post('/token', refreshOnce, once);
@@ -247,11 +253,11 @@ async function main() {
   // spent code revokes its grant.
   const retryCode = await authorize({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CALLBACK,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    scope: 'kilo-api:profile.read',
+    scope: KILO_API_PROFILE_READ_SCOPE,
     state: 'e2e-retry',
     dpop_jkt: device.jkt,
   });
@@ -260,7 +266,7 @@ async function main() {
     grant_type: 'authorization_code',
     code: retryCode,
     redirect_uri: CALLBACK,
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     code_verifier: verifier,
   };
   const unsigned = await post('/token', exchange, await device.proof('/token'), {
@@ -279,11 +285,11 @@ async function main() {
   // Issue a second clean grant on the same device key so shared-proof replay can be checked.
   const secondCode = await authorize({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CALLBACK,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    scope: 'kilo-api:profile.read',
+    scope: KILO_API_PROFILE_READ_SCOPE,
     state: 'e2e-second',
     dpop_jkt: device.jkt,
   });
@@ -316,7 +322,7 @@ async function main() {
   const reused = await post('/token', secondExchange, await device.proof('/token'));
   const afterCodeReuse = await post(
     '/token',
-    { grant_type: 'refresh_token', refresh_token: secondGrant, client_id: 'kilo-cli' },
+    { grant_type: 'refresh_token', refresh_token: secondGrant, client_id: KILO_CLI_CLIENT_ID },
     await device.proof('/token')
   );
   log('replayed first-party code', { status: reused.status, body: reused.body });
@@ -449,8 +455,8 @@ async function main() {
       {
         grant_type: 'refresh_token',
         refresh_token: grant,
-        client_id: 'kilo-cli',
-        scope: 'kilo-api:profile.read',
+        client_id: KILO_CLI_CLIENT_ID,
+        scope: KILO_API_PROFILE_READ_SCOPE,
       },
       proof
     );
@@ -473,13 +479,13 @@ async function main() {
       environment: 'development',
       tokenHash: sha256(grant),
       grantId,
-      clientId: 'kilo-cli',
+      clientId: KILO_CLI_CLIENT_ID,
       proof: {
         jkt: Buffer.from(device.jkt, 'base64url'),
         jti: randomUUID(),
         iat: Math.floor(Date.now() / 1000),
       },
-      scopes: ['kilo-api:profile.read'],
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
       resources: null,
     });
     if (refreshed.outcome !== 'issued')
@@ -503,16 +509,16 @@ async function main() {
     (
       await post(
         '/introspect',
-        { token: grant, client_id: 'kilo-cli' },
+        { token: grant, client_id: KILO_CLI_CLIENT_ID },
         await device.proof('/introspect')
       )
     ).body
   );
-  const revoked = await post('/revoke', { token: grant, client_id: 'kilo-cli' });
+  const revoked = await post('/revoke', { token: grant, client_id: KILO_CLI_CLIENT_ID });
   log('revoke (RFC 7009)', { status: revoked.status });
   const afterRevoke = await post(
     '/token',
-    { grant_type: 'refresh_token', refresh_token: grant, client_id: 'kilo-cli' },
+    { grant_type: 'refresh_token', refresh_token: grant, client_id: KILO_CLI_CLIENT_ID },
     await device.proof('/token')
   );
   log('refresh after revoke', { status: afterRevoke.status, body: afterRevoke.body });
@@ -521,7 +527,7 @@ async function main() {
     (
       await post(
         '/introspect',
-        { token: grant, client_id: 'kilo-cli' },
+        { token: grant, client_id: KILO_CLI_CLIENT_ID },
         await device.proof('/introspect')
       )
     ).body

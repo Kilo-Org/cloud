@@ -4,13 +4,20 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeJwt, generateKeyPair, SignJWT } from 'jose';
 import { z } from 'zod';
+import {
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  UTS_ACCOUNT_AUDIENCE,
+  UTS_ACCOUNT_CHECK_PATH,
+  UTS_ACCOUNT_CHECK_SCOPE,
+} from '@kilocode/uts-contracts';
 import { authDir, stsOrigin, utsOrigin } from '../../../dev/local/auth/paths';
 import { DEV_ACCOUNT_ID, DEV_SIGN_PATH } from '../src/dev-paths';
 import { dpopKey } from './dpop';
 
 const account = { id: DEV_ACCOUNT_ID, email: 'local-developer@example.test' };
 const eventService = 'http://localhost:8809';
-const scope = 'event-service:events.subscribe';
+const scope = EVENT_SERVICE_SUBSCRIBE_SCOPE;
 const localKey = (name: string) =>
   z
     .string()
@@ -43,7 +50,7 @@ assert(
 console.log('local STS bundle: 200, only Web workload grant');
 
 const mint = await post(`${stsOrigin}/v1/token`, web, {
-  tokens: [{ audience: 'uts', scope: 'uts:accounts.read' }],
+  tokens: [{ audience: UTS_ACCOUNT_AUDIENCE, scope: UTS_ACCOUNT_CHECK_SCOPE }],
 });
 assert.equal(mint.status, 200);
 const serviceToken = z
@@ -51,14 +58,14 @@ const serviceToken = z
     tokens: z.array(z.object({ status: z.literal('issued'), token: z.string() })).length(1),
   })
   .parse(await mint.json()).tokens[0].token;
-const check = `${utsOrigin}/internal/accounts/check`;
+const check = `${utsOrigin}${UTS_ACCOUNT_CHECK_PATH}`;
 const input = { app_user_id: account.id };
 const allowed = await post(check, serviceToken, input);
 assert.equal(allowed.status, 200);
 assert.deepEqual(await allowed.json(), { exists: true });
 console.log('STS accounts.read → UTS local replica: 200, account exists');
 
-const denied = await post(check, 'uts-dev-sts:web:uts:accounts.read', input);
+const denied = await post(check, `uts-dev-sts:web:${UTS_ACCOUNT_CHECK_SCOPE}`, input);
 assert.equal(denied.status, 401);
 console.log('former development STS stand-in: 401');
 
@@ -76,7 +83,7 @@ const callback = 'http://127.0.0.1:4100/callback';
 const authorize = new URL('/authorize', utsOrigin);
 authorize.search = new URLSearchParams({
   response_type: 'code',
-  client_id: 'kilo-cli',
+  client_id: KILO_CLI_CLIENT_ID,
   redirect_uri: callback,
   scope,
   state: randomUUID(),
@@ -104,7 +111,7 @@ const exchanged = await fetch(`${utsOrigin}/token`, {
   body: new URLSearchParams({
     grant_type: 'authorization_code',
     code,
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: callback,
     code_verifier: verifier,
   }),

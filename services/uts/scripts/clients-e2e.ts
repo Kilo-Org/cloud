@@ -21,11 +21,16 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { type Server, createServer } from 'node:http';
 import {
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_READ_SCOPE,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
+  UTS_TOKEN_EXCHANGE_ACTOR,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
 } from '@kilocode/uts-contracts';
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
@@ -95,7 +100,7 @@ async function fakeSts() {
   const sign = async (workload: string, scope: string) => {
     const now = Math.floor(Date.now() / 1000);
     return await new SignJWT({
-      aud: 'uts',
+      aud: UTS_ACCOUNT_AUDIENCE,
       sub: `service:${workload}`,
       client_id: workload,
       req: workload,
@@ -175,7 +180,7 @@ async function devSubject(grantId: string, secondsLeft: number): Promise<string>
       claims: {
         iss: issuer,
         exp: now + secondsLeft,
-        aud: 'kilo-mcp',
+        aud: KILO_MCP_AUDIENCE,
         sub: ACCOUNT,
         client_id: CLIENT_ID,
         iat: now,
@@ -305,7 +310,7 @@ async function main() {
     });
 
     // 3. The broker exchange.
-    const callerToken = await sts.sign('kilo-mcp', 'uts:token-exchange');
+    const callerToken = await sts.sign(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE);
     const success = await measured('success, third-party subject', () =>
       exchange(callerToken, issued.access_token)
     );
@@ -314,7 +319,7 @@ async function main() {
     const delegated = decodeJwt(exchanged.access_token);
     check(exchanged.expires_in === 300, 'a 300-second token');
     check(
-      JSON.stringify(delegated.act) === JSON.stringify({ sub: 'kilo-mcp' }),
+      JSON.stringify(delegated.act) === JSON.stringify({ sub: UTS_TOKEN_EXCHANGE_ACTOR }),
       'act names kilo-mcp'
     );
     log('3 exchange', {
@@ -334,11 +339,11 @@ async function main() {
 
     // 4. Refusals before the store.
     const otherWorkload = await measured('bad caller (another workload)', async () =>
-      exchange(await sts.sign('web', 'uts:token-exchange'), issued.access_token)
+      exchange(await sts.sign('web', UTS_TOKEN_EXCHANGE_STS_SCOPE), issued.access_token)
     );
     log('4 another workload', { status: otherWorkload.status, body: otherWorkload.body });
     const undelegated = await measured('undelegated scope', () =>
-      exchange(callerToken, issued.access_token, { scope: 'kilo-api:profile.read' })
+      exchange(callerToken, issued.access_token, { scope: KILO_API_PROFILE_READ_SCOPE })
     );
     log('4 undelegated scope', { status: undelegated.status, body: undelegated.body });
     check(undelegated.status === 400, 'undelegated scope refused');

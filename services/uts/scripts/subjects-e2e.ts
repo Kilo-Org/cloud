@@ -22,13 +22,17 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   CreatedPatSchema,
   FeedHeadPayloadSchema,
+  KILO_CLI_CLIENT_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  NOTIFICATIONS_BADGES_READ_SCOPE,
   RevocationListWireSchema,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_ENDPOINTS,
+  UTS_PATS_MANAGE_SCOPE,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   httpsFeedSources,
@@ -143,10 +147,10 @@ async function feedUntil(found: (list: RevocationListWire) => boolean, limitS = 
 }
 
 /** A first-party grant through the development sign-in: the CLI or the mobile app. */
-async function grant(client: 'kilo-cli' | 'kilo-mobile') {
+async function grant(client: typeof KILO_CLI_CLIENT_ID | typeof KILO_MOBILE_CLIENT_ID) {
   const key = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
-  const redirect = client === 'kilo-cli' ? CLI_CALLBACK : MOBILE_CALLBACK;
+  const redirect = client === KILO_CLI_CLIENT_ID ? CLI_CALLBACK : MOBILE_CALLBACK;
   const authorize = new URL('authorize', base);
   for (const [name, value] of Object.entries({
     response_type: 'code',
@@ -154,7 +158,7 @@ async function grant(client: 'kilo-cli' | 'kilo-mobile') {
     redirect_uri: redirect,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
-    scope: client === 'kilo-cli' ? 'uts:pats.manage' : 'notifications:badges.read',
+    scope: client === KILO_CLI_CLIENT_ID ? UTS_PATS_MANAGE_SCOPE : NOTIFICATIONS_BADGES_READ_SCOPE,
     state: 'subjects-e2e',
     dpop_jkt: key.jkt,
   })) {
@@ -200,7 +204,7 @@ async function grant(client: 'kilo-cli' | 'kilo-mobile') {
   } as const;
 }
 
-async function signedIn(client: 'kilo-cli' | 'kilo-mobile') {
+async function signedIn(client: typeof KILO_CLI_CLIENT_ID | typeof KILO_MOBILE_CLIENT_ID) {
   const result = await grant(client);
   if (result.authorizeError !== null)
     throw new Error(`authorize refused: ${result.authorizeError}`);
@@ -339,8 +343,8 @@ async function main() {
   );
 
   // --- Credentials of every kind ------------------------------------------------------------
-  let cli = await signedIn('kilo-cli');
-  const mobile = await signedIn('kilo-mobile');
+  let cli = await signedIn(KILO_CLI_CLIENT_ID);
+  const mobile = await signedIn(KILO_MOBILE_CLIENT_ID);
   const pat = await createPat(cli.accessToken);
   const livePatId = await lookupInferencePatId(admin, pat.token);
   log(
@@ -402,7 +406,7 @@ async function main() {
   );
 
   // end-browser-sessions: browser sessions only.
-  cli = await signedIn('kilo-cli');
+  cli = await signedIn(KILO_CLI_CLIENT_ID);
   const browser = (
     await admin.query<{ id: string }>(
       `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
@@ -436,7 +440,7 @@ async function main() {
   const blockedInFeed = await feedUntil(
     list => list.blocked_accounts.includes(ACCOUNT) && ACCOUNT in list.revoked_before
   );
-  const blockedAuthorize = await grant('kilo-cli');
+  const blockedAuthorize = await grant(KILO_CLI_CLIENT_ID);
   const keptPatRevoked = (await lookupInferencePatId(admin, keptPat.token)) === null;
   log(
     'access_block: grants and PAT refused, account listed blocked',
@@ -460,7 +464,7 @@ async function main() {
   const firstUnblock = unblock[0];
   const unblockedInFeed = await feedUntil(list => !list.blocked_accounts.includes(ACCOUNT));
   const oldGrantAfterUnblock = await cli.refresh();
-  cli = await signedIn('kilo-cli');
+  cli = await signedIn(KILO_CLI_CLIENT_ID);
   log(
     'unblock: retry_later, then applied; nothing restored',
     {

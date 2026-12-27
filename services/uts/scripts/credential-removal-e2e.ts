@@ -8,6 +8,8 @@ import {
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
+  UTS_SUBJECT_OPERATIONS,
+  UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { DEV_AUTHORITY_FIXTURE_PATH, DEV_FEED_STOP_PATH } from '../src/dev-paths';
@@ -212,7 +214,7 @@ try {
     1
   );
   const deleted = await postRevocation(
-    '/internal/subjects/revoke',
+    `${UTS_SUBJECT_OPERATIONS_PATH_PREFIX}revoke`,
     {
       operation_id: randomUUID(),
       subject,
@@ -220,7 +222,7 @@ try {
       source_version: 8,
       reason: 'account_deleted',
     },
-    'uts:subjects.revoke'
+    UTS_SUBJECT_OPERATIONS.revoke.scope
   );
   assert.equal(deleted.status, 200);
   await expectImport(

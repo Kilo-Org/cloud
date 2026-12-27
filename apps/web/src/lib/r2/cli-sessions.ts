@@ -179,12 +179,20 @@ function isMissingObjectError(error: unknown): boolean {
     Code?: string;
     $metadata?: { httpStatusCode?: number };
   };
-  return (
-    isMissingDeleteError(name) ||
-    isMissingDeleteError(code) ||
-    isMissingDeleteError(Code) ||
-    $metadata?.httpStatusCode === 404
+
+  if (isMissingDeleteError(name) || isMissingDeleteError(code) || isMissingDeleteError(Code)) {
+    return true;
+  }
+
+  if ($metadata?.httpStatusCode !== 404) return false;
+
+  // Some S3-compatible responses report a bare 404 for missing objects. Only
+  // treat that as missing when the error carries no specific identity, so
+  // non-object 404s such as NoSuchBucket still surface as failures.
+  const identities = [name, code, Code].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0
   );
+  return identities.every(identity => identity === 'Error');
 }
 
 export async function deleteBlobsBatch(keys: string[], options?: { signal?: AbortSignal }) {

@@ -562,6 +562,23 @@ describe('cli-sessions', () => {
       });
     });
 
+    test('propagates non-missing 404 errors such as NoSuchBucket', async () => {
+      const noSuchBucket = Object.assign(new Error('bucket missing'), {
+        name: 'NoSuchBucket',
+        Code: 'NoSuchBucket',
+        $metadata: { httpStatusCode: 404 },
+      });
+      mockSend.mockRejectedValueOnce(noSuchBucket);
+
+      await expect(
+        copyBlobs('source-session', 'sessions', 'dest-session', 'sessions', [
+          'api_conversation_history',
+        ])
+      ).rejects.toBe(noSuchBucket);
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+    });
+
     test('filters out null values from blobsToCopy', async () => {
       mockSend.mockResolvedValueOnce({}).mockResolvedValueOnce({});
 

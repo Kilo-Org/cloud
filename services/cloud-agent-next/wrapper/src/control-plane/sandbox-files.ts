@@ -565,12 +565,13 @@ export function unlinkPinnedEntryAt(
 /**
  * Opens a child for writing relative to a pinned parent without following a
  * linked leaf. A missing entry is created atomically, and an entry that appears
- * concurrently is re-opened once so the caller can verify its type.
+ * concurrently is re-opened once so the caller can verify its type. A created
+ * file is tightened with `fchmod` to `mode` before the descriptor is returned.
  */
 export function openPinnedWriteFileAt(
   parentFd: number,
   name: string,
-  mode = 0o666
+  mode = 0o644
 ): PinnedWriteOpenResult {
   if (!isValidPinnedChildName(name)) return { ok: false, code: 'EINVAL' };
   const libc = loadLibc();
@@ -592,6 +593,19 @@ export function openPinnedWriteFileAt(
     }
   }
   if (fd < 0) return { ok: false, code: errnoCode(libc.errno()) };
+  if (created) {
+    try {
+      fs.fchmodSync(fd, mode);
+    } catch (error) {
+      closePinnedDescriptor(fd);
+      libc.unlinkat(parentFd, cstring(name), 0);
+      const code =
+        error instanceof Error && 'code' in error && typeof error.code === 'string'
+          ? error.code
+          : null;
+      return { ok: false, code };
+    }
+  }
   return { ok: true, fd, created };
 }
 

@@ -4642,6 +4642,52 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     }
   });
 
+  it('reports operational errors creating missing fallback directories as write failures', async () => {
+    mockFetchOk(makeSnapshot([{ file: 'nested/new.txt', after: 'created\n', status: 'added' }]));
+    const libc = loadLibc();
+    expect(libc).not.toBeNull();
+    if (libc === null) return;
+    const realOpenat = libc.openat.bind(libc);
+    const realErrno = libc.errno.bind(libc);
+    let nestedOpens = 0;
+    let forcedErrno: number | null = null;
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        if (name.toString('utf8').replace(/\0+$/, '') === 'nested') {
+          nestedOpens += 1;
+          if (nestedOpens === 2) {
+            forcedErrno = 5;
+            return -1;
+          }
+        }
+        return realOpenat(dirfd, name, flags, mode);
+      }
+    );
+    const errnoSpy = spyOn(libc, 'errno').mockImplementation(() => {
+      if (forcedErrno !== null) {
+        const value = forcedErrno;
+        forcedErrno = null;
+        return value;
+      }
+      return realErrno();
+    });
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.diffs).toEqual({
+        applied: 0,
+        skipped: 1,
+        total: 1,
+        skippedDiffs: [{ file: 'nested/new.txt', reason: 'write_failed' }],
+      });
+      expect(fs.existsSync(path.join(workspace, 'nested', 'new.txt'))).toBe(false);
+    } finally {
+      openatSpy.mockRestore();
+      errnoSpy.mockRestore();
+    }
+  });
+
   it('skips fallback writes and deletions when pinned directory calls are unavailable', async () => {
     fs.writeFileSync(path.join(workspace, 'gone.txt'), 'keep\n');
     mockFetchOk(

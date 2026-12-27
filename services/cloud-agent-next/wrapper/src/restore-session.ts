@@ -1896,19 +1896,21 @@ function pinWorkspaceParent(
     let opened = openPinnedDirectoryAtResult(current, segment);
     let created = false;
     if (!opened.ok) {
-      if (opened.code === null) return fail('unavailable');
-      if (opened.code !== 'ENOENT') return fail('outside_workspace');
-      if (!options.createMissingDirectories) return fail('missing');
-      const made = createPinnedDirectoryAt(current, segment, 0o777);
-      if (!made.ok) {
-        if (made.code === null) return fail('unavailable');
-        if (made.code !== 'EEXIST') return fail('unavailable');
-      } else {
-        created = true;
+      if (opened.code === 'ENOENT') {
+        if (!options.createMissingDirectories) return fail('missing');
+        const made = createPinnedDirectoryAt(current, segment, 0o777);
+        if (!made.ok) {
+          if (made.code === null) return fail('unavailable');
+          if (made.code !== 'EEXIST') return fail('unavailable');
+        } else {
+          created = true;
+        }
+        opened = openPinnedDirectoryAtResult(current, segment);
       }
-      opened = openPinnedDirectoryAtResult(current, segment);
       if (!opened.ok) {
-        return fail(opened.code === null ? 'unavailable' : 'outside_workspace');
+        return fail(
+          opened.code === 'ELOOP' || opened.code === 'ENOTDIR' ? 'outside_workspace' : 'unavailable'
+        );
       }
     }
     if (created && options.owner !== undefined) {
@@ -2171,7 +2173,7 @@ function applyDiffFallback(
     return { applied: false, reason: 'write_failed' };
   }
   try {
-    const opened = openPinnedWriteFileAt(pin.parentFd, pin.leaf, 0o666);
+    const opened = openPinnedWriteFileAt(pin.parentFd, pin.leaf, 0o644);
     if (!opened.ok) {
       if (opened.code === 'ELOOP') return { applied: false, reason: 'outside_workspace' };
       return { applied: false, reason: 'write_failed' };
@@ -2182,7 +2184,6 @@ function applyDiffFallback(
       const stat = fs.fstatSync(fd);
       if (!stat.isFile()) return { applied: false, reason: 'write_failed' };
       if (opened.created) {
-        fs.fchmodSync(fd, 0o644);
         if (owner !== undefined) fs.fchownSync(fd, owner.uid, owner.gid);
       } else {
         fs.ftruncateSync(fd, 0);

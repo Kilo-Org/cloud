@@ -17,8 +17,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  FEED_HEAD_TYPE,
-  FeedHeadPayloadSchema,
   RevocationListWireSchema,
   UTS_ENDPOINTS,
   UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
@@ -27,15 +25,14 @@ import {
   UtsJwksSchema,
   decodeBase64Url,
   httpsFeedSources,
-  type RevocationListWire,
 } from '@kilocode/uts-contracts';
-import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { DEV_ACCOUNT_ID, DEV_FEED_STOP_PATH } from '../src/dev-paths';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
+import { openFeed, type OpenedFeed } from './feed-verify';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const feedUrl = z.url().parse(process.env.UTS_E2E_FEED_URL);
@@ -60,38 +57,17 @@ function log(step: string, detail: unknown, ok = true) {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${step.padEnd(44)} ${JSON.stringify(detail)}`);
 }
 
-type Opened = { kid: string; iat: number; list: RevocationListWire };
-
-/** Verifies a head under the feed key of the published key set, then its list by hash. */
-async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>): Promise<Opened> {
-  const header = z
-    .object({
-      alg: z.enum(['ML-DSA-87', 'EdDSA']),
-      typ: z.literal(FEED_HEAD_TYPE),
-      kid: z.string(),
-    })
-    .parse(decodeProtectedHeader(head));
-  if (!header.kid.startsWith(UTS_FEED_KID_PREFIX)) throw new Error(`not a feed kid ${header.kid}`);
-  const jwks = UtsJwksSchema.parse(
-    await (await fetch(new URL('.well-known/jwks.json', feedUrl))).json()
-  );
-  const jwk = jwks.keys.find(key => key.kid === header.kid);
-  if (jwk === undefined) throw new Error(`kid ${header.kid} is not in the key set`);
-  const { payload } = await compactVerify(head, await importJWK(jwk, jwk.alg));
-  const claims = FeedHeadPayloadSchema.parse(JSON.parse(new TextDecoder().decode(payload)));
-  const bytes = await listOf(claims.list_hash);
-  const hash = createHash('sha256').update(bytes).digest('base64url');
-  if (hash !== claims.list_hash) throw new Error('list does not match the head hash');
-  const list = RevocationListWireSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
-  return { kid: header.kid, iat: claims.iat, list };
-}
-
 const signal = () => AbortSignal.timeout(5000);
 const readFeed = async () =>
-  await open(await sources.feed.head(signal()), hash => sources.feed.list(hash, signal()));
+  await openFeed(await sources.feed.head(signal()), feedUrl, hash =>
+    sources.feed.list(hash, signal())
+  );
 
 /** Polls the feed until `found` holds; answers the seconds it took, or null after `limitS`. */
-async function until(found: (opened: Opened) => boolean, limitS: number): Promise<number | null> {
+async function until(
+  found: (opened: OpenedFeed) => boolean,
+  limitS: number
+): Promise<number | null> {
   const started = Date.now();
   while (Date.now() - started < limitS * 1000) {
     try {
@@ -242,7 +218,7 @@ async function main() {
 
   const reader = await fetch(new URL('head', readerUrl));
   const readerHead = await reader.text();
-  const viaBinding = await open(readerHead, async hash => {
+  const viaBinding = await openFeed(readerHead, feedUrl, async hash => {
     const response = await fetch(new URL(`list/${hash}`, readerUrl));
     return new Uint8Array(await response.arrayBuffer());
   });

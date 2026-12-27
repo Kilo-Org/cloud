@@ -62,6 +62,33 @@ function log(step: string, detail: unknown, ok = true) {
 
 type Opened = { kid: string; iat: number; list: RevocationListWire };
 
+type PublishedJwks = ReturnType<typeof UtsJwksSchema.parse>;
+type FeedKey = Awaited<ReturnType<typeof importJWK>>;
+let cachedJwks: PublishedJwks | undefined;
+const cachedKeys = new Map<string, FeedKey>();
+
+async function fetchJwks(): Promise<PublishedJwks> {
+  cachedJwks = UtsJwksSchema.parse(
+    await (await fetch(new URL('.well-known/jwks.json', feedUrl))).json()
+  );
+  return cachedJwks;
+}
+
+async function feedKey(kid: string): Promise<FeedKey> {
+  const cached = cachedKeys.get(kid);
+  if (cached !== undefined) return cached;
+  const jwks = cachedJwks ?? (await fetchJwks());
+  let jwk = jwks.keys.find(key => key.kid === kid);
+  if (jwk === undefined) {
+    const refreshed = await fetchJwks();
+    jwk = refreshed.keys.find(key => key.kid === kid);
+    if (jwk === undefined) throw new Error(`kid ${kid} is not in the key set`);
+  }
+  const imported = await importJWK(jwk, jwk.alg);
+  cachedKeys.set(kid, imported);
+  return imported;
+}
+
 /** Verifies a head under the feed key of the published key set, then its list by hash. */
 async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>): Promise<Opened> {
   const header = z
@@ -72,12 +99,7 @@ async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>)
     })
     .parse(decodeProtectedHeader(head));
   if (!header.kid.startsWith(UTS_FEED_KID_PREFIX)) throw new Error(`not a feed kid ${header.kid}`);
-  const jwks = UtsJwksSchema.parse(
-    await (await fetch(new URL('.well-known/jwks.json', feedUrl))).json()
-  );
-  const jwk = jwks.keys.find(key => key.kid === header.kid);
-  if (jwk === undefined) throw new Error(`kid ${header.kid} is not in the key set`);
-  const { payload } = await compactVerify(head, await importJWK(jwk, jwk.alg));
+  const { payload } = await compactVerify(head, await feedKey(header.kid));
   const claims = FeedHeadPayloadSchema.parse(JSON.parse(new TextDecoder().decode(payload)));
   const bytes = await listOf(claims.list_hash);
   const hash = createHash('sha256').update(bytes).digest('base64url');

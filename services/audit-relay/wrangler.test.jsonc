@@ -2,9 +2,10 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   // Test-only config for @cloudflare/vitest-plugin. It has no STS service binding, so the
   // Worker reads its two secrets from AUDIT_RELAY_LOCAL_SECRETS, the same seam `wrangler dev
-  // --env local` uses.
+  // --env local` uses. Runtime compatibility and Durable Object topology mirror production
+  // wrangler.jsonc; test/wrangler-config.test.ts guards that parity.
   "name": "audit-relay-test",
-  "main": "src/index.ts",
+  "main": "./src/index.ts",
   "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "vars": {

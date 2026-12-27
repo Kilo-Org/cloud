@@ -1,0 +1,61 @@
+{
+  "numFailedTestSuites": 1,
+  "numFailedTests": 1,
+  "numPassedTestSuites": 0,
+  "numPassedTests": 0,
+  "numPendingTestSuites": 0,
+  "numPendingTests": 0,
+  "numRuntimeErrorTestSuites": 0,
+  "numTodoTests": 0,
+  "numTotalTestSuites": 1,
+  "numTotalTests": 1,
+  "openHandles": [],
+  "snapshot": {
+    "added": 0,
+    "didUpdate": false,
+    "failure": false,
+    "filesAdded": 0,
+    "filesRemoved": 0,
+    "filesRemovedList": [],
+    "filesUnmatched": 0,
+    "filesUpdated": 0,
+    "matched": 0,
+    "total": 0,
+    "unchecked": 0,
+    "uncheckedKeysByFile": [],
+    "unmatched": 0,
+    "updated": 0
+  },
+  "startTime": 1798386822205,
+  "success": false,
+  "testResults": [
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "duration": 1,
+          "failing": false,
+          "failureDetails": [{}],
+          "failureMessages": [
+            "Error: beforeAll flaky\n    at Object.<anonymous> (/repo/apps/web/beforeall-recovery.test.js:7:9)\n    at Promise.finally.completed (/repo/node_modules/.pnpm/jest-circus@30.3.0/node_modules/jest-circus/build/jestAdapterInit.js:1557:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/repo/node_modules/.pnpm/jest-circus@30.3.0/node_modules/jest-circus/build/jestAdapterInit.js:1497:10)\n    at _callCircusHook (/repo/node_modules/.pnpm/jest-circus@30.3.0/node_modules/jest-circus/build/jestAdapterInit.js:976:40)\n    at processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at _runTestsForDescribeBlock (/repo/node_modules/.pnpm/jest-circus@30.3.0/node_modules/jest-circus/build/jestAdapterInit.js:800:7)\n    at run (/repo/node_modules/.pnpm/jest-circus@30.3.0/node_modules/jest-circus/build/jestAdapterInit.js:761:3)\n    at runAndTransformResultsToJestFormat (/repo/node_modules/.pnpm/jest-circus@30.3.0/node_modules/jest-circus/build/jestAdapterInit.js:1918:21)\n    at jestAdapter (/repo/node_modules/.pnpm/jest-circus@30.3.0/node_modules/jest-circus/build/runner.js:101:19)\n    at runTestInternal (/repo/node_modules/.pnpm/jest-runner@30.3.0/node_modules/jest-runner/bui"
+          ],
+          "fullName": "passes",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 0,
+          "retryReasons": [],
+          "startAt": 1798386822361,
+          "status": "failed",
+          "title": "passes"
+        }
+      ],
+      "endTime": 1798386822378,
+      "message": "  ● passes\n\n    beforeAll flaky\n\n       5 |   if (fs.existsSync(marker)) return;\n       6 |   fs.writeFileSync(marker, 'ran');\n    >  7 |   throw new Error('beforeAll flaky');\n         |         ^\n       8 | });\n       9 | test('passes', () => { expect(1).toBe(1); });\n      10 |\n\n      at Object.<anonymous> (beforeall-recovery.test.js:7:9)\n",
+      "name": "/repo/apps/web/beforeall-recovery.test.js",
+      "startTime": 1798386822254,
+      "status": "failed",
+      "summary": ""
+    }
+  ],
+  "wasInterrupted": false
+}

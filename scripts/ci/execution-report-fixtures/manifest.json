@@ -15,6 +15,22 @@
     "vitest-mixed-skip.json",
     "vitest-all-skipped.json",
     "vitest-todo.json",
-    "vitest-load-failure.json"
+    "vitest-load-failure.json",
+    "jest-afterall-failure.json",
+    "jest-afterall-retry-failed.json",
+    "jest-afterall-recovery-attempt1.json",
+    "jest-afterall-recovery-attempt2.json",
+    "jest-beforeall-failure.json",
+    "jest-beforeall-retry-failed.json",
+    "jest-beforeall-recovery-attempt1.json",
+    "jest-beforeall-recovery-attempt2.json",
+    "vitest-afterall-failure.json",
+    "vitest-afterall-retry-failed.json",
+    "vitest-afterall-recovery-attempt1.json",
+    "vitest-afterall-recovery-attempt2.json",
+    "vitest-beforeall-failure.json",
+    "vitest-beforeall-retry-failed.json",
+    "vitest-beforeall-recovery-attempt1.json",
+    "vitest-beforeall-recovery-attempt2.json"
   ]
 }

@@ -1,5 +1,6 @@
 import { spawnSync as spawnSyncProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createWriteStream, writeSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export const EXECUTION_RECORD_SCHEMA = 'ci-execution-record-v1';
@@ -134,6 +135,36 @@ function normalizeFingerprintText(value, bases) {
   return clamp(text, MAX_FINGERPRINT_INPUT_CHARS);
 }
 
+function suiteFailureText(entry) {
+  const parts = [];
+  for (const field of ['failureMessage', 'message']) {
+    const value = entry[field];
+    if (typeof value === 'string' && value.trim().length > 0) parts.push(value);
+  }
+  if (entry.testExecError !== undefined && entry.testExecError !== null) {
+    if (typeof entry.testExecError === 'string') {
+      parts.push(entry.testExecError);
+    } else if (typeof entry.testExecError === 'object') {
+      for (const field of ['message', 'stack', 'name', 'code']) {
+        const value = entry.testExecError[field];
+        if (typeof value === 'string' && value.trim().length > 0) parts.push(value);
+      }
+    }
+  }
+  if (Array.isArray(entry.errors)) {
+    for (const error of entry.errors) {
+      if (typeof error === 'string' && error.trim().length > 0) parts.push(error);
+      else if (error !== null && typeof error === 'object') {
+        for (const field of ['message', 'stack', 'name', 'code']) {
+          const value = error[field];
+          if (typeof value === 'string' && value.trim().length > 0) parts.push(value);
+        }
+      }
+    }
+  }
+  return parts.join('\n');
+}
+
 export function failureFingerprintFor({
   file,
   assertions = [],
@@ -171,8 +202,9 @@ export function failureFingerprintFor({
 }
 
 function validDurationMs(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
-  return Math.round(value);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : null;
 }
 
 function assertionsOf(entry) {
@@ -195,9 +227,19 @@ function entryDurationMs(entry, assertions) {
   if (typeof entry.startTime === 'number' && typeof entry.endTime === 'number') {
     if (!Number.isFinite(entry.startTime) || !Number.isFinite(entry.endTime)) return null;
     const delta = entry.endTime - entry.startTime;
-    return delta >= 0 ? Math.round(delta) : null;
+    return delta > 0 ? validDurationMs(delta) : null;
   }
   return null;
+}
+
+function hasSuiteLevelFailure(entry) {
+  if (typeof entry.failureMessage === 'string' && entry.failureMessage.trim().length > 0) {
+    return true;
+  }
+  if (entry.testExecError !== undefined && entry.testExecError !== null) return true;
+  if (entry.state === 'fail') return true;
+  if (Array.isArray(entry.errors) && entry.errors.length > 0) return true;
+  return false;
 }
 
 export function executionStatusOfEntry(entry) {
@@ -205,15 +247,11 @@ export function executionStatusOfEntry(entry) {
   const statuses = assertions
     .map(assertion => assertion.status)
     .filter(status => typeof status === 'string');
-  if (statuses.includes('failed')) return 'failed';
-  if (statuses.includes('passed')) return 'passed';
-  if (statuses.length > 0) {
-    if (statuses.every(status => SKIPPED_STATUSES.has(status))) return 'skipped';
-    return 'incomplete';
+  if (entry.status === 'failed' || statuses.includes('failed') || hasSuiteLevelFailure(entry)) {
+    return 'failed';
   }
-  if (entry.status === 'failed') return 'failed';
-  if (entry.status === 'passed' || entry.status === 'focused') return 'passed';
-  if (SKIPPED_STATUSES.has(entry.status)) return 'skipped';
+  if (!hasExecutedAssertion(assertions)) return 'skipped';
+  if (statuses.includes('passed')) return 'passed';
   return 'incomplete';
 }
 
@@ -223,13 +261,33 @@ export function resolveExecutionTree(repoRoot, spawnSyncImpl = spawnSyncProcess)
     const result = spawnSyncImpl('git', ['-C', resolve(repoRoot), 'rev-parse', 'HEAD^{tree}'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5_000,
     });
-    if (!result || result.status !== 0 || typeof result.stdout !== 'string') return null;
+    if (
+      !result ||
+      result.error !== undefined ||
+      (result.signal !== null && result.signal !== undefined) ||
+      result.status !== 0 ||
+      typeof result.stdout !== 'string'
+    ) {
+      return null;
+    }
     const value = result.stdout.trim();
     return /^[0-9a-f]{40,64}$/.test(value) ? value : null;
   } catch {
     return null;
   }
+}
+
+export function createExecutionTreeResolver(spawnSyncImpl = spawnSyncProcess) {
+  const cache = new Map();
+  return repoRoot => {
+    const key = typeof repoRoot === 'string' ? resolve(repoRoot) : '';
+    if (cache.has(key)) return cache.get(key);
+    const tree = resolveExecutionTree(repoRoot, spawnSyncImpl);
+    cache.set(key, tree);
+    return tree;
+  };
 }
 
 const FAILURE_LINE_PATTERNS = [
@@ -390,7 +448,7 @@ export function normalizeExecutionReport({
   root,
   attempt,
   report,
-  exitCode = 0,
+  exitCode: _exitCode = 0,
   elapsedMs = null,
   context = {},
 }) {
@@ -484,7 +542,7 @@ export function normalizeExecutionReport({
         ? failureFingerprintFor({
             file,
             assertions,
-            message: typeof entry.message === 'string' ? entry.message : '',
+            message: suiteFailureText(entry),
             root,
             workspaceRoot,
           })
@@ -519,12 +577,6 @@ export function normalizeExecutionReport({
         profile: normalizeProfile(context?.profile, runner, resolvedVariant),
       }),
     ];
-  }
-  if (exitCode !== 0 && records.every(record => record.status === 'passed')) {
-    // A non-zero exit with an all-passing report is untrustworthy for telemetry.
-    for (const record of records) {
-      if (record.status === 'passed') record.status = 'incomplete';
-    }
   }
   return records;
 }
@@ -606,7 +658,26 @@ export function executionRecordsEnabled(env = process.env) {
 
 export function warnExecutionRecord(error) {
   const message = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`${EXECUTION_RECORD_MARKER} warning: ${message}\n`);
+  try {
+    writeSync(2, `${EXECUTION_RECORD_MARKER} warning: ${message}\n`);
+  } catch {
+    // A failed warning is dropped silently and never changes the exit status.
+  }
+}
+
+export function createExecutionRecordStream({ fd = 1, onError } = {}) {
+  const stream = createWriteStream('', { fd, autoClose: false });
+  let handled = false;
+  stream.on('error', error => {
+    if (handled) return;
+    handled = true;
+    try {
+      onError?.(error);
+    } catch {
+      // A recorder warning must never escape the recorder.
+    }
+  });
+  return stream;
 }
 
 export function attachRecordStreamErrorHandler(stream, onError) {
@@ -650,11 +721,13 @@ function batchHeaderFor(record) {
     tree: record.tree,
     runner: record.runner,
     project: record.project,
+    profile: record.profile,
   };
 }
 
-function batchRowFor(record) {
+function batchRowFor(record, command) {
   return {
+    command,
     file: record.file,
     variant: record.variant,
     attempt: record.attempt,
@@ -663,14 +736,14 @@ function batchRowFor(record) {
     commandDurationMs: record.commandDurationMs,
     failureFingerprint: record.failureFingerprint,
     recovery: record.recovery,
-    profile: record.profile,
   };
 }
 
 export function decodeExecutionRecordLines(text) {
   const records = [];
   const truncations = [];
-  let activeHeader = null;
+  const headers = new Map();
+  const rows = [];
   for (const line of String(text ?? '').split('\n')) {
     if (!line.startsWith(`${EXECUTION_RECORD_MARKER} `)) continue;
     let parsed;
@@ -681,16 +754,21 @@ export function decodeExecutionRecordLines(text) {
     }
     if (parsed === null || typeof parsed !== 'object') continue;
     if (parsed.schema === EXECUTION_RECORD_BATCH_SCHEMA) {
-      activeHeader = parsed;
+      if (typeof parsed.command === 'string') headers.set(parsed.command, parsed);
       continue;
     }
     if (parsed.schema === EXECUTION_RECORD_TRUNCATION_SCHEMA) {
       truncations.push(parsed);
       continue;
     }
-    if (activeHeader === null) continue;
-    const { schema: _headerSchema, ...identity } = activeHeader;
-    records.push({ schema: EXECUTION_RECORD_SCHEMA, ...identity, ...parsed });
+    if (typeof parsed.command === 'string') rows.push(parsed);
+  }
+  for (const row of rows) {
+    const header = headers.get(row.command);
+    if (header === undefined) continue;
+    const { schema: _headerSchema, command: _headerCommand, ...identity } = header;
+    const { command: _rowCommand, ...rowFields } = row;
+    records.push({ schema: EXECUTION_RECORD_SCHEMA, ...identity, ...rowFields });
   }
   return { records, truncations };
 }
@@ -702,6 +780,8 @@ export function createExecutionRecordEmitter({
   const limit = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : 0;
   const recordBudget = Math.max(0, limit - TRUNCATION_MARKER_RESERVED_BYTES);
   const seen = new Set();
+  const headers = new Map();
+  let nextCommandNumber = 1;
   let bytesUsed = 0;
   let emittedRecords = 0;
   let droppedRecords = 0;
@@ -718,18 +798,27 @@ export function createExecutionRecordEmitter({
             recordPriority(left.record) - recordPriority(right.record) || left.index - right.index
         );
       let emitted = 0;
-      let activeHeaderKey = null;
       let truncatedThisCall = false;
       for (const { record } of ordered) {
         const key = executionRecordKey(record);
         if (seen.has(key)) continue;
-        const header = batchHeaderFor(record);
-        const headerKey = JSON.stringify(header);
-        const headerLine =
-          headerKey === activeHeaderKey
-            ? ''
-            : `${EXECUTION_RECORD_MARKER} ${JSON.stringify(header)}\n`;
-        const rowLine = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(batchRowFor(record))}\n`;
+        const headerKey = JSON.stringify(batchHeaderFor(record));
+        let headerEntry = headers.get(headerKey);
+        if (headerEntry === undefined) {
+          headerEntry = {
+            command: `c${nextCommandNumber}`,
+            header: { ...batchHeaderFor(record), command: `c${nextCommandNumber}` },
+            emitted: false,
+          };
+          nextCommandNumber += 1;
+          headers.set(headerKey, headerEntry);
+        }
+        const headerLine = headerEntry.emitted
+          ? ''
+          : `${EXECUTION_RECORD_MARKER} ${JSON.stringify(headerEntry.header)}\n`;
+        const rowLine = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(
+          batchRowFor(record, headerEntry.command)
+        )}\n`;
         const needed = Buffer.byteLength(headerLine, 'utf8') + Buffer.byteLength(rowLine, 'utf8');
         if (bytesUsed + needed > recordBudget) {
           droppedRecords += 1;
@@ -739,7 +828,7 @@ export function createExecutionRecordEmitter({
         }
         if (headerLine.length > 0) stream.write(headerLine);
         stream.write(rowLine);
-        activeHeaderKey = headerKey;
+        headerEntry.emitted = true;
         seen.add(key);
         bytesUsed += needed;
         emittedRecords += 1;

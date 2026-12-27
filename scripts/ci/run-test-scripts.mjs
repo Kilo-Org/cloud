@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
-  attachRecordStreamErrorHandler,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
+  createExecutionRecordStream,
+  createExecutionTreeResolver,
   decodeScriptOutput,
   executionRecordsEnabled,
-  resolveExecutionTree,
   warnExecutionRecord,
 } from './execution-record.mjs';
 
@@ -58,6 +59,8 @@ const SUITES = [
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
 ];
 
+const executionTreeFor = createExecutionTreeResolver();
+
 function parseShard(argv) {
   let value;
   for (let index = 0; index < argv.length; index++) {
@@ -84,107 +87,129 @@ function parseShard(argv) {
   return { shard, total };
 }
 
-const shard = parseShard(process.argv.slice(2));
-const selected = shard
-  ? [...SUITES]
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .filter((_, index) => index % shard.total === shard.shard - 1)
-  : SUITES;
-if (shard && selected.length === 0 && SUITES.length > 0) {
-  process.stderr.write(`[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`);
-  process.exit(1);
-}
-
-const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
-let nextIndex = 0;
-const failures = [];
-const recordsEnabled = executionRecordsEnabled(process.env);
-let recordEmitter = null;
-let recordWarned = false;
-const recordShard = shard ? `${shard.shard}/${shard.total}` : null;
-const recordContext = {
-  repoRoot: process.env.GITHUB_WORKSPACE ?? process.cwd(),
-  project: 'scripts',
-  variant: 'named-command',
-  shard: recordShard,
-  tree: null,
-  profile: {
-    runtime: 'node-script',
-    configuration: 'named-command',
-    toolchain: 'node',
-    cache: 'unknown',
-    fixture: 'none',
-  },
-};
-if (recordsEnabled) {
-  recordContext.tree = resolveExecutionTree(recordContext.repoRoot);
-}
-const warnRecordOnce = error => {
-  if (!recordWarned) {
-    recordWarned = true;
-    warnExecutionRecord(error);
+export async function runTestScripts({
+  argv = process.argv.slice(2),
+  env = process.env,
+  stdout = process.stdout,
+  stderr = process.stderr,
+  suites = SUITES,
+} = {}) {
+  const shard = parseShard(argv);
+  const selected = shard
+    ? [...suites]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .filter((_, index) => index % shard.total === shard.shard - 1)
+    : suites;
+  if (shard && selected.length === 0 && suites.length > 0) {
+    stderr.write(`[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`);
+    return 1;
   }
-};
 
-function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
-  if (!recordsEnabled) return;
-  try {
-    if (recordEmitter === null) {
-      attachRecordStreamErrorHandler(process.stdout, warnRecordOnce);
-      recordEmitter = createExecutionRecordEmitter({ stream: process.stdout });
+  const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
+  let nextIndex = 0;
+  const failures = [];
+  const recordsEnabled = executionRecordsEnabled(env);
+  let recordEmitter = null;
+  let recordStream = null;
+  let recordWarned = false;
+  const recordShard = shard ? `${shard.shard}/${shard.total}` : null;
+  const recordContext = {
+    repoRoot: env.GITHUB_WORKSPACE ?? process.cwd(),
+    project: 'scripts',
+    variant: 'named-command',
+    shard: recordShard,
+    tree: null,
+    profile: {
+      runtime: 'node-script',
+      configuration: 'named-command',
+      toolchain: 'node',
+      cache: 'unknown',
+      fixture: 'none',
+    },
+  };
+  if (recordsEnabled) {
+    recordContext.tree = executionTreeFor(recordContext.repoRoot);
+  }
+  const warnRecordOnce = error => {
+    if (!recordWarned) {
+      recordWarned = true;
+      warnExecutionRecord(error);
     }
-    recordEmitter.emit([
-      buildScriptCommandRecord({
-        name,
-        exitCode: code,
-        signal,
-        elapsedMs,
-        output: ok ? '' : output,
-        context: recordContext,
-        env: process.env,
-      }),
-    ]);
-  } catch (error) {
-    warnRecordOnce(error);
-  }
-}
+  };
 
-function runOne([name, [cmd, ...args]]) {
-  return new Promise(resolve => {
-    const started = Date.now();
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const chunks = [];
-    child.stdout.on('data', chunk => chunks.push(chunk));
-    child.stderr.on('data', chunk => chunks.push(chunk));
-    child.on('close', (code, signal) => {
-      const elapsedMs = Date.now() - started;
-      const ok = code === 0 && signal === null;
-      const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
-      process.stdout.write(
-        `[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`
-      );
-      const output = decodeScriptOutput(chunks, ok);
-      emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
-      if (!ok) {
-        failures.push({ name, output });
+  function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
+    if (!recordsEnabled) return;
+    try {
+      if (recordEmitter === null) {
+        recordStream = createExecutionRecordStream({ fd: 1, onError: warnRecordOnce });
+        recordEmitter = createExecutionRecordEmitter({ stream: recordStream });
       }
-      resolve();
+      recordEmitter.emit([
+        buildScriptCommandRecord({
+          name,
+          exitCode: code,
+          signal,
+          elapsedMs,
+          output: ok ? '' : output,
+          context: recordContext,
+          env,
+        }),
+      ]);
+    } catch (error) {
+      warnRecordOnce(error);
+    }
+  }
+
+  function runOne([name, [cmd, ...args]]) {
+    return new Promise(resolve => {
+      const started = Date.now();
+      const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks = [];
+      child.stdout.on('data', chunk => chunks.push(chunk));
+      child.stderr.on('data', chunk => chunks.push(chunk));
+      child.on('close', (code, signal) => {
+        const elapsedMs = Date.now() - started;
+        const ok = code === 0 && signal === null;
+        const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
+        stdout.write(`[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`);
+        const output = decodeScriptOutput(chunks, ok);
+        emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
+        if (!ok) {
+          failures.push({ name, output });
+        }
+        resolve();
+      });
     });
-  });
+  }
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (nextIndex < selected.length) {
+        const idx = nextIndex++;
+        await runOne(selected[idx]);
+      }
+    })
+  );
+
+  if (failures.length > 0) {
+    for (const failure of failures) {
+      stderr.write(`\n--- FAILED: ${failure.name} ---\n${failure.output}\n`);
+    }
+    return 1;
+  }
+  return 0;
 }
 
-await Promise.all(
-  Array.from({ length: concurrency }, async () => {
-    while (nextIndex < selected.length) {
-      const idx = nextIndex++;
-      await runOne(selected[idx]);
-    }
-  })
-);
-
-if (failures.length > 0) {
-  for (const failure of failures) {
-    process.stderr.write(`\n--- FAILED: ${failure.name} ---\n${failure.output}\n`);
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
   }
-  process.exit(1);
+}
+
+if (isMainModule()) {
+  process.exitCode = await runTestScripts();
 }

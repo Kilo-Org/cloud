@@ -16,12 +16,13 @@ import { fileURLToPath } from 'node:url';
 import {
   attachRecordStreamErrorHandler,
   createExecutionRecordEmitter,
+  createExecutionRecordStream,
+  createExecutionTreeResolver,
   executionFileFor,
   executionRecordsEnabled,
   executionStatusOfEntry,
   normalizeExecutionReport,
   redactSensitiveText,
-  resolveExecutionTree,
   warnExecutionRecord,
 } from './execution-record.mjs';
 
@@ -375,6 +376,8 @@ function exitCodeOf(result) {
   return 1;
 }
 
+const executionTreeFor = createExecutionTreeResolver();
+
 function wrapperExecutionContext({ runner, cwd, env, project, attempt }) {
   const job = nonEmptyEnv(env, 'GITHUB_JOB', 'local');
   const shard = nonEmptyEnv(env, 'SHARD', '');
@@ -390,7 +393,7 @@ function wrapperExecutionContext({ runner, cwd, env, project, attempt }) {
     shard: shard.length > 0 ? shard : null,
     commandId: `${job}:${project}:${shard.length > 0 ? shard : '0'}:attempt${attempt}`,
     testedSha: nonEmptyEnv(env, 'GITHUB_SHA', 'local'),
-    tree: resolveExecutionTree(repoRoot),
+    tree: executionTreeFor(repoRoot),
     profile: {
       runtime: runner === 'jest' ? 'node-jest' : 'node-vitest',
       configuration: 'auto',
@@ -424,7 +427,8 @@ export async function runWithFlakeTelemetry({
   spawn = spawnSync,
   fetchImpl = globalThis.fetch,
   now = () => new Date(),
-  recordStream = process.stdout,
+  recordStream = null,
+  warn = warnExecutionRecord,
 }) {
   if (!SUPPORTED_RUNNERS.has(runner)) {
     throw new Error(`unsupported runner: ${runner}`);
@@ -444,10 +448,11 @@ export async function runWithFlakeTelemetry({
   }
   let recordEmitter = null;
   let recordWarned = false;
+  let activeRecordStream = recordStream;
   const warnRecordOnce = error => {
     if (!recordWarned) {
       recordWarned = true;
-      warnExecutionRecord(error);
+      warn(error);
     }
   };
   const emitRecordsSafely = build => {
@@ -455,8 +460,12 @@ export async function runWithFlakeTelemetry({
     try {
       const records = build();
       if (recordEmitter === null) {
-        attachRecordStreamErrorHandler(recordStream, warnRecordOnce);
-        recordEmitter = createExecutionRecordEmitter({ stream: recordStream });
+        if (activeRecordStream === null) {
+          activeRecordStream = createExecutionRecordStream({ fd: 1, onError: warnRecordOnce });
+        } else {
+          attachRecordStreamErrorHandler(activeRecordStream, warnRecordOnce);
+        }
+        recordEmitter = createExecutionRecordEmitter({ stream: activeRecordStream });
       }
       recordEmitter.emit(records);
     } catch (error) {
@@ -580,34 +589,40 @@ export async function runWithFlakeTelemetry({
     const rerunElapsedMs = Math.max(0, Math.round(Date.now() - startedAt));
     const attempt2DurationMs = rerunElapsedMs;
     const exit2 = exitCodeOf(result2);
-    const failedRelative = new Set(
-      failedFiles
-        .map(file => executionFileFor(file.name, runnerRoot, workspaceRoot))
-        .filter(rel => rel !== null)
-    );
     const relativeOf = name => executionFileFor(name, runnerRoot, workspaceRoot);
+    const failedRelative = new Set(
+      failedFiles.map(file => relativeOf(file.name)).filter(rel => rel !== null)
+    );
+    const attempt1Relative = new Set();
+    if (report !== null && Array.isArray(report.testResults)) {
+      for (const entry of report.testResults) {
+        if (entry === null || typeof entry !== 'object' || typeof entry.name !== 'string') continue;
+        const rel = relativeOf(entry.name);
+        if (rel !== null) attempt1Relative.add(rel);
+      }
+    }
     const recoveryByFileFromReport = retryReport => {
+      const retryEntries = new Map();
+      if (retryReport !== null && Array.isArray(retryReport.testResults)) {
+        for (const entry of retryReport.testResults) {
+          if (entry === null || typeof entry !== 'object' || typeof entry.name !== 'string') {
+            continue;
+          }
+          const rel = relativeOf(entry.name);
+          if (rel !== null && !retryEntries.has(rel)) retryEntries.set(rel, entry);
+        }
+      }
       const byFile = {};
       for (const file of failedFiles) {
-        let value = 'inconclusive';
-        if (retryReport !== null && Array.isArray(retryReport.testResults)) {
-          const match = retryReport.testResults.find(
-            entry =>
-              entry &&
-              typeof entry === 'object' &&
-              typeof entry.name === 'string' &&
-              (resolve(entry.name) === resolve(file.name) ||
-                relativeOf(entry.name) === relativeOf(file.name))
-          );
-          if (match) {
-            const status = executionStatusOfEntry(match);
-            if (status === 'failed') value = 'persistent';
-            else if (status === 'passed') value = 'recovered';
-          }
-        }
-        byFile[file.name] = value;
         const rel = relativeOf(file.name);
-        if (rel !== null) byFile[rel] = value;
+        const match = rel !== null ? retryEntries.get(rel) : undefined;
+        let value = 'inconclusive';
+        if (match !== undefined) {
+          const status = executionStatusOfEntry(match);
+          if (status === 'failed') value = 'persistent';
+          else if (status === 'passed') value = 'recovered';
+        }
+        byFile[rel ?? file.name] = value;
       }
       return byFile;
     };
@@ -621,22 +636,30 @@ export async function runWithFlakeTelemetry({
               exitCode,
               elapsedMs,
               recovery: { byFile },
-            }).filter(record => record.file !== null && failedRelative.has(record.file));
+            }).filter(
+              record =>
+                record.file !== null &&
+                (failedRelative.has(record.file) || !attempt1Relative.has(record.file))
+            );
       const present = new Set(records.map(record => record.file));
       const missing = failedFiles.filter(file => !present.has(relativeOf(file.name)));
       if (missing.length > 0) {
         const synthetic = {
           testResults: missing.map(file => ({ name: file.name, status: 'incomplete' })),
         };
-        records.push(
-          ...normalizeAttempt({
-            attempt: 2,
-            report: synthetic,
-            exitCode,
-            elapsedMs: records.length === 0 ? elapsedMs : null,
-            recovery: { byFile },
-          })
-        );
+        const syntheticRecords = normalizeAttempt({
+          attempt: 2,
+          report: synthetic,
+          exitCode,
+          elapsedMs: records.length === 0 ? elapsedMs : null,
+          recovery: { byFile },
+        });
+        for (const record of syntheticRecords) {
+          record.status = 'incomplete';
+          record.durationMs = null;
+          record.failureFingerprint = null;
+        }
+        records.push(...syntheticRecords);
       }
       if (records.length > 0 && records.every(record => record.commandDurationMs === null)) {
         records[0].commandDurationMs =

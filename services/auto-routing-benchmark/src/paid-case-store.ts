@@ -4483,7 +4483,7 @@ export function failCoverageLostPaidRequestStatements(
 }
 
 const PROGRESS_CASE_STATUSES = PaidBenchmarkCaseStatusSchema.options;
-type ProgressUsageRow = {
+export type PaidProgressUsageRow = {
   engine_identity: string;
   model: string;
   variant: string;
@@ -4495,7 +4495,7 @@ type ProgressUsageRow = {
   covered_microdollars: number;
 };
 
-type ProgressCaseRow = {
+export type PaidProgressCaseRow = {
   engine_identity: string;
   model: string;
   variant: string;
@@ -4503,6 +4503,43 @@ type ProgressCaseRow = {
   case_id: string;
   status: PaidBenchmarkRequestCaseRowStatus;
   covered_by_kilo: number;
+  reason: string | null;
+};
+
+export type PaidProgressPageSummary = {
+  counts: Record<PaidBenchmarkCaseStatus, number>;
+  usageByCase: ReadonlyMap<string, PaidProgressUsageRow>;
+  totals: {
+    billed: number;
+    billedMicrodollars: number;
+    covered: number;
+    coveredMicrodollars: number;
+  };
+  page: readonly PaidProgressCaseRow[];
+  nextCursor: string | null;
+};
+
+export type PaidProgressSnapshotBatch<TRequest> =
+  | { status: 'empty' }
+  | {
+      status: 'ready';
+      request: TRequest;
+      summary: PaidProgressPageSummary;
+      extraResults: readonly unknown[];
+    };
+
+export type PaidProgressCaseProjection = {
+  id: string;
+  model: string;
+  variant: string | null;
+  caseId: string;
+  repetition: number;
+  status: PaidBenchmarkRequestCaseRowStatus;
+  billedModelRequests: number;
+  kiloCoveredModelRequests: number;
+  kiloCoveredMicrodollars: number;
+  coveredByKilo: boolean;
+  chargedMicrodollars: number;
   reason: string | null;
 };
 
@@ -4637,37 +4674,55 @@ export function perCaseUsageCoverageSql(requestFilterSql: string): string {
   GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`;
 }
 
-/** The contract progress view plus the one-time display backfill queue state. */
-export type PaidBenchmarkProgressSnapshot = {
-  progress: PaidBenchmarkProgress;
-  /** Still waiting in migration 0046's one-time display backfill queue. */
-  displayBackfillQueued: boolean;
-};
-
-/**
- * The contract progress view: request totals, per-status counts and a page of case
- * rows. `reservedMicrodollars` is 0 under just-in-time billing; `chargedMicrodollars`
- * is the accepted usage the native writer billed.
- */
-export async function readPaidBenchmarkProgress(
-  db: D1Database,
-  input: {
-    requestId: string;
-    cursor?: string;
-    limit?: number;
-  }
-): Promise<PaidBenchmarkProgress> {
-  return (await readPaidBenchmarkProgressSnapshot(db, input)).progress;
+/** Project one staged case row with its merged usage into the shared case shape. */
+export function paidProgressCaseProjection(
+  row: PaidProgressCaseRow,
+  usageByCase: ReadonlyMap<string, PaidProgressUsageRow>
+): PaidProgressCaseProjection {
+  const caseId = paidCaseRunId({
+    engineIdentity: row.engine_identity,
+    model: row.model,
+    variant: row.variant,
+    rep: row.rep,
+    caseId: row.case_id,
+  });
+  const caseUsage = usageByCase.get(caseId);
+  return {
+    id: caseId,
+    model: row.model,
+    variant: row.variant === '' ? null : row.variant,
+    caseId: row.case_id,
+    repetition: row.rep,
+    status: row.status,
+    billedModelRequests: Number(caseUsage?.billed ?? 0),
+    kiloCoveredModelRequests: Number(caseUsage?.covered ?? 0),
+    kiloCoveredMicrodollars: Number(caseUsage?.covered_microdollars ?? 0),
+    // The quote's promise or a covered receipt this row actually shares. A case that
+    // only carries the staged default was never covered.
+    coveredByKilo: row.covered_by_kilo === 1 || Number(caseUsage?.covered ?? 0) > 0,
+    // This owner's own receipts for this case, never the Kilo amount: `charged` and
+    // `covered` are disjoint branches, so nothing is counted twice.
+    chargedMicrodollars: Number(caseUsage?.billed_microdollars ?? 0),
+    reason: wireCaseReason(row.reason),
+  };
 }
 
-export async function readPaidBenchmarkProgressSnapshot(
+/**
+ * Run the shared six-statement progress snapshot batch: the caller's request statement
+ * first, the shared counts/live case page/usage statements, then the caller's extra
+ * statements, all in one D1 transaction. Returns the decoded cursor guard result and the
+ * merged page summary without interpreting the caller's request row.
+ */
+export async function readPaidProgressSnapshotBatch<TRequest>(
   db: D1Database,
   input: {
     requestId: string;
     cursor?: string;
     limit?: number;
+    requestStatement: D1PreparedStatement;
+    extraStatements: readonly D1PreparedStatement[];
   }
-): Promise<PaidBenchmarkProgressSnapshot> {
+): Promise<PaidProgressSnapshotBatch<TRequest>> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   // A malformed cursor on a missing request must still answer `empty` (a 404), not a 500: the
   // decode error only means something once the request is known to exist.
@@ -4677,7 +4732,7 @@ export async function readPaidBenchmarkProgressSnapshot(
       cursor = decodeProgressCursor(input.cursor);
     } catch (error) {
       const exists = await readPaidBenchmarkRequest(db, input.requestId);
-      if (!exists) return { progress: { status: 'empty' }, displayBackfillQueued: false };
+      if (!exists) return { status: 'empty' };
       throw error;
     }
   }
@@ -4713,14 +4768,7 @@ export async function readPaidBenchmarkProgressSnapshot(
   const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
   const countsSql = requestCaseStatusCountsSql({ requestFilterSql: 'rc.request_id = ?1' });
   const batchResults = await db.batch([
-    db
-      .prepare(
-        `SELECT request.*,
-          EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
-            WHERE backfill.request_id = request.id) AS display_backfill_queued
-        FROM paid_benchmark_requests AS request WHERE request.id = ?`
-      )
-      .bind(input.requestId),
+    input.requestStatement,
     db.prepare(countsSql).bind(input.requestId),
     db
       .prepare(
@@ -4733,54 +4781,21 @@ export async function readPaidBenchmarkProgressSnapshot(
         ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )
       .bind(input.requestId, ...cursorBindings, limit + 1),
-    // Billed and pending are scoped to THIS request only: `usage.request_id` for a pool
-    // charge, and `model.pool_request_id` for an in-flight admitted call. A shared case
-    // therefore never bills B for A's call, and B's pending never counts A's outstanding
-    // admitted request.
-    // Covered receipts carry no paying pool request, so shared-case coverage is found
-    // by case key. The materialized pair skip-scan gates receipt seeks to this
-    // request's genuinely non-reused pairs, so unrelated covered receipts are never
-    // scanned and non-covered pairs do no work at all.
     db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),
-    // Admitted calls this request owns (`model.pool_request_id`), without a native
-    // receipt yet. `admitted` is only the small in-flight set, so
-    // IX_paid_model_requests_state bounds it. Kilo-covered calls are excluded because
-    // Kilo, not the owner, owes them.
-    db
-      .prepare(
-        `SELECT COUNT(*) AS owner_pending FROM paid_model_requests AS model
-        WHERE model.state = 'admitted' AND model.platform_covered = 0
-          AND model.pool_request_id = ?`
-      )
-      .bind(input.requestId),
-    // Paused models belong to the same snapshot as the request status above, so a
-    // request that pauses during this read never misses its affected models.
-    db
-      .prepare(
-        `SELECT DISTINCT model FROM paid_benchmark_request_cases
-        WHERE request_id = ? AND status = 'paused'
-        ORDER BY model`
-      )
-      .bind(input.requestId),
+    ...input.extraStatements,
   ]);
-  const request = batchResults[0]?.results[0] as
-    | (PaidBenchmarkRequestRow & { display_backfill_queued?: number | null })
-    | undefined;
-  if (!request) return { progress: { status: 'empty' }, displayBackfillQueued: false };
-  const displayBackfillQueued = Number(request.display_backfill_queued ?? 0) > 0;
+  const request = batchResults[0]?.results[0] as TRequest | undefined;
+  if (!request) return { status: 'empty' };
   const countRows = batchResults[1] as
     | { results: { status: PaidBenchmarkRequestCaseRowStatus; count: number }[] }
     | undefined;
-  const cases = batchResults[2] as { results: ProgressCaseRow[] } | undefined;
-  const usage = batchResults[3] as { results: ProgressUsageRow[] } | undefined;
-  const pending = batchResults[4] as { results: { owner_pending: number | null }[] } | undefined;
-  const pausedModels = batchResults[5] as { results: { model: string }[] } | undefined;
-  const usageRows = usage?.results ?? [];
-  const caseRows = cases?.results ?? [];
-  const pendingRows = pending?.results ?? [];
+  const caseRows =
+    (batchResults[2] as { results: PaidProgressCaseRow[] } | undefined)?.results ?? [];
+  const usageRows =
+    (batchResults[3] as { results: PaidProgressUsageRow[] } | undefined)?.results ?? [];
   // The aggregate is two indexed branches (own charges, shared Kilo coverage), so a case
   // can appear twice: merge by case, summing the disjoint counters.
-  const usageByCase = new Map<string, ProgressUsageRow>();
+  const usageByCase = new Map<string, PaidProgressUsageRow>();
   for (const row of usageRows) {
     const id = paidCaseRunId({
       engineIdentity: row.engine_identity,
@@ -4799,63 +4814,127 @@ export async function readPaidBenchmarkProgressSnapshot(
     existing.covered += Number(row.covered);
     existing.covered_microdollars += Number(row.covered_microdollars);
   }
-  const usageTotals = [...usageByCase.values()].reduce(
-    (totals, row) => ({
-      billed: totals.billed + Number(row.billed),
-      billedMicrodollars: totals.billedMicrodollars + Number(row.billed_microdollars),
-      covered: totals.covered + Number(row.covered),
-      coveredMicrodollars: totals.coveredMicrodollars + Number(row.covered_microdollars),
+  const totals = [...usageByCase.values()].reduce(
+    (sum, row) => ({
+      billed: sum.billed + Number(row.billed),
+      billedMicrodollars: sum.billedMicrodollars + Number(row.billed_microdollars),
+      covered: sum.covered + Number(row.covered),
+      coveredMicrodollars: sum.coveredMicrodollars + Number(row.covered_microdollars),
     }),
     { billed: 0, billedMicrodollars: 0, covered: 0, coveredMicrodollars: 0 }
   );
   const countMap: Partial<Record<string, number>> = {};
   for (const row of countRows?.results ?? [])
     countMap[row.status] = (countMap[row.status] ?? 0) + Number(row.count);
+  const counts = Object.fromEntries(
+    PROGRESS_CASE_STATUSES.map(status => [status, countMap[status] ?? 0])
+  ) as Record<PaidBenchmarkCaseStatus, number>;
   const page = caseRows.slice(0, limit);
+  return {
+    status: 'ready',
+    request,
+    summary: {
+      counts,
+      usageByCase,
+      totals,
+      page,
+      nextCursor:
+        caseRows.length > limit && page.length > 0
+          ? encodeProgressCursor(page[page.length - 1])
+          : null,
+    },
+    extraResults: batchResults.slice(4),
+  };
+}
+
+/** The contract progress view plus the one-time display backfill queue state. */
+export type PaidBenchmarkProgressSnapshot = {
+  progress: PaidBenchmarkProgress;
+  /** Still waiting in migration 0046's one-time display backfill queue. */
+  displayBackfillQueued: boolean;
+};
+
+/**
+ * The contract progress view: request totals, per-status counts and a page of case
+ * rows. `reservedMicrodollars` is 0 under just-in-time billing; `chargedMicrodollars`
+ * is the accepted usage the native writer billed.
+ */
+export async function readPaidBenchmarkProgress(
+  db: D1Database,
+  input: {
+    requestId: string;
+    cursor?: string;
+    limit?: number;
+  }
+): Promise<PaidBenchmarkProgress> {
+  return (await readPaidBenchmarkProgressSnapshot(db, input)).progress;
+}
+
+export async function readPaidBenchmarkProgressSnapshot(
+  db: D1Database,
+  input: {
+    requestId: string;
+    cursor?: string;
+    limit?: number;
+  }
+): Promise<PaidBenchmarkProgressSnapshot> {
+  const result = await readPaidProgressSnapshotBatch<
+    PaidBenchmarkRequestRow & { display_backfill_queued?: number | null }
+  >(db, {
+    requestId: input.requestId,
+    cursor: input.cursor,
+    limit: input.limit,
+    requestStatement: db
+      .prepare(
+        `SELECT request.*,
+          EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
+            WHERE backfill.request_id = request.id) AS display_backfill_queued
+        FROM paid_benchmark_requests AS request WHERE request.id = ?`
+      )
+      .bind(input.requestId),
+    extraStatements: [
+      // Admitted calls this request owns (`model.pool_request_id`), without a native
+      // receipt yet. `admitted` is only the small in-flight set, so
+      // IX_paid_model_requests_state bounds it. Kilo-covered calls are excluded because
+      // Kilo, not the owner, owes them.
+      db
+        .prepare(
+          `SELECT COUNT(*) AS owner_pending FROM paid_model_requests AS model
+          WHERE model.state = 'admitted' AND model.platform_covered = 0
+            AND model.pool_request_id = ?`
+        )
+        .bind(input.requestId),
+      // Paused models belong to the same snapshot as the request status above, so a
+      // request that pauses during this read never misses its affected models.
+      db
+        .prepare(
+          `SELECT DISTINCT model FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND status = 'paused'
+          ORDER BY model`
+        )
+        .bind(input.requestId),
+    ],
+  });
+  if (result.status === 'empty') {
+    return { progress: { status: 'empty' }, displayBackfillQueued: false };
+  }
+  const { request, summary, extraResults } = result;
+  const displayBackfillQueued = Number(request.display_backfill_queued ?? 0) > 0;
+  const pending = extraResults[0] as { results: { owner_pending: number | null }[] } | undefined;
+  const pausedModels = extraResults[1] as { results: { model: string }[] } | undefined;
+  const pendingRows = pending?.results ?? [];
   const fields = {
     id: request.id,
     estimateMicrodollars: request.estimate_microdollars,
     maximumMicrodollars: request.maximum_microdollars,
-    chargedMicrodollars: usageTotals.billedMicrodollars,
-    billedModelRequests: usageTotals.billed,
-    kiloCoveredModelRequests: usageTotals.covered,
-    kiloCoveredMicrodollars: usageTotals.coveredMicrodollars,
+    chargedMicrodollars: summary.totals.billedMicrodollars,
+    billedModelRequests: summary.totals.billed,
+    kiloCoveredModelRequests: summary.totals.covered,
+    kiloCoveredMicrodollars: summary.totals.coveredMicrodollars,
     pendingModelRequests: Number(pendingRows[0]?.owner_pending ?? 0),
-    counts: Object.fromEntries(
-      PROGRESS_CASE_STATUSES.map(status => [status, countMap[status] ?? 0])
-    ) as Record<PaidBenchmarkCaseStatus, number>,
-    cases: page.map(row => {
-      const caseId = paidCaseRunId({
-        engineIdentity: row.engine_identity,
-        model: row.model,
-        variant: row.variant,
-        rep: row.rep,
-        caseId: row.case_id,
-      });
-      const caseUsage = usageByCase.get(caseId);
-      return {
-        id: caseId,
-        model: row.model,
-        variant: row.variant === '' ? null : row.variant,
-        caseId: row.case_id,
-        repetition: row.rep,
-        status: row.status,
-        billedModelRequests: Number(caseUsage?.billed ?? 0),
-        kiloCoveredModelRequests: Number(caseUsage?.covered ?? 0),
-        kiloCoveredMicrodollars: Number(caseUsage?.covered_microdollars ?? 0),
-        // The quote's promise or a covered receipt this row actually shares. A case that
-        // only carries the staged default was never covered.
-        coveredByKilo: row.covered_by_kilo === 1 || Number(caseUsage?.covered ?? 0) > 0,
-        // This owner's own receipts for this case, never the Kilo amount: `charged` and
-        // `covered` are disjoint branches, so nothing is counted twice.
-        chargedMicrodollars: Number(caseUsage?.billed_microdollars ?? 0),
-        reason: wireCaseReason(row.reason),
-      };
-    }),
-    nextCursor:
-      caseRows.length > limit && page.length > 0
-        ? encodeProgressCursor(page[page.length - 1])
-        : null,
+    counts: summary.counts,
+    cases: summary.page.map(row => paidProgressCaseProjection(row, summary.usageByCase)),
+    nextCursor: summary.nextCursor,
   };
   let progress: PaidBenchmarkProgress;
   switch (request.status) {

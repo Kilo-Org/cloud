@@ -14,6 +14,12 @@ import {
   requeueRetryableCurrentProfiles,
   countRequeueableCurrentProfiles,
 } from './db';
+import {
+  hasThrottleDiagnostic,
+  isUnbilledTransientProviderResult,
+  UNAVAILABLE_DIAGNOSTIC,
+} from './cli-runner';
+import { THROTTLE_DIAGNOSTIC } from './kilo-events';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import {
@@ -984,6 +990,23 @@ describe('a throttled or failing provider is never unsupported', () => {
     'Error: Upstream error: HTTP 503 Service Unavailable',
     'Error: Provider returned error status: 502',
     'Error: Internal Server Error',
+    'Error: upstream returned HTTP 503',
+    'Error: upstream returned HTTP: 503',
+    'Error: upstream returned HTTP503',
+    'Error: upstream returned HTTP\t503',
+    'Error: upstream returned status502',
+    'Error: upstream returned code: 501',
+    'Error: bad gateway',
+    'Error: xinternal server errorx',
+    'Error: gateway timeout',
+    'Error: temporarily unavailable',
+    'Error: no output',
+    'Error: timeout',
+    'Error: time out',
+    'Error: timed out',
+    'Error: connection lost',
+    'Error: try again',
+    'Error: overloaded',
   ])('%s', error => {
     const failing = Array.from({ length: 100 }, () => ({ error, timed_out: 0 }));
     expect(unsupportedRejection(failing)).toBeNull();
@@ -992,6 +1015,66 @@ describe('a throttled or failing provider is never unsupported', () => {
       ...Array.from({ length: 50 }, () => ({ error: toolUse, timed_out: 0 })),
     ];
     expect(unsupportedRejection(mostlyThrottled)).toBeNull();
+  });
+
+  it('excludes every diagnostic the CLI classifies as a transient provider failure', () => {
+    for (const error of [
+      'Error: Provider returned 429',
+      'Error: rate-limited by upstream',
+      'Error: Internal Server Error',
+      'Error: upstream returned HTTP 503 Service Unavailable',
+    ]) {
+      const result = {
+        text: '',
+        stderrTail: error,
+        costUsd: 0,
+        exitCode: 1,
+        lastEventTypes: ['error'],
+        timedOut: false,
+      };
+      expect(hasThrottleDiagnostic(result) || isUnbilledTransientProviderResult(result)).toBe(true);
+      const rows = Array.from({ length: 100 }, () => ({ error, timed_out: 0 }));
+      expect(unsupportedRejection(rows)).toBeNull();
+    }
+  });
+
+  it.each([
+    ['throttle', THROTTLE_DIAGNOSTIC],
+    ['provider outage', UNAVAILABLE_DIAGNOSTIC],
+  ] as const)('follows an expanded %s diagnostic', (_name, diagnostic) => {
+    const error = 'Error: upstream capacity temporarily exhausted';
+    const rows = Array.from({ length: 100 }, () => ({ error, timed_out: 0 }));
+    expect(unsupportedRejection(rows)?.failureClass).toBe('unsupported');
+
+    // Simulate adding a new diagnostic without changing the rejection classifier.
+    const originalTest = diagnostic.test.bind(diagnostic);
+    const matcher = vi
+      .spyOn(diagnostic, 'test')
+      .mockImplementation(value => value === error || originalTest(value));
+    try {
+      expect(unsupportedRejection(rows)).toBeNull();
+    } finally {
+      matcher.mockRestore();
+    }
+  });
+
+  it.each([
+    ['Error: HTTP 503', true],
+    ['Error: HTTP: 503', false],
+    ['Error: status 503', false],
+    ['Error: code 503', false],
+    ['Error: xinternal server errorx', false],
+  ])('preserves CLI outage classification for %s', (error, expected) => {
+    expect(
+      isUnbilledTransientProviderResult({
+        text: '',
+        stderrTail: error,
+        costUsd: 0,
+        exitCode: 1,
+        lastEventTypes: ['error'],
+        timedOut: false,
+      })
+    ).toBe(expected);
   });
 
   it('still fails a capability rejection that mentions a number', () => {

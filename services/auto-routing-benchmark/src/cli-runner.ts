@@ -240,8 +240,21 @@ export function catalogLoadFailureDetail(
   return EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic) ? 'empty' : null;
 }
 
-const UNAVAILABLE_DIAGNOSTIC =
-  /\b(?:internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|HTTP 5\d\d)\b/i;
+const UNAVAILABLE_PHRASES =
+  'internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable';
+const SERVER_ERROR_CODE = '5\\d\\d';
+
+/** Provider-outage diagnostics, including HTTP/status/code 5xx forms. */
+export const UNAVAILABLE_DIAGNOSTIC = new RegExp(
+  `${UNAVAILABLE_PHRASES}|\\b(?:HTTP|status|code)\\s*:?\\s*${SERVER_ERROR_CODE}\\b`,
+  'i'
+);
+
+// CLI diagnostics require word boundaries and only the literal `HTTP 5xx` status form.
+const CLI_UNAVAILABLE_DIAGNOSTIC = new RegExp(
+  `\\b(?:${UNAVAILABLE_PHRASES}|HTTP ${SERVER_ERROR_CODE})\\b`,
+  'i'
+);
 
 export function hasThrottleDiagnostic(result: Pick<CliRunResult, 'stderrTail'>): boolean {
   return THROTTLE_DIAGNOSTIC.test(stripVTControlCharacters(result.stderrTail));
@@ -260,7 +273,7 @@ export function isUnbilledTransientProviderResult(
 ): boolean {
   if ((result.costUsd ?? 0) !== 0 || result.timedOut) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
-  if (!THROTTLE_DIAGNOSTIC.test(diagnostic) && !UNAVAILABLE_DIAGNOSTIC.test(diagnostic)) {
+  if (!THROTTLE_DIAGNOSTIC.test(diagnostic) && !CLI_UNAVAILABLE_DIAGNOSTIC.test(diagnostic)) {
     return false;
   }
   return (

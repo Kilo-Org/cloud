@@ -7,7 +7,9 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { sql, type SQL } from 'drizzle-orm';
 import { stripVTControlCharacters } from 'node:util';
+import { UNAVAILABLE_DIAGNOSTIC } from './cli-runner';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
+import { THROTTLE_DIAGNOSTIC } from './kilo-events';
 
 export type ProfileFailure = { failureClass: BenchmarkProfileFailureClass; reason: string };
 export type BenchmarkLaneFailureClass = BenchmarkProfileFailureClass | 'server_misconfigured';
@@ -378,13 +380,9 @@ export function wireProfileFailure(state: ProfileState): BenchmarkProfileFailure
  */
 export const UNSUPPORTED_REJECTION_SHARE = 0.95;
 
-/**
- * Errors that are valid measurements or transient conditions, never a capability
- * rejection: content filters, throttles, provider 5xx, empty output, timeouts, dropped
- * connections. Matched against the raw error, before numbers are normalized away.
- */
+/** Other valid measurements and transient conditions, matched before numbers are normalized. */
 const NOT_A_REJECTION =
-  /content filter|too many requests|rate.?limit|throttl|\b429\b|\b(?:HTTP|status|code)\s*:?\s*5\d\d\b|internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|no output|time ?out|timed out|connection lost|try again|overloaded/i;
+  /content filter|too many requests|no output|time ?out|timed out|connection lost|try again|overloaded/i;
 
 /**
  * An entry whose cases nearly all failed with the same provider rejection (tool use
@@ -399,7 +397,12 @@ export function unsupportedRejection(
   for (const row of rows) {
     if (row.timed_out !== 0 || row.error === null) continue;
     const raw = stripVTControlCharacters(row.error);
-    if (NOT_A_REJECTION.test(raw)) continue;
+    if (
+      NOT_A_REJECTION.test(raw) ||
+      THROTTLE_DIAGNOSTIC.test(raw) ||
+      UNAVAILABLE_DIAGNOSTIC.test(raw)
+    )
+      continue;
     const key = raw
       .replace(/\d+/g, '#')
       .replace(/\s+/g, ' ')

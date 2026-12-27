@@ -8,6 +8,7 @@ import {
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
+import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { formatError } from '@kilocode/worker-utils';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { internalAuthorization } from './internal-authorization';
@@ -18,7 +19,7 @@ const POLICY_CACHE_LIMIT = 2_000;
 const DENIED_MODELS_ATTEMPT_TIMEOUT_MS = 1_500;
 const DENIED_MODELS_TOKEN_WAIT_MS = 750;
 const DENIED_MODELS_ATTEMPTS = 2;
-const DENIED_MODELS_STS_ORIGIN = 'https://ai-gateway.kilo.ai';
+const DENIED_MODELS_STS_ORIGIN = resourceOriginOf('production', KILO_GATEWAY_AUDIENCE);
 
 type GatewayPolicyEnv = Pick<Env, 'KILO_AI_GATEWAY_BASE_URL'> &
   StsBrokerEnv & { STS?: MintBinding & BundleBinding };

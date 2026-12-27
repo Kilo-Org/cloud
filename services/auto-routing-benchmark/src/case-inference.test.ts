@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BENCHMARK_ADMISSION_HEADERS,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_INFERENCE_STS_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   type BenchmarkCaseInvocation,
 } from '@kilocode/auto-routing-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
 import {
@@ -26,9 +29,29 @@ import {
   CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
 } from './paid-case-store';
 
+// Use a synthetic origin distinct from any historical literal so the tests fail if production
+// stops resolving the gateway origin from the shared OAuth origin table.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    resourceOriginOf: (
+      environment: Parameters<typeof actual.resourceOriginOf>[0],
+      audience: string
+    ) =>
+      environment === 'production' && audience === actual.KILO_GATEWAY_AUDIENCE
+        ? 'https://canonical-gateway.example.test'
+        : actual.resourceOriginOf(environment, audience),
+  };
+});
+
 const STOP = BENCHMARK_CASE_STOP_HEADER;
 const SECRET = 'synthetic-case-inference-secret';
 const GATEWAY = 'https://gateway.test';
+const PRODUCTION_GATEWAY_ORIGIN = resourceOriginOf('production', KILO_GATEWAY_AUDIENCE);
+if (PRODUCTION_GATEWAY_ORIGIN === null) {
+  throw new Error('UTS_RESOURCE_ORIGINS names no production AI gateway origin');
+}
 const MODEL_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
 
 const INVOCATION: BenchmarkCaseInvocation = {
@@ -266,7 +289,7 @@ describe('case inference handler', () => {
     expect(response.status).toBe(200);
     expect(upstream).toEqual([
       {
-        url: 'https://ai-gateway.kilo.ai/api/v1/internal/benchmark/case-inference',
+        url: `${PRODUCTION_GATEWAY_ORIGIN}${BENCHMARK_CASE_INFERENCE_STS_PATH}`,
         init: expect.objectContaining({
           headers: expect.objectContaining({
             'x-kilo-benchmark-assignment': 'assignment-envelope',

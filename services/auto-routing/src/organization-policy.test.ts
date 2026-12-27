@@ -1,9 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { clearOrganizationPolicyCache, organizationRoutingPolicy } from './organization-policy';
 import { stsBinding } from './test-support/sts-bundle';
 
+// Use a synthetic origin distinct from any historical literal so the tests fail if production
+// stops resolving the gateway origin from the shared OAuth origin table.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    resourceOriginOf: (
+      environment: Parameters<typeof actual.resourceOriginOf>[0],
+      audience: string
+    ) =>
+      environment === 'production' && audience === actual.KILO_GATEWAY_AUDIENCE
+        ? 'https://canonical-gateway.example.test'
+        : actual.resourceOriginOf(environment, audience),
+  };
+});
+
 const fetchMock = vi.fn<typeof fetch>();
+const PRODUCTION_GATEWAY_ORIGIN = resourceOriginOf('production', KILO_GATEWAY_AUDIENCE);
+if (PRODUCTION_GATEWAY_ORIGIN === null) {
+  throw new Error('UTS_RESOURCE_ORIGINS names no production AI gateway origin');
+}
 
 const env = {
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
@@ -61,7 +83,7 @@ function gatewayStsEnv() {
   const selected = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
-    KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
+    KILO_AI_GATEWAY_BASE_URL: PRODUCTION_GATEWAY_ORIGIN as Env['KILO_AI_GATEWAY_BASE_URL'],
     INTERNAL_API_SECRET_PROD: { get: legacy },
     STS_ENVIRONMENT: 'production',
     STS: { ...stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }), mintTokens },
@@ -88,7 +110,7 @@ it('reuses the scoped token across Gateway requests without reading the legacy s
   expect(fetchMock).toHaveBeenCalledTimes(2);
   for (const [url, init] of fetchMock.mock.calls) {
     expect(url).toEqual(
-      new URL('https://ai-gateway.kilo.ai/api/v1/internal/auto-routing/denied-models')
+      new URL(`${PRODUCTION_GATEWAY_ORIGIN}/api/v1/internal/auto-routing/denied-models`)
     );
     expect(init?.redirect).toBe('manual');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-token');
@@ -107,16 +129,18 @@ it('rejects a Gateway redirect without following it or trying the legacy secret'
   await expect(organizationRoutingPolicy(selected, request)).resolves.toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock.mock.calls[0]?.[0]).toEqual(
-    new URL('https://ai-gateway.kilo.ai/api/v1/internal/auto-routing/denied-models')
+    new URL(`${PRODUCTION_GATEWAY_ORIGIN}/api/v1/internal/auto-routing/denied-models`)
   );
   expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe('manual');
   expect(legacy).not.toHaveBeenCalled();
 });
 
+const productionGatewayHost = new URL(PRODUCTION_GATEWAY_ORIGIN).host;
+const productionGatewayScheme = new URL(PRODUCTION_GATEWAY_ORIGIN).protocol;
 it.each([
-  'https://ai-gateway.kilo.ai.example.test',
-  'http://ai-gateway.kilo.ai',
-  'https://fixture@ai-gateway.kilo.ai',
+  `${PRODUCTION_GATEWAY_ORIGIN}.example.test`,
+  `${productionGatewayScheme === 'https:' ? 'http:' : 'https:'}//${productionGatewayHost}`,
+  `https://fixture@${productionGatewayHost}`,
 ])('does not mint or send an STS token to %s', async origin => {
   const mintTokens = vi.fn();
   const selected = {
@@ -135,7 +159,7 @@ it('fails closed without a credential transport when STS is not bound', async ()
   const selected = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
-    KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
+    KILO_AI_GATEWAY_BASE_URL: PRODUCTION_GATEWAY_ORIGIN as Env['KILO_AI_GATEWAY_BASE_URL'],
     STS_ENVIRONMENT: 'production',
     STS: undefined,
   };

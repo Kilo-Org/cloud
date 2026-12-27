@@ -308,6 +308,32 @@ describe('baseProxy RSC admission', () => {
 
 describe('baseProxy encoded path rejection', () => {
   test.each([
+    '/api/integrations/github/callback%2f',
+    '/api/profile%2f',
+    '/api/private/users%2F',
+    '/api/integrations/github/callback%2f/',
+    '/%2f%2fevil.example',
+    '/c/%2F%2Fevil.com',
+    '/%2fadmin-like-non-admin',
+  ])('rejects an encoded slash boundary in %s', async path => {
+    const response = await proxy(request(path), event);
+    if (!(response instanceof Response)) throw new Error('Expected a response');
+
+    expectBadRequest(response);
+  });
+
+  test.each([
+    '/api/gateway/models/meta%2Fmuse-glimmer-1.5:tee',
+    '/admin/users/oauth%2Fgoogle%3A100000000000000000004',
+    '/api/auth/uts/start?callbackPath=%2Fprofile',
+  ])('passes through an encoded slash in data for %s', async path => {
+    const response = await proxy(request(path), event);
+    if (!(response instanceof Response)) throw new Error('Expected a response');
+
+    expectPassedThrough(response);
+  });
+
+  test.each([
     '/profile%5C',
     '/profile%5c',
     '/config.json%5C',

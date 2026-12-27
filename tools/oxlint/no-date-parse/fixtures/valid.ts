@@ -3,7 +3,9 @@ const parseTimestamp = (value: string) => new Date(value.replace(' ', 'T'));
 const timestampMs = (value: string) => parseTimestamp(value).getTime();
 const other = { parse: (value: string) => value };
 const entry = { dataUpdatedAt: 1_750_000_000_000 };
+const queryError = { errorUpdatedAt: 1_750_000_000_000 };
 const numericNow = Date.now();
+const numericSum = numericNow + 1_000;
 
 export const validCalls = () => [
   parseTimestamp(iso),
@@ -23,9 +25,34 @@ export const validCalls = () => [
   new Date(parseTimestamp(iso).getTime()),
   new Date(timestampMs(iso) ?? 0),
   new Date(entry.dataUpdatedAt),
+  new Date(queryError.errorUpdatedAt),
+  new Date(numericSum),
+  new Date(iso && Date.now()),
   new Date(iso.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00')),
   new Date(`${iso.slice(0, 10)}T00:00:00Z`),
 ];
+
+export const numericTimestampName = () => {
+  const updatedAt = numericNow + 1_000;
+  return new Date(updatedAt);
+};
+export const numericLogicalResult = () => {
+  const updatedAt = iso && Date.now();
+  return new Date(updatedAt);
+};
+export const repeatedTimestamp = () => {
+  const checkedAt = Date.now();
+  return new Date(checkedAt || checkedAt);
+};
+export const branchNumeric = (flag: boolean) => {
+  const checkedAt = Date.now();
+  const updatedAt = flag ? checkedAt + 0 : checkedAt;
+  return new Date(updatedAt);
+};
+export const branchRevisit = (flag: boolean) => {
+  const checkedAt = Date.now();
+  return new Date(flag ? checkedAt : checkedAt);
+};
 
 export const normalizeLocal = (value: string) => {
   const normalized = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
@@ -43,6 +70,10 @@ export const normalizeDateOnly = (value: string) => {
 };
 
 export const numericTimestamp = (checkedAt: number) => new Date(checkedAt);
+export const annotatedNumericExpression = () => {
+  const staleAt: number = Date.now() + getOffset();
+  return new Date(staleAt);
+};
 export const localNumeric = () => {
   const staleAt = Date.now() + 1_000;
   return new Date(staleAt);

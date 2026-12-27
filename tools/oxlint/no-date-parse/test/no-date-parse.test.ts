@@ -68,7 +68,7 @@ test('reports every direct Date.parse call and raw timestamp new Date form', asy
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 17);
+  assert.equal(expected.length, 20);
   assert.equal(exitCode, 1);
 });
 

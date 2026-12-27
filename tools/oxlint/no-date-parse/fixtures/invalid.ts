@@ -28,3 +28,7 @@ export const logicalFallback = new Date(session.scheduledAt ?? session.updatedAt
 const chosen = session.scheduledAt != null ? session.scheduledAt : session.createdAt;
 export const conditionalFallback = new Date(chosen); // reported
 export const derivedTimestamp = new Date(derived); // reported
+export const coercedStringTimestamp = new Date(session.updatedAt + ''); // reported
+const coercedTimestamp = session.updatedAt + 0;
+export const stringConcatTimestamp = new Date(coercedTimestamp); // reported
+export const andRightTimestamp = new Date(Date.now() && session.updatedAt); // reported

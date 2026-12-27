@@ -190,6 +190,17 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     expect(texts(invalid)).not.toContain('Next run');
   });
 
+  it('omits malformed non-string timestamps instead of throwing', () => {
+    const malformed = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: 1_750_000_000_000 as unknown as string,
+      scheduledAt: { bad: true } as unknown as string,
+    }).banner;
+    expect(texts(malformed)).not.toContain('Checked');
+    expect(texts(malformed)).not.toContain('Next run');
+  });
+
   it('keeps the spoken count block apart from the Approve control', () => {
     const combined = collect(render(PERMISSION).banner).filter(item =>
       (Array.isArray(item.props.modifiers) ? item.props.modifiers : []).some(

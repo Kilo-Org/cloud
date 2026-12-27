@@ -134,10 +134,11 @@ function classifyTypeNode(node: ESTree.TSType, seen = new Set<ESTree.TSType>()):
 
 /**
  * Backend timestamp fields end in `At` (camelCase) or `_at` (snake_case).
- * TanStack's numeric `dataUpdatedAt` cache marker is not a backend timestamp.
+ * TanStack's numeric `dataUpdatedAt` and `errorUpdatedAt` cache markers are
+ * not backend timestamps.
  */
 function isTimestampName(name: string): boolean {
-  if (name === 'dataUpdatedAt') return false;
+  if (name === 'dataUpdatedAt' || name === 'errorUpdatedAt') return false;
   if (name === 'timestamp') return true;
   return /[a-z0-9](?:At|_at|Timestamp|_timestamp)$/.test(name);
 }
@@ -177,8 +178,8 @@ function isNumericOrDateExpression(
       return target.operator !== 'instanceof' && target.operator !== 'in';
     }
     return (
-      isNumericOrDateExpression(sourceCode, target.left as ESTree.Expression, visited) ||
-      isNumericOrDateExpression(sourceCode, target.right as ESTree.Expression, visited)
+      isNumericOrDateExpression(sourceCode, target.left as ESTree.Expression, new Set(visited)) &&
+      isNumericOrDateExpression(sourceCode, target.right as ESTree.Expression, new Set(visited))
     );
   }
   if (target.type === 'NewExpression') {
@@ -205,14 +206,17 @@ function isNumericOrDateExpression(
   }
   if (target.type === 'ConditionalExpression') {
     return (
-      isNumericOrDateExpression(sourceCode, target.consequent, visited) &&
-      isNumericOrDateExpression(sourceCode, target.alternate, visited)
+      isNumericOrDateExpression(sourceCode, target.consequent, new Set(visited)) &&
+      isNumericOrDateExpression(sourceCode, target.alternate, new Set(visited))
     );
   }
   if (target.type === 'LogicalExpression') {
+    if (target.operator === '&&') {
+      return isNumericOrDateExpression(sourceCode, target.right, new Set(visited));
+    }
     return (
-      isNumericOrDateExpression(sourceCode, target.left, visited) &&
-      isNumericOrDateExpression(sourceCode, target.right, visited)
+      isNumericOrDateExpression(sourceCode, target.left, new Set(visited)) &&
+      isNumericOrDateExpression(sourceCode, target.right, new Set(visited))
     );
   }
   if (target.type === 'Identifier') {
@@ -233,11 +237,14 @@ function isNumericOrDateExpression(
   return false;
 }
 
+type VariableClassification = 'raw' | 'numeric' | 'normalized' | 'unknown';
+type RawVisit = Map<Variable, VariableClassification | 'visiting'>;
+
 function variableClassification(
   sourceCode: SourceCode,
   variable: Variable,
-  visited: Set<Variable>
-): 'raw' | 'numeric' | 'normalized' | 'unknown' {
+  visited: RawVisit
+): VariableClassification {
   const declarator = variableDeclarator(variable);
   if (declarator?.init != null) {
     if (isReplaceNormalization(declarator.init)) return 'normalized';
@@ -264,7 +271,7 @@ function variableClassification(
 function isRawTimestamp(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
-  visited = new Set<Variable>()
+  visited: RawVisit = new Map()
 ): boolean {
   const target = unwrap(expression);
   if (target.type === 'Literal') {
@@ -274,35 +281,47 @@ function isRawTimestamp(
     if (isNormalizedTemplate(target)) return false;
     if (target.expressions.length === 0) return true;
     return target.expressions.some(expression =>
-      isRawTimestamp(sourceCode, expression as unknown as ESTree.Expression, visited)
+      isRawTimestamp(sourceCode, expression as unknown as ESTree.Expression, new Map(visited))
+    );
+  }
+  if (target.type === 'BinaryExpression') {
+    if (target.operator !== '+') return false;
+    return (
+      isRawTimestamp(sourceCode, target.left as ESTree.Expression, new Map(visited)) ||
+      isRawTimestamp(sourceCode, target.right as ESTree.Expression, new Map(visited))
     );
   }
   if (target.type === 'ConditionalExpression') {
     return (
-      isRawTimestamp(sourceCode, target.consequent, visited) ||
-      isRawTimestamp(sourceCode, target.alternate, visited)
+      isRawTimestamp(sourceCode, target.consequent, new Map(visited)) ||
+      isRawTimestamp(sourceCode, target.alternate, new Map(visited))
     );
   }
   if (target.type === 'LogicalExpression') {
+    if (target.operator === '&&') {
+      return isRawTimestamp(sourceCode, target.right, new Map(visited));
+    }
     return (
-      isRawTimestamp(sourceCode, target.left, visited) ||
-      isRawTimestamp(sourceCode, target.right, visited)
+      isRawTimestamp(sourceCode, target.left, new Map(visited)) ||
+      isRawTimestamp(sourceCode, target.right, new Map(visited))
     );
   }
   if (target.type === 'SequenceExpression') {
     const last = target.expressions[target.expressions.length - 1];
-    return last !== undefined && isRawTimestamp(sourceCode, last, visited);
+    return last !== undefined && isRawTimestamp(sourceCode, last, new Map(visited));
   }
   if (target.type === 'Identifier') {
     const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
     if (variable === null) {
       return isTimestampName(target.name);
     }
-    if (visited.has(variable)) {
-      return isTimestampName(target.name);
+    const cached = visited.get(variable);
+    if (cached !== undefined) {
+      return cached === 'raw';
     }
-    visited.add(variable);
+    visited.set(variable, 'visiting');
     const classification = variableClassification(sourceCode, variable, visited);
+    visited.set(variable, classification);
     if (classification === 'raw') return true;
     if (classification === 'numeric' || classification === 'normalized') return false;
     return isTimestampName(target.name);

@@ -223,6 +223,32 @@ describe('session card layout: states', () => {
     expect(invalid).toEqual(missing);
   });
 
+  it('treats malformed non-string timestamps as unusable instead of throwing', () => {
+    const malformed = texts(
+      render({
+        ...BASE,
+        statusKind: 'scheduled',
+        statusSince: 1_750_000_000_000 as unknown as string,
+        updatedAt: 1_750_000_000_000 as unknown as string,
+        lastActivityAt: 1_750_000_000_000 as unknown as string,
+        startedAt: 1_750_000_000_000 as unknown as string,
+        scheduledAt: { bad: true } as unknown as string,
+      }).banner
+    );
+    const missing = texts(
+      render({
+        ...BASE,
+        statusKind: 'scheduled',
+        statusSince: undefined,
+        updatedAt: undefined,
+        lastActivityAt: undefined,
+        startedAt: undefined,
+        scheduledAt: undefined,
+      }).banner
+    );
+    expect(malformed).toEqual(missing);
+  });
+
   it('names the state time of a scheduled and a finished card once', () => {
     const times = (state: State) =>
       collect(render(state).banner).filter(item => item.props.dateStyle === 'time');

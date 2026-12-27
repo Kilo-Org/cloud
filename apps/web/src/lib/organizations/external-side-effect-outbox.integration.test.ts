@@ -234,6 +234,130 @@ describe('cleanupInviteEmailOutbox operation scoping', () => {
   });
 });
 
+describe('cleanupInviteEmailOutbox live failed rows', () => {
+  test('redacts live failed invite rows and clears legacy errors without touching live pending rows', async () => {
+    const rollback = new Error('rollback transaction');
+
+    try {
+      await db.transaction(async tx => {
+        const insertLiveInvitation = async (label: string) => {
+          const invitationId = randomUUID();
+          await tx.insert(organization_invitations).values({
+            id: invitationId,
+            organization_id: randomUUID(),
+            email: `${label}@example.com`,
+            role: 'member',
+            invited_by: 'test',
+            expires_at: LIVE_EXPIRES_AT,
+          });
+          return invitationId;
+        };
+
+        const unredactedFailedInvitationId = await insertLiveInvitation('failed-unredacted');
+        const alreadyRedactedFailedInvitationId = await insertLiveInvitation('failed-redacted');
+        const livePendingInvitationId = await insertLiveInvitation('pending-live');
+
+        const legacyPayload = (invitationId: string, label: string) => ({
+          invitationId,
+          to: `${label}@example.com`,
+          organizationName: 'Test Org',
+          inviterName: 'Test Inviter',
+          acceptInviteUrl: `https://example.com/accept/${invitationId}`,
+        });
+
+        await tx.insert(external_side_effect_outbox).values([
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: unredactedFailedInvitationId,
+            payload: legacyPayload(unredactedFailedInvitationId, 'failed-unredacted'),
+            status: 'failed',
+            attempts: 3,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            delivered_at: DELIVERED_AT,
+            last_error: 'legacy failed invite error',
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: alreadyRedactedFailedInvitationId,
+            payload: {
+              invitationId: alreadyRedactedFailedInvitationId,
+              redacted: true,
+            },
+            status: 'failed',
+            attempts: 2,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: 'legacy error on redacted row',
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: livePendingInvitationId,
+            payload: legacyPayload(livePendingInvitationId, 'pending-live'),
+            status: 'pending',
+            attempts: 1,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            claimed_at: CLAIMED_AT,
+          },
+        ]);
+
+        const loadRow = async (invitationId: string) => {
+          const [row] = await tx
+            .select()
+            .from(external_side_effect_outbox)
+            .where(eq(external_side_effect_outbox.invitation_id, invitationId));
+          return row;
+        };
+
+        const unredactedBefore = await loadRow(unredactedFailedInvitationId);
+        const alreadyRedactedBefore = await loadRow(alreadyRedactedFailedInvitationId);
+        const livePendingBefore = await loadRow(livePendingInvitationId);
+
+        const result = await cleanupInviteEmailOutbox(tx, 5000);
+        expect(result.redacted).toBeGreaterThanOrEqual(2);
+
+        const unredactedAfter = await loadRow(unredactedFailedInvitationId);
+        expect(unredactedAfter).toEqual({
+          ...unredactedBefore,
+          payload: {
+            invitationId: unredactedFailedInvitationId,
+            redacted: true,
+          },
+          last_error: null,
+        });
+        expect(unredactedAfter.status).toBe('failed');
+        expect(unredactedAfter.attempts).toBe(unredactedBefore.attempts);
+        expect(unredactedAfter.delivered_at).toEqual(unredactedBefore.delivered_at);
+        expect(unredactedAfter.claimed_at).toEqual(unredactedBefore.claimed_at);
+        expect(unredactedAfter.next_attempt_at).toEqual(unredactedBefore.next_attempt_at);
+
+        const alreadyRedactedAfter = await loadRow(alreadyRedactedFailedInvitationId);
+        expect(alreadyRedactedAfter).toEqual({
+          ...alreadyRedactedBefore,
+          last_error: null,
+        });
+
+        const livePendingAfter = await loadRow(livePendingInvitationId);
+        expect(livePendingAfter).toEqual(livePendingBefore);
+
+        expect(await loadRow(unredactedFailedInvitationId)).toEqual(unredactedAfter);
+        expect(await loadRow(alreadyRedactedFailedInvitationId)).toEqual(alreadyRedactedAfter);
+        expect(await loadRow(livePendingInvitationId)).toEqual(livePendingBefore);
+
+        const repeatResult = await cleanupInviteEmailOutbox(tx, 5000);
+        expect(repeatResult).toEqual({ deleted: 0, redacted: 0, failed: 0 });
+        expect(await loadRow(unredactedFailedInvitationId)).toEqual(unredactedAfter);
+        expect(await loadRow(alreadyRedactedFailedInvitationId)).toEqual(alreadyRedactedAfter);
+        expect(await loadRow(livePendingInvitationId)).toEqual(livePendingBefore);
+
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+  });
+});
+
 describe('revokeInviteEmail', () => {
   test('redacts delivered invite history by default and keeps active-only history', async () => {
     const rollback = new Error('rollback transaction');

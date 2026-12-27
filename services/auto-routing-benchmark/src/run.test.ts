@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CaseResultRow } from './db';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
@@ -6,7 +9,10 @@ import {
   buildClassifierMessages,
   clearEngineIdentityCache,
   computeEngineIdentity,
+  formatDailyCronSchedule,
   getDeciderContainerInstanceName,
+  PLATFORM_SYNC_CRON,
+  PLATFORM_SYNC_SCHEDULE,
   runCasesWithConcurrency,
   summarize,
 } from './run';
@@ -699,5 +705,30 @@ describe('classifier message fan-out', () => {
         expect(body.caseIds).toEqual(chunks[chunkIdx].map(c => c.id));
       }
     }
+  });
+});
+
+describe('platform sync cron parity', () => {
+  it('matches wrangler.jsonc triggers and derives the schedule from the cron', () => {
+    const source = readFileSync(resolve(import.meta.dirname ?? '.', '../wrangler.jsonc'), 'utf8');
+    const errors: ParseError[] = [];
+    const config = parseJsonc(source, errors, { allowTrailingComma: true }) as {
+      triggers?: { crons?: string[] };
+    };
+    expect(errors).toEqual([]);
+
+    const crons = config.triggers?.crons ?? [];
+    expect(crons).toContain(PLATFORM_SYNC_CRON);
+    expect(PLATFORM_SYNC_CRON).toBe('0 5 * * *');
+    expect(PLATFORM_SYNC_SCHEDULE).toBe(formatDailyCronSchedule(PLATFORM_SYNC_CRON));
+    expect(PLATFORM_SYNC_SCHEDULE).toBe('daily at 05:00 UTC');
+  });
+
+  it('rejects non-daily or out-of-range cron expressions', () => {
+    expect(formatDailyCronSchedule('15 6 * * *')).toBe('daily at 06:15 UTC');
+    expect(() => formatDailyCronSchedule('* * * * *')).toThrow();
+    expect(() => formatDailyCronSchedule('0 5 * * 1')).toThrow();
+    expect(() => formatDailyCronSchedule('60 5 * * *')).toThrow();
+    expect(() => formatDailyCronSchedule('0 24 * * *')).toThrow();
   });
 });

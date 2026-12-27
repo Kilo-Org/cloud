@@ -25,6 +25,7 @@ import {
 import {
   createWebAuthoritySender,
   drainWebAuthority,
+  WEB_AUTHORITY_BATCH_SIZE,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { blockUser } from './block';
 
@@ -275,6 +276,119 @@ describe('Web lifecycle authority outbox', () => {
         DROP FUNCTION web_uts_authority.keep_fixture_retired();
       `);
     }
+  });
+
+  it('reserves a subject lane while a future-due security effect lease is in flight', async () => {
+    const user = await insertTestUser();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: user.id,
+      source_version: 10,
+    });
+    const olderDueOperationId = randomUUID();
+    const leasedOperationId = randomUUID();
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: olderDueOperationId,
+        stream: 'user',
+        subject: user.id,
+        source_version: 11,
+        kind: 'email',
+        body: {
+          actor,
+          primary_email: 'fixture@example.invalid',
+          move: { kind: 'unconfirmed' },
+        },
+        attempts: 1,
+        due_at: sql`now() - interval '1 minute'`,
+      },
+      {
+        operation_id: leasedOperationId,
+        stream: 'user',
+        subject: user.id,
+        source_version: 12,
+        kind: 'credential-reset',
+        body: { actor, primary_email: 'fixture@example.invalid' },
+        attempts: 1,
+        due_at: sql`now() + interval '1 minute'`,
+        lease_id: randomUUID(),
+      },
+    ]);
+    const send = jest.fn(async () => ({ state: 'done' as const }));
+    await expect(drainWebAuthority({ send })).resolves.toMatchObject({ claimed: 0 });
+    expect(send).not.toHaveBeenCalled();
+    await expect(
+      db
+        .select({
+          operation_id: uts_web_authority_outbox.operation_id,
+          lease_id: uts_web_authority_outbox.lease_id,
+        })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+        .orderBy(asc(uts_web_authority_outbox.source_version))
+    ).resolves.toEqual([
+      { operation_id: olderDueOperationId, lease_id: null },
+      { operation_id: leasedOperationId, lease_id: expect.any(String) },
+    ]);
+  });
+
+  it('advances past a full window of blocked subjects to claim a later ready row', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedSubjects = Array.from({ length: windowSize }, () => randomUUID());
+    const readySubject = randomUUID();
+    fixtureIds.push(...blockedSubjects, readySubject);
+    const readyOperationId = randomUUID();
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const blockedRows = blockedSubjects.flatMap(subject => [
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() + interval '1 hour'`,
+      },
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 2,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '10 minutes'`,
+      },
+    ]);
+    await db.insert(uts_web_authority_versions).values([
+      ...blockedSubjects.map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 2,
+      })),
+      { stream: 'user', subject: readySubject, source_version: 1 },
+    ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedRows,
+      {
+        operation_id: readyOperationId,
+        stream: 'user',
+        subject: readySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '5 minutes'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual([readyOperationId]);
   });
 
   it('leaves the legacy mutation in place without creating an event while copy is off', async () => {

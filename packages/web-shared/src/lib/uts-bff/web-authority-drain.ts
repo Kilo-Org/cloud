@@ -25,6 +25,10 @@ import {
 import { z } from 'zod';
 
 export const WEB_AUTHORITY_BATCH_SIZE = 16;
+/** Due rows sampled when the cron drain has no explicit operation targets. */
+const CANDIDATE_WINDOW_SIZE = WEB_AUTHORITY_BATCH_SIZE * 8;
+/** Bounded keyset retries when a full sampled window yields no claimable row. */
+const MAX_CANDIDATE_WINDOWS = 4;
 /** Ceiling for any one durable retry delay, upstream-supplied or computed. */
 const MAX_RETRY_DELAY_SECONDS = 3600;
 const claimedRow = z.object({
@@ -294,10 +298,6 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       )
     : undefined;
   const targets = targetIds ? sql`AND candidate.operation_id IN (${targetIds})` : sql``;
-  const subjects = targetIds
-    ? sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
-        WHERE operation_id IN (${targetIds}))`
-    : sql`true`;
   return db.transaction(async tx => {
     // An instance still on the previous release can enqueue a retired row while the release
     // rolls out. Discard it before claiming so it neither reaches UTS nor pins readiness; it is
@@ -312,17 +312,90 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
     `);
     // Two invocations can otherwise choose different rows of one subject using different snapshots.
     // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
-    const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
-      JOIN ${uts_web_authority_versions} v USING (stream, subject)
-      WHERE candidate.due_at <= now()
-      ${targets}
-      ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-      LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
-    `);
-    if (locked.rows.length === 0) return [];
+    let lockedRows: { operation_id: string }[] = [];
+    if (targetIds) {
+      const subjects = sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
+        WHERE operation_id IN (${targetIds}))`;
+      const locked = await tx.execute<{ operation_id: string }>(sql`
+        SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
+        JOIN ${uts_web_authority_versions} v USING (stream, subject)
+        WHERE candidate.due_at <= now()
+        ${targets}
+        ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+        LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
+      `);
+      lockedRows = locked.rows;
+    } else {
+      // A cron drain samples a bounded window from the due index, then keeps each preselected
+      // subject's full lane priority, predecessor checks, and in-flight security reservations.
+      let after: { dueAt: string; operationId: string } | undefined;
+      for (let windowIndex = 0; windowIndex < MAX_CANDIDATE_WINDOWS; windowIndex++) {
+        const cursor = after
+          ? sql`AND (q.due_at, q.operation_id) > (${after.dueAt}::timestamptz, ${after.operationId}::uuid)`
+          : sql``;
+        const sampled = await tx.execute<{
+          operation_id: string | null;
+          sample_count: number;
+          last_due_at: string | null;
+          last_operation_id: string | null;
+        }>(sql`
+          WITH due_sample AS MATERIALIZED (
+            SELECT q.due_at, q.operation_id, q.stream, q.subject
+            FROM ${uts_web_authority_outbox} q
+            WHERE q.dead_reason IS NULL
+              AND q.due_at <= now()
+              AND NOT ${retiredWebAuthorityRow('q')}
+              ${cursor}
+            ORDER BY q.due_at, q.operation_id
+            LIMIT ${CANDIDATE_WINDOW_SIZE}
+          ), due_subjects AS MATERIALIZED (
+            SELECT DISTINCT stream, subject FROM due_sample
+          ), picked AS (
+            SELECT candidate.operation_id, candidate.urgent, candidate.due_at
+            FROM due_subjects ds
+            CROSS JOIN LATERAL (
+              ${authorityCandidates(sql`q.stream = ds.stream AND q.subject = ds.subject`)}
+            ) candidate
+            JOIN ${uts_web_authority_versions} v
+              ON v.stream = candidate.stream AND v.subject = candidate.subject
+            WHERE candidate.due_at <= now()
+            ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+            LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
+          )
+          SELECT picked.operation_id, sampled.sample_count, sampled.last_due_at,
+            sampled.last_operation_id
+          FROM (
+            SELECT count(*)::int AS sample_count,
+              (SELECT due_at::text FROM due_sample
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS last_due_at,
+              (SELECT operation_id FROM due_sample
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS last_operation_id
+            FROM due_sample
+          ) sampled
+          LEFT JOIN picked ON true
+          ORDER BY picked.urgent DESC, picked.due_at, picked.operation_id
+        `);
+        const first = sampled.rows[0];
+        if (!first) break;
+        const picked = sampled.rows
+          .map(row => row.operation_id)
+          .filter((operationId): operationId is string => operationId !== null);
+        if (picked.length > 0) {
+          lockedRows = picked.map(operation_id => ({ operation_id }));
+          break;
+        }
+        if (
+          first.sample_count < CANDIDATE_WINDOW_SIZE ||
+          !first.last_due_at ||
+          !first.last_operation_id
+        )
+          break;
+        after = { dueAt: first.last_due_at, operationId: first.last_operation_id };
+      }
+    }
+    if (lockedRows.length === 0) return [];
     const ids = sql.join(
-      locked.rows.map(row => sql`${row.operation_id}::uuid`),
+      lockedRows.map(row => sql`${row.operation_id}::uuid`),
       sql`, `
     );
     const result = await tx.execute(sql`

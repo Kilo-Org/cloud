@@ -115,8 +115,15 @@ import {
   terminationReasonForClose,
   type TerminationReason,
 } from './session-metrics';
-import { readSessionMetricsWindow } from './session-metrics-window';
-import { readStoredRunningAssistantCostUsd } from './running-cost-seed';
+import {
+  readSessionMetricsWindow,
+  SESSION_METRICS_WINDOW_MAX_BYTES,
+  SESSION_METRICS_WINDOW_MAX_ROWS,
+} from './session-metrics-window';
+import {
+  readStoredRunningAssistantCostUsd,
+  seedStoredRunningAssistantCostUsd,
+} from './running-cost-seed';
 import migrations from '../../drizzle/migrations';
 import { hasStoredTable, migrationsCurrent } from './migrations';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
@@ -2992,7 +2999,9 @@ export class SessionIngestDO extends DurableObject<Env> {
     // recomputes the cost from the rows: a divergence means some path wrote message rows
     // without adjusting the total, which the monotonic persist could never correct. A partial
     // read cannot recompute the whole cost, so the stored total is the exact figure there; a
-    // session without one is seeded from its stored rows, never from the partial window.
+    // session without one is seeded from its stored rows, never from the partial window. The
+    // close-path seed shares the metrics window's read budget; when a long history exceeds it,
+    // the bounded window total stands in for the seed and no partial total is stored.
     let storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
     if (!window.bounded) {
       if (storedRunningCostUsd === null) {
@@ -3010,8 +3019,14 @@ export class SessionIngestDO extends DurableObject<Env> {
         writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
       }
     } else if (storedRunningCostUsd === null) {
-      storedRunningCostUsd = readStoredRunningAssistantCostUsd(this.db);
-      writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, storedRunningCostUsd);
+      const seed = seedStoredRunningAssistantCostUsd(this.db, {
+        maxRows: SESSION_METRICS_WINDOW_MAX_ROWS,
+        maxBodyBytes: SESSION_METRICS_WINDOW_MAX_BYTES,
+      });
+      if (seed.complete) {
+        storedRunningCostUsd = seed.totalCostUsd;
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, storedRunningCostUsd);
+      }
     }
     const metrics =
       window.bounded && storedRunningCostUsd !== null

@@ -2755,6 +2755,40 @@ describe('SessionIngestDO live activity + cost persist', () => {
       expect(harness.costSeedRowsRead).toBe(1);
     });
 
+    it('falls back to the bounded window total when the close-path seed exceeds its budget', async () => {
+      const totalRows = SESSION_METRICS_WINDOW_MAX_ROWS + 1;
+      const rows = Array.from({ length: totalRows }, (_, index) =>
+        index === totalRows - 1
+          ? {
+              item_id: `message/newest-${index}`,
+              item_data: JSON.stringify(assistantItem(`newest-${index}`, 0.25).data),
+            }
+          : {
+              item_id: `message/seed-${index}`,
+              item_data: JSON.stringify(userItem(`seed-${index}`).data),
+            }
+      );
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+        seedMessageRows: rows,
+      });
+
+      await harness.durableObject.alarm();
+
+      expect(harness.costSeedRowsRead).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
+      expect(harness.meta.has('runningAssistantCostUsd')).toBe(false);
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metricsBounded: true,
+          totalCost: 0.25,
+        })
+      );
+    });
+
     it('treats a body above the per-row ceiling as a partial read', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {

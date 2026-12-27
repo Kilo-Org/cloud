@@ -7,7 +7,10 @@ import { and, desc, eq, gt, gte, isNull, lt, sql, type SQL } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { ingestItems } from './sqlite-schema';
 import { createPreviousPartLayoutChecker } from '../dos/kilo-sdk-materialization';
-import { readStoredRunningAssistantCostUsd } from '../dos/running-cost-seed';
+import {
+  readStoredRunningAssistantCostUsd,
+  seedStoredRunningAssistantCostUsd,
+} from '../dos/running-cost-seed';
 import { exportMessagePageWhere, ingestOrderCursor } from '../dos/export-cursor';
 
 type Probe = { sql: string; plan: string };
@@ -226,6 +229,62 @@ describe('running cost seed', () => {
         expect(probe.plan).not.toMatch(/TEMP B-TREE/);
         expect(probe.plan).not.toContain('ingest_items_item_type_item_id_idx');
       }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('reports an incomplete seed when the row or body budget stops it', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      const legacyBody = JSON.stringify({
+        role: 'assistant',
+        time: { created: 1 },
+        tokens: {
+          input: 0,
+          output: 0,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+        },
+        cost: 0.25,
+      });
+      insertItem(sqlite, {
+        itemId: 'message/legacy_0',
+        itemType: 'message',
+        itemData: legacyBody,
+        costUsd: null,
+      });
+      insertItem(sqlite, {
+        itemId: 'message/legacy_1',
+        itemType: 'message',
+        itemData: legacyBody,
+        costUsd: null,
+      });
+      insertItem(sqlite, {
+        itemId: 'message/stored_2',
+        itemType: 'message',
+        itemData: '{}',
+        costUsd: 0.5,
+      });
+      const db = sqliteDrizzle(sqlite, []);
+
+      const rowCapped = seedStoredRunningAssistantCostUsd(db, {
+        maxRows: 1,
+        maxBodyBytes: 1024,
+      });
+      expect(rowCapped).toEqual({ complete: false, totalCostUsd: 0.25 });
+
+      const bodyCapped = seedStoredRunningAssistantCostUsd(db, {
+        maxRows: 10,
+        maxBodyBytes: 1,
+      });
+      expect(bodyCapped).toEqual({ complete: false, totalCostUsd: 0 });
+
+      expect(seedStoredRunningAssistantCostUsd(db, { maxRows: 10, maxBodyBytes: 1024 })).toEqual({
+        complete: true,
+        totalCostUsd: 1,
+      });
     } finally {
       sqlite.close();
     }

@@ -5,13 +5,22 @@ import { ingestItems } from '../db/sqlite-schema';
 import { clampAssistantCostUsd, storedMessageCostUsd } from './session-metrics';
 
 /**
- * Bounded read of a session's stored running cost: at most this many message rows per batch,
- * and at most this many bytes of pre-column bodies per batch. The seed sums the same
- * contributions a recomputation over the stored rows yields, one batch at a time, so a long
- * transcript costs the ingest request a bounded amount of Durable Object time and memory.
+ * Batch limits for reading a session's stored running cost: at most this many message rows and
+ * this many bytes of pre-column bodies per batch. A caller with a tighter total read budget can
+ * stop the seed early and fall back instead of scanning an unbounded history.
  */
 export const RUNNING_COST_SEED_BATCH_ROWS = 16;
 export const RUNNING_COST_SEED_BATCH_BYTES = 4 * 1024 * 1024;
+
+export type RunningCostSeedBudget = {
+  maxRows: number;
+  maxBodyBytes: number;
+};
+
+export type RunningCostSeedResult = {
+  totalCostUsd: number;
+  complete: boolean;
+};
 
 type SeedRow = { id: number; cost_usd: number | null; body_bytes: number };
 
@@ -40,9 +49,32 @@ function seedPageColumns() {
  * a single-pass recomputation of the stored rows.
  */
 export function readStoredRunningAssistantCostUsd(db: DrizzleSqliteDODatabase): number {
+  return seedStoredRunningAssistantCostUsd(db).totalCostUsd;
+}
+
+/**
+ * Same recomputation as `readStoredRunningAssistantCostUsd`, capped at a total row and body-byte
+ * budget. When the cap stops the scan with rows or bytes left, `complete` is false and the
+ * caller must not treat the partial sum as the session's running total.
+ */
+export function seedStoredRunningAssistantCostUsd(
+  db: DrizzleSqliteDODatabase,
+  budget?: RunningCostSeedBudget
+): RunningCostSeedResult {
   let total = 0;
   let cursor: number | null = null;
+  let rowsFetched = 0;
+  let bodyBytesFetched = 0;
+  const result = (complete: boolean): RunningCostSeedResult => ({
+    totalCostUsd: Math.max(0, total),
+    complete,
+  });
   for (;;) {
+    const pageLimit =
+      budget === undefined
+        ? RUNNING_COST_SEED_BATCH_ROWS
+        : Math.min(RUNNING_COST_SEED_BATCH_ROWS, budget.maxRows - rowsFetched);
+    if (pageLimit <= 0) return result(false);
     const page = db
       .select(seedPageColumns())
       .from(ingestItems)
@@ -58,12 +90,14 @@ export function readStoredRunningAssistantCostUsd(db: DrizzleSqliteDODatabase): 
         )
       )
       .orderBy(asc(ingestItems.id))
-      .limit(RUNNING_COST_SEED_BATCH_ROWS)
+      .limit(pageLimit)
       .all();
-    if (page.length === 0) break;
+    if (page.length === 0) return result(true);
+    rowsFetched += page.length;
 
     const batch: SeedRow[] = [];
     let batchBodyBytes = 0;
+    let nextCursor: number | null = cursor;
     for (const row of page) {
       // The first row of a batch is always summed, so a body above the ceiling still belongs to
       // a batch of its own and the cursor always moves forward.
@@ -76,8 +110,13 @@ export function readStoredRunningAssistantCostUsd(db: DrizzleSqliteDODatabase): 
       }
       if (row.cost_usd === null) batchBodyBytes += row.body_bytes;
       batch.push(row);
-      cursor = row.id;
+      nextCursor = row.id;
     }
+
+    if (budget !== undefined && bodyBytesFetched + batchBodyBytes > budget.maxBodyBytes) {
+      return result(false);
+    }
+    bodyBytesFetched += batchBodyBytes;
 
     const bodies = new Map<number, string>();
     const bodyIds = batch.filter(row => row.cost_usd === null).map(row => row.id);
@@ -99,9 +138,9 @@ export function readStoredRunningAssistantCostUsd(db: DrizzleSqliteDODatabase): 
         })
       );
     }
+    cursor = nextCursor;
     // A short batch with every row summed is the last page. A short batch the byte ceiling cut
     // ends is not: its remaining rows follow the cursor in the next batch.
-    if (batch.length === page.length && page.length < RUNNING_COST_SEED_BATCH_ROWS) break;
+    if (batch.length === page.length && page.length < pageLimit) return result(true);
   }
-  return Math.max(0, total);
 }

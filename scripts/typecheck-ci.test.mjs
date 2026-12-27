@@ -775,15 +775,31 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
   const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
   const root = mkdtempSync(join(tmpdir(), 'pnpm-job-profile-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const runWarmStore = (profile, warmRunner) => {
-    const githubOutput = join(root, `output-${profile ?? 'absent'}`);
+  const runnerStore = join(root, 'runner-store');
+  const systemStore = join(root, 'system-store');
+  const fakeBin = join(root, 'bin');
+  mkdirSync(fakeBin, { recursive: true });
+  const stepRun = warmStore.run
+    .replaceAll('/home/runner/actions-runner/_work/.kwf-pnpm-store', runnerStore)
+    .replaceAll('/run/kwf-warm/pnpm-store', systemStore);
+  const runWarmStore = (profile, warmRunner, usage) => {
+    const githubOutput = join(root, `output-${profile ?? 'absent'}-${usage ?? 'real'}`);
     writeFileSync(githubOutput, '');
     const env = { ...process.env, GITHUB_OUTPUT: githubOutput };
     if (profile === undefined) delete env.KWF_JOB_PROFILE;
     else env.KWF_JOB_PROFILE = profile;
     if (warmRunner === undefined) delete env.KWF_WARM_RUNNER;
     else env.KWF_WARM_RUNNER = warmRunner;
-    const result = runBashStep(warmStore.run, env);
+    if (usage !== undefined) {
+      const df = join(fakeBin, 'df');
+      writeFileSync(
+        df,
+        `#!/bin/sh\nprintf '%s\\n' 'Filesystem Blocks Used Available Capacity Mounted on' "fake 100 80 20 ${usage}% /fake"\n`,
+        { mode: 0o755 }
+      );
+      env.PATH = `${fakeBin}:${process.env.PATH ?? ''}`;
+    }
+    const result = runBashStep(stepRun, env);
     assert.equal(result.status, 0, result.stderr);
     const output = readFileSync(githubOutput, 'utf8').trim().split('\n');
     return {
@@ -814,18 +830,27 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
     assert.equal(outputs.fast_lane, expected);
     assert.equal(
       stdout,
-      `pnpm-store: warm runner=1 job profile=${profile || 'unset'} archive=${expected === 'true' ? 'skip' : 'restore'}\n`,
+      `pnpm-store: warm runner=1 job profile=${profile || 'unset'} archive policy=${expected === 'true' ? 'skip' : 'restore-if-not-ready'}\n`,
       `decision line for ${JSON.stringify(profile)}`
     );
   }
   assert.equal(
     runWarmStore('normal').stdout,
-    'pnpm-store: warm runner=unset job profile=normal archive=restore\n'
+    'pnpm-store: warm runner=unset job profile=normal archive policy=restore-if-not-ready\n'
   );
+  mkdirSync(join(runnerStore, 'v11/files'), { recursive: true });
+  writeFileSync(join(runnerStore, '.ready'), '');
+  const populated = runWarmStore('normal', '1', 10).outputs;
+  assert.equal(populated.path, runnerStore);
+  assert.equal(populated.available, 'true');
+  assert.equal(populated.populated, 'true', 'ready store is reported populated');
+  const atLimit = runWarmStore('normal', '1', 80).outputs;
+  assert.equal(atLimit.populated, undefined, 'ready store at usage limit is not populated');
   for (const [name, outputs, context, expected] of [
     ['all clauses allow restore', normal, {}, true],
     ['hosted runner', normal, { runner: 'blacksmith-4vcpu-ubuntu-2404' }, false],
-    ['populated store', { ...normal, populated: 'true' }, {}, false],
+    ['populated store', populated, {}, false],
+    ['store ready at usage limit', atLimit, {}, true],
     [
       'main push build',
       normal,

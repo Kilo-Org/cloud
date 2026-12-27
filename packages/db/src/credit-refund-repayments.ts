@@ -213,10 +213,12 @@ export async function recordRefundDebtRepayment(
     .where(eq(credit_transactions.id, params.transactionId))
     .limit(1);
   if (!grant) throw new Error('Refund debt repayment grant not found');
+  const rows = [];
   for (const debt of debts) {
+    if (repayment <= 0) break;
     const amount = Math.min(repayment, debt.amount);
     if (amount <= 0) continue;
-    await tx.insert(credit_transactions).values({
+    rows.push({
       kilo_user_id: grant.kilo_user_id,
       organization_id: grant.organization_id,
       source_transaction_id: grant.id,
@@ -233,4 +235,5 @@ export async function recordRefundDebtRepayment(
     });
     repayment -= amount;
   }
+  if (rows.length > 0) await tx.insert(credit_transactions).values(rows);
 }

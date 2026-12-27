@@ -2,6 +2,7 @@ import {
   type AutomationRuntimeSource,
   type UtsEnvironment,
   type WorkGrantExchangeRule,
+  orgMemberRoleAllowsScope,
   utsExchangeRules,
   utsScopeEntry,
   utsWorkGrantActorForScope,
@@ -21,7 +22,10 @@ import {
   subjectsAuthorityFenced,
 } from '../subjects/selected-sso';
 import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
-import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
+import {
+  lockLiveWorkSourceRoot,
+  workSourceRoleAllowed,
+} from '../workflow-grants/work-source-store';
 
 /**
  * The authorities an automation runtime source rests on, read live before its transaction: the
@@ -140,7 +144,7 @@ export async function automationRuntimePurpose(
   )
     return null;
   const role = orgAuthorityRole(authorities.org);
-  const requirement = utsScopeEntry(source.scope)?.subjects;
+  const entry = utsScopeEntry(source.scope);
   if (
     org !== null &&
     (!orgAuthorityIsMember(authorities.org) ||
@@ -152,9 +156,10 @@ export async function automationRuntimePurpose(
     return null;
   if (
     org !== null &&
-    requirement?.kind === 'org_member' &&
-    requirement.roles !== 'any' &&
-    !requirement.roles.some(allowed => allowed === role)
+    entry !== null &&
+    entry.subjects.kind === 'org_member' &&
+    entry.subjects.roles !== 'any' &&
+    !orgMemberRoleAllowsScope(entry, role)
   )
     return null;
   const principalRole = orgAuthorityRole(authorities.principal);
@@ -166,17 +171,14 @@ export async function automationRuntimePurpose(
       if (
         org === null ||
         source.subject !== webhookBotUserId(org) ||
-        (role !== 'owner' && role !== 'admin') ||
+        !workSourceRoleAllowed(role, rule.principal, source.scope, false) ||
         !activePrincipal
       )
         return null;
       break;
     case 'cloud-agent-next:security-analysis.control':
       if (org !== null) {
-        if (
-          (role !== 'owner' && role !== 'admin' && role !== 'billing_manager') ||
-          !activePrincipal
-        )
+        if (!workSourceRoleAllowed(role, rule.principal, source.scope, false) || !activePrincipal)
           return null;
         break;
       }

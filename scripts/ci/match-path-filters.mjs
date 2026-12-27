@@ -5,6 +5,14 @@ import { posix } from 'node:path';
 
 import { isDependencyInput, isNeutral } from '../affected-workspaces.mjs';
 
+import {
+  CAN_POSTGRES_TEST_RE,
+  CAN_TARGETED_TEST_PATTERNS,
+  CAN_UNIT_TEST_RE,
+  CAN_WORKERS_TEST_RE,
+  CAN_WRAPPER_TEST_RE,
+} from './cloud-agent-plan.mjs';
+
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 const FULL_WEB_TEST_PATTERNS = [
@@ -81,17 +89,6 @@ export const WEB_SOURCE_GUARD_TESTS = [
 ];
 const MAX_RELATED_FILES = 30;
 const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
-
-const CAN_UNIT_TEST_RE = /^services\/cloud-agent-next\/(?:src|scripts|test\/unit)\/.+\.test\.ts$/;
-const CAN_WORKERS_TEST_RE = /^services\/cloud-agent-next\/test\/integration\/[^/]+\.test\.ts$/;
-const CAN_WRAPPER_TEST_RE = /^services\/cloud-agent-next\/wrapper\/src\/.+\.test\.ts$/;
-const CAN_POSTGRES_TEST_RE = /^services\/cloud-agent-next\/test\/postgres\/.+\.test\.ts$/;
-const CAN_TARGETED_TEST_PATTERNS = [
-  CAN_UNIT_TEST_RE,
-  CAN_WORKERS_TEST_RE,
-  CAN_WRAPPER_TEST_RE,
-  CAN_POSTGRES_TEST_RE,
-];
 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
 // apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph

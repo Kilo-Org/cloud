@@ -1009,7 +1009,9 @@ describe('UTS feed RPC caller admission', () => {
           try {
             await entered.promise;
             expect(authCalls).toEqual({ admit: 1, mint: 1 });
-            clock.mockReturnValue(NOW + 450);
+            clock.mockReturnValue(
+              NOW + FEED_OBJECT_CALL_DEADLINE_MS - FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS
+            );
             gate.resolve();
             await expect(pending).resolves.toEqual(answer);
             expect(mintOptions.calls.at(-1)).toEqual({
@@ -1021,12 +1023,51 @@ describe('UTS feed RPC caller admission', () => {
             expect(captured[0]?.retry).toEqual({
               timeoutMs: FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS,
             });
+            expect(FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS).toBeGreaterThan(500);
+            expect(FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS).toBeLessThan(
+              FEED_OBJECT_CALL_DEADLINE_MS
+            );
           } finally {
             gate.resolve();
             authGate.gate = null;
             authGate.onEnter = null;
             await waitOnExecutionContext(ctx);
           }
+        }
+      );
+
+      it.each(['list', 'lists'] as const)(
+        'forwards the caller %s deadline to the feed object',
+        async method => {
+          vi.spyOn(Date, 'now').mockReturnValue(NOW);
+          const ctx = callerContext();
+          const presented = await proof(operationFor(method), CURRENT, NOW);
+          const seen: Array<{ auth?: string; deadlineAt?: number }> = [];
+          const answer = answerFor(method);
+          const stub = {
+            list: async (_hash: unknown, auth?: string, deadlineAt?: number) => {
+              seen.push({ auth, deadlineAt });
+              return answer;
+            },
+            lists: async (_hashes: unknown, auth?: string, deadlineAt?: number) => {
+              seen.push({ auth, deadlineAt });
+              return answer;
+            },
+          };
+          const bindings: Env = {
+            ...configuredEnv,
+            UTS_FEED_DO: { getByName: () => stub } as unknown as Env['UTS_FEED_DO'],
+          };
+          const reads = new FeedReads(ctx, bindings);
+          const result =
+            method === 'list'
+              ? await reads.list(0, hash, presented)
+              : await reads.lists(0, [hash], presented);
+          expect(result).toEqual(answer);
+          expect(seen).toHaveLength(1);
+          expect(seen[0]?.auth).toBeDefined();
+          expect(seen[0]?.deadlineAt).toBe(NOW + FEED_OBJECT_CALL_DEADLINE_MS);
+          await waitOnExecutionContext(ctx);
         }
       );
 

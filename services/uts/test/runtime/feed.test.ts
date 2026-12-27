@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import {
   createExecutionContext,
   runInDurableObject,
@@ -26,7 +27,11 @@ const feedBackfill = vi.hoisted(() => ({
   completed: 0,
 }));
 
-const feedAuth = vi.hoisted(() => ({ delayMs: 0, verifyCalls: 0 }));
+const feedAuth = vi.hoisted(() => ({
+  delayMs: 0,
+  verifyCalls: 0,
+  deadlines: [] as Array<{ method: string; deadlineAt: number | undefined }>,
+}));
 
 vi.mock('../../src/dos/rpc-auth', async importOriginal => {
   const actual = await importOriginal<typeof rpcAuth>();
@@ -34,6 +39,7 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
     ...actual,
     verifyDoRpcAuth: (async (...args: Parameters<typeof actual.verifyDoRpcAuth>) => {
       feedAuth.verifyCalls += 1;
+      feedAuth.deadlines.push({ method: args[3].method, deadlineAt: args[6] });
       if (feedAuth.delayMs > 0) {
         await new Promise(resolve => setTimeout(resolve, feedAuth.delayMs));
       }
@@ -72,7 +78,11 @@ vi.mock('../../src/revocation/store', async importOriginal => {
     }) as typeof actual.readFeedEntries,
   };
 });
-import { invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
+import {
+  UTS_FEED_DO_CLASS,
+  feedRpcIdentity,
+  invalidateDoRpcAuthCache,
+} from '../../src/dos/rpc-auth';
 import { FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
@@ -112,6 +122,7 @@ afterEach(() => {
   feedBackfill.completed = 0;
   feedAuth.delayMs = 0;
   feedAuth.verifyCalls = 0;
+  feedAuth.deadlines.length = 0;
   vi.restoreAllMocks();
   invalidateFeedReadsAuthCaches();
   invalidateDoRpcAuthCache();
@@ -148,6 +159,28 @@ describe('feed objects', () => {
     expect(feedAuth.verifyCalls).toBe(before);
     expect((await stub.publicKeys(auth)).status).toBe('ok');
     expect(feedAuth.verifyCalls).toBe(before);
+  });
+
+  it('forwards caller deadlines into RPC auth verification for head, list, and lists', async () => {
+    const deadlineToken = (method: string) => {
+      const bucket = Math.floor(Date.now() / 30_000) - 1;
+      const tag = createHmac('sha384', DO_RPC_FIXTURE_KEY)
+        .update(`v2\n${UTS_FEED_DO_CLASS}\n${method}\n${feedRpcIdentity(config, 0)}\n${bucket}`)
+        .digest('base64url');
+      return `v2.${tag}`;
+    };
+    let deadlineAt = 0;
+    await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
+      deadlineAt = Date.now() + 950;
+      await instance.head({ deadlineAt }, deadlineToken('head'));
+      await instance.list('A'.repeat(43), deadlineToken('list'), deadlineAt);
+      await instance.lists(['A'.repeat(43)], deadlineToken('lists'), deadlineAt);
+    });
+    expect(feedAuth.deadlines).toEqual([
+      { method: 'head', deadlineAt },
+      { method: 'list', deadlineAt },
+      { method: 'lists', deadlineAt },
+    ]);
   });
 
   it('publish two keys each under their own feed kid, kept across a restart', async () => {

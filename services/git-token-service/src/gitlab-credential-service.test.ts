@@ -601,6 +601,59 @@ describe('GitLabCredentialService workflow grant reads', () => {
     ).resolves.toMatchObject({ status: 'available' });
   });
 
+  it.each([null, undefined])(
+    'maps a missing integration credential (%s) to reconnect_required',
+    async credential => {
+      const fixture = encryptedProjectTokenFixture();
+      const store: GitLabCredentialStore = {
+        findCredential: async () => ({
+          parent: parentWith({ forgeGrant: null, hasForgeGrantKey: false }),
+          credential,
+        }),
+        hasProjectCredentialCandidates: async () => true,
+        verifyFence: async () => true,
+        markUsed: async () => true,
+      };
+      const nowMs = () => enrollmentReadNow;
+      const service = new GitLabCredentialService(store, fixture.crypto, undefined, nowMs);
+
+      await expect(
+        service.getCredential(
+          { userId: 'user-1' },
+          { credential: 'integration', integrationId: 'integration-1' }
+        )
+      ).resolves.toEqual({ status: 'reconnect_required' });
+    }
+  );
+
+  it.each([null, undefined])(
+    'maps a missing exact project credential (%s) to not_connected',
+    async credential => {
+      const fixture = encryptedProjectTokenFixture();
+      const store: GitLabCredentialStore = {
+        findCredential: async () => ({
+          parent: parentWith({
+            forgeGrant: null,
+            hasForgeGrantKey: false,
+            projectSelected: true,
+          }),
+          credential,
+        }),
+        hasProjectCredentialCandidates: async () => true,
+        verifyFence: async () => true,
+        markUsed: async () => true,
+      };
+      const nowMs = () => enrollmentReadNow;
+      const service = new GitLabCredentialService(store, fixture.crypto, undefined, nowMs);
+
+      await expect(
+        service.getCredential({ userId: 'user-1' }, project, undefined, {
+          unenrolledFallback: true,
+        })
+      ).resolves.toEqual({ status: 'not_connected' });
+    }
+  );
+
   it.each([
     [
       'an explicit retired binding',

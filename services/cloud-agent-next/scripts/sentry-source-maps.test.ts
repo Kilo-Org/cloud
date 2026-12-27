@@ -438,6 +438,30 @@ console.log(JSON.stringify(events));
     expect(JSON.stringify(unnamed)).not.toContain('private-source-map-message');
   }, 15_000);
 
+  it('pins @sentry/cli to the workspace catalog release recorded in the lockfile', async () => {
+    const workspace = await readFile(resolve('../../pnpm-workspace.yaml'), 'utf8');
+    const version = workspace.match(/^ {2}'@sentry\/cli': (\d+\.\d+\.\d+)$/m)?.[1];
+    expect(version).toBe('4.8.0');
+    const lockfile = await readFile(resolve('../../pnpm-lock.yaml'), 'utf8');
+    expect(lockfile).toMatch(
+      new RegExp(
+        `^  '@sentry/cli@${version}':\\n    resolution: \\{integrity: sha512-[A-Za-z0-9+/=]+\\}$`,
+        'm'
+      )
+    );
+    for (const importer of ['apps/mobile', 'services/cloud-agent-next']) {
+      const start = lockfile.indexOf(`\n  ${importer}:\n`);
+      expect(start).toBeGreaterThan(-1);
+      const block = lockfile.slice(start + 1);
+      const contentStart = importer.length + 4;
+      const relativeEnd = block.slice(contentStart).search(/\n {2}[^ ]/);
+      const end = relativeEnd === -1 ? block.length : contentStart + relativeEnd;
+      expect(block.slice(0, end)).toMatch(
+        /^ {6}'@sentry\/cli':\n {8}specifier: 'catalog:'\n {8}version: 4\.8\.0$/m
+      );
+    }
+  });
+
   it('keeps the containers image runtime-free and keeps auth tokens out of image definitions', async () => {
     for (const name of ['Dockerfile.containers.runtime-free']) {
       const dockerfile = await readFile(resolve(name), 'utf8');

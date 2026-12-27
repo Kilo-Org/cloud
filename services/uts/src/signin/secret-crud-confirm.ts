@@ -6,8 +6,10 @@ import {
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
 import {
+  SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+  SECRET_CRUD_DECISIONS,
 } from '@kilocode/sts-contracts/service-names';
 import {
   ADMIN_SECRETS_PATH,
@@ -105,6 +107,15 @@ export function secretCrudChallengeLookup(
   };
 }
 
+/** Maps a canonical STS decision to the canonical confirmation action stored by UTS. */
+export function secretCrudApprovalActionFor(
+  decision: (typeof SECRET_CRUD_DECISIONS)[number]
+): (typeof SECRET_CRUD_APPROVAL_ACTIONS)[number] {
+  return decision === SECRET_CRUD_DECISIONS[0]
+    ? SECRET_CRUD_APPROVAL_ACTIONS[0]
+    : SECRET_CRUD_APPROVAL_ACTIONS[1];
+}
+
 const MAX_BODY_BYTES = 16 * 1024;
 const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(ADMIN_SECRETS_PRODUCTION_PATH)}`;
 
@@ -175,7 +186,10 @@ function webReturnUrl(
   const fragment = new URLSearchParams({
     confirm_code: code,
     request_id: confirmed.requestId,
-    decision: confirmed.action === 'secret_crud_approve' ? 'approve' : 'reject',
+    decision:
+      confirmed.action === SECRET_CRUD_APPROVAL_ACTIONS[0]
+        ? SECRET_CRUD_DECISIONS[0]
+        : SECRET_CRUD_DECISIONS[1],
   });
   return `${base}#${fragment.toString()}`;
 }
@@ -278,7 +292,8 @@ export async function handleSecretCrudConfirmPage(
       ? null
       : `<dt>Ticket</dt><dd><code>${escapeHtml(canonical.ticketRef)}</code></dd>`,
   ].filter(row => row !== null);
-  const decisionTone = canonical.decision === 'approve' ? 'pill-success' : 'pill-error';
+  const decisionTone =
+    canonical.decision === SECRET_CRUD_DECISIONS[0] ? 'pill-success' : 'pill-error';
   const operationTone = canonical.operation === 'delete' ? 'pill-error' : 'pill-info';
   const buttonClass = canonical.operation === 'delete' ? ' class="button-destructive"' : '';
   const body = `<p>You are confirming a production secret change decision.</p>
@@ -354,7 +369,7 @@ export async function handleSecretCrudConfirmStart(
     const created = await deps.signIn(store =>
       store.createSecretCrudConfirmation({
         sessionTokenHash,
-        action: canonical.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
+        action: secretCrudApprovalActionFor(canonical.decision),
         requestId: body.requestId,
         nonce: body.nonce,
         target: `${canonical.folder}/${canonical.key}`,

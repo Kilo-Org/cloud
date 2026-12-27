@@ -13,6 +13,7 @@ import {
   type UtsDecisionBinding,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
+import type { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import { and, eq, exists, gt, lt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
@@ -242,7 +243,7 @@ function decisionBindingOf(confirmation: {
   nonce: string;
 }): UtsDecisionBinding {
   return {
-    action: confirmation.action as 'secret_crud_approve' | 'secret_crud_reject',
+    action: confirmation.action as (typeof SECRET_CRUD_APPROVAL_ACTIONS)[number],
     request_id: confirmation.requestId,
     nonce: confirmation.nonce,
   };

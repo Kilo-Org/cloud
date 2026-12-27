@@ -1,3 +1,4 @@
+import type { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { secretCrudConfirmations } from '../db/schema';
@@ -20,7 +21,7 @@ import type { PasskeyDescriptor, PasskeyUse } from './store';
 
 export type SecretCrudConfirmationInput = {
   sessionTokenHash: Uint8Array;
-  action: 'secret_crud_approve' | 'secret_crud_reject';
+  action: (typeof SECRET_CRUD_APPROVAL_ACTIONS)[number];
   requestId: string;
   nonce: string;
   target: string;

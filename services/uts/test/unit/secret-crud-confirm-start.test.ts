@@ -5,7 +5,10 @@ import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
-import { handleSecretCrudConfirmStart } from '../../src/signin/secret-crud-confirm';
+import {
+  handleSecretCrudConfirmStart,
+  secretCrudApprovalActionFor,
+} from '../../src/signin/secret-crud-confirm';
 import type { SignInDeps } from '../../src/signin/deps';
 import type { SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -52,6 +55,7 @@ const SSO_AUTHORITY = {
 
 type FakeState = {
   queries: string[];
+  confirmationInsertParams: unknown[][];
   live: {
     id: string;
     accountId: string;
@@ -72,6 +76,7 @@ type FakeState = {
 function state(overrides: Partial<FakeState['live']> = {}, passkeys: unknown[][] = []): FakeState {
   return {
     queries: [],
+    confirmationInsertParams: [],
     live: {
       id: SESSION_ID,
       accountId: ACCOUNT_ID,
@@ -113,10 +118,19 @@ function isLiveSessionRead(text: string): boolean {
 function mockPg(current: FakeState): void {
   vi.spyOn(pg.Client.prototype, 'query').mockImplementation(async function (
     this: pg.Client,
-    arg: unknown
+    arg: unknown,
+    params?: unknown
   ) {
     const text = (typeof arg === 'string' ? arg : ((arg as { text?: string }).text ?? '')).trim();
     current.queries.push(text);
+    if (text.startsWith('insert into "uts"."secret_crud_confirmations"')) {
+      const values =
+        (Array.isArray(params) ? params : undefined) ??
+        (typeof arg === 'object' && arg !== null
+          ? (arg as { values?: unknown[] }).values
+          : undefined);
+      if (values !== undefined) current.confirmationInsertParams.push(values);
+    }
     if (text === 'COMMIT') {
       return { command: 'COMMIT', rowCount: 0, rows: [], fields: [] };
     }
@@ -212,6 +226,13 @@ function startRequest(): Request {
   });
 }
 
+describe('secret-CRUD confirmation action mapping', () => {
+  it('maps each canonical STS decision to its canonical confirmation action', () => {
+    expect(secretCrudApprovalActionFor('approve')).toBe('secret_crud_approve');
+    expect(secretCrudApprovalActionFor('reject')).toBe('secret_crud_reject');
+  });
+});
+
 describe('secret-CRUD confirmation start store work', () => {
   it('creates the confirmation and step-up challenge in one transaction, session read, and SSO resolution', async () => {
     const current = state({}, [passkeyRow(false)]);
@@ -234,6 +255,9 @@ describe('secret-CRUD confirmation start store work', () => {
         text.startsWith('insert into "uts"."secret_crud_confirmations"')
       )
     ).toHaveLength(1);
+    expect(current.confirmationInsertParams).toHaveLength(1);
+    expect(current.confirmationInsertParams[0]).toContain('secret_crud_approve');
+    expect(current.confirmationInsertParams[0]).not.toContain('secret_crud_reject');
   });
 
   it('refuses a handle-less session before touching it, reading passkeys, superseding challenges, or inserting a confirmation', async () => {

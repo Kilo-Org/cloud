@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PASSKEY_NAME,
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_LINK_PATH,
@@ -47,6 +48,7 @@ const SCRIPT = `'use strict';
   const CONFIRM_START = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_START_PATH)};
   const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
   const STEP_UP_CONTEXT = ${JSON.stringify(UTS_PASSKEY_STEP_UP_CONTEXT_HEADER)};
+  const DEFAULT_NAME = ${JSON.stringify(DEFAULT_PASSKEY_NAME)};
   const TURNSTILE_FIELD = ${JSON.stringify(TURNSTILE_RESPONSE_FIELD)};
   const TURNSTILE_FIELD_SELECTOR = 'input[name="' + TURNSTILE_FIELD + '"]';
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
@@ -836,7 +838,7 @@ const SCRIPT = `'use strict';
       event.preventDefault();
       const nameField = document.getElementById('passkey-name');
       const typed = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
-      const name = typed === '' ? 'Passkey' : typed;
+      const name = typed === '' ? DEFAULT_NAME : typed;
       const releaseRegister = setBusy(registerButton, 'Waiting for passkey…');
       try {
         status('');

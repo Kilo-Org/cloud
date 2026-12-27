@@ -2053,6 +2053,30 @@ describe('the consent screen', () => {
     ]);
   });
 
+  it('keeps the Tier B step-up for a stale RFC 9396 request without reading exact consents', async () => {
+    const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const detailed: PendingAuthorization = {
+      ...pending,
+      authorizationDetails: [{ type: 'kilo_mcp_tool', server: 'github' }],
+    };
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      consentOrganizations: async () => [{ id: prior, name: 'Prior Org', lastConsented: true }],
+      exactConsentedOrganizations: async () => new Set<string | null>([prior, null]),
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const shown = await step(store.access, NOW)(new Request(authorizeUrl), detailed, stale);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await shown.response.text();
+    expect(html).toContain('data-step-up data-passkey');
+    expect(html).toContain(
+      `<option value="${prior}" selected data-step-up="true">Prior Org</option>`
+    );
+    expect(store.calls.map(call => call.method)).not.toContain('exactConsentedOrganizations');
+  });
+
   it('reads, offers and grants consent for exactly the resource set the request named', async () => {
     const resources = ['urn:kilo:service:kilo-mcp'];
     const scoped: PendingAuthorization = { ...pending, resources };

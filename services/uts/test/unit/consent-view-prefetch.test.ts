@@ -69,6 +69,7 @@ function fakeStore(options: {
   let drizzleCalls = 0;
   let executeCalls = 0;
   let active = 0;
+  const wheres: { sql: string; params: unknown[] }[] = [];
   const runQuery = async () => {
     options.events?.push('query:start');
     active++;
@@ -92,7 +93,8 @@ function fakeStore(options: {
         from() {
           return select;
         },
-        where() {
+        where(condition?: SQL) {
+          if (condition !== undefined) wheres.push(dialect.sqlToQuery(condition));
           return select;
         },
         orderBy() {
@@ -125,6 +127,7 @@ function fakeStore(options: {
     drizzleCalls: () => drizzleCalls,
     executeCalls: () => executeCalls,
     active: () => active,
+    wheres,
   };
 }
 
@@ -212,6 +215,24 @@ describe('consent view pre-read', () => {
     expect(queries[0]).toContain('CASE WHEN');
     expect(queries[0]).toContain('passkey_credentials');
     expect(queries[0]).toContain('jsonb_agg');
+    const exactSubquery = queries[0]!.slice(queries[0]!.indexOf('jsonb_agg'));
+    expect(exactSubquery).toContain('"requires_review" = false');
+  });
+
+  it('excludes review-bound consents from exact consented organizations', async () => {
+    const fake = fakeStore({});
+    const thirdParty = identityStoreThirdParty(fake.store, null, null);
+
+    await thirdParty.exactConsentedOrganizations('acc-1', 'client-1', ['kilo-mcp:catalog.read']);
+
+    expect(fake.wheres).toHaveLength(1);
+    const [where] = fake.wheres;
+    expect(where?.sql).toContain('"requires_review"');
+    expect(where?.params).toContain(false);
+    expect(where?.sql).toContain('"selected_sso_activation" is null');
+    expect(where?.sql).toContain('"service_account_id" is null');
+    expect(where?.sql).toContain('"status"');
+    expect(where?.params).toContain('active');
   });
 
   it('returns undefined for the step-up checks a fresh gate step-up short-circuits', async () => {

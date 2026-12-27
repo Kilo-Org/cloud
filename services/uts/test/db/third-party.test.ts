@@ -1803,6 +1803,9 @@ describe('consent', () => {
       [detailed.consentId]
     );
     expect(stored.rows).toEqual([{ requires_review: true }]);
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE])).toEqual(
+      new Set()
+    );
 
     // A stale session cannot silently reuse the requires_review row for a plain approval on the same client.
     const staleSession = await browserSession(accountId, 20);

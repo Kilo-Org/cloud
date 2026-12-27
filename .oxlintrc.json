@@ -38,6 +38,10 @@
       "specifier": "./tools/oxlint/service-response-body/index.ts"
     },
     {
+      "name": "service-request-body",
+      "specifier": "./tools/oxlint/service-request-body/index.ts"
+    },
+    {
       "name": "fetch-response-body",
       "specifier": "./tools/oxlint/fetch-response-body/index.ts"
     },
@@ -743,6 +747,29 @@
       ],
       "rules": {
         "service-response-body/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Incoming HTTP request bodies in cloud-agent-next must be read through
+      // bounded stream helpers so a large or slow request cannot buffer
+      // unbounded bytes. Pre-existing production sites below are deferred for
+      // separate bounded-body migration review.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "services/cloud-agent-next/src/balance-validation.ts",
+        "services/cloud-agent-next/src/server.ts",
+        "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-request-body/no-unbounded-request-body-read": "error"
       }
     },
     {

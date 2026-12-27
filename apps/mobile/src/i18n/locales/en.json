@@ -543,7 +543,16 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Deployment name",
       "addMapping": "Add mapping",
-      "removeMapping": "Remove mapping {{number}}"
+      "removeMapping": "Remove mapping {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fall back to Kilo credits",
+        "descriptionEnabled": "Requests the organization's BYOK keys, members' ChatGPT connections or Claude link cannot serve (rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to the organization's Kilo credits.",
+        "descriptionDisabled": "Requests the organization's BYOK keys, members' ChatGPT connections or Claude link cannot serve (rate limited, out of quota, or failing) fail with an error instead. The organization's Kilo credits are never used for them.",
+        "scopeNote": "Requests for models with no BYOK route, or whose keys and connections are disconnected or all turned off, always use Kilo credits. Auto models always fall back to Kilo credits.",
+        "readOnly": "Only organization owners and admins can change this setting.",
+        "loadFailed": "This setting could not be loaded.",
+        "updateFailed": "Could not update the setting."
+      }
     },
     "dataExport": {
       "title": "Your data",

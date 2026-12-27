@@ -441,7 +441,16 @@
       "mappingGatewayModel": "Gateway modelinin slug-ı",
       "mappingCustomModel": "Deployment adı",
       "addMapping": "Uyğunlaşdırma əlavə et",
-      "removeMapping": "{{number}} saylı uyğunlaşdırmanı sil"
+      "removeMapping": "{{number}} saylı uyğunlaşdırmanı sil",
+      "kiloCreditsFallback": {
+        "title": "Ehtiyat olaraq Kilo kreditlərindən istifadə et",
+        "descriptionEnabled": "Təşkilatın BYOK açarları, üzvlərin ChatGPT bağlantıları və ya Claude linki xidmət göstərə bilmədikdə (məhdudiyyətə düşdükdə, kvota bitdikdə və ya xəta verdikdə), sorğular Kilonun öz provayderlərində davam edir və təşkilatın Kilo kreditlərinə hesablanır.",
+        "descriptionDisabled": "Təşkilatın BYOK açarları, üzvlərin ChatGPT bağlantıları və ya Claude linki xidmət göstərə bilmədikdə (məhdudiyyətə düşdükdə, kvota bitdikdə və ya xəta verdikdə), sorğular xəta ilə uğursuz olur. Təşkilatın Kilo kreditlərindən onlar üçün heç vaxt istifadə olunmur.",
+        "scopeNote": "BYOK marşrutu olmayan və ya açarları və bağlantıları kəsilmiş və ya hamısı söndürülmüş modellər üçün sorğular həmişə Kilo kreditlərindən istifadə edir. Avtomatik modellər həmişə Kilo kreditlərinə keçir.",
+        "readOnly": "Bu parametri yalnız təşkilat sahibləri və administratorlar dəyişə bilər.",
+        "loadFailed": "Bu parametri yükləmək mümkün olmadı.",
+        "updateFailed": "Bu parametri yeniləmək mümkün olmadı."
+      }
     },
     "dataExport": {
       "title": "Məlumatların",

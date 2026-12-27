@@ -441,7 +441,16 @@
       "mappingGatewayModel": "Gatewaymodellens slug",
       "mappingCustomModel": "Distributionsnamn",
       "addMapping": "Lägg till mappning",
-      "removeMapping": "Ta bort mappning {{number}}"
+      "removeMapping": "Ta bort mappning {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fall tillbaka på Kilo-krediter",
+        "descriptionEnabled": "Förfrågningar som organisationens BYOK-nycklar, medlemmarnas ChatGPT-anslutningar eller Claude-länken inte kan hantera (begränsade av hastighetsgränser, slut på kvot eller misslyckas) fortsätter hos Kilos egna leverantörer och belastar organisationens Kilo-krediter.",
+        "descriptionDisabled": "Förfrågningar som organisationens BYOK-nycklar, medlemmarnas ChatGPT-anslutningar eller Claude-länken inte kan hantera (begränsade av hastighetsgränser, slut på kvot eller misslyckas) misslyckas med ett fel i stället. Organisationens Kilo-krediter används aldrig för dem.",
+        "scopeNote": "Förfrågningar för modeller utan BYOK-väg, eller där nycklarna och anslutningarna är frånkopplade eller alla är avstängda, använder alltid Kilo-krediter. Automodeller faller alltid tillbaka på Kilo-krediter.",
+        "readOnly": "Endast organisationsägare och administratörer kan ändra den här inställningen.",
+        "loadFailed": "Det gick inte att läsa in den här inställningen.",
+        "updateFailed": "Det gick inte att uppdatera inställningen."
+      }
     },
     "dataExport": {
       "title": "Dina data",

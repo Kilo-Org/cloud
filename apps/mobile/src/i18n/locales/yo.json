@@ -440,7 +440,16 @@
       "mappingGatewayModel": "Slug àwòṣe gateway",
       "mappingCustomModel": "Orúkọ deployment",
       "addMapping": "Fi ìsopọ̀ kún",
-      "removeMapping": "Yọ ìsopọ̀ {{number}} kúrò"
+      "removeMapping": "Yọ ìsopọ̀ {{number}} kúrò",
+      "kiloCreditsFallback": {
+        "title": "Padà sí kirẹ́dítì Kilo",
+        "descriptionEnabled": "Àwọn ìbéèrè tí kò lè rí iṣẹ́ látọ̀dọ̀ àwọn kọ́kọ́rọ́ BYOK ti àjọ, àwọn ìsopọ̀ ChatGPT ti àwọn ọmọ ẹgbẹ́, tàbí ìsopọ̀ Claude (nítorí ààlà ìwọ̀n, ipin tó tán, tàbí ìkùnà) yóò máa tẹ̀síwájú lórí àwọn olùpèsè Kilo fúnra rẹ̀, a ó sì gbà wọ́n ní kirẹ́dítì Kilo ti àjọ.",
+        "descriptionDisabled": "Àwọn ìbéèrè tí kò lè rí iṣẹ́ látọ̀dọ̀ àwọn kọ́kọ́rọ́ BYOK ti àjọ, àwọn ìsopọ̀ ChatGPT ti àwọn ọmọ ẹgbẹ́, tàbí ìsopọ̀ Claude (nítorí ààlà ìwọ̀n, ipin tó tán, tàbí ìkùnà) yóò kùnà pẹ̀lú àṣìṣe dípò bẹ́ẹ̀. A kì í lo kirẹ́dítì Kilo ti àjọ fún wọn rárá.",
+        "scopeNote": "Àwọn ìbéèrè fún àwọn awoṣe tí kò ní ọ̀nà BYOK, tàbí tí àwọn kọ́kọ́rọ́ àti ìsopọ̀ wọn kò ti sopọ̀ tàbí tí gbogbo wọn ti pa, máa ń lo kirẹ́dítì Kilo nígbà gbogbo. Àwọn awoṣe Auto máa ń padà sí kirẹ́dítì Kilo nígbà gbogbo.",
+        "readOnly": "Àwọn oní àjọ àti àwọn alákóso nìkan ló lè yí ètò yìí padà.",
+        "loadFailed": "A kò lè gbé ètò yìí wọlé.",
+        "updateFailed": "A kò lè ṣàtúnṣe ètò yìí."
+      }
     },
     "dataExport": {
       "title": "Dátà rẹ",

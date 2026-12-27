@@ -46,21 +46,27 @@ describe('providerKeyScope', () => {
 });
 
 describe('providerKeyPermissions', () => {
-  it('lets a personal account change its own keys', () => {
-    expect(providerKeyPermissions({ kind: 'personal' }, undefined)).toEqual({ canEdit: true });
+  it('lets a personal account change its own keys and fallback', () => {
+    expect(providerKeyPermissions({ kind: 'personal' }, undefined)).toEqual({
+      canEdit: true,
+      canEditFallback: true,
+    });
   });
 
-  it('takes a billing role for an organization’s keys', () => {
+  it('takes a billing role for an organization’s keys but only owners and admins for its fallback', () => {
     for (const role of ['owner', 'admin', 'billing_manager', 'member'] as const) {
       expect(
         providerKeyPermissions({ kind: 'organization', organizationId: 'org_1' }, role)
-      ).toEqual({ canEdit: role !== 'member' });
+      ).toEqual({
+        canEdit: role !== 'member',
+        canEditFallback: role === 'owner' || role === 'admin',
+      });
     }
   });
 
   it('offers no change to a caller the organization list does not place', () => {
     expect(
       providerKeyPermissions({ kind: 'organization', organizationId: 'org_1' }, undefined)
-    ).toEqual({ canEdit: false });
+    ).toEqual({ canEdit: false, canEditFallback: false });
   });
 });

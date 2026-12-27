@@ -389,9 +389,12 @@ export function redirectSystemPath({
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
-    if (kiloPassFixture) {
-      return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (kiloPassFixture) return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    // Dev-only BYOK Kilo credits fallback states (`kiloapp:///dev/byok-fallback-fixture/<state>`).
+    const byokFallback = /dev\/byok-fallback-fixture\/(loading|error|happy|readonly)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (byokFallback) return `/(auth)/byok-fallback-fixture?state=${byokFallback[1]}`;
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

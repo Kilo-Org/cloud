@@ -441,7 +441,16 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Anaran'ny deployment",
       "addMapping": "Ampio fampifandraisana",
-      "removeMapping": "Esory ny fampifandraisana {{number}}"
+      "removeMapping": "Esory ny fampifandraisana {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Miverina amin'ny Kireditra Kilo",
+        "descriptionEnabled": "Ny fangatahana izay tsy afaka amin'ny lakilen'ny BYOK an'ny fikambanana, ny fifandraisana ChatGPT an'ny mpikambana na ny rohy Claude (voafetra, lany ny quota, na tsy mandeha) dia manohy amin'ny mpamatsy an'ny Kilo ary alaina amin'ny Kireditra Kilo an'ny fikambanana.",
+        "descriptionDisabled": "Ny fangatahana izay tsy afaka amin'ny lakilen'ny BYOK an'ny fikambanana, ny fifandraisana ChatGPT an'ny mpikambana na ny rohy Claude (voafetra, lany ny quota, na tsy mandeha) dia tsy mahomby ary mamoaka fahadisoana. Tsy ampiasaina mihitsy amin'izy ireo ny Kireditra Kilo an'ny fikambanana.",
+        "scopeNote": "Ny fangatahana ho an'ny maodely tsy manana lalana BYOK, na ny lakile sy ny fifandraisany dia tsy mifandray na tsy mandeha avokoa, dia mampiasa Kireditra Kilo foana. Ny maodely Auto dia miverina amin'ny Kireditra Kilo foana.",
+        "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ity fandrindrana ity.",
+        "loadFailed": "Tsy voaray ity fandrindrana ity.",
+        "updateFailed": "Tsy voaova ny fandrindrana."
+      }
     },
     "dataExport": {
       "title": "Ny angonao",

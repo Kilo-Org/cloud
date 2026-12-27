@@ -442,7 +442,16 @@
       "mappingGatewayModel": "Vārtejas modeļa slug",
       "mappingCustomModel": "Izvietojuma nosaukums",
       "addMapping": "Pievienot kartējumu",
-      "removeMapping": "Noņemt kartējumu {{number}}"
+      "removeMapping": "Noņemt kartējumu {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Izmantot Kilo kredītus kā rezerves iespēju",
+        "descriptionEnabled": "Pieprasījumus, kurus nevar apkalpot organizācijas BYOK atslēgas, dalībnieku ChatGPT savienojumi vai Claude saite (ir sasniegts ātruma ierobežojums, kvota ir izsmelta vai rodas kļūme), turpina izpildīt Kilo paša nodrošinātāji, un tie tiek iekasēti no organizācijas Kilo kredītiem.",
+        "descriptionDisabled": "Pieprasījumi, kurus nevar apkalpot organizācijas BYOK atslēgas, dalībnieku ChatGPT savienojumi vai Claude saite (ir sasniegts ātruma ierobežojums, kvota ir izsmelta vai rodas kļūme), tā vietā beidzas ar kļūdu. Organizācijas Kilo kredīti tiem netiek izmantoti.",
+        "scopeNote": "Pieprasījumi modeļiem bez BYOK maršruta vai kuru atslēgas un savienojumi ir atvienoti vai pilnībā izslēgti vienmēr izmanto Kilo kredītus. Automātiskie modeļi vienmēr izmanto Kilo kredītus kā rezerves iespēju.",
+        "readOnly": "Šo iestatījumu var mainīt tikai organizācijas īpašnieki un administratori.",
+        "loadFailed": "Šo iestatījumu neizdevās ielādēt.",
+        "updateFailed": "Neizdevās atjaunināt iestatījumu."
+      }
     },
     "dataExport": {
       "title": "Tavi dati",

@@ -441,7 +441,16 @@
       "mappingGatewayModel": "Slug-u i modelit të gateway-t",
       "mappingCustomModel": "Emri i deployment-it",
       "addMapping": "Shto hartëzim",
-      "removeMapping": "Hiq hartëzimin {{number}}"
+      "removeMapping": "Hiq hartëzimin {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Përdor kreditet Kilo si rezervë",
+        "descriptionEnabled": "Kërkesat që nuk mund të përmbushen nga çelësat BYOK të organizatës, nga lidhjet ChatGPT të anëtarëve ose nga lidhja Claude (për shkak të kufizimit të shkallës, kuotës së mbaruar ose dështimit) vazhdojnë te ofruesit e vetë Kilo dhe ngarkohen në kreditet Kilo të organizatës.",
+        "descriptionDisabled": "Kërkesat që nuk mund të përmbushen nga çelësat BYOK të organizatës, nga lidhjet ChatGPT të anëtarëve ose nga lidhja Claude (për shkak të kufizimit të shkallës, kuotës së mbaruar ose dështimit) dështojnë me gabim. Kreditet Kilo të organizatës nuk përdoren kurrë për to.",
+        "scopeNote": "Kërkesat për modele pa rrugë BYOK, ose çelësat dhe lidhjet e të cilave janë shkëputur ose të gjitha të fikura, përdorin gjithmonë kreditet Kilo. Modelet Auto përdorin gjithmonë kreditet Kilo si rezervë.",
+        "readOnly": "Vetëm pronarët dhe administratorët e organizatës mund ta ndryshojnë këtë cilësim.",
+        "loadFailed": "Ky cilësim nuk u ngarkua.",
+        "updateFailed": "Nuk u përditësua cilësimi."
+      }
     },
     "dataExport": {
       "title": "Të dhënat e tua",

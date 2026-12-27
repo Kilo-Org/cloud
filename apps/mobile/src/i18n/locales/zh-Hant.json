@@ -440,7 +440,16 @@
       "mappingGatewayModel": "閘道模型 slug",
       "mappingCustomModel": "部署名稱",
       "addMapping": "新增對應",
-      "removeMapping": "移除對應 {{number}}"
+      "removeMapping": "移除對應 {{number}}",
+      "kiloCreditsFallback": {
+        "title": "回退至 Kilo 點數",
+        "descriptionEnabled": "組織的 BYOK 金鑰、成員的 ChatGPT 連線或 Claude 連結無法服務的要求（受到速率限制、超出配額或失敗）會改由 Kilo 自有供應商繼續處理，並計入組織的 Kilo 點數。",
+        "descriptionDisabled": "組織的 BYOK 金鑰、成員的 ChatGPT 連線或 Claude 連結無法服務的要求（受到速率限制、超出配額或失敗）會改為直接失敗並顯示錯誤。絕不會為這些要求使用組織的 Kilo 點數。",
+        "scopeNote": "沒有 BYOK 路徑的模型要求，或其金鑰與連線已中斷或全部關閉的要求，一律使用 Kilo 點數。自動模型一律回退至 Kilo 點數。",
+        "readOnly": "只有組織擁有者與管理員可以變更此設定。",
+        "loadFailed": "無法載入此設定。",
+        "updateFailed": "無法更新設定。"
+      }
     },
     "dataExport": {
       "title": "你的資料",

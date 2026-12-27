@@ -441,7 +441,16 @@
       "mappingGatewayModel": "Atebideko ereduaren slug-a",
       "mappingCustomModel": "Inplementazio-izena",
       "addMapping": "Gehitu esleipena",
-      "removeMapping": "Kendu {{number}}. esleipena"
+      "removeMapping": "Kendu {{number}}. esleipena",
+      "kiloCreditsFallback": {
+        "title": "Erabili Kilo kredituak ordezko gisa",
+        "descriptionEnabled": "Erakundearen BYOK gakoek, kideen ChatGPT konexioek edo Claude estekek zerbitzatu ezin dituzten eskaerek (muga-tasara iritsita, kuota agortuta edo huts eginda) Kiloren hornitzaile propioekin jarraitzen dute eta erakundearen Kilo kredituei kargatzen zaizkie.",
+        "descriptionDisabled": "Erakundearen BYOK gakoek, kideen ChatGPT konexioek edo Claude estekek zerbitzatu ezin dituzten eskaerek (muga-tasara iritsita, kuota agortuta edo huts eginda) errore batekin huts egiten dute horren ordez. Erakundearen Kilo kredituak ez dira inoiz haientzat erabiltzen.",
+        "scopeNote": "BYOK biderik ez duten edo gakoak eta konexioak deskonektatuta edo guztiz desaktibatuta dituzten modeloetarako eskaerek beti Kilo kredituak erabiltzen dituzte. Auto modeloek beti Kilo kredituetara jotzen dute.",
+        "readOnly": "Erakundearen jabeek eta administratzaileek soilik aldatu dezakete ezarpen hau.",
+        "loadFailed": "Ezarpen hau ezin izan da kargatu.",
+        "updateFailed": "Ezin izan da ezarpena eguneratu."
+      }
     },
     "dataExport": {
       "title": "Zure datuak",

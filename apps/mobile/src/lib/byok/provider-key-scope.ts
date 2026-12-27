@@ -1,4 +1,5 @@
 import {
+  canManageOrganization,
   canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
@@ -44,6 +45,12 @@ export type ProviderKeyPermissions = Readonly<{
    * the caller's own.
    */
   canEdit: boolean;
+  /**
+   * Turning the organization's Kilo credits fallback on or off takes
+   * `ORGANIZATION_MANAGE_ROLES` (owner or admin) on the server, narrower than
+   * the key mutations; a personal account always owns its own setting.
+   */
+  canEditFallback: boolean;
 }>;
 
 /**
@@ -56,9 +63,12 @@ export function providerKeyPermissions(
   role: OrganizationRole | undefined
 ): ProviderKeyPermissions {
   if (scope.kind === 'personal') {
-    return { canEdit: true };
+    return { canEdit: true, canEditFallback: true };
   }
-  return { canEdit: canManageOrganizationBilling(role) };
+  return {
+    canEdit: canManageOrganizationBilling(role),
+    canEditFallback: canManageOrganization(role),
+  };
 }
 
 /** The rows-and-definitions screen for this scope. */

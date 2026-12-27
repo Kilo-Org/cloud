@@ -441,7 +441,16 @@
       "mappingGatewayModel": "Tohu tauira gateway",
       "mappingCustomModel": "Ingoa horahora",
       "addMapping": "Tāpiri hononga",
-      "removeMapping": "Tangohia te hononga {{number}}"
+      "removeMapping": "Tangohia te hononga {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Hoki atu ki ngā moni tōmua Kilo",
+        "descriptionEnabled": "Ko ngā tono kāore e taea e ngā kī BYOK o te rōpū, ngā hononga ChatGPT a ngā mema, te hono Claude rānei te whakarato (kua whakawhāitihia te tere, kua pau te roherohenga, kua rahua rānei) ka haere tonu mā ngā kaiwhakarato ake a Kilo, ā, ka utua ki ngā moni tōmua Kilo a te rōpū.",
+        "descriptionDisabled": "Ko ngā tono kāore e taea e ngā kī BYOK o te rōpū, ngā hononga ChatGPT a ngā mema, te hono Claude rānei te whakarato (kua whakawhāitihia te tere, kua pau te roherohenga, kua rahua rānei) ka rahua me te hapa kē. Kāore rawa ngā moni tōmua Kilo a te rōpū e whakamahia mō aua tono.",
+        "scopeNote": "Ko ngā tono mō ngā tauira kāore he ara BYOK, kua momotu rānei ō rātou kī me ō rātou hononga, kua whakawetohia katoatia rānei, ka whakamahi tonu i ngā moni tōmua Kilo. Ko ngā tauira aunoa ka hoki tonu atu ki ngā moni tōmua Kilo.",
+        "readOnly": "Ko ngā rangatira me ngā kaiwhakahaere o te rōpū anake ka taea te whakarereke i tēnei tautuhinga.",
+        "loadFailed": "Kāore i taea te uta i tēnei tautuhinga.",
+        "updateFailed": "Kāore i taea te whakahou i te tautuhinga."
+      }
     },
     "dataExport": {
       "title": "Ō raraunga",

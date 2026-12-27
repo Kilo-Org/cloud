@@ -455,6 +455,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/child-session-callback-fixture\//, '(auth)/child-session-callback-fixture'],
   [/^dev\/usage-scope-fixture\//, '(auth)/usage-scope-fixture'],
   [/^dev\/usage-breakdowns-fixture\//, '(auth)/usage-breakdowns-fixture'],
+  [/^dev\/byok-fallback-fixture\//, '(auth)/byok-fallback-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

@@ -444,7 +444,16 @@
       "mappingGatewayModel": "Slug tal-mudell tal-gateway",
       "mappingCustomModel": "Isem tad-deployment",
       "addMapping": "Żid mappjar",
-      "removeMapping": "Neħħi l-mappjar {{number}}"
+      "removeMapping": "Neħħi l-mappjar {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Irrikorri għal krediti Kilo",
+        "descriptionEnabled": "Talbiet li l-keys BYOK tal-organizzazzjoni, il-konnessjonijiet ChatGPT tal-membri jew il-link Claude ma jistgħux iservu (limitati bir-rata, il-kwota ntemmet, jew qed ifallu) ikomplu fuq il-fornituri proprji ta' Kilo u jiġu ċċarġjati fuq il-krediti Kilo tal-organizzazzjoni.",
+        "descriptionDisabled": "Talbiet li l-keys BYOK tal-organizzazzjoni, il-konnessjonijiet ChatGPT tal-membri jew il-link Claude ma jistgħux iservu (limitati bir-rata, il-kwota ntemmet, jew qed ifallu) ifallu b'żball minflok. Il-krediti Kilo tal-organizzazzjoni qatt ma jintużaw għalihom.",
+        "scopeNote": "Talbiet għal mudelli mingħajr rotta BYOK, jew li l-keys u l-konnessjonijiet tagħhom huma skonnettjati jew mitfija kollha, dejjem jużaw krediti Kilo. Il-mudelli awtomatiċi dejjem jaqgħu lura għal krediti Kilo.",
+        "readOnly": "Biss is-sidien u l-amministraturi tal-organizzazzjoni jistgħu jibdlu dan is-setting.",
+        "loadFailed": "Dan is-setting ma setax jitgħabba.",
+        "updateFailed": "Ma setax jiġi aġġornat is-setting."
+      }
     },
     "dataExport": {
       "title": "Id-data tiegħek",

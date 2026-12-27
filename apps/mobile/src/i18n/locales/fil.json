@@ -441,7 +441,16 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Deployment name",
       "addMapping": "Magdagdag ng mapping",
-      "removeMapping": "Alisin ang mapping {{number}}"
+      "removeMapping": "Alisin ang mapping {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Bumalik sa Kilo credits",
+        "descriptionEnabled": "Ang mga request na hindi kayang paglingkuran ng mga BYOK key ng organisasyon, mga koneksyon sa ChatGPT ng mga miyembro, o Claude link (na-rate limit, naubos ang quota, o nagkabigo) ay magpapatuloy sa sariling mga provider ng Kilo at sisingilin sa Kilo credits ng organisasyon.",
+        "descriptionDisabled": "Ang mga request na hindi kayang paglingkuran ng mga BYOK key ng organisasyon, mga koneksyon sa ChatGPT ng mga miyembro, o Claude link (na-rate limit, naubos ang quota, o nagkabigo) ay mabibigo na may error sa halip. Hindi kailanman gagamitin ang Kilo credits ng organisasyon para sa mga ito.",
+        "scopeNote": "Ang mga request para sa mga modelong walang BYOK route, o kung saan ang mga key at koneksyon ay naka-disconnect o naka-off lahat, ay laging gumagamit ng Kilo credits. Ang mga auto model ay laging bumabalik sa Kilo credits.",
+        "readOnly": "Tanging ang mga may-ari at admin ng organisasyon ang makakapagbago ng setting na ito.",
+        "loadFailed": "Hindi ma-load ang setting na ito.",
+        "updateFailed": "Hindi ma-update ang setting."
+      }
     },
     "dataExport": {
       "title": "Ang iyong data",

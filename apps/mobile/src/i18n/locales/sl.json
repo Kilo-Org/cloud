@@ -443,7 +443,16 @@
       "mappingGatewayModel": "Oznaka modela prehoda",
       "mappingCustomModel": "Ime namestitve",
       "addMapping": "Dodaj preslikavo",
-      "removeMapping": "Odstrani preslikavo {{number}}"
+      "removeMapping": "Odstrani preslikavo {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Uporabi Kilo kredite kot rezervo",
+        "descriptionEnabled": "Zahteve, ki jih organizacijski ključi BYOK, povezave ChatGPT članov ali povezava Claude ne morejo izvesti (omejitev hitrosti, presežena kvota ali napaka), se nadaljujejo prek Kilovih lastnih ponudnikov in se zaračunajo organizacijskim Kilo kreditom.",
+        "descriptionDisabled": "Zahteve, ki jih organizacijski ključi BYOK, povezave ChatGPT članov ali povezava Claude ne morejo izvesti (omejitev hitrosti, presežena kvota ali napaka), namesto tega ne uspejo in vrnejo napako. Organizacijski Kilo krediti se zanje nikoli ne uporabljajo.",
+        "scopeNote": "Zahteve za modele brez BYOK usmeritve ali pri katerih so ključi in povezave prekinjene ali vse izklopljene vedno uporabljajo Kilo kredite. Samodejni modeli vedno preidejo na Kilo kredite.",
+        "readOnly": "To nastavitev lahko spremenijo le lastniki in administratorji organizacije.",
+        "loadFailed": "Te nastavitve ni bilo mogoče naložiti.",
+        "updateFailed": "Nastavitve ni bilo mogoče posodobiti."
+      }
     },
     "dataExport": {
       "title": "Tvoji podatki",

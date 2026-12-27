@@ -58,6 +58,15 @@ type MutationOptions = {
   onSettled?: (...args: unknown[]) => void;
 };
 
+type FallbackQuery = {
+  data: { enabled: boolean } | undefined;
+  isPending: boolean;
+  isError: boolean;
+  error: unknown;
+  isFetching: boolean;
+  refetch: ReturnType<typeof vi.fn>;
+};
+
 const state = vi.hoisted(() => {
   const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
   const createClient = () => ({
@@ -75,6 +84,14 @@ const state = vi.hoisted(() => {
       },
     }),
   });
+  const fallbackQuery: FallbackQuery = {
+    data: { enabled: true },
+    isPending: false,
+    isError: false,
+    error: null,
+    isFetching: false,
+    refetch: vi.fn(),
+  };
   return {
     keys: [] as Key[],
     queryData: undefined as Key[] | undefined,
@@ -82,6 +99,7 @@ const state = vi.hoisted(() => {
     error: false,
     errorCause: null as unknown,
     fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
+    fallbackQuery,
     role: 'owner' as string | undefined,
     confirm: vi.fn(),
     mutations: [] as MutationOptions[],
@@ -89,6 +107,7 @@ const state = vi.hoisted(() => {
       setEnabled: vi.fn(),
       test: vi.fn(),
       delete: vi.fn(),
+      setFallback: vi.fn(),
     },
     mutate: vi.fn(),
     push: vi.fn(),
@@ -106,15 +125,20 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();
   return {
     ...actual,
-    useQuery: () => ({
-      data: state.queryData ?? state.keys,
-      isPending: false,
-      isError: state.error,
-      error: state.errorCause,
-      isFetching: false,
-      fetchStatus: state.fetchStatus,
-      refetch: vi.fn(),
-    }),
+    useQuery: (options?: { kind?: string }) => {
+      if (options?.kind === 'fallback') {
+        return state.fallbackQuery;
+      }
+      return {
+        data: state.queryData ?? state.keys,
+        isPending: false,
+        isError: state.error,
+        error: state.errorCause,
+        isFetching: false,
+        fetchStatus: state.fetchStatus,
+        refetch: vi.fn(),
+      };
+    },
     useMutation: (options: MutationOptions) => {
       state.mutations.push(options);
       return { mutate: state.mutate, isPending: false, variables: undefined };
@@ -142,6 +166,21 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     byok: {
       list: { queryOptions: () => ({}), queryKey: () => [] },
+      getKiloCreditsFallback: {
+        queryOptions: () => ({ kind: 'fallback' }),
+        queryKey: (input?: { organizationId?: string }) => [
+          'byok',
+          'getKiloCreditsFallback',
+          input,
+        ],
+      },
+      setKiloCreditsFallback: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'setKiloCreditsFallback',
+          mutationFn: state.dispatch.setFallback,
+          ...options,
+        }),
+      },
       setEnabled: {
         mutationOptions: (options: MutationOptions) => ({
           kind: 'setEnabled',
@@ -166,7 +205,11 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Plus: 'Plus' }));
+vi.mock('@/components/ui/icons', () => ({
+  KeyRound: 'KeyRound',
+  Plus: 'Plus',
+  RotateCcw: 'RotateCcw',
+}));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/icon-button', () => ({
@@ -207,6 +250,18 @@ async function mount(organizationId?: string) {
   );
   renderer = view.renderer;
   return view.renderer.root;
+}
+
+function fallbackSwitchFor(root: ReactTestRenderer['root']) {
+  const found = root.findAll(
+    node =>
+      Object.is(node.type, SWITCH) && node.props.accessibilityLabel === 'Fall back to Kilo credits'
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one fallback switch, found ${found.length}`);
+  }
+  return only;
 }
 
 function switchFor(root: ReactTestRenderer['root'], provider: string) {
@@ -331,6 +386,14 @@ beforeEach(() => {
   state.error = false;
   state.errorCause = null;
   state.fetchStatus = 'idle';
+  state.fallbackQuery = {
+    data: { enabled: true },
+    isPending: false,
+    isError: false,
+    error: null,
+    isFetching: false,
+    refetch: vi.fn(),
+  };
   state.role = 'owner';
   state.mutations = [];
   state.queryData = undefined;
@@ -375,6 +438,7 @@ beforeEach(() => {
   state.dispatch.setEnabled.mockReset();
   state.dispatch.test.mockReset();
   state.dispatch.delete.mockReset();
+  state.dispatch.setFallback.mockReset();
   vi.mocked(announcingToast.success).mockClear();
   vi.mocked(announcingToast.error).mockClear();
 });
@@ -595,6 +659,38 @@ describe('ProviderKeysScreen', () => {
     expect(
       root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
     ).toContain('Only an organization owner, admin, or billing manager can change its keys.');
+  });
+
+  it('does not show the organization Kilo credits fallback on personal keys', async () => {
+    const root = await mount();
+
+    expect(
+      root.findAll(node => node.props.accessibilityLabel === 'Fall back to Kilo credits')
+    ).toHaveLength(0);
+  });
+
+  it('lets an organization owner change the Kilo credits fallback', async () => {
+    const root = await mount('org_1');
+    const fallback = fallbackSwitchFor(root);
+
+    expect(fallback.props.disabled).toBe(false);
+    expect(fallback.props.value).toBe(true);
+    act(() => {
+      (fallback.props.onValueChange as (value: boolean) => void)(false);
+    });
+
+    expect(state.mutate).toHaveBeenCalledWith({ organizationId: 'org_1', enabled: false });
+  });
+
+  it('keeps the Kilo credits fallback read-only for a billing manager', async () => {
+    state.role = 'billing_manager';
+    const root = await mount('org_1');
+    const fallback = fallbackSwitchFor(root);
+
+    expect(fallback.props.disabled).toBe(true);
+    expect(
+      root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
+    ).toContain('Only organization owners and admins can change this setting.');
   });
 
   it('leaves an organization it cannot resolve to the boundary', async () => {

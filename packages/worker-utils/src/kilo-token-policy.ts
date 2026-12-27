@@ -110,6 +110,25 @@ const policyClaims = kiloTokenPayload
         });
       }
     }
+    if (
+      claims.relayGrantSsoAuthenticated !== undefined ||
+      claims.relayGrantSsoOrganizationId !== undefined
+    ) {
+      if (
+        claims.tokenPurpose !== 'internal-service' ||
+        claims.credentialExchange !== false ||
+        claims.relayGrant === undefined ||
+        (claims.relayGrantSsoOrganizationId !== undefined &&
+          claims.relayGrantSsoAuthenticated !== true)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Relay grant SSO provenance requires an authenticated internal-service relay grant',
+          path: ['relayGrantSsoAuthenticated'],
+        });
+      }
+    }
   });
 
 export type KiloTokenPolicyClaims = z.infer<typeof policyClaims>;

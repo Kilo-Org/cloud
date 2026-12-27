@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { NOTIFICATION_SOCKET_CONTRACT } from '@kilocode/worker-utils/cloud-agent-session-sync';
+
 import {
   positionSchema,
   sessionIDSchema,
@@ -8,11 +10,7 @@ import {
   tenantSchema,
 } from '../protocol';
 
-/** The single audience/role contract for notification tickets and sockets. */
-export const NOTIFICATION_SOCKET_CONTRACT = {
-  audience: 'session-notifications',
-  role: 'viewer',
-} as const;
+export { NOTIFICATION_SOCKET_CONTRACT };
 
 export const sessionNotificationSchema = z.strictObject({
   version: z.literal(1),

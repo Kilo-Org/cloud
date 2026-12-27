@@ -1333,7 +1333,7 @@ class Analysis(unittest.TestCase):
             folder = Path(temporary) / "rollouts/run"
             folder.mkdir(parents=True)
             (folder / "evaluation.json").write_text(json.dumps({"grade_valid": False, "reason": "budget_limited"}))
-            for cap in ("recorded_stop", "unknown_charge_stop", "dispatch_stop", "never_retry", "global_candidate_cap", "phase_money_reservation", "aggregate_money_reservation"):
+            for cap in sorted(router_study.GLOBAL_BUDGET_CAPS):
                 with self.subTest(cap=cap):
                     (folder / "result.json").write_text(json.dumps({"status": "budget_limited", "resources": {"caps_fired": [cap]}}))
                     self.assertEqual(router_study.outcome(temporary, row, bills, {"known": "solver"}), (None, "global_stop_truncated"))

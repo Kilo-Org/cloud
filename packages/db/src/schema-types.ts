@@ -3258,6 +3258,17 @@ export const AUTO_ANALYSIS_FAILURE_CODES = [
 
 export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
 
+/** Canonical lifecycle states for security_analysis_queue.queue_status, in constraint order. */
+export const SECURITY_ANALYSIS_QUEUE_STATUSES = [
+  'queued',
+  'pending',
+  'running',
+  'failed',
+  'completed',
+] as const;
+
+export type SecurityAnalysisQueueStatus = (typeof SECURITY_ANALYSIS_QUEUE_STATUSES)[number];
+
 export const TRIAGE_SUGGESTED_ACTIONS = ['dismiss', 'analyze_codebase', 'manual_review'] as const;
 export const TriageSuggestedActionSchema = z.enum(TRIAGE_SUGGESTED_ACTIONS);
 export type TriageSuggestedAction = z.infer<typeof TriageSuggestedActionSchema>;

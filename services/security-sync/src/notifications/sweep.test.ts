@@ -358,10 +358,16 @@ describe('resolveNotificationRecipientUserIdsForOwners', () => {
     expect(userQuery).toBeDefined();
     expect(userQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
     expect(userQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect(userQuery!.query.sql).toMatch(
+      /"kilocode_users"\."blocked_reason" is null or "kilocode_users"\."blocked_reason" = ''/i
+    );
     expect(organizationQuery).toBeDefined();
     expect(organizationQuery!.query.sql).toMatch(/"organizations"\."deleted_at" is null/i);
     expect(organizationQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
     expect(organizationQuery!.query.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect(organizationQuery!.query.sql).toMatch(
+      /"kilocode_users"\."blocked_reason" is null or "kilocode_users"\."blocked_reason" = ''/i
+    );
     expect([...(recipients.get('user:user-3') ?? [])]).toEqual(['user-3']);
     expect([...(recipients.get('user:user-blocked') ?? [])]).toEqual([]);
     expect([...(recipients.get('org:org-1') ?? [])]).toEqual(['user-1']);
@@ -411,11 +417,17 @@ describe('resolveNotificationRecipientUserIdsForOwners', () => {
     expect(userQuery).toBeDefined();
     expect(userQuery!.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
     expect(userQuery!.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect(userQuery!.sql).toMatch(
+      /"kilocode_users"\."blocked_reason" is null or "kilocode_users"\."blocked_reason" = ''/i
+    );
     expect(organizationQuery).toBeDefined();
     expect(organizationQuery!.sql).toMatch(/"organization_memberships"\."role" = \$2/i);
     expect(organizationQuery!.sql).toMatch(/"organizations"\."deleted_at" is null/i);
     expect(organizationQuery!.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
     expect(organizationQuery!.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect(organizationQuery!.sql).toMatch(
+      /"kilocode_users"\."blocked_reason" is null or "kilocode_users"\."blocked_reason" = ''/i
+    );
   });
 });
 

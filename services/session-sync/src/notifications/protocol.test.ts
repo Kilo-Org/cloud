@@ -1,4 +1,5 @@
 import { SESSION_TITLE_MAX_CHARS, boundedSessionTitle } from '@kilocode/session-ingest-contracts';
+import { NOTIFICATION_SOCKET_CONTRACT as SHARED_NOTIFICATION_SOCKET_CONTRACT } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
   hostedMetadataRequestSchema,
   hostedPrecreateRequestSchema,
@@ -6,7 +7,7 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { initialSummaryFields, sessionSummaryFieldsSchema } from '../dos/session-sync/summary';
-import { sessionNotificationSchema } from './protocol';
+import { NOTIFICATION_SOCKET_CONTRACT, sessionNotificationSchema } from './protocol';
 
 const tenant = { type: 'user' as const, id: 'user-1' };
 const principal = { userID: 'user-1', tenant };
@@ -33,6 +34,16 @@ function notificationWithTitle(title: string | null | undefined) {
 function summaryWithTitle(title: string | null) {
   return initialSummaryFields(1, { title });
 }
+
+describe('shared notification socket contract', () => {
+  it('re-exports the canonical contract without redeclaring its wire values', () => {
+    expect(NOTIFICATION_SOCKET_CONTRACT).toBe(SHARED_NOTIFICATION_SOCKET_CONTRACT);
+    expect(NOTIFICATION_SOCKET_CONTRACT).toEqual({
+      audience: 'session-notifications',
+      role: 'viewer',
+    });
+  });
+});
 
 describe('shared session title contract', () => {
   it('keeps the canonical bound at 1024 UTF-16 code units', () => {

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import {
+  SecretUnavailableError,
+  WORKER_SECRET_CONTRACTS,
+  type BundleBinding,
+} from '@kilocode/secrets-client';
 import { BINDINGS, readLatencyIngestSecret, type LatencyIngestSecretName } from './secrets.js';
 
 const NAMES: LatencyIngestSecretName[] = Object.values(BINDINGS);
@@ -118,6 +122,23 @@ describe('readLatencyIngestSecret', () => {
 
     expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('dev-plain-value');
     expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('exposes the shared contract bindings as BINDINGS', () => {
+    expect(BINDINGS).toBe(WORKER_SECRET_CONTRACTS['latency-ingest'].bindings);
+  });
+
+  it('refuses an unmapped development key instead of returning another secret', async () => {
+    await expect(
+      readLatencyIngestSecret(
+        { WORKER_ENV: 'development', NEXTAUTH_SECRET: 'dev-plain-value' },
+        'UNMAPPED_SECRET' as LatencyIngestSecretName
+      )
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'not_configured',
+      message: expect.stringMatching(/UNMAPPED_SECRET is not configured/),
+    });
   });
 
   it('throws when the development value is missing', async () => {

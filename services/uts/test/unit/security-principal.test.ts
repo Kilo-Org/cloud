@@ -643,6 +643,51 @@ it('logs a bot-runtime-link schema failure with the validator name', async () =>
   });
 });
 
+it('accepts a bot-runtime-link response at the 64 KiB boundary', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const body = JSON.stringify({ valid: true }).padEnd(64 * 1024, ' ');
+  expect(new TextEncoder().encode(body)).toHaveLength(64 * 1024);
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } })
+  );
+  const validateLink = botRuntimeLinkValidator(
+    webTokenBinding(UTS_BOT_LINK_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(validateLink(botLinkInput)).resolves.toBe('valid');
+
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it('rejects a valid bot-runtime-link JSON response one byte over the limit', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const body = JSON.stringify({ valid: true }).padEnd(64 * 1024 + 1, ' ');
+  expect(new TextEncoder().encode(body)).toHaveLength(64 * 1024 + 1);
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } })
+  );
+  const validateLink = botRuntimeLinkValidator(
+    webTokenBinding(UTS_BOT_LINK_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(validateLink(botLinkInput)).resolves.toBe('unavailable');
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'bot_runtime_link',
+    stage: 'response',
+    reason: 'invalid',
+    error: 'invalid_json',
+  });
+});
+
 it('logs a missing webhook admission binding for automation runtime links', async () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const validate = automationRuntimeLinkValidator(

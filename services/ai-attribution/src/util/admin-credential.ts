@@ -3,6 +3,7 @@ import { matchedRoutes } from 'hono/route';
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
+  STS_SCOPE_WORKLOADS,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -33,14 +34,14 @@ export const ADMIN_SECRET_HEADER = 'X-Admin-Secret';
 export const ADMIN_READ_ROUTE: InternalRouteContract = {
   label: 'admin-read',
   scope: STS_AI_ATTRIBUTION_ADMIN_READ.scope,
-  workloads: ['web'],
+  workloads: STS_SCOPE_WORKLOADS[STS_AI_ATTRIBUTION_ADMIN_READ.scope],
   legacyHeader: ADMIN_SECRET_HEADER,
 };
 
 export const ADMIN_WRITE_ROUTE: InternalRouteContract = {
   label: 'admin-write',
   scope: STS_AI_ATTRIBUTION_ADMIN_WRITE.scope,
-  workloads: ['web'],
+  workloads: STS_SCOPE_WORKLOADS[STS_AI_ATTRIBUTION_ADMIN_WRITE.scope],
   legacyHeader: ADMIN_SECRET_HEADER,
 };
 

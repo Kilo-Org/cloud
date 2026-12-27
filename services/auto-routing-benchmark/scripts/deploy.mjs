@@ -15,7 +15,6 @@ import {
 
 const directory = fileURLToPath(new URL('..', import.meta.url));
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
-const migrationsDirectory = fileURLToPath(new URL('../migrations/', import.meta.url));
 const token = randomUUID();
 const abort = new AbortController();
 const startedAt = Date.now();
@@ -191,6 +190,16 @@ const workerConfig = z.object({
         .passthrough()
     )
     .min(1),
+  d1_databases: z
+    .array(
+      z
+        .object({
+          binding: z.string().min(1),
+          migrations_dir: z.string().min(1).optional(),
+        })
+        .passthrough()
+    )
+    .length(1),
 });
 const isoTime = z
   .string()
@@ -236,7 +245,7 @@ function filesUnder(root) {
  * `containers` configuration, each local image's Dockerfile (which may sit outside
  * its build context) and every file in that build context.
  */
-function containerInputs() {
+function loadWorkerConfig() {
   const errors = [];
   const parsed = workerConfig.safeParse(
     parseJsonc(readFileSync(config, 'utf8'), errors, { allowTrailingComma: true })
@@ -257,6 +266,14 @@ function containerInputs() {
       : dirname(image);
     for (const file of filesUnder(context)) addFile('context', file);
   }
+  const [d1] = parsed.data.d1_databases;
+  const migrationsDirectory = resolve(base, d1.migrations_dir ?? 'migrations');
+  let migrationNames;
+  try {
+    migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  } catch {
+    throw new DeploymentError('invalid_configuration');
+  }
   return {
     hash: hash.digest('hex'),
     applications: new Set(
@@ -264,6 +281,8 @@ function containerInputs() {
         container => container.name ?? `${parsed.data.name}-${container.class_name}`
       )
     ),
+    d1Binding: d1.binding,
+    migrationNames,
   };
 }
 
@@ -276,9 +295,9 @@ function isD1AuthPropagationError(error) {
   );
 }
 
-async function executeOnce(sql, timeoutMs, signal = abort.signal) {
+async function executeOnce(d1Binding, sql, timeoutMs, signal = abort.signal) {
   const stdout = await runWrangler(
-    ['d1', 'execute', 'BENCH_DB', '--remote', '--json', '--command', sql],
+    ['d1', 'execute', d1Binding, '--remote', '--json', '--command', sql],
     timeoutMs,
     signal,
     true
@@ -306,8 +325,8 @@ async function deploy() {
   if (commandTimeoutMs >= leaseMs / 2 || renewalMs < 1 || safetyMs < 1) {
     throw new DeploymentError('invalid_configuration');
   }
-  const inputs = containerInputs();
-  const migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  const inputs = loadWorkerConfig();
+  const migrationNames = inputs.migrationNames;
   let d1Ready = false;
   let d1AuthDeadline;
   const authDeadline = () => (d1AuthDeadline ??= Date.now() + authReadyTimeoutMs);
@@ -334,7 +353,7 @@ async function deploy() {
         throw lastAuthError ?? new DeploymentError('command_timeout');
       }
       try {
-        const rows = await executeOnce(sql, attemptTimeoutMs, signal);
+        const rows = await executeOnce(inputs.d1Binding, sql, attemptTimeoutMs, signal);
         d1Ready = true;
         return rows;
       } catch (error) {
@@ -383,6 +402,7 @@ async function deploy() {
     intentSet = false;
     try {
       await executeOnce(
+        inputs.d1Binding,
         `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
         WHERE id = ${DEPLOY_INTENT_LEASE_ID} AND token = ${sqlString(intentToken)}`,
         commandTimeoutMs,
@@ -756,7 +776,10 @@ async function deploy() {
     await renew();
     phase = 'migrations';
     report('started');
-    await runWrangler(['d1', 'migrations', 'apply', 'BENCH_DB', '--remote'], migrationTimeoutMs);
+    await runWrangler(
+      ['d1', 'migrations', 'apply', inputs.d1Binding, '--remote'],
+      migrationTimeoutMs
+    );
     report('completed');
     await renew();
     phase = 'deploy';
@@ -804,6 +827,7 @@ async function deploy() {
       phase = 'release';
       try {
         const rows = await executeOnce(
+          inputs.d1Binding,
           `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
           WHERE id = ${DISPATCH_LEASE_ID} AND token = '${token}' RETURNING id`,
           commandTimeoutMs,

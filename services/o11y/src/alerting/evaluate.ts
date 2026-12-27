@@ -25,6 +25,7 @@ import {
   type ErrorRateRow,
   type TtfbExceedRow,
 } from './query';
+import { serializeDimension } from './alert-keys';
 import { alertMarkerKey, readAlertMarkers, shouldSuppress, recordAlertFired } from './dedup';
 import {
   alertEpisodeKey,
@@ -126,7 +127,7 @@ function episodeCacheKey(
   model: string,
   clientName: string
 ): string {
-  return `${scope}:${provider}:${model}:${clientName}`;
+  return `${scope}:${serializeDimension(provider, model, clientName)}`;
 }
 
 function readEpisodeCached(
@@ -165,7 +166,7 @@ function rememberEpisodeState(
 export type DimensionKey = `${string}:${string}:${string}`; // provider:model:clientName
 
 export function dimensionKey(provider: string, model: string, clientName: string): DimensionKey {
-  return `${provider}:${model}:${clientName}`;
+  return serializeDimension(provider, model, clientName) as DimensionKey;
 }
 
 export function rowsToMap<T extends { provider: string; model: string; client_name: string }>(

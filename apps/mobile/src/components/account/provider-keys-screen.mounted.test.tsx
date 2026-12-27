@@ -21,6 +21,9 @@ type Key = {
 };
 
 type KeyMutationInput = { id: string; is_enabled?: boolean };
+type FallbackValue = { enabled: boolean };
+type FallbackMutationInput = { organizationId: string; enabled: boolean };
+type MutationInput = KeyMutationInput | FallbackMutationInput;
 type KeyMutationResult = Partial<Key> & {
   outcome?: string;
   provider?: string;
@@ -30,6 +33,7 @@ type KeyMutationResult = Partial<Key> & {
 };
 type MutationContext = {
   previousRow?: Key;
+  previous?: FallbackValue;
   generation?: number;
   authEpoch?: number;
   stale?: boolean;
@@ -41,18 +45,18 @@ type QueryCacheEvent = {
 };
 type MutationOptions = {
   kind?: string;
-  mutationFn?: (input: KeyMutationInput, context?: unknown) => Promise<unknown>;
+  mutationFn?: (input: MutationInput, context?: unknown) => Promise<unknown>;
   onMutate?: (
-    input: KeyMutationInput
+    input: MutationInput
   ) => Promise<MutationContext | undefined> | MutationContext | undefined;
   onSuccess?: (
     result: KeyMutationResult,
-    input?: KeyMutationInput,
+    input?: MutationInput,
     context?: MutationContext
   ) => Promise<void> | void;
   onError?: (
     error: Error,
-    input?: KeyMutationInput,
+    input?: MutationInput,
     context?: MutationContext
   ) => Promise<void> | void;
   onSettled?: (...args: unknown[]) => void;
@@ -75,6 +79,7 @@ const state = vi.hoisted(() => {
       },
     }),
   });
+  const initialFallbackData: FallbackValue | undefined = { enabled: true };
   return {
     keys: [] as Key[],
     queryData: undefined as Key[] | undefined,
@@ -85,10 +90,17 @@ const state = vi.hoisted(() => {
     role: 'owner' as string | undefined,
     confirm: vi.fn(),
     mutations: [] as MutationOptions[],
+    fallback: {
+      data: initialFallbackData,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    },
     dispatch: {
       setEnabled: vi.fn(),
       test: vi.fn(),
       delete: vi.fn(),
+      setKiloCreditsFallback: vi.fn(),
     },
     mutate: vi.fn(),
     push: vi.fn(),
@@ -106,15 +118,28 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();
   return {
     ...actual,
-    useQuery: () => ({
-      data: state.queryData ?? state.keys,
-      isPending: false,
-      isError: state.error,
-      error: state.errorCause,
-      isFetching: false,
-      fetchStatus: state.fetchStatus,
-      refetch: vi.fn(),
-    }),
+    useQuery: (options?: { queryKey?: readonly unknown[] }) => {
+      if (options?.queryKey?.[1] === 'getKiloCreditsFallback') {
+        return {
+          data: state.fallback.data,
+          isPending: false,
+          isError: state.fallback.isError,
+          error: null,
+          isFetching: state.fallback.isFetching,
+          fetchStatus: 'idle',
+          refetch: state.fallback.refetch,
+        };
+      }
+      return {
+        data: state.queryData ?? state.keys,
+        isPending: false,
+        isError: state.error,
+        error: state.errorCause,
+        isFetching: false,
+        fetchStatus: state.fetchStatus,
+        refetch: vi.fn(),
+      };
+    },
     useMutation: (options: MutationOptions) => {
       state.mutations.push(options);
       return { mutate: state.mutate, isPending: false, variables: undefined };
@@ -142,6 +167,19 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     byok: {
       list: { queryOptions: () => ({}), queryKey: () => [] },
+      getKiloCreditsFallback: {
+        queryKey: (input: { organizationId?: string }) => ['byok', 'getKiloCreditsFallback', input],
+        queryOptions: (input: { organizationId?: string }) => ({
+          queryKey: ['byok', 'getKiloCreditsFallback', input],
+        }),
+      },
+      setKiloCreditsFallback: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'setKiloCreditsFallback',
+          mutationFn: state.dispatch.setKiloCreditsFallback,
+          ...options,
+        }),
+      },
       setEnabled: {
         mutationOptions: (options: MutationOptions) => ({
           kind: 'setEnabled',
@@ -227,6 +265,18 @@ function textsInRow(root: ReactTestRenderer['root'], provider: string) {
     throw new Error(`the ${provider} switch has no row`);
   }
   return row.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children);
+}
+
+function fallbackSwitch(root: ReactTestRenderer['root']) {
+  const found = root.findAll(
+    node =>
+      Object.is(node.type, SWITCH) && node.props.accessibilityLabel === 'Fall back to Kilo credits'
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one fallback switch, found ${found.length}`);
+  }
+  return only;
 }
 
 function button(root: ReactTestRenderer['root'], label: string) {
@@ -333,6 +383,12 @@ beforeEach(() => {
   state.fetchStatus = 'idle';
   state.role = 'owner';
   state.mutations = [];
+  state.fallback = {
+    data: { enabled: true },
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  };
   state.queryData = undefined;
   state.pendingReads = [];
   state.mutate.mockClear();
@@ -375,6 +431,7 @@ beforeEach(() => {
   state.dispatch.setEnabled.mockReset();
   state.dispatch.test.mockReset();
   state.dispatch.delete.mockReset();
+  state.dispatch.setKiloCreditsFallback.mockReset();
   vi.mocked(announcingToast.success).mockClear();
   vi.mocked(announcingToast.error).mockClear();
 });
@@ -596,6 +653,55 @@ describe('ProviderKeysScreen', () => {
       root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
     ).toContain('Only an organization owner, admin, or billing manager can change its keys.');
   });
+
+  it('renders the organization fallback card below the key list even when there are no keys', async () => {
+    state.keys = [];
+    const root = await mount('org_1');
+    const copy = root
+      .findAll(node => Object.is(node.type, 'Text'))
+      .map(node => node.props.children);
+    expect(copy).toContain('Fall back to Kilo credits');
+    expect(copy.indexOf('Fall back to Kilo credits')).toBeGreaterThan(
+      copy.indexOf('No provider keys')
+    );
+  });
+
+  it('does not render the fallback card for a personal key list', async () => {
+    const root = await mount();
+    const copy = root
+      .findAll(node => Object.is(node.type, 'Text'))
+      .map(node => node.props.children);
+    expect(copy).not.toContain('Fall back to Kilo credits');
+  });
+
+  it.each(['owner', 'admin'])('lets an organization %s change the fallback', async role => {
+    state.role = role;
+    const root = await mount('org_1');
+    const control = fallbackSwitch(root);
+    expect(control.props.disabled).toBe(false);
+    act(() => {
+      (control.props.onValueChange as (value: boolean) => void)(false);
+    });
+    expect(state.mutate).toHaveBeenCalledWith({ organizationId: 'org_1', enabled: false });
+  });
+
+  it.each(['billing_manager', 'member'])(
+    'keeps an organization %s read-only on the fallback card',
+    async role => {
+      state.role = role;
+      const root = await mount('org_1');
+      const control = fallbackSwitch(root);
+      expect(control.props.disabled).toBe(true);
+      act(() => {
+        (control.props.onValueChange as (value: boolean) => void)(false);
+      });
+      expect(state.mutate).not.toHaveBeenCalled();
+      const copy = root
+        .findAll(node => Object.is(node.type, 'Text'))
+        .map(node => node.props.children);
+      expect(copy).toContain('Only organization owners and admins can change this setting.');
+    }
+  );
 
   it('leaves an organization it cannot resolve to the boundary', async () => {
     // A failed organization list leaves the role unknown, which is not a

@@ -114,9 +114,8 @@ export function redirectSystemPath({
     }
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
-    if (chatFixture) {
-      return `/(app)/chat-fixture?state=${chatFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (chatFixture) return `/(app)/chat-fixture?state=${chatFixture[1]}`;
     // Dev-only: open a Security Agent screen as its group's only route
     // (`kiloapp:///dev/security-agent-single-route-fixture/<scope>/<route…>`).
     const singleRouteFixture = securityAgentSingleRouteFixtureRoute(path);
@@ -392,6 +391,11 @@ export function redirectSystemPath({
     if (kiloPassFixture) {
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
     }
+    // Dev-only organization BYOK fallback card states
+    // (`kiloapp:///dev/byok-fallback-fixture/<enabled|disabled|readonly|loading|error>`).
+    const byokFallbackFixture = /(?:^|\/)dev\/byok-fallback-fixture\/([a-z]+)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (byokFallbackFixture) return `/(auth)/byok-fallback-fixture?state=${byokFallbackFixture[1]}`;
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway-model-slug",
       "mappingCustomModel": "Ontplooiingsnaam",
       "addMapping": "Voeg koppeling by",
-      "removeMapping": "Verwyder koppeling {{number}}"
+      "removeMapping": "Verwyder koppeling {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Val terug op Kilo-krediete",
+        "descriptionEnabled": "Versoeke wat die organisasie se BYOK-sleutels, lede se ChatGPT-verbindings of Claude-skakel nie kan bedien nie (tempo beperk, kwota uitgeput of misluk), gaan voort op Kilo se eie verskaffers en word aan die organisasie se Kilo-krediete gehef.",
+        "descriptionDisabled": "Versoeke wat die organisasie se BYOK-sleutels, lede se ChatGPT-verbindings of Claude-skakel nie kan bedien nie (tempo beperk, kwota uitgeput of misluk), misluk eerder met 'n fout. Die organisasie se Kilo-krediete word nooit daarvoor gebruik nie.",
+        "scopeNote": "Versoeke vir modelle met geen BYOK-roete nie, of waarvan die sleutels en verbindings ontkoppel is of almal afgeskakel is, gebruik altyd Kilo-krediete. Auto-modelle val altyd terug op Kilo-krediete.",
+        "readOnly": "Slegs organisasie-eienaars en administrateurs kan hierdie instelling verander.",
+        "loadFailed": "Hierdie instelling kon nie gelaai word nie."
+      }
     },
     "dataExport": {
       "title": "Jou data",

@@ -480,6 +480,14 @@
       "description": "Requests through these keys are billed to your provider account instead of your Kilo balance.",
       "orgDescription": "These keys are shared with everyone in the organization and billed to its provider accounts.",
       "viewOnly": "Only an organization owner, admin, or billing manager can change its keys.",
+      "kiloCreditsFallback": {
+        "title": "Fall back to Kilo credits",
+        "descriptionEnabled": "Requests that the organization's BYOK keys, members' ChatGPT connections or Claude link cannot serve (rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to the organization's Kilo credits.",
+        "descriptionDisabled": "Requests that the organization's BYOK keys, members' ChatGPT connections or Claude link cannot serve (rate limited, out of quota, or failing) fail with an error instead. The organization's Kilo credits are never used for them.",
+        "scopeNote": "Requests for models with no BYOK route, or whose keys and connections are disconnected or all turned off, always use Kilo credits. Auto models always fall back to Kilo credits.",
+        "readOnly": "Only organization owners and admins can change this setting.",
+        "loadFailed": "This setting could not be loaded."
+      },
       "managedByPlan": "Managed by your coding plan",
       "enableKey": "Enable the {{provider}} key",
       "test": "Test key",

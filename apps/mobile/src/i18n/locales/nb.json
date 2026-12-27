@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug for gateway-modell",
       "mappingCustomModel": "Deployment-navn",
       "addMapping": "Legg til tilordning",
-      "removeMapping": "Fjern tilordning {{number}}"
+      "removeMapping": "Fjern tilordning {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fall tilbake til Kilo-kreditter",
+        "descriptionEnabled": "Forespørsler som organisasjonens BYOK-nøkler, medlemmenes ChatGPT-tilkoblinger eller Claude-kobling ikke kan betjene (ratebegrenset, tom for kvote eller feiler), fortsetter på Kilos egne leverandører og belastes organisasjonens Kilo-kreditter.",
+        "descriptionDisabled": "Forespørsler som organisasjonens BYOK-nøkler, medlemmenes ChatGPT-tilkoblinger eller Claude-kobling ikke kan betjene (ratebegrenset, tom for kvote eller feiler), feiler i stedet med en feil. Organisasjonens Kilo-kreditter brukes aldri for dem.",
+        "scopeNote": "Forespørsler for modeller uten BYOK-rute, eller der nøklene og tilkoblingene er frakoblet eller alle er slått av, bruker alltid Kilo-kreditter. Automatiske modeller faller alltid tilbake til Kilo-kreditter.",
+        "readOnly": "Bare organisasjonseiere og administratorer kan endre denne innstillingen.",
+        "loadFailed": "Denne innstillingen kunne ikke lastes inn."
+      }
     },
     "dataExport": {
       "title": "Dine data",

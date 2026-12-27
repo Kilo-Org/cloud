@@ -443,7 +443,15 @@
       "mappingGatewayModel": "Šliuzo modelio identifikatorius",
       "mappingCustomModel": "Diegimo pavadinimas",
       "addMapping": "Pridėti susiejimą",
-      "removeMapping": "Pašalinti susiejimą {{number}}"
+      "removeMapping": "Pašalinti susiejimą {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Kilo kreditai kaip atsarginis variantas",
+        "descriptionEnabled": "Užklausos, kurių organizacijos BYOK raktai, narių ChatGPT jungtys ar Claude nuoroda negali aptarnauti (dėl pasiektos užklausų dažnio ribos, išnaudotos kvotos arba klaidos), toliau vykdomos per pačius Kilo teikėjus ir nuskaitomos iš organizacijos Kilo kreditų.",
+        "descriptionDisabled": "Užklausos, kurių organizacijos BYOK raktai, narių ChatGPT jungtys ar Claude nuoroda negali aptarnauti (dėl pasiektos užklausų dažnio ribos, išnaudotos kvotos arba klaidos), užbaigiamos klaida. Organizacijos Kilo kreditai joms niekada nenaudojami.",
+        "scopeNote": "Užklausos modeliams, neturintiems BYOK maršruto, arba kurių raktai ir jungtys yra atjungti arba visi išjungti, visada naudoja Kilo kreditus. Automatiniai modeliai visada pereina prie Kilo kreditų.",
+        "readOnly": "Šį nustatymą gali keisti tik organizacijos savininkai ir administratoriai.",
+        "loadFailed": "Nepavyko įkelti šio nustatymo."
+      }
     },
     "dataExport": {
       "title": "Jūsų duomenys",

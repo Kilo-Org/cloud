@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Yhdyskäytävän mallin tunniste",
       "mappingCustomModel": "Käyttöönoton nimi",
       "addMapping": "Lisää vastaavuus",
-      "removeMapping": "Poista vastaavuus {{number}}"
+      "removeMapping": "Poista vastaavuus {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Käytä Kilo-krediittejä varavaihtoehtona",
+        "descriptionEnabled": "Pyynnöt, joita organisaation BYOK-avaimet, jäsenten ChatGPT-yhteydet tai Claude-linkki eivät voi palvella (nopeusrajoitus, kiintiö täynnä tai virhe), jatkuvat Kilon omilla tarjoajilla, ja niistä veloitetaan organisaation Kilo-krediittejä.",
+        "descriptionDisabled": "Pyynnöt, joita organisaation BYOK-avaimet, jäsenten ChatGPT-yhteydet tai Claude-linkki eivät voi palvella (nopeusrajoitus, kiintiö täynnä tai virhe), epäonnistuvat sen sijaan virheellä. Organisaation Kilo-krediittejä ei koskaan käytetä niihin.",
+        "scopeNote": "Pyynnöt malleille, joilla ei ole BYOK-reittiä, tai joiden avaimet ja yhteydet on irrotettu tai kaikki poistettu käytöstä, käyttävät aina Kilo-krediittejä. Automaattiset mallit käyttävät aina varavaihtoehtona Kilo-krediittejä.",
+        "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa tätä asetusta.",
+        "loadFailed": "Tätä asetusta ei voitu ladata."
+      }
     },
     "dataExport": {
       "title": "Tietosi",

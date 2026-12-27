@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug na samfurin gateway",
       "mappingCustomModel": "Sunan deployment",
       "addMapping": "Ƙara taswira",
-      "removeMapping": "Cire taswira {{number}}"
+      "removeMapping": "Cire taswira {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Komawa zuwa kiredit na Kilo",
+        "descriptionEnabled": "Buƙatun da maɓallan BYOK na ƙungiyar, haɗin ChatGPT na membobi ko mahaɗin Claude ba za su iya biyan su ba (an iyakance adadi, adadi ya ƙare, ko suna kasawa) suna ci gaba a kan masu ba da sabis na Kilo kansu kuma ana caje su a kiredit na Kilo na ƙungiyar.",
+        "descriptionDisabled": "Buƙatun da maɓallan BYOK na ƙungiyar, haɗin ChatGPT na membobi ko mahaɗin Claude ba za su iya biyan su ba (an iyakance adadi, adadi ya ƙare, ko suna kasawa) suna kasawa da kuskure maimakon haka. Ba a taɓa amfani da kiredit na Kilo na ƙungiyar don su ba.",
+        "scopeNote": "Buƙatun samfura waɗanda ba su da hanyar BYOK, ko waɗanda maɓallansu da haɗinsu sun katse ko duk an kashe su, koyaushe suna amfani da kiredit na Kilo. Samfuran Auto koyaushe suna komawa zuwa kiredit na Kilo.",
+        "readOnly": "Masu mallakar ƙungiya da masu gudanarwa ne kawai za su iya canza wannan saitin.",
+        "loadFailed": "An kasa loda wannan saitin."
+      }
     },
     "dataExport": {
       "title": "Bayananka",

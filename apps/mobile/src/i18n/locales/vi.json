@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug mô hình gateway",
       "mappingCustomModel": "Tên deployment",
       "addMapping": "Thêm ánh xạ",
-      "removeMapping": "Xóa ánh xạ {{number}}"
+      "removeMapping": "Xóa ánh xạ {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Dự phòng sang tín dụng Kilo",
+        "descriptionEnabled": "Các yêu cầu mà khóa BYOK của tổ chức, kết nối ChatGPT của thành viên hoặc liên kết Claude không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ tiếp tục trên các nhà cung cấp riêng của Kilo và được tính vào tín dụng Kilo của tổ chức.",
+        "descriptionDisabled": "Các yêu cầu mà khóa BYOK của tổ chức, kết nối ChatGPT của thành viên hoặc liên kết Claude không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ thay vào đó thất bại và báo lỗi. Tín dụng Kilo của tổ chức sẽ không bao giờ được dùng cho chúng.",
+        "scopeNote": "Các yêu cầu đối với mô hình không có tuyến BYOK, hoặc có khóa và kết nối bị ngắt kết nối hoặc đều bị tắt, luôn sử dụng tín dụng Kilo. Mô hình tự động luôn dự phòng sang tín dụng Kilo.",
+        "readOnly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi cài đặt này.",
+        "loadFailed": "Không thể tải cài đặt này."
+      }
     },
     "dataExport": {
       "title": "Dữ liệu của bạn",

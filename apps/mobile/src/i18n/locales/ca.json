@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Slug del model de la passarel·la",
       "mappingCustomModel": "Nom del desplegament",
       "addMapping": "Afegeix una assignació",
-      "removeMapping": "Elimina l'assignació {{number}}"
+      "removeMapping": "Elimina l'assignació {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Utilitza els crèdits de Kilo com a alternativa",
+        "descriptionEnabled": "Les sol·licituds que les claus BYOK de l'organització, les connexions de ChatGPT dels membres o l'enllaç de Claude no poden atendre (límit de velocitat, quota exhaurida o error) es continuen processant amb els proveïdors propis de Kilo i es carreguen als crèdits de Kilo de l'organització.",
+        "descriptionDisabled": "Les sol·licituds que les claus BYOK de l'organització, les connexions de ChatGPT dels membres o l'enllaç de Claude no poden atendre (límit de velocitat, quota exhaurida o error) fallen amb un error. Els crèdits de Kilo de l'organització no s'utilitzen mai per a elles.",
+        "scopeNote": "Les sol·licituds de models sense ruta BYOK, o les claus i connexions dels quals estan desconnectades o totes desactivades, sempre utilitzen crèdits de Kilo. Els models automàtics sempre recorren als crèdits de Kilo com a alternativa.",
+        "readOnly": "Només els propietaris i administradors de l'organització poden canviar aquesta configuració.",
+        "loadFailed": "No s'ha pogut carregar aquesta configuració."
+      }
     },
     "dataExport": {
       "title": "Les teves dades",

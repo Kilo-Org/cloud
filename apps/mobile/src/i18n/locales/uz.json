@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway modeli slugi",
       "mappingCustomModel": "Deployment nomi",
       "addMapping": "Moslashuv qo'shish",
-      "removeMapping": "{{number}}-moslashuvni olib tashlash"
+      "removeMapping": "{{number}}-moslashuvni olib tashlash",
+      "kiloCreditsFallback": {
+        "title": "Kilo kreditlaridan zaxira sifatida foydalanish",
+        "descriptionEnabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xato berayotgan) Kilo'ning o'z provayderlarida davom etadi va tashkilotning Kilo kreditlaridan hisobdan yechiladi.",
+        "descriptionDisabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xato berayotgan) buning o'rniga xato bilan tugaydi. Ular uchun tashkilotning Kilo kreditlari hech qachon ishlatilmaydi.",
+        "scopeNote": "BYOK marshruti bo'lmagan yoki kalitlari va ulanishlari uzilgan yoxud barchasi o'chirilgan modellar uchun so'rovlar doim Kilo kreditlaridan foydalanadi. Auto modellar doim Kilo kreditlariga qaytadi.",
+        "readOnly": "Bu sozlamani faqat tashkilot egalari va administratorlari o'zgartira oladi.",
+        "loadFailed": "Bu sozlamani yuklab bo'lmadi."
+      }
     },
     "dataExport": {
       "title": "Ma'lumotlaringiz",

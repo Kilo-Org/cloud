@@ -445,7 +445,15 @@
       "mappingGatewayModel": "Slug model porth",
       "mappingCustomModel": "Enw gosodiad",
       "addMapping": "Ychwanegu mapiad",
-      "removeMapping": "Tynnu mapiad {{number}}"
+      "removeMapping": "Tynnu mapiad {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Ailgwympo i gredydau Kilo",
+        "descriptionEnabled": "Mae ceisiadau na all allweddi BYOK y sefydliad, cysylltiadau ChatGPT yr aelodau na chysylltiad Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn parhau ar ddarparwyr Kilo ei hun ac yn cael eu codi i gredydau Kilo'r sefydliad.",
+        "descriptionDisabled": "Mae ceisiadau na all allweddi BYOK y sefydliad, cysylltiadau ChatGPT yr aelodau na chysylltiad Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn methu gyda gwall yn lle hynny. Ni ddefnyddir credydau Kilo'r sefydliad ar eu cyfer byth.",
+        "scopeNote": "Mae ceisiadau ar gyfer modelau heb lwybr BYOK, neu y mae eu hallweddi a'u cysylltiadau wedi'u datgysylltu neu wedi'u diffodd i gyd, bob amser yn defnyddio credydau Kilo. Mae modelau awtomatig bob amser yn ailgwympo i gredydau Kilo.",
+        "readOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad sy'n gallu newid y gosodiad hwn.",
+        "loadFailed": "Methu llwytho'r gosodiad hwn."
+      }
     },
     "dataExport": {
       "title": "Eich data",

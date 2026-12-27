@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug modèl gateway",
       "mappingCustomModel": "Non deplwaman",
       "addMapping": "Ajoute korespondans",
-      "removeMapping": "Retire korespondans {{number}}"
+      "removeMapping": "Retire korespondans {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Retounen sou kredi Kilo",
+        "descriptionEnabled": "Demann ke kle BYOK òganizasyon an, koneksyon ChatGPT manm yo oswa lyen Claude pa ka sèvi (limit sou demann, kota fini, oswa ap echwe) kontinye sou pwòp founisè Kilo yo epi yo faktire sou kredi Kilo òganizasyon an.",
+        "descriptionDisabled": "Demann ke kle BYOK òganizasyon an, koneksyon ChatGPT manm yo oswa lyen Claude pa ka sèvi (limit sou demann, kota fini, oswa ap echwe) echwe ak yon erè olye de sa. Kredi Kilo òganizasyon an pa janm itilize pou yo.",
+        "scopeNote": "Demann pou modèl ki pa gen wout BYOK, oswa ki gen kle ak koneksyon dekonekte oswa tout fèmen, toujou sèvi ak kredi Kilo. Modèl Auto yo toujou retounen sou kredi Kilo.",
+        "readOnly": "Se sèlman pwopriyetè ak admin òganizasyon an ki ka chanje paramèt sa a.",
+        "loadFailed": "Nou pa t ka chaje paramèt sa a."
+      }
     },
     "dataExport": {
       "title": "Done ou yo",

@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug moodeela gateway",
       "mappingCustomModel": "Maqaa deployment",
       "addMapping": "Walqabsiisa dabaladhu",
-      "removeMapping": "Walqabsiisa {{number}} haqi"
+      "removeMapping": "Walqabsiisa {{number}} haqi",
+      "kiloCreditsFallback": {
+        "title": "Gara kiriiditii Kilo deebi'i",
+        "descriptionEnabled": "Gaaffiiwwan furtuuwwan BYOK dhaabbataa, walqabsiisoota ChatGPT miseensotaa ykn liinkii Claude tajaajilu hin danda'an (daangeffamuu, kuwootaa dhumuu, ykn kufuu) dhiyeessitoota Kilo mataa isaatiin itti fufu fi kiriiditii Kilo dhaabbataatti kaffalamu.",
+        "descriptionDisabled": "Gaaffiiwwan furtuuwwan BYOK dhaabbataa, walqabsiisoota ChatGPT miseensotaa ykn liinkii Claude tajaajilu hin danda'an (daangeffamuu, kuwootaa dhumuu, ykn kufuu) bakka isaatti dogoggoraan kufu. Kiriiditii Kilo dhaabbataa isaaniif gonkumaa hin fayyadamamu.",
+        "scopeNote": "Gaaffiiwwan moodeelota daandii BYOK hin qabneef, ykn furtuuwwan fi walqabsiisoonni isaanii hiikaman ykn guutuu cufaman, yeroo hunda kiriiditii Kilo fayyadamu. Moodeelota ofumaan yeroo hunda gara kiriiditii Kilo deebi'u.",
+        "readOnly": "Abbootii dhaabbataa fi bulchitoonni qofa qindaa'ina kana jijjiiruu danda'u.",
+        "loadFailed": "Qindaa'inni kun fe'uu hin danda'amne."
+      }
     },
     "dataExport": {
       "title": "Daataa kee",

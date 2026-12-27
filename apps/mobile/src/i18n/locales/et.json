@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Lüüsi mudeli slug",
       "mappingCustomModel": "Juurutuse nimi",
       "addMapping": "Lisa vastendus",
-      "removeMapping": "Eemalda vastendus {{number}}"
+      "removeMapping": "Eemalda vastendus {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Kasuta varuvariandina Kilo krediiti",
+        "descriptionEnabled": "Päringud, mida organisatsiooni BYOK-võtmed, liikmete ChatGPT-ühendused või Claude'i link ei saa teenindada (kiiruspiirang, kvoot otsas või tõrge), jätkuvad Kilo enda teenusepakkujate kaudu ja neilt võetakse tasu organisatsiooni Kilo krediitidest.",
+        "descriptionDisabled": "Päringud, mida organisatsiooni BYOK-võtmed, liikmete ChatGPT-ühendused või Claude'i link ei saa teenindada (kiiruspiirang, kvoot otsas või tõrge), ebaõnnestuvad selle asemel veaga. Nende jaoks ei kasutata kunagi organisatsiooni Kilo krediiti.",
+        "scopeNote": "Päringud mudelitele, millel puudub BYOK-marsruut või mille võtmed ja ühendused on katkestatud või kõik välja lülitatud, kasutavad alati Kilo krediiti. Automaatsed mudelid kasutavad alati varuvariandina Kilo krediiti.",
+        "readOnly": "Seda seadet saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+        "loadFailed": "Seda seadet ei õnnestunud laadida."
+      }
     },
     "dataExport": {
       "title": "Sinu andmed",

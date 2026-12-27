@@ -440,7 +440,15 @@
       "mappingGatewayModel": "ゲートウェイモデルのスラッグ",
       "mappingCustomModel": "デプロイ名",
       "addMapping": "マッピングを追加",
-      "removeMapping": "マッピング{{number}}を削除"
+      "removeMapping": "マッピング{{number}}を削除",
+      "kiloCreditsFallback": {
+        "title": "Kiloクレジットにフォールバック",
+        "descriptionEnabled": "組織のBYOKキー、メンバーのChatGPT接続またはClaudeリンクで処理できないリクエスト（レート制限、クォータ超過、または障害）は、Kilo自身のプロバイダーで続行され、組織のKiloクレジットに課金されます。",
+        "descriptionDisabled": "組織のBYOKキー、メンバーのChatGPT接続またはClaudeリンクで処理できないリクエスト（レート制限、クォータ超過、または障害）は、代わりにエラーになります。そのようなリクエストに組織のKiloクレジットが使われることはありません。",
+        "scopeNote": "BYOKルートがないモデル、またはキーや接続が切断されているかすべてオフになっているモデルへのリクエストは、常にKiloクレジットを使用します。Autoモデルは常にKiloクレジットにフォールバックします。",
+        "readOnly": "この設定を変更できるのは組織のオーナーと管理者のみです。",
+        "loadFailed": "この設定を読み込めませんでした。"
+      }
     },
     "dataExport": {
       "title": "あなたのデータ",

@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug-ga moodelka gateway",
       "mappingCustomModel": "Magaca deployment",
       "addMapping": "Ku dar isku-xidh",
-      "removeMapping": "Saar isku-xidhka {{number}}"
+      "removeMapping": "Saar isku-xidhka {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Ku noqo lacagta isticmaala ee Kilo",
+        "descriptionEnabled": "Codsiyada ay fureyaasha BYOK ee ururka, xiriirada ChatGPT ee xubnaha ama xiriirka Claude aan u adeegi karin (xaddidan, ka baxsan qoontada, ama guul-darraysan) waxay sii socdaan bixiyeyaasha Kilo ee u gaarka ah waxaana lagu xisaabinayaa lacagta isticmaala ee Kilo ee ururka.",
+        "descriptionDisabled": "Codsiyada ay fureyaasha BYOK ee ururka, xiriirada ChatGPT ee xubnaha ama xiriirka Claude aan u adeegi karin (xaddidan, ka baxsan qoontada, ama guul-darraysan) waxay beddelkeeda ku guul-darraystaan khalad. Lacagta isticmaala ee Kilo ee ururka marnaba looma isticmaalo iyaga.",
+        "scopeNote": "Codsiyada loogu talagalay modelada aan lahayn dariiqa BYOK, ama fureyaashooda iyo xiriiradooda la gooyay ama dhammaantood la damiyay, waxay had iyo jeer isticmaalaan lacagta isticmaala ee Kilo. Modelada otomaatiga ah had iyo jeer waxay ku noqdaan lacagta isticmaala ee Kilo.",
+        "readOnly": "Kaliya milkiilayaasha iyo maamulayaasha ururka ayaa beddeli kara dejintan.",
+        "loadFailed": "Dejintan lama soo shubi karin."
+      }
     },
     "dataExport": {
       "title": "Xogtaada",

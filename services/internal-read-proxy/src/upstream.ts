@@ -1807,7 +1807,7 @@ export function mapUpstreamStatus(
     };
   }
   if (status === 404) return { status: 'not_found' };
-  if (status >= 400 && status < 500 && status !== 429) {
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
     return {
       status: 'query_error',
       code: `upstream_${status}`,

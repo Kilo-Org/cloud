@@ -77,7 +77,10 @@ async function readCatalogModel(
       return entry;
     } catch (error) {
       const isRefusal =
-        error instanceof CatalogStatusError && error.status < 500 && error.status !== 429;
+        error instanceof CatalogStatusError &&
+        error.status < 500 &&
+        error.status !== 408 &&
+        error.status !== 429;
       if (!isRefusal && attempt < CATALOG_ATTEMPTS) continue;
       logger.warn('Model catalog unavailable, using Chat Completions', {
         model,

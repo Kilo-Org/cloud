@@ -91,6 +91,10 @@
     {
       "name": "guarded-request-json",
       "specifier": "./tools/oxlint/guarded-request-json/index.ts"
+    },
+    {
+      "name": "http-status-408",
+      "specifier": "./tools/oxlint/http-status-408/index.ts"
     }
   ],
   "options": {
@@ -267,6 +271,26 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // HTTP status classifiers with a 4xx upper bound must exclude 408 alongside
+      // 429 so transient upstream timeouts stay retryable.
+      "files": ["**/*.ts", "**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "http-status-408/require-408-with-429-exclusion": "error"
       }
     },
     {

@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "http-status-408", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "http-status-408/require-408-with-429-exclusion": "error" }
+}

@@ -1,14 +1,26 @@
 import {
+  UTS_ENDPOINTS,
   UtsEnvironmentSchema,
+  feedReaderSources,
+  resourceOriginOf,
   type FeedReaderBinding,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
-import type { VerifySuccess } from '@kilocode/verify';
+import {
+  createVerifier,
+  type RecordCheckResult,
+  type UtsScopeRegistry,
+  type Verifier,
+  type VerifySuccess,
+  type WaitUntil,
+} from '@kilocode/verify';
 import { classifyBearerFamily } from '@kilocode/verify/bearer-family';
-import type { FeedAuth } from './feed-auth';
+import { runWithFeedAuthWaitUntil, type FeedAuth } from './feed-auth';
 
 export { NO_STORE_HEADERS };
+
+const MAX_AUTHORITY_PARTITIONS = 16;
 
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
@@ -87,4 +99,110 @@ export function userBearerFamily(
 export function utsEnvironmentOf(value: string | undefined): UtsEnvironment | null {
   const parsed = UtsEnvironmentSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+/** Memoize the audience's resource origin per environment. */
+export function createUtsOriginResolver(
+  audience: string,
+  customResourceOriginOf?: (environment: UtsEnvironment) => string | null
+): (environment: UtsEnvironment) => string | null {
+  const resolve =
+    customResourceOriginOf ?? (environment => resourceOriginOf(environment, audience));
+  const origins = new Map<UtsEnvironment, string | null>();
+  return environment => {
+    if (!origins.has(environment)) origins.set(environment, resolve(environment));
+    return origins.get(environment) ?? null;
+  };
+}
+
+/** The RFC 9728 metadata URL this deployment serves, or null while it serves 404. */
+export function metadataUrl(resourceOrigin: string | null, feed?: UtsFeedBinding): string | null {
+  return resourceOrigin !== null && feed !== undefined
+    ? `${resourceOrigin}${RESOURCE_METADATA_PATH}`
+    : null;
+}
+
+/** The RFC 9728 metadata response: 200 naming the resource, issuer and scopes, or 404. */
+export function utsMetadataResponse(
+  env: UserBearerEnv,
+  originOf: (environment: UtsEnvironment) => string | null,
+  scopesSupported: () => readonly string[]
+): Response {
+  const environment = utsEnvironmentOf(env.environment);
+  const resourceOrigin = environment === null ? null : originOf(environment);
+  if (environment === null || resourceOrigin === null || env.feed === undefined) {
+    return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE_HEADERS });
+  }
+  const metadata = {
+    resource: resourceOrigin,
+    authorization_servers: [UTS_ENDPOINTS[environment].issuer],
+    bearer_methods_supported: ['header'],
+    scopes_supported: [...new Set(scopesSupported())],
+  };
+  return Response.json(metadata, { headers: { 'cache-control': 'public, max-age=300' } });
+}
+
+/** Memoize UTS verifiers per feed sources and partition key, evicting the oldest past the cap. */
+export function createUtsVerifierCache(config: {
+  audience: string;
+  scopeRegistry: UtsScopeRegistry;
+  pat?: { workload?: string };
+}) {
+  const verifiers = new WeakMap<
+    ReturnType<typeof feedReaderSources>,
+    Map<string, Verifier<boolean>>
+  >();
+  return (
+    target: {
+      environment: UtsEnvironment;
+      resourceOrigin: string | null;
+      feed: UtsFeedBinding;
+      feedAuth?: FeedAuth | undefined;
+    },
+    partitionKey: string
+  ): Verifier<boolean> => {
+    const sources = feedReaderSources(target.feed, target.feedAuth);
+    const held = verifiers.get(sources)?.get(partitionKey);
+    if (held !== undefined) return held;
+    const pat = config.pat && {
+      workload: config.pat.workload ?? config.audience,
+      // Default fallback; every `decide()` call passes its own request-bound `patLookup`.
+      lookup: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 2 }),
+    };
+    const url = metadataUrl(target.resourceOrigin, target.feed);
+    // UTS issuer only: an STS token fails its issuer check and a PAT gets 401 unless `pat` is set.
+    // The library refuses a token whose `env` claim is not this environment.
+    const verifier = createVerifier({
+      audience: config.audience,
+      environment: target.environment,
+      ...(url === null ? {} : { resourceMetadataUrl: url }),
+      uts: {
+        issuer: UTS_ENDPOINTS[target.environment].issuer,
+        jwks: sources.jwks,
+        revocation: sources.feed,
+        bootstrap: sources.bootstrap,
+        scopeRegistry: config.scopeRegistry,
+        ...(pat === undefined ? {} : { pat }),
+      },
+    });
+    const partitions = verifiers.get(sources) ?? new Map<string, Verifier<boolean>>();
+    verifiers.set(sources, partitions);
+    if (partitions.size >= MAX_AUTHORITY_PARTITIONS) {
+      const oldest = partitions.keys().next();
+      if (oldest.done !== true) partitions.delete(oldest.value);
+    }
+    partitions.set(partitionKey, verifier);
+    return verifier;
+  };
+}
+
+/** Run a record revocation check under feed-auth waitUntil, or report the feed unavailable. */
+export function runUtsRecordCheck<T extends { feedAuth?: FeedAuth }, R extends RecordCheckResult>(
+  target: T | null,
+  waitUntil: WaitUntil,
+  check: (target: T) => Promise<R>
+): Promise<R | RecordCheckResult> {
+  return target === null
+    ? Promise.resolve({ ok: false, status: 503, reason: 'revocation_unavailable' })
+    : runWithFeedAuthWaitUntil(target.feedAuth, waitUntil, () => check(target));
 }

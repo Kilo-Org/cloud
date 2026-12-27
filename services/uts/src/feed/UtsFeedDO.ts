@@ -24,7 +24,7 @@ import { shouldReplaceAlarm } from '../dos/alarm';
 import { feedOfObjectId, storedFeedCheck } from '../dos/stubs';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { type IdentityStoreBinding, identityStoreBinding } from '../grants/binding';
-import { generateFeedKey, importSigningKey } from '../keys/ed25519';
+import { generateFeedKey, importSigningKey, isUtsSigningAlg } from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
@@ -315,8 +315,10 @@ export class UtsFeedDO extends DurableObject<Env> {
         })
       );
     }
+    const alg = phase.state.current.publicJwk.alg;
+    if (!isUtsSigningAlg(alg)) return { status: 'misconfigured' };
     const answer = await this.#ledger.head(
-      { kid: phase.state.current.kid, signingKey: phase.signingKey },
+      { kid: phase.state.current.kid, signingKey: phase.signingKey, alg },
       Date.now()
     );
     if (answer.status === 'refused') return { status: 'unavailable' };

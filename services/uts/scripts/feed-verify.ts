@@ -4,6 +4,7 @@
  * hash and parses as the wire shape.
  */
 import { createHash } from 'node:crypto';
+import { ACCESS_TOKEN_ALGORITHMS } from '@kilocode/sts-contracts';
 import {
   FEED_HEAD_TYPE,
   FeedHeadPayloadSchema,
@@ -62,7 +63,7 @@ export function createFeedVerifier(feedUrl: string, fetchImpl: FeedVerifyFetch =
   async function openHead(head: string): Promise<VerifiedFeedHead> {
     const header = z
       .object({
-        alg: z.enum(['ML-DSA-87', 'EdDSA']),
+        alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
         typ: z.literal(FEED_HEAD_TYPE),
         kid: z.string(),
       })

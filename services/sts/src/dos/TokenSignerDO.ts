@@ -1,4 +1,5 @@
 import {
+  generateMlDsa87Key,
   isDurableObjectRetryDeadline,
   stubRetryForDeadline,
   withCallScope,
@@ -23,7 +24,7 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
+import { importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
 import migrations from '../../drizzle.token-signer/migrations';
 import { tokenIssuedEvent, tokenKeyRevokedEvent, tokenKeyRotatedEvent } from '../audit/events';
@@ -109,27 +110,14 @@ export type TokenSignResult =
 
 export type TokenJwks = { keys: TokenJwk[] };
 
-const MlDsa87PrivateJwkSchema = z.strictObject({
-  kty: z.literal('AKP'),
-  alg: z.literal('ML-DSA-87'),
-  pub: z.string().min(1),
-  priv: z.string().min(1),
-});
-
 /**
  * Step 2b CNSA 2.0 keygen flip: generate a fresh `ML-DSA-87` (`AKP`, RFC 9964) key for all new
  * rotations. Existing active `Ed25519` keys continue signing until the next scheduled rotation
  * promotes the pre-published `ML-DSA-87` `next` key, and remain in JWKS through full token drain.
  */
 async function generateTokenKey(): Promise<GeneratedKey> {
-  const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
-  const { pub, priv } = MlDsa87PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
-  return {
-    kid: await calculateJwkThumbprint({ kty: 'AKP', alg: 'ML-DSA-87', pub }),
-    alg: 'ML-DSA-87',
-    priv,
-    pub,
-  };
+  const { privateJwk, thumbprint } = await generateMlDsa87Key();
+  return { kid: thumbprint, alg: 'ML-DSA-87', priv: privateJwk.priv, pub: privateJwk.pub };
 }
 
 /**

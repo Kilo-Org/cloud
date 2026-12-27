@@ -1,3 +1,4 @@
+import { ACCESS_TOKEN_ALGORITHMS } from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 
 /**
@@ -104,7 +105,7 @@ export function hasJwsExtension(header: Record<string, unknown>): boolean {
 export async function verifySignature(key: CryptoKey, jws: DecodedJws): Promise<boolean> {
   try {
     const { alg } = jws.header;
-    if (alg !== 'EdDSA' && alg !== 'ML-DSA-87') return false;
+    if (!(ACCESS_TOKEN_ALGORITHMS as readonly unknown[]).includes(alg)) return false;
     const algorithm = alg === 'EdDSA' ? 'Ed25519' : alg;
     if (key.algorithm.name !== algorithm) return false;
     return await crypto.subtle.verify(algorithm, key, jws.signature, jws.signingInput);

@@ -1,4 +1,6 @@
+import { ACCESS_TOKEN_ALGORITHMS, MlDsa87PrivateJwkSchema } from '@kilocode/sts-contracts';
 import { UtsPublicJwkSchema } from '@kilocode/uts-contracts';
+import { generateMlDsa87Key } from '@kilocode/worker-utils';
 import { describe, expect, it } from 'vitest';
 import {
   UTS_ID_TOKEN_SIGNING_ALGS,
@@ -9,6 +11,18 @@ import {
 import { openIdProviderMetadata } from '../../src/metadata/authorization-server';
 
 describe('UTS signing algorithms', () => {
+  it('reuses the canonical access-token algorithm list', () => {
+    expect(UTS_SIGNING_ALGS).toBe(ACCESS_TOKEN_ALGORITHMS);
+  });
+
+  it('generates keys valid under the shared ML-DSA-87 private JWK schema', async () => {
+    const { privateJwk, thumbprint } = await generateMlDsa87Key();
+    expect(MlDsa87PrivateJwkSchema.parse(privateJwk)).toEqual(privateJwk);
+    expect(privateJwk.kty).toBe('AKP');
+    expect(privateJwk.alg).toBe('ML-DSA-87');
+    expect(thumbprint).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
   it('covers every published key algorithm for ID Tokens, and all but ES384 for access tokens', () => {
     const published = UtsPublicJwkSchema.options.map(option => option.shape.alg.value);
     expect([...UTS_ID_TOKEN_SIGNING_ALGS].sort()).toEqual([...published].sort());

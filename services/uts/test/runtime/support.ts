@@ -69,10 +69,15 @@ export async function utsFeed() {
         if (!feed.reachable) throw new Error('feed unreachable');
         const list = serializeList(feed.entries);
         lists.set(list.hash, new Uint8Array(new TextEncoder().encode(list.text)));
-        return await signFeedHead(privateKey, kid, {
-          iat: Math.floor(Date.now() / 1000),
-          list_hash: list.hash,
-        });
+        return await signFeedHead(
+          privateKey,
+          kid,
+          {
+            iat: Math.floor(Date.now() / 1000),
+            list_hash: list.hash,
+          },
+          'EdDSA'
+        );
       },
       async list(hash) {
         const bytes = lists.get(hash);

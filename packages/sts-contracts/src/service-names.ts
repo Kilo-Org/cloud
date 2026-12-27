@@ -88,6 +88,13 @@ export const MlDsa87PublicJwkSchema = z.strictObject({
   use: z.literal('sig'),
 });
 
+export const MlDsa87PrivateJwkSchema = z.strictObject({
+  kty: z.literal('AKP'),
+  alg: z.literal('ML-DSA-87'),
+  pub: z.string().min(1),
+  priv: z.string().min(1),
+});
+
 /** Design 5.7: UTS signs in 16 signer objects, each with its own keys. */
 export const UTS_SIGNER_COUNT = 16;
 

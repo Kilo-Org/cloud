@@ -17,6 +17,7 @@ import {
   ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
   isAccessTokenType,
+  MlDsa87PrivateJwkSchema,
   MlDsa87PublicJwkSchema,
 } from './service-names';
 
@@ -25,6 +26,7 @@ export {
   ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
   isAccessTokenType,
+  MlDsa87PrivateJwkSchema,
   MlDsa87PublicJwkSchema,
 };
 

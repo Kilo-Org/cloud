@@ -473,3 +473,4 @@ export type {
   PlatformStatusResponse,
   PlatformGatewayTokenResponse,
 } from './platform-contracts.js';
+export { generateMlDsa87Key } from './mldsa87-key.js';

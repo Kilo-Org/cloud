@@ -82,7 +82,6 @@ export class EventServiceClient {
   private readonly onUnauthorized: EventServiceConfig['onUnauthorized'];
 
   private ws: WebSocket | null = null;
-  private connected = false;
   private generation = 0;
   private eventHandlers = new Map<string, Set<(context: string, payload: unknown) => void>>();
   // Refcounted so multiple consumers can independently subscribe to and
@@ -264,7 +263,6 @@ export class EventServiceClient {
       ws.addEventListener('open', () => {
         if (this.ws !== ws) return;
         const isReconnect = this.hasConnectedBefore;
-        this.connected = true;
         this.hasConnectedBefore = true;
         this.reconnectAttempts = 0;
         this.authRecoveryAttempts = 0;
@@ -296,7 +294,6 @@ export class EventServiceClient {
 
       ws.addEventListener('close', () => {
         if (this.ws !== ws) return;
-        this.connected = false;
         this.stopPing();
         settleReject(new Error('WebSocket connection closed'));
         this.clearPendingContextTransitions();
@@ -311,7 +308,7 @@ export class EventServiceClient {
         // connect promise here if we never opened. The browser does not expose
         // the HTTP status of a failed upgrade, so reconnect and reserve auth
         // recovery for the preceding connection-ticket HTTP request.
-        if (!this.connected) {
+        if (!this.isConnected()) {
           settleReject(new Error('WebSocket connection failed'));
         }
       });
@@ -339,7 +336,6 @@ export class EventServiceClient {
       this.ws = null;
     }
     this.stopPing();
-    this.connected = false;
     this.clearPendingContextTransitions();
   }
 
@@ -371,7 +367,7 @@ export class EventServiceClient {
   }
 
   isConnected(): boolean {
-    return this.connected && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
   subscribe(contexts: string[]): void {

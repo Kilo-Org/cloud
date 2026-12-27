@@ -11,7 +11,6 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import {
@@ -26,6 +25,7 @@ import {
   LOCAL_ADMIN_HOST,
   LOCAL_ADMIN_USER,
 } from './local-postgres.ts';
+import { processGroupAlive, stopProcessGroup } from './process-group.ts';
 
 const PACKAGE_FILTER = 'cloudflare-uts';
 const ISSUANCE_SUITE = 'issuance-receipts';
@@ -291,23 +291,28 @@ let activeChild: ChildProcess | undefined;
 let activeChildExited: Promise<void> | undefined;
 let terminationCode: number | undefined;
 
-async function stopActiveChild(): Promise<void> {
+function forgetChildIfGroupGone(child: ChildProcess): void {
+  if (activeChild !== child) return;
+  if (child.pid === undefined || !processGroupAlive(child.pid)) {
+    activeChild = undefined;
+    activeChildExited = undefined;
+  }
+}
+
+export async function stopActiveChild(): Promise<void> {
   const child = activeChild;
   const exited = activeChildExited;
   if (child?.pid === undefined || exited === undefined) return;
   try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {
-    // The child group already exited.
-  }
-  const finished = await Promise.race([exited.then(() => true), delay(10_000).then(() => false)]);
-  if (!finished && child.exitCode === null && child.signalCode === null) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // The child group exited between the check and the signal.
+    await stopProcessGroup(child.pid, exited, {
+      termTimeoutMs: 10_000,
+      killTimeoutMs: 2_000,
+    });
+  } finally {
+    if (activeChild === child) {
+      activeChild = undefined;
+      activeChildExited = undefined;
     }
-    await Promise.race([exited, delay(2_000)]);
   }
 }
 
@@ -326,7 +331,7 @@ async function stopSession(): Promise<void> {
   await stopping;
 }
 
-function run(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+export function run(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (terminationCode !== undefined) return Promise.resolve(terminationCode);
   const { promise, resolve, reject } = Promise.withResolvers<number>();
   const child = spawn(command, args, {
@@ -342,17 +347,11 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<n
   });
   activeChildExited = exited;
   child.once('error', error => {
-    if (activeChild === child) {
-      activeChild = undefined;
-      activeChildExited = undefined;
-    }
+    forgetChildIfGroupGone(child);
     reject(error);
   });
   child.once('exit', (code, signal) => {
-    if (activeChild === child) {
-      activeChild = undefined;
-      activeChildExited = undefined;
-    }
+    forgetChildIfGroupGone(child);
     if (terminationCode !== undefined) {
       resolve(terminationCode);
       return;
@@ -506,7 +505,11 @@ export function registerSignalHandlers(): void {
         `[ci-postgres] received ${signal}; stopping the private postgres and test child`
       );
       void (async () => {
-        await stopActiveChild();
+        try {
+          await stopActiveChild();
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error));
+        }
         if (session === undefined && starting !== undefined) {
           try {
             session = await starting;
@@ -579,7 +582,12 @@ export async function runSuite(suite: Suite, options: RunSuiteOptions = {}): Pro
     exitCode = 1;
   } finally {
     const teardownStart = Date.now();
-    await stopActiveChild();
+    try {
+      await stopActiveChild();
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      if (exitCode === 0) exitCode = 1;
+    }
     try {
       await stopSession();
     } catch (error) {

@@ -7,6 +7,11 @@ export const PRIVATE_POSTGRES_MAX_CONNECTIONS: number;
 export const PRIVATE_POSTGRES_USER: string;
 
 export function fetchArchiveBytes(url: string): Promise<Buffer>;
+export function archiveRedirectTarget(
+  location: string | undefined,
+  baseUrl: string,
+  redirects: number
+): URL;
 
 export type PrivatePostgresTimings = {
   fetchMs: number;

@@ -1,35 +1,43 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 import { it } from 'vitest';
 
 const helperUrl = pathToFileURL(
   fileURLToPath(new URL('../../scripts/register-stop-signals.ts', import.meta.url).href)
 ).href;
 
-function waitForOutput(child: ChildProcess, needle: string, timeoutMs = 10_000): Promise<void> {
+function waitForOutput(
+  child: ChildProcess,
+  output: () => string,
+  condition: (text: string) => boolean,
+  label: string,
+  timeoutMs: number
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    let buffer = '';
+    if (condition(output())) {
+      resolve();
+      return;
+    }
     const cleanup = () => {
       clearTimeout(timer);
       child.stdout?.off('data', onData);
-      child.off('exit', onExit);
+      child.off('close', onClose);
     };
-    const onData = (chunk: Buffer | string) => {
-      buffer += String(chunk);
-      if (buffer.includes(needle)) {
+    const onData = () => {
+      if (condition(output())) {
         cleanup();
         resolve();
       }
     };
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       cleanup();
       reject(
         new Error(
-          `child exited (code=${code}, signal=${signal}) before printing ${JSON.stringify(needle)}; stdout=${JSON.stringify(buffer)}`
+          `child closed (code=${code}, signal=${signal}) before ${label}; stdout=${JSON.stringify(output())}`
         )
       );
     };
@@ -37,28 +45,40 @@ function waitForOutput(child: ChildProcess, needle: string, timeoutMs = 10_000):
       cleanup();
       reject(
         new Error(
-          `child did not print ${JSON.stringify(needle)} within ${timeoutMs}ms; stdout=${JSON.stringify(buffer)}`
+          `child did not reach ${label} within ${timeoutMs}ms; stdout=${JSON.stringify(output())}`
         )
       );
     }, timeoutMs);
     child.stdout?.on('data', onData);
-    child.on('exit', onExit);
+    child.on('close', onClose);
   });
 }
 
-function waitForExit(child: ChildProcess, timeoutMs = 10_000): Promise<number | null> {
+function waitForClose(
+  child: ChildProcess,
+  timeoutMs: number
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve, reject) => {
-    const onExit = (code: number | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(timer);
-      resolve(code);
+      resolve({ code, signal });
     };
-    child.once('exit', onExit);
+    child.once('close', onClose);
     const timer = setTimeout(() => {
-      child.off('exit', onExit);
-      reject(new Error(`child did not exit within ${timeoutMs}ms`));
+      child.off('close', onClose);
+      reject(new Error(`child did not close within ${timeoutMs}ms`));
     }, timeoutMs);
   });
 }
+
+function killChild(child: ChildProcess | undefined): void {
+  if (child !== undefined && child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGKILL');
+  }
+  child?.stdout?.destroy();
+}
+
+const deadlineMs = 10_000;
 
 for (const [signal, expected] of [
   ['SIGTERM', 143],
@@ -77,59 +97,94 @@ registerStopSignals(async () => {
 process.stdout.write('ready\\n');
 setInterval(() => {}, 1000);
 `;
+    let child: ChildProcess | undefined;
     try {
-      const child = spawn(
-        process.execPath,
-        ['--import', 'tsx', '--input-type=module', '-e', script],
-        {
-          cwd: fileURLToPath(new URL('../..', import.meta.url).href),
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }
-      );
+      child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+        cwd: fileURLToPath(new URL('../..', import.meta.url).href),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const deadline = Date.now() + deadlineMs;
       let output = '';
-      child.stdout.on('data', chunk => (output += String(chunk)));
-      await waitForOutput(child, 'ready');
+      child.stdout?.on('data', chunk => (output += String(chunk)));
+      const remaining = () => Math.max(1, deadline - Date.now());
+      await waitForOutput(
+        child,
+        () => output,
+        text => text.includes('ready'),
+        'ready',
+        remaining()
+      );
       child.kill(signal);
-      const code = await waitForExit(child);
+      const { code } = await waitForClose(child, remaining());
       assert.equal(code, expected, `stdout=${JSON.stringify(output)}`);
       assert.ok(existsSync(marker), 'the stop callback wrote its marker before exiting');
       assert.equal(readFileSync(marker, 'utf8'), 'stopped');
     } finally {
+      killChild(child);
       rmSync(root, { recursive: true, force: true });
     }
   });
 }
 
-it('ignores a repeated signal while stopping and completes cleanup', async () => {
+it('ignores a repeated signal delivered while the first stop is held and completes cleanup once', async () => {
   const root = mkdtempSync(join(tmpdir(), 'uts-stop-signals-'));
   const marker = join(root, 'stopped');
+  const release = join(root, 'release');
   const script = `
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { registerStopSignals } from ${JSON.stringify(helperUrl)};
 let stopCalls = 0;
+let signalsSeen = 0;
 registerStopSignals(async () => {
   stopCalls += 1;
-  await new Promise(resolve => setTimeout(resolve, 200));
+  process.stdout.write('stopping:' + stopCalls + '\\n');
+  while (!existsSync(${JSON.stringify(release)})) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
   writeFileSync(${JSON.stringify(marker)}, String(stopCalls));
+});
+process.on('SIGTERM', () => {
+  signalsSeen += 1;
+  process.stdout.write('signal-seen:' + signalsSeen + '\\n');
 });
 process.stdout.write('ready\\n');
 setInterval(() => {}, 1000);
 `;
+  let child: ChildProcess | undefined;
   try {
-    const child = spawn(
-      process.execPath,
-      ['--import', 'tsx', '--input-type=module', '-e', script],
-      {
-        cwd: fileURLToPath(new URL('../..', import.meta.url).href),
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
+    child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: fileURLToPath(new URL('../..', import.meta.url).href),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const deadline = Date.now() + deadlineMs;
     let output = '';
-    child.stdout.on('data', chunk => (output += String(chunk)));
-    await waitForOutput(child, 'ready');
+    child.stdout?.on('data', chunk => (output += String(chunk)));
+    const remaining = () => Math.max(1, deadline - Date.now());
+    await waitForOutput(
+      child,
+      () => output,
+      text => text.includes('ready'),
+      'ready',
+      remaining()
+    );
     child.kill('SIGTERM');
+    await waitForOutput(
+      child,
+      () => output,
+      text => text.includes('stopping:1') && text.includes('signal-seen:1'),
+      'the first stop callback to start',
+      remaining()
+    );
     child.kill('SIGTERM');
-    const code = await waitForExit(child);
+    await waitForOutput(
+      child,
+      () => output,
+      text => text.includes('signal-seen:2'),
+      'the second signal to be delivered while the callback is held',
+      remaining()
+    );
+    writeFileSync(release, 'release');
+    const { code } = await waitForClose(child, remaining());
     assert.equal(code, 143, `stdout=${JSON.stringify(output)}`);
     assert.ok(existsSync(marker), 'the stop callback wrote its marker before exiting');
     assert.equal(
@@ -138,6 +193,7 @@ setInterval(() => {}, 1000);
       'the repeated signal did not start a second stop call'
     );
   } finally {
+    killChild(child);
     rmSync(root, { recursive: true, force: true });
   }
 });

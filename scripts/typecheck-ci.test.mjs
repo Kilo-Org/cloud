@@ -30,6 +30,7 @@ import {
   selectGroups,
 } from './affected-workspaces.mjs';
 import {
+  archiveRedirectTarget,
   fetchArchiveBytes,
   startPrivatePostgres,
   stopPrivatePostgres,
@@ -3505,6 +3506,24 @@ function waitForChildOutput(child, needle, timeoutMs = 5_000) {
   });
 }
 
+async function waitForPidGoneOrZombie(pid, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  let state = 'not read';
+  while (Date.now() < deadline) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      state = close === -1 ? 'unknown' : stat.slice(close + 2, close + 3);
+      if (state === 'Z' || state === 'X' || state === 'x') return { gone: true, state };
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { gone: true, state: 'gone' };
+      throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return { gone: false, state };
+}
+
 function privateDirs(t) {
   const root = mkdtempSync(join(tmpdir(), 'private-postgres-'));
   chmodSync(root, 0o700);
@@ -3515,7 +3534,7 @@ function privateDirs(t) {
   return { root, data };
 }
 
-function fakePostgresArchive(scripts) {
+function fakePostgresArchive(scripts, extraEntries = []) {
   const libTargets = [
     'libecpg.so.6.17',
     'libecpg_compat.so.3.17',
@@ -3534,9 +3553,10 @@ function fakePostgresArchive(scripts) {
       content: 'binary',
       mode: 0o644,
     })),
+    ...extraEntries,
   ];
   const blocks = [];
-  for (const { name, content, mode } of entries) {
+  for (const { name, content, mode, type = '0' } of entries) {
     const data = Buffer.from(content, 'utf8');
     const header = Buffer.alloc(512);
     header.write(name, 0, 100, 'utf8');
@@ -3546,7 +3566,7 @@ function fakePostgresArchive(scripts) {
     header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
     header.write('00000000000\0', 136, 12, 'ascii');
     header.fill(0x20, 148, 156);
-    header.write('0', 156, 1, 'ascii');
+    header.write(type, 156, 1, 'ascii');
     header.write('ustar\0', 257, 6, 'ascii');
     header.write('00', 263, 2, 'ascii');
     let checksum = 0;
@@ -3586,20 +3606,22 @@ test(
   'startPrivatePostgres stops a postmaster left by a failed pg_ctl start and removes the directory',
   { skip: process.platform !== 'linux' || process.arch !== 'x64' },
   async t => {
-    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-start-fail-'));
-    const pidFile = join(tmpdir(), `private-postgres-launched-${process.pid}-${Date.now()}.pid`);
+    const parent = mkdtempSync(join(tmpdir(), "private-postgres's-start-"));
+    const rootBase = join(parent, 'root');
+    const pidFile = join(parent, 'launched.pid');
     t.after(() => {
       if (existsSync(pidFile)) {
-        const pid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
-        if (Number.isInteger(pid) && pid > 0) {
+        const raw = readFileSync(pidFile, 'utf8').trim();
+        const parsed = Number.parseInt(raw, 10);
+        if (/^[1-9]\d*$/.test(raw) && Number.isInteger(parsed)) {
           try {
-            process.kill(-pid, 'SIGKILL');
+            process.kill(-parsed, 'SIGKILL');
           } catch {
             // The stand-in process already exited.
           }
         }
       }
-      rmSync(rootBase, { recursive: true, force: true });
+      rmSync(parent, { recursive: true, force: true });
       rmSync(pidFile, { force: true });
       rmSync(`${pidFile}.tmp`, { force: true });
     });
@@ -3611,8 +3633,8 @@ case "$*" in
   *" start")
     ( cd "$2" && exec setsid sleep 60 >/dev/null 2>&1 < /dev/null ) &
     pid=$!
-    printf '%s\\n' "$pid" > '${pidFile}.tmp'
-    mv '${pidFile}.tmp' '${pidFile}'
+    printf '%s\\n' "$pid" > "$UTS_TEST_PID_FILE.tmp"
+    mv "$UTS_TEST_PID_FILE.tmp" "$UTS_TEST_PID_FILE"
     echo 'simulated pg_ctl start timeout' >&2
     exit 1
     ;;
@@ -3624,20 +3646,32 @@ exit 1
 `,
     });
     const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
-    await assert.rejects(
-      startPrivatePostgres({
-        port: 0,
-        rootBase,
-        log: () => {},
-        fetchArchive: async () => archive,
-        expectedIntegrity,
-      }),
-      /pg_ctl start failed/
-    );
+    const previous = process.env.UTS_TEST_PID_FILE;
+    process.env.UTS_TEST_PID_FILE = pidFile;
+    try {
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /pg_ctl start failed/
+      );
+    } finally {
+      if (previous === undefined) delete process.env.UTS_TEST_PID_FILE;
+      else process.env.UTS_TEST_PID_FILE = previous;
+    }
     assert.deepEqual(readdirSync(rootBase), [], 'the private directory is removed');
-    const pid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
-    assert.ok(Number.isInteger(pid) && pid > 0, 'stand-in pg_ctl recorded the launched pid');
-    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    const rawPid = readFileSync(pidFile, 'utf8').trim();
+    assert.match(rawPid, /^[1-9]\d*$/, 'stand-in pg_ctl recorded a positive launched pid');
+    const launchedPid = Number.parseInt(rawPid, 10);
+    const stopped = await waitForPidGoneOrZombie(launchedPid);
+    assert.ok(
+      stopped.gone,
+      `orphaned pid ${launchedPid} was still live 5000ms after teardown; last state: ${stopped.state}`
+    );
   }
 );
 
@@ -3733,12 +3767,13 @@ test(
     const { root, data } = privateDirs(t);
     const binDir = join(root, 'native', 'bin');
     mkdirSync(binDir, { recursive: true });
-    const calls = join(tmpdir(), `private-postgres-calls-${process.pid}-${Date.now()}`);
-    t.after(() => rmSync(calls, { force: true }));
+    const callsDir = mkdtempSync(join(tmpdir(), "private-postgres's-calls-"));
+    const calls = join(callsDir, 'calls');
+    t.after(() => rmSync(callsDir, { recursive: true, force: true }));
     writeFileSync(
       join(binDir, 'pg_ctl'),
       `#!/bin/sh
-printf '%s\\n' "$*" >> '${calls}'
+printf '%s\\n' "$*" >> "$UTS_TEST_CALLS_FILE"
 case "$*" in
   *"-m fast"*) exit 1 ;;
   *"-m immediate"*) exit 0 ;;
@@ -3749,18 +3784,25 @@ exit 1
     );
     chmodSync(join(binDir, 'pg_ctl'), 0o755);
     writeFileSync(join(data, 'postmaster.pid'), '999999\n');
-    await stopPrivatePostgres({
-      dir: root,
-      dataDir: data,
-      binDir,
-      libDir: join(root, 'native', 'lib'),
-      logPath: join(root, 'postgres.log'),
-      port: 55432,
-      user: 'postgres',
-      password: 'unused',
-      binaryEnv: process.env,
-      timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
-    });
+    const previous = process.env.UTS_TEST_CALLS_FILE;
+    process.env.UTS_TEST_CALLS_FILE = calls;
+    try {
+      await stopPrivatePostgres({
+        dir: root,
+        dataDir: data,
+        binDir,
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.UTS_TEST_CALLS_FILE;
+      else process.env.UTS_TEST_CALLS_FILE = previous;
+    }
     assert.deepEqual(
       readFileSync(calls, 'utf8')
         .trim()
@@ -3773,6 +3815,36 @@ exit 1
     assert.equal(existsSync(root), false);
   }
 );
+
+test('the archive redirect guard rejects a non-https redirect', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/again` });
+    response.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+    assert.equal(error.name, 'ArchiveFetchError');
+    assert.equal(error.retryable, false);
+    assert.match(error.message, /redirected to non-https/);
+    return true;
+  });
+});
+
+test('the archive redirect guard stops after five redirects', () => {
+  assert.throws(
+    () =>
+      archiveRedirectTarget('https://registry.example/a.tgz', 'https://registry.example/b.tgz', 5),
+    error => {
+      assert.equal(error.name, 'ArchiveFetchError');
+      assert.equal(error.retryable, false);
+      assert.match(error.message, /redirected too many times/);
+      return true;
+    }
+  );
+});
 
 test('the archive redirect guard rejects a malformed Location header without an uncaught error', async t => {
   const server = http.createServer((request, response) => {
@@ -3887,6 +3959,68 @@ time.sleep(60)
       { termTimeoutMs: 150, quitTimeoutMs: 150 }
     );
     assert.equal(existsSync(root), false, 'the zombie does not keep the directory');
+  }
+);
+
+test(
+  'startPrivatePostgres refuses a tar entry that escapes the native payload',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-traversal-'));
+    try {
+      const archive = fakePostgresArchive(
+        {
+          initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+          pgCtl: '#!/bin/sh\nexit 1\n',
+        },
+        [{ name: 'package/native/../escape', content: 'escape', mode: 0o644 }]
+      );
+      const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /archive entry escapes the native payload/
+      );
+      assert.deepEqual(readdirSync(rootBase), [], 'no extraction directory remains');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres refuses a tar entry that is not a regular file',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-entry-type-'));
+    try {
+      const archive = fakePostgresArchive(
+        {
+          initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+          pgCtl: '#!/bin/sh\nexit 1\n',
+        },
+        [{ name: 'package/native/bin/evil', content: '', mode: 0o777, type: '2' }]
+      );
+      const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /unsupported tar entry type "2"/
+      );
+      assert.deepEqual(readdirSync(rootBase), [], 'no extraction directory remains');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
   }
 );
 

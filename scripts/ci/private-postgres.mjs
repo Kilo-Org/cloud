@@ -78,6 +78,25 @@ export function fetchArchiveBytes(url) {
   return requestArchive(url);
 }
 
+export function archiveRedirectTarget(location, baseUrl, redirects) {
+  if (redirects >= 5) {
+    throw new ArchiveFetchError('archive fetch redirected too many times', false);
+  }
+  let next;
+  try {
+    next = new URL(location, baseUrl);
+  } catch (error) {
+    throw new ArchiveFetchError(
+      `archive fetch redirected to an invalid location ${JSON.stringify(location)}: ${error.message}`,
+      false
+    );
+  }
+  if (next.protocol !== 'https:') {
+    throw new ArchiveFetchError(`archive fetch redirected to non-https ${next.href}`, false);
+  }
+  return next;
+}
+
 function requestArchive(url, redirects = 0) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const client = new URL(url).protocol === 'https:' ? https : http;
@@ -91,26 +110,11 @@ function requestArchive(url, redirects = 0) {
       const status = response.statusCode ?? 0;
       if (status >= 300 && status < 400 && response.headers.location) {
         response.resume();
-        if (redirects >= 5) {
-          reject(new ArchiveFetchError('archive fetch redirected too many times', false));
-          return;
-        }
         let next;
         try {
-          next = new URL(response.headers.location, url);
+          next = archiveRedirectTarget(response.headers.location, url, redirects);
         } catch (error) {
-          reject(
-            new ArchiveFetchError(
-              `archive fetch redirected to an invalid location ${JSON.stringify(response.headers.location)}: ${error.message}`,
-              false
-            )
-          );
-          return;
-        }
-        if (next.protocol !== 'https:') {
-          reject(
-            new ArchiveFetchError(`archive fetch redirected to non-https ${next.href}`, false)
-          );
+          reject(error);
           return;
         }
         resolve(requestArchive(next.href, redirects + 1));

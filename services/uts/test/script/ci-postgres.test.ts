@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,8 +19,10 @@ import type { PrivatePostgresSession } from '../../../../scripts/ci/private-post
 import {
   createRunSecrets,
   issuanceEnv,
+  run,
   runSuite,
   startPreflightedPostgres,
+  stopActiveChild,
   suiteEnv,
   type PreflightConnect,
   type RunSecrets,
@@ -135,26 +138,35 @@ function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions =
   return { connect, passwords, queries, configs };
 }
 
-function waitForOutput(child: ChildProcess, needle: string, timeoutMs = 10_000): Promise<void> {
+function waitForOutput(
+  child: ChildProcess,
+  output: () => string,
+  condition: (text: string) => boolean,
+  label: string,
+  timeoutMs: number
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    let buffer = '';
+    if (condition(output())) {
+      resolve();
+      return;
+    }
     const cleanup = () => {
       clearTimeout(timer);
       child.stdout?.off('data', onData);
-      child.off('exit', onExit);
+      child.stderr?.off('data', onData);
+      child.off('close', onClose);
     };
-    const onData = (chunk: Buffer | string) => {
-      buffer += String(chunk);
-      if (buffer.includes(needle)) {
+    const onData = () => {
+      if (condition(output())) {
         cleanup();
         resolve();
       }
     };
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       cleanup();
       reject(
         new Error(
-          `child exited (code=${code}, signal=${signal}) before printing ${JSON.stringify(needle)}; stdout=${JSON.stringify(buffer)}`
+          `child closed (code=${code}, signal=${signal}) before ${label}; output=${JSON.stringify(output())}`
         )
       );
     };
@@ -162,28 +174,53 @@ function waitForOutput(child: ChildProcess, needle: string, timeoutMs = 10_000):
       cleanup();
       reject(
         new Error(
-          `child did not print ${JSON.stringify(needle)} within ${timeoutMs}ms; stdout=${JSON.stringify(buffer)}`
+          `child did not reach ${label} within ${timeoutMs}ms; output=${JSON.stringify(output())}`
         )
       );
     }, timeoutMs);
     child.stdout?.on('data', onData);
-    child.on('exit', onExit);
+    child.stderr?.on('data', onData);
+    child.on('close', onClose);
   });
 }
 
-function waitForExit(child: ChildProcess, timeoutMs = 10_000): Promise<number | null> {
+function waitForClose(
+  child: ChildProcess,
+  timeoutMs: number
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve, reject) => {
-    const onExit = (code: number | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(timer);
-      resolve(code);
+      resolve({ code, signal });
     };
-    child.once('exit', onExit);
+    child.once('close', onClose);
     const timer = setTimeout(() => {
-      child.off('exit', onExit);
-      reject(new Error(`child did not exit within ${timeoutMs}ms`));
+      child.off('close', onClose);
+      reject(new Error(`child did not close within ${timeoutMs}ms`));
     }, timeoutMs);
   });
 }
+
+function killChild(child: ChildProcess | undefined): void {
+  if (child !== undefined && child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGKILL');
+  }
+  child?.stdout?.destroy();
+  child?.stderr?.destroy();
+}
+
+function pidGoneOrZombie(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = stat.lastIndexOf(')');
+    const state = close === -1 ? '' : stat.slice(close + 2, close + 3);
+    return state === 'Z' || state === 'X' || state === 'x';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+  }
+}
+
+const deadlineMs = 10_000;
 
 const fixedSecrets: RunSecrets = {
   adminPassword: 'generated-admin-password',
@@ -485,27 +522,181 @@ runSuite('identity-store-1', {
   },
 }).then(code => process.exit(code));
 `;
+  let child: ChildProcess | undefined;
   try {
-    const child = spawn(
-      process.execPath,
-      ['--import', 'tsx', '--input-type=module', '-e', script],
-      {
-        cwd: fileURLToPath(new URL('../..', import.meta.url).href),
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
+    child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: fileURLToPath(new URL('../..', import.meta.url).href),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const deadline = Date.now() + deadlineMs;
+    const remaining = () => Math.max(1, deadline - Date.now());
     let output = '';
     let errors = '';
-    child.stdout.on('data', chunk => (output += String(chunk)));
-    child.stderr.on('data', chunk => (errors += String(chunk)));
-    await waitForOutput(child, 'ready-to-stop');
+    child.stdout?.on('data', chunk => (output += String(chunk)));
+    child.stderr?.on('data', chunk => (errors += String(chunk)));
+    await waitForOutput(
+      child,
+      () => `${output}\n${errors}`,
+      text => text.includes('ready-to-stop'),
+      'ready-to-stop',
+      remaining()
+    );
     child.kill('SIGTERM');
-    const code = await waitForExit(child);
+    const { code } = await waitForClose(child, remaining());
     assert.equal(code, 143, `stdout=${JSON.stringify(output)} stderr=${JSON.stringify(errors)}`);
     assert.ok(existsSync(marker), 'the wrapper stop wrote its marker before exiting');
     expect(readFileSync(marker, 'utf8')).toBe('stopped');
     expect(errors).toContain('received SIGTERM');
   } finally {
+    killChild(child);
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('waits for startup to resolve and stops the server when signalled during startup', async () => {
+  const { session, root } = fakeSession();
+  const marker = join(root, 'stopped');
+  const release = join(root, 'release');
+  const script = `
+import fs from 'node:fs';
+import { registerSignalHandlers, runSuite } from ${JSON.stringify(
+    pathToFileURL(fileURLToPath(new URL('../../scripts/ci-postgres.ts', import.meta.url).href)).href
+  )};
+const root = ${JSON.stringify(root)};
+const data = ${JSON.stringify(session.dataDir)};
+const marker = ${JSON.stringify(marker)};
+const release = ${JSON.stringify(release)};
+const session = {
+  dir: root,
+  dataDir: data,
+  port: 55432,
+  user: 'postgres',
+  password: 'correct-password',
+  binDir: root + '/native/bin',
+  libDir: root + '/native/lib',
+  logPath: root + '/postgres.log',
+  binaryEnv: process.env,
+  timings: { fetchMs: 1, extractMs: 2, initdbMs: 3, startMs: 4 },
+  async stop() {
+    fs.writeFileSync(marker, 'stopped');
+  },
+};
+const connect = config => {
+  const client = {
+    async connect() {
+      if (config.database === 'postgres' && config.password !== session.password) {
+        const error = new Error('password authentication failed');
+        error.code = '28P01';
+        throw error;
+      }
+    },
+    async query(sql) {
+      if (sql.includes('pg_hba_file_rules')) {
+        return { rows: [{ rule_number: 1, auth_method: 'scram-sha-256' }], rowCount: 1 };
+      }
+      if (sql.includes('pg_roles') || sql.includes('pg_database')) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes('password_encryption')) {
+        return {
+          rows: [{
+            server_version_num: 170012,
+            max_connections: 200,
+            data_directory: data,
+            listen_addresses: '127.0.0.1',
+            password_encryption: 'scram-sha-256',
+          }],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    async end() {},
+  };
+  return client;
+};
+registerSignalHandlers();
+setInterval(() => {}, 1000);
+runSuite('identity-store-1', {
+  start: async () => {
+    process.stdout.write('startup-started\\n');
+    while (!fs.existsSync(release)) await new Promise(resolve => setTimeout(resolve, 10));
+    return session;
+  },
+  connect,
+  run: async () => {
+    throw new Error('the suite must not start when signalled during startup');
+  },
+  log: () => {},
+}).then(code => process.exit(code));
+`;
+  let child: ChildProcess | undefined;
+  try {
+    child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: fileURLToPath(new URL('../..', import.meta.url).href),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const deadline = Date.now() + deadlineMs;
+    const remaining = () => Math.max(1, deadline - Date.now());
+    let output = '';
+    let errors = '';
+    child.stdout?.on('data', chunk => (output += String(chunk)));
+    child.stderr?.on('data', chunk => (errors += String(chunk)));
+    await waitForOutput(
+      child,
+      () => `${output}\n${errors}`,
+      text => text.includes('startup-started'),
+      'startup-started',
+      remaining()
+    );
+    child.kill('SIGTERM');
+    await waitForOutput(
+      child,
+      () => `${output}\n${errors}`,
+      text => text.includes('received SIGTERM'),
+      'the wrapper to receive SIGTERM during startup',
+      remaining()
+    );
+    writeFileSync(release, 'release');
+    const { code } = await waitForClose(child, remaining());
+    assert.equal(code, 143, `stdout=${JSON.stringify(output)} stderr=${JSON.stringify(errors)}`);
+    assert.ok(existsSync(marker), 'the startup server was stopped before exit');
+    expect(readFileSync(marker, 'utf8')).toBe('stopped');
+  } finally {
+    killChild(child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('kills the remaining real child group when the wrapper tears down', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'private-postgres-real-group-'));
+  const pidFile = join(dir, 'grandchild.pid');
+  let grandchild: number | undefined;
+  try {
+    const code = await run(
+      'bash',
+      ['-c', 'sleep 60 & printf "%s\\n" "$!" > "$UTS_TEST_GRANDCHILD_FILE"; exit 0'],
+      { ...process.env, UTS_TEST_GRANDCHILD_FILE: pidFile }
+    );
+    assert.equal(code, 0);
+    const raw = readFileSync(pidFile, 'utf8').trim();
+    assert.match(raw, /^[1-9]\d*$/, 'the real child recorded its descendant pid');
+    grandchild = Number.parseInt(raw, 10);
+    assert.equal(pidGoneOrZombie(grandchild), false, 'the descendant is alive in the child group');
+    await stopActiveChild();
+    const deadline = Date.now() + 5_000;
+    while (!pidGoneOrZombie(grandchild) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(pidGoneOrZombie(grandchild), true, 'the real child group was killed');
+  } finally {
+    if (grandchild !== undefined) {
+      try {
+        process.kill(grandchild, 'SIGKILL');
+      } catch {
+        // The descendant already exited.
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 });

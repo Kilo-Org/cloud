@@ -5,6 +5,7 @@ import {
 } from './repository-identity.js';
 import { GitHubEgressRouteError } from './github-egress.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import type { SecurityAnalysisQueueStatus } from '@kilocode/db/schema-types';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
@@ -39,7 +40,7 @@ import {
   type SecurityAgentConfig,
 } from './types.js';
 
-type QueueStatus = 'queued' | 'pending' | 'running' | 'completed' | 'failed';
+type QueueStatus = SecurityAnalysisQueueStatus;
 
 type QueueTransitionOutcome = 'applied' | 'guard_rejected';
 
@@ -75,7 +76,7 @@ type TransitionParams = {
   db: WorkerDb;
   rowId: string;
   claimToken: string;
-  status: 'queued' | 'running' | 'completed' | 'failed';
+  status: Exclude<QueueStatus, 'pending'>;
   failureCode?: AutoAnalysisFailureCode;
   errorMessage?: string;
   incrementAttempt?: boolean;
@@ -323,7 +324,7 @@ export async function settleScheduledLifecycleClaim(params: {
   owner: QueueOwner;
   outcome: {
     errorMessage: string;
-    queueStatus: 'failed' | 'queued';
+    queueStatus: Extract<QueueStatus, 'queued' | 'failed'>;
     failureCode: AutoAnalysisFailureCode;
     incrementAttempt: boolean;
     nextRetryAt: string | null;
@@ -503,7 +504,7 @@ async function processOwnerMessage(params: {
     row: ClaimedQueueRow,
     ownerForLog: QueueOwner,
     options: {
-      status: 'queued' | 'completed' | 'failed';
+      status: Exclude<QueueStatus, 'pending' | 'running'>;
       failureCode: AutoAnalysisFailureCode;
       errorMessage?: string;
       incrementAttempt?: boolean;

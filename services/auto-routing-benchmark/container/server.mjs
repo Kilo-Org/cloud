@@ -70,6 +70,10 @@ const LEGACY_STOP_REASONS = [
   'server_misconfigured',
   'model_permanently_failed',
 ];
+const LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS = [
+  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
+];
+const LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = 10_000;
 // Transport, credential and identity headers the proxy controls. A protocol role mapped to
 // one of these could collide with the capability or break the hop, so the snapshot is refused.
 const RESERVED_PROTOCOL_HEADERS = new Set([
@@ -115,7 +119,10 @@ function isSafeInferencePath(value) {
   if (value.includes('\\') || value.includes('?') || value.includes('#') || value.includes('..')) {
     return false;
   }
-  if (/[\s\x00-\x1f\x7f]/.test(value)) return false;
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || /\s/.test(character)) return false;
+  }
   // Refuse percent-encoded dot segments or any spelling URL parsing would rewrite.
   try {
     const resolved = new URL(value, 'https://example.test');
@@ -138,6 +145,10 @@ function parseCaseProtocol() {
         bodyMaxBytes: 8 * 1024 * 1024,
         probeBodyMaxBytes: 8 * 1024 * 1024,
         probeResponseMaxBytes: 8 * 1024 * 1024,
+        resultDelivery: {
+          retryDelaysMs: [...LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS],
+          attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+        },
         headers: LEGACY_CASE_HEADERS,
         stopReasons: LEGACY_STOP_REASONS,
       },
@@ -212,6 +223,28 @@ function parseCaseProtocol() {
   if (new Set(stopReasons).size !== stopReasons.length) {
     return { invalid: true, config: null };
   }
+  let resultDelivery = {
+    retryDelaysMs: [...LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS],
+    attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+  };
+  if (value.resultDelivery !== undefined) {
+    const candidate = value.resultDelivery;
+    if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
+      return { invalid: true, config: null };
+    }
+    const { retryDelaysMs, attemptTimeoutMs } = candidate;
+    if (
+      !Array.isArray(retryDelaysMs) ||
+      retryDelaysMs.some(delay => !Number.isSafeInteger(delay) || delay < 0) ||
+      parsePositiveInteger(attemptTimeoutMs) === null
+    ) {
+      return { invalid: true, config: null };
+    }
+    resultDelivery = {
+      retryDelaysMs: [...retryDelaysMs],
+      attemptTimeoutMs,
+    };
+  }
   return {
     invalid: false,
     config: {
@@ -221,6 +254,7 @@ function parseCaseProtocol() {
       bodyMaxBytes,
       probeBodyMaxBytes,
       probeResponseMaxBytes,
+      resultDelivery,
       headers: normalizedHeaders,
       stopReasons: [...stopReasons],
     },
@@ -961,12 +995,15 @@ function hasEmittedEvent(stdoutLines) {
   return false;
 }
 
-// Waits between delivery attempts: with a 10-second timeout per attempt, the ten
-// attempts span at most ~5.5 minutes, enough to outlast a few minutes of D1 overload.
-// The worker's CONTAINER_DELIVERY_WINDOW_MS (src/run.ts) waits for the whole schedule.
-const RESULT_DELIVERY_RETRY_DELAYS_MS = [
-  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
-];
+// Result-delivery timing comes from the injected protocol snapshot; an older v1 snapshot
+// falls back to the legacy values. The worker's BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS
+// derives from the same schedule and waits for it all.
+const RESULT_DELIVERY = PROTOCOL?.resultDelivery ?? {
+  retryDelaysMs: LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS,
+  attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+};
+const RESULT_DELIVERY_RETRY_DELAYS_MS = RESULT_DELIVERY.retryDelaysMs;
+const RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = RESULT_DELIVERY.attemptTimeoutMs;
 const RESULT_DELIVERY_ATTEMPTS = RESULT_DELIVERY_RETRY_DELAYS_MS.length + 1;
 const RESPONSE_COMPLETION_TIMEOUT_MS = 10_000;
 
@@ -998,7 +1035,7 @@ async function deliverResult(callback, outcome, context, onRetrying) {
         headers,
         body,
         redirect: 'manual',
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS),
       });
       if (response.ok) {
         logCaseEvent('benchmark_container_result_delivered', context, {

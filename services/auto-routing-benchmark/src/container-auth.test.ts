@@ -1444,6 +1444,101 @@ it.each(['http_error', 'network_error', 'timeout'] as const)(
   }
 );
 
+it('uses the injected result delivery schedule and attempt timeout', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.stubEnv(
+    BENCHMARK_CASE_PROTOCOL_ENV,
+    JSON.stringify({
+      ...benchmarkCaseProtocolConfig(),
+      resultDelivery: { retryDelaysMs: [5, 7], attemptTimeoutMs: 25 },
+    })
+  );
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const pending = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  await flushServer();
+  expect((await pending.done).status).toBe(200);
+  stopServer();
+  expect(fetch).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(4);
+  expect(fetch).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await flushServer();
+  await vi.advanceTimersByTimeAsync(6);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await flushServer();
+  expect(timeout).toHaveBeenCalledTimes(3);
+  expect(timeout.mock.calls.every(([ms]) => ms === 25)).toBe(true);
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify({
+      event: 'benchmark_container_result_delivery_exhausted',
+      ...caseContext,
+      category: 'http_error',
+      outcome: 'completed',
+      attempt: 3,
+      attempts: 3,
+    })
+  );
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('accepts a v1 snapshot without resultDelivery and falls back to legacy result delivery timing', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const legacySnapshot = { ...benchmarkCaseProtocolConfig() } as Record<string, unknown>;
+  delete legacySnapshot.resultDelivery;
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(legacySnapshot));
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  let callbackAttempts = 0;
+  const fetch = vi.fn(async (url: string | URL) => {
+    if (String(url).startsWith('https://worker.test/case-inference')) {
+      return new Response('{}', { status: 200 });
+    }
+    callbackAttempts += 1;
+    return callbackAttempts === 1
+      ? new Response(null, { status: 503 })
+      : new Response(null, { status: 204 });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const pending = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+    resultCallback,
+  });
+  await flushServer();
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(String((fetch.mock.calls[0] as unknown as [URL])[0])).toBe(
+    'https://worker.test/case-inference/chat/completions'
+  );
+  mocks.children[0].emit('close', 0);
+  await flushServer();
+  expect((await pending.done).status).toBe(200);
+  stopServer();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await flushServer();
+  expect(timeout).toHaveBeenCalledTimes(2);
+  expect(timeout.mock.calls.every(([ms]) => ms === 10_000)).toBe(true);
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
 it('stops callback retries on a stale execution without reporting exhaustion', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -2253,6 +2348,23 @@ it.each(invalidProtocolHeaders)(
       ...canonical,
       headers: { ...canonical.headers, ...overrides },
     });
+  }
+);
+
+const invalidResultDelivery: Array<[string, unknown]> = [
+  ['missing retry schedule', { attemptTimeoutMs: 10_000 }],
+  ['missing attempt timeout', { retryDelaysMs: [1_000] }],
+  ['zero attempt timeout', { retryDelaysMs: [1_000], attemptTimeoutMs: 0 }],
+  ['negative retry delay', { retryDelaysMs: [-1], attemptTimeoutMs: 10_000 }],
+  ['fractional retry delay', { retryDelaysMs: [1.5], attemptTimeoutMs: 10_000 }],
+  ['non-array result delivery', []],
+];
+
+it.each(invalidResultDelivery)(
+  'fails closed on an invalid injected resultDelivery (%s)',
+  async (_label, resultDelivery) => {
+    const canonical = benchmarkCaseProtocolConfig();
+    await expectInjectedProtocolRejected({ ...canonical, resultDelivery });
   }
 );
 

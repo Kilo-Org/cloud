@@ -29,8 +29,8 @@ import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worke
  * canonical name an STS reader asks for) and the earlier `SECRETS_STORE_BINDINGS`, which main's
  * `notifications` reader still uses, so a sibling batch that has not renamed its map yet is
  * checked instead of failing the parse. `bouncer-watch` has no `src/secrets.ts` here (it lives
- * in another repository); `o11y` and `audit-relay` declare no map at all — their names are a type
- * union, one name per binding, no table to copy — so their own suites cover them.
+ * in another repository); `audit-relay` declares no map at all — its names are a type union, one
+ * name per binding, no table to copy — so its own suite covers it.
  */
 
 /** The map shapes a reader may declare; a source file carries at most one of them. */
@@ -217,8 +217,7 @@ describe('policy secrets match the reader that serves them', () => {
         .map(([stsName]) => stsName)
         .filter(name => !localOnlyReaderNames(policy.workload).includes(name));
       const canonicalNames = (canonical ?? []).map(([, canonicalName]) => canonicalName);
-      const granted =
-        canonical === undefined ? policy.secrets : effectivePolicy(policy, 'production').secrets;
+      const granted = effectivePolicy(policy, 'production').secrets;
       expect([...names, ...canonicalNames].sort()).toEqual([...granted].sort());
     });
     if (canonical === undefined) continue;

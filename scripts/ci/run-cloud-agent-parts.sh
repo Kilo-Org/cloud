@@ -28,13 +28,21 @@ esac
 child_pid=""
 current_logical=""
 cancel_caught=""
+cancel_exit_code=""
 cancel_step() {
   local signal="$1"
   local code="$2"
   if [ -n "${cancel_caught}" ]; then
-    exit "$code"
+    # A second signal during the wait does not replace the first signal's
+    # status; the cancelled result was already recorded below.
+    exit "${cancel_exit_code}"
   fi
   cancel_caught=1
+  cancel_exit_code="$code"
+  if [ -n "${current_logical}" ]; then
+    record_part_cancelled "${current_logical}" "${signal}"
+    current_logical=""
+  fi
   if [ -n "${child_pid}" ]; then
     # Background commands can inherit SIGINT ignored, so terminate the whole
     # child process group with SIGTERM (test runners terminate on TERM and the
@@ -42,10 +50,6 @@ cancel_step() {
     kill -TERM -- -"${child_pid}" 2>/dev/null || kill -TERM "${child_pid}" 2>/dev/null || true
     wait "${child_pid}" 2>/dev/null || true
     child_pid=""
-  fi
-  if [ -n "${current_logical}" ]; then
-    record_part_cancelled "${current_logical}" "${signal}"
-    current_logical=""
   fi
   exit "$code"
 }

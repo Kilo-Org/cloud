@@ -212,6 +212,7 @@ test('dependency-only pull request selects no Agent tests', () => {
   for (const file of [
     '.github/workflows/ci.yml',
     'scripts/ci/cloud-agent-plan.mjs',
+    'scripts/ci/run-cloud-agent-parts.sh',
     'scripts/ci/ci-path-filters.json',
     'scripts/ci/match-path-filters.mjs',
     '.github/actions/pnpm-store/action.yml',
@@ -236,6 +237,11 @@ test('merge group selection is unchanged for a dependency-only change', () => {
     },
     {
       changedFiles: ['scripts/ci/cloud-agent-plan.mjs'],
+      affected: {},
+      expected: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
+      changedFiles: ['scripts/ci/run-cloud-agent-parts.sh'],
       affected: {},
       expected: [...CLOUD_AGENT_FULL_PARTS],
     },
@@ -351,6 +357,11 @@ test('main push selection is unchanged', () => {
       expected: [...CLOUD_AGENT_FULL_PARTS],
     },
     {
+      changedFiles: ['scripts/ci/run-cloud-agent-parts.sh'],
+      affected: {},
+      expected: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
       changedFiles: ['services/git-token-service/src/index.ts'],
       affected: dependencyFull,
       expected: [...CLOUD_AGENT_FULL_PARTS],
@@ -394,6 +405,73 @@ test('main push selection is unchanged', () => {
 });
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
+
+test('a change only to the Cloud Agent runner script selects all 37 rows for every event', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
+  const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
+  try {
+    mkdirSync(join(root, 'scripts', 'ci'), { recursive: true });
+    mkdirSync(join(root, 'services', 'cloud-agent-next'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), '{"name":"fixture-root","private":true}\n');
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - "services/*"\n');
+    writeFileSync(
+      join(root, 'services', 'cloud-agent-next', 'package.json'),
+      '{"name":"cloud-agent-next","private":true}\n'
+    );
+    const runnerPath = join(root, scriptFile);
+    writeFileSync(runnerPath, '#!/usr/bin/env bash\necho one\n');
+    const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    const must = (...args) => {
+      const result = git(...args);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    must('init', '-q');
+    must('config', 'user.name', 'test');
+    must('config', 'user.email', 'test@example.invalid');
+    must('add', '-A');
+    must('commit', '-qm', 'initial');
+    const base = must('rev-parse', 'HEAD');
+    writeFileSync(runnerPath, '#!/usr/bin/env bash\necho two\n');
+    must('add', '-A');
+    must('commit', '-qm', 'runner change');
+
+    const detector = fileURLToPath(new URL('../affected-workspaces.mjs', import.meta.url));
+    const detected = spawnSync(process.execPath, [detector, base], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.equal(detected.status, 0, detected.stderr);
+    const affected = JSON.parse(detected.stdout);
+    assert.equal(affected.base_valid, true);
+    assert.equal(affected.full, false);
+
+    for (const eventName of ['pull_request', 'merge_group', 'push']) {
+      const filters = evaluateFilters({
+        changedFiles: [scriptFile],
+        baseValid: true,
+        eventName,
+      });
+      assert.equal(filters.cloud_agent_own, 'true', eventName);
+      assert.equal(filters.cloud_agent_next, 'true', eventName);
+      assert.equal(filters.cloud_agent_next_targeted_parts, '[]', eventName);
+      const plan = planCloudAgentParts({
+        eventName,
+        baseValid: true,
+        own: filters.cloud_agent_own === 'true',
+        changed: filters.cloud_agent_next === 'true',
+        targetedParts: JSON.parse(filters.cloud_agent_next_targeted_parts),
+        targetedFiles: JSON.parse(filters.cloud_agent_next_targeted_files),
+        affected,
+        labels: [],
+      });
+      assert.deepEqual(plan.parts, [...CLOUD_AGENT_FULL_PARTS], eventName);
+      assert.deepEqual(plan.rows, fullRows, eventName);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function cliEnv(overrides = {}) {
   const env = {

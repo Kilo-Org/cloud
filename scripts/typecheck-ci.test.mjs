@@ -2581,6 +2581,12 @@ fi
 if [ "\${1:-}" = "install" ] && [ "\${2:-}" = "--production" ]; then
   mkdir -p node_modules/@sentry
 fi
+if [ -n "\${CLOUD_AGENT_IGNORE_TERM_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_IGNORE_TERM_PART" ]; then
+  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
+  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+  trap '' TERM
+  exec sleep 30
+fi
 if [ -n "\${CLOUD_AGENT_SLEEP_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_SLEEP_PART" ]; then
   printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
   printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
@@ -2966,6 +2972,53 @@ test('cancellation stops a child with a grandchild and leaves no process behind'
       runner.child,
       [childPid, grandchildPid].filter(pid => Number.isInteger(pid))
     );
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a second cancellation signal keeps the first status and the cancelled result', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-second-signal-'));
+  const context = cloudAgentStepEnv(root, {
+    ROW: 'workers-1+workers-2',
+    CLOUD_AGENT_IGNORE_TERM_PART: 'workers-1',
+  });
+  const runner = startCloudAgentRunnerStep(root, context);
+  let childPid;
+  const cancelledLine = 'Cloud Agent logical part workers-1: cancelled (SIGINT)';
+  try {
+    await waitForCloudAgentFile(context.started);
+    childPid = Number(await waitForCloudAgentFile(context.childPid));
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+    const exitPromise = waitForCloudAgentClose(runner.child);
+    runner.child.kill('SIGINT');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(cloudAgentPidAlive(childPid), true, 'the child ignores SIGTERM');
+    const recordedBeforeWait = runner.stdout().includes(cancelledLine);
+    runner.child.kill('SIGTERM');
+    const exit = await exitPromise;
+    assert.notEqual(exit, 'timeout', 'second signal did not stop the step');
+    assert.equal(exit.code, 130, 'the first signal status wins');
+    assert.equal(recordedBeforeWait, true, 'cancelled result is recorded before waiting');
+    assert.equal(
+      runner.stdout().split(cancelledLine).length - 1,
+      1,
+      `cancelled line must appear once: ${runner.stdout()}${runner.stderr()}`
+    );
+    const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^workers-1\tpnpm\t/);
+    assert.ok(!runner.stdout().includes('workers-2'), 'the second logical part must not start');
+    const summary = readFileSync(context.summary, 'utf8');
+    const cancelledRow =
+      '| cloud-agent-next (workers-1+workers-2) | `workers-1` | cancelled (SIGINT) |';
+    assert.equal(
+      summary.split(cancelledRow).length - 1,
+      1,
+      `cancelled summary row must appear once: ${summary}`
+    );
+    assert.ok(!summary.includes('`workers-2`'), 'the second logical part has no result row');
+  } finally {
+    killCloudAgentTestProcesses(runner.child, childPid ? [childPid] : []);
     rmSync(root, { recursive: true, force: true });
   }
 });

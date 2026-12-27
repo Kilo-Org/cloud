@@ -748,6 +748,7 @@ test('cloud_agent_own follows the service prefix while cloud_agent_next keeps wo
     'services/cloud-agent-next/src/index.ts',
     '.github/workflows/ci.yml',
     'scripts/ci/cloud-agent-plan.mjs',
+    'scripts/ci/run-cloud-agent-parts.sh',
     'scripts/ci/ci-path-filters.json',
     'scripts/ci/match-path-filters.mjs',
     '.github/actions/pnpm-store/action.yml',
@@ -761,7 +762,8 @@ test('cloud_agent_own follows the service prefix while cloud_agent_next keeps wo
     if (
       file === 'services/cloud-agent-next/src/index.ts' ||
       file === '.github/workflows/ci.yml' ||
-      file === 'scripts/ci/cloud-agent-plan.mjs'
+      file === 'scripts/ci/cloud-agent-plan.mjs' ||
+      file === 'scripts/ci/run-cloud-agent-parts.sh'
     ) {
       assert.equal(own.cloud_agent_next, 'true', file);
     }

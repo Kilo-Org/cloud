@@ -10,6 +10,7 @@ import {
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { revokeOpenSupportGrantsForActors } from '@/lib/admin/support-access-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import {
   enqueueUserAuthorities,
   revokeInternalReadProxyForSubjects,
@@ -95,6 +96,7 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
       })) ?? false;
     if (blocked) {
       for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+      invalidateOpenAiChatGptConnectorCache(params.kiloUserId);
       evictBotInferenceTokens({ subject: params.kiloUserId });
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
     }
@@ -194,6 +196,7 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
       invalidateDeviceSession(sessionId);
     }
     for (const blockedId of blockedIds) {
+      invalidateOpenAiChatGptConnectorCache(blockedId);
       evictBotInferenceTokens({ subject: blockedId });
     }
   }

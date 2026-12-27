@@ -10,6 +10,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   clearOpenAiChatGptConnection,
+  clearOpenAiChatGptConnectionIfCreatedBy,
   readOpenAiChatGptUsageLimit,
   getOpenAiChatGptStoredConnectionFromPrimary,
   hasEnabledOpenAiChatGptConnectionRow,
@@ -145,7 +146,7 @@ async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatu
   // absence the organization must fix; a personal or member connection is the
   // caller's own and is never checked for it.
   if (owner.scope === 'shared_services') {
-    if (await openAiChatGptConnectorGone(stored, db)) {
+    if (await openAiChatGptConnectorGone(stored, db, owner.organizationId)) {
       return {
         state: 'reconnect_required',
         ...identity,
@@ -180,7 +181,34 @@ export const openAiChatGptRouter = createTRPCRouter({
     .input(OpenAiChatGptOwnerInputSchema)
     .output(OpenAiChatGptStatusSchema)
     .mutation(async ({ ctx, input }): Promise<OpenAiChatGptStatus> => {
-      const owner = await resolveOwner(ctx, input.organizationId, input.scope);
+      const sharedServicesOrganizationId =
+        input.scope === 'shared_services' ? input.organizationId : undefined;
+      // A former or demoted organization owner lost the management role, so
+      // the role check refuses them below. Authentication and the signed
+      // organization scope are enforced before that refusal can fall back to
+      // removing only the row the caller connected.
+      const callerId = sharedServicesOrganizationId ? requireUserId(ctx.user) : undefined;
+      if (sharedServicesOrganizationId) {
+        assertSignedOrganizationScope(ctx, sharedServicesOrganizationId);
+      }
+      let owner: OpenAiChatGptOwner;
+      try {
+        owner = await resolveOwner(ctx, input.organizationId, input.scope);
+      } catch (error) {
+        if (
+          callerId &&
+          sharedServicesOrganizationId &&
+          error instanceof TRPCError &&
+          (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED')
+        ) {
+          const cleared = await clearOpenAiChatGptConnectionIfCreatedBy(
+            openAiChatGptSharedServicesOwner(sharedServicesOrganizationId),
+            callerId
+          );
+          if (cleared) return { state: 'disconnected' };
+        }
+        throw error;
+      }
       await clearOpenAiChatGptConnection(owner);
       return readStatus(owner);
     }),

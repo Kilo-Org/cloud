@@ -340,7 +340,10 @@ async function readServableStoredConnection(
     if (!isUsableStoredConnection(stored)) return { kind: 'not-connected' };
   }
 
-  if (owner.scope === 'shared_services' && (await openAiChatGptConnectorGone(stored))) {
+  if (
+    owner.scope === 'shared_services' &&
+    (await openAiChatGptConnectorGone(stored, undefined, owner.organizationId))
+  ) {
     onSharedConnectorGone?.(owner.organizationId, stored.createdBy);
     return { kind: 'connector-gone' };
   }
@@ -386,7 +389,13 @@ async function eligibleUpstreamModelForOwner(
   if (cachedToken) {
     if (owner.scope !== 'shared_services') return { kind: 'eligible', upstreamModel };
     if (cachedToken.createdBy) {
-      if (await openAiChatGptConnectorGone({ createdBy: cachedToken.createdBy })) {
+      if (
+        await openAiChatGptConnectorGone(
+          { createdBy: cachedToken.createdBy },
+          undefined,
+          owner.organizationId
+        )
+      ) {
         logSharedConnectorGone(owner.organizationId, cachedToken.createdBy);
         return { kind: 'unservable', reason: 'connector-gone' };
       }

@@ -5,7 +5,7 @@
  *
  * The module is a dependency-free leaf so `connector.ts`, `store.ts` and the
  * account deletion paths can all import it without creating a cycle.
- * Mutations invalidate the person's entry and bump a monotonic generation, so
+ * Mutations invalidate the person's entries and bump a monotonic generation, so
  * a read that started before the mutation cannot write its stale result back
  * after it.
  */
@@ -16,13 +16,35 @@ export const OPENAI_CHATGPT_CONNECTOR_CACHE_TTL_MS = 30_000;
 /** Upper bound on cached connectors; the oldest entry is evicted first (LRU). */
 export const OPENAI_CHATGPT_CONNECTOR_CACHE_MAX_ENTRIES = 1024;
 
+const ORGANIZATION_SCOPE_SEPARATOR = '\u0000';
+
 type CacheEntry = {
+  connectorId: string;
   gone: boolean;
   expiresAt: number;
 };
 
 const entries = new Map<string, CacheEntry>();
 let invalidationGeneration = 0;
+
+/**
+ * The cache key for one connector check. When an organization is provided the
+ * result is scoped to it, so a management role in one organization cannot
+ * answer for another one.
+ */
+export function openAiChatGptConnectorCacheKey(
+  connectorId: string,
+  organizationId?: string
+): string {
+  return organizationId === undefined
+    ? connectorId
+    : `${connectorId}${ORGANIZATION_SCOPE_SEPARATOR}${organizationId}`;
+}
+
+function connectorIdFromCacheKey(cacheKey: string): string {
+  const separator = cacheKey.indexOf(ORGANIZATION_SCOPE_SEPARATOR);
+  return separator === -1 ? cacheKey : cacheKey.slice(0, separator);
+}
 
 /**
  * The current invalidation generation. Callers capture it before an async
@@ -65,6 +87,7 @@ export function writeOpenAiChatGptConnectorCache(
   if (generation !== invalidationGeneration) return;
   entries.delete(connectorId);
   entries.set(connectorId, {
+    connectorId: connectorIdFromCacheKey(connectorId),
     gone,
     expiresAt: now + OPENAI_CHATGPT_CONNECTOR_CACHE_TTL_MS,
   });
@@ -76,12 +99,15 @@ export function writeOpenAiChatGptConnectorCache(
 }
 
 /**
- * Drops the person's cached connector check and bumps the generation so any
- * in-flight read for any connector cannot write a stale result.
+ * Drops all of the person's cached connector checks, across organizations, and
+ * bumps the generation so any in-flight read for any connector cannot write a
+ * stale result.
  */
 export function invalidateOpenAiChatGptConnectorCache(connectorId: string): void {
   invalidationGeneration += 1;
-  entries.delete(connectorId);
+  for (const [cacheKey, entry] of entries) {
+    if (entry.connectorId === connectorId) entries.delete(cacheKey);
+  }
 }
 
 /** Clears all cache state between tests. */

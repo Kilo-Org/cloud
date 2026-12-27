@@ -77,6 +77,7 @@ import {
   resolveEffectiveOrganizationSsoPolicy,
 } from './organization-sso-policy';
 import { invalidateOrganizationSsoPolicyCache } from './organization-sso-policy-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { isSeatConsumingRoleSql } from './seat-roles';
 import { defaultOrganizationOrderBy, isSalesDemoSettings } from './sales-demo-settings';
 import { loadEffectiveMembershipRows } from './effective-membership';
@@ -1470,9 +1471,14 @@ export async function updateUserRoleInOrganization(
         return { value, effects };
       },
     });
-    if (demoted) return demoted;
+    if (demoted) {
+      if (demoted.updated === 'membership') invalidateOpenAiChatGptConnectorCache(userId);
+      return demoted;
+    }
   }
-  return withWebAuthorityWriter(tx => run(tx));
+  const result = await withWebAuthorityWriter(tx => run(tx));
+  if (result.updated === 'membership') invalidateOpenAiChatGptConnectorCache(userId);
+  return result;
 }
 
 /**

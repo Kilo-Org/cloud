@@ -26,12 +26,42 @@ export function parseJsonc(source: string): unknown {
       out += '\n';
       continue;
     }
+    if (char === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i += 1;
+      out += ' ';
+      continue;
+    }
     if (char === ',') {
-      let next = i + 1;
-      while (next < source.length && /\s/.test(source.charAt(next))) next += 1;
+      const next = nextNonTrivia(source, i + 1);
       if (source[next] === '}' || source[next] === ']') continue;
     }
     out += char;
   }
   return JSON.parse(out);
+}
+
+function nextNonTrivia(source: string, start: number): number {
+  let i = start;
+  while (i < source.length) {
+    const char = source.charAt(i);
+    if (/\s/.test(char)) {
+      i += 1;
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    break;
+  }
+  return i;
 }

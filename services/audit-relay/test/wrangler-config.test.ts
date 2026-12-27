@@ -4,20 +4,44 @@ import wrangler from '../wrangler.jsonc?raw';
 import wranglerTest from '../wrangler.test.jsonc?raw';
 import { parseJsonc } from './helpers';
 
-const BindingSchema = z.object({
-  name: z.string(),
-  class_name: z.string(),
-});
+const BindingSchema = z
+  .object({
+    name: z.string(),
+    class_name: z.string(),
+    script_name: z.string().optional(),
+    environment: z.string().optional(),
+  })
+  .passthrough();
 
 const BindingsSchema = z.object({
   bindings: z.array(BindingSchema),
 });
 
-const MigrationSchema = z.object({
-  tag: z.string(),
-  new_sqlite_classes: z.array(z.string()).optional(),
-  deleted_classes: z.array(z.string()).optional(),
-});
+const RenamedClassSchema = z
+  .object({
+    from: z.string(),
+    to: z.string(),
+  })
+  .passthrough();
+
+const TransferredClassSchema = z
+  .object({
+    from: z.string(),
+    from_script: z.string(),
+    to: z.string(),
+  })
+  .passthrough();
+
+const MigrationSchema = z
+  .object({
+    tag: z.string(),
+    new_classes: z.array(z.string()).optional(),
+    new_sqlite_classes: z.array(z.string()).optional(),
+    renamed_classes: z.array(RenamedClassSchema).optional(),
+    deleted_classes: z.array(z.string()).optional(),
+    transferred_classes: z.array(TransferredClassSchema).optional(),
+  })
+  .passthrough();
 
 const MigrationsSchema = z.array(MigrationSchema);
 
@@ -46,8 +70,13 @@ const TestSchema = TopologySchema;
 function activeClassNames(migrations: z.infer<typeof MigrationsSchema>): string[] {
   const active = new Set<string>();
   for (const migration of migrations) {
+    for (const className of migration.new_classes ?? []) active.add(className);
     for (const className of migration.new_sqlite_classes ?? []) active.add(className);
+    for (const renamed of migration.renamed_classes ?? []) {
+      if (active.delete(renamed.from)) active.add(renamed.to);
+    }
     for (const className of migration.deleted_classes ?? []) active.delete(className);
+    for (const transferred of migration.transferred_classes ?? []) active.add(transferred.to);
   }
   return [...active].sort();
 }

@@ -44,7 +44,7 @@ const runOxlint = (fixture: string) => {
   return promise;
 };
 
-test('reports every direct Date.parse call form', async () => {
+test('reports every direct Date.parse call and raw timestamp new Date form', async () => {
   const fixture = 'invalid.ts';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const lines = source.split('\n');
@@ -68,7 +68,7 @@ test('reports every direct Date.parse call form', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 6);
+  assert.equal(expected.length, 17);
   assert.equal(exitCode, 1);
 });
 

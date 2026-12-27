@@ -12,7 +12,7 @@ import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { CHAT_TITLE_MAX_LENGTH, type ChatSummary } from '@/lib/chat/store';
 import { useChatStatus } from '@/lib/chat/use-chat';
-import { timeAgo } from '@/lib/utils';
+import { parseTimestamp, timeAgo } from '@/lib/utils';
 
 /**
  * One chat in the list.
@@ -106,7 +106,7 @@ export function ChatRow({
           title={title}
           subtitle={preview}
           subtitleVariant="default"
-          meta={timeAgo(new Date(chat.updatedAt), undefined, now)}
+          meta={timeAgo(parseTimestamp(chat.updatedAt), undefined, now)}
           live={working}
           metaWhileLive
           last={last}

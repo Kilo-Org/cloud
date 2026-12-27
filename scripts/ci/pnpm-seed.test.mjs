@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { load } from 'js-yaml';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';
 import * as P from './publish-pnpm-seed.mjs';
@@ -401,7 +402,7 @@ test('the publisher CLI publishes a verified archive against the HTTP stand-in',
   const archivePath = join(directory, 'archive.tar.zst');
   writeFileSync(manifestPath, P.serializePnpmSeedManifest(seed.manifest));
   writeFileSync(archivePath, seed.archive);
-  const result = spawnSync(
+  const result = await promisify(execFile)(
     process.execPath,
     [
       PUBLISH_SCRIPT,
@@ -417,7 +418,7 @@ test('the publisher CLI publishes a verified archive against the HTTP stand-in',
     ],
     { encoding: 'utf8', env: { ...process.env, SEED_ACCESS_TOKEN: 'test-token' } }
   );
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
   assert.deepEqual(
     storage.operations.map(operation => operation.path),
     [
@@ -455,9 +456,10 @@ test('seed publish publishes only through the checkout publisher script with fix
     .map(step => step.run)
     .filter(Boolean)
     .map(script => script.replace(/\\\n\s*/g, ' '));
-  assert.equal(runs.some(script => /\b(?:pnpm|npm|npx|yarn|corepack)\b/.test(script)), false);
-  assert.equal(runs.some(script => /\binstall\b/.test(script)), false);
-  const nodeCommands = runs.flatMap(script => script.match(/\bnode\b/g) ?? []);
+  const commands = runs.map(script => script.replaceAll('publish-pnpm-seed.mjs', 'publisher.mjs'));
+  assert.equal(commands.some(script => /\b(?:pnpm|npm|npx|yarn|corepack)\b/.test(script)), false);
+  assert.equal(commands.some(script => /\binstall\b/.test(script)), false);
+  const nodeCommands = commands.flatMap(script => script.match(/\bnode\b/g) ?? []);
   assert.equal(nodeCommands.length, 1);
   const command = runs.find(script => script.includes('publish-pnpm-seed.mjs'));
   assert.match(

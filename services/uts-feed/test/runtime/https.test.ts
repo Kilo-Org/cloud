@@ -120,6 +120,48 @@ const bearer = async (options: Parameters<typeof stsToken>[0] = {}) => ({
 const pathOf = (path: (typeof PATHS)[number]) =>
   path === '/revocation/list/' ? `${path}${listHash}` : path;
 
+/** Reads a Wrangler rate-limit binding from the test pool, failing if the config omits it. */
+function poolRateLimiter(name: 'HTTPS_FEED_LIMITER' | 'HTTPS_FEED_UPSTREAM_LIMITER'): RateLimit {
+  const binding = (poolEnv as Partial<Record<typeof name, RateLimit>>)[name];
+  if (binding === undefined) throw new Error(`missing ${name} rate-limit binding`);
+  return binding;
+}
+
+/**
+ * Models one allowance per key. The first call for each key still reaches `binding`, confirming
+ * the Wrangler binding accepts the keys the Worker produces; later calls use the local count so a
+ * request crossing the binding's wall-clock-aligned window boundary stays deterministic.
+ */
+function onePerKey(binding?: RateLimit) {
+  const charged = new Map<string, number>();
+  return vi.fn(async ({ key }: { key: string }) => {
+    const count = (charged.get(key) ?? 0) + 1;
+    charged.set(key, count);
+    if (count === 1 && binding !== undefined) return await binding.limit({ key });
+    return { success: count <= 1 };
+  });
+}
+
+/**
+ * Confirms a configured test binding admits one call for a fresh key and refuses the next within
+ * the same aligned period. A pair that straddles a period boundary retries with a fresh key, so
+ * the check does not depend on when the suite starts.
+ */
+async function expectBindingLimits(binding: RateLimit, prefix: string): Promise<void> {
+  const periodMs = 10_000;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const key = `${prefix}:probe:${attempt}`;
+    const before = Math.floor(Date.now() / periodMs);
+    const first = await binding.limit({ key });
+    const second = await binding.limit({ key });
+    if (Math.floor(Date.now() / periodMs) !== before) continue;
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(false);
+    return;
+  }
+  throw new Error(`rate-limit period rolled over during ${prefix} probe`);
+}
+
 function makeHead(issuedAt: number, listHash: string): string {
   const encoder = new TextEncoder();
   return [
@@ -566,12 +608,16 @@ describe('the production feed as deployed', () => {
     expect(reads.calls).toEqual(['head 0', 'head 0']);
   });
 
+  it('enforces both configured rate-limit bindings on a second call for the same key', async () => {
+    await expectBindingLimits(poolRateLimiter('HTTPS_FEED_LIMITER'), 'feed');
+    await expectBindingLimits(poolRateLimiter('HTTPS_FEED_UPSTREAM_LIMITER'), 'upstream');
+  });
+
   it('shares one HTTPS allowance across routes without limiting the Session Sync RPC reader', async () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
     const reads = feedReads();
-    const { HTTPS_FEED_LIMITER } = poolEnv as { HTTPS_FEED_LIMITER: RateLimit };
-    const limit = vi.fn((input: { key: string }) => HTTPS_FEED_LIMITER.limit(input));
+    const limit = onePerKey(poolRateLimiter('HTTPS_FEED_LIMITER'));
     const env = envOf(
       { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
       reads.binding
@@ -621,8 +667,7 @@ describe('the production feed as deployed', () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
     const reads = feedReads();
-    const { HTTPS_FEED_UPSTREAM_LIMITER } = poolEnv as { HTTPS_FEED_UPSTREAM_LIMITER: RateLimit };
-    const limit = vi.fn((input: { key: string }) => HTTPS_FEED_UPSTREAM_LIMITER.limit(input));
+    const limit = onePerKey(poolRateLimiter('HTTPS_FEED_UPSTREAM_LIMITER'));
     const env = envOf(
       {
         UTS_ENVIRONMENT: 'production',
@@ -668,12 +713,9 @@ describe('the production feed as deployed', () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
     const reads = feedReads();
-    // One fill per key, as the production limiter allows a burst per key.
-    const charged = new Map<string, number>();
-    const limit = vi.fn(async ({ key }: { key: string }) => {
-      charged.set(key, (charged.get(key) ?? 0) + 1);
-      return { success: (charged.get(key) ?? 0) <= 1 };
-    });
+    // Model one fill per key; production's 40-fill allowance is lowered to one here so a second
+    // miss in a bucket is refused.
+    const limit = onePerKey();
     const env = envOf(
       {
         UTS_ENVIRONMENT: 'production',
@@ -690,12 +732,12 @@ describe('the production feed as deployed', () => {
     }
     const gateway = await bearer({ ...options, workload: 'ai-gateway' });
     expect((await get('/revocation/head', env, gateway)).status).toBe(200);
-    expect(charged).toEqual(
-      new Map([
-        ['web:list', 3],
-        ['ai-gateway:head', 1],
-      ])
-    );
+    expect(limit.mock.calls).toEqual([
+      [{ key: 'web:list' }],
+      [{ key: 'web:list' }],
+      [{ key: 'web:list' }],
+      [{ key: 'ai-gateway:head' }],
+    ]);
   });
 
   it('fails closed on missing or failed production cache-fill admission', async () => {

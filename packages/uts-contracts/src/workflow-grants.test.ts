@@ -7,7 +7,9 @@ import {
   UTS_FACTORY_WORKFLOW_WORKLOAD,
   UTS_GIT_FORGE_PURPOSE,
   UTS_GIT_FORGE_WORKLOAD,
+  UTS_DIRECT_WORKFLOW_CLAIM_KEYS,
   UTS_WORKFLOW_PURPOSES,
+  UtsDirectWorkflowTokenClaimsSchema,
   WorkflowGrantRequestSchema,
   WorkflowTokenRequestSchema,
   workflowScopeEligible,
@@ -15,6 +17,7 @@ import {
   WorkflowGrantMigrateGitForgeRevokeRequestSchema,
   deriveMigratedGitForgeGrantId,
   deriveFactoryWorkflowGrantId,
+  hasOnlyDirectWorkflowClaims,
   isCanonicalGitForgeGrantScopeSet,
 } from './workflow-grants';
 
@@ -373,6 +376,52 @@ describe('isCanonicalGitForgeGrantScopeSet', () => {
     expect(isCanonicalGitForgeGrantScopeSet([GITHUB, GITHUB], null)).toBe(false);
     expect(isCanonicalGitForgeGrantScopeSet([], null)).toBe(false);
     expect(isCanonicalGitForgeGrantScopeSet(['cloud-agent-next:sessions.read'], null)).toBe(false);
+  });
+});
+
+describe('direct workflow token claims contract', () => {
+  const claims = {
+    iss: 'https://uts.test',
+    exp: 1_700_000_300,
+    aud: 'cloud-agent-next',
+    sub: '11111111-1111-4111-8111-111111111111',
+    client_id: 'kilo-web',
+    iat: 1_700_000_000,
+    jti: '00000000-0000-4000-8000-000000000001',
+    scope: 'cloud-agent-next:slack.session.launch',
+    org: ORG,
+    act: { sub: 'cloud-agent-next' },
+    req: 'cloud-agent-next',
+    sid: '00000000-0000-4000-8000-000000000002',
+    env: 'production',
+    workflow_grant: true as const,
+  };
+
+  it('lists the 14 direct workflow claim keys and accepts the profile with or without org', () => {
+    expect(UTS_DIRECT_WORKFLOW_CLAIM_KEYS).toHaveLength(14);
+    expect(UtsDirectWorkflowTokenClaimsSchema.safeParse(claims).success).toBe(true);
+    const { org: _org, ...withoutOrg } = claims;
+    expect(UtsDirectWorkflowTokenClaimsSchema.safeParse(withoutOrg).success).toBe(true);
+    expect(hasOnlyDirectWorkflowClaims(claims)).toBe(true);
+  });
+
+  it('refuses non-direct and unknown claim keys, including keys present with undefined values', () => {
+    for (const override of [
+      { target: 'installation:00000000-0000-4000-8000-000000000001' },
+      { workflow_root: '00000000-0000-4000-8000-000000000003' },
+      { workflow_source: '00000000-0000-4000-8000-000000000004' },
+      { automation_runtime: true },
+      { sandbox_grant: true },
+      { bot_user: true },
+      { acr: 'aal1' },
+      { sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX' },
+      { future_claim: 'v2' },
+    ]) {
+      const payload = { ...claims, ...override };
+      expect(UtsDirectWorkflowTokenClaimsSchema.safeParse(payload).success).toBe(false);
+      expect(hasOnlyDirectWorkflowClaims(payload)).toBe(false);
+    }
+    expect(hasOnlyDirectWorkflowClaims({ ...claims, target: undefined })).toBe(false);
   });
 });
 

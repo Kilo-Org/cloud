@@ -1914,6 +1914,12 @@ secrets: [KILOCODE_AUR_KEY]
           expect(() => loadPolicies({ 'ci-kilo-mcp-release.yaml': widened })).toThrow(REFUSED);
         }
       });
+
+      it('refuses the policy when identity.requireRefProtected is omitted', () => {
+        const unpinned = ciKiloMcpReleasePolicy.replace('  requireRefProtected: true\n', '');
+        expect(unpinned).not.toBe(ciKiloMcpReleasePolicy);
+        expect(() => loadPolicies({ 'ci-kilo-mcp-release.yaml': unpinned })).toThrow(REFUSED);
+      });
     });
 
     it('allows identity.legacySubject only for Kilo-Org/kilocode with its ids', () => {

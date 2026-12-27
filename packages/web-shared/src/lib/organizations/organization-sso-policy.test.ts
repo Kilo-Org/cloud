@@ -34,6 +34,7 @@ type SnapshotQuery = {
   innerJoin: () => SnapshotQuery;
   where: () => SnapshotQuery;
   limit: () => Promise<unknown[]>;
+  $dynamic: () => SnapshotQuery;
   then: Promise<unknown[]>['then'];
 };
 
@@ -45,6 +46,7 @@ function fakeSnapshotQuery(rows: unknown[]): SnapshotQuery {
     innerJoin: () => query,
     where: () => query,
     limit: () => promise,
+    $dynamic: () => query,
     then: promise.then.bind(promise),
   };
   return query;

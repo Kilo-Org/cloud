@@ -1081,6 +1081,14 @@ describe('kiloclawRouter destroy', () => {
       message: 'Instance not provisioned',
     });
 
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
+      new MockKiloClawApiError(404, 'not-json')
+    );
+    await expect(caller.destroy()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+
     kiloclawClientMock.__destroyMock.mockRejectedValueOnce(new MockKiloClawApiError(404, ''));
     await expect(caller.destroy()).rejects.toMatchObject({
       code: 'NOT_FOUND',

@@ -936,6 +936,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const stall = new Promise<void>(resolve => {
       releaseStall = resolve;
     });
+    const fifthStarted = Promise.withResolvers<void>();
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
       const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
       const call = (started += 1);
@@ -943,6 +944,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       peakActive = Math.max(peakActive, active);
       try {
         if (call === 1) await stall;
+        if (call === 5) fifthStarted.resolve();
         const gzipped = await gzip(
           pprofProfile(body.profile_type, SYNTHETIC_SYMBOL, 'services/example/src/index.ts')
         );
@@ -957,10 +959,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const proxy = await setup(fetchUpstream, stsVerifier());
     const pending = proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
     try {
-      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(5), {
-        interval: 5,
-        timeout: 2_000,
-      });
+      await fifthStarted.promise;
       expect(peakActive).toBeLessThanOrEqual(4);
     } finally {
       releaseStall();
@@ -983,23 +982,18 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       if (call === 2) {
         return new Response(null, { status: 403 });
       }
-      await new Promise<void>((resolve, reject) => {
-        const signal = init?.signal;
-        const onAbort = () => {
-          clearTimeout(timer);
-          siblingAborted = true;
-          reject(new DOMException('Aborted', 'AbortError'));
-        };
-        const timer = setTimeout(() => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve();
-        }, 100);
-        if (signal?.aborted) {
-          onAbort();
-          return;
-        }
+      const signal = init?.signal;
+      const { promise, reject } = Promise.withResolvers<void>();
+      const onAbort = () => {
+        siblingAborted = true;
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      if (signal?.aborted) {
+        onAbort();
+      } else {
         signal?.addEventListener('abort', onAbort, { once: true });
-      });
+      }
+      await promise;
       return new Response(null, { status: 500 });
     });
     const proxy = await setup(fetchUpstream, stsVerifier());

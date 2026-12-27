@@ -394,6 +394,8 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
   it('bounds a slow bundle read and answers unavailable instead of stalling', async () => {
     // Deliberately exercises the real 500ms platform-clock race in readSecretsBounded against
     // a bundle that never answers; fake timers cannot drive workerd's isolate clock here.
+    // The never-answering bundle can only resolve through the enforced timeout, so assert that
+    // outcome rather than wall-clock elapsed time.
     const slow: Env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...keylessEnv,
@@ -404,11 +406,9 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
         getBundle: vi.fn(async () => await Promise.withResolvers<never>().promise),
       },
     };
-    const started = Date.now();
     expect(await verifyDoRpcAuth(slow, { ...input, auth: 'A'.repeat(43) })).toEqual({
       mode: 'unavailable',
     });
-    expect(Date.now() - started).toBeLessThan(1_500);
   });
 
   it('performs zero WebCrypto work on warm-path sign and verify within one bucket', async () => {

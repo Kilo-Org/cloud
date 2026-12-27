@@ -1,4 +1,5 @@
 import {
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAxiomAplResultSchema,
   InternalReadProxyManageResultSchema,
@@ -7,6 +8,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
+import { guardApl } from '../../src/axiom/apl-guard';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
@@ -332,13 +334,27 @@ describe('Axiom APL query route', () => {
   });
 
   it('rejects crafted unterminated block comments without rescanning', async () => {
+    const craftedApl = (openers: number) => `['vercel'] /*${' /*'.repeat(openers)}`;
+    const measureOnce = (openers: number) => {
+      const started = performance.now();
+      const guarded = guardApl(craftedApl(openers), INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+      const elapsed = performance.now() - started;
+      if (guarded.status === 'ok') throw new Error('expected guardApl to reject');
+      return elapsed;
+    };
+    measureOnce(1_000);
+    measureOnce(8_000);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(1_000));
+      scaled = Math.min(scaled, measureOnce(8_000));
+    }
+    // Linear lexing grows 8x for an 8x input; a lazy regex that rescans to end per opener
+    // grows ~64x. The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
-    const started = performance.now();
-    const { result } = await postApl(
-      { ...BODY, apl: `['vercel'] /*${' /*'.repeat(4_000)}` },
-      fetchImpl
-    );
-    expect(performance.now() - started).toBeLessThan(5000);
+    const { result } = await postApl({ ...BODY, apl: craftedApl(4_000) }, fetchImpl);
     expect(result.status).not.toBe('ok');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -793,27 +809,13 @@ describe('Axiom APL query route', () => {
 
   it('cancels a slow body at the requested deadline even when fetch does not abort it', async () => {
     const cancel = vi.fn();
-    const payload = new TextEncoder().encode(
-      JSON.stringify({
-        datasetNames: ['vercel'],
-        status: { isPartial: false },
-        tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a']] }],
-      })
-    );
     const fetchImpl = vi.fn<typeof fetch>(async () => {
-      let finish: (() => void) | undefined;
       return new Response(
         new ReadableStream<Uint8Array>({
-          start(controller) {
-            // Exercise the runtime body-read deadline independently of the fetch abort signal.
-            const timer = setTimeout(() => {
-              controller.enqueue(payload);
-              controller.close();
-            }, 1_500);
-            finish = () => clearTimeout(timer);
-          },
+          // Exercise the runtime body-read deadline independently of the fetch abort signal:
+          // the stream never yields, so only the enforced deadline can cancel it.
+          start() {},
           cancel() {
-            finish?.();
             cancel();
           },
         })

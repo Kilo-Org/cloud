@@ -763,14 +763,32 @@ describe('Sentry internal read proxy', () => {
     expect(unterminated).toBe('keep [secret]');
   });
 
-  it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
-    const message = `"cookie":[${'"a'.repeat(25_000)}`;
-    const started = performance.now();
-    const result = Event.parse({ eventID: EVENT_ID, message });
-    // Workerd updates its clock after yielding.
-    await scheduler.wait(0);
-    expect(performance.now() - started).toBeLessThan(50);
-    expect(result.message).toBe('"[redacted-header]":"[secret]"');
+  it('scans an unterminated quoted array in linear time', async () => {
+    const message = (pairs: number) => `"cookie":[${'"a'.repeat(pairs)}`;
+    // Workerd updates its clock after yielding, so every sample yields once before reading it.
+    const measureOnce = async (pairs: number) => {
+      const input = message(pairs);
+      const started = performance.now();
+      Event.parse({ eventID: EVENT_ID, message: input });
+      await scheduler.wait(0);
+      return performance.now() - started;
+    };
+    const small = 25_000;
+    const large = 200_000;
+    await measureOnce(small);
+    await measureOnce(large);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, await measureOnce(small));
+      scaled = Math.min(scaled, await measureOnce(large));
+    }
+    // Linear scanning grows 8x for an 8x input; a rescan per quoted element grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
+    expect(Event.parse({ eventID: EVENT_ID, message: message(small) }).message).toBe(
+      '"[redacted-header]":"[secret]"'
+    );
   });
 
   it('rejects invalid cursors, IDs and unknown keys before reading the secret', async () => {

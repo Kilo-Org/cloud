@@ -471,22 +471,28 @@ describe('shared STS workload verification', () => {
   });
 
   it('returns the matched workload, token id, and expiry for a query token', async () => {
-    const now = Math.floor(Date.now() / 1000);
-    const result = await verifyQueryWorkloadToken(
-      authorized(),
-      queryTarget,
-      stsVerifier({ workload }),
-      waitUntil
-    );
-    expect(result).toEqual({
-      ok: true,
-      workload,
-      jti: currentJti,
-      expiresAtMs: expect.any(Number),
-    });
-    if (result.ok) {
-      expect(result.expiresAtMs).toBeGreaterThanOrEqual((now + 299) * 1000);
-      expect(result.expiresAtMs).toBeLessThanOrEqual((now + 301) * 1000);
+    const nowMs = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+    try {
+      const now = Math.floor(nowMs / 1000);
+      const result = await verifyQueryWorkloadToken(
+        authorized(),
+        queryTarget,
+        stsVerifier({ workload }),
+        waitUntil
+      );
+      expect(result).toEqual({
+        ok: true,
+        workload,
+        jti: currentJti,
+        expiresAtMs: expect.any(Number),
+      });
+      if (result.ok) {
+        expect(result.expiresAtMs).toBeGreaterThanOrEqual((now + 299) * 1000);
+        expect(result.expiresAtMs).toBeLessThanOrEqual((now + 301) * 1000);
+      }
+    } finally {
+      nowSpy.mockRestore();
     }
   });
 });

@@ -100,12 +100,29 @@ describe('sql-sanitize', () => {
     expect(redactSqlPreview(tableStmt)).not.toContain('direct_table_read');
     expect(redactSqlPreview(tableStmt).length).toBeLessThanOrEqual(512);
     // Deeply nested opening parens before a joined relation must complete in O(N), not O(N^2).
-    const nestedParens = `SELECT 1 FROM ${'('.repeat(2000)}nested_target${')'.repeat(2000)}`;
-    const started = performance.now();
-    const nestedPreview = redactSqlPreview(nestedParens);
+    const parenSql = (depth: number) =>
+      `SELECT 1 FROM ${'('.repeat(depth)}nested_target${')'.repeat(depth)}`;
+    const measureParens = (sql: string) => {
+      const started = performance.now();
+      const preview = redactSqlPreview(sql);
+      return { elapsed: performance.now() - started, preview };
+    };
+    const smallParens = parenSql(1_000);
+    const largeParens = parenSql(8_000);
+    measureParens(smallParens);
+    measureParens(largeParens);
+    let parenBaseline = Number.POSITIVE_INFINITY;
+    let parenScaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      parenBaseline = Math.min(parenBaseline, measureParens(smallParens).elapsed);
+      parenScaled = Math.min(parenScaled, measureParens(largeParens).elapsed);
+    }
+    // Linear tokenization/relation extraction grows 8x for an 8x input; a rescan per paren
+    // grows ~64x. The bound sits between the two, with a small constant for timer resolution.
+    expect(parenScaled).toBeLessThan(parenBaseline * 24 + 25);
+    const nestedPreview = measureParens(largeParens).preview;
     expect(nestedPreview).not.toContain('nested_target');
     expect(nestedPreview.length).toBeLessThanOrEqual(512);
-    expect(performance.now() - started).toBeLessThan(500);
     // Quoted alias named like a clause keyword ("where") must not terminate FROM-clause scanning.
     const quotedKeywordAlias = `SELECT ${Array.from({ length: 120 }, () => `'x'`).join(', ')} FROM base_tbl AS "where", secret_after_quoted_where_alias WHERE ${Array.from({ length: 120 }, () => `c = 'y'`).join(' AND ')}`;
     expect(redactSqlPreview(quotedKeywordAlias)).toContain('[tables: 2]');

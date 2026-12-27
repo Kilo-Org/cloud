@@ -197,10 +197,25 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     expect(normalizeSingleStatementSql("SELECT * FROM pgsodium.get_named_keys('')").ok).toBe(false);
   });
   it('redacts previews in linear time on long non-ASCII whitespace runs', () => {
-    const huge = `SELECT ${'\u3000'.repeat(10_000)} FROM items`;
-    const start = performance.now();
-    const preview = redactSqlPreview(huge);
-    expect(performance.now() - start).toBeLessThan(200);
-    expect(preview.length).toBeGreaterThan(0);
+    const input = (spaces: number) => `SELECT ${'\u3000'.repeat(spaces)} FROM items`;
+    const measureOnce = (sql: string) => {
+      const started = performance.now();
+      const preview = redactSqlPreview(sql);
+      return { elapsed: performance.now() - started, preview };
+    };
+    const small = input(1_000);
+    const large = input(8_000);
+    measureOnce(small);
+    measureOnce(large);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(small).elapsed);
+      scaled = Math.min(scaled, measureOnce(large).elapsed);
+    }
+    // Linear lexing grows 8x for an 8x input; a rescan per whitespace run grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
+    expect(measureOnce(large).preview.length).toBeGreaterThan(0);
   });
 });

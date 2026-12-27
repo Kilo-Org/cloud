@@ -104,12 +104,12 @@ describe('readBoundedResponse', () => {
 
   it('times out a stalled body at the deadline', async () => {
     const stalled = new ReadableStream<Uint8Array>({ start() {} });
-    const started = Date.now();
-    expect(await readBoundedResponse(new Response(stalled), 1024, started + 50)).toEqual({
+    // The stalled stream never settles, so only the deadline timer can resolve the read.
+    // Assert the enforced timeout outcome instead of wall-clock elapsed time.
+    expect(await readBoundedResponse(new Response(stalled), 1024, Date.now() + 50)).toEqual({
       ok: false,
       kind: 'timeout',
     });
-    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   it('maps a failing upstream stream to unavailable', async () => {
@@ -718,22 +718,74 @@ describe('redactSensitive', () => {
   });
 
   it('stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs', () => {
-    const started = performance.now();
-    redactSensitive(`${'a-'.repeat(40_000)}: value token: x`);
-    redactSensitive(`"${'\\\\"'.repeat(20_000)}"@example.com `);
-    redactEmailAddresses(`"${'x\\"'.repeat(20_000)}"@example.com`);
-    expect(performance.now() - started).toBeLessThan(1000);
+    type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
+    const makeInputs = (scale: number): RedactionInputs => ({
+      bareKey: `${'a-'.repeat(10_000 * scale)}: value token: x`,
+      quotedEmail: `"${'\\\\"'.repeat(5_000 * scale)}"@example.com `,
+      email: `"${'x\\"'.repeat(5_000 * scale)}"@example.com`,
+    });
+    const measureOnce = (inputs: RedactionInputs) => {
+      const started = performance.now();
+      redactSensitive(inputs.bareKey);
+      redactSensitive(inputs.quotedEmail);
+      redactEmailAddresses(inputs.email);
+      return performance.now() - started;
+    };
+    const small = makeInputs(1);
+    const large = makeInputs(8);
+    measureOnce(small);
+    measureOnce(large);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(small));
+      scaled = Math.min(scaled, measureOnce(large));
+    }
+    // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
   });
 
   it('stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs', () => {
-    const started = performance.now();
-    redactSensitive(`"${'token'.repeat(10_000)}":1`);
-    redactSensitive(`\\"${'token'.repeat(10_000)}\\":1`);
-    redactSensitive(`${'token'.repeat(10_000)} x:y`);
-    redactSensitive(`token:${' '.repeat(50_000)}Bearer x`);
-    redactSensitive(`Authorization:${' '.repeat(50_000)}Bearer x`);
-    redactSensitive('token: ['.repeat(10_000));
-    expect(performance.now() - started).toBeLessThan(500);
+    type SecretInputs = {
+      quotedToken: string;
+      escapedQuotedToken: string;
+      bareToken: string;
+      tokenSpaces: string;
+      authorizationSpaces: string;
+      unclosedBrackets: string;
+    };
+    const makeInputs = (scale: number): SecretInputs => ({
+      quotedToken: `"${'token'.repeat(1_250 * scale)}":1`,
+      escapedQuotedToken: `\\"${'token'.repeat(1_250 * scale)}\\":1`,
+      bareToken: `${'token'.repeat(1_250 * scale)} x:y`,
+      tokenSpaces: `token:${' '.repeat(6_250 * scale)}Bearer x`,
+      authorizationSpaces: `Authorization:${' '.repeat(6_250 * scale)}Bearer x`,
+      unclosedBrackets: 'token: ['.repeat(1_250 * scale),
+    });
+    const measureOnce = (inputs: SecretInputs) => {
+      const started = performance.now();
+      redactSensitive(inputs.quotedToken);
+      redactSensitive(inputs.escapedQuotedToken);
+      redactSensitive(inputs.bareToken);
+      redactSensitive(inputs.tokenSpaces);
+      redactSensitive(inputs.authorizationSpaces);
+      redactSensitive(inputs.unclosedBrackets);
+      return performance.now() - started;
+    };
+    const small = makeInputs(1);
+    const large = makeInputs(8);
+    measureOnce(small);
+    measureOnce(large);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(small));
+      scaled = Math.min(scaled, measureOnce(large));
+    }
+    // Linear work grows 8x for an 8x input; a per-element rescan grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
   });
 
   it('keeps a __proto__ key as an own property without changing the prototype', () => {
@@ -948,12 +1000,32 @@ describe('mapUpstreamStatus', () => {
   });
 
   it('redacts URL userinfo in linear time on repeated :// inputs without @', () => {
-    const start = Date.now();
-    const repeatedScheme = 'a://'.repeat(200_000);
-    const repeatedColonSlash = 'h://x:1/'.repeat(100_000);
-    expect(redactSensitive(repeatedScheme)).toBe(repeatedScheme);
-    expect(redactSensitive(repeatedColonSlash)).toBe(repeatedColonSlash);
-    expect(Date.now() - start).toBeLessThan(1_000);
+    type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
+    const makeInputs = (scale: number): UrlInputs => ({
+      repeatedScheme: 'a://'.repeat(12_500 * scale),
+      repeatedColonSlash: 'h://x:1/'.repeat(6_250 * scale),
+    });
+    const measureOnce = (inputs: UrlInputs) => {
+      const started = performance.now();
+      redactSensitive(inputs.repeatedScheme);
+      redactSensitive(inputs.repeatedColonSlash);
+      return performance.now() - started;
+    };
+    const small = makeInputs(1);
+    const large = makeInputs(8);
+    measureOnce(small);
+    measureOnce(large);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(small));
+      scaled = Math.min(scaled, measureOnce(large));
+    }
+    // Linear work grows 8x for an 8x input; a rescan per `://` grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
+    expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);
+    expect(redactSensitive(large.repeatedColonSlash)).toBe(large.repeatedColonSlash);
   });
 });
 

@@ -493,17 +493,41 @@ describe('Pylon HTML-to-text projection', () => {
   });
 
   it('stays linear on adversarial tag and entity runs', () => {
-    const started = Date.now();
-    htmlToText('<'.repeat(200_000));
-    htmlToText('<script'.repeat(30_000));
-    htmlToText('&#'.repeat(100_000));
-    htmlToText('<style>x</style>'.repeat(30_000));
-    htmlToText(`${'\u0130'.repeat(10_000)}${'<script>x</script>'.repeat(20_000)}`);
-    htmlToText(`<a ${"'".repeat(100_000)}`);
-    htmlToText(`<a title=${'"'.repeat(100_000)}`);
-    htmlToText(`<a b=${'x'.repeat(100_000)}`);
-    scrubPylonText(`${'1-'.repeat(30_000)}${'usepylon.com '.repeat(5_000)}${'in_'.repeat(20_000)}`);
-    expect(Date.now() - started).toBeLessThan(2_000);
+    type TagEntityInputs = { html: string[]; scrub: string };
+    const makeInputs = (scale: number): TagEntityInputs => ({
+      html: [
+        '<'.repeat(25_000 * scale),
+        '<script'.repeat(3_750 * scale),
+        '&#'.repeat(12_500 * scale),
+        '<style>x</style>'.repeat(3_750 * scale),
+        `${'\u0130'.repeat(1_250 * scale)}${'<script>x</script>'.repeat(2_500 * scale)}`,
+        `<a ${"'".repeat(12_500 * scale)}`,
+        `<a title=${'"'.repeat(12_500 * scale)}`,
+        `<a b=${'x'.repeat(12_500 * scale)}`,
+      ],
+      scrub:
+        `${'1-'.repeat(3_750 * scale)}${'usepylon.com '.repeat(625 * scale)}` +
+        `${'in_'.repeat(2_500 * scale)}`,
+    });
+    const measureOnce = (inputs: TagEntityInputs) => {
+      const started = performance.now();
+      for (const input of inputs.html) htmlToText(input);
+      scrubPylonText(inputs.scrub);
+      return performance.now() - started;
+    };
+    const small = makeInputs(1);
+    const large = makeInputs(8);
+    measureOnce(small);
+    measureOnce(large);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(small));
+      scaled = Math.min(scaled, measureOnce(large));
+    }
+    // Linear scanning grows 8x for an 8x input; a rescan per tag or entity grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
   });
 });
 

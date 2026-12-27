@@ -377,6 +377,7 @@ export type AdmissionRefusalReason =
   | 'integrity_token_invalid'
   | 'integrity_nonce_mismatch'
   | 'integrity_package_mismatch'
+  | 'integrity_stale'
   | 'integrity_app_not_recognized'
   | 'integrity_cert_digest_mismatch'
   | 'integrity_device_not_recognized'
@@ -864,6 +865,7 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
   INVALID_TOKEN: 'integrity_token_invalid',
   NONCE_MISMATCH: 'integrity_nonce_mismatch',
   PACKAGE_MISMATCH: 'integrity_package_mismatch',
+  STALE: 'integrity_stale',
   APP_NOT_RECOGNIZED: 'integrity_app_not_recognized',
   CERT_DIGEST_MISMATCH: 'integrity_cert_digest_mismatch',
   DEVICE_NOT_RECOGNIZED: 'integrity_device_not_recognized',

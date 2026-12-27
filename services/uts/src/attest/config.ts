@@ -3,6 +3,7 @@ import {
   type PlayIntegrityEndpoints,
   ServiceAccountKeySchema,
   type UtsEnvironment,
+  parsePlayIntegrityCertificateDigest,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
@@ -12,7 +13,6 @@ import {
   type PlayExpectation,
   type PlayIntegrityAuth,
   type PlayIntegrityFederatedBinding,
-  parseCertificateDigest,
 } from './play-integrity';
 
 /**
@@ -129,7 +129,7 @@ const DigestsSchema = z
   .transform((values, context) => {
     const digests: Uint8Array[] = [];
     for (const value of values) {
-      const digest = parseCertificateDigest(value);
+      const digest = parsePlayIntegrityCertificateDigest(value);
       if (digest === null) {
         context.addIssue({ code: 'custom', message: 'a SHA-256 digest' });
         return z.NEVER;

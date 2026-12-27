@@ -6,8 +6,14 @@ import {
   GOOGLE_PLAY_INTEGRITY_SCOPE,
   GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
   GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS,
+  PlayIntegrityDecodeResponseSchema,
+  PlayIntegrityVerdictSchema,
   ServiceAccountKeySchema,
   type ServiceAccountKey,
+  type PlayIntegrityRefusal,
+  hasAcceptedPlayIntegrityCertificate,
+  isPlayIntegrityVerdictFresh,
+  parsePlayIntegrityCertificateDigest,
 } from '@kilocode/uts-contracts';
 import {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
@@ -107,13 +113,21 @@ export function resetAccessTokenCacheForTests(): void {
 // Required integrity labels per the plan
 const REQUIRED_INTEGRITY_LABEL = GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.meetsDeviceIntegrity;
 
-export type PlayIntegrityError =
-  | 'INVALID_TOKEN'
-  | 'DEVICE_NOT_RECOGNIZED'
-  | 'APP_NOT_RECOGNIZED'
-  | 'NONCE_MISMATCH'
-  | 'PACKAGE_MISMATCH'
-  | 'CERT_DIGEST_MISMATCH';
+/**
+ * Maps every canonical Play Integrity refusal to the verifier error it surfaces as. Keying on
+ * `PlayIntegrityRefusal` makes a new refusal fail type checking here instead of going unmapped.
+ */
+const PLAY_INTEGRITY_ERROR_BY_REFUSAL = {
+  token_invalid: 'INVALID_TOKEN',
+  request_hash_mismatch: 'NONCE_MISMATCH',
+  package_mismatch: 'PACKAGE_MISMATCH',
+  stale: 'STALE',
+  app_not_recognized: 'APP_NOT_RECOGNIZED',
+  certificate_mismatch: 'CERT_DIGEST_MISMATCH',
+  device_integrity: 'DEVICE_NOT_RECOGNIZED',
+} as const satisfies Record<PlayIntegrityRefusal, string>;
+
+export type PlayIntegrityError = (typeof PLAY_INTEGRITY_ERROR_BY_REFUSAL)[PlayIntegrityRefusal];
 
 /**
  * Allowlisted classifications of Google's verdict for telemetry. Every value is
@@ -276,11 +290,11 @@ function dropRejectedAccessToken(clientEmail: string, rejectedToken: string): vo
 }
 
 type PlayIntegrityConfig =
-  | { auth: 'vercel-wif'; expectedPackageName: string; expectedCertDigests: string[] }
+  | { auth: 'vercel-wif'; expectedPackageName: string; expectedCertDigests: Uint8Array[] }
   | {
       auth: 'service-account';
       expectedPackageName: string;
-      expectedCertDigests: string[];
+      expectedCertDigests: Uint8Array[];
       serviceAccountKey: string;
     };
 
@@ -316,11 +330,11 @@ function getPlayIntegrityConfig(): PlayIntegrityConfig {
 }
 
 /** The configured signing-certificate digests, or an empty list when unset. */
-function parseCertDigestAllowlist(): string[] {
+function parseCertDigestAllowlist(): Uint8Array[] {
   return (
     GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS?.split(',')
-      .map(s => s.trim())
-      .filter(Boolean) ?? []
+      .map(parsePlayIntegrityCertificateDigest)
+      .filter((digest): digest is Uint8Array => digest !== null) ?? []
   );
 }
 
@@ -416,35 +430,16 @@ export async function verifyPlayIntegrity(
     throw new Error(`Play Integrity API returned ${response.status}`);
   }
 
-  const result = (await readBoundedVerdict(response)) as {
-    tokenPayloadExternal?: {
-      requestDetails?: {
-        requestPackageName?: string;
-        /** Standard requests: the client-supplied hash, returned verbatim. */
-        requestHash?: string;
-        /** Classic requests only. */
-        nonce?: string;
-        timestampMillis?: string;
-      };
-      appIntegrity?: {
-        appRecognitionVerdict?: string;
-        certificateSha256Digest?: string[];
-        packageName?: string;
-      };
-      deviceIntegrity?: {
-        deviceRecognitionVerdict?: string[];
-      };
-      accountDetails?: {
-        appLicensingVerdict?: string;
-      };
-    };
-  };
-
-  const payload = result.tokenPayloadExternal;
-  if (!payload) {
+  const result = await readBoundedVerdict(response);
+  const decoded = PlayIntegrityDecodeResponseSchema.safeParse(result);
+  const parsed = PlayIntegrityVerdictSchema.safeParse(
+    decoded.success ? decoded.data.tokenPayloadExternal : undefined
+  );
+  if (!parsed.success) {
     countAdmissionCondition('play_integrity_invalid_token');
     return { ok: false, error: 'INVALID_TOKEN', diagnostics: UNPARSED_VERDICT_DIAGNOSTICS };
   }
+  const payload = parsed.data;
 
   const certDigests = payload.appIntegrity?.certificateSha256Digest ?? [];
   const diagnostics: PlayIntegrityDiagnostics = {
@@ -479,6 +474,13 @@ export async function verifyPlayIntegrity(
     return { ok: false, error: 'PACKAGE_MISMATCH', diagnostics };
   }
 
+  // ── Verdict freshness ───────────────────────────────────────────────────
+  const timestampMillis = payload.requestDetails?.timestampMillis;
+  if (timestampMillis !== undefined && !isPlayIntegrityVerdictFresh(timestampMillis, Date.now())) {
+    countAdmissionCondition('play_integrity_verdict_stale');
+    return { ok: false, error: 'STALE', diagnostics };
+  }
+
   // ── App recognition ─────────────────────────────────────────────────────
   const appVerdict = payload.appIntegrity?.appRecognitionVerdict;
   if (appVerdict !== PLAY_RECOGNIZED) {
@@ -487,10 +489,7 @@ export async function verifyPlayIntegrity(
   }
 
   // ── Signing certificate digest ──────────────────────────────────────────
-  const hasMatch = config.expectedCertDigests.some(expected =>
-    certDigests.some(actual => actual.toLowerCase() === expected.toLowerCase())
-  );
-  if (!hasMatch) {
+  if (!hasAcceptedPlayIntegrityCertificate(config.expectedCertDigests, certDigests)) {
     countAdmissionCondition('play_integrity_cert_digest_mismatch');
     return { ok: false, error: 'CERT_DIGEST_MISMATCH', diagnostics };
   }

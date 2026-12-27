@@ -3,6 +3,7 @@ import {
   GOOGLE_PLAY_INTEGRITY_SCOPE,
   type PlayIntegrityEndpoints,
   type ServiceAccountKey,
+  parsePlayIntegrityCertificateDigest,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify } from 'jose';
@@ -11,7 +12,6 @@ import {
   type PlayVerdict,
   checkPlayVerdict,
   clearAccessTokens,
-  parseCertificateDigest,
   playIntegrityDecoder,
 } from '../../src/attest/play-integrity';
 import {
@@ -117,18 +117,18 @@ describe('checkPlayVerdict', () => {
   });
 });
 
-describe('parseCertificateDigest', () => {
+describe('parsePlayIntegrityCertificateDigest', () => {
   it('reads Play Console hex, with or without colons, and base64url or base64', () => {
     const hex = Buffer.from(DIGEST).toString('hex');
     const colons = hex.toUpperCase().match(/../g)?.join(':') ?? '';
     for (const value of [hex, colons, DIGEST_BASE64URL, Buffer.from(DIGEST).toString('base64')]) {
-      expect(parseCertificateDigest(value)).toEqual(DIGEST);
+      expect(parsePlayIntegrityCertificateDigest(value)).toEqual(DIGEST);
     }
   });
 
   it('refuses anything that is not 32 bytes', () => {
     for (const value of ['', 'abc', 'zz'.repeat(32), Buffer.alloc(20).toString('base64url')]) {
-      expect(parseCertificateDigest(value)).toBeNull();
+      expect(parsePlayIntegrityCertificateDigest(value)).toBeNull();
     }
   });
 });

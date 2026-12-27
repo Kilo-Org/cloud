@@ -147,6 +147,33 @@
       "uts:bot-token.mint"
     ]
   },
+  "ci-bouncer-alarm.yaml": {
+    "workload": "ci-bouncer-alarm",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/bouncer",
+      "repositoryId": "1395255492",
+      "repositoryOwnerId": "201822503",
+      "environment": "bouncer-alarm",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "jobWorkflowRefs": [
+        "Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "schedule"
+      ],
+      "directWorkflow": true
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ]
+  },
   "ci-bouncer-env-sync-github.yaml": {
     "workload": "ci-bouncer-env-sync-github",
     "environments": [
@@ -636,7 +663,7 @@
         "ttlSeconds": 900,
         "maxActive": 2,
         "maxPerHour": 12,
-        "maxPerRun": 2
+        "maxPerRun": 4
       }
     ]
   },

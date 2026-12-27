@@ -942,7 +942,7 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   `{"audience":"kilo-gateway","scope":"kilo-gateway:inference"}`; UTS derives the account and
   organization from the workload's policy. Each such policy must name that workload's exact
   registered `bot-internal-<slug>` account in the Kilo organization and grant no other scope; no
-  other workload may claim a registered CI bot account. Migration `0172` allows the account for
+  other workload may claim a registered CI bot account. Migration `0175` allows the account for
   `ci-bouncer-review`, the scheduled Bouncer release review. A Web administrator provisions all
   bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
   which creates the Web records and ensures the UTS accounts and memberships through

@@ -11,7 +11,7 @@ import type {
 import {
   createIdentityStoreSession,
   type IdentityStore,
-  type UtsDb,
+  identityStoreForSession,
   type WaitUntil,
 } from '../db/client';
 import {
@@ -231,14 +231,7 @@ export function webSessionAccess(
 ): WebSessionAccess {
   return work => {
     const session = createIdentityStoreSession(connectionString, context);
-    const store = {
-      drizzle: <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
-        session.access(inner => inner.drizzle(work)),
-      transaction: <Result>(
-        work: (tx: UtsDb) => PromiseLike<Result>,
-        options?: Parameters<IdentityStore['transaction']>[1]
-      ) => session.access(inner => inner.transaction(work, options)),
-    } as unknown as IdentityStore;
+    const store = identityStoreForSession(session);
     return session.scope(() =>
       work(
         identityStoreWebSessions(store, ports, () => session.release(), {

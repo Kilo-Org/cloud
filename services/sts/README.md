@@ -2546,7 +2546,10 @@ production deploy policy (step 5) follows the proof.
    pinned `ci-infra-*` read plans — and `pinchbench.com`); and `forbiddenGroupIds` with the ids of every group
    that reads or writes API tokens, members, roles or account settings (`Account API Tokens Read`
    and `Write`, `Account Settings Read` and `Write`, and from `GET /user/tokens/permission_groups`
-   the user-level `API Tokens Read` and `Write` and `Memberships Read` and `Write`). Then deploy.
+   the user-level `API Tokens Read` and `Write` and `Memberships Read` and `Write`). For the
+   bouncer look-only job, also compare `Individual Workers Content Read-Only` with
+   `src/policy/cloudflare-catalog.json`: same id, exactly this name, scope `worker`. A wrong id or
+   name makes STS delete the minted token and refuse the mint. Then deploy.
    Ids are resolved here, once, never by name at runtime. While `CF_DEPLOY_ACCOUNT_ID` is set and
    the pins are empty, STS refuses every mint (`not_configured`); here both land in one change.
 4. **Infisical.** Store the minting token as `CLOUDFLARE_MINTING_TOKEN` in `/ci/minting` of the

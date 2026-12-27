@@ -69,4 +69,42 @@ describe('extractSearchUrls', () => {
   ])('returns no links for empty, unsafe, or invalid output: %s', output => {
     expect(extractSearchUrls(output)).toEqual([]);
   });
+
+  it('extracts repeated parenthesized URL prefixes without rescanning remaining output', () => {
+    const output = 'http://example.com/()<'.repeat(20_000);
+    const originalExec = RegExp.prototype.exec;
+    const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      this: RegExp,
+      input: string
+    ) {
+      if (this.source === '[()]' || this.source === '^\\S*' || this.source === '[.,;:!?]+$') {
+        throw new Error(`Unexpected full-tail regex scan: ${this.source}`);
+      }
+      return originalExec.call(this, input);
+    });
+    try {
+      expect(extractSearchUrls(output)).toEqual(['http://example.com/()']);
+    } finally {
+      exec.mockRestore();
+    }
+  });
+
+  it('trims long non-trailing punctuation runs without regex backtracking', () => {
+    const url = `https://example.com/${'.'.repeat(50_000)}x`;
+    const originalExec = RegExp.prototype.exec;
+    const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      this: RegExp,
+      input: string
+    ) {
+      if (this.source === '[()]' || this.source === '^\\S*' || this.source === '[.,;:!?]+$') {
+        throw new Error(`Unexpected full-tail regex scan: ${this.source}`);
+      }
+      return originalExec.call(this, input);
+    });
+    try {
+      expect(extractSearchUrls(url)).toEqual([url]);
+    } finally {
+      exec.mockRestore();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import type { ToolPart } from './types';
-import { getToolActivity, getToolArguments } from './toolCardUtils';
+import { getDirectoryName, getToolActivity, getToolArguments } from './toolCardUtils';
 
 function toolPart(tool: string, input: Record<string, unknown>): ToolPart {
   return {
@@ -61,5 +61,29 @@ describe('getToolArguments', () => {
   it('returns non-MCP input unchanged', () => {
     const input = { command: 'pwd' };
     expect(getToolArguments(toolPart('bash', input))).toBe(input);
+  });
+});
+
+describe('getDirectoryName', () => {
+  it('preserves empty, slash-only, trailing-slash, and bare path behavior', () => {
+    expect(getDirectoryName('')).toBe('.');
+    expect(getDirectoryName('///')).toBe('///');
+    expect(getDirectoryName('a/b///')).toBe('b');
+    expect(getDirectoryName('bare')).toBe('bare');
+    expect(getDirectoryName('a/b/c')).toBe('c');
+  });
+
+  it('handles long interior slash runs without regex backtracking', () => {
+    const path = `dir${'/'.repeat(50_000)}file`;
+    let result = 'not-run';
+    const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(() => {
+      throw new Error('getDirectoryName should not use regex matching');
+    });
+    try {
+      result = getDirectoryName(path);
+    } finally {
+      exec.mockRestore();
+    }
+    expect(result).toBe('file');
   });
 });

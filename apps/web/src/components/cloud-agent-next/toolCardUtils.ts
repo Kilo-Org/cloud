@@ -63,9 +63,11 @@ export function getFilename(filePath: string): string {
 }
 
 export function getDirectoryName(path: string): string {
-  const cleaned = path.replace(/\/+$/, '');
-  const parts = cleaned.split('/');
-  return parts[parts.length - 1] || path || '.';
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  if (end === 0) return path || '.';
+  const slash = path.lastIndexOf('/', end - 1);
+  return path.slice(slash + 1, end);
 }
 
 export function formatDuration(ms: number): string {

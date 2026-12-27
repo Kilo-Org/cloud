@@ -16,7 +16,10 @@ import {
   type UtsSignInLinkResponse,
   type UtsSignInRefusalReason,
 } from '@kilocode/uts-contracts';
-import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+} from '@kilocode/app-shared/auth';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { readMediaBody } from '../request-body';
@@ -740,16 +743,12 @@ export async function readForm(request: Request): Promise<URLSearchParams | null
  * The `/connected-accounts` error codes a `kilo-web` link ends with, as the app's error
  * notification names them (`AuthErrorNotification`).
  */
-const WEB_LINK_FAILED = 'LINKING-FAILED';
-const WEB_LINK_ERRORS: Record<
-  Exclude<UtsSignInLinkResponse['outcome'], 'linked' | 'retry'>,
-  string
-> = {
-  method_in_use: 'ACCOUNT-ALREADY-LINKED',
-  provider_already_linked: 'PROVIDER-ALREADY-LINKED',
+const WEB_LINK_ERRORS = {
+  method_in_use: PENDING_LINK_FAILURES.accountAlreadyLinked,
+  provider_already_linked: PENDING_LINK_FAILURES.providerAlreadyLinked,
   sso_required: SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
-  refused: WEB_LINK_FAILED,
-};
+  refused: PENDING_LINK_FAILURES.linkingFailed,
+} satisfies Record<Exclude<UtsSignInLinkResponse['outcome'], 'linked' | 'retry'>, string>;
 
 /** Back to the app page a `kilo-web` link returns to, with `params` on its query. */
 function webLinkRedirect(
@@ -789,7 +788,7 @@ async function finishWebLink(
   webLink: { appOrigin: string; returnPath: string },
   cleared: string
 ): Promise<Response | null> {
-  const failed = () => webLinkRedirect(webLink, { error: WEB_LINK_FAILED }, [cleared]);
+  const failed = () => webLinkRedirect(webLink, { error: WEB_LINK_ERRORS.refused }, [cleared]);
   const back = appLinkUrl(webLink.appOrigin, webLink.returnPath, {});
   const profile = proved.profile;
   let claim: ClaimWebLinkResult;
@@ -933,7 +932,7 @@ export async function beginFlow(
       );
       return webLinkRedirect(
         { appOrigin, returnPath: fallbackReturnPath },
-        { error: WEB_LINK_FAILED }
+        { error: WEB_LINK_ERRORS.refused }
       );
     }
     const sessionValue = sessionCookieValue(request);
@@ -947,7 +946,7 @@ export async function beginFlow(
       );
       return webLinkRedirect(
         { appOrigin, returnPath: handoff.returnPath },
-        { error: WEB_LINK_FAILED }
+        { error: WEB_LINK_ERRORS.refused }
       );
     }
     webLink = { appOrigin, returnPath: handoff.returnPath };
@@ -993,7 +992,7 @@ export async function beginFlow(
         start.outcome,
         methods.clientGeoHashKey
       );
-      if (webLink !== null) return webLinkRedirect(webLink, { error: WEB_LINK_FAILED });
+      if (webLink !== null) return webLinkRedirect(webLink, { error: WEB_LINK_ERRORS.refused });
       return refusalPage(start.outcome, back, deviceRecovery);
     case 'changed':
       // Only a confirmed IdP card start carries the authority snapshot this reports on.
@@ -1945,7 +1944,7 @@ export async function finishFlow(
       return withCleared(unavailablePage(true, webLinkBack));
     }
     const error =
-      result.outcome === 'method_in_use' ? WEB_LINK_ERRORS.method_in_use : WEB_LINK_FAILED;
+      result.outcome === 'method_in_use' ? WEB_LINK_ERRORS.method_in_use : WEB_LINK_ERRORS.refused;
     return webLinkRedirect(webLink, { error }, [cleared]);
   }
   // A return path to the device page leaves with no code in it (src/signin/device/continuation.ts).

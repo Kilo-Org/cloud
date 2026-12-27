@@ -8367,6 +8367,7 @@ export const cliSessions = pgTable(
       .on(table.organization_id)
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
+    index('IDX_cli_sessions_user_created').on(table.kilo_user_id, table.created_at).concurrently(),
     index('IDX_cli_sessions_user_updated').on(table.kilo_user_id, table.updated_at),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),

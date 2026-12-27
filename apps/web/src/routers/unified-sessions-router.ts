@@ -247,18 +247,30 @@ export const unifiedSessionsRouter = createTRPCRouter({
     }
 
     const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+    const v1OrderColumn =
+      orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
+    const v2OrderColumn =
+      orderBy === 'updated_at' ? cli_sessions_v2.updated_at : cli_sessions_v2.created_at;
 
     const query = sql`
         SELECT * FROM (
-          SELECT ${v1Columns()}
-          FROM ${cliSessions}
-          WHERE ${joinWithAnd(v1Where)}
+          (
+            SELECT ${v1Columns()}
+            FROM ${cliSessions}
+            WHERE ${joinWithAnd(v1Where)}
+            ORDER BY ${v1OrderColumn} DESC
+            LIMIT ${effectiveLimit + 1}
+          )
 
           UNION ALL
 
-          SELECT ${v2Columns()}
-          FROM ${cli_sessions_v2}
-          WHERE ${joinWithAnd(v2Where)}
+          (
+            SELECT ${v2Columns()}
+            FROM ${cli_sessions_v2}
+            WHERE ${joinWithAnd(v2Where)}
+            ORDER BY ${v2OrderColumn} DESC
+            LIMIT ${effectiveLimit + 1}
+          )
         ) unified
         ORDER BY ${orderColumn} DESC
         LIMIT ${effectiveLimit + 1}`;
@@ -359,33 +371,37 @@ export const unifiedSessionsRouter = createTRPCRouter({
       )`
     );
 
-    const unionQuery = sql`
-        SELECT ${v1Columns()}
-        FROM ${cliSessions}
-        WHERE ${joinWithAnd(v1Where)}
+    type SearchResultRow = UnifiedSession & { total_count: string };
+    type EmptySearchRow = { session_id: null; total_count: string };
 
-        UNION ALL
+    const { rows } = await db.execute<SearchResultRow | EmptySearchRow>(sql`
+        WITH unified AS MATERIALIZED (
+          SELECT ${v1Columns()}
+          FROM ${cliSessions}
+          WHERE ${joinWithAnd(v1Where)}
 
-        SELECT ${v2Columns()}
-        FROM ${cli_sessions_v2}
-        WHERE ${joinWithAnd(v2Where)}`;
+          UNION ALL
 
-    const { rows } = await db.execute<UnifiedSession & { total_count: string }>(sql`
-        SELECT *, COUNT(*) OVER() AS total_count FROM (${unionQuery}) unified
-        ORDER BY updated_at DESC
-        LIMIT ${limit}
-        OFFSET ${offset}`);
+          SELECT ${v2Columns()}
+          FROM ${cli_sessions_v2}
+          WHERE ${joinWithAnd(v2Where)}
+        )
+        SELECT u.*, totals.total_count
+        FROM (SELECT COUNT(*) AS total_count FROM unified) totals
+        LEFT JOIN LATERAL (
+          SELECT * FROM unified
+          ORDER BY updated_at DESC
+          LIMIT ${limit}
+          OFFSET ${offset}
+        ) u ON true`);
 
-    let total: number;
-    if (rows.length > 0) {
-      total = Number(rows[0].total_count);
-    } else {
-      const countResult = await db.execute<{ count: string }>(sql`
-          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`);
-      total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
+    const total = rows.length > 0 ? Number(rows[0].total_count) : 0;
+    const results: UnifiedSession[] = [];
+    for (const row of rows) {
+      if (row.session_id === null) continue;
+      const { total_count: _totalCount, ...session } = row;
+      results.push(session);
     }
-
-    const results = rows.map(({ total_count: _totalCount, ...session }) => session);
 
     return {
       results,

@@ -628,6 +628,76 @@ it('migration 0591 adds retry-safe app_reported_messages ownership, retention in
   }
 });
 
+it('migration 0592 adds the retry-safe concurrent cli_sessions user created index', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0592_cli_sessions_user_created_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cli_sessions_user_created";',
+    'CREATE INDEX CONCURRENTLY "IDX_cli_sessions_user_created" ON "cli_sessions" USING btree ("kilo_user_id","created_at");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const tableConfig = getTableConfig(schema.cliSessions);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === 'IDX_cli_sessions_user_created'
+  );
+  expect(index).toBeDefined();
+  expect(index?.config.concurrently).toBe(true);
+  expect(index?.config.unique).toBe(false);
+  const dialect = new PgDialect();
+  expect(
+    index?.config.columns.map(column => {
+      const name = (column as { name?: unknown }).name;
+      return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+    })
+  ).toEqual(['kilo_user_id', 'created_at']);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0592_cli_sessions_user_created_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(592);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0591_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0592_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.cli_sessions']?.indexes.IDX_cli_sessions_user_created
+  ).toEqual({
+    name: 'IDX_cli_sessions_user_created',
+    columns: [
+      { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

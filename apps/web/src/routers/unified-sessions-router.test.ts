@@ -10,6 +10,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { unifiedSessionsRouter } from './unified-sessions-router';
@@ -402,6 +403,82 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       headersList: new Headers(),
     });
     await expectUnfilteredScope(nonSsoAmr, ['personal', 'nonSso']);
+  });
+});
+
+describe('unifiedSessionsRouter query structure', () => {
+  const user = { id: 'query-structure-user' } as User;
+  const caller = () => unifiedSessionsRouter.createCaller({ user, headersList: new Headers() });
+
+  it('scans the session union once for empty and past-end searches', async () => {
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      execute.mockResolvedValueOnce({ rows: [{ session_id: null, total_count: '0' }] } as never);
+      const empty = await caller().search({
+        search_string: 'no-match',
+        organizationId: null,
+      });
+      expect(empty).toEqual({ results: [], total: 0, limit: 10, offset: 0 });
+      expect(execute).toHaveBeenCalledTimes(1);
+      const emptyQuery = new PgDialect().sqlToQuery(
+        execute.mock.calls[0]![0] as Parameters<PgDialect['sqlToQuery']>[0]
+      ).sql;
+      expect(emptyQuery).toContain('WITH unified AS MATERIALIZED');
+      expect(emptyQuery.match(/UNION ALL/g) ?? []).toHaveLength(1);
+
+      execute.mockResolvedValueOnce({ rows: [{ session_id: null, total_count: '7' }] } as never);
+      const pastEnd = await caller().search({
+        search_string: 'needle',
+        offset: 20,
+        organizationId: null,
+      });
+      expect(pastEnd).toEqual({ results: [], total: 7, limit: 10, offset: 20 });
+      expect(execute).toHaveBeenCalledTimes(2);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('pushes bounded ordering and limits into each list union branch', async () => {
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      const cases = [
+        {
+          orderBy: 'created_at' as const,
+          v1Pattern: /ORDER BY "cli_sessions"\."created_at" DESC\s+LIMIT \$/,
+          v2Pattern: /ORDER BY "cli_sessions_v2"\."created_at" DESC\s+LIMIT \$/,
+          outerPattern: /ORDER BY created_at DESC\s+LIMIT \$/,
+        },
+        {
+          orderBy: 'updated_at' as const,
+          v1Pattern: /ORDER BY "cli_sessions"\."updated_at" DESC\s+LIMIT \$/,
+          v2Pattern: /ORDER BY "cli_sessions_v2"\."updated_at" DESC\s+LIMIT \$/,
+          outerPattern: /ORDER BY updated_at DESC\s+LIMIT \$/,
+        },
+      ];
+
+      for (const testCase of cases) {
+        execute.mockResolvedValueOnce({ rows: [] } as never);
+        await expect(
+          caller().list({
+            limit: 20,
+            orderBy: testCase.orderBy,
+            organizationId: null,
+          })
+        ).resolves.toEqual({ cliSessions: [], nextCursor: null });
+        const queryText = new PgDialect().sqlToQuery(
+          execute.mock.calls[0]![0] as Parameters<PgDialect['sqlToQuery']>[0]
+        ).sql;
+        expect(queryText.match(/ORDER BY /g) ?? []).toHaveLength(3);
+        expect(queryText.match(/LIMIT \$/g) ?? []).toHaveLength(3);
+        expect(queryText).toMatch(testCase.v1Pattern);
+        expect(queryText).toMatch(testCase.v2Pattern);
+        expect(queryText).toMatch(testCase.outerPattern);
+        execute.mockClear();
+      }
+    } finally {
+      execute.mockRestore();
+    }
   });
 });
 

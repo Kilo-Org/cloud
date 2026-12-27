@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import {
   RuntimeHandleClaimsSchema,
   RuntimeHandleIssueResultSchema,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_PATH,
 } from '@kilocode/uts-contracts';
@@ -186,8 +187,6 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
   }
   return input.denial;
 }
-
-const RUNTIME_PROXY_LEASE_MS = 24 * 60 * 60_000;
 
 function tokenExpiry(token: string): number | null {
   const decoded = jwt.decode(token);
@@ -392,7 +391,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     ...identity,
     ...fence,
     mode: input.mode,
-    leaseExpiresAt: Math.min(issuedAt + RUNTIME_PROXY_LEASE_MS, delegationExpiresAt),
+    leaseExpiresAt: Math.min(
+      issuedAt + UTS_RUNTIME_DELEGATION_MAX_SECONDS * 1000,
+      delegationExpiresAt
+    ),
     state: 'active',
     issuedAt,
   });

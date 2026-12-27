@@ -3,6 +3,7 @@ import {
   STS_UTS_SANDBOX_TOKEN_MINT,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { UTS_RUNTIME_DELEGATION_MAX_SECONDS } from './exchange';
 import { SubjectSchema } from './subjects';
 import { SANDBOX_DESTINATION_SCOPES, utsScopeEntry } from './scopes';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
@@ -65,7 +66,7 @@ export function sandboxDestinationScopeAllowed(scope: string, role: string | nul
 export const UTS_SANDBOX_WORKLOAD = 'cloud-agent-next';
 
 /** A grant lives at most 24 hours, the runtime authorization's own maximum. */
-export const UTS_SANDBOX_GRANT_MAX_TTL_SECONDS = 24 * 60 * 60;
+export const UTS_SANDBOX_GRANT_MAX_TTL_SECONDS = UTS_RUNTIME_DELEGATION_MAX_SECONDS;
 export const UTS_SANDBOX_GRANT_MIN_TTL_SECONDS = 60;
 export const UTS_SANDBOX_GRANT_MAX_SCOPES = 64;
 

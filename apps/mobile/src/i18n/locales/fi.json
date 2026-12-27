@@ -544,6 +544,10 @@
       "chat": "keskustelu",
       "notifications": "ilmoitukset",
       "integrations": "integraatiot"
+    },
+    "personalAccessTokens": {
+      "title": "Henkilökohtaiset käyttöoikeustunnukset",
+      "rowSubtitle": "Luo ja hallinnoi API-tunnuksia osoitteessa kilo.ai"
     }
   },
   "preferences": {

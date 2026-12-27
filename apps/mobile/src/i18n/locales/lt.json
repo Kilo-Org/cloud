@@ -546,6 +546,10 @@
       "chat": "pokalbis",
       "notifications": "pranešimai",
       "integrations": "integracijos"
+    },
+    "personalAccessTokens": {
+      "title": "Asmeniniai prieigos raktai",
+      "rowSubtitle": "Kurkite ir tvarkykite API prieigos raktus kilo.ai"
     }
   },
   "preferences": {

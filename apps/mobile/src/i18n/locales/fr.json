@@ -545,6 +545,10 @@
       "chat": "discussion",
       "notifications": "alertes & notifications",
       "integrations": "intégrations"
+    },
+    "personalAccessTokens": {
+      "title": "Jetons d'accès personnels",
+      "rowSubtitle": "Créez et gérez des jetons d'API sur kilo.ai"
     }
   },
   "notifications": {

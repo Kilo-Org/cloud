@@ -546,6 +546,10 @@
       "chat": "чат",
       "notifications": "уведомления",
       "integrations": "интеграции"
+    },
+    "personalAccessTokens": {
+      "title": "Личные токены доступа",
+      "rowSubtitle": "Создавайте токены API и управляйте ими на kilo.ai"
     }
   },
   "preferences": {

@@ -544,6 +544,10 @@
       "chat": "biseda",
       "notifications": "njoftimet",
       "integrations": "integrimet"
+    },
+    "personalAccessTokens": {
+      "title": "Tokenat personale të aksesit",
+      "rowSubtitle": "Krijo dhe menaxho tokenat API në kilo.ai"
     }
   },
   "preferences": {

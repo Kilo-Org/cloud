@@ -544,6 +544,10 @@
       "chat": "kōrerorero",
       "notifications": "ngā whakamōhiotanga",
       "integrations": "ngā tūhononga"
+    },
+    "personalAccessTokens": {
+      "title": "Ngā tohu urunga whaiaro",
+      "rowSubtitle": "Waihangatia, whakahaeretia hoki ngā tohu API i runga i kilo.ai"
     }
   },
   "preferences": {

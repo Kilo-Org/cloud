@@ -544,6 +544,10 @@
       "chat": "conversa",
       "notifications": "notificacións",
       "integrations": "integracións"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens de acceso persoal",
+      "rowSubtitle": "Crea e xestiona tokens de API en kilo.ai"
     }
   },
   "preferences": {

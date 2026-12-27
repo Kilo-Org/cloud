@@ -42,6 +42,9 @@ describe('buildAppShellTargetPath', () => {
     expect(buildAppShellTargetPath({ page: 'connected-accounts' })).toBe(
       '/app-shell/connected-accounts'
     );
+    expect(buildAppShellTargetPath({ page: 'personal-access-tokens' })).toBe(
+      '/app-shell/personal-access-tokens'
+    );
     expect(buildAppShellTargetPath({ page: 'kilo-pass-refer' })).toBe('/app-shell/kilo-pass-refer');
     expect(
       buildAppShellTargetPath({ page: 'organization-sso', organizationId: ORGANIZATION_ID })
@@ -61,6 +64,7 @@ describe('buildAppShellTargetPath', () => {
       { page: 'integration', platform: 'slack' },
       { page: 'integration', platform: 'gitlab', organizationId: ORGANIZATION_ID },
       { page: 'connected-accounts' },
+      { page: 'personal-access-tokens' },
       { page: 'kilo-pass-refer' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
       { page: 'organization-data-collection', organizationId: ORGANIZATION_ID },
@@ -75,6 +79,11 @@ describe('buildAppShellTargetPath', () => {
 describe('appShellTargetSchema', () => {
   it('refuses a page the shell does not host', () => {
     expect(appShellTargetSchema.safeParse({ page: 'credits' }).success).toBe(false);
+    expect(appShellTargetSchema.safeParse({ page: 'personal-access-token' }).success).toBe(false);
+  });
+
+  it('accepts the personal access tokens target', () => {
+    expect(appShellTargetSchema.safeParse({ page: 'personal-access-tokens' }).success).toBe(true);
   });
 
   it('refuses a provider the shell does not host', () => {

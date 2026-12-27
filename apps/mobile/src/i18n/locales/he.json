@@ -545,6 +545,10 @@
       "chat": "צ׳אט",
       "notifications": "התראות",
       "integrations": "אינטגרציות"
+    },
+    "personalAccessTokens": {
+      "title": "אסימוני גישה אישיים",
+      "rowSubtitle": "יצירה וניהול של אסימוני API ב-kilo.ai"
     }
   },
   "preferences": {

@@ -543,6 +543,10 @@
       "chat": "ជជែក",
       "notifications": "ការជូនដំណឹង",
       "integrations": "ការរួមបញ្ចូល"
+    },
+    "personalAccessTokens": {
+      "title": "តូខេនចូលប្រើផ្ទាល់ខ្លួន",
+      "rowSubtitle": "បង្កើត និងគ្រប់គ្រងតូខេន API នៅលើ kilo.ai"
     }
   },
   "preferences": {

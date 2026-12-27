@@ -11,6 +11,7 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
 // The signed-in account read: a test flips one field to reach the state it
 // exercises, and the default is the resolved account every other case sees.
 const currentUser = vi.hoisted(() => ({
@@ -26,14 +27,10 @@ vi.mock('expo-crypto', () => {
   let n = 0;
   return { randomUUID: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}` };
 });
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push }),
-}));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
 // The picker rows push through the guarded hook; the plain rows keep `useRouter`,
 // so both resolve to the same spy and the assertions observe one call each.
-vi.mock('@/lib/hooks/use-single-push-route', () => ({
-  useSinglePushRoute: () => push,
-}));
+vi.mock('@/lib/hooks/use-single-push-route', () => ({ useSinglePushRoute: () => push }));
 vi.mock('@/components/ui/icons', () => ({
   Ban: 'Ban',
   Cpu: 'Cpu',
@@ -56,6 +53,7 @@ vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalLogOut: 'DirectionalLogOut' }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
 vi.mock('@/lib/auth/push-registration-reconciliation', () => ({
   attemptPushRegistrationReconciliation: vi.fn(),
 }));
@@ -71,9 +69,7 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
   getResolvedLanguage: () => 'en',
   useLanguagePreference: () => ({ preference: 'device', hasLoaded: true }),
 }));
-vi.mock('@/lib/picker-bridge', () => ({
-  setLanguagePickerBridge,
-}));
+vi.mock('@/lib/picker-bridge', () => ({ setLanguagePickerBridge }));
 vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   useTrustedHosts: () => ({ trustedHosts: [], hasLoaded: true }),
 }));
@@ -81,9 +77,7 @@ vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } })
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
-vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({ confirm, dialog: null }),
-}));
+vi.mock('@/components/ui/dialog', () => ({ useConfirmDialog: () => ({ confirm, dialog: null }) }));
 vi.mock('@tanstack/react-query', async importOriginal => {
   // QueryClientProvider stays real so renderWithProviders keeps working; only the
   // mutation is replaced, so the row's action can be observed without a server.
@@ -111,9 +105,8 @@ function findConfigureRows(renderer: ReactTestRenderer) {
 }
 function findConfigureRow(renderer: ReactTestRenderer, title: string) {
   const row = findConfigureRows(renderer).find(item => item.props.title === title);
-  if (!row) {
-    throw new Error(`ConfigureRow for ${title} not found`);
-  }
+  // eslint-disable-next-line curly -- keep the helper within the suite's line budget
+  if (!row) throw new Error(`ConfigureRow for ${title} not found`);
   return row;
 }
 function findStateNodes(renderer: ReactTestRenderer, type: 'QueryError' | 'RowSkeleton') {
@@ -151,6 +144,7 @@ describe('AccountSettingsScreen', () => {
       icon: 'KeyRound',
       subtitle: 'Sign in without a password',
     });
+    expect(findConfigureRow(renderer, 'Personal access tokens')).toBeDefined();
     expect(findConfigureRow(renderer, 'Device sessions')).toBeDefined();
   });
 
@@ -216,6 +210,17 @@ describe('AccountSettingsScreen', () => {
       (reports.props.onPress as () => void)();
     });
     expect(push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/report-receipts');
+  });
+
+  it('opens the personal access tokens handoff from its row', async () => {
+    const row = findConfigureRow(await mountAccount(), 'Personal access tokens');
+    const [target] = settingsTargetAncestors(row);
+    expect(target?.props).toMatchObject({ item: { id: 'account.personal-access-tokens' } });
+    act(row.props.onPress as () => void);
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'personal-access-tokens' },
+      expect.objectContaining({ label: 'Personal access tokens', retryOnError: true })
+    );
   });
 
   it('asks before revoking every web session', async () => {
@@ -284,6 +289,7 @@ describe('AccountSettingsScreen', () => {
       'Language',
       'Trusted hosts',
       'Passkeys',
+      'Personal access tokens',
       'Provider keys',
       'Your data',
       'Blocked and muted people',

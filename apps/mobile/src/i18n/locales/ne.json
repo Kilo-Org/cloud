@@ -544,6 +544,10 @@
       "chat": "कुराकानी",
       "notifications": "सूचनाहरू",
       "integrations": "एकीकरणहरू"
+    },
+    "personalAccessTokens": {
+      "title": "व्यक्तिगत पहुँच टोकनहरू",
+      "rowSubtitle": "kilo.ai मा API टोकनहरू सिर्जना र व्यवस्थापन गर्नुहोस्"
     }
   },
   "preferences": {

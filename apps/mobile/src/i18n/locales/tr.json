@@ -544,6 +544,10 @@
       "chat": "sohbet",
       "notifications": "bildirimler",
       "integrations": "entegrasyonlar"
+    },
+    "personalAccessTokens": {
+      "title": "Kişisel erişim belirteçleri",
+      "rowSubtitle": "kilo.ai üzerinde API belirteçleri oluştur ve yönet"
     }
   },
   "preferences": {

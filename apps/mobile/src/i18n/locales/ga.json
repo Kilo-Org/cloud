@@ -547,6 +547,10 @@
       "chat": "comhrá",
       "notifications": "fógraí",
       "integrations": "comhtháthuithe"
+    },
+    "personalAccessTokens": {
+      "title": "Comharthaí rochtana pearsanta",
+      "rowSubtitle": "Cruthaigh agus bainistigh comharthaí API ar kilo.ai"
     }
   },
   "preferences": {

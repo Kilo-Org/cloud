@@ -544,6 +544,10 @@
       "chat": "چیٹ",
       "notifications": "اطلاعات",
       "integrations": "انٹیگریشنز"
+    },
+    "personalAccessTokens": {
+      "title": "ذاتی رسائی ٹوکنز",
+      "rowSubtitle": "kilo.ai پر API ٹوکنز بنائیں اور ان کا انتظام کریں"
     }
   },
   "preferences": {

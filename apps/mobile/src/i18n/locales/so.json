@@ -544,6 +544,10 @@
       "chat": "sheekaysi",
       "notifications": "ogeysiisyada",
       "integrations": "isku-xidhka"
+    },
+    "personalAccessTokens": {
+      "title": "Token-yada gelitaanka shakhsiga",
+      "rowSubtitle": "Abuur oo maamul token-yada API ee kilo.ai"
     }
   },
   "preferences": {

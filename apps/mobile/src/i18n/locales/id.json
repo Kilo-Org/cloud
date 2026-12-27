@@ -543,6 +543,10 @@
       "chat": "obrolan",
       "notifications": "notifikasi",
       "integrations": "integrasi"
+    },
+    "personalAccessTokens": {
+      "title": "Token akses pribadi",
+      "rowSubtitle": "Buat dan kelola token API di kilo.ai"
     }
   },
   "preferences": {

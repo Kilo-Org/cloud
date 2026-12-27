@@ -544,6 +544,10 @@
       "chat": "txata",
       "notifications": "jakinarazpenak",
       "integrations": "integrazioak"
+    },
+    "personalAccessTokens": {
+      "title": "Sarbide-token pertsonalak",
+      "rowSubtitle": "Sortu eta kudeatu API tokenak kilo.ai-n"
     }
   },
   "preferences": {

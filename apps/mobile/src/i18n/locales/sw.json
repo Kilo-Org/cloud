@@ -544,6 +544,10 @@
       "chat": "mazungumzo",
       "notifications": "arifa",
       "integrations": "miunganisho"
+    },
+    "personalAccessTokens": {
+      "title": "Tokeni za ufikiaji za kibinafsi",
+      "rowSubtitle": "Unda na simamia tokeni za API kwenye kilo.ai"
     }
   },
   "preferences": {

@@ -544,6 +544,10 @@
       "chat": "marii",
       "notifications": "beeksisota",
       "integrations": "walitti hidhamiinsota"
+    },
+    "personalAccessTokens": {
+      "title": "Asxoota argannaa dhuunfaa",
+      "rowSubtitle": "Kilo.ai irratti asxoota API uumiitii bulchi"
     }
   },
   "preferences": {

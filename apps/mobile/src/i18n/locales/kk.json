@@ -544,6 +544,10 @@
       "chat": "чат",
       "notifications": "хабарландырулар",
       "integrations": "интеграциялар"
+    },
+    "personalAccessTokens": {
+      "title": "Жеке қатынау таңбаламалары",
+      "rowSubtitle": "kilo.ai сайтында API таңбаламаларын жасаңыз және басқарыңыз"
     }
   },
   "preferences": {

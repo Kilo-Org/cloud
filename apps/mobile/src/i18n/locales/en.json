@@ -591,6 +591,10 @@
       "confirmMessage": "Every browser signed in to kilo.ai will have to sign in again. This app stays signed in.",
       "signedOut": "Signed out of every web session"
     },
+    "personalAccessTokens": {
+      "title": "Personal access tokens",
+      "rowSubtitle": "Create and manage API tokens on kilo.ai"
+    },
     "reportReceipt": {
       "title": "Report receipt",
       "description": "Keep this id to refer to it later.",

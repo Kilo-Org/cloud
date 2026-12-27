@@ -544,6 +544,10 @@
       "chat": "trò chuyện",
       "notifications": "thông báo",
       "integrations": "tích hợp"
+    },
+    "personalAccessTokens": {
+      "title": "Mã truy cập cá nhân",
+      "rowSubtitle": "Tạo và quản lý mã API trên kilo.ai"
     }
   },
   "preferences": {

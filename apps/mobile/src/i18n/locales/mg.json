@@ -544,6 +544,10 @@
       "chat": "resaka",
       "notifications": "fampandrenesana",
       "integrations": "fampifandraisana"
+    },
+    "personalAccessTokens": {
+      "title": "Tokana fidirana manokana",
+      "rowSubtitle": "Mamorona sy mitantana tokana API ao amin'ny kilo.ai"
     }
   },
   "preferences": {

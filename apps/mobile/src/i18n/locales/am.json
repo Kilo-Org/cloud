@@ -544,6 +544,10 @@
       "chat": "ውይይት",
       "notifications": "ማሳወቂያዎች",
       "integrations": "ውህደቶች"
+    },
+    "personalAccessTokens": {
+      "title": "የግል መዳረሻ ቶከኖች",
+      "rowSubtitle": "በkilo.ai ላይ የAPI ቶከኖችን ይፍጠሩና ያስተዳድሩ"
     }
   },
   "preferences": {

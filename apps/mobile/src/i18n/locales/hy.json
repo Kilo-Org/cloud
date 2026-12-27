@@ -544,6 +544,10 @@
       "chat": "զրույց",
       "notifications": "ծանուցումներ",
       "integrations": "ինտեգրումներ"
+    },
+    "personalAccessTokens": {
+      "title": "Անձնական մուտքի թոքեններ",
+      "rowSubtitle": "Ստեղծեք և կառավարեք API թոքենները kilo.ai-ում"
     }
   },
   "preferences": {

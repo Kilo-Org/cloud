@@ -545,6 +545,10 @@
       "chat": "razgovor",
       "notifications": "obavijesti",
       "integrations": "integracije"
+    },
+    "personalAccessTokens": {
+      "title": "Osobni pristupni tokeni",
+      "rowSubtitle": "Stvori i upravljaj API tokenima na kilo.ai"
     }
   },
   "preferences": {

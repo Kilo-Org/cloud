@@ -544,6 +544,10 @@
       "chat": "அரட்டை",
       "notifications": "அறிவிப்புகள்",
       "integrations": "ஒருங்கிணைப்புகள்"
+    },
+    "personalAccessTokens": {
+      "title": "தனிப்பட்ட அணுகல் டோக்கன்கள்",
+      "rowSubtitle": "kilo.ai இல் API டோக்கன்களை உருவாக்கி நிர்வகிக்கவும்"
     }
   },
   "preferences": {

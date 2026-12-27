@@ -169,6 +169,12 @@ const REUSED_COMPONENTS: {
     reason: 'Renders switches only; no link.',
   },
   {
+    file: join(WEB_SRC, 'components/auth/AccountCredentialsCard.tsx'),
+    allowedNonShellPaths: [],
+    reason:
+      'The shell passes `canSignIn={false}`, so the sign-in redirect button never renders; credential changes stay on the page.',
+  },
+  {
     file: join(WEB_SRC, 'components/profile/LoginMethodsWrapper.tsx'),
     allowedNonShellPaths: [],
     reason: 'Composes the cards below with the shell callback path.',
@@ -240,6 +246,13 @@ describe('app shell reused components', () => {
     );
     expect(connectedAccounts).toContain('callbackPath=');
     expect(connectedAccounts).toContain('shell');
+
+    const personalAccessTokens = readFileSync(
+      join(SHELL_PAGES_ROOT, 'personal-access-tokens', 'page.tsx'),
+      'utf8'
+    );
+    expect(personalAccessTokens).toContain('readActiveAppShellSession()');
+    expect(personalAccessTokens).toContain('canSignIn={false}');
   });
 
   test.each([

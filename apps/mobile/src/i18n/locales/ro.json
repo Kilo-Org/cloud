@@ -545,6 +545,10 @@
       "chat": "conversații",
       "notifications": "notificări",
       "integrations": "integrări"
+    },
+    "personalAccessTokens": {
+      "title": "Tokenuri de acces personal",
+      "rowSubtitle": "Creează și gestionează tokenuri API pe kilo.ai"
     }
   },
   "preferences": {

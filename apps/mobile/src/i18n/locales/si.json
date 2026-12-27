@@ -544,6 +544,10 @@
       "chat": "කතාබස්",
       "notifications": "දැනුම්දීම්",
       "integrations": "ඒකාබද්ධ කිරීම්"
+    },
+    "personalAccessTokens": {
+      "title": "පුද්ගලික ප්‍රවේශ ටෝකන",
+      "rowSubtitle": "kilo.ai හි API ටෝකන සාදා කළමනාකරණය කරන්න"
     }
   },
   "preferences": {

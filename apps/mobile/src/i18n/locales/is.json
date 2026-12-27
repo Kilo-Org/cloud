@@ -544,6 +544,10 @@
       "chat": "spjall",
       "notifications": "tilkynningar",
       "integrations": "samþættingar"
+    },
+    "personalAccessTokens": {
+      "title": "Persónulegir aðgangslyklar",
+      "rowSubtitle": "Búa til og stjórna API-lyklum á kilo.ai"
     }
   },
   "preferences": {

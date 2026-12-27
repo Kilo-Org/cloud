@@ -544,6 +544,10 @@
       "chat": "ingxoxo",
       "notifications": "izaziso",
       "integrations": "ukuhlanganiswa"
+    },
+    "personalAccessTokens": {
+      "title": "Amathokheni okufinyelela omuntu siqu",
+      "rowSubtitle": "Dala futhi uphathe amathokheni e-API ku-kilo.ai"
     }
   },
   "preferences": {

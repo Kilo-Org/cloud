@@ -548,6 +548,10 @@
       "chat": "sgwrs",
       "notifications": "hysbysiadau",
       "integrations": "integreiddiadau"
+    },
+    "personalAccessTokens": {
+      "title": "Tocynnau mynediad personol",
+      "rowSubtitle": "Creu a rheoli tocynnau API ar kilo.ai"
     }
   },
   "preferences": {

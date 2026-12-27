@@ -544,6 +544,10 @@
       "chat": "gesprek",
       "notifications": "meldingen",
       "integrations": "integraties"
+    },
+    "personalAccessTokens": {
+      "title": "Persoonlijke toegangstokens",
+      "rowSubtitle": "API-tokens maken en beheren op kilo.ai"
     }
   },
   "preferences": {

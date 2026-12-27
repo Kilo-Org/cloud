@@ -35,6 +35,7 @@ import { getResolvedLanguage, useLanguagePreference } from '@/lib/hooks/use-lang
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { useTRPC } from '@/lib/trpc';
 import { LANGUAGE_ENDONYMS } from '@/i18n/languages';
@@ -150,6 +151,19 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             subtitle={t('profile.passkeysSubtitle')}
             onPress={() => {
               router.push('/(app)/(tabs)/(3_profile)/passkeys' as Href);
+            }}
+          />
+        </SettingsTarget>
+        <SettingsTarget item={ACCOUNT_SETTINGS.personalAccessTokens}>
+          <ConfigureRow
+            icon={KeyRound}
+            title={t(ACCOUNT_SETTINGS.personalAccessTokens.label)}
+            subtitle={t('profile.personalAccessTokens.rowSubtitle')}
+            onPress={() => {
+              void openAppShellHandoff(
+                { page: 'personal-access-tokens' },
+                { label: t(ACCOUNT_SETTINGS.personalAccessTokens.label), retryOnError: true }
+              );
             }}
           />
         </SettingsTarget>

@@ -544,6 +544,10 @@
       "chat": "чат",
       "notifications": "мэдэгдэл",
       "integrations": "интеграцууд"
+    },
+    "personalAccessTokens": {
+      "title": "Хувийн хандалтын токенууд",
+      "rowSubtitle": "kilo.ai дээр API токен үүсгэж, удирдах"
     }
   },
   "preferences": {

@@ -543,6 +543,10 @@
       "chat": "စကားဝိုင်း",
       "notifications": "အသိပေးချက်များ",
       "integrations": "ပေါင်းစပ်မှုများ"
+    },
+    "personalAccessTokens": {
+      "title": "ကိုယ်ပိုင် ဝင်ရောက်ခွင့် တိုကင်များ",
+      "rowSubtitle": "kilo.ai တွင် API တိုကင်များ ဖန်တီးပြီး စီမံပါ"
     }
   },
   "preferences": {

@@ -544,6 +544,10 @@
       "chat": "ಚಾಟ್",
       "notifications": "ಅಧಿಸೂಚನೆಗಳು",
       "integrations": "ಏಕೀಕರಣಗಳು"
+    },
+    "personalAccessTokens": {
+      "title": "ವೈಯಕ್ತಿಕ ಪ್ರವೇಶ ಟೋಕನ್‌ಗಳು",
+      "rowSubtitle": "kilo.ai ನಲ್ಲಿ API ಟೋಕನ್‌ಗಳನ್ನು ರಚಿಸಿ ಮತ್ತು ನಿರ್ವಹಿಸಿ"
     }
   },
   "preferences": {

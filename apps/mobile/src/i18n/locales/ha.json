@@ -544,6 +544,10 @@
       "chat": "tattaunawa",
       "notifications": "sanarwa",
       "integrations": "haɗe-haɗe"
+    },
+    "personalAccessTokens": {
+      "title": "Alamomin shiga na mutum",
+      "rowSubtitle": "Ƙirƙiri kuma sarrafa alamomin API a kan kilo.ai"
     }
   },
   "preferences": {

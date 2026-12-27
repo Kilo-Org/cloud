@@ -543,6 +543,10 @@
       "chat": "ìfọ̀rọ̀wérọ̀",
       "notifications": "àwọn ìfitónilétí",
       "integrations": "àwọn ìsopọ̀"
+    },
+    "personalAccessTokens": {
+      "title": "Àwọn tọ́kẹ̀nì ìwọlé ti ara ẹni",
+      "rowSubtitle": "Ṣẹ̀dá kí o sì ṣàkóso àwọn tọ́kẹ̀nì API lórí kilo.ai"
     }
   },
   "preferences": {

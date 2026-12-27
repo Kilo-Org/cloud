@@ -415,9 +415,32 @@ describe('handleKfactoryData', () => {
       context: handlerContext(() => remaining),
     });
 
-    expect(outcome).toEqual({ kind: 'continue', progress: { processed_count: 0 } });
+    expect(outcome).toEqual({
+      kind: 'continue',
+      progress: { page_offset: 1, scanned_count: 1 },
+    });
     expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
     expect(eraseOwnerMock).toHaveBeenCalledWith(fakeDb, workspaceOwnerId);
+
+    const savedProgress = outcome.kind === 'continue' ? outcome.progress : undefined;
+    eraseOwnerMock.mockClear();
+    listBatchMock.mockClear();
+    countRowsMock.mockClear();
+
+    const resumed = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step(savedProgress ? { ...savedProgress } : {}),
+      context: handlerContext(),
+    });
+
+    expect(listBatchMock).not.toHaveBeenCalled();
+    expect(countRowsMock).not.toHaveBeenCalled();
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(eraseOwnerMock).toHaveBeenCalledWith(fakeDb, legacyOwnerId);
+    expect(resumed).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: 2 },
+    });
   });
 
   it('deletes legacy bare-owner blobs and rows alongside the Personal workspace', async () => {

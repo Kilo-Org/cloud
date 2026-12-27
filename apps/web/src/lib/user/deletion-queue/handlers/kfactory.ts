@@ -95,6 +95,8 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
   const { db, pool } = opened;
 
   try {
+    const resumedOwnerIndex = progress.page_offset === 1 ? 1 : 0;
+    const carriedDeleted = resumedOwnerIndex > 0 ? (progress.scanned_count ?? 0) : 0;
     let cursor = decodeKFactoryErasureCursor(progress.cursor);
     if (progress.cursor && !cursor) {
       progress = { ...withoutCursor(progress), processed_count: 0 };
@@ -102,7 +104,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
 
     let store: KFactoryBlobStore | null = null;
 
-    while (true) {
+    while (resumedOwnerIndex === 0) {
       const reserve = continueIfLowTime(context, progress);
       if (reserve) return reserve;
 
@@ -164,38 +166,45 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
       if (afterBatch) return afterBatch;
     }
 
-    let remaining: number;
-    try {
-      remaining = await countKFactoryOwnerBlobRows(db, ownerIds);
-    } catch {
-      return {
-        kind: 'retry',
-        errorCode: 'kfactory_erasure_failed',
-        httpStatusClass: 'error',
-        progress,
-      };
-    }
+    if (resumedOwnerIndex === 0) {
+      let remaining: number;
+      try {
+        remaining = await countKFactoryOwnerBlobRows(db, ownerIds);
+      } catch {
+        return {
+          kind: 'retry',
+          errorCode: 'kfactory_erasure_failed',
+          httpStatusClass: 'error',
+          progress,
+        };
+      }
 
-    const processedCount = progress.processed_count ?? 0;
-    if (remaining !== processedCount && !(remaining === 0 && processedCount > 0)) {
-      return {
-        kind: 'continue',
-        progress: { ...withoutCursor(progress), processed_count: 0 },
-      };
-    }
+      const processedCount = progress.processed_count ?? 0;
+      if (remaining !== processedCount && !(remaining === 0 && processedCount > 0)) {
+        return {
+          kind: 'continue',
+          progress: { ...withoutCursor(progress), processed_count: 0 },
+        };
+      }
 
-    const beforeErase = continueIfLowTime(context, progress);
-    if (beforeErase) return beforeErase;
+      const beforeErase = continueIfLowTime(context, progress);
+      if (beforeErase) return beforeErase;
+    }
 
     let deletedCount = 0;
     try {
-      for (const ownerId of ownerIds) {
-        const betweenOwners = continueIfLowTime(context, {
-          ...withoutCursor(progress),
-          processed_count: 0,
-        });
+      for (let ownerIndex = resumedOwnerIndex; ownerIndex < ownerIds.length; ownerIndex++) {
+        const betweenOwnersProgress =
+          ownerIndex === 0
+            ? progress
+            : {
+                ...withoutCursor(progress),
+                page_offset: 1,
+                scanned_count: carriedDeleted + deletedCount,
+              };
+        const betweenOwners = continueIfLowTime(context, betweenOwnersProgress);
         if (betweenOwners) return betweenOwners;
-        deletedCount += await eraseKFactoryOwnerData(db, ownerId);
+        deletedCount += await eraseKFactoryOwnerData(db, ownerIds[ownerIndex]);
       }
     } catch {
       return {
@@ -206,11 +215,23 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
       };
     }
 
-    if ((progress.processed_count ?? 0) === 0) {
-      if (deletedCount === 0) return { kind: 'not_applicable' };
-      progress = incrementProcessed(progress, deletedCount);
+    const finalizedProgress = { ...progress };
+    delete finalizedProgress.page_offset;
+    delete finalizedProgress.scanned_count;
+    if (resumedOwnerIndex > 0) {
+      const totalDeleted = carriedDeleted + deletedCount;
+      if ((finalizedProgress.processed_count ?? 0) === 0 && totalDeleted === 0) {
+        return { kind: 'not_applicable' };
+      }
+      finalizedProgress.processed_count = (finalizedProgress.processed_count ?? 0) + totalDeleted;
+      return { kind: 'succeeded', progress: finalizedProgress };
     }
-    return { kind: 'succeeded', progress };
+
+    if ((finalizedProgress.processed_count ?? 0) === 0) {
+      if (deletedCount === 0) return { kind: 'not_applicable' };
+      return { kind: 'succeeded', progress: incrementProcessed(finalizedProgress, deletedCount) };
+    }
+    return { kind: 'succeeded', progress: finalizedProgress };
   } finally {
     try {
       await pool.end();

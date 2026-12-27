@@ -1,4 +1,7 @@
 import {
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  UTS_PREVIEW_TICKET_AUDIENCE,
   type TicketRedemption,
   type TicketResponse,
   type UtsEnvironment,
@@ -7,7 +10,6 @@ import {
   UtsAudienceSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
-  UTS_TICKET_SCOPE_MAPPING,
   audienceOfResource,
   resourceOriginOf,
   ticketMappingOfAudience,
@@ -202,9 +204,9 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
  * mapping order. A future mapping entry does not enroll itself here.
  */
 const CLOUD_AGENT_NEXT_TICKET_AUDIENCES: readonly string[] = [
-  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream'].audience,
-  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal'].audience,
-  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview'].audience,
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  UTS_PREVIEW_TICKET_AUDIENCE,
 ];
 
 /**

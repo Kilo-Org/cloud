@@ -18,6 +18,8 @@ describe('canonical transient provider diagnostics', () => {
     'Gateway Timeout',
     'Temporarily Unavailable',
     'model overloaded',
+    'overloaded_error',
+    'HTTP 503_error',
   ];
 
   it.each(canonicalDiagnostics)('classifies %j as transient in both paths', diagnostic => {

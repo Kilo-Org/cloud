@@ -263,6 +263,7 @@ export function useUsageAnalytics(
     users,
     usersLoading: includesOrgWideUsers && usersQuery.isPending,
     usersFetching: includesOrgWideUsers && usersQuery.isFetching,
+    dashboardFetching: dashboard.isFetching,
     summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
     seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
     breakdownError:

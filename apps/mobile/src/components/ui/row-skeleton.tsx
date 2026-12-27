@@ -152,6 +152,12 @@ export function RowSkeleton({
           ) : (
             <View className="flex-1" />
           )}
+          {trailingValue ? (
+            <View className="shrink-0 flex-row items-center gap-3">
+              <Skeleton className={TRAILING_VALUE_BAR_CLASS} />
+              <Skeleton className={TRAILING_SHARE_BAR_CLASS} />
+            </View>
+          ) : null}
           {trailing === 'switch' ? <SwitchPlaceholder /> : null}
           {trailingControl ? (
             <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />

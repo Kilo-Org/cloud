@@ -15,7 +15,6 @@ import { RowGroup } from '@/components/ui/row-group';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
-import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import {
   type UsageMetric,
   type UsageScope,
@@ -37,7 +36,6 @@ import { UsageFilterSheet } from './usage-filter-sheet';
 import {
   type ActiveUsageFilter,
   addUsageFilter,
-  buildUsageUserLabelMap,
   clearUsageFilters,
   clearUsageUserFilters,
   dimensionsForScope,
@@ -51,7 +49,7 @@ import {
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
-import { singleOrgIdForUserLabels } from './usage-scope';
+import { scopeIncludesUserDimension } from './usage-scope';
 
 const VIEW_OPTIONS = [
   { value: 'usage', labelKey: 'usage.title' },
@@ -163,12 +161,7 @@ export function UsageContent({
   const activeFilters =
     scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
   const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
-  const usersOrganizationId = singleOrgIdForUserLabels(scope);
-  const orgWithMembers = useOrgWithMembers(usersOrganizationId);
-  const userLabels = useMemo(
-    () => buildUsageUserLabelMap(orgWithMembers.data?.members),
-    [orgWithMembers.data]
-  );
+  const showTopUsers = scopeIncludesUserDimension(scope);
   const projectLabelTemplates = useMemo<ProjectLabelTemplates>(
     () => ({
       unattributed: t('usage.projectLabels.unattributed'),
@@ -196,14 +189,13 @@ export function UsageContent({
     () =>
       (users ?? []).map(row => ({
         key: row.key,
-        label: userLabels.get(row.key) ?? row.key,
+        label: row.label || row.key,
         value: row.value,
         percentage: row.percentage,
       })),
-    [users, userLabels]
+    [users]
   );
   const projectsLoading = projects === undefined && usage.projectBreakdownError === null;
-  const showTopUsers = usersOrganizationId !== null;
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
@@ -463,7 +455,7 @@ export function UsageContent({
                 onRetry={() => {
                   usage.refetchProjects();
                 }}
-                isRetrying={usage.isFetching}
+                isRetrying={usage.dashboardFetching}
                 emptyTitle={t('usage.topProjectsEmpty')}
                 emptyIcon={FolderOpen}
                 labelLines={2}

@@ -45,32 +45,17 @@ const usage = vi.hoisted(() => ({
   coverageStart: null as string | null,
   historyPartial: false,
   isFetching: false,
+  dashboardFetching: false,
   refetch: () => undefined,
   refetchProjects: () => undefined,
   refetchUsers: () => undefined,
   calls: [] as unknown[][],
 }));
 
-const orgMembers = vi.hoisted(() => ({
-  members: [] as {
-    id: string;
-    email?: string | null;
-    name?: string | null;
-    status?: string | null;
-  }[],
-  calls: [] as (string | null)[],
-}));
-
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
   useUsageAnalytics: (...args: unknown[]) => {
     usage.calls.push(args);
     return usage;
-  },
-}));
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  useOrgWithMembers: (organizationId: string | null) => {
-    orgMembers.calls.push(organizationId);
-    return { data: { members: orgMembers.members } };
   },
 }));
 // The tiles are the subject, so money renders as a fixed shape and the compact
@@ -152,12 +137,12 @@ afterEach(() => {
   usage.users = [];
   usage.usersLoading = false;
   usage.usersFetching = false;
+  usage.isFetching = false;
+  usage.dashboardFetching = false;
   usage.projectBreakdownError = null;
   usage.userBreakdownError = null;
   usage.refetchProjects = () => undefined;
   usage.refetchUsers = () => undefined;
-  orgMembers.members = [];
-  orgMembers.calls = [];
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -569,28 +554,12 @@ describe('UsageContent project and user breakdowns', () => {
     }
   );
 
-  it('resolves org-wide user IDs to member labels and falls back to the raw ID', async () => {
+  it('uses server-resolved org-wide user labels and falls back to the raw ID', async () => {
+    const labeledMember = '00000000-0000-4000-8000-000000000003';
+    const unlabeledMember = '00000000-0000-4000-8000-000000000004';
     usage.users = [
-      {
-        key: '00000000-0000-4000-8000-000000000003',
-        label: 'server label',
-        value: 5,
-        percentage: 50,
-      },
-      {
-        key: '00000000-0000-4000-8000-000000000004',
-        label: 'server label',
-        value: 5,
-        percentage: 50,
-      },
-    ];
-    orgMembers.members = [
-      {
-        id: '00000000-0000-4000-8000-000000000003',
-        email: 'ada@example.com',
-        name: 'Ada Lovelace',
-        status: 'active',
-      },
+      { key: labeledMember, label: 'ada@example.com', value: 5, percentage: 50 },
+      { key: unlabeledMember, label: '', value: 5, percentage: 50 },
     ];
     const { renderer, unmount } = await renderWithProviders(
       createElement(UsageContent, { scope: ORG_WIDE_SCOPE })
@@ -599,10 +568,33 @@ describe('UsageContent project and user breakdowns', () => {
     const users = breakdownList(renderer, i18n.t('usage.topUsers'));
     expect((users.props.entries as { label: string }[]).map(entry => entry.label)).toEqual([
       'ada@example.com',
-      '00000000-0000-4000-8000-000000000004',
+      unlabeledMember,
     ]);
-    expect(orgMembers.calls.at(-1)).toBe('org-1');
     unmount();
+  });
+
+  it('gates the Top Projects retry spinner on dashboard fetching only', async () => {
+    usage.projects = undefined;
+    usage.projectBreakdownError = FIXTURE_ERROR;
+    usage.isFetching = true;
+    usage.dashboardFetching = false;
+
+    const unrelatedFetch = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    expect(
+      breakdownList(unrelatedFetch.renderer, i18n.t('usage.topProjects')).props.isRetrying
+    ).toBe(false);
+    unrelatedFetch.unmount();
+
+    usage.dashboardFetching = true;
+    const dashboardFetch = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    expect(
+      breakdownList(dashboardFetch.renderer, i18n.t('usage.topProjects')).props.isRetrying
+    ).toBe(true);
+    dashboardFetch.unmount();
   });
 
   it('renders independent Top Projects states without hiding Top Models and Top Features', async () => {

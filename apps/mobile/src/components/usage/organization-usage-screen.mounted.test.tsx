@@ -195,7 +195,11 @@ describe('organization usage route deep-linked organization', () => {
 });
 
 describe('usage routes foreground refresh', () => {
-  const KEYS = [[['usageAnalytics', 'getDashboard']], [['computeBilling', 'charges']]];
+  const KEYS = [
+    [['usageAnalytics', 'getDashboard']],
+    [['usageAnalytics', 'getBreakdown']],
+    [['computeBilling', 'charges']],
+  ];
 
   it('refreshes compute charges in the personal usage route', async () => {
     const ui = await renderWithProviders(createElement(UsageRoute));

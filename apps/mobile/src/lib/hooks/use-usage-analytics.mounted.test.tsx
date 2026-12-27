@@ -60,6 +60,7 @@ const state = vi.hoisted(() => {
     breakdownRows: [] as BreakdownRow[],
     projectBreakdownRows: [] as BreakdownRow[],
     usersFailure: undefined as Error | undefined,
+    usersGate: undefined as Promise<void> | undefined,
   };
 });
 
@@ -164,13 +165,16 @@ vi.mock('@/lib/trpc', () => {
             }
             return {
               queryKey: ['usageAnalytics', 'getBreakdown', input],
-              queryFn: () => {
+              queryFn: async () => {
                 state.requests[name] += 1;
                 state.inputs[name].push(input);
-                if (name === 'users' && state.usersFailure !== undefined) {
-                  return Promise.reject(state.usersFailure);
+                if (name === 'users' && state.usersGate !== undefined) {
+                  await state.usersGate;
                 }
-                return Promise.resolve({ breakdown: state.breakdownRows });
+                if (name === 'users' && state.usersFailure !== undefined) {
+                  throw state.usersFailure;
+                }
+                return { breakdown: state.breakdownRows };
               },
             };
           },
@@ -193,6 +197,7 @@ type ProbeState = {
   users: unknown;
   usersLoading: boolean;
   usersFetching: boolean;
+  dashboardFetching: boolean;
   isFetching: boolean;
   days: string[] | undefined;
   historyPartial: boolean;
@@ -267,6 +272,7 @@ function Probe({
     users: usage.users,
     usersLoading: usage.usersLoading,
     usersFetching: usage.usersFetching,
+    dashboardFetching: usage.dashboardFetching,
     isFetching: usage.isFetching,
     days: usage.points?.map(point => point.datetime),
     historyPartial: usage.historyPartial,
@@ -335,6 +341,7 @@ beforeEach(() => {
   state.breakdownRows = [];
   state.projectBreakdownRows = [];
   state.usersFailure = undefined;
+  state.usersGate = undefined;
 });
 
 afterEach(() => {
@@ -817,6 +824,28 @@ describe('useUsageAnalytics project and org-wide user breakdowns', () => {
     probeScope.current = { kind: 'all-organizations', organizationIds: ['org-1', 'org-2'] };
     await mountProbe();
     expect(state.requests.users).toBe(1);
+  });
+
+  it('reports dashboard fetching independently of the org-wide user query', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    let releaseUsers: () => void = () => undefined;
+    state.usersGate = new Promise<void>(resolve => {
+      releaseUsers = resolve;
+    });
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.usersFetching).toBe(true);
+    expect(holder.current?.dashboardFetching).toBe(false);
+    expect(holder.current?.isFetching).toBe(true);
+
+    act(() => {
+      releaseUsers();
+    });
+    await settle();
+
+    expect(holder.current?.usersFetching).toBe(false);
+    expect(holder.current?.dashboardFetching).toBe(false);
+    expect(holder.current?.isFetching).toBe(false);
   });
 
   it('reports user breakdown failures and refetches each section independently', async () => {

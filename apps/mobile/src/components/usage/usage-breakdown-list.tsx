@@ -10,6 +10,7 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
+import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { formatPercent } from '@/lib/format';
 
 import { selectUsageErrorView } from './usage-error-view';
@@ -62,6 +63,7 @@ export function UsageBreakdownList({
   labelLines,
 }: Readonly<UsageBreakdownListProps>) {
   const { i18n } = useTranslation();
+  const stacked = useIsLargeFontScale();
   const errorView = error === undefined || error === null ? null : selectUsageErrorView(error);
 
   let body: ReactNode = null;
@@ -79,7 +81,7 @@ export function UsageBreakdownList({
     body = (
       <RowGroup>
         {SKELETON_ROWS.map(row => (
-          <RowSkeleton key={row} rowFrame trailingValue />
+          <RowSkeleton key={row} rowFrame trailingValue stack={stacked} />
         ))}
       </RowGroup>
     );

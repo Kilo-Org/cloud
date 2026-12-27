@@ -7,6 +7,7 @@ export default function UsageRoute() {
   // it opened with.
   useRouteForegroundRefresh([
     [['usageAnalytics', 'getDashboard']],
+    [['usageAnalytics', 'getBreakdown']],
     [['computeBilling', 'charges']],
   ]);
   return <PersonalUsageScreen />;

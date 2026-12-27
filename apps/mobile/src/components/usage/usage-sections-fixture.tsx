@@ -9,7 +9,6 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 import { projectDisplayLabels } from './project-labels';
 import { UsageBreakdownList } from './usage-breakdown-list';
-import { buildUsageUserLabelMap } from './usage-filters';
 
 const STATES = ['happy', 'loading', 'empty', 'error'] as const;
 type FixtureState = (typeof STATES)[number];
@@ -39,14 +38,9 @@ const PROJECT_ROWS: readonly BreakdownRow[] = [
 ];
 
 const USER_ROWS: readonly BreakdownRow[] = [
-  { key: MEMBER_WITH_EMAIL, label: '', value: 5_400_000, percentage: 55 },
-  { key: MEMBER_WITH_NAME, label: '', value: 2_800_000, percentage: 28 },
-  { key: UNRESOLVED_MEMBER, label: '', value: 1_700_000, percentage: 17 },
-];
-
-const ORG_MEMBERS = [
-  { id: MEMBER_WITH_EMAIL, email: 'ada@example.com', name: 'Ada Lovelace', status: 'active' },
-  { id: MEMBER_WITH_NAME, email: null, name: 'Grace Hopper', status: 'active' },
+  { key: MEMBER_WITH_EMAIL, label: 'ada@example.com', value: 5_400_000, percentage: 55 },
+  { key: MEMBER_WITH_NAME, label: 'Grace Hopper', value: 2_800_000, percentage: 28 },
+  { key: UNRESOLVED_MEMBER, label: UNRESOLVED_MEMBER, value: 1_700_000, percentage: 17 },
 ];
 
 function normalizeState(state: string | undefined): FixtureState {
@@ -70,7 +64,6 @@ export function UsageSectionsFixture({ state }: Readonly<{ state?: string }>) {
     PROJECT_ROWS.map(row => row.key),
     templates
   );
-  const userLabels = buildUsageUserLabelMap(ORG_MEMBERS);
   const isLoading = active === 'loading';
   const error = active === 'error' ? FIXTURE_ERROR : null;
   const projectEntries =
@@ -86,7 +79,7 @@ export function UsageSectionsFixture({ state }: Readonly<{ state?: string }>) {
     active === 'happy'
       ? USER_ROWS.map(row => ({
           key: row.key,
-          label: userLabels.get(row.key) ?? row.key,
+          label: row.label || row.key,
           value: row.value,
           percentage: row.percentage,
         }))

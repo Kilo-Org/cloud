@@ -1,10 +1,12 @@
 import { createElement } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { UsageBreakdownList } from './usage-breakdown-list';
+
+const fontScale = vi.hoisted(() => ({ large: false }));
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
@@ -17,6 +19,9 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({ Rows3: 'Rows3' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/lib/font-scale/system-font-scale-context', () => ({
+  useIsLargeFontScale: () => fontScale.large,
+}));
 vi.mock('@/lib/format', () => ({ formatPercent: (value: number) => `${value}%` }));
 vi.mock('./usage-format', () => ({
   formatUsageCost: (value: number) => `$${value}`,
@@ -27,6 +32,10 @@ const ENTRIES = [
   { key: 'handbook', label: 'handbook', value: 5_000_000, percentage: 50 },
   { key: 'docs', label: 'docs', value: 5_000_000, percentage: 50 },
 ];
+
+afterEach(() => {
+  fontScale.large = false;
+});
 
 describe('UsageBreakdownList states', () => {
   it('renders the ranked rows when populated', async () => {
@@ -62,8 +71,26 @@ describe('UsageBreakdownList states', () => {
     const skeletons = renderer.root.findAllByType('RowSkeleton');
     expect(skeletons).toHaveLength(3);
     expect(skeletons.every(skeleton => skeleton.props.trailingValue === true)).toBe(true);
+    expect(skeletons.every(skeleton => skeleton.props.stack === false)).toBe(true);
     expect(renderer.root.findAllByType('KvRow')).toHaveLength(0);
     expect(renderer.root.findAllByType('EmptyState')).toHaveLength(0);
+    unmount();
+  });
+
+  it('stacks skeleton rows at a large font scale', async () => {
+    fontScale.large = true;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageBreakdownList, {
+        title: 'Top projects',
+        entries: [],
+        isLoading: true,
+      })
+    );
+
+    const skeletons = renderer.root.findAllByType('RowSkeleton');
+    expect(skeletons).toHaveLength(3);
+    expect(skeletons.every(skeleton => skeleton.props.stack === true)).toBe(true);
+    expect(skeletons.every(skeleton => skeleton.props.trailingValue === true)).toBe(true);
     unmount();
   });
 

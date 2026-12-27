@@ -144,6 +144,14 @@ describe('RowSkeleton', () => {
     expect(classes).not.toContain('flex-row');
   });
 
+  it('reserves the trailing value and share columns inside the stacked top line', () => {
+    const bars = skeletons(renderSkeleton({ stack: true, trailingValue: true }));
+
+    expect(bars).toHaveLength(3);
+    expect(classesOf(first(bars[0]))).toEqual(expect.arrayContaining(['h-4', 'w-16', 'shrink-0']));
+    expect(classesOf(first(bars[1]))).toEqual(expect.arrayContaining(['h-3', 'w-10', 'shrink-0']));
+  });
+
   it('holds the loaded line heights, so the hand-off never shifts the row', () => {
     const [title, subtitle] = skeletons(renderSkeleton({ lines: 2 }));
 

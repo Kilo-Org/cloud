@@ -13,6 +13,7 @@ export default function OrganizationUsageRoute() {
   // Usage keeps accruing off-screen, so a returning screen asks again.
   useRouteForegroundRefresh([
     [['usageAnalytics', 'getDashboard']],
+    [['usageAnalytics', 'getBreakdown']],
     [['computeBilling', 'charges']],
   ]);
   if (stale) {

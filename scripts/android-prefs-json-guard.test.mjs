@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { trackedSources, violations } from './android-prefs-json-guard.mjs';
+
+const HOME_WIDGET_STORE =
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt';
+const SESSION_NOTIFICATIONS =
+  'apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/SessionNotifications.kt';
+
+test('reports unguarded SharedPreferences JSON parses through locals, lambdas, and references', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun direct(prefs: SharedPreferences) {',
+    '  val raw = prefs.getString("raw", null)',
+    '  val parsed = JSONObject(raw)',
+    '  val chained = prefs.getString("c", null)?.let { JSONObject(it) }',
+    '  val explicit = prefs.getString("e", null)?.let { value -> JSONObject(value) }',
+    '  val ref = prefs.getString("r", null)?.let(::JSONObject)',
+    '  val arrRef = prefs.getString("j", null)?.let(::JSONArray)',
+    '  val array = JSONArray(prefs.getString("a", "[]")!!)',
+    '  val all = prefs.all',
+    '  for (value in all.values) {',
+    '    if (value is String) JSONObject(value)',
+    '  }',
+    '  val live = "x ${JSONObject(prefs.getString("tpl", null)!!)}"',
+    '}',
+    'fun expression(prefs: SharedPreferences): JSONObject? = prefs.getString("x", null)?.let { JSONObject(it) }',
+    'fun helper(context: Context) {',
+    '  val store = context.getSharedPreferences("p", Context.MODE_PRIVATE)',
+    '  val old = store.getString("old", null) ?: return',
+    '  val converted = helperConvert(old)',
+    '  JSONObject(converted.plaintext)',
+    '}',
+    'fun helperConvert(input: String): Wrapped = Wrapped(input)',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/fixture.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:4',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:5',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:6',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:7',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:8',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:9',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:12',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:14',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:16',
+    'Unwaived unguarded-prefs-json scripts/fixture.kt:21',
+  ]);
+});
+
+test('rejects try/finally, narrow catches, catch bodies, and chained runCatching callbacks', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'import org.json.JSONException',
+    'fun guards(prefs: SharedPreferences) {',
+    '  try {',
+    '    JSONObject(prefs.getString("a", null)!!)',
+    '  } finally { println("done") }',
+    '  try {',
+    '    JSONObject(prefs.getString("b", null)!!)',
+    '  } catch (e: RuntimeException) { }',
+    '  try {',
+    '    JSONObject(prefs.getString("c", null)!!)',
+    '  } catch (e: IOException) { }',
+    '  val chained = runCatching { prefs.getString("h", null)!! }.getOrElse { JSONObject(it) }',
+    '  val chained2 = runCatching { prefs.getString("i", null)!! }.onFailure { JSONObject(it) }',
+    '  try {',
+    '    println("x")',
+    '  } catch (e: Exception) {',
+    '    JSONObject(prefs.getString("j", null)!!)',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/excluded.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/excluded.kt:5',
+    'Unwaived unguarded-prefs-json scripts/excluded.kt:8',
+    'Unwaived unguarded-prefs-json scripts/excluded.kt:11',
+    'Unwaived unguarded-prefs-json scripts/excluded.kt:13',
+    'Unwaived unguarded-prefs-json scripts/excluded.kt:14',
+    'Unwaived unguarded-prefs-json scripts/excluded.kt:18',
+  ]);
+});
+
+test('allows parses covered by JSONException-covering catches or runCatching', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'import org.json.JSONException',
+    'fun guarded(prefs: SharedPreferences) {',
+    '  try { JSONObject(prefs.getString("a", null)!!) } catch (e: JSONException) { }',
+    '  try { JSONObject(prefs.getString("b", null)!!) } catch (e: Exception) { }',
+    '  try { JSONObject(prefs.getString("c", null)!!) } catch (e: Throwable) { }',
+    '  val ok = runCatching { JSONObject(prefs.getString("d", null)!!) }',
+    '  val ok2 = try { JSONObject(prefs.getString("e", null)!!) } catch (e: JSONException) { null }',
+    '  val ok3 = prefs.getString("f", null)?.let {',
+    '    try { JSONObject(it) } catch (e: JSONException) { null }',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/guarded.kt', source]], []), []);
+});
+
+test('ignores empty constructors, collection conversions, one-arg getString, comments, and literals', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'import org.json.JSONArray',
+    'import org.json.JSONObject',
+    'fun safe(prefs: SharedPreferences, cursor: Cursor, responseBody: String, cardJson: String) {',
+    '  val empty = JSONObject()',
+    '  val emptyArray = JSONArray()',
+    '  val keys = prefs.all.keys',
+    '  val encoded = JSONArray(keys.toList())',
+    '  val parsed = JSONObject(responseBody)',
+    '  val card = JSONObject(cardJson)',
+    '  val value = JSONObject(responseBody).getString("name")',
+    '  val cursorValue = parsedFromCursor.getString(0)',
+    '  val allKeys = prefs.all.keys.all { it.isNotEmpty() }',
+    '  val text = "JSONObject(prefs.getString(\\"x\\", null)!!)"',
+    '  val raw = """',
+    '    JSONObject(prefs.getString("y", null)!!)',
+    '  """',
+    '  // JSONObject(prefs.getString("z", null)!!)',
+    '  /* JSONArray(prefs.getString("w", null)!!) */',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/safe.kt', source]], []), []);
+  assert.deepEqual(
+    violations(
+      [
+        [
+          'scripts/other.kt',
+          'fun other(thing: Thing) {\n  JSONObject(thing.getString("x", null))\n}\n',
+        ],
+      ],
+      []
+    ),
+    []
+  );
+});
+
+test('a waiver covers one occurrence and stale waivers are reported', () => {
+  const duplicate = [
+    'import android.content.SharedPreferences',
+    'fun twice(prefs: SharedPreferences) {',
+    '  JSONObject(prefs.getString("a", null)!!)',
+    '  JSONObject(prefs.getString("b", null)!!)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/waived.kt', duplicate]], ['unguarded-prefs-json scripts/waived.kt:3']),
+    ['Unwaived unguarded-prefs-json scripts/waived.kt:4']
+  );
+  assert.deepEqual(
+    violations([['scripts/waived.kt', duplicate]], ['unguarded-prefs-json scripts/waived.kt:4']),
+    ['Unwaived unguarded-prefs-json scripts/waived.kt:3']
+  );
+  assert.deepEqual(
+    violations(
+      [
+        [
+          'scripts/new.kt',
+          'import android.content.SharedPreferences\nfun once(prefs: SharedPreferences) {\n  JSONObject(prefs.getString("a", null)!!)\n}\n',
+        ],
+      ],
+      ['unguarded-prefs-json scripts/old.kt:7']
+    ),
+    [
+      'Unwaived unguarded-prefs-json scripts/new.kt:3',
+      'Remove stale waiver: unguarded-prefs-json scripts/old.kt:7',
+    ]
+  );
+});
+
+test('tracked Android Kotlin modules match the exact baseline inventory', () => {
+  const files = [...trackedSources()];
+  const paths = files.map(([path]) => path);
+  assert.ok(paths.includes(HOME_WIDGET_STORE), 'trackedSources must include HomeWidgetStore.kt');
+  assert.ok(
+    paths.includes(SESSION_NOTIFICATIONS),
+    'trackedSources must include SessionNotifications.kt'
+  );
+  assert.deepEqual(violations(files), []);
+});

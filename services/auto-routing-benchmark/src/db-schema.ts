@@ -26,6 +26,7 @@ import type {
   PolicySettingComputedMap,
   PolicySettingOverrides,
 } from '@kilocode/auto-routing-contracts';
+import { PARKED_REQUESTED_AT } from './parked-requested-at.js';
 import { readyProfileSql } from './profile-readiness';
 import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 
@@ -487,12 +488,7 @@ export const benchmarkCutover = sqliteTable('benchmark_cutover', {
   cutover_at: text('cutover_at').notNull(),
 });
 
-/**
- * `requested_at` of work that is parked: earlier than any cutover, so the drain's
- * `requested_at >= cutover` filter never picks it up. An explicit admin requeue or a new
- * membership commit re-stamps it.
- */
-export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
+export { PARKED_REQUESTED_AT };
 
 /**
  * SQL predicate for a live platform-requested registry row under `alias`: not parked by

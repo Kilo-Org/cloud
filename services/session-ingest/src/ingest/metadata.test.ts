@@ -1163,6 +1163,65 @@ describe('applyMetadataChanges', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it('refuses reassigning an organization session to another organization even for a member of both', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const warnSpy = vi.mocked(console.warn);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_other']]));
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Refusing to reassign organization_id for an existing organization session',
+      expect.objectContaining({
+        kiloUserId: 'usr_1',
+        sessionId: 'ses_1',
+        organizationId: 'org_other',
+      })
+    );
+  });
+
+  it('keeps other metadata updates while refusing a different organization id', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+      initialStatus: 'idle',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['orgId', 'org_other'],
+        ['title', 'Kept title'],
+        ['gitUrl', 'https://github.com/acme/repo.git'],
+        ['status', 'busy'],
+      ])
+    );
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.updateSets).toHaveLength(1);
+    const written = db.updateSets[0] as Record<string, unknown>;
+    expect(written).not.toHaveProperty('organization_id');
+    expect(written).not.toHaveProperty('briefing_excerpt');
+    expect(written).not.toHaveProperty('briefing_excerpt_scope_changed_at');
+    expect(written.title).toBe('Kept title');
+    expect(written.git_url).toBe('https://github.com/acme/repo');
+    expect(written.status).toBe('busy');
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+  });
+
   it.each([
     { parentCloudAgentScopeId: 'workspace_root' },
     { parentWorktreeId: 'worktree_11111111-1111-4111-8111-111111111111' },

@@ -526,6 +526,17 @@ export async function applyMetadataChanges(
           sessionId,
         });
         delete updates.organization_id;
+      } else if (
+        organizationId !== null &&
+        currentMetadata.organization_id !== null &&
+        organizationId !== currentMetadata.organization_id
+      ) {
+        console.warn('Refusing to reassign organization_id for an existing organization session', {
+          kiloUserId,
+          sessionId,
+          organizationId,
+        });
+        delete updates.organization_id;
       } else if (organizationId !== null) {
         const authorized =
           organizationId === verifiedOrganizationId ||

@@ -1,4 +1,7 @@
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentWorktreeIdSchema,
+  fullCommitShaSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   MAX_WORKTREE_CHANGES_FILES,
   worktreeChangesCapturedAtSchema,
@@ -179,7 +182,7 @@ export const getHostedWorkspaceChangeFileOutput = z
     'Only a stale or delisted result names the current revision'
   );
 
-const pullRequestHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+const pullRequestHeadShaSchema = fullCommitShaSchema;
 
 export const getHostedWorkspacePullRequestInput = z.object(workspaceScopedInputFields).strict();
 

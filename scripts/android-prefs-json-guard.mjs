@@ -144,6 +144,7 @@ function receiverExpressionStart(code, dotIndex) {
 
 function genericAngleClose(code, openIndex) {
   let depth = 0;
+  let paren = 0;
   const limit = Math.min(code.length, openIndex + 256);
   for (let index = openIndex; index < limit; index++) {
     const char = code[index];
@@ -151,7 +152,16 @@ function genericAngleClose(code, openIndex) {
       depth++;
     } else if (char === '>' && code[index - 1] !== '-') {
       depth--;
-      if (depth === 0) return index;
+      if (depth === 0) return paren === 0 ? index : -1;
+    } else if (char === '(') {
+      paren++;
+    } else if (char === ')') {
+      if (paren === 0) return -1;
+      paren--;
+    } else if (char === '-' && code[index + 1] === '>') {
+      index++;
+    } else if (char === ':' && paren > 0) {
+      continue;
     } else if (!/[A-Za-z0-9_$.,\s?*<>\[\]]/.test(char)) {
       return -1;
     }
@@ -201,7 +211,8 @@ function findExpressionBodyEnd(code, start, stopAtDeclarationBoundary = false) {
       seenToken &&
       paren === 0 &&
       bracket === 0 &&
-      brace === 0
+      brace === 0 &&
+      angle === 0
     ) {
       const before = code.slice(start, index).trimEnd();
       const beforeChar = before[before.length - 1] ?? '';

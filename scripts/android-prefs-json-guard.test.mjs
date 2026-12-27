@@ -552,6 +552,35 @@ test('keeps generic type argument commas inside declaration and braceless loop s
   ]);
 });
 
+test('keeps function-type generic arguments inside declaration slices', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse() {',
+    '  val raw = convert<String, (Int) -> Int>(getString("k", null))',
+    '  JSONObject(raw)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/generic-function-type.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/generic-function-type.kt:4',
+  ]);
+});
+
+test('keeps multiline generic arguments inside declaration slices', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse() {',
+    '  val raw = convert<',
+    '    String,',
+    '    Int',
+    '  >(getString("k", null))',
+    '  JSONObject(raw)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/generic-multiline.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/generic-multiline.kt:7',
+  ]);
+});
+
 test('does not treat comparison operators as generic type arguments', () => {
   const source = [
     'import android.content.SharedPreferences',

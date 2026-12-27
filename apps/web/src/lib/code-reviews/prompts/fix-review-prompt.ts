@@ -1,3 +1,4 @@
+import { FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN } from '@kilocode/session-ingest-contracts';
 import type { FixReviewComment } from '@/lib/code-reviews/fix-review/select-comments';
 import { neutralizeMarkerLines } from './prompt-utils';
 
@@ -45,8 +46,6 @@ function renderReviewComment(
   ].join('\n');
 }
 
-const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
-
 export function buildFixReviewPrompt(input: {
   prUrl: string;
   repositoryFullName: string;
@@ -64,7 +63,7 @@ export function buildFixReviewPrompt(input: {
   const prUrl = singleLine(input.prUrl);
   const repositoryFullName = singleLine(input.repositoryFullName);
   const headRef = singleLine(input.headRef);
-  if (!FULL_COMMIT_SHA_PATTERN.test(headSha)) {
+  if (!FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN.test(headSha)) {
     throw new Error('headSha must be a full 40- or 64-character hex commit SHA');
   }
   const pinnedHeadSha = headSha.toLowerCase();

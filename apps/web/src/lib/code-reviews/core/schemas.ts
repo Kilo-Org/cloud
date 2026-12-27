@@ -1,3 +1,4 @@
+import { FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 import {
   CODE_REVIEW_PLATFORMS,
@@ -18,7 +19,7 @@ export const HttpUrlSchema = z
 
 export const CommitShaSchema = z
   .string()
-  .regex(/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/, { message: 'Invalid commit SHA' });
+  .regex(FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN, { message: 'Invalid commit SHA' });
 
 export const CodeReviewStatusSchema = z.enum(CODE_REVIEW_STATUSES);
 

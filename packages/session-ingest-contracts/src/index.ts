@@ -15,6 +15,7 @@ export {
 } from './cloud-agent-ids';
 export * from './cloud-agent-live-state';
 export * from './git-branch';
+export * from './git-commit';
 export * from './part-text';
 export * from './tool-detail-marker';
 export * from './tool-part-detail';

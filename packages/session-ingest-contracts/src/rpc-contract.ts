@@ -12,6 +12,7 @@ import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
 import { MESSAGE_ID_PREFIX, storedMessageIdSchema } from './message-id';
 import { NATIVE_PART_ID_SUFFIX_PATTERN, NATIVE_PART_ID_TAIL_PATTERN } from './kilo2-conversation';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
+import { fullCommitShaCaseInsensitiveSchema, fullCommitShaSchema } from './git-commit';
 import { MAX_GIT_URL_LENGTH } from './session-fields';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
@@ -151,10 +152,7 @@ export const registerCloudAgentWorkspaceSchema = z
     gitUrl: z.string().min(1).max(MAX_GIT_URL_LENGTH).optional(),
     gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-      .optional(),
+    baseSha: fullCommitShaCaseInsensitiveSchema.optional(),
     parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   })
   .strict();
@@ -408,10 +406,7 @@ export const createSessionForCloudAgentSchema = z.object({
    */
   baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** The exact commit the working branch starts from, resolved by the web router. */
-  baseSha: z
-    .string()
-    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-    .optional(),
+  baseSha: fullCommitShaSchema.optional(),
   /** Must be an organization the acting user is a live member of. */
   organizationId: z.uuid().optional(),
   createdOnPlatform: z.string().min(1),

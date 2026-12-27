@@ -309,11 +309,11 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
               ]);
               return organizationId
                 ? trpcClient.organizations.cloudAgentNext.getBackgroundActivity.query(
-                    { cloudAgentSessionId: sessionId, organizationId },
+                    { cloudAgentSessionId: sessionId as `workspace_${string}`, organizationId },
                     { signal: deadline }
                   )
                 : trpcClient.cloudAgentNext.getBackgroundActivity.query(
-                    { cloudAgentSessionId: sessionId },
+                    { cloudAgentSessionId: sessionId as `workspace_${string}` },
                     { signal: deadline }
                   );
             },
@@ -330,11 +330,11 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
           ]);
           return organizationId
             ? trpcClient.organizations.cloudAgentNext.getAgentBoard.query(
-                { cloudAgentSessionId: sessionId, organizationId },
+                { cloudAgentSessionId: sessionId as `workspace_${string}`, organizationId },
                 { signal: deadline, context: { skipBatch: true } }
               )
             : trpcClient.cloudAgentNext.getAgentBoard.query(
-                { cloudAgentSessionId: sessionId },
+                { cloudAgentSessionId: sessionId as `workspace_${string}` },
                 { signal: deadline, context: { skipBatch: true } }
               );
         },

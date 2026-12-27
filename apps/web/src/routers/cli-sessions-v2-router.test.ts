@@ -387,6 +387,28 @@ describe('cli-sessions-v2-router', () => {
     testOrganization = org;
   });
 
+  describe('getByCloudAgentSessionId validation', () => {
+    it('accepts a 256-character stored cloud_agent_session_id', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(256),
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('rejects a 257-character cloud_agent_session_id at the input boundary', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(257),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+  });
+
   describe('getSessionMessages', () => {
     const sessionId = 'ses_snapshot_metadata_test_1234';
     let fetchSpy: jest.SpyInstance;

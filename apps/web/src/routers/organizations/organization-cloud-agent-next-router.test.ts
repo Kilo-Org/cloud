@@ -487,11 +487,11 @@ let createCaller: (
   getWakeup: (input: { organizationId: string; sessionId: string }) => Promise<unknown>;
   getBackgroundActivity: (input: {
     organizationId: string;
-    cloudAgentSessionId: string;
+    cloudAgentSessionId: `workspace_${string}`;
   }) => Promise<unknown>;
   getAgentBoard: (input: {
     organizationId: string;
-    cloudAgentSessionId: string;
+    cloudAgentSessionId: `workspace_${string}`;
   }) => Promise<unknown>;
   interruptSession: (input: { sessionId: string; organizationId: string }) => Promise<unknown>;
   getSessionMessagesPage: (
@@ -1044,7 +1044,8 @@ describe('organizationCloudAgentNextRouter.listWorkspaceArtifacts', () => {
 
 describe('organizationCloudAgentNextRouter board and activity session read failures', () => {
   const user = { id: 'oauth/org-read-owner', is_admin: false } as User;
-  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const cloudAgentSessionId: `workspace_${string}` =
+    'workspace_00000000-0000-4000-8000-000000000001';
   const input = { organizationId: ORGANIZATION_ID, cloudAgentSessionId };
   const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
 
@@ -1075,6 +1076,23 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
     mockGetBackgroundActivity.mockReset();
     mockGetAgentBoard.mockReset();
   });
+
+  it.each([
+    ['getAgentBoard', () => mockGetAgentBoard],
+    ['getBackgroundActivity', () => mockGetBackgroundActivity],
+  ] as const)(
+    '%s rejects a malformed non-UUID workspace session id',
+    async (procedure, readMock) => {
+      await expect(
+        createCaller({ user })[procedure]({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId: 'workspace_not-a-uuid',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+      expect(readMock()).not.toHaveBeenCalled();
+    }
+  );
 
   describe.each([
     ['getAgentBoard', () => mockGetAgentBoard],

@@ -399,8 +399,10 @@ let createCaller: (
   interruptSession: (input: { sessionId: string }) => Promise<unknown>;
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getWakeup: (input: { sessionId: string }) => Promise<unknown>;
-  getBackgroundActivity: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
-  getAgentBoard: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
+  getBackgroundActivity: (input: {
+    cloudAgentSessionId: `workspace_${string}`;
+  }) => Promise<unknown>;
+  getAgentBoard: (input: { cloudAgentSessionId: `workspace_${string}` }) => Promise<unknown>;
   getSessionMessagesPage: CloudAgentNextClient['getSessionMessagesPage'];
   listWorkspaceArtifacts: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getWorkspaceArtifactDownloadUrl: (input: {
@@ -1130,7 +1132,7 @@ describe('cloudAgentNextRouter session read failures', () => {
   ] as const)('%s session read failures', (procedure, readMock) => {
     const unavailableMessage = 'Session state is temporarily unavailable. Try again.';
 
-    function read(input: { cloudAgentSessionId: string }): Promise<unknown> {
+    function read(input: { cloudAgentSessionId: `workspace_${string}` }): Promise<unknown> {
       return createCaller({ user })[procedure](input);
     }
 
@@ -2294,6 +2296,19 @@ describe('cloudAgentNextRouter personal read control token', () => {
   );
 
   const caller = () => createCaller({ user, headersList: new Headers() });
+
+  it.each([
+    ['getBackgroundActivity', () => caller().getBackgroundActivity],
+    ['getAgentBoard', () => caller().getAgentBoard],
+  ] as const)('%s rejects a malformed non-UUID workspace session id', async (_name, procedure) => {
+    await expect(
+      procedure()({ cloudAgentSessionId: 'workspace_not-a-uuid' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+    expect(mockGetBackgroundActivity).not.toHaveBeenCalled();
+    expect(mockGetAgentBoard).not.toHaveBeenCalled();
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['refreshWorktreeChanges', () => caller().refreshWorktreeChanges({ cloudAgentSessionId })],

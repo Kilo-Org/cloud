@@ -913,7 +913,10 @@ describe('createUtsAuthGate', () => {
       resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
       routes: { read: { scopes: [READ], tenant: 'personal' } },
       scopeRegistry: fixtureScopeRegistry({
-        [READ]: { allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS] },
+        [READ]: {
+          allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS],
+          thirdPartySafe: true,
+        },
       }),
     });
     const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
@@ -935,6 +938,40 @@ describe('createUtsAuthGate', () => {
     });
     expect(
       await gate.decide({ authorization: `Bearer ${spoofedJwt}` }, 'read', env, () => {})
+    ).toMatchObject({ kind: 'refused', status: 403, reason: 'client_not_allowed' });
+
+    const malformedJwt = await fixture.mint({
+      sub: 'user-1',
+      aud: AUDIENCE,
+      scope: READ,
+      client_id: 'https://not-a-canonical-cimd-url',
+    });
+    expect(
+      await gate.decide({ authorization: `Bearer ${malformedJwt}` }, 'read', env, () => {})
+    ).toMatchObject({ kind: 'refused', status: 403, reason: 'client_not_allowed' });
+  });
+
+  it('refuses HTTPS CIMD clients when the scope entry is not thirdPartySafe', async () => {
+    const fixture = await createUtsFixture();
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: {
+          allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS],
+          thirdPartySafe: false,
+        },
+      }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+    const cimdJwt = await fixture.mint({
+      sub: 'user-1',
+      aud: AUDIENCE,
+      scope: READ,
+      client_id: 'https://partner.example/oauth/client.json',
+    });
+    expect(
+      await gate.decide({ authorization: `Bearer ${cimdJwt}` }, 'read', env, () => {})
     ).toMatchObject({ kind: 'refused', status: 403, reason: 'client_not_allowed' });
   });
 

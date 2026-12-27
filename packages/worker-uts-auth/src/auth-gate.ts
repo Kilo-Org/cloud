@@ -7,6 +7,7 @@ import {
   UtsScopeSchema,
   WorkflowGrantResponseSchema,
   audienceOfScope,
+  isClientIdMetadataDocumentUrl,
   isInteractiveUserUtsGrant,
   utsScopeEntry,
   utsVerifierScopeRegistry,
@@ -572,10 +573,11 @@ export function createUtsAuthGate<
         }
         const clientAllowed =
           entry !== null &&
-          caller.clientId !== THIRD_PARTY_CLIENTS &&
-          entry.allowedClients.includes(
-            caller.clientId.startsWith('https://') ? THIRD_PARTY_CLIENTS : caller.clientId
-          );
+          ((caller.clientId !== THIRD_PARTY_CLIENTS &&
+            entry.allowedClients.includes(caller.clientId)) ||
+            (entry.thirdPartySafe &&
+              entry.allowedClients.includes(THIRD_PARTY_CLIENTS) &&
+              isClientIdMetadataDocumentUrl(caller.clientId)));
         if (!clientAllowed) {
           return challenged('client_not_allowed', metadataUrl, candidate);
         }

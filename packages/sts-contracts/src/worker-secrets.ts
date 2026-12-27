@@ -148,6 +148,16 @@ export const WORKER_SECRET_CONTRACTS = {
     localOnlySecrets: [],
     localOnlyReaderNames: [],
   },
+  'latency-ingest': {
+    baseSecrets: ['NEXTAUTH_SECRET'],
+    productionSecrets: [],
+    aliases: {},
+    bindings: {
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: [],
+  },
   'user-data-export': {
     baseSecrets: ['NEXTAUTH_SECRET', 'USER_DATA_EXPORT_DISPATCH_SECRET', 'CLIENT_GEO_HASH_KEY'],
     productionSecrets: [],

@@ -1,6 +1,7 @@
 import {
   brokerProofFromEnv,
   workerSecretsFor,
+  WORKER_SECRET_CONTRACTS,
   type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -9,15 +10,14 @@ import { LATENCY_INGEST_SERVICE_NAME } from '@kilocode/worker-uts-auth';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared` and services/sts/policy/
- * latency-ingest.yaml grants it. The `local` profile deploys no STS binding: it reads a plain
- * string from `.dev.vars`.
+ * environment suffix). Derived from the shared Worker secret contract so this reader, its
+ * policy and the STS parity tests cannot drift apart. The `local` profile deploys no STS
+ * binding: it reads a plain string from `.dev.vars`.
  */
-export const BINDINGS = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-} as const;
+export const BINDINGS = WORKER_SECRET_CONTRACTS[LATENCY_INGEST_SERVICE_NAME].bindings;
 
 export type LatencyIngestSecretName = keyof typeof BINDINGS;
+export type LatencyIngestBindingName = (typeof BINDINGS)[LatencyIngestSecretName];
 
 /** Bounded reasons a secret read fails local configuration checks. */
 export type LatencyIngestSecretConfigReason = 'not_configured' | 'binding_missing' | 'empty';
@@ -40,10 +40,8 @@ export class LatencyIngestSecretConfigError extends Error {
 export type LatencyIngestSecretsEnv = BrokerProofEnv & {
   /** `production` on the deployment; `development` on `env.local`. */
   WORKER_ENV?: string;
-  /** A plain string under the local profile (`env.local`), read from `.dev.vars`. */
-  NEXTAUTH_SECRET?: string;
   STS?: BundleBinding;
-};
+} & Partial<Record<LatencyIngestBindingName, string>>;
 
 /**
  * Runtime reads use the STS bundle. The local profile keeps its plain `.dev.vars` value; every
@@ -56,7 +54,8 @@ export async function readLatencyIngestSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (env.WORKER_ENV === 'development') {
-    const value = env.NEXTAUTH_SECRET;
+    const bindingName = BINDINGS[name];
+    const value = env[bindingName];
     if (typeof value !== 'string' || value.length === 0) {
       throw new LatencyIngestSecretConfigError(
         typeof value === 'string' ? 'empty' : 'not_configured',

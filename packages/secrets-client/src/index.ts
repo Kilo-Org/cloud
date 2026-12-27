@@ -27,5 +27,7 @@ export type {
   WorkerSecretReaderOptions,
   WorkerSecretsOptions,
 } from './worker';
+export { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
+export type { WorkerSecretContractWorkload } from '@kilocode/sts-contracts';
 export { createHttpSecrets } from './http';
 export type { Secrets, SecretsExecutionContext, SecretsValues } from './types';

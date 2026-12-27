@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
+import type * as ModelAccess from '@kilocode/app-shared/organizations/model-access';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AUTO_MODEL_ALLOWLIST,
   estimateShadowMetrics,
@@ -124,6 +126,10 @@ describe('shadowOutcomesQuery', () => {
 
 describe('productionAggregateQuery', () => {
   it('shares the auto-model allowlist joins and window predicates with shadow outcomes', () => {
+    expect(AUTO_MODEL_ALLOWLIST).toEqual([
+      KILO_AUTO_MODEL_TIERS.efficient.id,
+      KILO_AUTO_MODEL_TIERS.balanced.id,
+    ]);
     expect(AUTO_MODEL_ALLOWLIST).toEqual(['kilo-auto/efficient', 'kilo-auto/balanced']);
     const shadowSql = shadowOutcomesQuery(window, [group]);
     const aggregateSql = productionAggregateQuery(window);
@@ -178,4 +184,30 @@ it('reads an earlier production snapshot with shadow metrics unavailable', () =>
     prodCacheReadShare: null,
   });
   expect(metrics.shadow).toBeNull();
+});
+
+it('derives the allowlist and SQL predicates from the shared tier ids', async () => {
+  const modelAccessPath = '@kilocode/app-shared/organizations/model-access';
+  const actual = await vi.importActual<typeof ModelAccess>(modelAccessPath);
+  const tiers = {
+    ...actual.KILO_AUTO_MODEL_TIERS,
+    efficient: { ...actual.KILO_AUTO_MODEL_TIERS.efficient, id: 'fixture/efficient' },
+    balanced: { ...actual.KILO_AUTO_MODEL_TIERS.balanced, id: 'fixture/balanced' },
+    frontier: { ...actual.KILO_AUTO_MODEL_TIERS.frontier, id: 'fixture/frontier' },
+  };
+  vi.resetModules();
+  vi.doMock(modelAccessPath, () => ({ ...actual, KILO_AUTO_MODEL_TIERS: tiers }));
+  try {
+    const production = await import('./production');
+    expect(production.AUTO_MODEL_ALLOWLIST).toEqual(['fixture/efficient', 'fixture/balanced']);
+    expect(production.productionAggregateQuery(window)).toContain(
+      "am.auto_model IN ('fixture/efficient', 'fixture/balanced')"
+    );
+    expect(production.shadowOutcomesQuery(window, [group])).toContain(
+      "am.auto_model IN ('fixture/efficient', 'fixture/balanced')"
+    );
+  } finally {
+    vi.doUnmock(modelAccessPath);
+    vi.resetModules();
+  }
 });

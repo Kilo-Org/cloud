@@ -1,3 +1,4 @@
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import { z } from 'zod';
 import type { ProdMetrics, ShadowMetrics } from './schema';
 
@@ -73,7 +74,10 @@ export function estimateShadowMetrics(
   };
 }
 
-export const AUTO_MODEL_ALLOWLIST = ['kilo-auto/efficient', 'kilo-auto/balanced'] as const;
+export const AUTO_MODEL_ALLOWLIST = [
+  KILO_AUTO_MODEL_TIERS.efficient.id,
+  KILO_AUTO_MODEL_TIERS.balanced.id,
+] as const;
 
 export const AUTO_MODEL_JOIN_SQL = 'JOIN auto_model am ON am.auto_model_id = meta.auto_model_id';
 export const USAGE_JOIN_SQL = 'JOIN microdollar_usage usage ON usage.id = meta.id';

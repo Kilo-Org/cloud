@@ -344,6 +344,16 @@ describe('outstanding refund debt computation', () => {
     const singleUser = fakeTransaction([[userDebt]]);
     const singleUserDebts = await outstandingRefundDebts(singleUser.tx, userOwner);
 
+    const ownerDialect = new PgDialect();
+    const singleOrgScan = ownerDialect.sqlToQuery(singleOrg.calls[0]!.where as never);
+    expect(singleOrgScan.sql).toContain('"credit_transactions"."organization_id" = $');
+    expect(singleOrgScan.sql).not.toContain('"credit_transactions"."kilo_user_id" = $');
+    expect(singleOrgScan.params).toContain('ORG-ABC');
+    const singleUserScan = ownerDialect.sqlToQuery(singleUser.calls[0]!.where as never);
+    expect(singleUserScan.sql).toContain('"credit_transactions"."kilo_user_id" = $');
+    expect(singleUserScan.sql).toContain('"credit_transactions"."organization_id" is null');
+    expect(singleUserScan.params).toContain('user-1');
+
     const batch = fakeTransaction([[orgDebt], [userDebt]]);
     const batched = await outstandingRefundDebtsForOwners(batch.tx, [orgOwner, userOwner]);
     expect(

@@ -389,6 +389,51 @@ describe('Durable Object error-only method wrapper', () => {
     expect(probe.returnsNestedPromise()).toBe(held);
   });
 
+  it('keeps promise identity and outer attribution through multiple nested helpers', async () => {
+    const fulfilled = Promise.resolve('deep-value');
+    const failure = new TypeError('deep-failure');
+    const rejected = Promise.reject(failure);
+    class MultiHelperIdentityProbe {
+      fulfilledLeaf(): Promise<string> {
+        return fulfilled;
+      }
+
+      fulfilledMiddle(): Promise<string> {
+        return this.fulfilledLeaf();
+      }
+
+      fulfilledOuter(): Promise<string> {
+        return this.fulfilledMiddle();
+      }
+
+      rejectedLeaf(): Promise<never> {
+        return rejected;
+      }
+
+      rejectedMiddle(): Promise<never> {
+        return this.rejectedLeaf();
+      }
+
+      rejectedOuter(): Promise<never> {
+        return this.rejectedMiddle();
+      }
+    }
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(MultiHelperIdentityProbe.prototype, onError);
+    const probe = new MultiHelperIdentityProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const fulfilledResult = probe.fulfilledOuter();
+    const rejectedResult = probe.rejectedOuter();
+    expect(fulfilledResult).toBe(fulfilled);
+    expect(rejectedResult).toBe(rejected);
+    await expect(fulfilledResult).resolves.toBe('deep-value');
+    await expect(rejectedResult).rejects.toBe(failure);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(failure, context, 'rejectedOuter');
+    expect(rpcMethodForError(failure)).toBe('rejectedOuter');
+  });
+
   it('observes a custom thenable lazily without invoking then eagerly', async () => {
     const onError = vi.fn();
     wrapDurableObjectPrototype(LazyThenableProbe.prototype, onError);

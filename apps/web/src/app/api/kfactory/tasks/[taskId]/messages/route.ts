@@ -163,6 +163,7 @@ export async function POST(
   try {
     const result = await createKFactoryMessageForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       idempotencyKey.data,
       parsed.data

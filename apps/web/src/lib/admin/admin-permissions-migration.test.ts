@@ -5,7 +5,11 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 
-const migrationTags = ['0187_modern_colonel_america', '0547_admin_factory_access'];
+const migrationTags = [
+  '0187_modern_colonel_america',
+  '0547_admin_factory_access',
+  '0596_drop_kfactory_admin_check',
+];
 
 describe('admin permissions migration', () => {
   it('backfills only eligible Superadmins and validates default-off KFactory access alongside writes', async () => {
@@ -68,7 +72,7 @@ describe('admin permissions migration', () => {
           ('ordinary-user', 'ordinary@kilocode.ai', 'Ordinary User', '', 'cus_ordinary', 'kilocode.ai', false, NULL)`
       );
 
-      const [adminSql, factorySql] = await Promise.all(
+      const [adminSql, factorySql, dropFactoryConstraintSql] = await Promise.all(
         migrationTags.map(tag => readFile(path.join(migrationsSource, `${tag}.sql`), 'utf8'))
       );
       await testPool.query(adminSql);
@@ -146,6 +150,21 @@ describe('admin permissions migration', () => {
       expect(inserted.rows).toEqual([
         { is_super_admin: false, can_view_sessions: false, can_access_factory: false },
       ]);
+
+      await testPool.query(dropFactoryConstraintSql);
+      const granted = await testPool.query<{ can_access_factory: boolean }>(
+        `UPDATE kilocode_users
+           SET can_access_factory = true
+         WHERE id = 'ordinary-user'
+         RETURNING can_access_factory`
+      );
+      expect(granted.rows).toEqual([{ can_access_factory: true }]);
+      const constraint = await testPool.query(
+        `SELECT conname FROM pg_constraint
+          WHERE conrelid = 'public.kilocode_users'::regclass
+            AND conname = 'kilocode_users_can_access_factory_requires_admin_check'`
+      );
+      expect(constraint.rows).toEqual([]);
     } finally {
       await testPool?.end();
       await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

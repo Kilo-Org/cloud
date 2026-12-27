@@ -9,6 +9,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { documentRevisions, documents } from './schema';
 import { kfactoryWorkflowNameSchema, type KFactoryWorkflowDefinition } from './workflows';
@@ -797,6 +798,7 @@ export async function publishKFactoryArtifact(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: PublishKFactoryArtifactInput;
@@ -808,6 +810,7 @@ export async function publishKFactoryArtifact(
   | { status: 'wrong_producer' }
   | { status: 'document_retired' }
 > {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = {
     taskId: input.taskId,
     producerUnitId: input.input.producerUnitId,
@@ -816,6 +819,7 @@ export async function publishKFactoryArtifact(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'artifacts.publish',
     key: input.idempotencyKey,
     request,
@@ -866,12 +870,12 @@ export async function publishKFactoryArtifact(
           documentRevisionId: input.input.documentRevisionId,
           version,
           supersedesPublicationId: previous?.id ?? null,
-          createdBy: input.ownerId,
+          createdBy: actorUserId,
           createdAt: now,
         });
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'publish_artifact',
           target: `artifact_publication:${publicationId}`,
           outcome: 'accepted',
@@ -902,6 +906,7 @@ async function decideKFactoryArtifactAcceptance(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     publicationId: string;
     idempotencyKey: string;
@@ -915,6 +920,7 @@ async function decideKFactoryArtifactAcceptance(
   | { status: 'already_accepted' }
   | { status: 'not_accepted' }
 > {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = {
     taskId: input.taskId,
     publicationId: input.publicationId,
@@ -923,6 +929,7 @@ async function decideKFactoryArtifactAcceptance(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: input.action === 'accept' ? 'artifacts.accept' : 'artifacts.withdraw',
     key: input.idempotencyKey,
     request,
@@ -1005,13 +1012,13 @@ async function decideKFactoryArtifactAcceptance(
           taskId: input.taskId,
           publicationId: input.publicationId,
           action: input.action,
-          actor: input.ownerId,
+          actor: actorUserId,
           version: nextVersion,
           createdAt: now,
         });
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: input.action === 'accept' ? 'accept_artifact' : 'withdraw_artifact',
           target: `artifact_publication:${input.publicationId}`,
           outcome: 'accepted',
@@ -1027,12 +1034,12 @@ async function decideKFactoryArtifactAcceptance(
             status: input.action === 'accept' ? 'accepted' : 'withdrawn',
             version: nextVersion,
             decidedAt: now.toISOString(),
-            decidedBy: input.ownerId,
+            decidedBy: actorUserId,
           },
           receipt: {
             id: acceptanceId,
             action: input.action,
-            actor: input.ownerId,
+            actor: actorUserId,
             version: nextVersion,
             createdAt: now.toISOString(),
           },
@@ -1062,6 +1069,7 @@ export function acceptKFactoryArtifact(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     publicationId: string;
     idempotencyKey: string;
@@ -1075,6 +1083,7 @@ export function withdrawKFactoryArtifact(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     publicationId: string;
     idempotencyKey: string;
@@ -1172,6 +1181,7 @@ export async function recordKFactoryArtifactConsumption(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     publicationId: string;
     idempotencyKey: string;
@@ -1184,6 +1194,7 @@ export async function recordKFactoryArtifactConsumption(
   | { status: 'unverified_attempt' }
   | { status: 'stale_version' }
 > {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const attemptId = input.input.attemptId ?? null;
   const request = {
     taskId: input.taskId,
@@ -1195,6 +1206,7 @@ export async function recordKFactoryArtifactConsumption(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'artifacts.consume',
     key: input.idempotencyKey,
     request,
@@ -1278,12 +1290,12 @@ export async function recordKFactoryArtifactConsumption(
           documentRevisionId: lockedPublication.documentRevisionId,
           version: nextVersion,
           attemptId: null,
-          createdBy: input.ownerId,
+          createdBy: actorUserId,
           createdAt: now,
         });
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'record_consumption',
           target: `artifact_consumption:${consumptionId}`,
           outcome: 'accepted',
@@ -1330,6 +1342,7 @@ export async function acknowledgeKFactoryArtifactConsumption(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     consumptionId: string;
     idempotencyKey: string;
@@ -1343,6 +1356,7 @@ export async function acknowledgeKFactoryArtifactConsumption(
   | { status: 'already_current' }
   | { status: 'already_acknowledged' }
 > {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const request = {
     taskId: input.taskId,
     consumptionId: input.consumptionId,
@@ -1352,6 +1366,7 @@ export async function acknowledgeKFactoryArtifactConsumption(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'artifacts.acknowledge',
     key: input.idempotencyKey,
     request,
@@ -1501,6 +1516,8 @@ export async function acknowledgeKFactoryArtifactConsumption(
           .from(artifactAcknowledgments)
           .where(
             and(
+              eq(artifactAcknowledgments.ownerId, input.ownerId),
+              eq(artifactAcknowledgments.taskId, input.taskId),
               eq(artifactAcknowledgments.consumptionId, input.consumptionId),
               eq(artifactAcknowledgments.publicationId, input.input.publicationId)
             )
@@ -1518,12 +1535,12 @@ export async function acknowledgeKFactoryArtifactConsumption(
           publicationId: lockedTarget.id,
           documentId: lockedTarget.documentId,
           documentRevisionId: lockedTarget.documentRevisionId,
-          actor: input.ownerId,
+          actor: actorUserId,
           createdAt: now,
         });
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'acknowledge_consumption',
           target: `artifact_consumption:${input.consumptionId}`,
           outcome: 'accepted',
@@ -1541,7 +1558,7 @@ export async function acknowledgeKFactoryArtifactConsumption(
           publicationVersion: lockedTarget.version,
           documentId: lockedTarget.documentId,
           documentRevisionId: lockedTarget.documentRevisionId,
-          actor: input.ownerId,
+          actor: actorUserId,
           createdAt: now.toISOString(),
         };
       },

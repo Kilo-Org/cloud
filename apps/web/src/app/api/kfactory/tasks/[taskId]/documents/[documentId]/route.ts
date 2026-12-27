@@ -89,6 +89,7 @@ export async function PATCH(
   try {
     const result = await reviseKFactoryDocumentForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       documentId.data,
       idempotencyKey.data,

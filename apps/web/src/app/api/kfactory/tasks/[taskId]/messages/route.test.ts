@@ -14,6 +14,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { KFactoryMessageCursorError } from '@/lib/kfactory/messages';
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const taskId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const messageId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
 const parentMessageId = 'f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a';
@@ -77,6 +78,7 @@ function allowedAdmission(credential: 'bearer' | 'browser' = 'bearer') {
   mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
     allowed: true,
     ownerId,
+    actorUserId,
     credential,
   });
 }
@@ -340,6 +342,7 @@ describe('KFactory task messages collection route', () => {
     await expect(applied.json()).resolves.toEqual(summary);
     expect(mockCreateKFactoryMessageForOwner).toHaveBeenCalledWith(
       ownerId,
+      actorUserId,
       taskId,
       'message-key',
       createBody

@@ -15,6 +15,7 @@ jest.mock('@/lib/kfactory/handoff-runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const taskId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const linkId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
 const publicationId = 'b9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b22';
@@ -84,7 +85,7 @@ const linkParams = () => ({ params: Promise.resolve({ taskId, linkId }) });
 describe('KFactory context link routes', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockAdmit.mockResolvedValue({ allowed: true, ownerId, credential: 'bearer' });
+    mockAdmit.mockResolvedValue({ allowed: true, ownerId, actorUserId, credential: 'bearer' });
   });
 
   it('rejects HEAD without admitting', async () => {
@@ -199,7 +200,7 @@ describe('KFactory context link routes', () => {
       400,
       'invalid_idempotency_key'
     );
-    mockAdmit.mockResolvedValueOnce({ allowed: true, ownerId, credential: 'browser' });
+    mockAdmit.mockResolvedValueOnce({ allowed: true, ownerId, actorUserId, credential: 'browser' });
     await expectErrorResponse(
       await POST(
         jsonRequest(url, {
@@ -276,7 +277,13 @@ describe('KFactory context link routes', () => {
       expect(created.status).toBe(status);
       await expect(created.json()).resolves.toEqual(response);
     }
-    expect(mockCreateLink).toHaveBeenLastCalledWith(ownerId, taskId, 'link-key', artifactBody);
+    expect(mockCreateLink).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      taskId,
+      'link-key',
+      artifactBody
+    );
     for (const [status, expectedStatus, expectedError] of [
       ['invalid_request', 400, 'invalid_request'],
       ['not_found', 404, 'not_found'],

@@ -58,6 +58,7 @@ export async function POST(
   try {
     const result = await retireKFactoryDocumentForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       documentId.data,
       idempotencyKey.data,

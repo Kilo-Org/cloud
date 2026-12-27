@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { dispatchQueuedBotIdentityLinkPurges } from '@/lib/bot/identity-purge-outbox';
+import { dispatchQueuedKFactoryOrganizationErasures } from '@/lib/kfactory/organization-erasure';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
 import { dispatchQueuedWebhookTriggerErasures } from '@/lib/user/webhook-trigger-erasure';
 import { cronAuthorizationRefusal, logCronAuthorizationRefusal } from '@/lib/cron-auth';
@@ -13,11 +14,13 @@ export async function GET(request: Request) {
     return refusal;
   }
 
-  const [inviteResult, botIdentityResult, webhookTriggerResult] = await Promise.allSettled([
-    dispatchQueuedInviteEmails(),
-    dispatchQueuedBotIdentityLinkPurges(),
-    dispatchQueuedWebhookTriggerErasures(),
-  ]);
+  const [inviteResult, botIdentityResult, webhookTriggerResult, kfactoryOrgResult] =
+    await Promise.allSettled([
+      dispatchQueuedInviteEmails(),
+      dispatchQueuedBotIdentityLinkPurges(),
+      dispatchQueuedWebhookTriggerErasures(),
+      dispatchQueuedKFactoryOrganizationErasures(),
+    ]);
   const failures: string[] = [];
   const failureDetails: Record<string, string> = {};
   if (inviteResult.status === 'rejected') {
@@ -41,6 +44,13 @@ export async function GET(request: Request) {
         ? webhookTriggerResult.reason.message
         : String(webhookTriggerResult.reason);
   }
+  if (kfactoryOrgResult.status === 'rejected') {
+    failures.push('kfactory_organization_erasure_outbox');
+    failureDetails.kfactory_organization_erasure_outbox =
+      kfactoryOrgResult.reason instanceof Error
+        ? kfactoryOrgResult.reason.message
+        : String(kfactoryOrgResult.reason);
+  }
   if (failures.length > 0) {
     sentryLogger('cron', 'error')('Cron outbox drain failed: ' + failures.join(', '), {
       failures: failureDetails,
@@ -55,6 +65,8 @@ export async function GET(request: Request) {
         botIdentityResult.status === 'fulfilled' ? botIdentityResult.value : null,
       webhookTriggerErasureSummary:
         webhookTriggerResult.status === 'fulfilled' ? webhookTriggerResult.value : null,
+      kfactoryOrganizationErasureSummary:
+        kfactoryOrgResult.status === 'fulfilled' ? kfactoryOrgResult.value : null,
       failed: failures,
       timestamp: new Date().toISOString(),
     },

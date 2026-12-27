@@ -1,17 +1,25 @@
 # KFactory tasks API
 
 This contract is for planning agents and transition consumers authoring prompt-first tasks through
-the owner-scoped personal KFactory API. All routes share the `/api/kfactory` prefix and require
-supported personal authentication (browser session or personal device-session bearer token) plus
-current `can_access_factory` permission. Identity comes only from authentication; owner IDs are
-never accepted from request parameters or bodies, and content IDs, object keys and provider URLs are
-never accepted or returned. Responses use `Cache-Control: private, no-store`.
+the workspace-scoped KFactory API. All routes share the `/api/kfactory` prefix and require a current `can_access_factory` grant on
+an active, unblocked human account plus a browser session or device-session bearer token. One grant
+covers the signed-in user's Personal workspace and every organization where they have an active
+membership. Omit `X-KiloCode-OrganizationId` for Personal (`user:<caller id>`) or send the canonical
+lowercase organization UUID in `X-KiloCode-OrganizationId` for an organization (`org:<organization id>`)
+on every call, including list pages, cursors, downloads and idempotent retries; organization calls
+must match any signed credential binding and live membership. A missing, duplicated, malformed,
+mismatched, foreign or ambiguous scope, an ungranted account or a wrong-workspace reference returns
+the same non-disclosing `404` and never falls back to Personal. Identity and workspace ownership come
+only from authentication and the explicit scope selection; owner, actor and user IDs are never
+accepted from request parameters or bodies, and content IDs, object keys and provider URLs are never
+accepted or returned. The signed-in user remains the actor for authorship, assertions, receipts and
+journal entries. Responses use `Cache-Control: private, no-store`.
 
 Authentication failures preserve the shared auth response (status `400`, `401`, `403`, or `503`
 with its JSON body and any retry metadata) under `private, no-store`. KFactory-off, denied-permission
 and unavailable admission refusals are empty `404` or `503` responses. Browser-session task writes
 and previews additionally require the app-origin proof and `Content-Type: application/json`;
-personal bearer tokens are exempt from that browser-only check.
+device-session bearer tokens are exempt from that browser-only check.
 
 A task is a private root record, never a child of a shared Plan. Its prompt, milestone
 instructions, exit criteria, unit descriptions and checklist labels are immutable private text

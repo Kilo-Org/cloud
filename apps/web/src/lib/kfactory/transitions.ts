@@ -6,6 +6,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import {
   appendKFactoryTaskTransitionRevision,
@@ -675,14 +676,17 @@ export async function assertKFactoryCondition(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: KFactoryAssertionInput;
   }
 ): Promise<KFactoryAssertionResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'transitions.assert',
     key: input.idempotencyKey,
     request: normalizeAssertionRequest(input.taskId, input.input),
@@ -779,7 +783,7 @@ export async function assertKFactoryCondition(
             contractDocumentRevisionId: simulation?.contractDocumentRevisionId ?? null,
             environment: simulation?.environment ?? null,
             build: simulation?.build ?? null,
-            actor: input.ownerId,
+            actor: actorUserId,
           })
           .returning();
         if (!row) throw new Error('KFactory manual assertion was not recorded');
@@ -799,7 +803,7 @@ export async function assertKFactoryCondition(
         };
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: input.input.asserted ? 'assert_condition' : 'withdraw_assertion',
           target: `condition:${input.input.conditionId}`,
           outcome: input.input.asserted ? 'asserted' : 'withdrawn',
@@ -877,14 +881,17 @@ export async function advanceKFactoryTransition(
   db: KFactoryDatabase,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: KFactoryTransitionInput;
   }
 ): Promise<KFactoryTransitionResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'transitions.advance',
     key: input.idempotencyKey,
     request: normalizeTransitionRequest(input.taskId, input.input),
@@ -1021,7 +1028,7 @@ export async function advanceKFactoryTransition(
         };
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'fire_transition',
           target: `transition:${firedEdge.id}`,
           outcome: 'fired',

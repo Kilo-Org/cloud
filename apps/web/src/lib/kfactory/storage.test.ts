@@ -43,6 +43,7 @@ import {
   kfactoryIdempotencyKeySchema,
   hashKFactoryRequest,
   runKFactoryIdempotentWrite,
+  kfactoryStoredIdempotencyScope,
 } from './idempotency';
 import {
   countKFactoryOwnerBlobRows,
@@ -92,6 +93,10 @@ jest.mock('./database', () => ({
   ...jest.requireActual('./database'),
   openKFactoryDatabase: jest.fn(),
 }));
+
+function personalWorkspace(userId: string) {
+  return `user:${userId}`;
+}
 
 function memoryStore(overrides: Partial<KFactoryBlobStore> = {}) {
   const objects = new Map<string, string>();
@@ -200,7 +205,16 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 14 }]);
+    expect(result.rows).toEqual([{ count: 16 }]);
+    const idempotencyScopeColumns = await client!.query<{ column_name: string }>(
+      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'idempotency_records' and column_name in ('actor_id', 'key', 'owner_id', 'scope') order by column_name"
+    );
+    expect(idempotencyScopeColumns.rows).toEqual([
+      { column_name: 'actor_id' },
+      { column_name: 'key' },
+      { column_name: 'owner_id' },
+      { column_name: 'scope' },
+    ]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -471,8 +485,10 @@ describe('KFactory storage with real PostgreSQL', () => {
         await client!.query('insert into factory.access_grants (user_id) values ($1)', [owner]);
         await client!.query(
           `insert into factory.journal (owner_id, actor, actor_kind, action, target, outcome)
-           values ($1, $1, 'user', 'test', 'target', 'ok'), (null, $1, 'user', 'test', 'target', 'ok')`,
-          [owner]
+           values ($1, $1, 'user', 'test', 'target', 'ok'),
+                  (null, $1, 'user', 'test', 'target', 'ok'),
+                  ($2, $1, 'user', 'test', 'target', 'ok')`,
+          [owner, `org:shared-${owner}`]
         );
         await client!.query(
           `insert into factory.instruction_versions (id, owner_id, object_key, state)
@@ -752,18 +768,60 @@ describe('KFactory storage with real PostgreSQL', () => {
         [ownerId]
       );
       expect(targetActorJournal.rows[0]).toEqual({ count: 0 });
+      const sharedOrganizationJournal = await client!.query<{ count: number }>(
+        'select count(*)::int as count from factory.journal where owner_id = $1 and actor = $2',
+        [`org:shared-${ownerId}`, ownerId]
+      );
+      expect(sharedOrganizationJournal.rows[0]).toEqual({ count: 1 });
       const otherActorJournal = await client!.query<{ count: number }>(
         'select count(*)::int as count from factory.journal where owner_id is null and actor = $1',
         [otherOwnerId]
       );
       expect(otherActorJournal.rows[0]).toEqual({ count: 1 });
     } finally {
+      await client!.query('delete from factory.journal where owner_id like $1', [
+        `org:shared-erasure-%`,
+      ]);
       for (const owner of [ownerId, otherOwnerId]) {
         try {
           await client!.query('select factory.erase_owner_data($1)', [owner]);
         } catch {
           // Ignore cleanup failures so the original assertion result is preserved.
         }
+      }
+    }
+  });
+
+  it('lists and counts Personal workspace and legacy bare-owner blobs together', async () => {
+    const userId = `legacy-owner-${randomUUID()}`;
+    const workspaceOwner = `user:${userId}`;
+    const otherOwner = `erasure-other-${randomUUID()}`;
+    const workspaceId = randomUUID();
+    const legacyId = randomUUID();
+    const otherId = randomUUID();
+    await client!.query(
+      `insert into factory.content_versions (id, owner_id, object_key, state)
+       values ($1, $2, $3, 'ready'), ($4, $5, $6, 'ready'), ($7, $8, $9, 'ready')`,
+      [
+        workspaceId,
+        workspaceOwner,
+        `content/${workspaceId}`,
+        legacyId,
+        userId,
+        `content/${legacyId}`,
+        otherId,
+        otherOwner,
+        `content/${otherId}`,
+      ]
+    );
+
+    try {
+      const batch = await listKFactoryOwnerBlobBatch(db, [workspaceOwner, userId], undefined, 10);
+      expect(batch.rows.map(row => row.id).sort()).toEqual([legacyId, workspaceId].sort());
+      expect(await countKFactoryOwnerBlobRows(db, [workspaceOwner, userId])).toBe(2);
+    } finally {
+      for (const owner of [workspaceOwner, userId, otherOwner]) {
+        await eraseKFactoryOwnerData(db, owner);
       }
     }
   });
@@ -898,12 +956,24 @@ describe('KFactory storage with real PostgreSQL', () => {
 
       await expect(admitKFactoryApiRequest(apiRequest(ownerToken))).resolves.toEqual({
         allowed: true,
-        ownerId: owner.id,
+        actorUserId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        workspace: {
+          kind: 'personal',
+          ownerId: personalWorkspace(owner.id),
+          organizationId: null,
+        },
         credential: 'bearer',
       });
       await expect(admitKFactoryApiRequest(apiRequest(otherToken))).resolves.toEqual({
         allowed: true,
-        ownerId: otherAdmin.id,
+        actorUserId: otherAdmin.id,
+        ownerId: personalWorkspace(otherAdmin.id),
+        workspace: {
+          kind: 'personal',
+          ownerId: personalWorkspace(otherAdmin.id),
+          organizationId: null,
+        },
         credential: 'bearer',
       });
 
@@ -951,8 +1021,15 @@ describe('KFactory storage with real PostgreSQL', () => {
       const ownerToken = await createDeviceToken(owner);
       const otherToken = await createDeviceToken(otherOwner);
       const unmarkedToken = await generateApiToken(owner, undefined, { expiresIn: 3600 });
-      const versionId = await stageKFactoryContent(db, store, owner.id, 'owned private text');
-      await db.transaction(tx => publishKFactoryContent(tx, owner.id, versionId));
+      const versionId = await stageKFactoryContent(
+        db,
+        store,
+        personalWorkspace(owner.id),
+        'owned private text'
+      );
+      await db.transaction(tx =>
+        publishKFactoryContent(tx, personalWorkspace(owner.id), versionId)
+      );
       const { GET } = await import('@/app/api/kfactory/content/[versionId]/route');
       const download = (
         bearer: string,
@@ -1498,7 +1575,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       .where(
         and(
           eq(idempotencyRecords.ownerId, ownerId),
-          eq(idempotencyRecords.scope, scope),
+          eq(idempotencyRecords.scope, kfactoryStoredIdempotencyScope(scope, ownerId)),
           eq(idempotencyRecords.key, key)
         )
       );
@@ -1685,7 +1762,7 @@ describe('KFactory storage with real PostgreSQL', () => {
         .where(
           and(
             eq(idempotencyRecords.ownerId, ownerId),
-            eq(idempotencyRecords.scope, scope),
+            eq(idempotencyRecords.scope, kfactoryStoredIdempotencyScope(scope, ownerId)),
             eq(idempotencyRecords.key, failedKey)
           )
         )
@@ -3013,7 +3090,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         db,
         store,
         profileStore: failingProfileStore,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         configurationId: partialConfig.id,
         idempotencyKey: 'partial-v3-simulated-failure',
         revisionId: partialV3.currentRevisionId,
@@ -3109,7 +3187,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       const recoverProfileId = randomUUID();
       await db.insert(configurationProfileBindings).values({
         configurationId: recoverConfig.id,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
         profileId: recoverProfileId,
         status: 'pending_create',
         pendingProfileName: recoverName,
@@ -3369,7 +3447,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         db,
         store,
         profileStore: delayedProfileStore,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         configurationId: config.id,
         idempotencyKey: 'stale-publish-delayed',
         revisionId: delayedRevision.currentRevisionId,
@@ -3387,7 +3466,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         db,
         store,
         profileStore: concurrentProfileStore,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         configurationId: config.id,
         idempotencyKey: 'stale-publish-concurrent',
         revisionId: concurrentRevision.currentRevisionId,
@@ -3479,7 +3559,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         db,
         store,
         profileStore: unverifiedProfileStore,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         configurationId: config.id,
         idempotencyKey: 'unverified-publish',
         revisionId: config.currentRevisionId,
@@ -3503,7 +3584,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         db,
         store,
         profileStore: realProfileStore,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         configurationId: config.id,
         idempotencyKey: 'unverified-publish',
         revisionId: config.currentRevisionId,
@@ -3573,7 +3655,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: duplicateStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: duplicateConfig.id,
           idempotencyKey: 'duplicate-create-key',
           choice: { create: { name: duplicateName } },
@@ -3581,7 +3664,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: duplicateStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: duplicateConfig.id,
           idempotencyKey: 'duplicate-create-key',
           choice: { create: { name: duplicateName } },
@@ -3643,7 +3727,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: distinctStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: distinctConfig.id,
           idempotencyKey: 'distinct-create-key-a',
           choice: { create: { name: distinctName } },
@@ -3651,7 +3736,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: distinctStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: distinctConfig.id,
           idempotencyKey: 'distinct-create-key-b',
           choice: { create: { name: distinctName } },
@@ -3701,7 +3787,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       const oldInstructionId = randomUUID();
       await db.insert(configurationProfileBindings).values({
         configurationId: staleConfig.id,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
         profileId: oldProfileId,
         status: 'connected',
         pendingProfileName: null,
@@ -3714,7 +3800,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       });
       await db.insert(configurationProfilePublications).values({
         configurationId: staleConfig.id,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
         revisionId: staleConfig.currentRevisionId,
         status: 'confirmed',
         confirmedRevisionId: staleConfig.currentRevisionId,
@@ -3743,7 +3829,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: staleStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: staleConfig.id,
           idempotencyKey: 'stale-replace-a',
           choice: { create: { name: staleNameA } },
@@ -3751,7 +3838,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: staleStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: staleConfig.id,
           idempotencyKey: 'stale-replace-b',
           choice: { create: { name: staleNameB } },
@@ -3801,7 +3889,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       const staleSameOldProfileId = randomUUID();
       await db.insert(configurationProfileBindings).values({
         configurationId: staleSameConfig.id,
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
         profileId: staleSameOldProfileId,
         status: 'connected',
         pendingProfileName: null,
@@ -3828,7 +3916,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: staleSameStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: staleSameConfig.id,
           idempotencyKey: 'stale-same-key',
           choice: { create: { name: staleSameName } },
@@ -3836,7 +3925,8 @@ describe('KFactory storage with real PostgreSQL', () => {
         bindKFactoryConfigurationProfile({
           db,
           store: staleSameStore(),
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           configurationId: staleSameConfig.id,
           idempotencyKey: 'stale-same-key',
           choice: { create: { name: staleSameName } },
@@ -3891,7 +3981,8 @@ describe('KFactory storage with real PostgreSQL', () => {
       const otherToken = await createDeviceToken(otherOwner);
 
       const configurationResult = await createKFactoryConfiguration(db, store, {
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         idempotencyKey: 'task-e2e-config',
       });
       if (configurationResult.status !== 'applied') throw new Error('Expected configuration');
@@ -4209,7 +4300,8 @@ describe('KFactory storage with real PostgreSQL', () => {
 
       const createConfig = async (ownerId: string, key: string) => {
         const result = await createKFactoryConfiguration(db, store, {
-          ownerId,
+          ownerId: personalWorkspace(ownerId),
+          actorUserId: ownerId,
           idempotencyKey: key,
         });
         if (result.status !== 'applied') throw new Error('Expected configuration');
@@ -4642,7 +4734,8 @@ describe('KFactory storage with real PostgreSQL', () => {
       const otherToken = await createDeviceToken(otherOwner);
 
       const configurationResult = await createKFactoryConfiguration(db, store, {
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         idempotencyKey: 'doc-e2e-config',
         workflow: prdDrivenWorkflow,
       });
@@ -4653,7 +4746,8 @@ describe('KFactory storage with real PostgreSQL', () => {
       };
       const createTaskForOwner = async (key: string, unitIds: string[]) => {
         const result = await createKFactoryTask(db, store, {
-          ownerId: owner.id,
+          ownerId: personalWorkspace(owner.id),
+          actorUserId: owner.id,
           idempotencyKey: key,
           input: {
             ...pin,
@@ -4671,7 +4765,7 @@ describe('KFactory storage with real PostgreSQL', () => {
         await db
           .select({ id: contentVersions.id })
           .from(contentVersions)
-          .where(eq(contentVersions.ownerId, owner.id))
+          .where(eq(contentVersions.ownerId, personalWorkspace(owner.id)))
       ).length;
 
       const collection = await import('@/app/api/kfactory/tasks/[taskId]/documents/route');
@@ -5404,7 +5498,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       const contentRows = await db
         .select({ id: contentVersions.id, state: contentVersions.state })
         .from(contentVersions)
-        .where(eq(contentVersions.ownerId, owner.id));
+        .where(eq(contentVersions.ownerId, personalWorkspace(owner.id)));
       expect(contentRows).toHaveLength(baselineContentCount + 12);
       expect(contentRows.every(row => row.state === 'ready')).toBe(true);
       for (const secret of [
@@ -5459,7 +5553,8 @@ describe('KFactory storage with real PostgreSQL', () => {
       const token = await createDeviceToken(owner);
       const otherToken = await createDeviceToken(await insertTestUser(access));
       const config = await createKFactoryConfiguration(db, store, {
-        ownerId: owner.id,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
         idempotencyKey: 'milestone-config',
         workflow: prdDrivenWorkflow,
       });

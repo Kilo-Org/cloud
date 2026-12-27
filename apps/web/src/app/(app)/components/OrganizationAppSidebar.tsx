@@ -26,6 +26,7 @@ import { useEffectiveOrganizationRole } from '@/components/organizations/Organiz
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useOrgKiloClawNavState } from '@/hooks/useOrgKiloClaw';
 import AppSidebarShell from './AppSidebarShell';
+import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 import {
   buildCloudMenuItems,
   buildKiloClawBackItems,
@@ -49,6 +50,12 @@ export default function OrganizationAppSidebar({
   ...props
 }: OrganizationAppSidebarProps) {
   const { data: user, isLoading } = useUser();
+  const kfactoryVisible = useKFactorySidebarAccess({
+    user,
+    isLoading,
+    kfactoryAvailable,
+    organizationId,
+  });
   const pathname = usePathname();
   // Fetch full organization data to access settings
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
@@ -123,7 +130,9 @@ export default function OrganizationAppSidebar({
   });
 
   // Cloud group
-  const cloudItems = buildCloudMenuItems(`/organizations/${organizationId}`);
+  const cloudItems = buildCloudMenuItems(`/organizations/${organizationId}`, {
+    kfactoryVisible,
+  });
 
   // Account group
   const accountItems: SidebarNavItem[] = [
@@ -260,7 +269,6 @@ export default function OrganizationAppSidebar({
       allUrls={allUrls}
       user={user}
       isLoading={isLoading}
-      kfactoryAvailable={kfactoryAvailable}
     />
   );
 }

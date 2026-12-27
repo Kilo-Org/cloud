@@ -61,6 +61,18 @@ describe('step-up payload binding', () => {
     expect(access?.id({ userId: 'user-1', isAdmin: true })).not.toBe(
       access?.id({ userId: 'user-1', isAdmin: false })
     );
+
+    const kfactory = derivedTargetForAdminProcedure('admin.users.setKFactoryAccess');
+    expect(kfactory?.kind).toBe('user');
+    expect(kfactory?.id({ userId: 'user-1', canAccessFactory: true })).toContain(
+      'user-1/canAccessFactory/'
+    );
+    expect(kfactory?.id({ userId: 'user-1', canAccessFactory: true })).not.toBe(
+      kfactory?.id({ userId: 'user-1', canAccessFactory: false })
+    );
+    expect(kfactory?.id({ userId: 'user-1', canAccessFactory: true })).not.toBe(
+      kfactory?.id({ userId: 'user-2', canAccessFactory: true })
+    );
   });
 
   test('a CI-bot provisioning proof binds the limits and the overwrite flag', () => {

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import OrganizationSwitcher from './OrganizationSwitcher';
 import SidebarPromoBanner from './SidebarPromoBanner';
+import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 import AppSidebarShell from './AppSidebarShell';
 import {
   buildCloudMenuItems,
@@ -44,6 +45,7 @@ export default function PersonalAppSidebar({
 }: PersonalAppSidebarProps) {
   const trpc = useTRPC();
   const { data: user, isLoading } = useUser();
+  const kfactoryVisible = useKFactorySidebarAccess({ user, isLoading, kfactoryAvailable });
   const kiloClawNavStateQuery = useKiloClawNavState();
   const pathname = usePathname();
   const { data: sidebarPromoEligibility } = useQuery(
@@ -83,7 +85,7 @@ export default function PersonalAppSidebar({
   });
 
   // Cloud group
-  const cloudItems = buildCloudMenuItems();
+  const cloudItems = buildCloudMenuItems('', { kfactoryVisible });
 
   // Account group
   const accountItems: SidebarNavItem[] = [
@@ -171,7 +173,6 @@ export default function PersonalAppSidebar({
       allUrls={allUrls}
       user={user}
       isLoading={isLoading}
-      kfactoryAvailable={kfactoryAvailable}
       banner={sidebarPromoEligibility?.showPromoBanner ? <SidebarPromoBanner /> : null}
     />
   );

@@ -9,6 +9,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const taskId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const messageId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
 const createdAt = '2026-12-22T00:00:00.000Z';
@@ -82,6 +83,7 @@ describe('KFactory task message item route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
     await expectErrorResponse(
@@ -92,6 +94,7 @@ describe('KFactory task message item route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
     await expectErrorResponse(
@@ -102,6 +105,7 @@ describe('KFactory task message item route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
     mockGetKFactoryMessageForOwner.mockResolvedValueOnce(null);
@@ -114,6 +118,7 @@ describe('KFactory task message item route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
     mockGetKFactoryMessageForOwner.mockResolvedValueOnce(message);
@@ -131,6 +136,7 @@ describe('KFactory task message item route', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
     mockGetKFactoryMessageForOwner.mockRejectedValueOnce(

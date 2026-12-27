@@ -22,6 +22,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 }));
 
 const ownerId = 'github-owner';
+const actorUserId = 'github-actor';
 const configurationId = '3fc551e5-4674-4258-abc8-3a21a75807ef';
 const revisionId = 'f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a';
 const otherId = 'a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21';
@@ -95,6 +96,7 @@ describe('KFactory configuration routes', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'bearer',
     });
   });
@@ -264,6 +266,7 @@ describe('KFactory configuration routes', () => {
     mockAdmitKFactoryApiRequest.mockResolvedValue({
       allowed: true,
       ownerId,
+      actorUserId,
       credential: 'browser',
     });
     const collection = await collectionRoute();
@@ -399,7 +402,12 @@ describe('KFactory configuration routes', () => {
     );
     expect(created.status).toBe(201);
     await expect(created.json()).resolves.toEqual(summary);
-    expect(mockCreateKFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, 'create-key', {});
+    expect(mockCreateKFactoryConfigurationForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      'create-key',
+      {}
+    );
 
     mockCreateKFactoryConfigurationForOwner.mockResolvedValueOnce({
       status: 'replayed',
@@ -438,6 +446,7 @@ describe('KFactory configuration routes', () => {
     expect(created.status).toBe(201);
     expect(mockCreateKFactoryConfigurationForOwner).toHaveBeenCalledWith(
       ownerId,
+      actorUserId,
       'workflow-create-key',
       { workflow: quickFixWorkflow }
     );
@@ -480,11 +489,16 @@ describe('KFactory configuration routes', () => {
       params
     );
     expect(edited.status).toBe(200);
-    expect(mockReviseKFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, configurationId, {
-      idempotencyKey: 'workflow-edit-key',
-      expectedVersion: 1,
-      workflow: prdDrivenWorkflow,
-    });
+    expect(mockReviseKFactoryConfigurationForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      configurationId,
+      {
+        idempotencyKey: 'workflow-edit-key',
+        expectedVersion: 1,
+        workflow: prdDrivenWorkflow,
+      }
+    );
 
     const cleared = await PATCH(
       jsonRequest(editUrl, {
@@ -495,11 +509,16 @@ describe('KFactory configuration routes', () => {
       params
     );
     expect(cleared.status).toBe(200);
-    expect(mockReviseKFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, configurationId, {
-      idempotencyKey: 'workflow-clear-key',
-      expectedVersion: 1,
-      workflow: null,
-    });
+    expect(mockReviseKFactoryConfigurationForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      configurationId,
+      {
+        idempotencyKey: 'workflow-clear-key',
+        expectedVersion: 1,
+        workflow: null,
+      }
+    );
 
     await expectErrorResponse(
       await PATCH(
@@ -633,12 +652,17 @@ describe('KFactory configuration routes', () => {
     );
     expect(edited.status).toBe(200);
     await expect(edited.json()).resolves.toEqual(summary);
-    expect(mockReviseKFactoryConfigurationForOwner).toHaveBeenCalledWith(ownerId, configurationId, {
-      idempotencyKey: 'edit-key',
-      expectedVersion: 1,
-      prompt: 'Updated prompt',
-      skills: [{ name: 'planning', text: 'Updated skill' }],
-    });
+    expect(mockReviseKFactoryConfigurationForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      configurationId,
+      {
+        idempotencyKey: 'edit-key',
+        expectedVersion: 1,
+        prompt: 'Updated prompt',
+        skills: [{ name: 'planning', text: 'Updated skill' }],
+      }
+    );
 
     for (const [result, status, error] of [
       [{ status: 'replayed', response: summary }, 200, null],

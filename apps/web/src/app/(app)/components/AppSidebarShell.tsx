@@ -18,7 +18,6 @@ type AppSidebarShellProps = Omit<React.ComponentProps<typeof Sidebar>, 'children
   allUrls: string[];
   user: React.ComponentProps<typeof SidebarUserFooter>['user'];
   isLoading: boolean;
-  kfactoryAvailable?: boolean;
   banner?: React.ReactNode;
 };
 
@@ -34,7 +33,6 @@ export default function AppSidebarShell({
   allUrls,
   user,
   isLoading,
-  kfactoryAvailable = false,
   banner = null,
   ...props
 }: AppSidebarShellProps) {
@@ -74,7 +72,7 @@ export default function AppSidebarShell({
       </SidebarContent>
 
       {banner}
-      <SidebarUserFooter user={user} isLoading={isLoading} kfactoryAvailable={kfactoryAvailable} />
+      <SidebarUserFooter user={user} isLoading={isLoading} />
       <SidebarRail />
     </Sidebar>
   );

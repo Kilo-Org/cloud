@@ -10,11 +10,7 @@ import {
 } from '@/components/ui/breadcrumb';
 import { MobileWorkspaceIndicator } from './MobileWorkspaceIndicator';
 
-type AppTopbarProps = {
-  kfactoryAvailable?: boolean;
-};
-
-export function AppTopbar({ kfactoryAvailable = false }: AppTopbarProps) {
+export function AppTopbar() {
   const { title, subtitle, icon, extras, actions, hideTopbar } = usePageTitle();
 
   if (hideTopbar) return null;
@@ -43,7 +39,7 @@ export function AppTopbar({ kfactoryAvailable = false }: AppTopbarProps) {
       )}
 
       <div className="ml-auto flex shrink-0 items-center">
-        <MobileWorkspaceIndicator kfactoryAvailable={kfactoryAvailable} />
+        <MobileWorkspaceIndicator />
         {actions && <div className="flex shrink-0 items-center gap-1 pr-3">{actions}</div>}
       </div>
     </header>

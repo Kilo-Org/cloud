@@ -69,15 +69,22 @@ function apiRequest(
   });
 }
 
-async function taskSetup(db: KFactoryDatabase, store: KFactoryBlobStore, ownerId: string) {
+async function taskSetup(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  actorUserId: string
+) {
   const configuration = await createKFactoryConfiguration(db, store, {
     ownerId,
+    actorUserId,
     idempotencyKey: `config-${randomUUID()}`,
     workflow: prdDrivenWorkflow,
   });
   if (configuration.status !== 'applied') throw new Error('Expected applied configuration');
   const task = await createKFactoryTask(db, store, {
     ownerId,
+    actorUserId,
     idempotencyKey: `task-${randomUUID()}`,
     input: {
       configurationId: configuration.response.id,
@@ -97,6 +104,7 @@ async function taskSetup(db: KFactoryDatabase, store: KFactoryBlobStore, ownerId
   if (task.status !== 'applied') throw new Error('Expected applied task');
   const document = await createKFactoryDocument(db, store, {
     ownerId,
+    actorUserId,
     taskId: task.response.id,
     idempotencyKey: `document-${randomUUID()}`,
     input: {
@@ -217,7 +225,7 @@ describe('KFactory authenticated routes with real PostgreSQL', () => {
       const freshToken = await createDeviceToken(owner);
       const otherToken = await createDeviceToken(otherOwner);
       const blockedToken = await createDeviceToken(blocked);
-      const { task, document } = await taskSetup(db, store, owner.id);
+      const { task, document } = await taskSetup(db, store, `user:${owner.id}`, owner.id);
       const app = await routes();
       const base = `https://app.kilo.ai/api/kfactory/tasks/${task.id}`;
       const taskParams = { params: Promise.resolve({ taskId: task.id }) };
@@ -343,7 +351,8 @@ describe('KFactory authenticated routes with real PostgreSQL', () => {
       await expect(staleAccept.json()).resolves.toEqual({ error: 'stale_acceptance' });
 
       const revised = await reviseKFactoryDocument(db, store, {
-        ownerId: owner.id,
+        ownerId: `user:${owner.id}`,
+        actorUserId: owner.id,
         taskId: task.id,
         documentId: document.id,
         idempotencyKey: `revise-${randomUUID()}`,

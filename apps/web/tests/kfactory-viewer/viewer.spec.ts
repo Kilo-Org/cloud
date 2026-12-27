@@ -1,15 +1,19 @@
 import { test, expect, devices, type APIRequest, type Locator, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { kfactoryViewerPrimaryBaseUrl } from './env';
+import { organizations, organization_memberships } from '@kilocode/db/schema';
 import {
   apiCall,
   captureViewerScreenshot,
   createViewerDb,
   createViewerOwner,
+  expectKFactorySidebarItem,
   expectNoHorizontalOverflow,
   expectOrdinaryCloudPage,
   gotoHydratedAppPage,
+  kfactorySidebarLink,
   openAccountMenu,
   readViewerStateSnapshot,
   reloadHydratedAppPage,
@@ -366,6 +370,10 @@ test('mobile viewer selects plans and old versions without horizontal overflow',
   const kfactoryRequests = trackKFactoryApiWrites(context);
 
   await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}`);
+  await page.locator('[data-sidebar="trigger"]').first().click();
+  await expect(kfactorySidebarLink(page)).toBeVisible();
+  await expect(kfactorySidebarLink(page)).toHaveAttribute('href', '/kfactory');
+  await page.keyboard.press('Escape');
   await openSection(page, 'Task details and prompt history');
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV2);
   await expectNoHorizontalOverflow(page);
@@ -434,10 +442,12 @@ test('allowed account shows the KFactory navigation entry and opens the viewer',
   });
   const page = await context.newPage();
   await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
+  await expectKFactorySidebarItem(page, '/kfactory');
   await openAccountMenu(page, localOwner.email);
-  await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
-  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-allowed-account-menu.png'));
-  await page.getByRole('menuitem', { name: 'KFactory' }).click();
+  await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-allowed-sidebar.png'));
+  await kfactorySidebarLink(page).click();
   await expect(page).toHaveURL(/\/kfactory$/);
   await expect(page.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
   await captureViewerScreenshot(page, join(screenshotDir, 'desktop-viewer-empty-state.png'));
@@ -494,9 +504,7 @@ test('revoked permission hides navigation and denies direct links while ordinary
   const page = await context.newPage();
 
   await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
-  await openAccountMenu(page, localOwner.email);
-  await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expectKFactorySidebarItem(page, '/kfactory');
 
   const { db: dbWrite, close: closeWrite } = createViewerDb();
   try {
@@ -514,9 +522,10 @@ test('revoked permission hides navigation and denies direct links while ordinary
   });
   await uiAccessResponse;
   await expect(page.locator('header')).toContainText('Profile');
+  await expect(kfactorySidebarLink(page)).toHaveCount(0);
   await openAccountMenu(page, localOwner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
-  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-revoked-account-menu.png'));
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-revoked-sidebar.png'));
   await page.keyboard.press('Escape');
 
   const denied = await page.goto(`${kfactoryViewerPrimaryBaseUrl()}/kfactory`, {
@@ -531,5 +540,107 @@ test('revoked permission hides navigation and denies direct links while ordinary
   await expect(page.getByText(viewerText.featurePromptV2)).toHaveCount(0);
 
   await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
+  await context.close();
+});
+
+test('organization member opens the organization viewer without seeing personal data', async ({
+  browser,
+  playwright,
+}) => {
+  const { db, close } = createViewerDb();
+  let orgOwner: ViewerOwner;
+  let organizationId: string;
+  let otherOrganizationId: string;
+  try {
+    orgOwner = await createViewerOwner(db, 'organization-member', { isAdmin: false });
+    organizationId = randomUUID();
+    otherOrganizationId = randomUUID();
+    await db.insert(organizations).values([
+      {
+        id: organizationId,
+        name: 'Playwright KFactory Organization',
+        created_by_kilo_user_id: orgOwner.id,
+      },
+      {
+        id: otherOrganizationId,
+        name: 'Playwright KFactory Other Org',
+        created_by_kilo_user_id: orgOwner.id,
+      },
+    ]);
+    await db.insert(organization_memberships).values({
+      organization_id: organizationId,
+      kilo_user_id: orgOwner.id,
+      role: 'member',
+    });
+  } finally {
+    await close();
+  }
+
+  const api = await newRequestContextFor(playwright.request, orgOwner);
+  const scopeHeaders = { 'X-KiloCode-OrganizationId': organizationId };
+  const configuration = await apiCall<{ id: string; currentRevisionId: string }>(
+    api,
+    'POST',
+    '/api/kfactory/configurations',
+    {},
+    scopeHeaders
+  );
+  const task = await apiCall<{ id: string; prompt: string }>(
+    api,
+    'POST',
+    '/api/kfactory/tasks',
+    {
+      configurationId: configuration.id,
+      configurationRevisionId: configuration.currentRevisionId,
+      prompt: 'Organization viewer prompt.',
+      units: [{ id: 'A', description: 'Organization viewer unit.' }],
+    },
+    scopeHeaders
+  );
+  await api.dispose();
+
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(orgOwner),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+  const kfactoryRequests = trackKFactoryApiWrites(context);
+
+  const orgPath = `/organizations/${organizationId}/kfactory`;
+  await gotoHydratedAppPage(page, `${orgPath}?task=${task.id}`);
+  await expect(page.locator('header').first()).toContainText('KFactory');
+  await expectKFactorySidebarItem(page, orgPath);
+  const tree = page.getByRole('navigation', { name: 'Task explorer' });
+  await expect(tree.getByTitle(task.id)).toBeVisible();
+  await expect(page).toHaveURL(
+    new RegExp(`/organizations/${organizationId}/kfactory\\?task=${task.id}`)
+  );
+  const orgLinks = await page
+    .locator('a')
+    .evaluateAll(anchors => anchors.map(anchor => anchor.getAttribute('href')).filter(Boolean));
+  expect(orgLinks.some(href => typeof href === 'string' && href.startsWith('/kfactory'))).toBe(
+    false
+  );
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-org-viewer.png'));
+
+  await gotoHydratedAppPage(page, '/kfactory');
+  const personalTree = page.getByRole('navigation', { name: 'Task explorer' });
+  await expect(personalTree.getByTitle(task.id)).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('Organization viewer prompt.');
+
+  const denied = await gotoHydratedAppPage(page, `/organizations/${otherOrganizationId}/kfactory`);
+  expect(denied).not.toBeNull();
+  // Organization routes stream inside the organization loading boundary, so the
+  // generic not-found page is rendered even though the shell response is 200.
+  await expect(page.locator('main')).toContainText('Page not found', { timeout: 30_000 });
+  const sidebar = page.locator('[data-sidebar="sidebar"]');
+  await expect(sidebar).toBeVisible({ timeout: 30_000 });
+  await expect(sidebar.getByRole('link', { name: 'Cloud Agent', exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(kfactorySidebarLink(page)).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('Organization viewer prompt.');
+  expect(kfactoryRequests).toEqual([]);
   await context.close();
 });

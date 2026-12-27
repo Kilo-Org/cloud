@@ -117,6 +117,7 @@ export async function POST(
   try {
     const result = await publishKFactoryHandoffForOwner(
       admission.ownerId,
+      admission.actorUserId,
       taskId.data,
       idempotencyKey.data,
       parsed.data

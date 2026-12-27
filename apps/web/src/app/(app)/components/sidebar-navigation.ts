@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Cloud,
   CreditCard,
+  Factory,
   List,
   MessageSquare,
   Settings,
@@ -80,12 +81,18 @@ const cloudEntries: ReadonlyArray<readonly [string, React.ElementType, string]> 
   ['Security Agent', Shield, '/security-agent'],
 ];
 
-export function buildCloudMenuItems(basePath = ''): SidebarNavItem[] {
-  return cloudEntries.map(([title, icon, path]) => ({
-    title,
-    icon,
-    url: `${basePath}${path}`,
-  }));
+export function buildCloudMenuItems(
+  basePath = '',
+  { kfactoryVisible = false }: { kfactoryVisible?: boolean } = {}
+): SidebarNavItem[] {
+  const items: SidebarNavItem[] = [];
+  for (const [title, icon, path] of cloudEntries) {
+    items.push({ title, icon, url: `${basePath}${path}` });
+    if (title === 'Cloud Agent' && kfactoryVisible) {
+      items.push({ title: 'KFactory', icon: Factory, url: `${basePath}/kfactory` });
+    }
+  }
+  return items;
 }
 
 export function buildKiloClawEntryItems({

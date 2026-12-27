@@ -33,11 +33,13 @@ export function ConfigurationSection({
   tasks,
   configuration,
   query,
+  basePath = '/kfactory',
 }: {
   configurations: KFactoryConfigurationSummary[];
   tasks: KFactoryTaskSummary[];
   configuration: KFactoryViewerConfigurationSelection;
   query: KFactoryViewerQuery;
+  basePath?: string;
 }) {
   return (
     <ViewerSection
@@ -72,7 +74,7 @@ export function ConfigurationSection({
               <DataCell>{pinnedTaskCount(item.id, tasks)}</DataCell>
               <DataCell>
                 <ViewerLink
-                  href={configurationHref(query, item.id)}
+                  href={configurationHref(query, item.id, undefined, basePath)}
                   ariaLabel={`Inspect profile ${item.id}`}
                 >
                   Inspect profile
@@ -87,7 +89,9 @@ export function ConfigurationSection({
         <Notice tone="stale">
           The selected profile is not available. It may have been removed, or it may belong to
           another owner.{' '}
-          <ViewerLink href={clearConfigurationHref(query)}>Clear profile selection</ViewerLink>
+          <ViewerLink href={clearConfigurationHref(query, basePath)}>
+            Clear profile selection
+          </ViewerLink>
         </Notice>
       ) : null}
 
@@ -141,7 +145,12 @@ export function ConfigurationSection({
                           <Pill variant="secondary">Selected</Pill>
                         ) : null}
                         <ViewerLink
-                          href={configurationHref(query, configuration.configuration.id, entry.id)}
+                          href={configurationHref(
+                            query,
+                            configuration.configuration.id,
+                            entry.id,
+                            basePath
+                          )}
                           ariaLabel={`Inspect profile version ${entry.version}`}
                         >
                           Inspect version
@@ -157,7 +166,9 @@ export function ConfigurationSection({
           {configuration.revision.kind === 'stale' ? (
             <Notice tone="stale">
               The selected profile version is not available.{' '}
-              <ViewerLink href={configurationHref(query, configuration.configuration.id)}>
+              <ViewerLink
+                href={configurationHref(query, configuration.configuration.id, undefined, basePath)}
+              >
                 Show current version
               </ViewerLink>
             </Notice>
@@ -214,10 +225,14 @@ export function ConfigurationSection({
               hasCursor={
                 query.configurationJournalCursor !== undefined || configuration.journal.cursorStale
               }
-              firstHref={configurationJournalCursorHref(query, null)}
+              firstHref={configurationJournalCursorHref(query, null, basePath)}
               nextHref={
                 configuration.journal.nextCursor !== null
-                  ? configurationJournalCursorHref(query, configuration.journal.nextCursor)
+                  ? configurationJournalCursorHref(
+                      query,
+                      configuration.journal.nextCursor,
+                      basePath
+                    )
                   : null
               }
               emptyLabel="No profile journal entries yet."

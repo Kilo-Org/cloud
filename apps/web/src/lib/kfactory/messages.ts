@@ -14,6 +14,7 @@ import {
   runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
+import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { documentRevisions, documents, kfactoryMessages, taskRevisionUnits, tasks } from './schema';
 
@@ -565,11 +566,13 @@ export async function createKFactoryMessage(
   store: KFactoryBlobStore,
   input: {
     ownerId: string;
+    actorUserId?: string;
     taskId: string;
     idempotencyKey: string;
     input: CreateKFactoryMessageInput;
   }
 ): Promise<CreateKFactoryMessageResult> {
+  const actorUserId = resolveKFactoryActorUserId(input);
   const sourceUnitId = input.input.sourceUnitId ?? null;
   const targetUnitId = input.input.targetUnitId ?? null;
   const replyToMessageId = input.input.replyToMessageId ?? null;
@@ -586,6 +589,7 @@ export async function createKFactoryMessage(
   const idempotency = {
     db,
     ownerId: input.ownerId,
+    actorId: actorUserId,
     scope: 'messages.create',
     key: input.idempotencyKey,
     request,
@@ -642,7 +646,7 @@ export async function createKFactoryMessage(
           taskId: input.taskId,
           kind: input.input.kind,
           actorKind: 'user',
-          actorId: input.ownerId,
+          actorId: actorUserId,
           sourceUnitId,
           targetUnitId,
           replyToMessageId,
@@ -655,7 +659,7 @@ export async function createKFactoryMessage(
         });
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.ownerId },
+          actor: { kind: 'user', userId: actorUserId },
           action: 'create_message',
           target: `message:${messageId}`,
           outcome: 'accepted',
@@ -669,7 +673,7 @@ export async function createKFactoryMessage(
           taskId: input.taskId,
           kind: input.input.kind,
           actorKind: 'user',
-          actorId: input.ownerId,
+          actorId: actorUserId,
           sourceUnitId,
           targetUnitId,
           replyToMessageId,

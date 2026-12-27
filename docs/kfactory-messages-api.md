@@ -1,12 +1,12 @@
 # KFactory task messages API
 
-Task-scoped messages let independent clients working for the same owner coordinate progress, questions, replies, blockers and results without turning communication into evidence or machine-state commands. The API runs under `/api/kfactory/tasks/{taskId}/messages` with the same personal-credential admission, owner/task checks, browser-origin rules and private storage boundary as the rest of the owner-scoped API.
+Task-scoped messages let independent clients working for the same owner coordinate progress, questions, replies, blockers and results without turning communication into evidence or machine-state commands. The API runs under `/api/kfactory/tasks/{taskId}/messages` with the same human-credential admission and explicit workspace-scope selection, owner/task checks, browser-origin rules and private storage boundary as the rest of the workspace-scoped API.
 
 A message is informational only. Posting an `update`, `question`, `reply`, `blocker` or `result` never changes a task, unit, checklist, document, hold, approval or worker state, never accepts an output and never authorizes work.
 
 ## Authentication and transport
 
-- Use the normal owner-scoped personal admission: browser sessions or personal device-session bearer tokens that pass the current `can_access_factory` permission check. Identity is derived from authentication only; never send `actor`, `ownerId`, `userId`, `status`, `accepted`, `hold` or `authorize` fields.
+- Use the normal workspace-scoped admission: browser sessions or device-session bearer tokens that pass the current `can_access_factory` grant, with `X-KiloCode-OrganizationId` set explicitly for organization workspaces (matching any signed binding and live membership) or omitted for Personal. Identity and workspace scope are derived from authentication and header only; never send `actor`, `ownerId`, `userId`, `organizationId`, `status`, `accepted`, `hold` or `authorize` fields.
 - Message JSON responses use `Cache-Control: private, no-store`, `Content-Type: application/json` and `X-Content-Type-Options: nosniff`. Authentication failures preserve the shared auth response (status `400`, `401`, `403`, or `503` with its JSON body and any retry metadata) under `private, no-store`. KFactory-off, denied-permission and unavailable admission refusals are empty `404` or `503` responses. `HEAD` returns an empty `405` with `Cache-Control` and an `Allow` header. An applied `POST` create returns `201`; an idempotent replay returns `200`.
 - Personal bearer writes are allowed without browser origin headers. Browser-credential writes must come from an allowed app origin and use `Content-Type: application/json`; cross-origin browser writes return `403 cross_origin_request` and other media types return `415 unsupported_media_type`.
 - `POST` requires a non-empty ASCII `Idempotency-Key` header (1-200 visible characters). Replaying the same key and normalized payload returns the original summary with status `200`; reusing the key with a different payload returns `409 idempotency_conflict`.
@@ -113,7 +113,7 @@ The response is `{ "messages": [...], "nextCursor": "..." | null }` in stable cr
 
 Independent local agent sessions working for one owner can coordinate without a chat service, presence, delivery guarantees, live wakeups or direct worker control:
 
-1. Each session authenticates separately with the owner's personal device-session bearer token or a bound browser session and keeps its own local cursor state. Do not share tokens through message bodies, prompts, files or shell history.
+1. Each session authenticates separately with the owner's device-session bearer token or a bound browser session and keeps its own local cursor state. Do not share tokens through message bodies, prompts, files or shell history.
 2. To ask another unit or session for information, post a `question` with `sourceUnitId`, `targetUnitId` and any exact `documentRevisionId` context; the responder posts a `reply` with `replyToMessageId` set to that question (or a later message in the same thread) and its own source unit.
 3. Poll `GET /api/kfactory/tasks/{taskId}/messages?openQuestions=true` to discover outstanding questions, then `threadId=<questionId>` to read the whole thread. Poll task-wide updates with `kind=update` or `targetUnitId=<unit>`.
 4. Always pass the returned `nextCursor` to resume a filtered list, and re-read a message's body through the single-message endpoint when exact text is needed. Treat every message as informational context; verify work through the task, document revision or other authoritative API before acting.

@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import type { KFactoryDatabase } from './database';
 import { contentVersions, instructionVersions } from './schema';
 
@@ -11,6 +11,8 @@ export type KFactoryErasureBlobRow = {
   /** PostgreSQL timestamptz rendered in UTC with full microsecond precision. */
   createdAt: string;
 };
+
+export type KFactoryErasureOwner = string | readonly string[];
 
 export type KFactoryErasureCursor = {
   kind: KFactoryErasureBlobKind;
@@ -63,14 +65,34 @@ function instructionCursorFilter(cursor: KFactoryErasureCursor | undefined) {
   );
 }
 
+function ownerIds(owner: KFactoryErasureOwner): readonly string[] {
+  return typeof owner === 'string' ? [owner] : owner;
+}
+
+function contentOwnerFilter(owner: KFactoryErasureOwner) {
+  const ids = ownerIds(owner);
+  const sole = ids.length === 1 ? ids[0] : undefined;
+  return sole !== undefined
+    ? eq(contentVersions.ownerId, sole)
+    : inArray(contentVersions.ownerId, ids);
+}
+
+function instructionOwnerFilter(owner: KFactoryErasureOwner) {
+  const ids = ownerIds(owner);
+  const sole = ids.length === 1 ? ids[0] : undefined;
+  return sole !== undefined
+    ? eq(instructionVersions.ownerId, sole)
+    : inArray(instructionVersions.ownerId, ids);
+}
+
 async function selectContentRows(
   db: KFactoryDatabase,
-  ownerId: string,
+  ownerId: KFactoryErasureOwner,
   after: KFactoryErasureCursor | undefined,
   limit: number
 ) {
   const afterFilter = contentCursorFilter(after);
-  const ownerFilter = eq(contentVersions.ownerId, ownerId);
+  const ownerFilter = contentOwnerFilter(ownerId);
   return db
     .select({
       id: contentVersions.id,
@@ -85,12 +107,12 @@ async function selectContentRows(
 
 async function selectInstructionRows(
   db: KFactoryDatabase,
-  ownerId: string,
+  ownerId: KFactoryErasureOwner,
   after: KFactoryErasureCursor | undefined,
   limit: number
 ) {
   const afterFilter = instructionCursorFilter(after);
-  const ownerFilter = eq(instructionVersions.ownerId, ownerId);
+  const ownerFilter = instructionOwnerFilter(ownerId);
   return db
     .select({
       id: instructionVersions.id,
@@ -113,7 +135,7 @@ function cursorForRow(row: KFactoryErasureBlobRow): KFactoryErasureCursor {
  */
 export async function listKFactoryOwnerBlobBatch(
   db: KFactoryDatabase,
-  ownerId: string,
+  ownerId: KFactoryErasureOwner,
   cursor: KFactoryErasureCursor | undefined,
   limit: number
 ): Promise<{ rows: KFactoryErasureBlobRow[]; lastCursor?: KFactoryErasureCursor }> {
@@ -161,17 +183,35 @@ export async function listKFactoryOwnerBlobBatch(
 
 export async function countKFactoryOwnerBlobRows(
   db: KFactoryDatabase,
-  ownerId: string
+  ownerId: KFactoryErasureOwner
 ): Promise<number> {
   const [content] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(contentVersions)
-    .where(eq(contentVersions.ownerId, ownerId));
+    .where(contentOwnerFilter(ownerId));
   const [instruction] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(instructionVersions)
-    .where(eq(instructionVersions.ownerId, ownerId));
+    .where(instructionOwnerFilter(ownerId));
   return Number(content?.count ?? 0) + Number(instruction?.count ?? 0);
+}
+
+export function isKFactoryBlobMissingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = 'name' in error && typeof error.name === 'string' ? error.name : '';
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  let status: number | undefined;
+  if ('status' in error && typeof error.status === 'number') status = error.status;
+  else if ('statusCode' in error && typeof error.statusCode === 'number') status = error.statusCode;
+  return (
+    status === 404 ||
+    name === 'NotFound' ||
+    name === 'NoSuchKey' ||
+    name === 'BlobNotFoundError' ||
+    code === 'NotFound' ||
+    code === 'NoSuchKey' ||
+    code === 'BlobNotFoundError'
+  );
 }
 
 export async function eraseKFactoryOwnerData(

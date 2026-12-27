@@ -121,14 +121,128 @@ function storeCachedReasoningEntry(
   reasoningCacheChars += chars;
 }
 
+function stripInlineCodeMarkers(value: string): string {
+  let result = '';
+  let cursor = 0;
+  while (cursor < value.length) {
+    const open = value.indexOf('`', cursor);
+    if (open === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    const close = value.indexOf('`', open + 1);
+    if (close === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    if (close === open + 1) {
+      result += value.slice(cursor, open + 1);
+      cursor = open + 1;
+      continue;
+    }
+    result += value.slice(cursor, open) + value.slice(open + 1, close);
+    cursor = close + 1;
+  }
+  return result;
+}
+
+function stripMarkdownLinks(value: string): string {
+  let result = '';
+  let cursor = 0;
+  while (cursor < value.length) {
+    const open = value.indexOf('[', cursor);
+    if (open === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    const close = value.indexOf(']', open + 1);
+    if (close === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    if (close === open + 1 || value.charCodeAt(close + 1) !== 40) {
+      result += value.slice(cursor, close + 1);
+      cursor = close + 1;
+      continue;
+    }
+    const paren = value.indexOf(')', close + 2);
+    if (paren === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    if (paren === close + 2) {
+      result += value.slice(cursor, close + 1);
+      cursor = close + 1;
+      continue;
+    }
+    result += value.slice(cursor, open) + value.slice(open + 1, close);
+    cursor = paren + 1;
+  }
+  return result;
+}
+
+function stripAngleSegments(value: string): string {
+  let result = '';
+  let cursor = 0;
+  while (cursor < value.length) {
+    const open = value.indexOf('<', cursor);
+    if (open === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    const close = value.indexOf('>', open + 1);
+    if (close === -1) {
+      result += value.slice(cursor);
+      break;
+    }
+    if (close === open + 1) {
+      result += value.slice(cursor, open + 1);
+      cursor = open + 1;
+      continue;
+    }
+    result += value.slice(cursor, open) + ' ';
+    cursor = close + 1;
+  }
+  return result;
+}
+
+function normalizeTitleText(value: string): string {
+  const parts: string[] = [];
+  let hasOutput = false;
+  let pendingSpace = false;
+  let runStart = -1;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code === 42 || code === 95 || code === 126) {
+      if (runStart !== -1) {
+        parts.push(value.slice(runStart, index));
+        runStart = -1;
+      }
+      continue;
+    }
+    if (isWhitespaceCode(code)) {
+      if (runStart !== -1) {
+        parts.push(value.slice(runStart, index));
+        runStart = -1;
+      }
+      if (hasOutput) pendingSpace = true;
+      continue;
+    }
+    if (runStart === -1) {
+      if (pendingSpace) {
+        parts.push(' ');
+        pendingSpace = false;
+      }
+      runStart = index;
+    }
+    hasOutput = true;
+  }
+  if (runStart !== -1) parts.push(value.slice(runStart));
+  return parts.join('');
+}
+
 function plainTitle(value: string): string {
-  return value
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/[*_~]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeTitleText(stripAngleSegments(stripMarkdownLinks(stripInlineCodeMarkers(value))));
 }
 
 function visibleBody(value: string): string {
@@ -153,7 +267,6 @@ function leadingHeading(
   return { title, body: visibleBody(text.slice(match[0].length).trimStart()) };
 }
 
-const ATX_HEADING = /^#{1,6}[ \t]+([^\n]+?)(?:[ \t]+#+[ \t]*)?(?:\n|$)/;
 const SETEXT_HEADING = /^([^\n]+)\n(?:=+|-+)[ \t]*(?:\n|$)/;
 const BOLD_HEADING = /^(\*\*|__)([^\n]+?)\1[ \t]*(?:\n|$)/;
 
@@ -171,13 +284,19 @@ export function getReasoningPresentation(text: string): ReasoningPresentation {
 
   const normalized = normalizeReasoningText(text);
   const htmlHeading = readHtmlHeading(normalized, 0);
+  const atxHeading = readAtxHeading(normalized);
   const presentation = (htmlHeading
     ? {
         title: htmlHeading.title,
         body: visibleBody(normalized.slice(htmlHeading.length).trimStart()),
       }
     : undefined) ??
-    leadingHeading(normalized, ATX_HEADING) ??
+    (atxHeading
+      ? {
+          title: atxHeading.title,
+          body: visibleBody(normalized.slice(atxHeading.length).trimStart()),
+        }
+      : undefined) ??
     leadingHeading(normalized, SETEXT_HEADING) ??
     leadingHeading(normalized, BOLD_HEADING, 2) ?? {
       body: visibleBody(normalized),
@@ -192,7 +311,22 @@ export function getReasoningPresentation(text: string): ReasoningPresentation {
 }
 
 const REDACTED_MARKER = '[REDACTED]';
-const WHITESPACE = /^\s$/;
+
+function isWhitespaceCode(code: number): boolean {
+  return (
+    (code >= 9 && code <= 13) ||
+    code === 32 ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
 
 class NormalizedCursor {
   private readonly raw: string;
@@ -269,7 +403,7 @@ class NormalizedCursor {
 }
 
 function isWhitespace(value: string | undefined): boolean {
-  return value !== undefined && WHITESPACE.test(value);
+  return value !== undefined && value.length === 1 && isWhitespaceCode(value.charCodeAt(0));
 }
 
 function skipLeadingWhitespace(cursor: NormalizedCursor): void {
@@ -423,6 +557,44 @@ function setextUnderlineMatches(cursor: NormalizedCursor): boolean {
   return next === undefined || next === '\n';
 }
 
+function isSpaceOrTab(code: number): boolean {
+  return code === 32 || code === 9;
+}
+
+function readAtxHeading(text: string): { title: string; length: number } | undefined {
+  let position = 0;
+  let hashes = 0;
+  while (hashes < 6 && text.charCodeAt(position) === 35) {
+    position++;
+    hashes++;
+  }
+  if (hashes === 0 || text.charCodeAt(position) === 35) return undefined;
+  const whitespaceStart = position;
+  while (position < text.length && isSpaceOrTab(text.charCodeAt(position))) position++;
+  if (position === whitespaceStart) return undefined;
+  const newline = text.indexOf('\n', position);
+  const lineEnd = newline === -1 ? text.length : newline;
+  const rest = text.slice(position, lineEnd);
+  if (!rest) return undefined;
+
+  let hashEnd = rest.length;
+  while (hashEnd > 0 && isSpaceOrTab(rest.charCodeAt(hashEnd - 1))) hashEnd--;
+  let hashStart = hashEnd;
+  while (hashStart > 0 && rest.charCodeAt(hashStart - 1) === 35) hashStart--;
+  let captureEnd = rest.length;
+  if (hashStart < hashEnd && hashStart > 0 && isSpaceOrTab(rest.charCodeAt(hashStart - 1))) {
+    let suffixStart = hashStart - 1;
+    while (suffixStart > 0 && isSpaceOrTab(rest.charCodeAt(suffixStart - 1))) suffixStart--;
+    if (suffixStart > 0) captureEnd = suffixStart;
+  }
+  const title = plainTitle(rest.slice(0, captureEnd));
+  if (!title) return undefined;
+  return {
+    title,
+    length: lineEnd + (lineEnd < text.length ? 1 : 0),
+  };
+}
+
 function readLeadingHeading(
   text: string,
   startPosition: number
@@ -442,11 +614,8 @@ function readLeadingHeading(
     const cursor = new NormalizedCursor(text, startPosition);
     const line = readLine(cursor);
     const candidate = line.text + (line.endedWithNewline ? '\n' : '');
-    const match = ATX_HEADING.exec(candidate);
-    if (match?.[1]) {
-      const title = plainTitle(match[1]);
-      if (title) return { title, length: match[0].length };
-    }
+    const heading = readAtxHeading(candidate);
+    if (heading) return heading;
   }
 
   // Setext headings start with any non-empty line, followed by an underline line.

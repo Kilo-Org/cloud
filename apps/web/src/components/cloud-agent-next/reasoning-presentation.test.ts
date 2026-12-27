@@ -111,6 +111,81 @@ it('summarizes closed HTML headings containing many angle brackets', () => {
   expect(joinedChars).toBeLessThanOrEqual(text.length * 2);
 });
 
+it.each([
+  ['# ``a`', '`a'],
+  ['# []()', '[]()'],
+  ['# [a]()', '[a]()'],
+  ['# <><a>', '<>'],
+  ['# ###', '###'],
+  ['# Title#', 'Title#'],
+] as const)('parses ATX title delimiters in %j', (text, title) => {
+  expect(getReasoningPresentation(text)).toEqual({ title, body: '' });
+});
+
+it('parses repeated unclosed Markdown link delimiters without rescanning', () => {
+  const payload = '[a]('.repeat(50_000);
+  const text = `## ${payload}`;
+  let presentation: ReturnType<typeof getReasoningPresentation>;
+  let summary: ReturnType<typeof getReasoningSummary>;
+  const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(() => {
+    throw new Error('title parsing should not use regex matching');
+  });
+  try {
+    clearReasoningPresentationCache();
+    summary = getReasoningSummary(text);
+    clearReasoningPresentationCache();
+    presentation = getReasoningPresentation(text);
+  } finally {
+    exec.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(summary).toEqual({ title: payload, hasBody: false });
+  expect(presentation).toEqual({ title: payload, body: '' });
+});
+
+it('parses repeated unclosed angle delimiters without rescanning', () => {
+  const payload = '<a'.repeat(50_000);
+  const text = `## ${payload}`;
+  let presentation: ReturnType<typeof getReasoningPresentation>;
+  let summary: ReturnType<typeof getReasoningSummary>;
+  const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(() => {
+    throw new Error('title parsing should not use regex matching');
+  });
+  try {
+    clearReasoningPresentationCache();
+    summary = getReasoningSummary(text);
+    clearReasoningPresentationCache();
+    presentation = getReasoningPresentation(text);
+  } finally {
+    exec.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(summary).toEqual({ title: payload, hasBody: false });
+  expect(presentation).toEqual({ title: payload, body: '' });
+});
+
+it('parses ATX headings with long spaced hash suffixes without backtracking', () => {
+  const suffix = `a${' '.repeat(20_000)}${'#'.repeat(20_000)}x`;
+  const text = `# ${suffix}`;
+  const expectedTitle = `a ${'#'.repeat(20_000)}x`;
+  let presentation: ReturnType<typeof getReasoningPresentation>;
+  let summary: ReturnType<typeof getReasoningSummary>;
+  const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(() => {
+    throw new Error('ATX heading parsing should not use regex matching');
+  });
+  try {
+    clearReasoningPresentationCache();
+    summary = getReasoningSummary(text);
+    clearReasoningPresentationCache();
+    presentation = getReasoningPresentation(text);
+  } finally {
+    exec.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(summary).toEqual({ title: expectedTitle, hasBody: false });
+  expect(presentation).toEqual({ title: expectedTitle, body: '' });
+});
+
 it('ignores HTML headings with invalid opening tags or mismatched closing tags', () => {
   const mismatched = `<h1>Title ${'</h2>'.repeat(50_000)}\nBody.`;
   const invalidOpening = `<h1x>${'</h1>'.repeat(50_000)}`;

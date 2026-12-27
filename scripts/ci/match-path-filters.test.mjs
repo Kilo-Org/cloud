@@ -431,14 +431,41 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   }
 });
 
+function jestConfigArrayBody(text, marker) {
+  const markerIndex = text.indexOf(marker);
+  assert.ok(markerIndex >= 0, `apps/web/jest.config.ts must declare ${marker}`);
+  const open = text.indexOf('[', markerIndex);
+  let depth = 0;
+  let quote = '';
+  for (let index = open; index < text.length; index++) {
+    const char = text[index];
+    if (quote) {
+      if (char === '\\') index++;
+      else if (char === quote) quote = '';
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char;
+      continue;
+    }
+    if (char === '/' && text[index + 1] === '/') {
+      const newline = text.indexOf('\n', index);
+      if (newline < 0) break;
+      index = newline;
+      continue;
+    }
+    if (char === '[') depth++;
+    else if (char === ']') {
+      depth--;
+      if (depth === 0) return text.slice(open + 1, index);
+    }
+  }
+  assert.fail(`apps/web/jest.config.ts ${marker} must close`);
+}
+
 function webJestTestMatchEntries() {
   const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
-  const marker = text.indexOf('testMatch: [');
-  assert.ok(marker >= 0, 'apps/web/jest.config.ts must declare testMatch');
-  const open = text.indexOf('[', marker);
-  const close = text.indexOf(']', open);
-  assert.ok(close > open, 'apps/web/jest.config.ts testMatch must close');
-  const body = text.slice(open + 1, close);
+  const body = jestConfigArrayBody(text, 'testMatch: [');
   const entries = [];
   for (const rawLine of body.split('\n')) {
     const line = rawLine.trim();
@@ -475,12 +502,7 @@ function expandBraceGroups(pattern) {
 
 function webJestDependencyEntries() {
   const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
-  const marker = text.indexOf("'**': [");
-  assert.ok(marker >= 0, 'apps/web/jest.config.ts must declare a ** dependency list');
-  const open = text.indexOf('[', marker);
-  const close = text.indexOf(']', open);
-  assert.ok(close > open, 'apps/web/jest.config.ts ** dependency list must close');
-  const body = text.slice(open + 1, close);
+  const body = jestConfigArrayBody(text, "'**': [");
   const entries = [];
   for (const match of body.matchAll(/'([^'\n]+)'/g)) entries.push(match[1]);
   const leftovers = body

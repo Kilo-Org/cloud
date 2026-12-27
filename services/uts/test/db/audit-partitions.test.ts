@@ -1,11 +1,6 @@
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  TestDatabase,
-  assertMigrationSeededAuditRunway,
-  auditEvent,
-  sqlStateOf,
-} from './harness';
+import { TestDatabase, assertMigrationSeededAuditRunway, auditEvent, sqlStateOf } from './harness';
 
 const DAY_MS = 86_400_000;
 

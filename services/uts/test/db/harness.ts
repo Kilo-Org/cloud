@@ -251,15 +251,15 @@ export function pinnedIdentityStore(client: pg.Client): IdentityStore {
             await client
               .query('ROLLBACK TO SAVEPOINT pinned_identity_store')
               .catch(() => undefined);
-            await client
-              .query('RELEASE SAVEPOINT pinned_identity_store')
-              .catch(() => undefined);
+            await client.query('RELEASE SAVEPOINT pinned_identity_store').catch(() => undefined);
             throw error;
           }
         };
       }
       const value: unknown = Reflect.get(target, property, receiver);
-      return typeof value === 'function' ? value.bind(target) : value;
+      if (typeof value !== 'function') return value;
+      const bound: unknown = value.bind(target);
+      return bound;
     },
   });
 }

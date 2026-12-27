@@ -647,10 +647,7 @@ describe('an attested code', () => {
 describe('the Play decode budget of the code exchange (B3-29)', () => {
   type BudgetRow = { scope: string; key: string; decodes: number; today: boolean };
 
-  async function budgetRows(
-    accountId: string,
-    client: pg.Client = owner
-  ): Promise<BudgetRow[]> {
+  async function budgetRows(accountId: string, client: pg.Client = owner): Promise<BudgetRow[]> {
     const result = await client.query<BudgetRow>(
       `SELECT scope, key, decodes,
          day = (now() AT TIME ZONE 'America/Los_Angeles')::date AS today

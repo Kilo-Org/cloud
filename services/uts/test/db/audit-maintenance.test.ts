@@ -511,10 +511,9 @@ describe('partition maintenance under insert load', () => {
     await vi.waitFor(() => expect(during.length).toBeGreaterThan(20));
 
     const started = performance.now();
-    const result = await owner.query(
-      'SELECT * FROM uts.audit_partition_maintenance_at($1, 7)',
-      [now]
-    );
+    const result = await owner.query('SELECT * FROM uts.audit_partition_maintenance_at($1, 7)', [
+      now,
+    ]);
     const callMs = performance.now() - started;
     const settled = during.length + 20;
     await vi.waitFor(() => expect(during.length).toBeGreaterThan(settled));

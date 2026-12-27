@@ -78,9 +78,9 @@ describe('Wave 2 schema', () => {
         ['account', randomUUID(), -1, 1],
         ['account', randomUUID(), 1, 1],
       ] as const) {
-        expect(
-          await sqlStateInSavepoint(app, () => insert(scope, key, offset, decodes))
-        ).toBe('23514');
+        expect(await sqlStateInSavepoint(app, () => insert(scope, key, offset, decodes))).toBe(
+          '23514'
+        );
       }
 
       const raise = (by: number) =>

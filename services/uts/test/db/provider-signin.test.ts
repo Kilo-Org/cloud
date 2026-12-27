@@ -3552,10 +3552,9 @@ describe('email sign-in', () => {
     ).rejects.toMatchObject({ code: '23514', constraint: 'email_start_play_budget' });
     // A new Pacific day begins its own row at one.
     await withPacificDayTransaction(app, async day => {
-      await owner.query(
-        `UPDATE uts.email_start_play_decode_budget SET budget_day = $1::date - 8`,
-        [day]
-      );
+      await owner.query(`UPDATE uts.email_start_play_decode_budget SET budget_day = $1::date - 8`, [
+        day,
+      ]);
       expect(await countDecode()).toBe(true);
       expect(
         (

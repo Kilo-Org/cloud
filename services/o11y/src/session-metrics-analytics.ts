@@ -119,7 +119,7 @@ export function writeSessionMetricsDataPoint(
   });
 
   // Changing this schema? Stream schemas are immutable — run:
-  //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream pipelines/session-metrics-schema.json \
+  //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream \
   //     o11y_session_metrics_pipeline o11y_session_metrics_sink
   const record: SessionMetricsStreamRecord = {
     platform: params.platform,

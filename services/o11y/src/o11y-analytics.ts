@@ -180,7 +180,7 @@ export function writeApiMetricsDataPoint(
   });
 
   // Changing this schema? Stream schemas are immutable — run:
-  //   ./pipelines/recreate-stream.sh o11y_api_metrics_stream pipelines/api-metrics-schema.json \
+  //   ./pipelines/recreate-stream.sh o11y_api_metrics_stream \
   //     o11y_api_metrics_pipeline o11y_api_metrics_sink
   const record: ApiMetricsStreamRecord = {
     provider: params.provider,

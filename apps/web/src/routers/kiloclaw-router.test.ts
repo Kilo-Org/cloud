@@ -1041,13 +1041,13 @@ describe('kiloclawRouter destroy', () => {
       sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
     });
     kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
-      new MockKiloClawApiError(404, JSON.stringify({ error: 'Instance not provisioned' }))
+      new MockKiloClawApiError(404, JSON.stringify({ error: 'Worker instance missing' }))
     );
 
     const caller = createCaller({ user });
     await expect(caller.destroy()).rejects.toMatchObject({
       code: 'NOT_FOUND',
-      message: 'Instance not provisioned',
+      message: 'Worker instance missing',
     });
 
     const [instance] = await db
@@ -1058,7 +1058,7 @@ describe('kiloclawRouter destroy', () => {
     expect(instance?.destroyed_at).toBeNull();
   });
 
-  it('uses message from worker 404 body and falls back when the body is unparseable', async () => {
+  it('falls back to a safe message for unsafe or unparseable worker 404 bodies', async () => {
     const user = await insertTestUser({
       google_user_email: `kiloclaw-destroy-not-found-message-${Math.random()}@example.com`,
     });
@@ -1069,7 +1069,10 @@ describe('kiloclawRouter destroy', () => {
       sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
     });
     kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
-      new MockKiloClawApiError(404, JSON.stringify({ message: 'Instance not provisioned' }))
+      new MockKiloClawApiError(
+        404,
+        JSON.stringify({ error: 'raw internal details', code: 'config_read_failed' })
+      )
     );
 
     const caller = createCaller({ user });

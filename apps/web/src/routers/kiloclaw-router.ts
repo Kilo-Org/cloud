@@ -679,9 +679,7 @@ function getKiloClawApiErrorPayload(err: KiloClawApiError): {
     const message =
       'error' in parsed && typeof parsed.error === 'string' && parsed.error.length > 0
         ? parsed.error
-        : 'message' in parsed && typeof parsed.message === 'string' && parsed.message.length > 0
-          ? parsed.message
-          : undefined;
+        : undefined;
 
     return {
       message: code && UNSAFE_ERROR_CODES.has(code) ? undefined : message,

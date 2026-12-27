@@ -498,10 +498,47 @@ describe('organization kiloclaw destroy', () => {
     const organization = await createOrganization('Org KiloClaw Destroy Not Found Test', user.id);
     const instanceId = await createActiveOrgInstance(user.id, organization.id);
     kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
-      new MockKiloClawApiError(404, JSON.stringify({ error: 'Instance not provisioned' }))
+      new MockKiloClawApiError(404, JSON.stringify({ error: 'Worker instance missing' }))
     );
 
     const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Worker instance missing',
+    });
+
+    const [instance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId))
+      .limit(1);
+    expect(instance?.destroyed_at).toBeNull();
+  });
+
+  it('falls back to a safe message for unsafe or unparseable worker 404 bodies', async () => {
+    const user = await insertTestUser({
+      google_user_email: `org-kiloclaw-destroy-not-found-fallback-${Math.random()}@example.com`,
+    });
+    const organization = await createOrganization('Org KiloClaw Destroy Fallback Test', user.id);
+    const instanceId = await createActiveOrgInstance(user.id, organization.id);
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
+      new MockKiloClawApiError(
+        404,
+        JSON.stringify({ error: 'raw internal details', code: 'config_read_failed' })
+      )
+    );
+
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(new MockKiloClawApiError(404, ''));
     await expect(
       caller.organizations.kiloclaw.destroy({ organizationId: organization.id })
     ).rejects.toMatchObject({

@@ -51,9 +51,7 @@ import type { SessionMetadata } from './persistence/session-metadata.js';
 
 export const sessionIdSchema = z.string().regex(SESSION_ID_RE, 'Invalid session ID format');
 
-export const githubRepoSchema = z
-  .string()
-  .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format');
+export { githubRepoPathSchema as githubRepoSchema } from '@kilocode/worker-utils/cloud-agent-authority';
 
 export const gitUrlSchema = z
   .string()

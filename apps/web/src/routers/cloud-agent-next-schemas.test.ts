@@ -1797,3 +1797,57 @@ describe('baseAnswerPermissionNextSchema', () => {
     );
   });
 });
+
+describe('repository path validation', () => {
+  const base = {
+    mode: 'code',
+    model: 'kilo/test-model',
+    prompt: 'Implement the change',
+  };
+
+  it('accepts GitHub owner/repo and GitLab nested project paths', () => {
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, githubRepo: 'acme/repo' }).success
+    ).toBe(true);
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject: 'group/project' }).success
+    ).toBe(true);
+    expect(
+      basePrepareSessionNextSchema.safeParse({
+        ...base,
+        gitlabProject: 'group/subgroup/project',
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects three-segment GitHub paths and single-segment GitLab paths', () => {
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, githubRepo: 'group/subgroup/repo' }).success
+    ).toBe(false);
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject: 'project' }).success
+    ).toBe(false);
+  });
+
+  it.each(['acme/..', 'acme/.', '../repo', './repo', 'group/../project', 'group/./project'])(
+    'rejects dot segments in %s',
+    repo => {
+      expect(basePrepareSessionNextSchema.safeParse({ ...base, githubRepo: repo }).success).toBe(
+        false
+      );
+      expect(basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject: repo }).success).toBe(
+        false
+      );
+      expect(
+        basePrepareSessionNextSchema.safeParse({
+          ...base,
+          bitbucketRepo: {
+            fullName: repo,
+            workspaceUuid: MESSAGE_UUID,
+            repositoryUuid: ATTACHMENT_ID,
+          },
+        }).success
+      ).toBe(false);
+    }
+  );
+});

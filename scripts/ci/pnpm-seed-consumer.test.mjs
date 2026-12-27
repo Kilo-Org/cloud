@@ -153,7 +153,11 @@ function parseOutputs(file) {
   return outputs;
 }
 
-function runProbe(t, paths, { runner = 'kwf-spot-5', extraPath = '', facts = INJECTED_FACTS } = {}) {
+function runProbe(
+  t,
+  paths,
+  { runner = 'kwf-spot-5', extraPath = '', facts = INJECTED_FACTS } = {}
+) {
   const githubOutput = join(paths.root, `out-${Math.random().toString(16).slice(2)}`);
   const script = rewriteProbeRun(probeStep.run, paths, facts);
   const env = {
@@ -403,7 +407,9 @@ test('the action passes no platform facts to the probe', () => {
 test('every workflow job using the pnpm store action has checkout and pinned toolchain steps', () => {
   const directory = join(REPO_ROOT, '.github/workflows');
   const jobs = [];
-  for (const file of readdirSync(directory).filter(name => /\.ya?ml$/.test(name)).sort()) {
+  for (const file of readdirSync(directory)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort()) {
     const workflow = load(readFileSync(join(directory, file), 'utf8'));
     for (const [jobId, job] of Object.entries(workflow.jobs ?? {})) {
       if (!job || !Array.isArray(job.steps)) continue;

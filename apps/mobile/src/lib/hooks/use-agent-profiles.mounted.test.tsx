@@ -1855,6 +1855,95 @@ describe('useAgentProfileInstructionMutations', () => {
     unmount();
   });
 
+  it('reconciles a later same-row burst after an optimistic cache write throws', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    mocks.mutations.setInstructionEnabled
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    queryClient.setQueryData(metadataKey, [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+    ]);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const setQueriesDataSpy = vi.spyOn(queryClient, 'setQueriesData').mockImplementationOnce(() => {
+      throw new Error('cache write failed');
+    });
+
+    await act(async () => {
+      await expect(
+        current(holder).setInstructionEnabled.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+          enabled: false,
+        })
+      ).rejects.toThrow('cache write failed');
+    });
+    setQueriesDataSpy.mockRestore();
+
+    let firstRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      firstRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === false;
+    });
+
+    let secondRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      secondRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: true,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === true;
+    });
+
+    await act(async () => {
+      first.reject(new Error('Could not update instruction'));
+      await firstRequest?.catch(() => undefined);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      second.resolve({ success: true });
+      await secondRequest;
+    });
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
+    ]);
+    unmount();
+  });
+
   it('createInstruction invalidates instructions, metadata, summary, and lists', async () => {
     const holder: { current: InstructionMutationsResult | null } = { current: null };
     const { queryClient, unmount } = await renderWithProviders(

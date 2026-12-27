@@ -318,6 +318,7 @@ function rerenderScreen(renderer: ReactTestRenderer, queryClient: QueryClient): 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetFormDraftsForTests();
   permission.value = 'allowed';
   h.connectivity = 'online';
   h.query.data = [testInstruction()];

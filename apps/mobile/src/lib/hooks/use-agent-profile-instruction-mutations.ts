@@ -221,10 +221,6 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
             existingBurst?.epoch === epoch
               ? existingBurst
               : { epoch, pending: new Set<number>(), dirty: false };
-          burst.pending.add(generation);
-          if (burst !== existingBurst) {
-            instructionToggleBursts.set(mutationKey, burst);
-          }
           const update = <T extends { id: string; enabled: boolean }>(rows: T[]) =>
             withRowEnabled(rows, variables.instructionId, variables.enabled);
           queryClient.setQueriesData<AgentProfileInstructionMetadataRow[]>(metadataFilter, old =>
@@ -236,6 +232,13 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
           queryClient.setQueryData<AgentProfileInstructionRow>(detailKey, old =>
             old && old.id === variables.instructionId ? { ...old, enabled: variables.enabled } : old
           );
+          // Register only once the optimistic writes succeeded: a throwing
+          // updater rejects `onMutate` without a context, so a pre-registered
+          // generation would stay pending forever and poison the burst.
+          burst.pending.add(generation);
+          if (burst !== existingBurst) {
+            instructionToggleBursts.set(mutationKey, burst);
+          }
           return {
             mutationKey,
             generation,

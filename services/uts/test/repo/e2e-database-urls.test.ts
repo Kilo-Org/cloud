@@ -1,8 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localDatabaseUrl } from '../../scripts/e2e-store';
-import { localAdminUrl } from '../../scripts/local-postgres';
+import {
+  DEFAULT_UTS_PG_PORT,
+  LOCAL_ADMIN_DATABASE,
+  LOCAL_ADMIN_HOST,
+  LOCAL_ADMIN_PASSWORD,
+  LOCAL_ADMIN_USER,
+  localAdminUrl,
+} from '../../scripts/local-postgres';
 
 /**
  * The end-to-end scripts connect `pg` as the local admin and app logins. `pg` takes TLS and other
@@ -77,5 +85,39 @@ describe('scripts/signin-e2e.ts database URL', () => {
     const source = readFileSync(join(process.cwd(), 'scripts', 'signin-e2e.ts'), 'utf8');
     expect(source).toContain("localDatabaseUrl('UTS_E2E_ADMIN_URL')");
     expect(source).not.toContain('z.url().parse(process.env.UTS_E2E_ADMIN_URL)');
+  });
+});
+
+describe('scripts/local-postgres.env', () => {
+  it('matches the TypeScript local admin defaults when sourced by bash', () => {
+    const output = execFileSync(
+      'bash',
+      [
+        '-c',
+        'source scripts/local-postgres.env && printf "%s|%s|%s|%s|%s" "$LOCAL_ADMIN_HOST" "$LOCAL_ADMIN_DATABASE" "$LOCAL_ADMIN_USER" "$LOCAL_ADMIN_PASSWORD" "$DEFAULT_UTS_PG_PORT"',
+      ],
+      { cwd: process.cwd(), encoding: 'utf8' }
+    );
+    expect(output).toBe(
+      [
+        LOCAL_ADMIN_HOST,
+        LOCAL_ADMIN_DATABASE,
+        LOCAL_ADMIN_USER,
+        LOCAL_ADMIN_PASSWORD,
+        DEFAULT_UTS_PG_PORT,
+      ].join('|')
+    );
+  });
+
+  it('is sourced by local-db.sh and migration-gate.sh without hardcoded defaults', () => {
+    const localDb = readFileSync(join(process.cwd(), 'scripts', 'local-db.sh'), 'utf8');
+    const gate = readFileSync(join(process.cwd(), 'test', 'migration-gate.sh'), 'utf8');
+    expect(localDb).toContain('local-postgres.env');
+    expect(gate).toContain('scripts/local-postgres.env');
+    for (const source of [localDb, gate]) {
+      expect(source).not.toContain(LOCAL_ADMIN_USER);
+      expect(source).not.toContain(LOCAL_ADMIN_PASSWORD);
+      expect(source).not.toContain(String(DEFAULT_UTS_PG_PORT));
+    }
   });
 });

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source scripts/local-postgres.env
+
 fixture=$(mktemp -d)
 checkout_home=$(mktemp -d "$PWD/.uts-migration-gate.XXXXXX")
 operator_home="$fixture/operator"
@@ -428,7 +430,8 @@ local_cli() {
 local_query() {
   docker exec "$local_name" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d uts -c "$1"
 }
-local_url="postgres://uts_admin:uts-local-admin@$local_address/uts"
+local_userinfo="${LOCAL_ADMIN_USER}:${LOCAL_ADMIN_PASSWORD}"
+local_url="postgres://${local_userinfo}@$local_address/${LOCAL_ADMIN_DATABASE}"
 untouched="SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL"
 UTS_MIGRATION_DATABASE_URL="$local_url" refuses 'production launcher refuses --local alone' \
   "$policy_error" /dev/null scripts/migrate.sh --local

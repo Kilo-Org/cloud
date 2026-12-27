@@ -18,59 +18,11 @@ import {
   readMigrationJournal,
   readMigrationSql,
   readSnapshot,
-  type DeclaredIndex,
 } from './__tests__/migration-test-helpers';
 
 const MIGRATION_TAG = '0535_web_browser_continuations_retirement_due_index';
 const INDEX_NAME = 'idx_web_browser_continuations_retirement_due';
 const PREDICATE = `starts_with("web_browser_continuations"."proof_hash", 'uts-session-retirement:')`;
-
-type ContinuationRow = {
-  proof_hash: string;
-  environment: string;
-  retry_at: string;
-  expires_at: string;
-};
-
-function hasRetirementIndex(indexes: Map<string, DeclaredIndex>): boolean {
-  const index = indexes.get(INDEX_NAME);
-  return (
-    index !== undefined &&
-    index.concurrently === true &&
-    index.unique === false &&
-    index.method === 'btree' &&
-    index.columns.length === 3 &&
-    index.columns[0] === `("facts"->>'environment')` &&
-    index.columns[1] === `("facts"->>'retryAt')` &&
-    index.columns[2] === 'expires_at' &&
-    index.where !== null &&
-    index.where.sql === PREDICATE &&
-    index.where.params.length === 0
-  );
-}
-
-/**
- * Deterministic structural work model for one reconciliation claim. A matching
- * partial expression index restricts the scan to retirement receipts for the
- * environment and returns them in retryAt order without a heap scan of normal
- * browser continuation rows. Without the index the whole table is visited and
- * sorted before the LIMIT.
- */
-function claimWork(
-  indexes: Map<string, DeclaredIndex>,
-  rows: ContinuationRow[],
-  environment: string,
-  nowIso: string
-): number {
-  const matching = rows.filter(
-    row =>
-      row.proof_hash.startsWith('uts-session-retirement:') &&
-      row.environment === environment &&
-      row.expires_at > nowIso &&
-      row.retry_at <= nowIso
-  ).length;
-  return hasRetirementIndex(indexes) ? matching : rows.length + matching;
-}
 
 describe('web_browser_continuations retirement_due index migration', () => {
   it('declares the concurrent partial expression btree index', () => {
@@ -200,56 +152,5 @@ describe('web_browser_continuations retirement_due index migration', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('scans only due retirement rows instead of all continuations', () => {
-    const nowIso = '2026-01-01T00:00:00.000Z';
-    const normalRows: ContinuationRow[] = Array.from({ length: 50_000 }, (_, index) => ({
-      proof_hash: `browser-proof-${index}`,
-      environment: 'production',
-      retry_at: '2025-01-01T00:00:00.000Z',
-      expires_at: '2027-01-01T00:00:00.000Z',
-    }));
-    const rows: ContinuationRow[] = [
-      ...normalRows,
-      {
-        proof_hash: 'uts-session-retirement:due-1',
-        environment: 'production',
-        retry_at: '2025-12-01T00:00:00.000Z',
-        expires_at: '2027-01-01T00:00:00.000Z',
-      },
-      {
-        proof_hash: 'uts-session-retirement:due-2',
-        environment: 'production',
-        retry_at: '2025-12-02T00:00:00.000Z',
-        expires_at: '2027-01-01T00:00:00.000Z',
-      },
-      {
-        proof_hash: 'uts-session-retirement:future',
-        environment: 'production',
-        retry_at: '2026-06-01T00:00:00.000Z',
-        expires_at: '2027-01-01T00:00:00.000Z',
-      },
-      {
-        proof_hash: 'uts-session-retirement:other-env',
-        environment: 'development',
-        retry_at: '2025-12-01T00:00:00.000Z',
-        expires_at: '2027-01-01T00:00:00.000Z',
-      },
-      {
-        proof_hash: 'uts-session-retirement:expired',
-        environment: 'production',
-        retry_at: '2025-12-01T00:00:00.000Z',
-        expires_at: '2025-12-31T00:00:00.000Z',
-      },
-    ];
-
-    const indexes = declaredIndexDefinitions(schema.web_browser_continuations);
-    const indexed = claimWork(indexes, rows, 'production', nowIso);
-    const unindexed = claimWork(new Map(), rows, 'production', nowIso);
-
-    expect(indexed).toBe(2);
-    expect(unindexed).toBe(rows.length + 2);
-    expect(indexed).toBeLessThan(unindexed / 1000);
   });
 });

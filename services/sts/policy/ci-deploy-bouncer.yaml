@@ -1,5 +1,5 @@
-# Kilo-Org/bouncer's production deploy job (deploy.yml on main, GitHub environment production): one
-# Cloudflare token for both Workers and a second for rollback if needed.
+# Kilo-Org/bouncer's production deploy job (deploy.yml on main, GitHub environment production).
+# The controller reads first, then uses one token to deploy both Workers or to roll back.
 workload: ci-deploy-bouncer
 environments: [production]
 identity:

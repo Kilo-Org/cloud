@@ -902,6 +902,68 @@ describe('mint', () => {
     expect(reasons).toEqual(expect.arrayContaining(['too_many_active', 'rate_limited']));
   });
 
+  it('limits the shipped Bouncer plan to one read token per attempt and refuses a deploy grant', async () => {
+    const cloudflare = installFakes(github);
+    const workload = 'ci-deploy-bouncer-plan';
+    const plan = shippedGrant(workload);
+    cloudflare.editPolicies(policies => {
+      policies[0].permission_groups[0].name = 'Individual Workers Content Read-Only';
+    });
+    const request = (runAttempt: string, grant = plan) =>
+      runInDurableObject(getDeployTokenStub(env, config), async (_instance, state) =>
+        mintWithProductionPolicy(state, {
+          environment: 'production',
+          policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
+          caller: {
+            ...CALLER,
+            workload,
+            run: {
+              jobWorkflowRef: 'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
+              runId: '500',
+              runAttempt,
+            },
+          },
+          grant,
+          requestedAt: Date.now(),
+        })
+      );
+    DeployTokenDO.cloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS;
+    DeployTokenDO.policyIndexOverride = null;
+    try {
+      expect(await request('1', shippedGrant('ci-deploy-bouncer'))).toMatchObject({
+        status: 'unavailable',
+      });
+      expect(cloudflare.creates()).toHaveLength(0);
+      expect(await request('1')).toMatchObject({ status: 'minted' });
+      expect(await request('1')).toMatchObject({ status: 'limited', reason: 'run_limit' });
+      expect(cloudflare.creates()).toHaveLength(1);
+      // Release the active slot, still inside the rolling hour.
+      advanceClock((plan.ttlSeconds + 1) * 1000);
+      expect(await request('1')).toMatchObject({ status: 'limited', reason: 'run_limit' });
+      expect(await request('2')).toMatchObject({ status: 'minted' });
+      expect(cloudflare.creates()).toHaveLength(2);
+      for (const create of cloudflare.creates()) {
+        expect(create.body).toMatchObject({
+          policies: [
+            {
+              effect: 'allow',
+              permission_groups: [{ id: '1b68681d11f443a4979c6d08c3211f13' }],
+              resources: {
+                [`com.cloudflare.api.account.${ACCOUNT_ID}`]: {
+                  'com.cloudflare.edge.worker.script.a542c210332645b7bad8e8424ef5cedb': '*',
+                  'com.cloudflare.edge.worker.script.d844de0c3b4b4606bf2bc5ce8f3c381b': '*',
+                },
+              },
+            },
+          ],
+        });
+      }
+    } finally {
+      DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+  });
+
   it('counts maxActive and maxPerHour in run attempts under maxPerRun, and caps each attempt', async () => {
     const cloudflare = installFakes(github);
     // Three parallel jobs of one run each get a token, though maxActive is 1.

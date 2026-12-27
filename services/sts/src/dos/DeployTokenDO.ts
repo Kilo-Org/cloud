@@ -217,7 +217,7 @@ function deployTokenScope(grant: CloudflareDeployGrant, script: string | undefin
 /**
  * The policies a token of `grant` carries: the account-scoped groups on the account, the
  * zone-scoped groups on each effective zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
- * With `scriptTags`, Individual Workers Editor applies only to the selected nested resources,
+ * With `scriptTags`, the Worker role applies only to the selected nested resources,
  * and the account policy omits Workers Scripts Write.
  */
 export function deployTokenPolicies(
@@ -241,9 +241,11 @@ export function deployTokenPolicies(
     });
   }
   if (scriptTags !== undefined) {
+    const role =
+      grant.permissionGroups.find(group => group.scope === 'worker') ?? pins.perWorkerScriptsGroup;
     policies.push({
       effect: 'allow',
-      permission_groups: [{ id: pins.perWorkerScriptsGroup.id }],
+      permission_groups: [{ id: role.id }],
       resources: {
         [`com.cloudflare.api.account.${accountId}`]: Object.fromEntries<'*'>(
           scriptTags.map(tag => [`com.cloudflare.edge.worker.script.${tag}`, '*'])
@@ -660,7 +662,7 @@ function reservedScriptTagViolation(
 /**
  * Canonical source of a minted token's full privilege fingerprint: the shared grant coverage plus
  * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
- * for that scope (which carries the pinned `perWorkerScriptsGroup` id and the
+ * for that scope (which carries the selected Worker role id and the
  * `scriptsWriteGroupId` account-group exclusion). Re-pinning either group to narrower
  * privileges changes this source for the tokens scoped to it, and only those.
  */

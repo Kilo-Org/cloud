@@ -1886,6 +1886,49 @@ test('an unallowlisted active account token pages; allowlisted and ephemeral STS
   assert.doesNotMatch(outputs.payload, /sts-production-ci-deploy-cloud-123-1/);
 });
 
+test('Bouncer plan requires the read-only role on exactly both Workers', async () => {
+  const account = 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394';
+  const bouncer = 'com.cloudflare.edge.worker.script.a542c210332645b7bad8e8424ef5cedb';
+  const watchWorker = 'com.cloudflare.edge.worker.script.d844de0c3b4b4606bf2bc5ce8f3c381b';
+  const both = { [bouncer]: '*', [watchWorker]: '*' };
+  const read = '1b68681d11f443a4979c6d08c3211f13';
+  const editor = '7e79ec33834341f28dd431ab73884400';
+  const plan = 'ci-deploy-bouncer-plan';
+  const deploy = 'ci-deploy-bouncer';
+  for (const [label, workload, role, scope, accepted] of [
+    ['read both', plan, read, both, true],
+    ['edit both', deploy, editor, both, true],
+    ['edit in plan', plan, editor, both, false],
+    ['another role', plan, 'afa629b86102452b8b744a5485b870e1', both, false],
+    ['missing watch', plan, read, { [bouncer]: '*' }, false],
+    [
+      'extra Worker',
+      plan,
+      read,
+      { ...both, [`com.cloudflare.edge.worker.script.${PINNED_STS_SCRIPT_TAG}`]: '*' },
+      false,
+    ],
+    ['whole account', plan, read, '*', false],
+    ['wrong deploy role', deploy, read, both, false],
+    ['unknown workload', 'unknown', read, both, false],
+  ]) {
+    const token = {
+      id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      name: `sts-production-${workload}-999-0`,
+      status: 'active',
+      not_before: ephemeralNotBefore,
+      expires_on: '2026-11-27T12:10:00Z',
+      policies: [
+        { effect: 'allow', permission_groups: [{ id: role }], resources: { [account]: scope } },
+      ],
+    };
+    const stub = stubFetch({ tokens: [token] });
+    const outputs = await watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, accepted ? '0' : '1', label);
+    if (!accepted) assert.match(outputs.payload, new RegExp(token.id), label);
+  }
+});
+
 test('attacker-named tokens posing as ephemeral STS deploy tokens still raise integrity findings', async () => {
   const baseValid = {
     id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',

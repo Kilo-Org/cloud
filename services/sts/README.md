@@ -2001,7 +2001,7 @@ patterns for review and audit, not for individual route authorization.
 
 Every environment's deploy tokens act in the one Cloudflare account that production uses (below).
 The loader holds every `cloudflare-deploy` grant to `refs/heads/main`. To keep CI jobs from gaining
-production access under weaker protection, its GitHub deploy environment needs the same
+write access under weaker protection, a GitHub environment that can deploy needs the same
 protection rules as production (setup step 6).
 STS verifies the GitHub environment claim, not its protection settings.
 
@@ -2074,17 +2074,34 @@ dynamic:
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # run attempts holding unexpired tokens
     maxPerHour: 12 # run attempts per hour
-    maxPerRun: 2 # one mint for deployment and one for rollback
+    maxPerRun: 2 # one for initial reads, one to deploy both Workers or roll back
 ```
 
 Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
 require the same direct workflow on protected `main` in `production`. The health check reads
 `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
-`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. A GitHub rerun gets a new attempt. Retrying a
-mint within the same attempt consumes its remaining allowance, even if the mint fails.
+`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. The controller revokes the first token before
+preparing a release. It uses the second for both Workers or for a rollback, not both operations.
 
-STS sends only the ids: the `account` groups apply to the account in `CF_DEPLOY_ACCOUNT_ID`, the
-`zone` groups to each listed zone. A name never authorizes and is never sent. It is Cloudflare's
+**Bouncer look-only job.** Create the GitHub environment `bouncer-plan` on `Kilo-Org/bouncer`
+for `main` only, without required reviewers. Only a scheduled, direct `deploy.yml` job on
+protected `main` in that environment matches `ci-deploy-bouncer-plan`. Its only secret is
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, a query-only token in `/ci/ci-deploy-bouncer-plan` with
+no shared fallback. The job requests `{}` once, reads both Workers including any additional
+history pages, then revokes the token. A named request is refused. No alert webhook, account
+permission or zone permission is granted.
+
+The plan gets `Individual Workers Content Read-Only` on exactly the two script tags held by
+`ci-deploy-bouncer`. The [deployment list](https://developers.cloudflare.com/api/workers/deployments/methods/list/)
+accepts metadata access, but [version details](https://developers.cloudflare.com/api/workers/legacy/scripts/versions/methods/get/)
+require content access, which also allows reading those Workers' source. Before enabling the
+schedule, confirm the role ID and scope in the account permission groups (setup step 3).
+On the first run, verify deployment lists and version tags for **both** Workers, the health
+query and revocation. Treat any failed check as a failed rollout, not an idle decision.
+
+STS sends only the ids: `account` groups apply to the account in `CF_DEPLOY_ACCOUNT_ID`,
+`zone` groups to each listed zone and `worker` to the plan's two tags. A name never authorizes
+and is never sent. It is Cloudflare's
 name for that id, copied in setup step 3: the minted token must come back with exactly that name
 for each id (see "How a token is made"), so a mislabelled id is caught at the first mint. The
 loader refuses the grant on any identity but a `github-oidc` one with an `environment`, one that
@@ -2118,9 +2135,11 @@ To keep a policy inactive while its Workers are being bootstrapped, omit the `cl
 grant entirely; an empty or incomplete `scriptTags` map fails validation.
 By default a mint must name a Worker (`{"script":"<worker>"}`). A grant for two or more Workers
 can set `allowAllScripts: true` to mint for every mapped Worker from an empty request. A named
-request still selects just one. Bouncer opts in because its job deploys both Workers with one token.
+request still selects just one for a writable grant. Bouncer opts in because its deploy job
+updates both Workers with one token. The read-only plan accepts only the empty request and
+lists no `intendedScripts`, so its token cannot mask an unexpected script change.
 
-The token carries `Individual Workers Editor` only on the selected nested resources,
+A writable tagged token carries `Individual Workers Editor` only on the selected nested resources,
 `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
 It does not carry account-wide `Workers Scripts Write`; it keeps every other declared group.
 Cloudflare must return exactly the selected resources and permission groups, or STS deletes the
@@ -2152,8 +2171,11 @@ drop `Workers Scripts Write`, and scope the empty request to both tags with `all
 
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
-attempt `maxPerRun` mint requests per hour, whatever their outcome (`run_limit` beyond). It is for
-a workflow whose parallel jobs each deploy with their own token: Kilo-Org/cloud's
+attempt `maxPerRun` recorded creations per rolling hour (`run_limit` beyond). Failed creations
+count unless STS releases the slot before contacting Cloudflare. A rerun is a new attempt.
+The hourly check admits a new attempt only if fewer than `maxPerHour` other attempts recorded
+a creation in the last hour. Each attempt leaves the window one hour after its last creation.
+This also supports parallel jobs that each deploy with their own token: Kilo-Org/cloud's
 `deploy-workers.yml` ran 449 Worker deploy jobs in 39 runs on 2026-11-26, up to 31 at once in one
 run and about 5 runs in its busiest hour, which a per-token `maxActive` of 3 and `maxPerHour` of
 12 cannot carry, and GitHub drops a job output that holds a masked value, so jobs cannot share one
@@ -2550,8 +2572,8 @@ production deploy policy (step 5) follows the proof.
    deploy with a minted token, then read it again; if the deploy's calls lowered it, the minting
    token and its minted tokens share one budget, if not, each token has its own. Record the answers
    in the cost paragraph below and Q65. Finally, confirm in each
-   deploying repository's settings that the GitHub environment a `cloudflare-deploy` policy
-   binds carries production's protection rules (required reviewers, deployment branch
+   deploying repository's settings that the GitHub environment a writable `cloudflare-deploy`
+   policy binds carries production's protection rules (required reviewers, deployment branch
    `main`, no self-review): a deploy token reaches production Workers.
    **Answers, 2026-11-26 (proof minting token, by API at 23:07Z, since
    deleted): Q65 was reopened, and Igor accepted the residual risk the same day (above).** A token

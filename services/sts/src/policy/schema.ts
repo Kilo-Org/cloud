@@ -790,12 +790,12 @@ const FORBIDDEN_PERMISSION_GROUP_NAME = /api[ _-]?tokens?|member/i;
  * "Cloudflare deploy tokens"). STS sends only the id. `name` is Cloudflare's name for that id: the
  * loader checks it against `FORBIDDEN_PERMISSION_GROUP_NAME`, and a minted token whose returned
  * name for the id differs is deleted. `scope` says which resource the group applies to: the account
- * of `CF_DEPLOY_ACCOUNT_ID`, or each listed zone.
+ * of `CF_DEPLOY_ACCOUNT_ID`, each listed zone, or the selected Workers.
  */
 const CloudflarePermissionGroupSchema = z.strictObject({
   id: CloudflareIdSchema,
   name: z.string().min(1).max(100),
-  scope: z.enum(['account', 'zone']),
+  scope: z.enum(['account', 'zone', 'worker']),
 });
 
 /** Symbolic permission-group keys a policy may use instead of inlining a catalog record. */
@@ -855,8 +855,8 @@ const CloudflareRoutePatternSchema = z
  * Workers the job deploys (empty for a job that deploys none) and `intendedRoutes` the zone route
  * patterns it may add or change for audit and review. `scriptTags` maps each Worker to its Cloudflare script tag.
  * A mint selects one tag by name, or every tag when `allowAllScripts` is set and the request
- * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide,
- * — no workload may hold account-wide Workers Scripts Write without `scriptTags`.
+ * names no Worker. Writable tags use `Individual Workers Editor`; the Bouncer plan instead
+ * grants read-only access to both tags and declares no intended changes.
  */
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
@@ -1954,6 +1954,58 @@ function matchesCustomDomainZones(
   return zoneId !== undefined && sameList(zones, [zoneId]);
 }
 
+export const BOUNCER_PLAN_WORKLOAD = 'ci-deploy-bouncer-plan';
+const BOUNCER_REPOSITORY_ID = '1395255492';
+const BOUNCER_PLAN_ENVIRONMENT = 'bouncer-plan';
+const BOUNCER_PLAN_PERMISSION_SET = 'bouncer-deploy-plan';
+
+function isBouncerWorkflow(identity: GithubIdentity): boolean {
+  return (
+    identity.repository === 'Kilo-Org/bouncer' &&
+    identity.repositoryId === BOUNCER_REPOSITORY_ID &&
+    identity.repositoryOwnerId === KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId &&
+    identity.requireRefProtected === true &&
+    identity.directWorkflow === true &&
+    sameList(identity.refs, [GITHUB_PRODUCTION_REF]) &&
+    sameList(identity.jobWorkflowRefs, [
+      'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
+    ]) &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.jobWorkflowEvents === undefined
+  );
+}
+
+function isBouncerPlan(policy: Policy): boolean {
+  const { identity } = policy;
+  const [grant] = policy.dynamic;
+  const query = 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN';
+  return (
+    identity.kind === 'github-oidc' &&
+    isBouncerWorkflow(identity) &&
+    identity.environment === BOUNCER_PLAN_ENVIRONMENT &&
+    sameList(identity.events, ['schedule']) &&
+    sameList(policy.environments, ['production']) &&
+    sameList(policy.secrets, [query]) &&
+    sameList(policy.localOnlySecrets ?? [], [query]) &&
+    Object.keys(policy.aliases ?? {}).length === 0 &&
+    policy.scopes.length === 0 &&
+    policy.dynamic.length === 1 &&
+    grant?.grant === CLOUDFLARE_DEPLOY_GRANT &&
+    grant.permissionSet === BOUNCER_PLAN_PERMISSION_SET &&
+    grant.maxPerRun === 1 &&
+    grant.permissionGroups.length === 1 &&
+    grant.permissionGroups[0].scope === 'worker' &&
+    grant.permissionGroups[0].id ===
+      CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id &&
+    grant.permissionGroupsByScript === undefined &&
+    grant.allowAllScripts === true &&
+    grant.scriptTags !== undefined &&
+    Object.keys(grant.scriptTags).length === 2 &&
+    grant.intendedScripts.length === 0 &&
+    grant.intendedRoutes.length === 0
+  );
+}
+
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   const { identity } = policy;
   if (
@@ -1972,14 +2024,7 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   }
   if (policy.workload === 'ci-deploy-bouncer') {
     return (
-      identity.repository === 'Kilo-Org/bouncer' &&
-      identity.requireRefProtected === true &&
-      identity.directWorkflow === true &&
-      identity.repositoryId === '1395255492' &&
-      sameList(identity.jobWorkflowRefs, [
-        'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
-      ]) &&
-      identity.callerWorkflowRefs === undefined &&
+      isBouncerWorkflow(identity) &&
       sameList(identity.events, ['push', 'schedule']) &&
       sameList(policy.secrets, [
         'KWF_SLACK_ALERT_WEBHOOK_URL',
@@ -2066,6 +2111,16 @@ function cloudflareDeployProblems(
   if (hasDuplicates(entry.intendedScripts)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedScripts contains a duplicate`);
   }
+  const plan = policy.workload === BOUNCER_PLAN_WORKLOAD;
+  if (
+    !plan &&
+    (entry.permissionSet === BOUNCER_PLAN_PERMISSION_SET ||
+      entry.permissionGroups.some(group => group.scope === 'worker'))
+  ) {
+    problems.push(
+      `The Worker read role and permission set are reserved for ${BOUNCER_PLAN_WORKLOAD}`
+    );
+  }
   const hasAccountWideScripts = entry.permissionGroups.some(
     group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
   );
@@ -2074,7 +2129,7 @@ function cloudflareDeployProblems(
   }
   if (
     entry.allowAllScripts === true &&
-    (entry.scriptTags === undefined || entry.intendedScripts.length < 2)
+    (entry.scriptTags === undefined || (!plan && entry.intendedScripts.length < 2))
   ) {
     problems.push(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: allowAllScripts requires scriptTags for at least two Workers`
@@ -2089,7 +2144,7 @@ function cloudflareDeployProblems(
   const { scriptTags } = entry;
   if (scriptTags !== undefined) {
     for (const [script, tag] of Object.entries(scriptTags)) {
-      if (!entry.intendedScripts.includes(script)) {
+      if (!plan && !entry.intendedScripts.includes(script)) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
         );
@@ -2613,6 +2668,16 @@ function appliedPolicyProblems(
   pins: CloudflareDeployPins
 ): string[] {
   const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
+  const planEnvironment =
+    policy.identity.kind === 'github-oidc' &&
+    policy.identity.repositoryId === BOUNCER_REPOSITORY_ID &&
+    policy.identity.environment === BOUNCER_PLAN_ENVIRONMENT;
+  if (
+    (policy.workload === BOUNCER_PLAN_WORKLOAD || planEnvironment) &&
+    (policy.workload !== BOUNCER_PLAN_WORKLOAD || !isBouncerPlan(policy))
+  ) {
+    problems.push(`${BOUNCER_PLAN_WORKLOAD} requires the pinned read-only Bouncer plan`);
+  }
   if (hasDuplicates(policy.environments)) problems.push('environments contains a duplicate');
   if (hasDuplicates(policy.secrets)) problems.push('secrets contains a duplicate');
   const distinctSecrets = new Set(policy.secrets);

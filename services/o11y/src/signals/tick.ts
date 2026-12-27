@@ -44,6 +44,7 @@ import { parseSignalConfig, runSignalRunner, type StoredSignalEpisode } from './
 import {
   EXTRA_REFUSAL_SOURCE_IDS,
   HISTORY_REFRESH_MS,
+  PRIMARY_REFUSAL_SOURCE_ID,
   REFUSAL_KEY_RETENTION_MS,
   REFUSAL_SOURCE_IDS,
   SERVED_ROUTE_RETENTION_MS,
@@ -361,13 +362,9 @@ export async function evaluateSignals(
       ),
     ]);
 
-  const sourceStatus: Record<RefusalSourceId, string> = {
-    vercel: 'skipped',
-    kilo_audit: 'skipped',
-    vercel_events: 'skipped',
-    cloudflare_logpush: 'skipped',
-    cloudflare_workers_uts: 'skipped',
-  };
+  const sourceStatus = Object.fromEntries(
+    REFUSAL_SOURCE_IDS.map(source => [source, 'skipped'])
+  ) as Record<RefusalSourceId, string>;
   const evaluation: SignalEvaluation = {
     findings: [],
     observedDetectors: new Set(),
@@ -488,14 +485,15 @@ export async function evaluateSignals(
     };
   }
 
-  sourceStatus.vercel = !enabledSources.has('vercel')
+  const primaryStatus = !enabledSources.has(PRIMARY_REFUSAL_SOURCE_ID)
     ? 'skipped'
     : refusals.status === 'ok'
       ? 'ok'
       : 'unavailable';
-  if (sourceStatus.vercel !== 'ok') evaluation.unavailableSources.add('vercel');
+  sourceStatus[PRIMARY_REFUSAL_SOURCE_ID] = primaryStatus;
+  if (primaryStatus !== 'ok') evaluation.unavailableSources.add(PRIMARY_REFUSAL_SOURCE_ID);
   const liveRows: RefusalAggregate[] =
-    sourceStatus.vercel === 'ok' && refusals.status === 'ok' ? [...refusals.rows] : [];
+    primaryStatus === 'ok' && refusals.status === 'ok' ? [...refusals.rows] : [];
   for (const result of extraResults) {
     sourceStatus[result.source] = result.status;
     if (result.status !== 'ok') {
@@ -532,8 +530,8 @@ export async function evaluateSignals(
   )
     ? 'ok'
     : 'unavailable';
-  if (sourceStatus.vercel === 'ok' && !isBaselineComplete(evaluation.baseline, nowMs)) {
-    evaluation.incompleteSources.add('vercel');
+  if (primaryStatus === 'ok' && !isBaselineComplete(evaluation.baseline, nowMs)) {
+    evaluation.incompleteSources.add(PRIMARY_REFUSAL_SOURCE_ID);
   }
   for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
     if (sourceStatus[source] !== 'ok') continue;

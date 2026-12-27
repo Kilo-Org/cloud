@@ -24,6 +24,7 @@ function fixture(options: Partial<KiloHarnessOptions> = {}) {
   const stops: string[] = [];
   const ensured: string[] = [];
   const seeded: NodeJS.ProcessEnv[] = [];
+  const seededWorkloads: unknown[] = [];
   const client = {
     server,
     serverUrl: server.url,
@@ -72,14 +73,27 @@ function fixture(options: Partial<KiloHarnessOptions> = {}) {
     server,
     directory,
     client,
-    seedRegistration: async (_id, env) => {
+    seedRegistration: async (_id, env, _signal, options) => {
       seeded.push(env);
+      seededWorkloads.push(options?.workload);
     },
     sessionExists: async () => false,
     restore: async () => ({ ok: false, code: 404, error: 'not found', step: 'download' }),
     ...options,
   });
-  return { harness, client, prompts, commands, summaries, answers, aborts, stops, ensured, seeded };
+  return {
+    harness,
+    client,
+    prompts,
+    commands,
+    summaries,
+    answers,
+    aborts,
+    stops,
+    ensured,
+    seeded,
+    seededWorkloads,
+  };
 }
 
 describe('Kilo harness', () => {
@@ -347,6 +361,7 @@ describe('Kilo harness', () => {
       })
     ).toBe(true);
     expect(seen).toEqual([workload]);
+    expect(f.seededWorkloads).toEqual([workload]);
   });
 
   it('creates a session only for missing native history', async () => {

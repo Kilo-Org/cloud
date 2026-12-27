@@ -6,11 +6,16 @@ import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
 import {
   closePinnedDescriptor,
+  ensureTrustedChildDirectory,
   lstatPinnedChildAt,
   openPinnedDirectory,
   openPinnedDirectoryAtResult,
   openPinnedFileAtResult,
+  openTrustedFileAt,
+  pinTrustedHome,
   pinnedDescriptorPath,
+  renameTrustedEntryAt,
+  unlinkTrustedFileAt,
 } from './control-plane/sandbox-files.js';
 import {
   createWorkloadSpawn,
@@ -659,7 +664,8 @@ function resolveKilocodeToken(env: NodeJS.ProcessEnv): string | undefined {
 export async function seedSessionIngestRegistration(
   kiloSessionId: string,
   env: NodeJS.ProcessEnv,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: { workload?: WorkloadIdentity } = {}
 ): Promise<void> {
   signal?.throwIfAborted();
   if (
@@ -678,26 +684,91 @@ export async function seedSessionIngestRegistration(
     throw new Error('Ingest registration requires an explicit absolute XDG_DATA_HOME');
   }
 
-  const directory = path.join(dataHome, 'kilo', 'storage', 'session_share');
-  await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+  const workload =
+    options.workload !== undefined && separatesFromWrapper(options.workload)
+      ? options.workload
+      : undefined;
+  const owner =
+    workload !== undefined && process.getuid?.() === 0
+      ? { uid: workload.uid, gid: workload.gid }
+      : undefined;
+  const allowedUid = workload?.uid;
+  const resolvedDataHome = path.resolve(dataHome);
+  const directory = path.join(resolvedDataHome, 'kilo', 'storage', 'session_share');
+  const home =
+    env.HOME !== undefined && env.HOME.length > 0 ? path.resolve(env.HOME) : workload?.home;
+  const resolvedHome = home === undefined ? undefined : path.resolve(home);
+  const pinRoot =
+    resolvedHome !== undefined &&
+    (resolvedDataHome === resolvedHome || resolvedDataHome.startsWith(`${resolvedHome}${path.sep}`))
+      ? resolvedHome
+      : resolvedDataHome;
+  const segments = [
+    ...path
+      .relative(pinRoot, resolvedDataHome)
+      .split(path.sep)
+      .filter(segment => segment.length > 0),
+    'kilo',
+    'storage',
+    'session_share',
+  ];
+  await fs.promises.mkdir(resolvedDataHome, { recursive: true, mode: 0o700 });
   signal?.throwIfAborted();
-  const temporaryPath = path.join(directory, `.${kiloSessionId}.${crypto.randomUUID()}.tmp`);
-  const file = await fs.promises.open(temporaryPath, 'wx', 0o600);
+  const chainFds: number[] = [];
   try {
-    try {
-      signal?.throwIfAborted();
-      await fs.promises.writeFile(
-        file,
-        JSON.stringify({ id: kiloSessionId, ingestPath: `/api/session/${kiloSessionId}/ingest` }),
-        { encoding: 'utf8', signal }
-      );
-    } finally {
-      await file.close();
+    const dataHomePin = pinTrustedHome(pinRoot, allowedUid === undefined ? {} : { allowedUid });
+    chainFds.push(dataHomePin.fd);
+    let parentFd = dataHomePin.fd;
+    let parentPath = dataHomePin.path;
+    for (const segment of segments) {
+      const childFd = ensureTrustedChildDirectory(parentFd, segment, {
+        lexicalParent: parentPath,
+        ...(allowedUid === undefined ? {} : { allowedUid }),
+      });
+      parentFd = childFd;
+      parentPath = path.join(parentPath, segment);
+      chainFds.push(childFd);
     }
-    signal?.throwIfAborted();
-    await fs.promises.rename(temporaryPath, path.join(directory, `${kiloSessionId}.json`));
+    const directoryFd = parentFd;
+    const temporaryName = `.${kiloSessionId}.${crypto.randomUUID()}.tmp`;
+    const fileFd = openTrustedFileAt(directoryFd, temporaryName, {
+      mode: 'write',
+      createMode: 0o600,
+      lexicalParent: directory,
+      ...(allowedUid === undefined ? {} : { allowedUid }),
+    });
+    try {
+      try {
+        signal?.throwIfAborted();
+        fs.writeFileSync(
+          fileFd,
+          JSON.stringify({
+            id: kiloSessionId,
+            ingestPath: `/api/session/${kiloSessionId}/ingest`,
+          }),
+          { encoding: 'utf8' }
+        );
+        signal?.throwIfAborted();
+        if (owner !== undefined) fs.fchownSync(fileFd, owner.uid, owner.gid);
+      } finally {
+        fs.closeSync(fileFd);
+      }
+      signal?.throwIfAborted();
+      renameTrustedEntryAt(directoryFd, temporaryName, directoryFd, `${kiloSessionId}.json`);
+    } finally {
+      try {
+        unlinkTrustedFileAt(directoryFd, temporaryName, { lexicalParent: directory });
+      } catch {
+        // The temporary file may already have been renamed or not created.
+      }
+    }
+    if (owner !== undefined) {
+      for (const fd of chainFds) fs.fchownSync(fd, owner.uid, owner.gid);
+    }
   } finally {
-    await fs.promises.rm(temporaryPath, { force: true });
+    for (let index = chainFds.length - 1; index >= 0; index -= 1) {
+      closePinnedDescriptor(chainFds[index]);
+    }
   }
 }
 
@@ -2130,17 +2201,41 @@ async function applyPatch(
     `git apply --3way failed file=${diff.file} exitCode=${threeWay.exitCode}${threeWay.stderr ? ` stderr=${threeWay.stderr}` : ''}`
   );
 
-  // A failed three-way apply can leave unmerged index entries. Reset the
-  // index before trying fallbacks, while preserving restored working-tree files.
+  // A failed three-way apply can leave unmerged index entries. Reset the index
+  // tree before trying fallbacks without writing refs (such as ORIG_HEAD) into
+  // the wrapper-owned read-only shadow git directory, while preserving
+  // restored working-tree files. An unborn branch has no tree to read.
   const resetEnv = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
-  const reset = Bun.spawn(['git', ...isolatedGitGlobalArgs(gitContext), 'reset', '--quiet'], {
-    cwd: workspacePath,
-    stdout: 'ignore',
-    stderr: 'pipe',
-    signal,
-    env: resetEnv,
-    ...gitSpawnIdentity(gitContext),
-  });
+  const headProbe = Bun.spawn(
+    ['git', ...isolatedGitGlobalArgs(gitContext), 'rev-parse', '--verify', '--quiet', 'HEAD'],
+    {
+      cwd: workspacePath,
+      stdin: 'ignore',
+      stdout: 'ignore',
+      stderr: 'ignore',
+      signal,
+      env: resetEnv,
+      ...gitSpawnIdentity(gitContext),
+    }
+  );
+  const headExitCode = await headProbe.exited;
+  signal?.throwIfAborted();
+  const reset = Bun.spawn(
+    [
+      'git',
+      ...isolatedGitGlobalArgs(gitContext),
+      'read-tree',
+      headExitCode === 0 ? 'HEAD' : '--empty',
+    ],
+    {
+      cwd: workspacePath,
+      stdout: 'ignore',
+      stderr: 'pipe',
+      signal,
+      env: resetEnv,
+      ...gitSpawnIdentity(gitContext),
+    }
+  );
   const resetStderrPromise = new Response(reset.stderr).text();
   const resetExitCode = await reset.exited;
   const resetStderr = await resetStderrPromise;

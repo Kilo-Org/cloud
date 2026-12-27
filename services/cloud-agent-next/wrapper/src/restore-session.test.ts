@@ -232,6 +232,43 @@ describe('seedSessionIngestRegistration', () => {
     expect(fs.existsSync(home)).toBe(false);
   });
 
+  it('gives the seeded registration tree to the workload user', async () => {
+    const actualUid = process.getuid?.() ?? 0;
+    const workload = {
+      uid: actualUid === 10001 ? 10002 : 10001,
+      gid: actualUid === 10002 ? 10003 : 10002,
+      user: 'kilo-workload',
+      home: path.join(tmpDir, 'workload-home'),
+    };
+    const getuidSpy = spyOn(process, 'getuid').mockReturnValue(0);
+    const fstat = fs.fstatSync.bind(fs);
+    const fchownCalls: Array<{ uid: number; gid: number; isDirectory: boolean }> = [];
+    const fchownSpy = spyOn(fs, 'fchownSync').mockImplementation((fd, uid, gid) => {
+      fchownCalls.push({ uid, gid, isDirectory: fstat(fd).isDirectory() });
+    });
+    try {
+      await seedSessionIngestRegistration(sessionId, { XDG_DATA_HOME: dataHome }, undefined, {
+        workload,
+      });
+
+      expect(
+        fchownCalls.every(call => call.uid === workload.uid && call.gid === workload.gid)
+      ).toBe(true);
+      expect(fchownCalls.filter(call => call.isDirectory)).toHaveLength(4);
+      expect(fchownCalls.filter(call => !call.isDirectory)).toHaveLength(1);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(registrationDirectory, `${sessionId}.json`), 'utf8'))
+      ).toEqual({
+        id: sessionId,
+        ingestPath: `/api/session/${sessionId}/ingest`,
+      });
+      expect(fs.statSync(registrationDirectory).mode & 0o777).toBe(0o700);
+    } finally {
+      fchownSpy.mockRestore();
+      getuidSpy.mockRestore();
+    }
+  });
+
   it('isolates roots and data homes across concurrent and repeated seeds', async () => {
     const otherRoot = 'kilo_2';
     const otherDataHome = path.join(tmpDir, 'other-data');
@@ -352,14 +389,12 @@ describe('seedSessionIngestRegistration', () => {
     fs.mkdirSync(registrationDirectory, { recursive: true });
     const registrationPath = path.join(registrationDirectory, `${sessionId}.json`);
     fs.writeFileSync(registrationPath, 'previous registration');
-    const writeFile = fs.promises.writeFile.bind(fs.promises);
+    const writeFile = fs.writeFileSync.bind(fs);
     const failure = new Error('registration write failed');
-    const write = spyOn(fs.promises, 'writeFile').mockImplementation(
-      async (file, _data, options) => {
-        await writeFile(file, '{', options);
-        throw failure;
-      }
-    );
+    const write = spyOn(fs, 'writeFileSync').mockImplementation((file, _data, options) => {
+      writeFile(file, '{', options);
+      throw failure;
+    });
     try {
       expect(
         await rejected(seedSessionIngestRegistration(sessionId, { XDG_DATA_HOME: dataHome }))
@@ -389,13 +424,11 @@ describe('seedSessionIngestRegistration', () => {
     fs.writeFileSync(registrationPath, 'previous registration');
     const controller = new AbortController();
     const reason = new Error('workspace cancelled');
-    const writeFile = fs.promises.writeFile.bind(fs.promises);
-    const write = spyOn(fs.promises, 'writeFile').mockImplementation(
-      async (file, data, options) => {
-        await writeFile(file, data, options);
-        controller.abort(reason);
-      }
-    );
+    const writeFile = fs.writeFileSync.bind(fs);
+    const write = spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      writeFile(file, data, options);
+      controller.abort(reason);
+    });
     try {
       expect(
         await rejected(
@@ -2300,6 +2333,97 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     });
   }
 
+  it('resets failed three-way state without writing into the isolated git directory', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const originalSpawn = Bun.spawn;
+    const readOnlyDirectories = new Set<string>();
+    const changedEntries: string[] = [];
+    const snapshotTree = (root: string, prefix = ''): Map<string, string> => {
+      const entries = new Map<string, string>();
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const entryPath = path.join(root, entry.name);
+        if (entry.isSymbolicLink()) {
+          entries.set(relative, `link:${fs.readlinkSync(entryPath)}`);
+        } else if (entry.isDirectory()) {
+          entries.set(relative, 'directory');
+          for (const [child, value] of snapshotTree(entryPath, relative)) {
+            entries.set(child, value);
+          }
+        } else if (entry.isFile()) {
+          entries.set(relative, `file:${fs.readFileSync(entryPath).toString('base64')}`);
+        }
+      }
+      return entries;
+    };
+    Bun.spawn = ((command: unknown, options?: unknown) => {
+      if (!Array.isArray(command)) {
+        return originalSpawn(command as never, options as never);
+      }
+      const commandArgs = command as string[];
+      const spawnOptions = (options ?? {}) as Record<string, unknown>;
+      if (
+        commandArgs[0] === 'git' &&
+        commandArgs.some(arg => arg === 'reset' || arg === 'read-tree')
+      ) {
+        const env = spawnOptions.env as NodeJS.ProcessEnv | undefined;
+        const directories = new Set<string>();
+        for (const key of ['GIT_DIR', 'GIT_COMMON_DIR']) {
+          const directory = env?.[key];
+          if (!directory || !fs.existsSync(directory)) continue;
+          directories.add(directory);
+          fs.chmodSync(directory, 0o555);
+          readOnlyDirectories.add(directory);
+        }
+        const before = [...directories].map(directory => ({
+          directory,
+          entries: snapshotTree(directory),
+        }));
+        const child = originalSpawn(commandArgs, spawnOptions as never);
+        void child.exited.then(() => {
+          for (const { directory, entries } of before) {
+            const after = snapshotTree(directory);
+            for (const [key, value] of after) {
+              if (entries.get(key) !== value) changedEntries.push(`${directory}:${key}`);
+            }
+            for (const key of entries.keys()) {
+              if (!after.has(key)) changedEntries.push(`${directory}:${key}`);
+            }
+          }
+        });
+        return child;
+      }
+      return originalSpawn(commandArgs, spawnOptions as never);
+    }) as typeof Bun.spawn;
+    try {
+      mockFetchOk(conflictingSnapshot(patch));
+      const result = await restoreSession(SESSION_ID, workspace, undefined, {
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: path.join(tmpDir, 'home'),
+          KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+          KILOCODE_TOKEN: 'test-token',
+        },
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: true,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+      expect(changedEntries).toEqual([]);
+      expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('restored\n');
+    } finally {
+      Bun.spawn = originalSpawn;
+      for (const directory of readOnlyDirectories) {
+        if (!fs.existsSync(directory)) continue;
+        fs.chmodSync(directory, 0o755);
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
   it('ignores a merge driver in HOME gitconfig when restoring a conflicting patch', async () => {
     const { patch } = initConflictingMergeRepo();
     const home = path.join(tmpDir, 'home');
@@ -2637,7 +2761,7 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
       const workspaceGitCalls = spawnCalls.filter(
         call =>
           call.command[0] === 'git' &&
-          call.command.some(arg => arg === 'rev-parse' || arg === 'apply' || arg === 'reset')
+          call.command.some(arg => arg === 'rev-parse' || arg === 'apply' || arg === 'read-tree')
       );
       expect(workspaceGitCalls.length).toBeGreaterThan(0);
       for (const call of workspaceGitCalls) {
@@ -2654,7 +2778,7 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
         expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null');
       }
       const isolatedGitCalls = workspaceGitCalls.filter(call =>
-        call.command.some(arg => arg === 'apply' || arg === 'reset')
+        call.command.some(arg => arg === 'apply' || arg === 'read-tree')
       );
       expect(isolatedGitCalls.length).toBeGreaterThan(0);
       for (const call of isolatedGitCalls) {
@@ -2729,7 +2853,7 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
       const workspaceGitCalls = spawnCalls.filter(
         call =>
           call.command[0] === 'git' &&
-          call.command.some(arg => arg === 'rev-parse' || arg === 'apply' || arg === 'reset')
+          call.command.some(arg => arg === 'rev-parse' || arg === 'apply' || arg === 'read-tree')
       );
       expect(workspaceGitCalls.length).toBeGreaterThan(0);
       for (const call of workspaceGitCalls) {

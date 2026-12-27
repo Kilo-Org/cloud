@@ -85,7 +85,8 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
       await (options.seedRegistration ?? seedSessionIngestRegistration)(
         input.sessionId,
         input.env,
-        signal
+        signal,
+        options.workload === undefined ? {} : { workload: options.workload }
       );
       // Every prepare passes through here, whether it reuses the record or
       // restores history: settle a ruleset that a committed record still owes

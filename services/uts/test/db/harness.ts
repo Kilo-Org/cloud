@@ -3,7 +3,7 @@ import { type AuditEvent, OCSF_API_ACTIVITY, OCSF_CLASS } from '@kilocode/sts-co
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { expect, inject, vi } from 'vitest';
-import { IdentityStore, identityStoreTypes, type UtsDb } from '../../src/db/client';
+import { IdentityStore, identityStoreTypes } from '../../src/db/client';
 import type { DpopProof } from '../../src/oauth/dpop';
 import { renewReadiness } from '../../src/subjects/readiness-store';
 import {
@@ -183,8 +183,26 @@ async function withDayTransaction<Result>(
     );
     const day = rows[0]?.day;
     if (day === undefined) throw new Error(`expected the ${timeZone} day`);
-    const result = await work(day);
-    await client.query('COMMIT');
+    const originalQuery = client.query.bind(client) as (...args: unknown[]) => unknown;
+    const guardedQuery = (...args: unknown[]) => {
+      const [text] = args;
+      if (
+        typeof text === 'string' &&
+        /^\s*(?:BEGIN|COMMIT|ROLLBACK)(?:\s+TRANSACTION)?\s*;?\s*$/i.test(text)
+      ) {
+        return Promise.reject(new Error('withDayTransaction forbids nested transaction control'));
+      }
+      return originalQuery(...args);
+    };
+    client.query = guardedQuery as typeof client.query;
+    let result: Result;
+    try {
+      result = await work(day);
+    } finally {
+      client.query = originalQuery as unknown as typeof client.query;
+    }
+    const committed = await client.query('COMMIT');
+    if (committed.command !== 'COMMIT') throw new Error(`COMMIT answered ${committed.command}`);
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -194,7 +212,7 @@ async function withDayTransaction<Result>(
 
 /**
  * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing the Pacific day
- * of that instant. Statements and production transactions on `client` use that same day.
+ * of that instant. `work` runs statements on `client`; transaction control from `work` throws.
  */
 export function withPacificDayTransaction<Result>(
   client: pg.Client,
@@ -205,7 +223,7 @@ export function withPacificDayTransaction<Result>(
 
 /**
  * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing its UTC day.
- * Statements and production transactions on `client` use that same day.
+ * `work` runs statements on `client`; transaction control from `work` throws.
  */
 export function withUtcDayTransaction<Result>(
   client: pg.Client,
@@ -229,39 +247,6 @@ export async function fillAuditPartitions(
     );
     if (step.rowCount !== 1) return;
   }
-}
-
-/**
- * An identity-store façade for an already open transaction: each production transaction becomes
- * a savepoint, keeping its rollback semantics while PostgreSQL `now()` stays at the outer
- * transaction's instant.
- */
-export function pinnedIdentityStore(client: pg.Client): IdentityStore {
-  const store = new IdentityStore(client);
-  return new Proxy(store, {
-    get(target, property, receiver) {
-      if (property === 'transaction') {
-        return async <Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> => {
-          await client.query('SAVEPOINT pinned_identity_store');
-          try {
-            const result = await target.drizzle(work);
-            await client.query('RELEASE SAVEPOINT pinned_identity_store');
-            return result;
-          } catch (error) {
-            await client
-              .query('ROLLBACK TO SAVEPOINT pinned_identity_store')
-              .catch(() => undefined);
-            await client.query('RELEASE SAVEPOINT pinned_identity_store').catch(() => undefined);
-            throw error;
-          }
-        };
-      }
-      const value: unknown = Reflect.get(target, property, receiver);
-      if (typeof value !== 'function') return value;
-      const bound: unknown = value.bind(target);
-      return bound;
-    },
-  });
 }
 
 export function randomHash(): Buffer {

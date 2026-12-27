@@ -43,7 +43,6 @@ import {
   TestDatabase,
   insertAccount,
   insertGatePass,
-  pinnedIdentityStore,
   sqlStateOf,
   waitForLockWaiters,
   withPacificDayTransaction,
@@ -3966,35 +3965,56 @@ describe('privileges and maintenance', () => {
 
   it('B3-29 and B3-30: keeps a device-proof row while its day is live and a Play decode day for a week', async () => {
     const accountId = await insertAccount(owner);
-    const kept = await withPacificDayTransaction(app, async day => {
-      await owner.query(
-        `INSERT INTO uts.network_email_start_attestations
-           (client_network, attempts, window_started_at, day_started_at, day_attempts)
-         VALUES ('192.0.2.0/24', 3, now() - interval '2 hours', now() - interval '2 hours', 3),
-                ('198.51.100.0/24', 3, now() - interval '2 hours', now() - interval '25 hours', 9)`
+    const pacificDay = async (): Promise<string> => {
+      const result = await owner.query<{ day: string }>(
+        `SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date::text AS day`
       );
-      await owner.query(
-        `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
-         VALUES ('account', $1, $2::date - 8, 4),
-                ('account', $1, $2::date - 7, 4),
-                ('account', $1, $2::date, 4)`,
-        [accountId, day]
-      );
-      const rows = await maintainProviderSignInRows(pinnedIdentityStore(app));
-      return { day, deleted: rows.find(row => row.kind === 'play_decode_budget')?.deleted };
-    });
-    expect(kept.deleted).toBe(1);
+      const day = result.rows[0]?.day;
+      if (day === undefined) throw new Error('expected the Pacific day');
+      return day;
+    };
+    const before = await pacificDay();
+    await owner.query(
+      `INSERT INTO uts.network_email_start_attestations
+         (client_network, attempts, window_started_at, day_started_at, day_attempts)
+       VALUES ('192.0.2.0/24', 3, now() - interval '2 hours', now() - interval '2 hours', 3),
+              ('198.51.100.0/24', 3, now() - interval '2 hours', now() - interval '25 hours', 9)`
+    );
+    await owner.query(
+      `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+       VALUES ('account', $1, $2::date - 8, 4),
+              ('account', $1, $2::date - 7, 4),
+              ('account', $1, $2::date, 4)`,
+      [accountId, before]
+    );
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
+    const deleted = rows.find(row => row.kind === 'play_decode_budget')?.deleted;
+    const after = await pacificDay();
     const attestations = await owner.query(
       `SELECT client_network::text AS network FROM uts.network_email_start_attestations
        WHERE client_network IN ('192.0.2.0/24', '198.51.100.0/24')`
     );
     expect(attestations.rows).toEqual([{ network: '192.0.2.0/24' }]);
-    const days = await owner.query<{ age: number }>(
-      `SELECT $2::date - day AS age
+    const days = await owner.query<{ age: number; decodes: number }>(
+      `SELECT $2::date - day AS age, decodes
        FROM uts.play_decode_budget WHERE scope = 'account' AND key = $1 ORDER BY day`,
-      [accountId, kept.day]
+      [accountId, before]
     );
-    expect(days.rows).toEqual([{ age: 7 }, { age: 0 }]);
+    const outcome = { deleted, rows: days.rows };
+    const samePacificDay = {
+      deleted: 1,
+      rows: [
+        { age: 7, decodes: 4 },
+        { age: 0, decodes: 4 },
+      ],
+    };
+    if (after === before) {
+      expect(outcome).toEqual(samePacificDay);
+    } else {
+      expect([samePacificDay, { deleted: 2, rows: [{ age: 0, decodes: 4 }] }]).toContainEqual(
+        outcome
+      );
+    }
   });
 });
 

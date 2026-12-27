@@ -13,7 +13,6 @@ import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import {
   TestDatabase,
   insertAccount,
-  pinnedIdentityStore,
   proofOf,
   sqlStateOf,
   waitForLockWaiters,
@@ -517,7 +516,12 @@ describe('settle_code_attestation', () => {
       })
     ).toBe('refused');
     // B3-C3: the refused verdict exhausts the account's daily Play decode budget.
-    expect(await reserve(fixture.accountId)).toBe(false);
+    const exhausted = await owner.query<{ decodes: number }>(
+      `SELECT decodes FROM uts.play_decode_budget
+       WHERE scope = 'account' AND key = $1`,
+      [fixture.accountId]
+    );
+    expect(exhausted.rows).toEqual([{ decodes: 5 }]);
     expect(await claim(fixture, { type: 'play_integrity', keyId: null })).toEqual({
       outcome: 'refused',
     });
@@ -710,37 +714,69 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
       claimId: randomUUID(),
       proof: { type: 'play_integrity', keyId: null },
     });
-    await withPacificDayTransaction(app, async () => {
-      const pinned = identityStoreAttestations(pinnedIdentityStore(app));
-      expect(await pinned.claimPlayAttestation(inputFor(fixture))).toEqual({
-        outcome: 'claimed',
-        accountId: fixture.accountId,
-        storedKey: null,
-      });
-      expect(await budgetRows(fixture.accountId, app)).toEqual([
-        { scope: 'account', key: fixture.accountId, decodes: 1, today: true },
-        { scope: 'project', key: 'exchange', decodes: 1, today: true },
-      ]);
+    expect(await attestations.claimPlayAttestation(inputFor(fixture))).toEqual({
+      outcome: 'claimed',
+      accountId: fixture.accountId,
+      storedKey: null,
     });
+    const claimed = await owner.query<{
+      scope: string;
+      key: string;
+      day: string;
+      decodes: number;
+    }>(
+      `SELECT scope, key, day::text AS day, decodes FROM uts.play_decode_budget
+       WHERE (scope = 'account' AND key = $1) OR scope = 'project'
+       ORDER BY scope`,
+      [fixture.accountId]
+    );
+    expect(claimed.rows).toHaveLength(2);
+    expect(new Set(claimed.rows.map(row => row.day)).size).toBe(1);
+    expect(claimed.rows.map(({ scope, key, decodes }) => ({ scope, key, decodes }))).toEqual([
+      { scope: 'account', key: fixture.accountId, decodes: 1 },
+      { scope: 'project', key: 'exchange', decodes: 1 },
+    ]);
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
 
     const second = await mobileCode();
+    const seeded = await owner.query<{ day: string }>(
+      `WITH days AS (
+         SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date AS day
+         UNION ALL
+         SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date + 1
+       )
+       INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+       SELECT 'project', 'exchange', day, 5000 FROM days
+       ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO UPDATE SET decodes = excluded.decodes
+       RETURNING day::text AS day`
+    );
+    expect(seeded.rows).toHaveLength(2);
     try {
-      await withPacificDayTransaction(app, async day => {
-        await setDecodes('project', 'exchange', 5000, day);
-        const pinned = identityStoreAttestations(pinnedIdentityStore(app));
-        expect(await pinned.claimPlayAttestation(inputFor(second))).toEqual({
-          outcome: 'budget_exhausted',
-        });
-        expect(await pinned.claim(inputFor(second))).toEqual({
-          outcome: 'claimed',
-          accountId: second.accountId,
-          storedKey: null,
-        });
-        expect(await budgetRows(second.accountId, app)).toEqual([
-          { scope: 'project', key: 'exchange', decodes: 5000, today: true },
-        ]);
+      expect(await attestations.claimPlayAttestation(inputFor(second))).toEqual({
+        outcome: 'budget_exhausted',
       });
+      expect(await attestations.claim(inputFor(second))).toEqual({
+        outcome: 'claimed',
+        accountId: second.accountId,
+        storedKey: null,
+      });
+      const rows = await owner.query<{
+        scope: string;
+        key: string;
+        day: string;
+        decodes: number;
+      }>(
+        `SELECT scope, key, day::text AS day, decodes FROM uts.play_decode_budget
+         WHERE scope = 'project' OR (scope = 'account' AND key = $1)
+         ORDER BY scope, day`,
+        [second.accountId]
+      );
+      expect(rows.rows).toEqual(
+        seeded.rows
+          .map(row => row.day)
+          .sort()
+          .map(day => ({ scope: 'project', key: 'exchange', day, decodes: 5000 }))
+      );
     } finally {
       await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     }

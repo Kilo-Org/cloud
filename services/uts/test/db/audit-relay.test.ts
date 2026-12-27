@@ -34,7 +34,6 @@ import {
   auditEvent,
   fillAuditPartitions,
   insertAudit,
-  pinnedIdentityStore,
   withUtcDayTransaction,
 } from './harness';
 
@@ -243,27 +242,27 @@ describe('audit outbox relay against the identity store', () => {
   it('runs partition and OAuth maintenance through the app login', async () => {
     await assertMigrationSeededAuditRunway(await db.connect());
     const login = await db.connect('uts_app_b');
+    const store = new IdentityStore(login);
     try {
       await withUtcDayTransaction(login, async day => {
         await fillAuditPartitions(owner, day, PARTITION_LEAD_DAYS);
-        const store = pinnedIdentityStore(login);
         const steps = await maintainAuditPartitions(store);
         expect(steps.filter(step => step.action !== 'kept_unrelayed')).toEqual([]);
         expect(PARTITION_LEAD_DAYS).toBe(7);
         expect(PARTITION_RUNWAY_DAYS).toBe(8);
         expect(await partitionRunwayDays(store)).toBe(PARTITION_RUNWAY_DAYS);
-        const kinds = await maintainRows(store, 'oauth_rows');
-        expect(kinds.map(row => row.kind).sort()).toEqual([
-          'authorization_codes',
-          'backchannel_logout_tokens',
-          'blocked_client_families',
-          'dpop_proofs',
-          'pushed_authorization_requests',
-          'revocations',
-          'third_party_refresh_tokens',
-          'third_party_rotated_tokens',
-        ]);
       });
+      const kinds = await maintainRows(store, 'oauth_rows');
+      expect(kinds.map(row => row.kind).sort()).toEqual([
+        'authorization_codes',
+        'backchannel_logout_tokens',
+        'blocked_client_families',
+        'dpop_proofs',
+        'pushed_authorization_requests',
+        'revocations',
+        'third_party_refresh_tokens',
+        'third_party_rotated_tokens',
+      ]);
     } finally {
       await login.end();
     }

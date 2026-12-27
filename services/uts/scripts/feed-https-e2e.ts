@@ -79,6 +79,16 @@ const bearer = async (options: Parameters<typeof sts.token>[0] = {}) => ({
 
 const feedVerifier = createFeedVerifier(feedUrl);
 
+/** Runs a verification check, returning its failure message instead of throwing. */
+function failure(check: () => unknown): string | undefined {
+  try {
+    check();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
 /** Counts each feed request by path and status, with its body size, around a token fetcher. */
 function countingFetcher(inner: FeedFetch) {
   const calls: Array<{ path: string; status: number; bytes: number }> = [];
@@ -140,20 +150,23 @@ async function admitted() {
       head.response.status === 200 && age <= UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000
     );
     const list = await get(`/revocation/list/${opened.list_hash}`, headers);
-    feedVerifier.openList(opened.list_hash, list.body);
+    const listError = failure(() => feedVerifier.openList(opened.list_hash, list.body));
     log(
       `${workload}: list 200 matches the head's hash`,
       {
         bytes: list.body.byteLength,
         cache: list.response.headers.get('cache-control'),
         ms: list.ms,
+        error: listError,
       },
-      list.response.status === 200
+      list.response.status === 200 && listError === undefined
     );
     const boot = await get('/revocation/bootstrap', headers);
     const body = UtsBootstrapWireSchema.parse(JSON.parse(new TextDecoder().decode(boot.body)));
     const bootHead = await feedVerifier.openHead(body.head);
-    feedVerifier.openList(bootHead.list_hash, decodeBase64Url(body.list));
+    const bootError = failure(() =>
+      feedVerifier.openList(bootHead.list_hash, decodeBase64Url(body.list))
+    );
     log(
       `${workload}: bootstrap carries key set, ages, head and list`,
       {
@@ -162,9 +175,11 @@ async function admitted() {
         headAge: Number(boot.response.headers.get(UTS_FEED_HEAD_AGE_HEADER)),
         bytes: boot.body.byteLength,
         ms: boot.ms,
+        error: bootError,
       },
       boot.response.status === 200 &&
-        boot.response.headers.get('age') === String(body.key_ages.newest)
+        boot.response.headers.get('age') === String(body.key_ages.newest) &&
+        bootError === undefined
     );
   }
 }

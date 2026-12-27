@@ -572,6 +572,7 @@ describe('extension account session commitment', () => {
       'synthetic@example.test'
     );
     await expectDpopProfileRequest(requests);
+    expect(requests.map(request => new URL(request.url).pathname)).toContain('/api/profile');
 
     const secondRequests: Request[] = [];
     vi.stubGlobal('fetch', dpopFetcher(secondRequests, grantId));
@@ -580,6 +581,7 @@ describe('extension account session commitment', () => {
       'synthetic@example.test'
     );
     await expectDpopProfileRequest(secondRequests);
+    expect(secondRequests.map(request => new URL(request.url).pathname)).toContain('/api/profile');
   });
 
   it('serves the profile read the sign-in minted', async context => {

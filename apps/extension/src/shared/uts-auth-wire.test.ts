@@ -515,10 +515,14 @@ describe('token exchange per environment', () => {
 const proofClaimsSchema = z.object({ nonce: z.string().optional() });
 
 /** An issuer of its own, so the nonce one test leaves behind never reaches another. */
-const nonceTarget = (): UtsTarget => ({
-  ...production,
-  issuer: `https://${crypto.randomUUID()}.uts.example.test`,
-});
+const nonceTarget = (): UtsTarget => {
+  const id = crypto.randomUUID();
+  return {
+    ...production,
+    apiBaseUrl: `https://${id}.api.example.test`,
+    issuer: `https://${id}.uts.example.test`,
+  };
+};
 
 const nonceChallenge = (fresh?: string) =>
   Response.json(
@@ -682,6 +686,18 @@ function parseDpopProof(proof: string) {
   return { claims, encodedClaims, encodedHeader, encodedSig, header };
 }
 
+function requestOf(input: RequestInfo | URL, init?: RequestInit): Request {
+  return input instanceof Request ? input : new Request(input, init);
+}
+
+function dpopProofOf(request: Request): string {
+  return request.headers.get('DPoP') ?? '';
+}
+
+function nonceOf(request: Request): string | undefined {
+  return parseDpopProof(dpopProofOf(request)).claims.nonce;
+}
+
 describe('rfc 9449 dpop resource requests', () => {
   it('preserves each issued token_type in minted access tokens', async () => {
     const target = nonceTarget();
@@ -692,17 +708,14 @@ describe('rfc 9449 dpop resource requests', () => {
       scope,
       token_type: 'DPoP' as const,
     }));
-    const first = tokens[0];
-    if (first === undefined) {
-      throw new Error('at least one requested scope');
-    }
+    const [first] = tokens;
     vi.stubGlobal('fetch', () =>
       Promise.resolve(
         Response.json({
-          access_token: first.access_token,
+          access_token: first?.access_token,
           expires_in: 600,
           issued_tokens: tokens,
-          scope: first.scope,
+          scope: first?.scope,
           token_type: 'DPoP',
         })
       )
@@ -722,7 +735,7 @@ describe('rfc 9449 dpop resource requests', () => {
     const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
     const requests: Request[] = [];
     vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
-      requests.push(input instanceof Request ? input : new Request(input, init));
+      requests.push(requestOf(input, init));
       return Promise.resolve(profileAnswer());
     });
 
@@ -733,7 +746,7 @@ describe('rfc 9449 dpop resource requests', () => {
     expect(request?.method).toBe('GET');
     expect(request?.url).toBe(`${target.apiBaseUrl}/api/profile`);
     expect(request?.headers.get('Authorization')).toBe(`DPoP ${token}`);
-    const proof = parseDpopProof(request?.headers.get('DPoP') ?? '');
+    const proof = parseDpopProof(dpopProofOf(request!));
     expect(proof.header.typ).toBe('dpop+jwt');
     expect(proof.header.alg).toBe('ES384');
     expect(proof.header.jwk.crv).toBe('P-384');
@@ -764,7 +777,7 @@ describe('rfc 9449 dpop resource requests', () => {
       const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
       const requests: Request[] = [];
       vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
-        requests.push(input instanceof Request ? input : new Request(input, init));
+        requests.push(requestOf(input, init));
         return Promise.resolve(profileAnswer());
       });
 
@@ -781,11 +794,9 @@ describe('rfc 9449 dpop resource requests', () => {
     const keys = await generateDeviceKey();
     const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
     const proofs: string[] = [];
-    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      proofs.push(request.headers.get('DPoP') ?? '');
-      if (proofs.length === 1) {
-        return Promise.resolve(
+    const answers = [
+      () =>
+        Promise.resolve(
           Response.json(
             { error: 'use_dpop_nonce' },
             {
@@ -796,17 +807,20 @@ describe('rfc 9449 dpop resource requests', () => {
               status: 401,
             }
           )
-        );
-      }
-      return Promise.resolve(profileAnswer());
+        ),
+      () => Promise.resolve(profileAnswer()),
+    ];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      proofs.push(dpopProofOf(requestOf(input, init)));
+      return answers.shift()!();
     });
 
     await expect(
       readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' })
     ).resolves.toBe('synthetic@example.test');
     expect(proofs).toHaveLength(2);
-    expect(parseDpopProof(proofs[0] ?? '').claims.nonce).toBeUndefined();
-    expect(parseDpopProof(proofs[1] ?? '').claims.nonce).toBe('resource-nonce-1');
+    expect(parseDpopProof(proofs[0]!).claims.nonce).toBeUndefined();
+    expect(parseDpopProof(proofs[1]!).claims.nonce).toBe('resource-nonce-1');
   });
 
   it('does not retry beyond one use_dpop_nonce challenge', async () => {
@@ -834,5 +848,91 @@ describe('rfc 9449 dpop resource requests', () => {
       readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' })
     ).rejects.toMatchObject({ reason: 'profile' });
     expect(calls).toBe(2);
+  });
+
+  it('reuses the resource server nonce the previous profile response named', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    const nonces: (string | undefined)[] = [];
+    const firstWithNonce = profileAnswer();
+    firstWithNonce.headers.set('DPoP-Nonce', 'resource-nonce-1');
+    const answers = [() => Promise.resolve(firstWithNonce), () => Promise.resolve(profileAnswer())];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      nonces.push(nonceOf(requestOf(input, init)));
+      return answers.shift()!();
+    });
+
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+
+    expect(nonces).toStrictEqual([undefined, 'resource-nonce-1']);
+  });
+
+  it('retries with a fresh nonce when the cached resource nonce is stale', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    const nonces: (string | undefined)[] = [];
+    const firstWithNonce = profileAnswer();
+    firstWithNonce.headers.set('DPoP-Nonce', 'resource-nonce-1');
+    const answers = [
+      () => Promise.resolve(firstWithNonce),
+      () =>
+        Promise.resolve(
+          Response.json(
+            { error: 'use_dpop_nonce' },
+            {
+              headers: {
+                'DPoP-Nonce': 'resource-nonce-2',
+                'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+              },
+              status: 401,
+            }
+          )
+        ),
+      () => Promise.resolve(profileAnswer()),
+    ];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      nonces.push(nonceOf(requestOf(input, init)));
+      return answers.shift()!();
+    });
+
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+    await readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' });
+
+    expect(nonces).toStrictEqual([undefined, 'resource-nonce-1', 'resource-nonce-2']);
+  });
+
+  it('cancels the challenged response body before retrying', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const token = accessToken(target, target.environment, {}, 'kilo-api:profile.read');
+    let cancelled = false;
+    const answers = [
+      () => {
+        const body = new ReadableStream({
+          cancel: () => {
+            cancelled = true;
+          },
+        });
+        return Promise.resolve(
+          new Response(body, {
+            headers: {
+              'DPoP-Nonce': 'resource-nonce-1',
+              'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+            },
+            status: 401,
+          })
+        );
+      },
+      () => Promise.resolve(profileAnswer()),
+    ];
+    vi.stubGlobal('fetch', () => answers.shift()!());
+
+    await expect(
+      readProfile(target, token, profileAccount, { keys, tokenType: 'DPoP' })
+    ).resolves.toBe('synthetic@example.test');
+    expect(cancelled).toBe(true);
   });
 });

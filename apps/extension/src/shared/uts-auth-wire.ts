@@ -223,11 +223,7 @@ async function dpopProof(
   return `${payload}.${encodeBase64Url(new Uint8Array(signature))}`;
 }
 
-async function tokenProof(
-  target: UtsTarget,
-  keys: DeviceKeys,
-  serverNonce?: string
-): Promise<string> {
+function tokenProof(target: UtsTarget, keys: DeviceKeys, serverNonce?: string): Promise<string> {
   return dpopProof(keys, {
     htm: 'POST',
     htu: `${target.issuer}${UTS_TOKEN_PATH}`,
@@ -429,6 +425,9 @@ export async function mintTokens(
   }
 }
 
+/** RFC 9449 section 9: the latest `DPoP-Nonce` each resource server answered with. */
+const resourceNonces = new Map<string, string>();
+
 const profileSchema = z.object({ user: z.object({ email: z.email(), id: z.string() }) });
 
 function dpopNonceChallenge(response: Response): string | undefined {
@@ -474,8 +473,8 @@ export async function readProfile(
     return profileEmail(response, account);
   }
   const ath = await digest(token);
-  const send = async (serverNonce?: string) =>
-    fetch(url, {
+  const send = async (serverNonce?: string) => {
+    const response = await fetch(url, {
       cache: 'no-store',
       credentials: 'omit',
       headers: {
@@ -490,9 +489,16 @@ export async function readProfile(
       redirect: 'error',
       signal: AbortSignal.timeout(15_000),
     });
-  const first = await send();
+    const latest = response.headers.get('DPoP-Nonce') ?? '';
+    if (latest !== '') {
+      resourceNonces.set(target.apiBaseUrl, latest);
+    }
+    return response;
+  };
+  const first = await send(resourceNonces.get(target.apiBaseUrl));
   const fresh = dpopNonceChallenge(first);
   if (fresh !== undefined) {
+    await first.body?.cancel().catch(() => {});
     return profileEmail(await send(fresh), account);
   }
   return profileEmail(first, account);

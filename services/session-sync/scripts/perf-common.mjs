@@ -9,7 +9,7 @@ import {
   assertRequiredStagingSecretBindings,
   checkWatchdog,
 } from './perf-identity.mjs';
-import { signSessionGrant } from './session-grant.mjs';
+import { sessionGrantDefaultTTLSeconds, signSessionGrant } from './session-grant.mjs';
 
 export const nativeSHA = '5b3069885d3223b96fdf1b1db51a7bda54e566e8';
 export const nativeBundleHash = '9388572658ea4c0a6a3184e872485f51e4959637cafd369fea4d4b70885b6120';
@@ -88,7 +88,10 @@ export const configSchema = z.strictObject({
   organizationID: z.string().optional(),
   rawCopies: positive.max(100).default(1),
   rawPauseSeconds: z.number().int().min(0).max(30).default(0),
-  grantTTLseconds: positive.min(35).max(300).default(300),
+  grantTTLseconds: positive
+    .min(35)
+    .max(sessionGrantDefaultTTLSeconds)
+    .default(sessionGrantDefaultTTLSeconds),
   targetManifest: z.string().optional(),
   budgetStage: z.string().optional(),
   goFile: z.string().optional(),
@@ -367,7 +370,13 @@ export function event(s, sequence, scheduled, sent) {
   assert.equal(Buffer.byteLength(JSON.stringify(body)), 512);
   return { channel: 'events', type, body };
 }
-export function grant(s, secret, environment, organizationID, ttlSeconds = 300) {
+export function grant(
+  s,
+  secret,
+  environment,
+  organizationID,
+  ttlSeconds = sessionGrantDefaultTTLSeconds
+) {
   return signSessionGrant({
     subject: s.user,
     tenant: organizationID

@@ -5,6 +5,15 @@ import { WebSocketServer } from 'ws';
 import { jwtVerify } from 'jose';
 import { z } from 'zod';
 import { sha256 } from './perf-common.mjs';
+import {
+  sessionGrantAlgorithm,
+  sessionGrantAudience,
+  sessionGrantClockSkewSeconds,
+  sessionGrantDefaultTTLSeconds,
+  sessionGrantIssuer,
+  sessionGrantRequiredClaims,
+  sessionGrantVersion,
+} from './session-grant.mjs';
 
 const [configFile] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
@@ -76,17 +85,19 @@ async function authenticate(authorization) {
   try {
     assert(authorization?.startsWith('Bearer '));
     const { payload: claims } = await jwtVerify(authorization.slice(7), signingKey, {
-      algorithms: ['HS256'],
-      issuer: 'session-sync',
-      audience: 'session-sync',
-      requiredClaims: ['sub', 'iat', 'exp'],
+      algorithms: [sessionGrantAlgorithm],
+      issuer: sessionGrantIssuer,
+      audience: sessionGrantAudience,
+      requiredClaims: sessionGrantRequiredClaims,
     });
     const now = Math.floor(Date.now() / 1000);
-    assert.equal(claims.version, 1);
+    assert.equal(claims.version, sessionGrantVersion);
     assert.equal(claims.env, config.audience);
-    assert(Number.isInteger(claims.iat) && claims.iat <= now + 30);
+    assert(Number.isInteger(claims.iat) && claims.iat <= now + sessionGrantClockSkewSeconds);
     assert(
-      Number.isInteger(claims.exp) && claims.exp > claims.iat && claims.exp - claims.iat <= 300
+      Number.isInteger(claims.exp) &&
+        claims.exp > claims.iat &&
+        claims.exp - claims.iat <= sessionGrantDefaultTTLSeconds
     );
     assert.equal(claims.tenant?.type, config.organizationID ? 'organization' : 'user');
     assert.equal(claims.tenant?.id, config.organizationID ?? claims.sub);

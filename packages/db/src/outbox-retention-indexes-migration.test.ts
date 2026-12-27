@@ -333,6 +333,7 @@ describe('outbox retention indexes', () => {
       expiredUnsettledLedgerSettled: 0,
     });
     expect(recorder.returningCalls).toBe(0);
+    expect(recorder.deletes).toHaveLength(4);
 
     const delivered = recorder.deletes[0];
     const failed = recorder.deletes[1];
@@ -349,6 +350,14 @@ describe('outbox retention indexes', () => {
     expect(failed.sql).toMatch(/LIMIT \$\d+/);
     expect(failed.params).toContain(123);
     expect(failed.params).toContain(OUTBOX_FAILED_RETENTION_DAYS);
+
+    const terminalLedger = recorder.deletes[3];
+    if (!terminalLedger) throw new Error('expected cross-domain terminal ledger delete');
+    expect(terminalLedger.sql).toMatch(/"operation_ledgers"\."status" in \(/i);
+    expect(terminalLedger.sql).toContain('"operation_ledgers"."expires_at" < now()');
+    expect(terminalLedger.sql).toMatch(/"operation_ledgers"."expires_at" ASC/);
+    expect(terminalLedger.sql).toMatch(/LIMIT \$\d+/);
+    expect(terminalLedger.params).toContain(123);
   });
 
   it('emits literal status predicates in timestamp index order for the bouncer credit purge', async () => {

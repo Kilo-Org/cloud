@@ -604,12 +604,93 @@ describe('analytics outbox (integration)', () => {
     expect(settledReconcile[0]?.status).toBe('failed');
     expect(settledReconcile[0]?.outcome_code).toBe(EXPIRED_UNSETTLED_OUTCOME_CODE);
     expect(untouched[0]?.status).toBe('admitted');
+
+    // Once settled terminal, the next retention pass removes them.
+    const nextPass = await purgeExpired(db);
+    expect(nextPass.expiredUnsettledLedgerSettled).toBe(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, expiredAdmitted.id))
+    ).toHaveLength(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, expiredReconcile.id))
+    ).toHaveLength(0);
+    const [stillFuture] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, future.id));
+    expect(stillFuture?.status).toBe('admitted');
+  });
+
+  it('purges expired terminal ledger rows across domains and keeps unexpired rows', async () => {
+    const now = new Date();
+    const leaseExpiresAt = new Date(now.getTime() + HOUR_MS).toISOString();
+    const expiredAt = new Date(now.getTime() - DAY_MS).toISOString();
+    const futureExpiresAt = new Date(now.getTime() + DAY_MS).toISOString();
+
+    const [expiredSession, expiredPurchase, unexpired] = await db
+      .insert(operation_ledgers)
+      .values([
+        {
+          operation_key: 'expired-completed-session',
+          domain: 'session',
+          intent: 'create',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'completed',
+          outcome_code: 'ok',
+          settled_at: new Date(now.getTime() - HOUR_MS).toISOString(),
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+        {
+          operation_key: 'expired-failed-purchase',
+          domain: 'purchase',
+          intent: 'create',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'failed',
+          outcome_code: 'declined',
+          settled_at: new Date(now.getTime() - HOUR_MS).toISOString(),
+          lease_expires_at: leaseExpiresAt,
+          expires_at: expiredAt,
+        },
+        {
+          operation_key: 'unexpired-completed',
+          domain: 'session',
+          intent: 'create',
+          kilo_user_id: 'retention-user',
+          taxonomy: 'safe-retry',
+          status: 'completed',
+          outcome_code: 'ok',
+          settled_at: new Date(now.getTime() - HOUR_MS).toISOString(),
+          lease_expires_at: leaseExpiresAt,
+          expires_at: futureExpiresAt,
+        },
+      ])
+      .returning();
+    if (!expiredSession || !expiredPurchase || !unexpired) {
+      throw new Error('Ledger fixture insert failed');
+    }
+
+    const result = await purgeExpired(db);
+    expect(result.expiredUnsettledLedgerSettled).toBe(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, expiredSession.id))
+    ).toHaveLength(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, expiredPurchase.id))
+    ).toHaveLength(0);
+    const [retained] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, unexpired.id));
+    expect(retained?.status).toBe('completed');
   });
 
   it('does not settle terminal ledger rows in the backstop', async () => {
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + HOUR_MS).toISOString();
-    const expiredAt = new Date(now.getTime() - DAY_MS).toISOString();
+    const expiresAt = new Date(now.getTime() + DAY_MS).toISOString();
 
     const [terminal] = await db
       .insert(operation_ledgers)
@@ -623,7 +704,7 @@ describe('analytics outbox (integration)', () => {
         outcome_code: 'ok',
         settled_at: new Date(now.getTime() - HOUR_MS).toISOString(),
         lease_expires_at: leaseExpiresAt,
-        expires_at: expiredAt,
+        expires_at: expiresAt,
       })
       .returning();
     if (!terminal) throw new Error('Ledger fixture insert failed');

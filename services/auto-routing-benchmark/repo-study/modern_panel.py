@@ -537,20 +537,7 @@ def evaluate(out, task, label, candidate_patch, *, context=None):
 
 
 def valid_grade(task, case, gold):
-    if case.get("resolved") is not gold or case.get("patch_successfully_applied") is not True:
-        return False
-    statuses = case.get("tests_status", {})
-    for kind in ["FAIL_TO_PASS", "PASS_TO_PASS"]:
-        observed = statuses.get(kind, {})
-        success, failure = observed.get("success", []), observed.get("failure", [])
-        if sorted(success + failure) != sorted(task[kind]):
-            return False
-        if kind == "PASS_TO_PASS" or gold:
-            if failure:
-                return False
-        elif not failure or success:
-            return False
-    return True
+    return study.grade_error(case, task, expected_resolved=gold, require_pass_to_pass=True, require_all_fail_to_pass_fail=not gold) is None
 
 
 def current_attempts_valid(attempts, *, context=None):
@@ -583,7 +570,7 @@ def validate(out, ids, *, context=None):
                 try:
                     receipt = context.evaluate(out, task, label, task["patch"] if label.startswith("gold") else "")
                     attempt["receipts"][label] = receipt
-                    case = receipt["result"][1][task["instance_id"]]
+                    case = study.evaluation_case(receipt.get("result"), task["instance_id"])
                     if not valid_grade(task, case, label.startswith("gold")):
                         attempt["semantic_failures"].append(label)
                     private_save(path, {"eligible": False, "fixture_sha256": study.digest(task), "image_id": image_id, "receipts": attempt["receipts"], "attempts": attempts})
@@ -593,7 +580,7 @@ def validate(out, ids, *, context=None):
                     if retryable and not attempt["semantic_failures"]:
                         attempt["retryable_pretest_failure"] = True
                     break
-            cases = {label: receipt["result"][1][task["instance_id"]] for label, receipt in attempt["receipts"].items()}
+            cases = {label: study.evaluation_case(receipt.get("result"), task["instance_id"]) for label, receipt in attempt["receipts"].items()}
             attempt["eligible"] = not attempt["errors"] and not attempt["semantic_failures"] and repeated_grades_consistent(cases)
             if not attempt["eligible"] and not attempt["errors"]:
                 attempt["semantic_failures"].append("inconsistent_repeated_grades")
@@ -1226,7 +1213,7 @@ def retained_grades_valid(out, task, fixture, image_id, *, context=None):
             return False
         if receipt.get("image_id") != image_id or receipt.get("fixture_sha256") != study.digest(task) or receipt.get("harness_revision") != context.config()["harness_revision"] or receipt.get("implementation_hashes") != context.implementation_hashes():
             return False
-        case = receipt.get("result", [None, {}])[1].get(task["instance_id"], {})
+        case = study.evaluation_case(receipt.get("result"), task["instance_id"])
         if not valid_grade(task, case, label.startswith("gold")):
             return False
         artifacts = receipt.get("artifacts", {})
@@ -1236,7 +1223,7 @@ def retained_grades_valid(out, task, fixture, image_id, *, context=None):
             path = (out / name).resolve()
             if not path.is_relative_to(out.resolve()) or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 return False
-            if path.name == "report.json" and study.load(path) != receipt["result"][1]:
+            if path.name == "report.json" and (not isinstance(receipt.get("result"), (list, tuple)) or len(receipt["result"]) != 2 or study.load(path) != receipt["result"][1]):
                 return False
             if path.name == "isolation.json":
                 isolation = study.load(path)

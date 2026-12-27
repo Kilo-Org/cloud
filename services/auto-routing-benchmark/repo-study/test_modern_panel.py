@@ -1037,5 +1037,50 @@ class ModernPanelAttemptCaps(unittest.TestCase):
         self.assertEqual(len(calls), 8)
 
 
+class EvaluationGradeContract(unittest.TestCase):
+    task = {"instance_id": "task", "FAIL_TO_PASS": ["test_fix"], "PASS_TO_PASS": ["test_retained"]}
+
+    @staticmethod
+    def case(resolved, *, fail_to_pass_success=None, pass_to_pass_failure=False):
+        f2p_success = resolved if fail_to_pass_success is None else fail_to_pass_success
+        return {
+            "resolved": resolved,
+            "patch_successfully_applied": True,
+            "tests_status": {
+                "FAIL_TO_PASS": {"success": ["test_fix"] if f2p_success else [], "failure": [] if f2p_success else ["test_fix"]},
+                "PASS_TO_PASS": {"success": [] if pass_to_pass_failure else ["test_retained"], "failure": ["test_retained"] if pass_to_pass_failure else []},
+            },
+        }
+
+    def test_evaluation_case_accepts_list_and_tuple_receipts_and_rejects_malformed(self):
+        case = {"resolved": True}
+        self.assertEqual(study.evaluation_case([{}, {"task": case}], "task"), case)
+        self.assertEqual(study.evaluation_case(({}, {"task": case}), "task"), case)
+        for malformed in (None, {}, "bad", [{}], [None, {}], [None, {"task": "bad"}], (None, None)):
+            self.assertEqual(study.evaluation_case(malformed, "task"), {})
+
+    def test_modern_eval_grade_requires_complete_consistent_receipts_and_accepts_tuple_receipts(self):
+        def grade(result):
+            with mock.patch.object(modern_eval.modern_panel, "evaluate", return_value={"result": result}):
+                return modern_eval.grade(Path("unused"), self.task, "run", "patch")
+
+        self.assertTrue(grade([None, {"task": self.case(True)}])["grade_valid"])
+        self.assertTrue(grade((None, {"task": self.case(False)}))["grade_valid"])
+        self.assertTrue(grade([None, {"task": self.case(False, fail_to_pass_success=True, pass_to_pass_failure=True)}])["grade_valid"])
+        incomplete = {"resolved": True, "tests_status": self.case(True)["tests_status"]}
+        self.assertFalse(grade([None, {"task": incomplete}])["grade_valid"])
+        self.assertFalse(grade([None, {"task": {**self.case(False), "resolved": True}}])["grade_valid"])
+        self.assertFalse(grade([None, {"task": {**self.case(True), "tests_status": {}}}])["grade_valid"])
+
+    def test_valid_grade_preserves_fixture_rules_and_guards_malformed_cases(self):
+        self.assertTrue(modern_panel.valid_grade(self.task, self.case(True), True))
+        self.assertTrue(modern_panel.valid_grade(self.task, self.case(False), False))
+        self.assertFalse(modern_panel.valid_grade(self.task, self.case(True, pass_to_pass_failure=True) | {"resolved": False}, True))
+        self.assertFalse(modern_panel.valid_grade(self.task, self.case(True), False))
+        for malformed in (None, {}, {"resolved": True}, {"resolved": True, "patch_successfully_applied": True, "tests_status": []}, {"resolved": True, "patch_successfully_applied": True, "tests_status": {"FAIL_TO_PASS": {"success": "test_fix", "failure": []}, "PASS_TO_PASS": {"success": [], "failure": []}}}):
+            self.assertFalse(modern_panel.valid_grade(self.task, malformed, True))
+            self.assertFalse(modern_panel.valid_grade(self.task, malformed, False))
+
+
 if __name__ == "__main__":
     unittest.main()

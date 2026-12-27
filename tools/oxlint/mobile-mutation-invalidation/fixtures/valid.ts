@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { settleReviewerWrite } from '@/lib/hooks/reviewer-settled-refresh';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
 declare const queryClient: {
@@ -18,6 +19,7 @@ declare const trpc: {
 };
 declare const keys: { overview: readonly unknown[]; threads: readonly unknown[] };
 declare const fetchSomething: () => Promise<void>;
+declare const log: (value: unknown) => void;
 
 async function backgroundRefresh() {
   await queryClient.invalidateQueries({ queryKey: keys.overview });
@@ -142,4 +144,25 @@ export const awaitedMappedNonQuery = useMutation({
       })
     );
   },
+});
+
+export const fireAndForgetImportedHelper = useMutation({
+  mutationFn: async () => undefined,
+  onSettled: () => {
+    void settleReviewerWrite(queryClient, 'personal', keys.overview);
+  },
+});
+
+export const continuationBlockFireAndForget = useMutation({
+  mutationFn: async () => undefined,
+  onSuccess: () => {
+    void fetchSomething().then(() => {
+      queryClient.invalidateQueries({ queryKey: keys.overview });
+    });
+  },
+});
+
+export const expressionBodyAwaitedNonQuery = useMutation({
+  mutationFn: async () => undefined,
+  onSuccess: async () => log(await queryClient.cancelQueries({ queryKey: keys.overview })),
 });

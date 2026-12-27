@@ -1,5 +1,8 @@
 import { useCallback } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { settleReviewerWrite } from '@/lib/hooks/reviewer-settled-refresh';
+import { invalidateSecurityQueryScopes } from '@/lib/hooks/use-security-agent-commands';
+import { invalidateTodoQueries } from '@/lib/hooks/use-todos';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
 declare const queryClient: {
@@ -15,6 +18,8 @@ declare const trpc: {
   };
 };
 declare const keys: { overview: readonly unknown[]; threads: readonly unknown[] };
+declare const fetchSomething: () => Promise<void>;
+declare const log: (value: unknown) => void;
 
 async function invalidateReviewCaches() {
   await Promise.all([
@@ -163,4 +168,61 @@ export const awaitedMappedInvalidation = useMutation({
       })
     );
   },
+});
+
+export const awaitedImportedSettleHelper = useMutation({
+  mutationFn: async () => undefined,
+  onSettled: async () => {
+    await settleReviewerWrite(queryClient, 'personal', keys.overview); // reported
+  },
+});
+
+export const awaitedImportedSecurityHelper = useMutation({
+  mutationFn: async () => undefined,
+  onSuccess: async () => {
+    await invalidateSecurityQueryScopes({}, 'personal', ['findings']); // reported
+  },
+});
+
+export const awaitedImportedTodoHelper = useMutation({
+  mutationFn: async () => undefined,
+  onError: async () => {
+    await invalidateTodoQueries(queryClient, {}, { kind: 'lists.create' }); // reported
+  },
+});
+
+export const continuationThenCallback = useMutation({
+  mutationFn: async () => undefined,
+  onSuccess: () =>
+    fetchSomething().then(() => queryClient.invalidateQueries({ queryKey: keys.overview })), // reported
+});
+
+export const continuationCatchCallback = useMutation({
+  mutationFn: async () => undefined,
+  onError: () =>
+    fetchSomething().catch(async () => {
+      await queryClient.refetchQueries({ queryKey: keys.overview }); // reported
+    }),
+});
+
+export const continuationFinallyCallback = useMutation({
+  mutationFn: async () => undefined,
+  onSettled: () =>
+    fetchSomething().finally(() => queryClient.resetQueries({ queryKey: keys.overview })), // reported
+});
+
+export const expressionBodyLogAwait = useMutation({
+  mutationFn: async () => undefined,
+  onSuccess: async () => log(await queryClient.invalidateQueries({ queryKey: keys.overview })), // reported
+});
+
+export const expressionBodyObjectAwait = useMutation({
+  mutationFn: async () => undefined,
+  onSuccess: async () => ({ data: await queryClient.refetchQueries({ queryKey: keys.overview }) }), // reported
+});
+
+export const expressionBodyPromiseResolveAwait = useMutation({
+  mutationFn: async () => undefined,
+  onSettled: async () =>
+    Promise.resolve(await queryClient.resetQueries({ queryKey: keys.overview })), // reported
 });

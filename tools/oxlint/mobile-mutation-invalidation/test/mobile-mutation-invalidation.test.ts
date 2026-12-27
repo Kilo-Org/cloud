@@ -67,7 +67,7 @@ test('reports awaited or returned query invalidation in mutation terminal callba
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 19);
+  assert.equal(expected.length, 28);
   assert.equal(exitCode, 1);
 });
 

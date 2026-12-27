@@ -16,6 +16,17 @@ const QUERY_INVALIDATION_NAMES = new Set([
 const PROMISE_COMBINATORS = new Set(['all', 'allSettled', 'race']);
 const PROMISE_CONTINUATION_METHODS = new Set(['then', 'catch', 'finally']);
 
+// Imported bindings from these shared modules are matched by source and export
+// name so moving an await into a known invalidation helper cannot bypass the
+// rule. A single-file lint cannot follow arbitrary cross-module helpers.
+const SHARED_INVALIDATION_HELPERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['@/lib/hooks/reviewer-settled-refresh', new Set(['settleReviewerWrite'])],
+  ['@/lib/hooks/use-security-agent-commands', new Set(['invalidateSecurityQueryScopes'])],
+  ['@/lib/hooks/use-todos', new Set(['invalidateTodoQueries'])],
+]);
+
+type ImportBindingInfo = { source: string; imported: string };
+
 function unwrap(expression: Expression): Expression {
   let current = expression;
   for (;;) {
@@ -87,6 +98,50 @@ function resolveVariable(
   return null;
 }
 
+function importBindingForVariable(variable: Variable): ImportBindingInfo | null {
+  for (const definition of variable.defs) {
+    if (definition.type !== 'ImportBinding') continue;
+    if (definition.parent?.type !== 'ImportDeclaration') continue;
+    const source = definition.parent.source.value;
+    if (typeof source !== 'string') continue;
+    const node = definition.node as Node;
+    let imported: string;
+    if (node.type === 'ImportSpecifier') {
+      const importedNode = node.imported;
+      if (importedNode.type === 'Identifier') {
+        imported = importedNode.name;
+      } else if (typeof importedNode.value === 'string') {
+        imported = importedNode.value;
+      } else {
+        continue;
+      }
+    } else if (node.type === 'ImportDefaultSpecifier') {
+      imported = 'default';
+    } else if (node.type === 'ImportNamespaceSpecifier') {
+      imported = '*';
+    } else {
+      continue;
+    }
+    return { source, imported };
+  }
+  return null;
+}
+
+function isSharedInvalidationHelper(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference,
+  property: string | null
+): boolean {
+  const variable = resolveVariable(sourceCode, identifier);
+  if (variable === null) return false;
+  const binding = importBindingForVariable(variable);
+  if (binding === null) return false;
+  const helpers = SHARED_INVALIDATION_HELPERS.get(binding.source);
+  if (helpers === undefined) return false;
+  if (binding.imported === '*') return property !== null && helpers.has(property);
+  return helpers.has(binding.imported);
+}
+
 function variableFunctionNode(
   variable: Variable,
   sourceCode: SourceCode,
@@ -145,14 +200,21 @@ function isPromiseCombinator(call: ESTree.CallExpression): string | null {
   return property !== null && PROMISE_COMBINATORS.has(property) ? property : null;
 }
 
-function isQueryInvalidationCall(call: ESTree.CallExpression): boolean {
+function isQueryInvalidationCall(call: ESTree.CallExpression, sourceCode: SourceCode): boolean {
   const callee = unwrap(call.callee);
   if (callee.type === 'Identifier') {
-    return QUERY_INVALIDATION_NAMES.has(callee.name);
+    if (QUERY_INVALIDATION_NAMES.has(callee.name)) return true;
+    return isSharedInvalidationHelper(sourceCode, callee as ESTree.IdentifierReference, null);
   }
   if (callee.type === 'MemberExpression') {
     const property = memberPropertyName(callee);
-    return property !== null && QUERY_INVALIDATION_NAMES.has(property);
+    if (property !== null && QUERY_INVALIDATION_NAMES.has(property)) return true;
+    if (callee.object.type !== 'Identifier' || property === null) return false;
+    return isSharedInvalidationHelper(
+      sourceCode,
+      callee.object as ESTree.IdentifierReference,
+      property
+    );
   }
   return false;
 }
@@ -173,6 +235,18 @@ function firstArgument(call: ESTree.CallExpression): Expression | null {
   const first = call.arguments[0];
   if (first === undefined || !isNode(first) || first.type === 'SpreadElement') return null;
   return first as Expression;
+}
+
+function findCallbackViolation(
+  expression: Expression,
+  sourceCode: SourceCode,
+  activeFunctions: Set<Node>
+): Node | null {
+  const fn = resolveFunctionNode(expression, sourceCode);
+  if (fn === null) return null;
+  const violations = new Set<Node>();
+  collectFunctionViolations(fn, sourceCode, activeFunctions, violations);
+  return violations.values().next().value ?? null;
 }
 
 function findExpressionViolation(
@@ -256,8 +330,17 @@ function findExpressionViolation(
           visitedVariables
         );
         if (violation !== null) return violation;
+        for (const argument of target.arguments) {
+          if (!isNode(argument) || argument.type === 'SpreadElement') continue;
+          const callbackViolation = findCallbackViolation(
+            argument as Expression,
+            sourceCode,
+            activeFunctions
+          );
+          if (callbackViolation !== null) return callbackViolation;
+        }
       }
-      if (isQueryInvalidationCall(target)) return target;
+      if (isQueryInvalidationCall(target, sourceCode)) return target;
       if (isPromiseCombinator(target) !== null) {
         const argument = firstArgument(target);
         if (argument !== null) {
@@ -277,18 +360,8 @@ function findExpressionViolation(
       ) {
         const callback = firstArgument(target);
         if (callback !== null) {
-          const callbackFunction = resolveFunctionNode(callback, sourceCode);
-          if (callbackFunction !== null) {
-            const callbackViolations = new Set<Node>();
-            collectFunctionViolations(
-              callbackFunction,
-              sourceCode,
-              activeFunctions,
-              callbackViolations
-            );
-            const violation = callbackViolations.values().next().value;
-            if (violation !== undefined) return violation;
-          }
+          const violation = findCallbackViolation(callback, sourceCode, activeFunctions);
+          if (violation !== null) return violation;
         }
         return null;
       }
@@ -392,6 +465,7 @@ function collectFunctionViolations(
         walkFunctionNode(body, fn, sourceCode, activeFunctions, violations);
       } else {
         collectExpressionViolations(body as Expression, sourceCode, activeFunctions, violations);
+        walkFunctionNode(body, fn, sourceCode, activeFunctions, violations);
       }
     }
   } finally {
@@ -473,6 +547,9 @@ export const noAwaitQueryInvalidationRule = defineRule({
   createOnce(context) {
     const reported = new Set<Node>();
     return {
+      Program() {
+        reported.clear();
+      },
       CallExpression(node) {
         const { sourceCode } = context;
         if (!isMutationCall(node)) return;

@@ -1216,6 +1216,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.prototype.getFactoryQuestions,
       this.prototype.getAvailableCommands,
       this.prototype.exportWorkspaceAuthoritySeed,
+      this.prototype.getSessionSyncDescendantState,
       this.prototype.hasSessionSyncDescendant,
       this.prototype.getWakeup,
       this.prototype.getSessionHistorySource,
@@ -3663,29 +3664,40 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     kiloSessionId: string,
     settleMs = 0
   ): Promise<boolean> {
+    return (
+      (await this.getSessionSyncDescendantState(rootKiloSessionId, kiloSessionId, settleMs)) ===
+      'owned'
+    );
+  }
+
+  async getSessionSyncDescendantState(
+    rootKiloSessionId: string,
+    kiloSessionId: string,
+    settleMs = 0
+  ): Promise<StoredHistoryLineageState['state']> {
     await this.initialized;
-    if (this.registration?.spec.kiloSessionId !== rootKiloSessionId) return false;
+    if (this.registration?.spec.kiloSessionId !== rootKiloSessionId) return 'settled';
     // A non-finite budget would give the waiter a non-finite deadline, which a timer clamps to a
     // few milliseconds and then re-arms forever; treat it as no wait at this boundary.
     const budgetMs = Number.isFinite(settleMs) ? Math.max(0, settleMs) : 0;
     const stored = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
-    if (stored.state !== 'missing' || budgetMs <= 0) return stored.state === 'owned';
+    if (stored.state !== 'missing' || budgetMs <= 0) return stored.state;
     // The runtime forwards a session's creation to this object, and an upload can read before that
     // delivery lands. Each wait follows the one session whose row is missing: a chain that is
     // stored but ends elsewhere is settled and never changes, so only an absent row waits. The
     // wait is memory only and bounded by the caller's budget; it is not a retry of an answered read.
     const startedAt = Date.now();
     const deadline = startedAt + budgetMs;
-    const answer = (settled: boolean) => {
+    const answer = (state: StoredHistoryLineageState['state']) => {
       logger
         .withFields({
           event: 'session_sync_ownership_settle',
           sessionId: this.sessionId,
-          settled,
+          settled: state === 'owned',
           waitedMs: Date.now() - startedAt,
         })
         .info('Upload waited for descendant lineage');
-      return settled;
+      return state;
     };
     let waiter: { promise: Promise<void>; cancel: () => void } | null = null;
     try {
@@ -3693,12 +3705,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // so the waiter registers on that result. Walk again only after a wake.
       let state: StoredHistoryLineageState = stored;
       for (;;) {
-        if (state.state === 'owned') return answer(true);
-        if (state.state === 'settled') return answer(false);
+        if (state.state === 'owned') return answer('owned');
+        if (state.state === 'settled') return answer('settled');
         // The cap blocks only a new registration, after the walk above answered what is stored now.
-        if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer(false);
+        if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer('missing');
         waiter = this.waitForLineageRow(state.kiloSessionId, deadline);
-        if (waiter === null) return answer(false);
+        if (waiter === null) return answer('missing');
         await waiter.promise;
         waiter = null;
         state = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);

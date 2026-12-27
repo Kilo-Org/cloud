@@ -384,8 +384,30 @@ describe('Session Sync descendant authorization', () => {
   const memberRoot = 'ses_syntheticmember';
   const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
 
+  type DescendantState = 'owned' | 'settled' | 'missing';
+
+  /** Answers each root separately, including the settle wait budget when one is requested. */
+  async function spyDescendantStatesFor(
+    f: Awaited<ReturnType<typeof fixture>>,
+    stateFor: (root: string, settleMs: number) => DescendantState
+  ) {
+    const calls: [string, string][] = [];
+    const settleBudgets: number[] = [];
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
+        async (root: unknown, child: unknown, settleMs: unknown = 0) => {
+          calls.push([String(root), String(child)]);
+          const budget = Number(settleMs);
+          settleBudgets.push(budget);
+          return stateFor(String(root), budget);
+        }
+      );
+    });
+    return { calls, settleBudgets };
+  }
+
   async function spyDescendant(f: Awaited<ReturnType<typeof fixture>>, owned: boolean) {
-    return spyDescendantFor(f, () => owned);
+    return (await spyDescendantStatesFor(f, () => (owned ? 'owned' : 'missing'))).calls;
   }
 
   /** Answers each root separately, so a test can prove the credential checks more than one root. */
@@ -393,16 +415,7 @@ describe('Session Sync descendant authorization', () => {
     f: Awaited<ReturnType<typeof fixture>>,
     ownedFor: (root: string) => boolean
   ) {
-    const calls: [string, string][] = [];
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockImplementation(
-        async (root: unknown, child: unknown) => {
-          calls.push([String(root), String(child)]);
-          return ownedFor(String(root));
-        }
-      );
-    });
-    return calls;
+    return (await spyDescendantStatesFor(f, root => (ownedFor(root) ? 'owned' : 'missing'))).calls;
   }
 
   it('keeps the handle root when the scope view is empty', async () => {
@@ -670,7 +683,7 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture();
     postgres({});
     await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockRejectedValue(
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockRejectedValue(
         new Error('synthetic lineage fault')
       );
     });
@@ -690,10 +703,10 @@ describe('Session Sync descendant authorization', () => {
     postgres({ roots: [[memberCloudSessionId, f.kiloSessionId]] });
     let checks = 0;
     await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockImplementation(
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
         async () => {
           checks += 1;
-          if (checks === 1) return false;
+          if (checks === 1) return 'missing';
           throw new Error('synthetic lineage fault');
         }
       );
@@ -729,6 +742,88 @@ describe('Session Sync descendant authorization', () => {
         step: 'ownership_unproven',
       },
     ]);
+  });
+
+  it('denies a settled chain outside the root without retrying or waiting', async () => {
+    const f = await fixture();
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, () => 'settled');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
+    // A settled chain can never gain this root: skip the settle wait and the retryable answer.
+    expect(calls).toEqual([[f.kiloSessionId, childId]]);
+    expect(settleBudgets).toEqual([0]);
+    expect(warnings(warn)).toEqual([]);
+  });
+
+  it('denies when the handle lineage settles outside the root during the settle wait', async () => {
+    const f = await fixture();
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, (_root, settleMs) =>
+      settleMs > 0 ? 'settled' : 'missing'
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [f.kiloSessionId, childId],
+    ]);
+    expect(settleBudgets[0]).toBe(0);
+    expect(settleBudgets[1]).toBeGreaterThan(0);
+    expect(warnings(warn)).toEqual([]);
+  });
+
+  it('skips the handle settle wait when another root is still missing', async () => {
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+    });
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, root =>
+      root === f.kiloSessionId ? 'settled' : 'missing'
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      retryable: 'ownership_unproven',
+    });
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [memberRoot, childId],
+    ]);
+    expect(settleBudgets).toEqual([0, 0]);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_unproven',
+    });
+  });
+
+  it('waits on the handle root when it is missing and another root has settled', async () => {
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+    });
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, root =>
+      root === f.kiloSessionId ? 'missing' : 'settled'
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      retryable: 'ownership_unproven',
+    });
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [memberRoot, childId],
+      [f.kiloSessionId, childId],
+    ]);
+    expect(settleBudgets[0]).toBe(0);
+    expect(settleBudgets[1]).toBe(0);
+    expect(settleBudgets[2]).toBeGreaterThan(0);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_unproven',
+    });
   });
 });
 
@@ -847,18 +942,18 @@ describe('Session Sync bulk descendant authorization', () => {
     });
   });
 
-  it('rejects a stored chain that ends outside the root without waiting', async () => {
+  it('denies a stored chain that ends outside the root without waiting or retrying', async () => {
     const f = await registeredFixture();
     postgres({});
     const child = nativeId();
     const stranger = nativeId();
     await publish(f.stub, stranger, undefined);
     await publish(f.stub, child, stranger);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const startedAt = Date.now();
-    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: child })).toEqual({
-      retryable: 'ownership_unproven',
-    });
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: child })).toBeNull();
     // A complete chain that ends at another session is settled: it can never prove this root.
     expect(Date.now() - startedAt).toBeLessThan(800);
+    expect(warnings(warn)).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { LATENCY_INGEST_AUDIENCE, LATENCY_INGEST_TELEMETRY_WRITE_SCOPE } from './latency-ingest';
+import { PAGES_DEPLOYMENTS } from '@kilocode/sts-contracts/scopes';
 import {
   AI_ATTRIBUTION_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE as STS_READ_PROXY_AUDIENCE,
@@ -480,9 +481,9 @@ export const KILO_CHAT_USE_SCOPE = 'kilo-chat:chat.use';
  */
 export const EVENT_SERVICE_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
 /** Use the tools of the `pages` production deployment, the first-party Pages service. */
-export const PAGES_TOOLS_USE_SCOPE = `${PAGES_AUDIENCE}:tools.use`;
+export const PAGES_TOOLS_USE_SCOPE = PAGES_DEPLOYMENTS[PAGES_AUDIENCE].utsScope;
 /** Use the tools of the `pages-dev` deployment, the first-party Pages service. */
-export const PAGES_DEV_TOOLS_USE_SCOPE = `${PAGES_DEV_AUDIENCE}:tools.use`;
+export const PAGES_DEV_TOOLS_USE_SCOPE = PAGES_DEPLOYMENTS[PAGES_DEV_AUDIENCE].utsScope;
 /**
  * The consent line of `kilo-mcp:catalog.read`. It covers exactly what `kilo-api:mcp.read`, the
  * scope it delegates to, reads; a later permission needs a new line and a new consent.

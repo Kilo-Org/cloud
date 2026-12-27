@@ -10,74 +10,20 @@
  * so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
-import * as fs from 'fs';
-import * as path from 'path';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from './schema';
+import {
+  declaredIndexDefinitions,
+  getPendingSchemaDiff,
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+  type DeclaredIndex,
+} from './__tests__/migration-test-helpers';
 
 const MIGRATION_TAG = '0535_web_browser_continuations_retirement_due_index';
-const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'idx_web_browser_continuations_retirement_due';
 const PREDICATE = `starts_with("web_browser_continuations"."proof_hash", 'uts-session-retirement:')`;
-
-type WhereQuery = { sql: string; params: unknown[] };
-type DeclaredIndex = {
-  columns: string[];
-  unique: boolean;
-  concurrently: boolean | undefined;
-  method: string | undefined;
-  where: WhereQuery | null;
-};
-
-function indexDefinitions(table: PgTable): Map<string, DeclaredIndex> {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  const entries: [string, DeclaredIndex][] = [];
-  for (const index of config.indexes) {
-    const name = index.config.name;
-    if (!name) continue;
-    const where = index.config.where;
-    const method = (index.config as { method?: string }).method;
-    entries.push([
-      name,
-      {
-        columns: index.config.columns.map(column => {
-          const name = (column as { name?: unknown }).name;
-          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
-        }),
-        unique: index.config.unique,
-        concurrently: index.config.concurrently ?? false,
-        method,
-        where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
-      },
-    ]);
-  }
-  return new Map(entries);
-}
-
-function readMigrationSql(): string {
-  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
-
-function readSnapshot(idx: number): {
-  id: string;
-  prevId: string;
-  tables: Record<string, { indexes: Record<string, unknown> }>;
-} {
-  return JSON.parse(
-    fs.readFileSync(
-      path.join(
-        __dirname,
-        'migrations',
-        'meta',
-        `${idx.toString().padStart(4, '0')}_snapshot.json`
-      ),
-      'utf-8'
-    )
-  );
-}
 
 type ContinuationRow = {
   proof_hash: string;
@@ -128,7 +74,7 @@ function claimWork(
 
 describe('web_browser_continuations retirement_due index migration', () => {
   it('declares the concurrent partial expression btree index', () => {
-    const indexes = indexDefinitions(schema.web_browser_continuations);
+    const indexes = declaredIndexDefinitions(schema.web_browser_continuations);
     expect(indexes.get(INDEX_NAME)).toEqual({
       columns: [`("facts"->>'environment')`, `("facts"->>'retryAt')`, 'expires_at'],
       unique: false,
@@ -139,7 +85,7 @@ describe('web_browser_continuations retirement_due index migration', () => {
   });
 
   it('keeps every existing column, primary key, foreign key, and index unchanged', () => {
-    const indexes = indexDefinitions(schema.web_browser_continuations);
+    const indexes = declaredIndexDefinitions(schema.web_browser_continuations);
     expect(indexes.get('idx_web_browser_continuations_binding')).toEqual({
       columns: ['binding_hash'],
       unique: false,
@@ -185,10 +131,7 @@ describe('web_browser_continuations retirement_due index migration', () => {
   });
 
   it('links the generated snapshot to the previous migration and records the index', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -231,32 +174,13 @@ describe('web_browser_continuations retirement_due index migration', () => {
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; tag: string }[] };
+    const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    const latest = journal.entries.at(-1);
-    if (!latest) throw new Error('journal is empty');
-
-    const snapshotPath = path.join(
-      migrationsDir,
-      'meta',
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- drizzle-kit API types
-    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
-      fs.readFileSync(snapshotPath, 'utf-8')
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- drizzle-kit API types
-    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-    const pending = await generateMigration(latestSnapshot, currentSchema);
-
-    expect(pending).toEqual([]);
+    expect(await getPendingSchemaDiff(journal)).toEqual([]);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = readMigrationSql();
+    const sql = readMigrationSql(MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',
@@ -320,7 +244,7 @@ describe('web_browser_continuations retirement_due index migration', () => {
       },
     ];
 
-    const indexes = indexDefinitions(schema.web_browser_continuations);
+    const indexes = declaredIndexDefinitions(schema.web_browser_continuations);
     const indexed = claimWork(indexes, rows, 'production', nowIso);
     const unindexed = claimWork(new Map(), rows, 'production', nowIso);
 

@@ -67,8 +67,8 @@ test('reports awaited and returned invalidations in mutation terminal callbacks'
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 16);
-  assert.equal(report.diagnostics.length, 16);
+  assert.equal(expected.length, 27);
+  assert.equal(report.diagnostics.length, 27);
   assert.equal(exitCode, 1);
 });
 

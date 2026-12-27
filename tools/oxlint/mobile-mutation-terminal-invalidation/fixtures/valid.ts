@@ -167,3 +167,93 @@ export function shadowed() {
     },
   });
 }
+
+declare function useCallback<T>(callback: T, deps: readonly unknown[]): T;
+declare function withOrganization<T>(options: T, organizationId?: string): T;
+declare const trpc: {
+  todos: {
+    create: {
+      mutationOptions: (options: Record<string, unknown>) => Record<string, unknown>;
+    };
+  };
+};
+
+const validCallback = useCallback(() => {
+  void queryClient.invalidateQueries();
+}, []);
+
+export const validUseCallbackReference = useQueryMutation({
+  mutationFn,
+  onSuccess: validCallback,
+});
+
+const validKeys = ['a', 'b'];
+
+export const validMappedRefresh = useQueryMutation({
+  mutationFn,
+  onSuccess: async () => {
+    await Promise.all(validKeys.map(key => queryClient.cancelQueries({ key })));
+  },
+});
+
+function validFactoryOptions() {
+  return {
+    mutationFn,
+    onSettled: () => {
+      void queryClient.invalidateQueries();
+    },
+  };
+}
+
+export const validFactory = useQueryMutation(validFactoryOptions());
+
+const validSpreadOptions = {
+  mutationFn,
+  onSettled: () => {
+    void queryClient.resetQueries();
+  },
+};
+
+export const validSpreadOptionsIdentifier = useQueryMutation({ ...validSpreadOptions });
+
+export const validMutationOptions = useQueryMutation(
+  trpc.todos.create.mutationOptions({
+    mutationFn,
+    onSuccess: () => {
+      void queryClient.invalidateQueries();
+    },
+  })
+);
+
+export const validWithOrganization = useQueryMutation(
+  withOrganization({
+    mutationFn,
+    onError: () => {
+      void queryClient.refetchQueries();
+    },
+  })
+);
+
+async function refreshInvalidating() {
+  await queryClient.invalidateQueries();
+}
+
+const { onSuccess: destructuredCallback } = refreshInvalidating;
+
+export const destructuredBinding = useQueryMutation({
+  mutationFn,
+  onSuccess: destructuredCallback,
+});
+
+let reassignedCallback = async () => {
+  await queryClient.invalidateQueries();
+};
+
+reassignedCallback = async () => {
+  void queryClient.invalidateQueries();
+};
+
+export const reassignedCallbackUse = useQueryMutation({
+  mutationFn,
+  onSuccess: reassignedCallback,
+});

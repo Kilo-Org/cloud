@@ -954,11 +954,14 @@
       // here; new terminal callbacks start refreshes fire-and-forget.
       "files": [
         "src/components/organization/spend-alerts-screen.tsx",
+        "src/lib/hooks/use-bitbucket.ts",
         "src/lib/hooks/use-integrations.ts",
+        "src/lib/hooks/use-model-preferences.ts",
         "src/lib/hooks/use-org-settings-queries.ts",
         "src/lib/hooks/use-organization-mutations.ts",
         "src/lib/hooks/use-review-memory.ts",
-        "src/lib/hooks/use-security-orphaned-findings.ts"
+        "src/lib/hooks/use-security-orphaned-findings.ts",
+        "src/lib/hooks/use-todos.ts"
       ],
       "rules": {
         "mobile-mutation-terminal-invalidation/no-awaited-invalidation": "off"

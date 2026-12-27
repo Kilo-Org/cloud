@@ -5,6 +5,19 @@ const TANSTACK_QUERY_MODULE = '@tanstack/react-query';
 const TERMINAL_CALLBACKS = new Set(['onSuccess', 'onError', 'onSettled']);
 const INVALIDATION_METHODS = new Set(['invalidateQueries', 'refetchQueries', 'resetQueries']);
 const PROMISE_COMBINATORS = new Set(['all', 'allSettled', 'race']);
+const ARRAY_COMBINATORS = new Set(['map', 'flatMap']);
+const SKIPPED_AST_KEYS = new Set([
+  'parent',
+  'loc',
+  'range',
+  'start',
+  'end',
+  'type',
+  'typeAnnotation',
+  'typeArguments',
+  'typeParameters',
+  'returnType',
+]);
 
 type Node = ESTree.Node;
 type Expression = ESTree.Expression;
@@ -87,42 +100,135 @@ function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | nul
     : null;
 }
 
+function isStableConstDeclarator(
+  variable: Variable,
+  declarator: ESTree.VariableDeclarator
+): boolean {
+  return (
+    declarator.id.type === 'Identifier' &&
+    declarator.parent.type === 'VariableDeclaration' &&
+    declarator.parent.kind === 'const' &&
+    variable.references.every(reference => reference.init || !reference.isWrite())
+  );
+}
+
 function variableInit(identifier: ESTree.IdentifierReference, sourceCode: SourceCode) {
   const variable = resolveVariable(sourceCode, identifier);
   if (variable === null) return null;
   const declarator = variableDeclarator(variable);
-  if (declarator === null || declarator.id.type !== 'Identifier' || declarator.init === null) {
+  if (
+    declarator === null ||
+    declarator.init === null ||
+    !isStableConstDeclarator(variable, declarator)
+  ) {
     return null;
   }
   return declarator.init;
 }
 
-function resolveFunctionNode(
+function collectReturnExpressions(fn: Node): Expression[] {
+  const body = (fn as { body?: Node | null }).body;
+  if (body === null || body === undefined) return [];
+  if (body.type !== 'BlockStatement') return [body as Expression];
+  const returns: Expression[] = [];
+  const walk = (value: unknown): void => {
+    if (value === null || value === undefined || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item);
+      return;
+    }
+    const current = value as { type?: string } & Record<string, unknown>;
+    const type = current.type;
+    if (typeof type !== 'string') return;
+    if (isFunctionNode(current as unknown as Node) && (current as unknown as Node) !== fn) return;
+    if (type === 'ReturnStatement') {
+      const argument = current.argument as Expression | null | undefined;
+      if (argument !== null && argument !== undefined) returns.push(argument);
+      return;
+    }
+    for (const [key, child] of Object.entries(current)) {
+      if (SKIPPED_AST_KEYS.has(key)) continue;
+      walk(child);
+    }
+  };
+  walk(body);
+  return returns;
+}
+
+function resolveFunctionNodes(
   expression: Expression,
   sourceCode: SourceCode,
   visited: Set<object>
-): Node | null {
+): Node[] {
   const target = unwrap(expression);
-  if (isFunctionNode(target)) return target;
-  if (target.type !== 'Identifier') return null;
-  const variable = resolveVariable(sourceCode, target);
-  if (variable === null || visited.has(variable)) return null;
-  visited.add(variable);
+  if (visited.has(target)) return [];
+  visited.add(target);
   try {
-    for (const definition of variable.defs) {
-      if (
-        definition.type === 'FunctionName' &&
-        definition.node !== null &&
-        isFunctionNode(definition.node)
-      ) {
-        return definition.node;
+    if (isFunctionNode(target)) return [target];
+    switch (target.type) {
+      case 'Identifier': {
+        const variable = resolveVariable(sourceCode, target);
+        if (variable === null || visited.has(variable)) return [];
+        visited.add(variable);
+        try {
+          const functions: Node[] = [];
+          for (const definition of variable.defs) {
+            if (
+              definition.type === 'FunctionName' &&
+              definition.node !== null &&
+              isFunctionNode(definition.node)
+            ) {
+              functions.push(definition.node);
+            }
+          }
+          if (functions.length > 0) return functions;
+          const declarator = variableDeclarator(variable);
+          if (
+            declarator === null ||
+            declarator.init === null ||
+            !isStableConstDeclarator(variable, declarator)
+          ) {
+            return [];
+          }
+          return resolveFunctionNodes(declarator.init, sourceCode, visited);
+        } finally {
+          visited.delete(variable);
+        }
       }
+      case 'CallExpression': {
+        const callee = unwrap(target.callee as Expression);
+        if (
+          callee.type === 'Identifier' &&
+          (callee.name === 'useCallback' || callee.name === 'useMemo')
+        ) {
+          const first = target.arguments?.[0];
+          if (first === undefined || first === null || first.type === 'SpreadElement') return [];
+          if (callee.name === 'useCallback') {
+            return resolveFunctionNodes(first as Expression, sourceCode, visited);
+          }
+          const factories = resolveFunctionNodes(first as Expression, sourceCode, visited);
+          const functions: Node[] = [];
+          for (const factory of factories) {
+            for (const returned of collectReturnExpressions(factory)) {
+              functions.push(...resolveFunctionNodes(returned, sourceCode, visited));
+            }
+          }
+          return functions;
+        }
+        const callees = resolveFunctionNodes(callee, sourceCode, visited);
+        const functions: Node[] = [];
+        for (const fn of callees) {
+          for (const returned of collectReturnExpressions(fn)) {
+            functions.push(...resolveFunctionNodes(returned, sourceCode, visited));
+          }
+        }
+        return functions;
+      }
+      default:
+        return [];
     }
-    const declarator = variableDeclarator(variable);
-    if (declarator === null || declarator.init === null) return null;
-    return resolveFunctionNode(declarator.init, sourceCode, visited);
   } finally {
-    visited.delete(variable);
+    visited.delete(target);
   }
 }
 
@@ -197,24 +303,67 @@ function containsReturnedInvalidation(
   visitedFunctions: Set<object>
 ): boolean {
   const target = unwrap(expression);
-  if (target.type === 'ArrayExpression') {
-    return target.elements.some(element => {
-      if (element === null) return false;
-      if (element.type === 'SpreadElement') {
-        return containsReturnedInvalidation(
-          element.argument,
-          sourceCode,
-          visitedExpressions,
-          visitedFunctions
-        );
+  if (visitedExpressions.has(target)) return false;
+  switch (target.type) {
+    case 'ArrayExpression': {
+      visitedExpressions.add(target);
+      try {
+        return target.elements.some(element => {
+          if (element === null) return false;
+          if (element.type === 'SpreadElement') {
+            return containsReturnedInvalidation(
+              element.argument,
+              sourceCode,
+              visitedExpressions,
+              visitedFunctions
+            );
+          }
+          return containsReturnedInvalidation(
+            element as Expression,
+            sourceCode,
+            visitedExpressions,
+            visitedFunctions
+          );
+        });
+      } finally {
+        visitedExpressions.delete(target);
       }
-      return containsReturnedInvalidation(
-        element as Expression,
-        sourceCode,
-        visitedExpressions,
-        visitedFunctions
-      );
-    });
+    }
+    case 'Identifier': {
+      visitedExpressions.add(target);
+      try {
+        const init = variableInit(target, sourceCode);
+        if (init === null) return false;
+        return containsReturnedInvalidation(init, sourceCode, visitedExpressions, visitedFunctions);
+      } finally {
+        visitedExpressions.delete(target);
+      }
+    }
+    case 'CallExpression': {
+      const callee = unwrap(target.callee as Expression);
+      if (callee.type === 'MemberExpression') {
+        const name = memberPropertyName(callee);
+        if (name !== null && ARRAY_COMBINATORS.has(name)) {
+          visitedExpressions.add(target);
+          try {
+            return (target.arguments ?? []).some(argument => {
+              if (argument.type === 'SpreadElement') return false;
+              const functions = resolveFunctionNodes(
+                argument as Expression,
+                sourceCode,
+                new Set<object>()
+              );
+              return functions.some(
+                fn => findFunctionOffense(fn, sourceCode, visitedFunctions) !== null
+              );
+            });
+          } finally {
+            visitedExpressions.delete(target);
+          }
+        }
+      }
+      break;
+    }
   }
   return expressionMayAwaitInvalidation(target, sourceCode, visitedExpressions, visitedFunctions);
 }
@@ -273,14 +422,9 @@ function expressionMayAwaitInvalidation(
             );
           });
         }
-        const callee = unwrap(target.callee);
-        if (callee.type === 'Identifier') {
-          const fn = resolveFunctionNode(callee, sourceCode, new Set<object>());
-          if (fn !== null && findFunctionOffense(fn, sourceCode, visitedFunctions) !== null) {
-            return true;
-          }
-        }
-        return false;
+        const callee = unwrap(target.callee as Expression);
+        const functions = resolveFunctionNodes(callee, sourceCode, new Set<object>());
+        return functions.some(fn => findFunctionOffense(fn, sourceCode, visitedFunctions) !== null);
       }
       case 'ConditionalExpression':
         return (
@@ -318,6 +462,25 @@ function expressionMayAwaitInvalidation(
           last !== undefined &&
           expressionMayAwaitInvalidation(last, sourceCode, visitedExpressions, visitedFunctions)
         );
+      }
+      case 'ArrayExpression': {
+        return target.elements.some(element => {
+          if (element === null) return false;
+          if (element.type === 'SpreadElement') {
+            return containsReturnedInvalidation(
+              element.argument,
+              sourceCode,
+              visitedExpressions,
+              visitedFunctions
+            );
+          }
+          return containsReturnedInvalidation(
+            element as Expression,
+            sourceCode,
+            visitedExpressions,
+            visitedFunctions
+          );
+        });
       }
       default:
         return false;
@@ -366,7 +529,7 @@ function findFunctionOffense(
       const current = value as { type?: string } & Record<string, unknown>;
       const type = current.type;
       if (typeof type !== 'string') return;
-      if (isFunctionNode(current as unknown as Node) && current !== fn) return;
+      if (isFunctionNode(current as unknown as Node) && (current as unknown as Node) !== fn) return;
       if (type === 'AwaitExpression') {
         const argument = current.argument as Expression | null | undefined;
         if (argument !== null && argument !== undefined && mayInvalidate(argument)) {
@@ -382,18 +545,7 @@ function findFunctionOffense(
         }
       }
       for (const [key, child] of Object.entries(current)) {
-        if (
-          key === 'parent' ||
-          key === 'loc' ||
-          key === 'range' ||
-          key === 'start' ||
-          key === 'end' ||
-          key === 'type' ||
-          key === 'typeAnnotation' ||
-          key === 'typeArguments' ||
-          key === 'typeParameters' ||
-          key === 'returnType'
-        ) {
+        if (SKIPPED_AST_KEYS.has(key)) {
           continue;
         }
         walk(child);
@@ -447,16 +599,25 @@ function collectCallbackExpressions(
           ...collectCallbackExpressions(target.right, sourceCode, visited),
         ];
       case 'CallExpression': {
-        const callee = unwrap(target.callee);
+        const callee = unwrap(target.callee as Expression);
         const isOptionsWrapper =
           (callee.type === 'MemberExpression' &&
             (memberPropertyName(callee) === 'mutationOptions' ||
               memberPropertyName(callee) === 'withOrganization')) ||
           (callee.type === 'Identifier' && callee.name === 'withOrganization');
-        if (!isOptionsWrapper) return [];
-        const first = target.arguments?.[0];
-        if (first === undefined || first === null || first.type === 'SpreadElement') return [];
-        return collectCallbackExpressions(first as Expression, sourceCode, visited);
+        if (isOptionsWrapper) {
+          const first = target.arguments?.[0];
+          if (first === undefined || first === null || first.type === 'SpreadElement') return [];
+          return collectCallbackExpressions(first as Expression, sourceCode, visited);
+        }
+        const functions = resolveFunctionNodes(callee, sourceCode, visited);
+        const callbacks: Expression[] = [];
+        for (const fn of functions) {
+          for (const returned of collectReturnExpressions(fn)) {
+            callbacks.push(...collectCallbackExpressions(returned, sourceCode, visited));
+          }
+        }
+        return callbacks;
       }
       default:
         return [];
@@ -472,17 +633,24 @@ function analyzeCallback(
   report: (node: Node) => void
 ): void {
   const target = unwrap(callback);
-  if (target.type === 'Identifier') {
-    const fn = resolveFunctionNode(target, sourceCode, new Set<object>());
-    if (fn === null) return;
-    if (findFunctionOffense(fn, sourceCode, new Set<object>()) !== null) {
-      report(target);
-    }
+  if (isFunctionNode(target)) {
+    const offense = findFunctionOffense(target, sourceCode, new Set<object>());
+    if (offense !== null) report(offense);
     return;
   }
-  if (!isFunctionNode(target)) return;
-  const offense = findFunctionOffense(target, sourceCode, new Set<object>());
-  if (offense !== null) report(offense);
+  const functions = resolveFunctionNodes(target, sourceCode, new Set<object>());
+  if (functions.length === 0) return;
+  let offense: Node | null = null;
+  for (const fn of functions) {
+    const candidate = findFunctionOffense(fn, sourceCode, new Set<object>());
+    if (candidate !== null) {
+      offense = candidate;
+      break;
+    }
+  }
+  if (offense !== null) {
+    report(target.type === 'Identifier' ? target : offense);
+  }
 }
 
 /**

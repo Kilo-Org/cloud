@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -14,11 +14,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 import { load } from 'js-yaml';
 
@@ -29,14 +29,8 @@ import {
   packageTypecheckGroupsForRepository,
   selectGroups,
 } from './affected-workspaces.mjs';
-import {
-  POSTGRES_ARCHIVE_INTEGRITY,
-  POSTGRES_ARCHIVE_URL,
-  POSTGRES_VERSION,
-  preflightPrivatePostgres,
-  stopPrivatePostgres,
-  verifyArchiveIntegrity,
-} from './ci/private-postgres.mjs';
+import { startPrivatePostgres, stopPrivatePostgres } from './ci/private-postgres.mjs';
+import { createRunSecrets, startPreflightedPostgres } from '../services/uts/scripts/ci-postgres.ts';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -3202,13 +3196,13 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.equal(warmIdentityStep.env.SUITE, '${{ matrix.suite }}');
   assert.equal(
     warmIdentityStep.run,
-    'pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts "$SUITE"'
+    'exec pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts "$SUITE"'
   );
   const oldIssuanceStep = stepNamed('Exercise UTS issuance receipts over local HTTP');
   const warmIssuanceStep = stepNamed('Exercise UTS issuance receipts against private Postgres');
   assert.equal(
     warmIssuanceStep.run,
-    'pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts issuance-receipts'
+    'exec pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts issuance-receipts'
   );
   const migrationGate = stepNamed('Exercise the UTS migration gate over local TLS');
   assert.equal(migrationGate.if, "matrix.suite == 'migration-gate'");
@@ -3361,175 +3355,6 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.match(oldIssuanceStep.run, /docker exec -i "\$UTS_PG_CONTAINER" psql/);
 });
 
-const pgInt16 = value => {
-  const buffer = Buffer.alloc(2);
-  buffer.writeInt16BE(value, 0);
-  return buffer;
-};
-const pgInt32 = value => {
-  const buffer = Buffer.alloc(4);
-  buffer.writeInt32BE(value, 0);
-  return buffer;
-};
-const pgCString = value => Buffer.from(`${value}\0`, 'utf8');
-const pgMessage = (type, body) =>
-  Buffer.concat([Buffer.from(type, 'ascii'), pgInt32(body.length + 4), body]);
-const pgErrorResponse = (code, message) =>
-  pgMessage(
-    'E',
-    Buffer.concat([
-      Buffer.from('S'),
-      pgCString('FATAL'),
-      Buffer.from('C'),
-      pgCString(code),
-      Buffer.from('M'),
-      pgCString(message),
-      Buffer.from([0]),
-    ])
-  );
-const pgDataRow = values =>
-  pgMessage(
-    'D',
-    Buffer.concat([
-      pgInt16(values.length),
-      ...values.flatMap(value => {
-        if (value === null || value === undefined) return [pgInt32(-1)];
-        const data = Buffer.from(String(value), 'utf8');
-        return [pgInt32(data.length), data];
-      }),
-    ])
-  );
-const parseScramMessage = text =>
-  Object.fromEntries(
-    text.split(',').map(part => {
-      const index = part.indexOf('=');
-      return [part.slice(0, index), part.slice(index + 1)];
-    })
-  );
-
-async function withFakePostgresServer(options, callback) {
-  const {
-    password = 'correct-password',
-    versionNum = '170012',
-    maxConnections = '200',
-    dataDirectory,
-    passwordEncryption = 'scram-sha-256',
-    trust = false,
-    acceptAnyPassword = false,
-  } = options;
-  const sockets = new Set();
-  const server = net.createServer(socket => {
-    sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
-    let buffer = Buffer.alloc(0);
-    let stage = 'startup';
-    let clientFirstBare = '';
-    let serverFirst = '';
-    let serverNonce = '';
-    let salt = randomBytes(16);
-    const write = message => socket.write(message);
-    const writeQueryResult = () => {
-      write(pgDataRow([versionNum, maxConnections, dataDirectory, passwordEncryption]));
-      write(pgMessage('C', pgCString('SELECT 1')));
-      write(pgMessage('Z', Buffer.from('I')));
-    };
-    socket.on('data', chunk => {
-      buffer = Buffer.concat([buffer, chunk]);
-      if (stage === 'startup') {
-        if (buffer.length < 4) return;
-        const length = buffer.readInt32BE(0);
-        if (buffer.length < length) return;
-        buffer = buffer.subarray(length);
-        if (trust) {
-          write(pgMessage('R', pgInt32(0)));
-          write(pgMessage('Z', Buffer.from('I')));
-          stage = 'query';
-        } else {
-          stage = 'auth';
-          write(
-            pgMessage(
-              'R',
-              Buffer.concat([pgInt32(10), pgCString('SCRAM-SHA-256'), Buffer.from([0])])
-            )
-          );
-        }
-      }
-      while (stage !== 'startup' && buffer.length >= 5) {
-        const type = String.fromCharCode(buffer[0]);
-        const length = buffer.readInt32BE(1);
-        if (buffer.length < 1 + length) break;
-        const body = buffer.subarray(5, 1 + length);
-        buffer = buffer.subarray(1 + length);
-        if (type === 'X') {
-          socket.end();
-          continue;
-        }
-        if (type === 'Q') {
-          writeQueryResult();
-          continue;
-        }
-        if (type !== 'p') continue;
-        if (stage === 'auth') {
-          const mechanismEnd = body.indexOf(0);
-          const responseLength = body.readInt32BE(mechanismEnd + 1);
-          const response = body
-            .subarray(mechanismEnd + 5, mechanismEnd + 5 + responseLength)
-            .toString('utf8');
-          clientFirstBare = response.slice(3);
-          const clientNonce = parseScramMessage(clientFirstBare).r;
-          serverNonce = `${clientNonce}${randomBytes(9).toString('base64')}`;
-          salt = randomBytes(16);
-          serverFirst = `r=${serverNonce},s=${salt.toString('base64')},i=4096`;
-          write(pgMessage('R', Buffer.concat([pgInt32(11), Buffer.from(serverFirst, 'utf8')])));
-          stage = 'scram-final';
-        } else if (stage === 'scram-final') {
-          const finalMessage = body.toString('utf8');
-          const finalAttributes = parseScramMessage(finalMessage);
-          const salted = pbkdf2Sync(password, salt, 4096, 32, 'sha256');
-          const clientKey = createHmac('sha256', salted).update('Client Key').digest();
-          const storedKey = createHash('sha256').update(clientKey).digest();
-          const finalWithoutProof = `c=biws,r=${serverNonce}`;
-          const authMessage = `${clientFirstBare},${serverFirst},${finalWithoutProof}`;
-          const clientSignature = createHmac('sha256', storedKey).update(authMessage).digest();
-          const proof = Buffer.alloc(clientKey.length);
-          for (let index = 0; index < clientKey.length; index += 1) {
-            proof[index] = clientKey[index] ^ clientSignature[index];
-          }
-          if (!acceptAnyPassword && finalAttributes.p !== proof.toString('base64')) {
-            write(pgErrorResponse('28P01', 'password authentication failed'));
-            socket.end();
-            continue;
-          }
-          if (!acceptAnyPassword) {
-            const serverKey = createHmac('sha256', salted).update('Server Key').digest();
-            const serverSignature = createHmac('sha256', serverKey)
-              .update(authMessage)
-              .digest('base64');
-            write(
-              pgMessage('R', Buffer.concat([pgInt32(12), Buffer.from(`v=${serverSignature}`)]))
-            );
-          }
-          write(pgMessage('R', pgInt32(0)));
-          write(pgMessage('Z', Buffer.from('I')));
-          stage = 'query';
-        }
-      }
-    });
-  });
-  const listening = Promise.withResolvers();
-  server.once('error', listening.reject);
-  server.listen({ host: '127.0.0.1', port: 0 }, listening.resolve);
-  await listening.promise;
-  try {
-    await callback(server.address().port);
-  } finally {
-    for (const socket of sockets) socket.destroy();
-    const closed = Promise.withResolvers();
-    server.close(closed.resolve);
-    await closed.promise;
-  }
-}
-
 function privateDirs(t) {
   const root = mkdtempSync(join(tmpdir(), 'private-postgres-'));
   chmodSync(root, 0o700);
@@ -3540,51 +3365,313 @@ function privateDirs(t) {
   return { root, data };
 }
 
-test('the private postgres preflight rejects a wrong version, limit, data directory, trust auth and accepted wrong password', async t => {
+function fakePostgresArchive(scripts) {
+  const libTargets = [
+    'libecpg.so.6.17',
+    'libecpg_compat.so.3.17',
+    'libicudata.so.60.2',
+    'libicui18n.so.60.2',
+    'libicuuc.so.60.2',
+    'libpgtypes.so.3.17',
+    'libpq.so.5.17',
+  ];
+  const entries = [
+    { name: 'package/native/bin/initdb', content: scripts.initdb, mode: 0o755 },
+    { name: 'package/native/bin/pg_ctl', content: scripts.pgCtl, mode: 0o755 },
+    { name: 'package/native/bin/postgres', content: '#!/bin/sh\n', mode: 0o755 },
+    ...libTargets.map(target => ({
+      name: `package/native/lib/${target}`,
+      content: 'binary',
+      mode: 0o644,
+    })),
+  ];
+  const blocks = [];
+  for (const { name, content, mode } of entries) {
+    const data = Buffer.from(content, 'utf8');
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, 'utf8');
+    header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.fill(0x20, 148, 156);
+    header.write('0', 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512);
+    data.copy(padded);
+    blocks.push(header, padded);
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+function fakeSession(t) {
   const { root, data } = privateDirs(t);
-  const dataDirectory = realpathSync(data);
+  const state = { stops: 0 };
+  const session = {
+    dir: root,
+    dataDir: data,
+    port: 55432,
+    user: 'postgres',
+    password: 'correct-password',
+    binDir: join(root, 'native', 'bin'),
+    libDir: join(root, 'native', 'lib'),
+    logPath: join(root, 'postgres.log'),
+    binaryEnv: process.env,
+    timings: { fetchMs: 1, extractMs: 2, initdbMs: 3, startMs: 4 },
+    async stop() {
+      state.stops += 1;
+    },
+  };
+  return { session, state };
+}
+
+function fakePgConnect(session, options = {}) {
+  const {
+    versionNum = 170012,
+    maxConnections = 200,
+    dataDirectory = realpathSync(session.dataDir),
+    listenAddresses = '127.0.0.1',
+    passwordEncryption = 'scram-sha-256',
+    hba = [{ rule_number: 1, auth_method: 'scram-sha-256' }],
+    wrongPasswordAccepted = false,
+  } = options;
+  const passwords = [];
+  const connect = config => {
+    passwords.push(config.password);
+    if (config.password !== session.password) {
+      return {
+        async connect() {
+          if (wrongPasswordAccepted) return;
+          const error = new Error('password authentication failed');
+          error.code = '28P01';
+          throw error;
+        },
+        async query() {
+          return { rows: [], rowCount: 0 };
+        },
+        async end() {},
+      };
+    }
+    return {
+      async connect() {},
+      async query(sql) {
+        if (String(sql).includes('pg_hba_file_rules')) {
+          return { rows: hba, rowCount: hba.length };
+        }
+        return {
+          rows: [
+            {
+              server_version_num: versionNum,
+              max_connections: maxConnections,
+              data_directory: dataDirectory,
+              listen_addresses: listenAddresses,
+              password_encryption: passwordEncryption,
+            },
+          ],
+          rowCount: 1,
+        };
+      },
+      async end() {},
+    };
+  };
+  return { connect, passwords };
+}
+
+test(
+  'startPrivatePostgres rejects a tampered archive before writing anything',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = join(tmpdir(), `private-postgres-tampered-${process.pid}-${Date.now()}`);
+    try {
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => Buffer.from('tampered archive'),
+        }),
+        /archive integrity mismatch/
+      );
+      assert.equal(existsSync(rootBase), false, 'nothing is written for a tampered archive');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres stops a postmaster left by a failed pg_ctl start and removes the directory',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-start-fail-'));
+    const pidFile = join(tmpdir(), `private-postgres-launched-${process.pid}-${Date.now()}.pid`);
+    t.after(() => {
+      rmSync(rootBase, { recursive: true, force: true });
+      rmSync(pidFile, { force: true });
+    });
+    const archive = fakePostgresArchive({
+      initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+      pgCtl: `#!/bin/sh
+set -eu
+case "$*" in
+  *" start")
+    setsid sleep 60 >/dev/null 2>&1 < /dev/null &
+    pid=$!
+    printf '%s\\n' "$pid" > "$2/postmaster.pid"
+    printf '%s\\n' "$pid" > '${pidFile}'
+    echo 'simulated pg_ctl start timeout' >&2
+    exit 1
+    ;;
+  *" stop")
+    IFS= read -r pid < "$2/postmaster.pid"
+    kill "$pid" 2>/dev/null || true
+    rm -f "$2/postmaster.pid"
+    exit 0
+    ;;
+esac
+exit 1
+`,
+    });
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    await assert.rejects(
+      startPrivatePostgres({
+        port: 0,
+        rootBase,
+        log: () => {},
+        fetchArchive: async () => archive,
+        expectedIntegrity,
+      }),
+      /pg_ctl start failed/
+    );
+    assert.deepEqual(readdirSync(rootBase), [], 'the private directory is removed');
+    const pid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
+    assert.ok(Number.isInteger(pid) && pid > 0, 'stand-in pg_ctl recorded the launched pid');
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  }
+);
+
+test(
+  'stopPrivatePostgres keeps the private directory while its postmaster is still alive',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const binDir = join(root, 'native', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, 'pg_ctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    chmodSync(join(binDir, 'pg_ctl'), 0o755);
+    const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+    child.unref();
+    t.after(() => {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(child.pid, 'SIGKILL');
+        } catch {
+          // The process already exited.
+        }
+      }
+    });
+    writeFileSync(join(data, 'postmaster.pid'), `${child.pid}\n`);
+    await assert.rejects(
+      stopPrivatePostgres({
+        dir: root,
+        dataDir: data,
+        binDir,
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      }),
+      /still running; keeping/
+    );
+    assert.equal(
+      existsSync(root),
+      true,
+      'the directory stays until the postmaster is confirmed gone'
+    );
+  }
+);
+
+test('startPreflightedPostgres rejects every failed preflight and stops the server', async t => {
+  const cases = [
+    [
+      { versionNum: 160000 },
+      /expected PostgreSQL 17\.12 \(server_version_num 170012\), server reported 160000/,
+    ],
+    [{ maxConnections: 100 }, /expected max_connections 200, server reported 100/],
+    [{ listenAddresses: '0.0.0.0' }, /listen_addresses is 0\.0\.0\.0, expected 127\.0\.0\.1/],
+    [{ passwordEncryption: 'md5' }, /password_encryption is md5, expected scram-sha-256/],
+    [
+      {
+        hba: [
+          { rule_number: 1, auth_method: 'scram-sha-256' },
+          { rule_number: 2, auth_method: 'trust' },
+        ],
+      },
+      /pg_hba_file_rules rule 2 uses trust, expected scram-sha-256/,
+    ],
+    [{ wrongPasswordAccepted: true }, /wrong password was accepted by the server/],
+  ];
+  for (const [option, expected] of cases) {
+    const { session, state } = fakeSession(t);
+    const { connect, passwords } = fakePgConnect(session, option);
+    await assert.rejects(
+      startPreflightedPostgres({ start: async () => session, connect, log: () => {} }),
+      expected
+    );
+    assert.equal(state.stops, 1, `stops the server for ${expected}`);
+    assert.equal(passwords[0], session.password);
+  }
   const otherRoot = mkdtempSync(join(tmpdir(), 'private-postgres-other-'));
   chmodSync(otherRoot, 0o700);
   t.after(() => rmSync(otherRoot, { recursive: true, force: true }));
-  const preflight = port =>
-    preflightPrivatePostgres({ port, password: 'correct-password', rootDir: root, dataDir: data });
+  const wrongDir = fakeSession(t);
+  const wrongDirConnect = fakePgConnect(wrongDir.session, {
+    dataDirectory: realpathSync(otherRoot),
+  });
+  await assert.rejects(
+    startPreflightedPostgres({
+      start: async () => wrongDir.session,
+      connect: wrongDirConnect.connect,
+      log: () => {},
+    }),
+    /is not the private directory/
+  );
+  assert.equal(wrongDir.state.stops, 1);
 
-  await withFakePostgresServer({ versionNum: '160000', dataDirectory }, async port => {
-    await assert.rejects(
-      preflight(port),
-      /expected PostgreSQL 17\.12\.0-beta\.19 \(server_version_num 170012\), server reported 160000/
-    );
+  const good = fakeSession(t);
+  const goodConnect = fakePgConnect(good.session);
+  const started = await startPreflightedPostgres({
+    start: async () => good.session,
+    connect: goodConnect.connect,
+    log: () => {},
   });
-  await withFakePostgresServer({ maxConnections: '100', dataDirectory }, async port => {
-    await assert.rejects(preflight(port), /expected max_connections 200, server reported 100/);
-  });
-  await withFakePostgresServer({ dataDirectory: realpathSync(otherRoot) }, async port => {
-    await assert.rejects(preflight(port), /is not the private directory/);
-  });
-  await withFakePostgresServer({ passwordEncryption: 'md5', dataDirectory }, async port => {
-    await assert.rejects(preflight(port), /password_encryption is md5, expected scram-sha-256/);
-  });
-  await withFakePostgresServer({ trust: true, dataDirectory }, async port => {
-    await assert.rejects(preflight(port), /trust authentication/);
-  });
-  await withFakePostgresServer({ acceptAnyPassword: true, dataDirectory }, async port => {
-    await assert.rejects(preflight(port), /wrong password was accepted/);
-  });
-  await withFakePostgresServer({ dataDirectory }, async port => {
-    await preflight(port);
-  });
+  assert.equal(started, good.session);
+  assert.equal(good.state.stops, 0);
+  assert.equal(goodConnect.passwords.length, 2, 'checks the right password and then a wrong one');
+  assert.notEqual(goodConnect.passwords[1], good.session.password);
 });
 
-test('the private postgres archive integrity check rejects a changed expected value', () => {
-  const archive = Buffer.from('pinned archive bytes');
-  const actual = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
-  assert.equal(verifyArchiveIntegrity(archive, actual), actual);
-  assert.throws(
-    () => verifyArchiveIntegrity(archive, `${actual.slice(0, -2)}AA`),
-    /archive integrity mismatch/
-  );
-  assert.match(POSTGRES_ARCHIVE_INTEGRITY, /^sha512-[A-Za-z0-9+/]+=*$/);
-  assert.ok(POSTGRES_ARCHIVE_URL.endsWith(`linux-x64-${POSTGRES_VERSION}.tgz`));
+test('the wrapper generates distinct per-run database passwords', () => {
+  const first = createRunSecrets();
+  const second = createRunSecrets();
+  const values = [
+    first.adminPassword,
+    ...Object.values(first.fixturePasswords),
+    second.adminPassword,
+    ...Object.values(second.fixturePasswords),
+  ];
+  assert.equal(new Set(values).size, values.length);
+  assert.ok(!values.includes('uts-local-admin'));
+  assert.ok(values.every(value => value.length >= 32));
 });
 
 test('the private postgres teardown removes the private directory with no postmaster left', async t => {
@@ -3601,14 +3688,7 @@ test('the private postgres teardown removes the private directory with no postma
     user: 'postgres',
     password: 'unused',
     binaryEnv: process.env,
-    timings: {
-      fetchMs: 0,
-      extractMs: 0,
-      initdbMs: 0,
-      startMs: 0,
-      readinessMs: 0,
-      preflightMs: 0,
-    },
+    timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
   });
   assert.equal(existsSync(root), false, 'teardown removes the private directory');
 });

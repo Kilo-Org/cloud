@@ -9,14 +9,13 @@
 // lifecycle script runs and nothing resolves "latest" at run time.
 
 import { spawnSync } from 'node:child_process';
-import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 export const POSTGRES_VERSION = '17.12.0-beta.19';
@@ -35,7 +34,7 @@ const MAX_UNPACKED_BYTES = 128 * 1024 * 1024;
 
 // Reviewed relative links from `package/native/pg-symlinks.json`. Every source is a regular file
 // extracted under the same private `native` directory; every link target stays inside it.
-export const NATIVE_LINKS = [
+const NATIVE_LINKS = [
   { link: 'lib/libecpg.so', target: 'libecpg.so.6.17' },
   { link: 'lib/libecpg.so.6', target: 'libecpg.so.6.17' },
   { link: 'lib/libecpg_compat.so', target: 'libecpg_compat.so.3.17' },
@@ -56,11 +55,7 @@ function fail(message) {
   return new Error(`private postgres: ${message}`);
 }
 
-function preflightFail(message) {
-  return new Error(`private postgres preflight failed: ${message}`);
-}
-
-export function verifyArchiveIntegrity(archive, expectedIntegrity = POSTGRES_ARCHIVE_INTEGRITY) {
+function verifyArchiveIntegrity(archive, expectedIntegrity = POSTGRES_ARCHIVE_INTEGRITY) {
   const actual = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
   if (actual !== expectedIntegrity) {
     throw fail(
@@ -183,7 +178,7 @@ function assertInside(root, target, label) {
   }
 }
 
-export function extractNativePayload(archive, rootDir) {
+function extractNativePayload(archive, rootDir) {
   let tar;
   try {
     tar = zlib.gunzipSync(archive, { maxOutputLength: MAX_UNPACKED_BYTES });
@@ -256,334 +251,18 @@ export function extractNativePayload(archive, rootDir) {
   return { nativeRoot, extracted };
 }
 
-function encodeInt32(value) {
-  const buffer = Buffer.alloc(4);
-  buffer.writeInt32BE(value, 0);
-  return buffer;
-}
-
-function encodeMessage(type, body) {
-  const header = Buffer.alloc(5);
-  header.writeUInt8(type.charCodeAt(0), 0);
-  header.writeInt32BE(body.length + 4, 1);
-  return Buffer.concat([header, body]);
-}
-
-function cstring(value) {
-  return Buffer.from(`${value}\0`, 'utf8');
-}
-
-function parseErrorFields(body) {
-  const fields = {};
-  let offset = 0;
-  while (offset < body.length && body[offset] !== 0) {
-    const code = String.fromCharCode(body[offset]);
-    const end = body.indexOf(0, offset + 1);
-    if (end === -1) break;
-    fields[code] = body.subarray(offset + 1, end).toString('utf8');
-    offset = end + 1;
-  }
-  return fields;
-}
-
-function parseDataRow(body) {
-  const count = body.readInt16BE(0);
-  let offset = 2;
-  const values = [];
-  for (let index = 0; index < count; index += 1) {
-    const length = body.readInt32BE(offset);
-    offset += 4;
-    if (length < 0) {
-      values.push(null);
-      continue;
-    }
-    values.push(body.subarray(offset, offset + length).toString('utf8'));
-    offset += length;
-  }
-  return values;
-}
-
-function parseScramAttributes(text) {
-  const attributes = {};
-  for (const part of text.split(',')) {
-    const index = part.indexOf('=');
-    if (index <= 0) continue;
-    attributes[part.slice(0, index)] = part.slice(index + 1);
-  }
-  return attributes;
-}
-
-function computeScramClientFinal(password, clientFirstBare, clientNonce, serverFirst) {
-  const attributes = parseScramAttributes(serverFirst);
-  if (
-    !attributes.r ||
-    !attributes.r.startsWith(clientNonce) ||
-    attributes.r.length <= clientNonce.length
-  ) {
-    throw new Error('server SCRAM nonce does not extend the client nonce');
-  }
-  if (!attributes.s || !attributes.i) throw new Error('server SCRAM message is incomplete');
-  const salt = Buffer.from(attributes.s, 'base64');
-  const iterations = Number.parseInt(attributes.i, 10);
-  if (!Number.isInteger(iterations) || iterations < 4096) {
-    throw new Error(`server SCRAM iteration count is invalid: ${attributes.i}`);
-  }
-  const saltedPassword = pbkdf2Sync(Buffer.from(password, 'utf8'), salt, iterations, 32, 'sha256');
-  const clientKey = createHmac('sha256', saltedPassword).update('Client Key').digest();
-  const storedKey = createHash('sha256').update(clientKey).digest();
-  const clientFinalWithoutProof = `c=biws,r=${attributes.r}`;
-  const authMessage = `${clientFirstBare},${serverFirst},${clientFinalWithoutProof}`;
-  const clientSignature = createHmac('sha256', storedKey).update(authMessage).digest();
-  const proof = Buffer.alloc(clientKey.length);
-  for (let index = 0; index < clientKey.length; index += 1) {
-    proof[index] = clientKey[index] ^ clientSignature[index];
-  }
-  const serverKey = createHmac('sha256', saltedPassword).update('Server Key').digest();
-  const serverSignature = createHmac('sha256', serverKey).update(authMessage).digest('base64');
-  return {
-    clientFinal: `${clientFinalWithoutProof},p=${proof.toString('base64')}`,
-    serverSignature,
-  };
-}
-
-function connectAndQuery({
-  host = '127.0.0.1',
-  port,
-  user,
-  password,
-  database = 'postgres',
-  timeoutMs = 15_000,
-}) {
-  const { promise, resolve, reject } = Promise.withResolvers();
-  const socket = net.createConnection({ host, port });
-  let buffer = Buffer.alloc(0);
-  let settled = false;
-  let stage = 'startup';
-  let authMethod = 'unknown';
-  let clientNonce = '';
-  let clientFirstBare = '';
-  let serverSignature = '';
-  const rows = [];
-  const finish = (error, result) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    socket.destroy();
-    if (error) reject(error);
-    else resolve(result);
-  };
-  const timer = setTimeout(
-    () => finish(new Error(`connection to ${host}:${port} timed out after ${timeoutMs}ms`)),
-    timeoutMs
-  );
-  const sendQuery = () => {
-    stage = 'query';
-    socket.write(
-      encodeMessage(
-        'Q',
-        cstring(
-          "SELECT current_setting('server_version_num'), current_setting('max_connections'), current_setting('data_directory'), current_setting('password_encryption')"
-        )
-      )
-    );
-  };
-  socket.on('connect', () => {
-    const startup = Buffer.concat([
-      encodeInt32(196608),
-      cstring('user'),
-      cstring(user),
-      cstring('database'),
-      cstring(database),
-      Buffer.from([0]),
-    ]);
-    const message = Buffer.alloc(4 + startup.length);
-    message.writeInt32BE(message.length, 0);
-    startup.copy(message, 4);
-    socket.write(message);
-  });
-  socket.on('data', chunk => {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (buffer.length >= 5) {
-      const type = String.fromCharCode(buffer[0]);
-      const length = buffer.readInt32BE(1);
-      if (length < 4) {
-        finish(new Error('invalid PostgreSQL message length'));
-        return;
-      }
-      if (buffer.length < 1 + length) break;
-      const body = buffer.subarray(5, 1 + length);
-      buffer = buffer.subarray(1 + length);
-      try {
-        if (type === 'E') {
-          const fields = parseErrorFields(body);
-          const error = new Error(fields.M ?? 'PostgreSQL error');
-          error.code = fields.C;
-          error.severity = fields.S;
-          finish(error);
-          return;
-        }
-        if (type === 'R') {
-          const kind = body.readInt32BE(0);
-          if (kind === 0) {
-            if (stage === 'startup' && authMethod === 'unknown') authMethod = 'none';
-          } else if (kind === 10) {
-            const mechanisms = body.subarray(4).toString('utf8').split('\0').filter(Boolean);
-            if (!mechanisms.includes('SCRAM-SHA-256')) {
-              throw new Error(
-                `server offered no SCRAM-SHA-256 mechanism: ${mechanisms.join(', ')}`
-              );
-            }
-            authMethod = 'scram';
-            clientNonce = randomBytes(18).toString('base64');
-            clientFirstBare = `n=,r=${clientNonce}`;
-            const initial = Buffer.from(`n,,${clientFirstBare}`, 'utf8');
-            const saslBody = Buffer.concat([
-              cstring('SCRAM-SHA-256'),
-              encodeInt32(initial.length),
-              initial,
-            ]);
-            socket.write(encodeMessage('p', saslBody));
-          } else if (kind === 11) {
-            const serverFirst = body.subarray(4).toString('utf8');
-            const computed = computeScramClientFinal(
-              password,
-              clientFirstBare,
-              clientNonce,
-              serverFirst
-            );
-            serverSignature = computed.serverSignature;
-            socket.write(encodeMessage('p', Buffer.from(computed.clientFinal, 'utf8')));
-          } else if (kind === 12) {
-            const finalAttributes = parseScramAttributes(body.subarray(4).toString('utf8'));
-            if (!finalAttributes.v || finalAttributes.v !== serverSignature) {
-              throw new Error('server SCRAM signature mismatch');
-            }
-          } else {
-            throw new Error(`unsupported authentication method ${kind}`);
-          }
-        } else if (type === 'D') {
-          rows.push(parseDataRow(body));
-        } else if (type === 'Z') {
-          if (stage === 'startup') {
-            sendQuery();
-          } else if (stage === 'query') {
-            finish(null, { authMethod, rows });
-            return;
-          }
-        }
-      } catch (error) {
-        finish(error);
-        return;
-      }
-    }
-  });
-  socket.on('error', error => finish(error));
-  socket.on('close', () => finish(new Error('connection closed before query completed')));
-  return promise;
-}
-
-function assertPrivateDirectory(target, label) {
-  let stat;
+function prepareNativePayload(archive, rootBase, expectedIntegrity = POSTGRES_ARCHIVE_INTEGRITY) {
+  verifyArchiveIntegrity(archive, expectedIntegrity);
+  fs.mkdirSync(rootBase, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(rootBase, 'uts-private-postgres-'));
+  fs.chmodSync(dir, 0o700);
   try {
-    stat = fs.lstatSync(target);
+    const { nativeRoot } = extractNativePayload(archive, dir);
+    return { dir, nativeRoot };
   } catch (error) {
-    throw new Error(`${label} ${target} is unavailable: ${error.message}`);
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
-  if (!stat.isDirectory()) throw new Error(`${label} ${target} is not a directory`);
-  const mode = stat.mode & 0o777;
-  if (mode !== 0o700) {
-    throw new Error(
-      `${label} ${target} has mode ${mode.toString(8).padStart(4, '0')}, expected 0700`
-    );
-  }
-  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-    throw new Error(`${label} ${target} is owned by uid ${stat.uid}, expected ${process.getuid()}`);
-  }
-}
-
-export async function preflightPrivatePostgres({
-  port,
-  user = PRIVATE_POSTGRES_USER,
-  password,
-  rootDir,
-  dataDir,
-  expectedVersionNum = POSTGRES_SERVER_VERSION_NUM,
-  expectedMaxConnections = PRIVATE_POSTGRES_MAX_CONNECTIONS,
-}) {
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw preflightFail(`invalid port ${port}`);
-  }
-  if (typeof password !== 'string' || password === '') {
-    throw preflightFail('a non-empty password is required');
-  }
-  try {
-    if (rootDir !== undefined) assertPrivateDirectory(rootDir, 'private directory');
-    if (dataDir !== undefined) {
-      assertPrivateDirectory(dataDir, 'data directory');
-      if (rootDir !== undefined) {
-        const rootReal = fs.realpathSync(rootDir);
-        const dataReal = fs.realpathSync(dataDir);
-        if (dataReal !== rootReal && !dataReal.startsWith(rootReal + path.sep)) {
-          throw new Error(`data directory ${dataDir} is outside the private directory ${rootDir}`);
-        }
-      }
-    }
-  } catch (error) {
-    throw preflightFail(error.message);
-  }
-
-  let result;
-  try {
-    result = await connectAndQuery({ port, user, password });
-  } catch (error) {
-    const code = error.code ? `[${error.code}] ` : '';
-    throw preflightFail(`authenticated query failed: ${code}${error.message}`);
-  }
-  const [versionRaw, maxConnectionsRaw, reportedDataDir, passwordEncryption] = result.rows[0] ?? [];
-  if (Number(versionRaw) !== expectedVersionNum) {
-    throw preflightFail(
-      `expected PostgreSQL ${POSTGRES_VERSION} (server_version_num ${expectedVersionNum}), server reported ${versionRaw ?? 'nothing'}`
-    );
-  }
-  if (Number(maxConnectionsRaw) !== expectedMaxConnections) {
-    throw preflightFail(
-      `expected max_connections ${expectedMaxConnections}, server reported ${maxConnectionsRaw ?? 'nothing'}`
-    );
-  }
-  if (dataDir !== undefined) {
-    let reportedReal;
-    try {
-      reportedReal = fs.realpathSync(reportedDataDir);
-    } catch {
-      throw preflightFail(
-        `server data_directory ${reportedDataDir} is not the private directory ${dataDir}`
-      );
-    }
-    const expectedReal = fs.realpathSync(dataDir);
-    if (reportedReal !== expectedReal) {
-      throw preflightFail(
-        `server data_directory ${reportedReal} is not the private directory ${expectedReal}`
-      );
-    }
-  }
-  if (passwordEncryption !== 'scram-sha-256') {
-    throw preflightFail(
-      `password_encryption is ${passwordEncryption ?? 'unset'}, expected scram-sha-256`
-    );
-  }
-  if (result.authMethod !== 'scram') {
-    throw preflightFail(
-      'server accepted a connection without SCRAM authentication (trust authentication); a wrong password must be refused'
-    );
-  }
-  try {
-    await connectAndQuery({ port, user, password: `${password}-wrong-password` });
-  } catch (error) {
-    if (error.code === '28P01') return;
-    const code = error.code ? `[${error.code}] ` : '';
-    throw preflightFail(`wrong-password probe failed unexpectedly: ${code}${error.message}`);
-  }
-  throw preflightFail('wrong password was accepted by the server');
 }
 
 function assertPortFree(port) {
@@ -643,40 +322,92 @@ function readIfExists(file) {
   }
 }
 
+function readPostmasterPid(pidFile) {
+  try {
+    const pid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').split(/\s+/)[0] ?? '', 10);
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function processGone(pid) {
+  if (pid === undefined) return true;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = stat.lastIndexOf(')');
+    const state = close === -1 ? '' : stat.charAt(close + 2);
+    if (state === 'Z' || state === 'X' || state === 'x') return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return true;
+  }
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error?.code === 'ESRCH';
+  }
+}
+
+async function waitForProcessGone(pid, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!processGone(pid)) {
+    if (Date.now() >= deadline) return false;
+    await delay(50);
+  }
+  return true;
+}
+
 export async function stopPrivatePostgres(session) {
   const errors = [];
   const binaryEnv = session.binaryEnv ?? process.env;
-  try {
-    const pidFile = path.join(session.dataDir, 'postmaster.pid');
-    if (fs.existsSync(pidFile)) {
-      const binDir = session.binDir ?? path.join(session.dir, 'native', 'bin');
-      const pgCtl = path.join(binDir, 'pg_ctl');
-      let stop = runBinary(pgCtl, ['-D', session.dataDir, '-m', 'fast', '-w', '-t', '60', 'stop'], {
-        env: binaryEnv,
-      });
-      if (stop.status !== 0 && fs.existsSync(pidFile)) {
-        stop = runBinary(
-          pgCtl,
-          ['-D', session.dataDir, '-m', 'immediate', '-w', '-t', '30', 'stop'],
-          { env: binaryEnv }
-        );
+  const binDir = session.binDir ?? path.join(session.dir, 'native', 'bin');
+  const pgCtl = path.join(binDir, 'pg_ctl');
+  const pidFile = path.join(session.dataDir, 'postmaster.pid');
+  const originalPid = fs.existsSync(pidFile) ? readPostmasterPid(pidFile) : undefined;
+  if (fs.existsSync(pidFile) || !processGone(originalPid)) {
+    let stopError;
+    for (const { mode, timeout } of [
+      { mode: 'fast', timeout: '60' },
+      { mode: 'immediate', timeout: '30' },
+    ]) {
+      if (processGone(originalPid) && !fs.existsSync(pidFile)) break;
+      const stop = runBinary(
+        pgCtl,
+        ['-D', session.dataDir, '-m', mode, '-w', '-t', timeout, 'stop'],
+        { env: binaryEnv }
+      );
+      if (stop.status === 0) {
+        stopError = undefined;
+        break;
       }
-      if (stop.status !== 0) {
-        throw new Error(
-          `pg_ctl stop failed (exit ${stop.status}): ${(stop.stderr || stop.stdout || '').trim()}`
-        );
-      }
+      stopError = new Error(
+        `pg_ctl stop -m ${mode} failed (exit ${stop.status}): ${(stop.stderr || stop.stdout || '').trim()}`
+      );
     }
-  } catch (error) {
-    errors.push(error);
+    const currentPid = fs.existsSync(pidFile) ? readPostmasterPid(pidFile) : originalPid;
+    const confirmedGone =
+      (await waitForProcessGone(originalPid)) && (await waitForProcessGone(currentPid));
+    if (!confirmedGone) {
+      const pid = !processGone(currentPid) ? currentPid : originalPid;
+      errors.push(
+        new Error(
+          `postmaster pid ${pid ?? 'unknown'} is still running; keeping ${session.dir}${
+            stopError ? ` (${stopError.message})` : ''
+          }`
+        )
+      );
+    }
   }
-  try {
-    fs.rmSync(session.dir, { recursive: true, force: true });
-  } catch (error) {
-    errors.push(error);
-  }
-  if (fs.existsSync(session.dir)) {
-    errors.push(new Error(`private directory ${session.dir} still exists after teardown`));
+  if (errors.length === 0) {
+    try {
+      fs.rmSync(session.dir, { recursive: true, force: true });
+    } catch (error) {
+      errors.push(error);
+    }
+    if (fs.existsSync(session.dir)) {
+      errors.push(new Error(`private directory ${session.dir} still exists after teardown`));
+    }
   }
   if (errors.length > 0) {
     throw new Error(`private postgres teardown failed: ${errors.map(e => e.message).join('; ')}`);
@@ -687,25 +418,22 @@ export async function startPrivatePostgres(options = {}) {
   const port = options.port ?? PRIVATE_POSTGRES_PORT;
   const rootBase = options.rootBase ?? process.env.RUNNER_TEMP ?? os.tmpdir();
   const log = options.log ?? (line => process.stderr.write(`[private-postgres] ${line}\n`));
+  const fetchArchive = options.fetchArchive ?? (() => downloadArchive(log));
+  const expectedIntegrity = options.expectedIntegrity ?? POSTGRES_ARCHIVE_INTEGRITY;
+  const startTimeoutSeconds = options.startTimeoutSeconds ?? 60;
   if (process.platform !== 'linux' || process.arch !== 'x64') {
     throw fail(`unsupported platform ${process.platform}/${process.arch}; expected linux/x64`);
   }
-  let dir;
   let session;
   try {
-    fs.mkdirSync(rootBase, { recursive: true });
-    dir = fs.mkdtempSync(path.join(rootBase, 'uts-private-postgres-'));
-    fs.chmodSync(dir, 0o700);
     await assertPortFree(port);
 
     const fetchStart = Date.now();
-    const archive = await downloadArchive(log);
+    const archive = await fetchArchive();
     const fetchMs = Date.now() - fetchStart;
 
-    verifyArchiveIntegrity(archive);
-
     const extractStart = Date.now();
-    const { nativeRoot } = extractNativePayload(archive, dir);
+    const { dir, nativeRoot } = prepareNativePayload(archive, rootBase, expectedIntegrity);
     const extractMs = Date.now() - extractStart;
 
     const dataDir = path.join(dir, 'data');
@@ -715,11 +443,23 @@ export async function startPrivatePostgres(options = {}) {
     const binDir = path.join(nativeRoot, 'bin');
     const libDir = path.join(nativeRoot, 'lib');
     const binaryEnv = { ...process.env, LD_LIBRARY_PATH: libDir };
+    const password = randomBytes(24).toString('base64url');
+    session = {
+      dir,
+      dataDir,
+      port,
+      user: PRIVATE_POSTGRES_USER,
+      password,
+      binDir,
+      libDir,
+      logPath,
+      binaryEnv,
+    };
+
     fs.mkdirSync(socketDir, { mode: 0o700 });
     fs.chmodSync(socketDir, 0o700);
     fs.writeFileSync(logPath, '', { mode: 0o600 });
     fs.chmodSync(logPath, 0o600);
-    const password = randomBytes(24).toString('base64url');
     fs.writeFileSync(pwPath, password, { mode: 0o600, flag: 'wx' });
     fs.chmodSync(pwPath, 0o600);
 
@@ -738,12 +478,12 @@ export async function startPrivatePostgres(options = {}) {
           '--auth-local=scram-sha-256',
           '--encoding=UTF8',
           // The postgres:17.12 service container initializes with en_US.utf8,
-          // which the warm runner image does not ship. ICU en-US with shifted
-          // alternate handling ignores punctuation at the primary level like
-          // glibc's en_US.utf8 collation, and ICU is built into the archive.
+          // which the warm runner image does not ship. ICU en-US matches its
+          // text collation without requiring the libc locale, and ICU is built
+          // into the archive's native payload.
           '--locale=C.UTF-8',
           '--locale-provider=icu',
-          '--icu-locale=en-US-u-ka-shifted',
+          '--icu-locale=en-US',
         ],
         { env: binaryEnv }
       );
@@ -760,7 +500,7 @@ export async function startPrivatePostgres(options = {}) {
     const startStart = Date.now();
     const start = runBinary(
       path.join(binDir, 'pg_ctl'),
-      ['-D', dataDir, '-l', logPath, '-w', '-t', '60', 'start'],
+      ['-D', dataDir, '-l', logPath, '-w', '-t', String(startTimeoutSeconds), 'start'],
       { env: binaryEnv }
     );
     if (start.status !== 0) {
@@ -771,59 +511,14 @@ export async function startPrivatePostgres(options = {}) {
       throw fail(`pg_ctl start failed (exit ${start.status}): ${logText.trim()}`);
     }
     const startMs = Date.now() - startStart;
-    session = {
-      dir,
-      dataDir,
-      port,
-      user: PRIVATE_POSTGRES_USER,
-      password,
-      binDir,
-      libDir,
-      binaryEnv,
-    };
 
-    const readinessStart = Date.now();
-    const deadline = readinessStart + 30_000;
-    for (;;) {
-      try {
-        await connectAndQuery({ port, user: PRIVATE_POSTGRES_USER, password });
-        break;
-      } catch (error) {
-        if (Date.now() >= deadline) {
-          throw fail(`server did not answer an authenticated query in time: ${error.message}`);
-        }
-        await delay(100);
-      }
-    }
-    const readinessMs = Date.now() - readinessStart;
-
-    const preflightStart = Date.now();
-    await preflightPrivatePostgres({
-      port,
-      user: PRIVATE_POSTGRES_USER,
-      password,
-      rootDir: dir,
-      dataDir,
-    });
-    const preflightMs = Date.now() - preflightStart;
-
-    const timings = { fetchMs, extractMs, initdbMs, startMs, readinessMs, preflightMs };
+    const timings = { fetchMs, extractMs, initdbMs, startMs };
     log(`fetched ${POSTGRES_VERSION} archive in ${fetchMs}ms`);
-    log(`extracted native payload in ${extractMs}ms`);
+    log(`verified and extracted native payload in ${extractMs}ms`);
     log(`initdb in ${initdbMs}ms`);
     log(`pg_ctl start in ${startMs}ms (dynamic_shared_memory_type ${dsm ?? 'default'})`);
-    log(`authenticated readiness in ${readinessMs}ms`);
-    log(`preflight in ${preflightMs}ms`);
     return {
-      dir,
-      dataDir,
-      port,
-      user: PRIVATE_POSTGRES_USER,
-      password,
-      binDir,
-      libDir,
-      logPath,
-      binaryEnv,
+      ...session,
       timings,
       async stop() {
         await stopPrivatePostgres(session);
@@ -836,66 +531,7 @@ export async function startPrivatePostgres(options = {}) {
       } catch (cleanupError) {
         log(cleanupError.message);
       }
-    } else if (dir !== undefined) {
-      fs.rmSync(dir, { recursive: true, force: true });
     }
     throw error;
   }
-}
-
-function parseFlags(args) {
-  const flags = {};
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith('--')) throw new Error(`unexpected argument ${arg}`);
-    const key = arg.slice(2);
-    const value = args[index + 1];
-    if (value === undefined || value.startsWith('--')) {
-      throw new Error(`missing value for --${key}`);
-    }
-    flags[key] = value;
-    index += 1;
-  }
-  return flags;
-}
-
-async function main() {
-  const [command, ...rest] = process.argv.slice(2);
-  if (command === 'preflight') {
-    const flags = parseFlags(rest);
-    if (!flags.port || !flags.password) {
-      throw new Error('preflight requires --port and --password');
-    }
-    await preflightPrivatePostgres({
-      port: Number(flags.port),
-      user: flags.user ?? PRIVATE_POSTGRES_USER,
-      password: flags.password,
-      rootDir: flags.root,
-      dataDir: flags['data-directory'],
-      expectedVersionNum: flags['expected-version']
-        ? Number(flags['expected-version'])
-        : POSTGRES_SERVER_VERSION_NUM,
-      expectedMaxConnections: flags['expected-max-connections']
-        ? Number(flags['expected-max-connections'])
-        : PRIVATE_POSTGRES_MAX_CONNECTIONS,
-    });
-    console.log('preflight ok');
-    return;
-  }
-  if (command === 'version') {
-    console.log(POSTGRES_VERSION);
-    return;
-  }
-  console.error(
-    'usage: node scripts/ci/private-postgres.mjs preflight --port <port> --password <password> [--user <user>] [--root <dir>] [--data-directory <dir>] [--expected-version <num>] [--expected-max-connections <count>]'
-  );
-  process.exitCode = 2;
-}
-
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (invokedPath === fileURLToPath(import.meta.url)) {
-  main().catch(error => {
-    console.error(error.message);
-    process.exitCode = 1;
-  });
 }

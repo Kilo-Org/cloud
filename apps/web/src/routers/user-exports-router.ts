@@ -44,15 +44,9 @@ import {
   assertSignedOrganizationTarget,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
-  resolveEffectiveOrganizationSsoPolicies,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+  filterOrganizationIdsBySso,
+  type OrganizationSsoProofContext,
+} from '@/lib/organizations/organization-sso-admission';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
@@ -190,10 +184,7 @@ async function exportableOrganizations(
 }
 
 async function filterOrganizationsBySsoPolicy(
-  ctx: Pick<
-    TRPCContext,
-    'signedOrganizationId' | 'userBearerFamily' | 'utsInteractiveSso' | 'browserSso'
-  >,
+  ctx: OrganizationSsoProofContext,
   organizations: { id: string; name: string }[]
 ): Promise<{ id: string; name: string }[]> {
   if (organizations.length === 0) return organizations;
@@ -201,37 +192,18 @@ async function filterOrganizationsBySsoPolicy(
   // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
   // proves SSO through its own provenance; a browser session through its browser
   // provenance; credentials with neither carry no SSO proof and are not filtered here.
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  } else if (ctx.browserSso !== undefined) {
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  } else {
-    return organizations;
-  }
+  const hasSsoProof =
+    (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) ||
+    ctx.browserSso !== undefined;
+  if (!hasSsoProof) return organizations;
 
-  const canonicalIds = organizations.map(organization => organization.id.toLowerCase());
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-
-  return organizations.filter(organization => {
-    const policy = policies.get(organization.id.toLowerCase());
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
-  });
+  const admitted = new Set(
+    await filterOrganizationIdsBySso(
+      ctx,
+      organizations.map(organization => organization.id)
+    )
+  );
+  return organizations.filter(organization => admitted.has(organization.id));
 }
 
 /**

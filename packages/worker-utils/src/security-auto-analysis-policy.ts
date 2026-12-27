@@ -56,6 +56,7 @@ export {
   REMEDIATION_CANCEL_ROUTE_PATH,
   REMEDIATION_CANCEL_SCHEMA_VERSION,
   RemediationCancellationResponseSchema,
+  SECURITY_AGENT_PLATFORM,
   SecurityReviewOwnerSchema,
   isOrgSecurityOwner,
   isUserSecurityOwner,

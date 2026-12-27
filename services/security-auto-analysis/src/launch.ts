@@ -9,7 +9,10 @@ import {
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { isFallbackTriage } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  SECURITY_AGENT_PLATFORM,
+  isFallbackTriage,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   buildSecurityFindingAnalysisInput,
   securityFindingAnalysisInputMatches,
@@ -442,7 +445,7 @@ export async function startSecurityAnalysis(
       githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
-      createdOnPlatform: 'security-agent',
+      createdOnPlatform: SECURITY_AGENT_PLATFORM,
       // Security Agent analysis reads source files. Skip large LFS payloads during clone;
       // `git lfs pull` can still fetch content when needed.
       envVars: { GIT_LFS_SKIP_SMUDGE: '1' },

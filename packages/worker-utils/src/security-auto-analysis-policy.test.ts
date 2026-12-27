@@ -10,6 +10,7 @@ import {
   MANUAL_SYNC_SCHEMA_VERSION,
   ManualFindingDismissalCommandSchema,
   ManualSecuritySyncCommandSchema,
+  SECURITY_AGENT_PLATFORM,
   SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH,
   SecurityReviewOwnerSchema,
   SecuritySyncCommandAcceptedResponseSchema,
@@ -18,6 +19,12 @@ import {
   isUserSecurityOwner,
   toSecurityAgentCommandOwner,
 } from './security-auto-analysis-policy.js';
+
+describe('security agent platform contract', () => {
+  it('publishes the canonical platform identifier', () => {
+    expect(SECURITY_AGENT_PLATFORM).toBe('security-agent');
+  });
+});
 
 describe('manual analysis start wire contract', () => {
   it('publishes the canonical manual analysis route path and disabled-routing message', () => {

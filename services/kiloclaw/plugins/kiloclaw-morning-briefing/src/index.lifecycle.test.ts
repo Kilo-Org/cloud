@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const realSetImmediate = setImmediate;
+const realDateNow = Date.now.bind(Date);
+
 vi.mock('@sinclair/typebox', () => ({
   Type: {
     Object: (value: unknown) => value,
@@ -168,12 +171,6 @@ async function createHarness(options?: {
    * it does not stop the reconcile from running beside the test.
    */
   initialCronJobs?: CronJob[];
-  /**
-   * When the preloaded state starts a reconcile, wait until its loop has
-   * fully ended before returning. Tests that intentionally race the
-   * startup reconcile pass `false`.
-   */
-  waitForStartupReconcile?: boolean;
 }): Promise<TestHarness> {
   // `gatherGithubEmptyResultContext` reads from `process.env`. Use
   // vi.stubEnv so the value is scoped to the test and `vi.unstubAllEnvs`
@@ -432,7 +429,7 @@ async function createHarness(options?: {
   let fsOperationStarts = 0;
   let fsOperationsInFlight = 0;
   let reconcileObservationEnabled = false;
-  if (startupReconcile && options?.waitForStartupReconcile !== false) {
+  if (startupReconcile) {
     reconcileObservationEnabled = true;
     const track = <T>(operation: Promise<T>): Promise<T> => {
       fsOperationStarts += 1;
@@ -454,20 +451,18 @@ async function createHarness(options?: {
 
   const waitForReconcileLoopIdle = async (timeoutMs = 2000): Promise<void> => {
     if (!reconcileObservationEnabled) {
-      throw new Error(
-        'waitForReconcileLoopIdle requires startup reconcile observation (waitForStartupReconcile must not be false)'
-      );
+      throw new Error('waitForReconcileLoopIdle requires startup reconcile observation');
     }
-    const deadline = Date.now() + timeoutMs;
+    const deadline = realDateNow() + timeoutMs;
     let quietTurns = 0;
     while (quietTurns < 2) {
-      if (Date.now() >= deadline) {
+      if (realDateNow() >= deadline) {
         throw new Error(
           `Timed out waiting for the reconcile loop to end (state-file operations still active: ${fsOperationsInFlight})`
         );
       }
       const startsBefore = fsOperationStarts;
-      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => realSetImmediate(resolve));
       if (fsOperationsInFlight === 0 && fsOperationStarts === startsBefore) {
         quietTurns += 1;
       } else {
@@ -984,6 +979,36 @@ describe('morning briefing lifecycle', () => {
     await waitForReconcileState(harness.stateDir, 'succeeded');
     const config = await readJson(path.join(harness.stateDir, 'morning-briefing', 'config.json'));
     expect(config.timezone).toBe('UTC');
+  });
+
+  it('waits for the startup reconcile loop under fake timers', async () => {
+    vi.useFakeTimers();
+    const now = new Date().toISOString();
+    const harness = await createHarness({
+      preloadedConfig: {
+        enabled: true,
+        cronJobId: 'job-1',
+        cron: '0 8 * * *',
+        timezone: 'UTC',
+        interestTopics: [],
+        updatedAt: now,
+      },
+      initialCronJobs: [
+        {
+          id: 'job-1',
+          name: 'KiloClaw Morning Briefing',
+          enabled: true,
+          updatedAtMs: Date.parse(now),
+          createdAtMs: Date.parse(now),
+          payload: { toolsAllow: ['morning_briefing_generate'] },
+        },
+      ],
+    });
+    await harness.waitForReconcileLoopIdle();
+    const status = await readJson(path.join(harness.stateDir, 'morning-briefing', 'status.json'));
+    expect(status.reconcileState).toBe('succeeded');
+    expect(status.observedEnabled).toBe(true);
+    expect(harness.cronJobs.some(job => job.id === 'job-1' && job.enabled)).toBe(true);
   });
 
   it('sends adapted briefing message to configured channel targets and persists delivery metadata', async () => {
@@ -2351,7 +2376,6 @@ describe('morning briefing lifecycle', () => {
       });
       const preloadedAt = new Date(Date.now() - 60_000).toISOString();
       const harness = await createHarness({
-        waitForStartupReconcile: false,
         cronAddBarrier,
         onCronAddStarted: () => signalCronAddStarted(),
         preloadedConfig: {

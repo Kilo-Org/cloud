@@ -6,6 +6,8 @@ export const PRIVATE_POSTGRES_PORT: number;
 export const PRIVATE_POSTGRES_MAX_CONNECTIONS: number;
 export const PRIVATE_POSTGRES_USER: string;
 
+export function fetchArchiveBytes(url: string): Promise<Buffer>;
+
 export type PrivatePostgresTimings = {
   fetchMs: number;
   extractMs: number;
@@ -27,6 +29,11 @@ export type PrivatePostgresSession = {
   stop(): Promise<void>;
 };
 
+export type PrivatePostgresStopOptions = {
+  termTimeoutMs?: number;
+  quitTimeoutMs?: number;
+};
+
 export type PrivatePostgresOptions = {
   port?: number;
   rootBase?: string;
@@ -36,7 +43,10 @@ export type PrivatePostgresOptions = {
   startTimeoutSeconds?: number;
 };
 
-export function stopPrivatePostgres(session: PrivatePostgresSession): Promise<void>;
+export function stopPrivatePostgres(
+  session: PrivatePostgresSession,
+  options?: PrivatePostgresStopOptions
+): Promise<void>;
 
 export function startPrivatePostgres(
   options?: PrivatePostgresOptions

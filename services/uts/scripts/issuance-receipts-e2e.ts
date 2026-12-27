@@ -19,6 +19,7 @@ import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
+import { registerStopSignals } from './register-stop-signals';
 
 // Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
 // UTS_E2E_ADMIN_URL, UTS_E2E_BASE_URL and a free UTS_E2E_INSPECTOR_PORT. Own the database and ports.
@@ -201,11 +202,36 @@ const persist = await mkdtemp(join(tmpdir(), 'uts-issuance-receipts-'));
 let worker: ChildProcess | undefined;
 let exited: Promise<void> | undefined;
 
+function workerGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function stopWorker() {
-  if (worker?.pid !== undefined && worker.exitCode === null && worker.signalCode === null) {
-    process.kill(-worker.pid, 'SIGTERM');
+  const current = worker;
+  if (current?.pid === undefined) return;
+  if (current.exitCode === null && current.signalCode === null) {
+    try {
+      process.kill(-current.pid, 'SIGTERM');
+    } catch {
+      // The worker group already exited.
+    }
   }
   await exited;
+  const deadline = Date.now() + 5_000;
+  while (workerGroupAlive(current.pid) && Date.now() < deadline) await delay(100);
+  if (workerGroupAlive(current.pid)) {
+    try {
+      process.kill(-current.pid, 'SIGKILL');
+    } catch {
+      // The worker group exited between the check and the signal.
+    }
+    await delay(100);
+  }
 }
 
 async function startWorker(enabled: boolean) {
@@ -256,6 +282,11 @@ async function startWorker(enabled: boolean) {
 }
 
 const admin = new pg.Client({ connectionString: adminUrl });
+registerStopSignals(async () => {
+  await stopWorker();
+  await admin.end().catch(() => undefined);
+  await rm(persist, { recursive: true, force: true });
+});
 try {
   await admin.connect();
   const consent = await seed(admin);

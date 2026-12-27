@@ -9,11 +9,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import test from 'node:test';
@@ -29,8 +29,11 @@ import {
   packageTypecheckGroupsForRepository,
   selectGroups,
 } from './affected-workspaces.mjs';
-import { startPrivatePostgres, stopPrivatePostgres } from './ci/private-postgres.mjs';
-import { createRunSecrets, startPreflightedPostgres } from '../services/uts/scripts/ci-postgres.ts';
+import {
+  fetchArchiveBytes,
+  startPrivatePostgres,
+  stopPrivatePostgres,
+} from './ci/private-postgres.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -3196,13 +3199,15 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.equal(warmIdentityStep.env.SUITE, '${{ matrix.suite }}');
   assert.equal(
     warmIdentityStep.run,
-    'exec pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts "$SUITE"'
+    'cd services/uts\nexec node --import tsx scripts/ci-postgres.ts "$SUITE"\n',
+    'the runner shell replaces itself with the wrapper, not with pnpm'
   );
   const oldIssuanceStep = stepNamed('Exercise UTS issuance receipts over local HTTP');
   const warmIssuanceStep = stepNamed('Exercise UTS issuance receipts against private Postgres');
   assert.equal(
     warmIssuanceStep.run,
-    'exec pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts issuance-receipts'
+    'cd services/uts\nexec node --import tsx scripts/ci-postgres.ts issuance-receipts\n',
+    'the runner shell replaces itself with the wrapper, not with pnpm'
   );
   const migrationGate = stepNamed('Exercise the UTS migration gate over local TLS');
   assert.equal(migrationGate.if, "matrix.suite == 'migration-gate'");
@@ -3355,6 +3360,115 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.match(oldIssuanceStep.run, /docker exec -i "\$UTS_PG_CONTAINER" psql/);
 });
 
+test('the UTS Postgres warm-pool predicate agrees across every run-time surface', () => {
+  const job = ciJobs['uts-postgres'];
+  const stepNamed = name => {
+    const step = job.steps.find(candidate => candidate.name === name);
+    assert.ok(step, `missing step ${name}`);
+    return step;
+  };
+  const runsStep = (name, context) => evaluateStepCondition(stepNamed(name).if, context);
+  const baseContexts = [
+    ['warm merge group', 'merge_group', { ref: 'refs/heads/main' }, true],
+    ['warm pull request', 'pull_request', {}, true],
+    [
+      'fork pull request with warm labels',
+      'pull_request',
+      { headRepo: 'fork/cloud', vars: utsWarmVars },
+      false,
+    ],
+    [
+      'another repository merge group with warm labels',
+      'merge_group',
+      { repository: 'other/cloud', ref: 'refs/heads/main', vars: utsWarmVars },
+      false,
+    ],
+    ['workflow dispatch with warm labels', 'workflow_dispatch', { vars: utsWarmVars }, false],
+    [
+      'feature push with warm labels',
+      'push',
+      { ref: 'refs/heads/feature', vars: utsWarmVars },
+      false,
+    ],
+    [
+      'pull request without the pull-request runner label',
+      'pull_request',
+      { vars: { ...utsWarmVars, KWF_PR_WARM_RUNNER_LABEL: '' } },
+      false,
+    ],
+  ];
+  const suitesAndExpectations = [
+    ...['identity-store-1', 'issuance-receipts'].map(suite => [suite, suite]),
+    ['migration-gate', null],
+  ];
+  for (const [suite, expectedRow] of suitesAndExpectations) {
+    for (const [label, eventName, options, rowWarm] of baseContexts) {
+      const warm = expectedRow !== null && rowWarm;
+      const context = utsContext(suite, eventName, options);
+      const where = `${suite} ${label}`;
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context) !== utsRunnerFallback,
+        warm,
+        `runs-on agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context) === '',
+        warm,
+        `service image agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.env.UTS_PG_PORT, context) === '55432',
+        warm,
+        `UTS_PG_PORT agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context) === '0',
+        warm,
+        `BLACKSMITH_TEST_SELECTION agrees for ${where}`
+      );
+      assert.equal(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context).endsWith(':55432/uts'),
+        warm,
+        `UTS_TEST_ADMIN_URL agrees for ${where}`
+      );
+      assert.equal(
+        runsStep('Create the identity-store admin login', context),
+        !warm,
+        `service bootstrap agrees for ${where}`
+      );
+      if (suite.startsWith('identity-store-')) {
+        assert.equal(
+          runsStep('Run UTS identity-store tests', context),
+          !warm,
+          `service-container identity step agrees for ${where}`
+        );
+        assert.equal(
+          runsStep('Run UTS identity-store tests against private Postgres', context),
+          warm,
+          `private identity step agrees for ${where}`
+        );
+      }
+      if (suite === 'issuance-receipts') {
+        assert.equal(
+          runsStep('Exercise UTS issuance receipts over local HTTP', context),
+          !warm,
+          `service-container issuance step agrees for ${where}`
+        );
+        assert.equal(
+          runsStep('Exercise UTS issuance receipts against private Postgres', context),
+          warm,
+          `private issuance step agrees for ${where}`
+        );
+      }
+      assert.equal(
+        runsStep('Exercise the UTS migration gate over local TLS', context),
+        suite === 'migration-gate',
+        `migration gate step agrees for ${where}`
+      );
+    }
+  }
+});
+
 function privateDirs(t) {
   const root = mkdtempSync(join(tmpdir(), 'private-postgres-'));
   chmodSync(root, 0o700);
@@ -3410,79 +3524,6 @@ function fakePostgresArchive(scripts) {
   return gzipSync(Buffer.concat(blocks));
 }
 
-function fakeSession(t) {
-  const { root, data } = privateDirs(t);
-  const state = { stops: 0 };
-  const session = {
-    dir: root,
-    dataDir: data,
-    port: 55432,
-    user: 'postgres',
-    password: 'correct-password',
-    binDir: join(root, 'native', 'bin'),
-    libDir: join(root, 'native', 'lib'),
-    logPath: join(root, 'postgres.log'),
-    binaryEnv: process.env,
-    timings: { fetchMs: 1, extractMs: 2, initdbMs: 3, startMs: 4 },
-    async stop() {
-      state.stops += 1;
-    },
-  };
-  return { session, state };
-}
-
-function fakePgConnect(session, options = {}) {
-  const {
-    versionNum = 170012,
-    maxConnections = 200,
-    dataDirectory = realpathSync(session.dataDir),
-    listenAddresses = '127.0.0.1',
-    passwordEncryption = 'scram-sha-256',
-    hba = [{ rule_number: 1, auth_method: 'scram-sha-256' }],
-    wrongPasswordAccepted = false,
-  } = options;
-  const passwords = [];
-  const connect = config => {
-    passwords.push(config.password);
-    if (config.password !== session.password) {
-      return {
-        async connect() {
-          if (wrongPasswordAccepted) return;
-          const error = new Error('password authentication failed');
-          error.code = '28P01';
-          throw error;
-        },
-        async query() {
-          return { rows: [], rowCount: 0 };
-        },
-        async end() {},
-      };
-    }
-    return {
-      async connect() {},
-      async query(sql) {
-        if (String(sql).includes('pg_hba_file_rules')) {
-          return { rows: hba, rowCount: hba.length };
-        }
-        return {
-          rows: [
-            {
-              server_version_num: versionNum,
-              max_connections: maxConnections,
-              data_directory: dataDirectory,
-              listen_addresses: listenAddresses,
-              password_encryption: passwordEncryption,
-            },
-          ],
-          rowCount: 1,
-        };
-      },
-      async end() {},
-    };
-  };
-  return { connect, passwords };
-}
-
 test(
   'startPrivatePostgres rejects a tampered archive before writing anything',
   { skip: process.platform !== 'linux' || process.arch !== 'x64' },
@@ -3512,6 +3553,16 @@ test(
     const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-start-fail-'));
     const pidFile = join(tmpdir(), `private-postgres-launched-${process.pid}-${Date.now()}.pid`);
     t.after(() => {
+      if (existsSync(pidFile)) {
+        const pid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
+        if (Number.isInteger(pid) && pid > 0) {
+          try {
+            process.kill(-pid, 'SIGKILL');
+          } catch {
+            // The stand-in process already exited.
+          }
+        }
+      }
       rmSync(rootBase, { recursive: true, force: true });
       rmSync(pidFile, { force: true });
     });
@@ -3521,18 +3572,14 @@ test(
 set -eu
 case "$*" in
   *" start")
-    setsid sleep 60 >/dev/null 2>&1 < /dev/null &
+    ( cd "$2" && exec setsid sleep 60 >/dev/null 2>&1 < /dev/null ) &
     pid=$!
-    printf '%s\\n' "$pid" > "$2/postmaster.pid"
     printf '%s\\n' "$pid" > '${pidFile}'
     echo 'simulated pg_ctl start timeout' >&2
     exit 1
     ;;
   *" stop")
-    IFS= read -r pid < "$2/postmaster.pid"
-    kill "$pid" 2>/dev/null || true
-    rm -f "$2/postmaster.pid"
-    exit 0
+    exit 1
     ;;
 esac
 exit 1
@@ -3557,31 +3604,30 @@ exit 1
 );
 
 test(
-  'stopPrivatePostgres keeps the private directory while its postmaster is still alive',
+  'stopPrivatePostgres signals processes that reference the directory without a pid file',
   { skip: process.platform !== 'linux' || process.arch !== 'x64' },
   async t => {
     const { root, data } = privateDirs(t);
-    const binDir = join(root, 'native', 'bin');
-    mkdirSync(binDir, { recursive: true });
-    writeFileSync(join(binDir, 'pg_ctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    chmodSync(join(binDir, 'pg_ctl'), 0o755);
-    const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+    const child = spawn(
+      'bash',
+      ['-c', 'trap "exit 0" QUIT; trap "" TERM; while :; do sleep 0.05; done'],
+      { cwd: data, detached: true, stdio: 'ignore' }
+    );
     child.unref();
     t.after(() => {
       if (child.pid !== undefined) {
         try {
-          process.kill(child.pid, 'SIGKILL');
+          process.kill(-child.pid, 'SIGKILL');
         } catch {
           // The process already exited.
         }
       }
     });
-    writeFileSync(join(data, 'postmaster.pid'), `${child.pid}\n`);
-    await assert.rejects(
-      stopPrivatePostgres({
+    await stopPrivatePostgres(
+      {
         dir: root,
         dataDir: data,
-        binDir,
+        binDir: join(root, 'native', 'bin'),
         libDir: join(root, 'native', 'lib'),
         logPath: join(root, 'postgres.log'),
         port: 55432,
@@ -3589,90 +3635,189 @@ test(
         password: 'unused',
         binaryEnv: process.env,
         timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
-      }),
-      /still running; keeping/
+      },
+      { termTimeoutMs: 150, quitTimeoutMs: 2_000 }
     );
-    assert.equal(
-      existsSync(root),
-      true,
-      'the directory stays until the postmaster is confirmed gone'
-    );
+    assert.equal(existsSync(root), false, 'teardown removes the directory after SIGQUIT');
   }
 );
 
-test('startPreflightedPostgres rejects every failed preflight and stops the server', async t => {
-  const cases = [
-    [
-      { versionNum: 160000 },
-      /expected PostgreSQL 17\.12 \(server_version_num 170012\), server reported 160000/,
-    ],
-    [{ maxConnections: 100 }, /expected max_connections 200, server reported 100/],
-    [{ listenAddresses: '0.0.0.0' }, /listen_addresses is 0\.0\.0\.0, expected 127\.0\.0\.1/],
-    [{ passwordEncryption: 'md5' }, /password_encryption is md5, expected scram-sha-256/],
-    [
-      {
-        hba: [
-          { rule_number: 1, auth_method: 'scram-sha-256' },
-          { rule_number: 2, auth_method: 'trust' },
-        ],
-      },
-      /pg_hba_file_rules rule 2 uses trust, expected scram-sha-256/,
-    ],
-    [{ wrongPasswordAccepted: true }, /wrong password was accepted by the server/],
-  ];
-  for (const [option, expected] of cases) {
-    const { session, state } = fakeSession(t);
-    const { connect, passwords } = fakePgConnect(session, option);
+test(
+  'stopPrivatePostgres keeps the directory while a process referencing it remains',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = spawn('bash', ['-c', 'trap "" TERM QUIT; sleep 60'], {
+      cwd: data,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    t.after(() => {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The process already exited.
+        }
+      }
+    });
     await assert.rejects(
-      startPreflightedPostgres({ start: async () => session, connect, log: () => {} }),
-      expected
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir: join(root, 'native', 'bin'),
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 150, quitTimeoutMs: 150 }
+      ),
+      /processes still running.*keeping/
     );
-    assert.equal(state.stops, 1, `stops the server for ${expected}`);
-    assert.equal(passwords[0], session.password);
+    assert.equal(existsSync(root), true, 'the directory stays while a process references it');
   }
-  const otherRoot = mkdtempSync(join(tmpdir(), 'private-postgres-other-'));
-  chmodSync(otherRoot, 0o700);
-  t.after(() => rmSync(otherRoot, { recursive: true, force: true }));
-  const wrongDir = fakeSession(t);
-  const wrongDirConnect = fakePgConnect(wrongDir.session, {
-    dataDirectory: realpathSync(otherRoot),
-  });
-  await assert.rejects(
-    startPreflightedPostgres({
-      start: async () => wrongDir.session,
-      connect: wrongDirConnect.connect,
-      log: () => {},
-    }),
-    /is not the private directory/
-  );
-  assert.equal(wrongDir.state.stops, 1);
+);
 
-  const good = fakeSession(t);
-  const goodConnect = fakePgConnect(good.session);
-  const started = await startPreflightedPostgres({
-    start: async () => good.session,
-    connect: goodConnect.connect,
-    log: () => {},
+test(
+  'stopPrivatePostgres tries immediate pg_ctl stop after fast fails',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const binDir = join(root, 'native', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const calls = join(tmpdir(), `private-postgres-calls-${process.pid}-${Date.now()}`);
+    t.after(() => rmSync(calls, { force: true }));
+    writeFileSync(
+      join(binDir, 'pg_ctl'),
+      `#!/bin/sh
+printf '%s\\n' "$*" >> '${calls}'
+case "$*" in
+  *"-m fast"*) exit 1 ;;
+  *"-m immediate"*) exit 0 ;;
+esac
+exit 1
+`,
+      { mode: 0o755 }
+    );
+    chmodSync(join(binDir, 'pg_ctl'), 0o755);
+    writeFileSync(join(data, 'postmaster.pid'), '999999\n');
+    await stopPrivatePostgres({
+      dir: root,
+      dataDir: data,
+      binDir,
+      libDir: join(root, 'native', 'lib'),
+      logPath: join(root, 'postgres.log'),
+      port: 55432,
+      user: 'postgres',
+      password: 'unused',
+      binaryEnv: process.env,
+      timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+    });
+    assert.deepEqual(
+      readFileSync(calls, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line =>
+          line.includes('-m fast') ? 'fast' : line.includes('-m immediate') ? 'immediate' : line
+        ),
+      ['fast', 'immediate']
+    );
+    assert.equal(existsSync(root), false);
+  }
+);
+
+test('the archive redirect guard rejects a malformed Location header without an uncaught error', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(302, { Location: 'http://[::1' });
+    response.end();
   });
-  assert.equal(started, good.session);
-  assert.equal(good.state.stops, 0);
-  assert.equal(goodConnect.passwords.length, 2, 'checks the right password and then a wrong one');
-  assert.notEqual(goodConnect.passwords[1], good.session.password);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+    assert.equal(error.name, 'ArchiveFetchError');
+    assert.equal(error.retryable, false);
+    assert.match(error.message, /redirected to an invalid location/);
+    return true;
+  });
 });
 
-test('the wrapper generates distinct per-run database passwords', () => {
-  const first = createRunSecrets();
-  const second = createRunSecrets();
-  const values = [
-    first.adminPassword,
-    ...Object.values(first.fixturePasswords),
-    second.adminPassword,
-    ...Object.values(second.fixturePasswords),
-  ];
-  assert.equal(new Set(values).size, values.length);
-  assert.ok(!values.includes('uts-local-admin'));
-  assert.ok(values.every(value => value.length >= 32));
-});
+test(
+  'stopPrivatePostgres does not let a zombie referencing the directory block teardown',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    if (spawnSync('python3', ['--version']).status !== 0) {
+      t.skip('python3 is not installed');
+      return;
+    }
+    const { root, data } = privateDirs(t);
+    const pidFile = join(tmpdir(), `private-postgres-zombie-${process.pid}-${Date.now()}`);
+    t.after(() => rmSync(pidFile, { force: true }));
+    const parent = spawn(
+      'python3',
+      [
+        '-c',
+        `import os, pathlib, time
+pid = os.fork()
+if pid == 0:
+    os.chdir(os.environ["ZOMBIE_CWD"])
+    os._exit(0)
+pathlib.Path(os.environ["ZOMBIE_PID"]).write_text(str(pid))
+time.sleep(60)
+`,
+      ],
+      {
+        env: { ...process.env, ZOMBIE_CWD: data, ZOMBIE_PID: pidFile },
+        stdio: 'ignore',
+      }
+    );
+    t.after(() => {
+      try {
+        parent.kill('SIGKILL');
+      } catch {
+        // The process already exited.
+      }
+    });
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(pidFile) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(existsSync(pidFile), 'the helper parent recorded the forked pid');
+    const zombiePid = Number.parseInt(readFileSync(pidFile, 'utf8'), 10);
+    const zombieDeadline = Date.now() + 5_000;
+    let zombieState = '';
+    while (Date.now() < zombieDeadline) {
+      const stat = readFileSync(`/proc/${zombiePid}/stat`, 'utf8');
+      zombieState = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+      if (zombieState === 'Z') break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(zombieState, 'Z', 'the forked child is a zombie');
+    await stopPrivatePostgres(
+      {
+        dir: root,
+        dataDir: data,
+        binDir: join(root, 'native', 'bin'),
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      },
+      { termTimeoutMs: 150, quitTimeoutMs: 150 }
+    );
+    assert.equal(existsSync(root), false, 'the zombie does not keep the directory');
+  }
+);
 
 test('the private postgres teardown removes the private directory with no postmaster left', async t => {
   const { root, data } = privateDirs(t);

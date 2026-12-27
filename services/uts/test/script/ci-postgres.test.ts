@@ -1,0 +1,467 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Client, ClientConfig } from 'pg';
+import { describe, expect, it } from 'vitest';
+import type { PrivatePostgresSession } from '../../../../scripts/ci/private-postgres.mjs';
+import {
+  createRunSecrets,
+  issuanceEnv,
+  runSuite,
+  startPreflightedPostgres,
+  suiteEnv,
+  type PreflightConnect,
+  type RunSecrets,
+} from '../../scripts/ci-postgres';
+
+function fakeSession(overrides: { stopError?: Error } = {}): {
+  session: PrivatePostgresSession;
+  state: { stops: number };
+  root: string;
+} {
+  const root = mkdtempSync(join(tmpdir(), 'private-postgres-wrapper-'));
+  chmodSync(root, 0o700);
+  const data = join(root, 'data');
+  mkdirSync(data, { mode: 0o700 });
+  chmodSync(data, 0o700);
+  const state = { stops: 0 };
+  const session: PrivatePostgresSession = {
+    dir: root,
+    dataDir: data,
+    port: 55432,
+    user: 'postgres',
+    password: 'correct-password',
+    binDir: join(root, 'native', 'bin'),
+    libDir: join(root, 'native', 'lib'),
+    logPath: join(root, 'postgres.log'),
+    binaryEnv: process.env,
+    timings: { fetchMs: 1, extractMs: 2, initdbMs: 3, startMs: 4 },
+    async stop() {
+      state.stops += 1;
+      if (overrides.stopError !== undefined) throw overrides.stopError;
+    },
+  };
+  return { session, state, root };
+}
+
+type FakePgOptions = {
+  versionNum?: number;
+  maxConnections?: number;
+  dataDirectory?: string;
+  listenAddresses?: string;
+  passwordEncryption?: string;
+  hba?: { rule_number: number; auth_method: string }[];
+  wrongPasswordAccepted?: boolean;
+  wrongPasswordCode?: string | null;
+  adminPassword?: string;
+};
+
+function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions = {}) {
+  const {
+    versionNum = 170012,
+    maxConnections = 200,
+    dataDirectory = realpathSync(session.dataDir),
+    listenAddresses = '127.0.0.1',
+    passwordEncryption = 'scram-sha-256',
+    hba = [{ rule_number: 1, auth_method: 'scram-sha-256' }],
+    wrongPasswordAccepted = false,
+    wrongPasswordCode = '28P01',
+    adminPassword,
+  } = options;
+  const passwords: (string | undefined)[] = [];
+  const queries: string[] = [];
+  const configs: ClientConfig[] = [];
+  const connect: PreflightConnect = config => {
+    configs.push(config);
+    passwords.push(config.password);
+    const isAdminLogin = config.user === 'uts_admin';
+    const isWrongPreflight =
+      !isAdminLogin && config.database === 'postgres' && config.password !== session.password;
+    if (isAdminLogin && adminPassword !== undefined && config.password !== adminPassword) {
+      throw new Error('unexpected admin password');
+    }
+    const client = {
+      async connect() {
+        if (isWrongPreflight && !wrongPasswordAccepted) {
+          const error = new Error('password authentication failed');
+          if (wrongPasswordCode !== null)
+            (error as Error & { code?: string }).code = wrongPasswordCode;
+          throw error;
+        }
+      },
+      async query(sql: string) {
+        queries.push(sql);
+        if (sql.includes('pg_hba_file_rules')) {
+          return { rows: hba, rowCount: hba.length };
+        }
+        if (sql.includes('pg_roles') || sql.includes('pg_database')) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.startsWith('ALTER ROLE')) {
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes('password_encryption')) {
+          return {
+            rows: [
+              {
+                server_version_num: versionNum,
+                max_connections: maxConnections,
+                data_directory: dataDirectory,
+                listen_addresses: listenAddresses,
+                password_encryption: passwordEncryption,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async end() {},
+    };
+    return client as unknown as Client;
+  };
+  return { connect, passwords, queries, configs };
+}
+
+const fixedSecrets: RunSecrets = {
+  adminPassword: 'generated-admin-password',
+  fixturePasswords: {
+    uts_app_a: 'generated-app-password',
+    uts_pat_a: 'generated-pat-password',
+    uts_reader_a: 'generated-reader-password',
+    uts_import: 'generated-import-password',
+  },
+};
+
+describe('preflightPrivatePostgres', () => {
+  it('rejects every failed preflight and stops the server', async () => {
+    const cases: [FakePgOptions, RegExp][] = [
+      [
+        { versionNum: 160000 },
+        /expected PostgreSQL 17\.12 \(server_version_num 170012\), server reported 160000/,
+      ],
+      [{ maxConnections: 100 }, /expected max_connections 200, server reported 100/],
+      [{ listenAddresses: '0.0.0.0' }, /listen_addresses is 0\.0\.0\.0, expected 127\.0\.0\.1/],
+      [{ passwordEncryption: 'md5' }, /password_encryption is md5, expected scram-sha-256/],
+      [
+        {
+          hba: [
+            { rule_number: 1, auth_method: 'scram-sha-256' },
+            { rule_number: 2, auth_method: 'trust' },
+          ],
+        },
+        /pg_hba_file_rules rule 2 uses trust, expected scram-sha-256/,
+      ],
+      [{ wrongPasswordAccepted: true }, /wrong password was accepted by the server/],
+      [{ wrongPasswordCode: '28000' }, /wrong-password probe failed unexpectedly \[28000\]/],
+      [{ wrongPasswordCode: null }, /wrong-password probe failed unexpectedly/],
+    ];
+    for (const [option, expected] of cases) {
+      const { session, state, root } = fakeSession();
+      try {
+        const { connect, passwords } = fakePgConnect(session, option);
+        await assert.rejects(
+          startPreflightedPostgres({ start: async () => session, connect, log: () => {} }),
+          expected
+        );
+        assert.equal(state.stops, 1, `stops the server for ${expected}`);
+        assert.equal(passwords[0], session.password);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('rejects a server whose data directory is not the private directory', async () => {
+    const wrong = fakeSession();
+    const other = mkdtempSync(join(tmpdir(), 'private-postgres-other-'));
+    chmodSync(other, 0o700);
+    try {
+      const { connect } = fakePgConnect(wrong.session, {
+        dataDirectory: realpathSync(other),
+      });
+      await assert.rejects(
+        startPreflightedPostgres({
+          start: async () => wrong.session,
+          connect,
+          log: () => {},
+        }),
+        /is not the private directory/
+      );
+      assert.equal(wrong.state.stops, 1);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+      rmSync(wrong.root, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a matching server and probes both the right and a wrong password', async () => {
+    const good = fakeSession();
+    try {
+      const { connect, passwords } = fakePgConnect(good.session);
+      const started = await startPreflightedPostgres({
+        start: async () => good.session,
+        connect,
+        log: () => {},
+      });
+      assert.equal(started, good.session);
+      assert.equal(good.state.stops, 0);
+      assert.equal(passwords.length, 2);
+      assert.equal(passwords[0], good.session.password);
+      assert.notEqual(passwords[1], good.session.password);
+    } finally {
+      rmSync(good.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('runSuite', () => {
+  it('keeps a failing suite exit code and turns a teardown failure after green into 1', async () => {
+    for (const [suiteCode, stopError, expected] of [
+      [5, undefined, 5],
+      [0, new Error('teardown boom'), 1],
+      [5, new Error('teardown boom'), 5],
+    ] as const) {
+      const { session, state, root } = fakeSession(stopError === undefined ? {} : { stopError });
+      try {
+        const { connect } = fakePgConnect(session);
+        const exitCode = await runSuite('identity-store-1', {
+          start: async () => session,
+          connect,
+          run: async () => suiteCode,
+          createSecrets: () => fixedSecrets,
+          log: () => {},
+        });
+        assert.equal(exitCode, expected);
+        assert.equal(state.stops, 1);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('passes the generated passwords to the identity suite and migration', async () => {
+    const { session, root } = fakeSession();
+    try {
+      const { connect } = fakePgConnect(session);
+      const calls: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
+      await runSuite('identity-store-2', {
+        start: async () => session,
+        connect,
+        run: async (command, args, env) => {
+          calls.push({ command, args, env });
+          return 0;
+        },
+        createSecrets: () => fixedSecrets,
+        log: () => {},
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].command, 'pnpm');
+      assert.deepEqual(calls[0].args, [
+        '--filter',
+        'cloudflare-uts',
+        'run',
+        'test:postgres',
+        '--shard=2/4',
+      ]);
+      const env = calls[0].env;
+      assert.equal(env.UTS_PG_PORT, '55432');
+      assert.equal(env.UTS_ADMIN_PASSWORD, fixedSecrets.adminPassword);
+      assert.equal(
+        env.UTS_TEST_ADMIN_URL,
+        `postgres://uts_admin:${fixedSecrets.adminPassword}@127.0.0.1:55432/uts`
+      );
+      assert.ok(!JSON.stringify(env).includes('uts-local-admin'));
+      const exported = suiteEnv(session, fixedSecrets);
+      assert.equal(exported.UTS_ADMIN_PASSWORD, fixedSecrets.adminPassword);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('passes generated admin and fixture passwords to the issuance migration and four connection strings', async () => {
+    const { session, root } = fakeSession();
+    try {
+      const { connect, queries } = fakePgConnect(session, {
+        adminPassword: fixedSecrets.adminPassword,
+      });
+      const calls: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
+      await runSuite('issuance-receipts', {
+        start: async () => session,
+        connect,
+        run: async (command, args, env) => {
+          calls.push({ command, args, env });
+          return 0;
+        },
+        createSecrets: () => fixedSecrets,
+        log: () => {},
+      });
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[0].args, [
+        '--filter',
+        'cloudflare-uts',
+        'db:migrate:local',
+        '--apply',
+      ]);
+      assert.equal(calls[0].env.UTS_ADMIN_PASSWORD, fixedSecrets.adminPassword);
+      const issuerEnv = calls[1].env;
+      assert.deepEqual(calls[1].args, ['--filter', 'cloudflare-uts', 'test:issuance-receipts']);
+      assert.equal(
+        issuerEnv.UTS_E2E_ADMIN_URL,
+        `postgres://uts_admin:${fixedSecrets.adminPassword}@127.0.0.1:55432/uts`
+      );
+      const expected: Record<string, string> = {
+        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: `postgres://uts_app_a:${fixedSecrets.fixturePasswords.uts_app_a}@127.0.0.1:55432/uts`,
+        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: `postgres://uts_pat_a:${fixedSecrets.fixturePasswords.uts_pat_a}@127.0.0.1:55432/uts`,
+        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: `postgres://uts_reader_a:${fixedSecrets.fixturePasswords.uts_reader_a}@127.0.0.1:55432/uts`,
+        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: `postgres://uts_import:${fixedSecrets.fixturePasswords.uts_import}@127.0.0.1:55432/uts`,
+      };
+      for (const [key, value] of Object.entries(expected)) {
+        assert.equal(issuerEnv[key], value);
+      }
+      assert.ok(!JSON.stringify(issuerEnv).includes('uts-local-admin'));
+      assert.ok(!JSON.stringify(issuerEnv).includes('uts-fixture-'));
+      const alters = queries.filter(sql => sql.startsWith('ALTER ROLE'));
+      assert.equal(alters.length, 4);
+      for (const password of Object.values(fixedSecrets.fixturePasswords)) {
+        assert.ok(alters.some(sql => sql.includes(password)));
+      }
+      assert.equal(
+        issuanceEnv(session, fixedSecrets).UTS_E2E_ADMIN_URL,
+        `postgres://uts_admin:${fixedSecrets.adminPassword}@127.0.0.1:55432/uts`
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+it('generates distinct per-run database passwords', () => {
+  const first = createRunSecrets();
+  const second = createRunSecrets();
+  const values = [
+    first.adminPassword,
+    ...Object.values(first.fixturePasswords),
+    second.adminPassword,
+    ...Object.values(second.fixturePasswords),
+  ];
+  expect(new Set(values).size).toBe(values.length);
+  expect(values).not.toContain('uts-local-admin');
+  expect(values.every(value => value.length >= 32)).toBe(true);
+});
+
+it('exits 143 and stops the server when the wrapper receives SIGTERM', async () => {
+  const { session, root } = fakeSession();
+  const marker = join(root, 'stopped');
+  const script = `
+import fs from 'node:fs';
+import { registerSignalHandlers, runSuite } from ${JSON.stringify(
+    pathToFileURL(fileURLToPath(new URL('../../scripts/ci-postgres.ts', import.meta.url))).href
+  )};
+const root = ${JSON.stringify(root)};
+const data = ${JSON.stringify(session.dataDir)};
+const session = {
+  dir: root,
+  dataDir: data,
+  port: 55432,
+  user: 'postgres',
+  password: 'correct-password',
+  binDir: root + '/native/bin',
+  libDir: root + '/native/lib',
+  logPath: root + '/postgres.log',
+  binaryEnv: process.env,
+  timings: { fetchMs: 1, extractMs: 2, initdbMs: 3, startMs: 4 },
+  async stop() {
+    fs.writeFileSync(${JSON.stringify(marker)}, 'stopped');
+  },
+};
+const connect = config => {
+  const client = {
+    async connect() {
+      if (config.database === 'postgres' && config.password !== session.password) {
+        const error = new Error('password authentication failed');
+        error.code = '28P01';
+        throw error;
+      }
+    },
+    async query(sql) {
+      if (sql.includes('pg_hba_file_rules')) {
+        return { rows: [{ rule_number: 1, auth_method: 'scram-sha-256' }], rowCount: 1 };
+      }
+      if (sql.includes('pg_roles') || sql.includes('pg_database')) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes('password_encryption')) {
+        return {
+          rows: [{
+            server_version_num: 170012,
+            max_connections: 200,
+            data_directory: data,
+            listen_addresses: '127.0.0.1',
+            password_encryption: 'scram-sha-256',
+          }],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    async end() {},
+  };
+  return client;
+};
+registerSignalHandlers();
+setInterval(() => {}, 1000);
+runSuite('identity-store-1', {
+  start: async () => session,
+  connect,
+  run: async () => {
+    process.stdout.write('ready-to-stop\\n');
+    return await new Promise(() => {});
+  },
+  log: message => {
+    if (message.startsWith('bootstrap')) process.stdout.write('bootstrap-done\\n');
+  },
+}).then(code => process.exit(code));
+`;
+  try {
+    const child = spawn(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', script],
+      {
+        cwd: fileURLToPath(new URL('../..', import.meta.url)),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    let output = '';
+    let errors = '';
+    child.stdout.on('data', chunk => (output += String(chunk)));
+    child.stderr.on('data', chunk => (errors += String(chunk)));
+    const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
+    const deadline = Date.now() + 10_000;
+    while (!output.includes('ready-to-stop') && !child.killed && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    expect(output).toContain('ready-to-stop');
+    child.kill('SIGTERM');
+    const code = await Promise.race([
+      exited,
+      new Promise<number | null>(resolve => setTimeout(() => resolve(null), 10_000)),
+    ]);
+    expect(code).toBe(143);
+    expect(readFileSync(marker, 'utf8')).toBe('stopped');
+    expect(errors).toContain('received SIGTERM');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

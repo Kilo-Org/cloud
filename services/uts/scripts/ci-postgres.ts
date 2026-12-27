@@ -78,6 +78,10 @@ function postgresUrl(user: string, password: string, port: number): string {
 
 export type PreflightConnect = (config: pg.ClientConfig) => pg.Client;
 
+function defaultConnect(config: pg.ClientConfig): pg.Client {
+  return new pg.Client(config);
+}
+
 function preflightError(message: string): Error {
   return new Error(`private postgres preflight failed: ${message}`);
 }
@@ -129,7 +133,7 @@ function assertSameRealPath(reported: string, expected: string): void {
 
 export async function preflightPrivatePostgres(
   active: PrivatePostgresSession,
-  connect: PreflightConnect = config => new pg.Client(config)
+  connect: PreflightConnect = defaultConnect
 ): Promise<void> {
   try {
     assertPrivateDirectory(active.dir, 'private directory');
@@ -316,6 +320,7 @@ async function stopSession(): Promise<void> {
     const active = session;
     stopping = active.stop().finally(() => {
       if (session === active) session = undefined;
+      stopping = undefined;
     });
   }
   await stopping;
@@ -361,8 +366,12 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<n
   return promise;
 }
 
-async function bootstrapAdmin(active: PrivatePostgresSession, secrets: RunSecrets): Promise<void> {
-  const client = new pg.Client({
+async function bootstrapAdmin(
+  active: PrivatePostgresSession,
+  secrets: RunSecrets,
+  connect: PreflightConnect = defaultConnect
+): Promise<void> {
+  const client = connect({
     host: LOCAL_ADMIN_HOST,
     port: active.port,
     database: 'postgres',
@@ -394,7 +403,7 @@ async function bootstrapAdmin(active: PrivatePostgresSession, secrets: RunSecret
   }
 }
 
-function suiteEnv(
+export function suiteEnv(
   active: PrivatePostgresSession,
   secrets: RunSecrets,
   extra: NodeJS.ProcessEnv = {}
@@ -408,11 +417,44 @@ function suiteEnv(
   };
 }
 
+export function issuanceEnv(
+  active: PrivatePostgresSession,
+  secrets: RunSecrets,
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  return suiteEnv(active, secrets, {
+    UTS_E2E_ADMIN_URL: postgresUrl(LOCAL_ADMIN_USER, secrets.adminPassword, active.port),
+    UTS_E2E_BASE_URL: baseEnv.UTS_E2E_BASE_URL ?? 'http://127.0.0.1:9291/',
+    UTS_E2E_INSPECTOR_PORT: baseEnv.UTS_E2E_INSPECTOR_PORT ?? '9292',
+    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgresUrl(
+      'uts_app_a',
+      secrets.fixturePasswords.uts_app_a,
+      active.port
+    ),
+    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgresUrl(
+      'uts_pat_a',
+      secrets.fixturePasswords.uts_pat_a,
+      active.port
+    ),
+    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgresUrl(
+      'uts_reader_a',
+      secrets.fixturePasswords.uts_reader_a,
+      active.port
+    ),
+    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: postgresUrl(
+      'uts_import',
+      secrets.fixturePasswords.uts_import,
+      active.port
+    ),
+  });
+}
+
 async function setIssuanceFixturePasswords(
   active: PrivatePostgresSession,
-  secrets: RunSecrets
+  secrets: RunSecrets,
+  connect: PreflightConnect = defaultConnect
 ): Promise<void> {
-  const client = new pg.Client({
+  const client = connect({
     host: LOCAL_ADMIN_HOST,
     port: active.port,
     database: LOCAL_ADMIN_DATABASE,
@@ -433,47 +475,29 @@ async function setIssuanceFixturePasswords(
   }
 }
 
-async function runIssuance(active: PrivatePostgresSession, secrets: RunSecrets): Promise<number> {
-  const env = suiteEnv(active, secrets);
-  const migrated = await run(
+type RunCommand = (command: string, args: string[], env: NodeJS.ProcessEnv) => Promise<number>;
+
+async function runIssuance(
+  active: PrivatePostgresSession,
+  secrets: RunSecrets,
+  runCommand: RunCommand,
+  connect: PreflightConnect
+): Promise<number> {
+  const migrated = await runCommand(
     'pnpm',
     ['--filter', PACKAGE_FILTER, 'db:migrate:local', '--apply'],
-    env
+    suiteEnv(active, secrets)
   );
   if (migrated !== 0) return migrated;
-  await setIssuanceFixturePasswords(active, secrets);
-  return run(
+  await setIssuanceFixturePasswords(active, secrets, connect);
+  return runCommand(
     'pnpm',
     ['--filter', PACKAGE_FILTER, 'test:issuance-receipts'],
-    suiteEnv(active, secrets, {
-      UTS_E2E_ADMIN_URL: postgresUrl(LOCAL_ADMIN_USER, secrets.adminPassword, active.port),
-      UTS_E2E_BASE_URL: process.env.UTS_E2E_BASE_URL ?? 'http://127.0.0.1:9291/',
-      UTS_E2E_INSPECTOR_PORT: process.env.UTS_E2E_INSPECTOR_PORT ?? '9292',
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgresUrl(
-        'uts_app_a',
-        secrets.fixturePasswords.uts_app_a,
-        active.port
-      ),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgresUrl(
-        'uts_pat_a',
-        secrets.fixturePasswords.uts_pat_a,
-        active.port
-      ),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgresUrl(
-        'uts_reader_a',
-        secrets.fixturePasswords.uts_reader_a,
-        active.port
-      ),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: postgresUrl(
-        'uts_import',
-        secrets.fixturePasswords.uts_import,
-        active.port
-      ),
-    })
+    issuanceEnv(active, secrets)
   );
 }
 
-function registerSignalHandlers(): void {
+export function registerSignalHandlers(): void {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     process.on(signal, () => {
       if (terminationCode !== undefined) return;
@@ -501,27 +525,44 @@ function registerSignalHandlers(): void {
   }
 }
 
-async function main(suite: Suite): Promise<number> {
+export type RunSuiteOptions = {
+  start?: (options: { port: number }) => Promise<PrivatePostgresSession>;
+  connect?: PreflightConnect;
+  run?: RunCommand;
+  createSecrets?: () => RunSecrets;
+  log?: (message: string) => void;
+  port?: number;
+};
+
+export async function runSuite(suite: Suite, options: RunSuiteOptions = {}): Promise<number> {
   let exitCode = 1;
-  const secrets = createRunSecrets();
+  const secrets = (options.createSecrets ?? createRunSecrets)();
+  const logMessage = options.log ?? log;
+  const connect = options.connect ?? defaultConnect;
+  const runCommand = options.run ?? run;
   try {
-    log(
+    logMessage(
       `starting private PostgreSQL 17.12 on ${LOCAL_ADMIN_HOST}:${DEFAULT_UTS_PG_PORT} for ${suite}`
     );
-    starting = startPreflightedPostgres({ log });
+    starting = startPreflightedPostgres({
+      start: options.start,
+      connect: options.connect,
+      log: logMessage,
+      port: options.port,
+    });
     session = await starting;
     starting = undefined;
     if (terminationCode !== undefined) return terminationCode;
 
     const bootstrapStart = Date.now();
-    await bootstrapAdmin(session, secrets);
-    log(`bootstrap ${seconds(Date.now() - bootstrapStart)}`);
+    await bootstrapAdmin(session, secrets, connect);
+    logMessage(`bootstrap ${seconds(Date.now() - bootstrapStart)}`);
 
     const testsStart = Date.now();
     exitCode =
       suite === ISSUANCE_SUITE
-        ? await runIssuance(session, secrets)
-        : await run(
+        ? await runIssuance(session, secrets, runCommand, connect)
+        : await runCommand(
             'pnpm',
             [
               '--filter',
@@ -532,7 +573,7 @@ async function main(suite: Suite): Promise<number> {
             ],
             suiteEnv(session, secrets)
           );
-    log(`tests ${seconds(Date.now() - testsStart)} exit=${exitCode}`);
+    logMessage(`tests ${seconds(Date.now() - testsStart)} exit=${exitCode}`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     exitCode = 1;
@@ -545,7 +586,7 @@ async function main(suite: Suite): Promise<number> {
       console.error(error instanceof Error ? error.message : String(error));
       if (exitCode === 0) exitCode = 1;
     }
-    log(`teardown ${seconds(Date.now() - teardownStart)}`);
+    logMessage(`teardown ${seconds(Date.now() - teardownStart)}`);
   }
   return terminationCode ?? exitCode;
 }
@@ -558,7 +599,7 @@ if (invokedPath === fileURLToPath(import.meta.url)) {
     process.exit(2);
   }
   registerSignalHandlers();
-  main(suiteArg as Suite).then(
+  runSuite(suiteArg as Suite).then(
     code => process.exit(code),
     error => {
       console.error(error instanceof Error ? error.message : String(error));

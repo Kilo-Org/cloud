@@ -11,6 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
@@ -73,9 +74,14 @@ class ArchiveFetchError extends Error {
   }
 }
 
+export function fetchArchiveBytes(url) {
+  return requestArchive(url);
+}
+
 function requestArchive(url, redirects = 0) {
   const { promise, resolve, reject } = Promise.withResolvers();
-  const request = https.get(
+  const client = new URL(url).protocol === 'https:' ? https : http;
+  const request = client.get(
     url,
     {
       headers: { 'user-agent': 'kilo-cloud-ci-private-postgres' },
@@ -89,7 +95,18 @@ function requestArchive(url, redirects = 0) {
           reject(new ArchiveFetchError('archive fetch redirected too many times', false));
           return;
         }
-        const next = new URL(response.headers.location, url);
+        let next;
+        try {
+          next = new URL(response.headers.location, url);
+        } catch (error) {
+          reject(
+            new ArchiveFetchError(
+              `archive fetch redirected to an invalid location ${JSON.stringify(response.headers.location)}: ${error.message}`,
+              false
+            )
+          );
+          return;
+        }
         if (next.protocol !== 'https:') {
           reject(
             new ArchiveFetchError(`archive fetch redirected to non-https ${next.href}`, false)
@@ -322,82 +339,114 @@ function readIfExists(file) {
   }
 }
 
-function readPostmasterPid(pidFile) {
+function isWithin(target, dir) {
+  return target === dir || target.startsWith(dir + path.sep);
+}
+
+// List live processes that still reference the private directory, whether through a
+// command-line argument, the inherited environment, or their working directory. A pg_ctl start
+// that times out can leave a postmaster with no postmaster.pid, so confirmation never relies on
+// that file. Zombies have no command line and no readable working directory, so they do not
+// match and cannot block teardown.
+function processesUsingDirectory(dir) {
+  let entries;
   try {
-    const pid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').split(/\s+/)[0] ?? '', 10);
-    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+    entries = fs.readdirSync('/proc');
   } catch {
-    return undefined;
+    return [];
   }
+  const found = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid) continue;
+    let matched = false;
+    try {
+      const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+      matched = args.some(arg => arg !== '' && isWithin(arg, dir));
+    } catch {
+      // The process exited or is a zombie.
+    }
+    if (!matched) {
+      try {
+        const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+        matched = isWithin(cwd, dir);
+      } catch {
+        // The process exited or is a zombie.
+      }
+    }
+    if (!matched) {
+      try {
+        const env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+        matched = env.some(
+          entry => entry.startsWith('LD_LIBRARY_PATH=') && isWithin(entry.slice(16), dir)
+        );
+      } catch {
+        // The process exited or is a zombie.
+      }
+    }
+    if (matched) found.push(pid);
+  }
+  return found;
 }
 
-function processGone(pid) {
-  if (pid === undefined) return true;
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const close = stat.lastIndexOf(')');
-    const state = close === -1 ? '' : stat.charAt(close + 2);
-    if (state === 'Z' || state === 'X' || state === 'x') return true;
-  } catch (error) {
-    if (error?.code === 'ENOENT') return true;
-  }
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return error?.code === 'ESRCH';
-  }
-}
-
-async function waitForProcessGone(pid, timeoutMs = 5_000) {
+async function waitForNoProcesses(dir, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
-  while (!processGone(pid)) {
-    if (Date.now() >= deadline) return false;
+  for (;;) {
+    const remaining = processesUsingDirectory(dir);
+    if (remaining.length === 0 || Date.now() >= deadline) return remaining;
     await delay(50);
   }
-  return true;
 }
 
-export async function stopPrivatePostgres(session) {
+function signalProcesses(pids, signal) {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // The process exited between the scan and the signal.
+    }
+  }
+}
+
+export async function stopPrivatePostgres(
+  session,
+  { termTimeoutMs = 10_000, quitTimeoutMs = 30_000 } = {}
+) {
   const errors = [];
   const binaryEnv = session.binaryEnv ?? process.env;
   const binDir = session.binDir ?? path.join(session.dir, 'native', 'bin');
   const pgCtl = path.join(binDir, 'pg_ctl');
   const pidFile = path.join(session.dataDir, 'postmaster.pid');
-  const originalPid = fs.existsSync(pidFile) ? readPostmasterPid(pidFile) : undefined;
-  if (fs.existsSync(pidFile) || !processGone(originalPid)) {
-    let stopError;
+  if (fs.existsSync(pidFile)) {
     for (const { mode, timeout } of [
       { mode: 'fast', timeout: '60' },
       { mode: 'immediate', timeout: '30' },
     ]) {
-      if (processGone(originalPid) && !fs.existsSync(pidFile)) break;
+      if (!fs.existsSync(pidFile)) break;
       const stop = runBinary(
         pgCtl,
         ['-D', session.dataDir, '-m', mode, '-w', '-t', timeout, 'stop'],
         { env: binaryEnv }
       );
-      if (stop.status === 0) {
-        stopError = undefined;
-        break;
-      }
-      stopError = new Error(
-        `pg_ctl stop -m ${mode} failed (exit ${stop.status}): ${(stop.stderr || stop.stdout || '').trim()}`
-      );
+      if (stop.status === 0) break;
     }
-    const currentPid = fs.existsSync(pidFile) ? readPostmasterPid(pidFile) : originalPid;
-    const confirmedGone =
-      (await waitForProcessGone(originalPid)) && (await waitForProcessGone(currentPid));
-    if (!confirmedGone) {
-      const pid = !processGone(currentPid) ? currentPid : originalPid;
-      errors.push(
-        new Error(
-          `postmaster pid ${pid ?? 'unknown'} is still running; keeping ${session.dir}${
-            stopError ? ` (${stopError.message})` : ''
-          }`
-        )
-      );
-    }
+  }
+  let remaining = processesUsingDirectory(session.dir);
+  if (remaining.length > 0) {
+    signalProcesses(remaining, 'SIGTERM');
+    remaining = await waitForNoProcesses(session.dir, termTimeoutMs);
+  }
+  if (remaining.length > 0) {
+    signalProcesses(remaining, 'SIGQUIT');
+    remaining = await waitForNoProcesses(session.dir, quitTimeoutMs);
+  }
+  if (remaining.length > 0) {
+    errors.push(
+      new Error(
+        `postmaster processes still running for ${session.dir}: ${remaining.join(', ')}; keeping ${session.dir}`
+      )
+    );
   }
   if (errors.length === 0) {
     try {

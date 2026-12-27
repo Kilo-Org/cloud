@@ -571,6 +571,7 @@ jobs:
           scripts/changed-workspaces.test.mjs
           scripts/changes-filter-retry.test.mjs
           scripts/typecheck-ci.test.mjs
+          scripts/wiring-imports.test.mjs
           scripts/deploy-bundle.test.mjs
           scripts/deploy-prebuilt-worker.test.mjs
           scripts/deployment-workflows.test.mjs
@@ -3496,7 +3497,9 @@ jobs:
         if: ${{ startsWith(matrix.suite, 'identity-store-') && (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) }}
         env:
           SUITE: ${{ matrix.suite }}
-        run: exec pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts "$SUITE"
+        run: |
+          cd services/uts
+          exec node --import tsx scripts/ci-postgres.ts "$SUITE"
 
       - name: Exercise the UTS migration gate over local TLS
         if: matrix.suite == 'migration-gate'
@@ -3534,7 +3537,9 @@ jobs:
         env:
           UTS_E2E_BASE_URL: http://127.0.0.1:9291/
           UTS_E2E_INSPECTOR_PORT: '9292'
-        run: exec pnpm --filter cloudflare-uts exec node --import tsx scripts/ci-postgres.ts issuance-receipts
+        run: |
+          cd services/uts
+          exec node --import tsx scripts/ci-postgres.ts issuance-receipts
 
   sts-db-lease-postgres:
     needs: changes

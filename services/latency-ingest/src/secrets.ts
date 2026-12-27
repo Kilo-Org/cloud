@@ -1,6 +1,8 @@
 import {
   brokerProofFromEnv,
+  parseWorkerEnvironment,
   workerSecretsFor,
+  WORKER_ENV_ERROR_MESSAGE,
   WORKER_SECRET_CONTRACTS,
   type BrokerProofEnv,
   type BundleBinding,
@@ -20,7 +22,11 @@ export type LatencyIngestSecretName = keyof typeof BINDINGS;
 export type LatencyIngestBindingName = (typeof BINDINGS)[LatencyIngestSecretName];
 
 /** Bounded reasons a secret read fails local configuration checks. */
-export type LatencyIngestSecretConfigReason = 'not_configured' | 'binding_missing' | 'empty';
+export type LatencyIngestSecretConfigReason =
+  | 'not_configured'
+  | 'binding_missing'
+  | 'empty'
+  | 'invalid_environment';
 
 /**
  * A local configuration failure, classified with a bounded reason so the caller's
@@ -53,7 +59,11 @@ export async function readLatencyIngestSecret(
   name: LatencyIngestSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (env.WORKER_ENV === 'development') {
+  const workerEnv = parseWorkerEnvironment(env.WORKER_ENV);
+  if (workerEnv === undefined) {
+    throw new LatencyIngestSecretConfigError('invalid_environment', WORKER_ENV_ERROR_MESSAGE);
+  }
+  if (workerEnv === 'development') {
     const bindingName = BINDINGS[name];
     const value = env[bindingName];
     if (typeof value !== 'string' || value.length === 0) {
@@ -72,7 +82,7 @@ export async function readLatencyIngestSecret(
     );
   }
   const value = await workerSecretsFor(binding, {
-    brokerProof: brokerProofFromEnv(env, LATENCY_INGEST_SERVICE_NAME, 'production'),
+    brokerProof: brokerProofFromEnv(env, LATENCY_INGEST_SERVICE_NAME, workerEnv),
   }).get(name, ctx);
   if (value.length === 0) {
     throw new LatencyIngestSecretConfigError('empty', `${name} is empty in the STS bundle`);

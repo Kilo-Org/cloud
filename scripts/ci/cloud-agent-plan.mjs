@@ -58,10 +58,9 @@ function targetedUnitFiles(affected) {
   return cloudAgentFiles(affected).filter(file => CAN_UNIT_TEST_RE.test(file));
 }
 
-// What today's selection asks for on merge_group and push: the whole matrix
-// for a full or service-level dependency change, the unit shards for an
-// unattributed config reader, and the attributed unit files for a data-only
-// reader.
+// What a main push selection asks for: the whole matrix for a full or
+// service-level dependency change, the unit shards for an unattributed config
+// reader, and the attributed unit files for a data-only reader.
 export function selectCloudAgentDependencyParts({ affected = {}, changed = false } = {}) {
   if (changed === true || affected?.full === true) return [...CLOUD_AGENT_FULL_PARTS];
   const deployDirs = Array.isArray(affected?.deploy_dirs) ? affected.deploy_dirs : [];
@@ -109,6 +108,10 @@ export function planCloudAgentParts({
   affected = {},
   labels = [],
 } = {}) {
+  // Merge queue entries run no Cloud Agent jobs: the matrix neither gates a
+  // merge nor publishes a required context, and the main push after the merge
+  // runs the same selection where a failure is visible and notified.
+  if (eventName === 'merge_group') return emptyPlan();
   if (!baseValid) return fullPlan();
 
   if (eventName === 'pull_request') {

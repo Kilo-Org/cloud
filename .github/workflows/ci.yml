@@ -394,7 +394,8 @@ jobs:
           echo "labels=${labels}" >> "$GITHUB_OUTPUT"
 
       # Pull requests select Cloud Agent only for own-file changes unless the
-      # ci:full label requests all parts; merge_group and push keep today's
+      # ci:full label requests all parts; merge groups select no parts, because
+      # the matrix is not a required or gating check there; push keeps the
       # dependency selection.
       - name: Plan Cloud Agent parts
         id: cloud_agent

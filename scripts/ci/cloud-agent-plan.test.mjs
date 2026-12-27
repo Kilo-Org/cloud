@@ -130,8 +130,8 @@ test('own leaf test keeps targeted mode', () => {
   assert.deepEqual(withWorkflow.parts, [...CLOUD_AGENT_FULL_PARTS]);
 });
 
-test('invalid base selects every part', () => {
-  for (const eventName of ['pull_request', 'merge_group', 'push']) {
+test('invalid base selects every part except on merge groups', () => {
+  for (const eventName of ['pull_request', 'push']) {
     const plan = planCloudAgentParts({
       eventName,
       baseValid: false,
@@ -148,6 +148,23 @@ test('invalid base selects every part', () => {
     });
     assert.deepEqual(filtered.parts, [...CLOUD_AGENT_FULL_PARTS], eventName);
   }
+  const mergeGroup = planCloudAgentParts({
+    eventName: 'merge_group',
+    baseValid: false,
+    own: false,
+    targetedParts: ['unit-targeted'],
+    affected: {},
+  });
+  assert.deepEqual(mergeGroup.parts, []);
+  assert.deepEqual(mergeGroup.targetedFiles, []);
+  assert.equal(mergeGroup.targetedFromTestOnly, false);
+  const filtered = selectionFor({
+    changedFiles: [],
+    eventName: 'merge_group',
+    baseValid: false,
+    affected: {},
+  });
+  assert.deepEqual(filtered.parts, []);
 });
 
 test('dependency-only pull request selects no Agent tests', () => {
@@ -188,7 +205,7 @@ test('dependency-only pull request selects no Agent tests', () => {
   }
 });
 
-test('merge group selection is unchanged for a dependency-only change', () => {
+test('merge group selects no Cloud Agent parts while push keeps the dependency selection', () => {
   const cases = [
     {
       changedFiles: ['.github/workflows/ci.yml'],
@@ -222,26 +239,73 @@ test('merge group selection is unchanged for a dependency-only change', () => {
       targetedFiles: [envTest],
       targetedFromTestOnly: true,
     },
+    {
+      changedFiles: ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'],
+      affected: {},
+      expected: [...CLOUD_AGENT_FULL_PARTS],
+    },
   ];
   for (const { changedFiles, affected, expected, targetedFiles, targetedFromTestOnly } of cases) {
-    const plan = selectionFor({
+    const mergeGroup = selectionFor({
       changedFiles,
       eventName: 'merge_group',
       affected,
     });
-    assert.deepEqual(plan.parts, expected, changedFiles[0]);
+    assert.deepEqual(mergeGroup.parts, [], changedFiles[0]);
+    assert.deepEqual(mergeGroup.targetedFiles, [], changedFiles[0]);
+    assert.equal(mergeGroup.targetedFromTestOnly, false, changedFiles[0]);
+
+    const push = selectionFor({ changedFiles, eventName: 'push', affected });
+    assert.deepEqual(push.parts, expected, changedFiles[0]);
     if (targetedFiles) {
-      assert.deepEqual(plan.targetedFiles, targetedFiles, changedFiles[0]);
-      assert.equal(plan.targetedFromTestOnly, targetedFromTestOnly, changedFiles[0]);
+      assert.deepEqual(push.targetedFiles, targetedFiles, changedFiles[0]);
+      assert.equal(push.targetedFromTestOnly, targetedFromTestOnly, changedFiles[0]);
     }
   }
 
-  const ownLeaf = selectionFor({
-    changedFiles: ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'],
-    eventName: 'merge_group',
+  const ownSource = ['services/cloud-agent-next/src/index.ts'];
+  assert.deepEqual(
+    selectionFor({ changedFiles: ownSource, eventName: 'pull_request', affected: {} }).parts,
+    [...CLOUD_AGENT_FULL_PARTS]
+  );
+  assert.deepEqual(
+    selectionFor({
+      changedFiles: ['packages/db/src/schema.ts'],
+      eventName: 'pull_request',
+      affected: dependencyAll,
+    }).parts,
+    []
+  );
+  assert.deepEqual(
+    selectionFor({
+      changedFiles: ['apps/web/src/lib/example.ts'],
+      eventName: 'pull_request',
+      affected: dependencyUnitTargeted,
+    }).parts,
+    []
+  );
+  const ownLeaf = ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'];
+  const pullRequestLeaf = selectionFor({
+    changedFiles: ownLeaf,
+    eventName: 'pull_request',
     affected: {},
   });
-  assert.deepEqual(ownLeaf.parts, ['workers-targeted']);
+  assert.deepEqual(pullRequestLeaf.parts, ['workers-targeted']);
+  assert.deepEqual(pullRequestLeaf.targetedFiles, ownLeaf);
+
+  for (const targetedParts of [['unit-1'], ['workers-targeted'], ['wrapper-targeted']]) {
+    const targeted = planCloudAgentParts({
+      eventName: 'merge_group',
+      own: false,
+      changed: false,
+      targetedParts,
+      targetedFiles: ownLeaf,
+      affected: dependencyFull,
+    });
+    assert.deepEqual(targeted.parts, [], targetedParts[0]);
+    assert.deepEqual(targeted.targetedFiles, [], targetedParts[0]);
+    assert.equal(targeted.targetedFromTestOnly, false, targetedParts[0]);
+  }
 });
 
 test('main push selection is unchanged', () => {
@@ -450,13 +514,13 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
       eventName: 'merge_group',
       changedFiles: ['services/git-token-service/src/index.ts'],
       affected: dependencyFull,
-      expectedParts: [...CLOUD_AGENT_FULL_PARTS],
+      expectedParts: [],
     },
     {
       eventName: 'merge_group',
       changedFiles: ['scripts/ci/cloud-agent-plan.mjs'],
       affected: {},
-      expectedParts: [...CLOUD_AGENT_FULL_PARTS],
+      expectedParts: [],
     },
     {
       eventName: 'push',
@@ -594,7 +658,7 @@ test('ci:full pull request label selects every Agent part', () => {
     affected: dependencyUnitShards,
     labels: ['ci:full'],
   });
-  assert.deepEqual(mergeGroup.parts, [...CLOUD_AGENT_UNIT_PARTS]);
+  assert.deepEqual(mergeGroup.parts, []);
 
   const push = selectionFor({
     changedFiles: ['apps/web/src/lib/example.ts'],

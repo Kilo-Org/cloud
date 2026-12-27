@@ -371,7 +371,12 @@ test('the expression evaluator resolves boolean and null literals', () => {
 // skipped ci.yml rows. The mobile workflow mirrors work ci.yml also runs, so
 // those jobs carry a `mobile-` prefix and only the mobile workflow publishes
 // them. `i18n-leftover` and `check-unused` have no other publisher, so a rename
-// there would leave a required check unreported.
+// there would leave a required check unreported. The required-context truth
+// lives in the repository's branch ruleset `main-tests` (id 12440145), which
+// is not checked in; when that ruleset adds, removes, or renames a required
+// context, update this list in the same change, keep the one-publisher
+// assertion below green, and revisit the merge-group gating guard that reads
+// this list.
 const requiredContexts = [
   'test',
   'build',
@@ -439,6 +444,273 @@ test('each required check has one publisher on every pull request and merge grou
   // their unprefixed names and must not move to ci.yml or another workflow.
   assert.deepEqual(publishers.get('i18n-leftover'), ['kilo-app-ci.yml:i18n-leftover']);
   assert.deepEqual(publishers.get('check-unused'), ['kilo-app-ci.yml:check-unused']);
+});
+
+// Non-gating jobs that run on merge_group stay listed here with the reason
+// they are tolerated. The entries are the merge-group inventory minus
+// `cloud-agent-next`, which runs no row there: scripts/ci/cloud-agent-plan.mjs
+// selects no part on merge_group. A non-gating job creating more than
+// SMALL_MERGE_GROUP_ROWS matrix rows fails the guard unless it has an entry
+// with a non-empty reason. Re-enabling a large non-gating matrix (including
+// reverting the planner's empty merge_group selection) fails until that
+// conscious allow-list change is made.
+const SMALL_MERGE_GROUP_ROWS = 4;
+const mergeGroupNonGatingAllow = {
+  'extension-ci.yml:changes': '1-row detection job; extension checks are not required contexts.',
+  'extension-ci.yml:verify':
+    '1-row build and typecheck; extension checks are not required contexts.',
+  'extension-ci.yml:e2e-chrome-shard':
+    '4 Chrome e2e shards on the medium lane; extension e2e is not a required context.',
+  'extension-ci.yml:e2e-chrome':
+    '1-row fan-in over the Chrome e2e shards; its result is not a required context.',
+  'trufflehog.yml:trufflehog':
+    '1-row diff scan; secret scanning is not a required context and has no aggregate.',
+  'cancel-destroyed-merge-group.yml:cancel':
+    '1-row merge_group destroyed cleanup; it cancels superseded runs and gates nothing.',
+};
+
+test('non-gating merge-group jobs with a large matrix need an explicit allow entry', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  const fullAffected = {
+    base: '',
+    base_valid: true,
+    full: true,
+    reasons: [],
+    full_checks: ['typecheck', 'lint'],
+    dirs: [],
+    deploy_dirs: [],
+    packages: [],
+    test_only_dirs: [],
+    test_only_packages: [],
+    test_only_files: [],
+    own_test_only_dirs: [],
+    config_test_dirs: [],
+  };
+  const fullGroups = selectGroups({ full_checks: ['typecheck', 'lint'], packages: [], dirs: [] });
+  const cloudAgentMergeParts = planCloudAgentParts({
+    eventName: 'merge_group',
+    baseValid: true,
+    own: false,
+    changed: true,
+    targetedParts: [],
+    targetedFiles: [],
+    affected: fullAffected,
+  }).parts;
+  const dynamicMatrixRows = {
+    cloud_agent_next_parts: cloudAgentMergeParts.length,
+    typecheck_groups_non_trpc: fullGroups.typecheck_groups.filter(group => group !== 'trpc').length,
+    lint_groups_non_trpc: fullGroups.lint_groups.filter(group => group !== 'trpc').length,
+    web_test_shards: 36,
+    test_scripts_db_suites: 4,
+  };
+  const changesOutputs = {
+    main_reused: 'false',
+    browser_acl: 'true',
+    vercel_firewall_rules: 'true',
+    kwf_reused: 'false',
+    kwf_verified_scopes: '[]',
+    kilocode_backend: 'true',
+    cloud_agent_own: 'false',
+    cloud_agent_next: 'true',
+    harness_sdk: 'true',
+    ttsc_plugin_missing: 'false',
+    ai_gateway: 'true',
+    ai_gateway_secure_proxy: 'true',
+    mobile_diagram_host: 'true',
+    session_sync: 'true',
+    uts: 'true',
+    sts_db_lease: 'true',
+    wiring: 'true',
+    test_scripts: 'true',
+    test_scripts_db: 'true',
+    test_scripts_db_suites: JSON.stringify([
+      'container-usage',
+      'session-ingest-do',
+      'session-ingest-pg',
+      'worker-utils',
+    ]),
+    mobile_ssh_rust: 'true',
+    data_meter: 'true',
+    data_session_ingest: 'true',
+    resources: 'true',
+    web_test_mode: 'full',
+    web_test_shards: JSON.stringify(Array.from({ length: 36 }, (_, index) => index + 1)),
+    web_test_files: '[]',
+    web_test_from_test_only: 'false',
+    workspace_matrix: JSON.stringify([{ name: 'example', dir: 'packages/example' }]),
+    affected: JSON.stringify(fullAffected),
+    typecheck_groups: JSON.stringify(fullGroups.typecheck_groups),
+    typecheck_groups_non_trpc: JSON.stringify(
+      fullGroups.typecheck_groups.filter(group => group !== 'trpc')
+    ),
+    lint_groups: JSON.stringify(fullGroups.lint_groups),
+    lint_groups_non_trpc: JSON.stringify(fullGroups.lint_groups.filter(group => group !== 'trpc')),
+    cloud_agent_next_parts: JSON.stringify(cloudAgentMergeParts),
+    cloud_agent_next_targeted_files: '[]',
+    cloud_agent_next_targeted_from_test_only: 'false',
+  };
+  const outputsFor = (file, overrides = {}) => {
+    const known = {
+      ...(file === 'ci.yml'
+        ? changesOutputs
+        : file === 'extension-ci.yml'
+          ? { extension: 'true', extension_e2e: 'true' }
+          : file === 'kilo-app-ci.yml'
+            ? {
+                mobile: 'true',
+                lint_only: 'false',
+                catalogs: 'true',
+                trpc_only: 'false',
+                base: 'abc',
+                types_changed: 'true',
+              }
+            : {}),
+      ...overrides,
+    };
+    return new Proxy(known, {
+      get: (target, prop) =>
+        typeof prop === 'string' ? (prop in target ? target[prop] : 'true') : undefined,
+    });
+  };
+  const contextsFor = file => {
+    const context = overrides => ({
+      github: {
+        event_name: 'merge_group',
+        repository: 'Kilo-Org/cloud',
+        ref: 'refs/heads/gh-readonly-queue/main/pr-1',
+        event: { merge_group: { base_ref: 'refs/heads/main', base_sha: '0'.repeat(40) } },
+      },
+      vars: new Proxy(
+        { VERCEL_FIREWALL_PR_OIDC_POLICY_ID: 'pol_test' },
+        {
+          get: (target, prop) => (prop in target ? target[prop] : ''),
+        }
+      ),
+      needs: new Proxy({}, { get: () => ({ outputs: outputsFor(file, overrides) }) }),
+      matrix: {},
+      steps: {},
+    });
+    if (file === 'kilo-app-ci.yml') {
+      return [context(), context({ mobile: 'false', catalogs: 'true', trpc_only: 'false' })];
+    }
+    return [context()];
+  };
+  const rowsFor = job => {
+    const matrix = job.strategy?.matrix;
+    if (matrix === undefined) return 1;
+    if (
+      !matrix ||
+      typeof matrix !== 'object' ||
+      Array.isArray(matrix) ||
+      matrix.include ||
+      matrix.exclude
+    ) {
+      return Infinity;
+    }
+    let rows = 1;
+    for (const value of Object.values(matrix)) {
+      if (Array.isArray(value)) {
+        rows *= value.length;
+        continue;
+      }
+      if (typeof value === 'string') {
+        const match = /^\$\{\{\s*fromJSON\(needs\.changes\.outputs\.([a-z0-9_]+)\)\s*\}\}$/i.exec(
+          value.trim()
+        );
+        if (match && Object.hasOwn(dynamicMatrixRows, match[1])) {
+          rows *= dynamicMatrixRows[match[1]];
+          continue;
+        }
+      }
+      return Infinity;
+    }
+    return rows;
+  };
+  const isAggregate = job => {
+    if (!JSON.stringify(job.steps ?? []).includes('needs.*.result')) return false;
+    const script = (job.steps ?? [])
+      .map(step => (typeof step?.run === 'string' ? step.run : ''))
+      .join('\n');
+    if (/exit 1/.test(script) && /failure/.test(script)) return true;
+    return /all\(\.\[\]; \. == "success" or \. == "skipped"\)/.test(script);
+  };
+  const needsOf = job =>
+    Array.isArray(job.needs) ? job.needs : job.needs === undefined ? [] : [job.needs];
+  // A status check function makes the condition run even when a needed job
+  // skipped; every other condition carries GitHub's implicit success().
+  const hasStatusCheck = job =>
+    typeof job?.if === 'string' &&
+    /(?:^|[^A-Za-z0-9_])(?:always|failure|cancelled|success)\s*\(/.test(job.if);
+  const nonGating = new Map();
+  for (const file of readdirSync(directory)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort()) {
+    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
+    if (!workflow.on || !('merge_group' in workflow.on)) continue;
+    const jobs = workflow.jobs ?? {};
+    const contexts = contextsFor(file);
+    const truthful = new Map(
+      Object.entries(jobs).map(([id, job]) => [
+        id,
+        job?.if === undefined
+          ? true
+          : contexts.some(context => evaluateStepCondition(job.if, context)),
+      ])
+    );
+    const runnable = new Set();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [id, job] of Object.entries(jobs)) {
+        if (runnable.has(id) || !truthful.get(id)) continue;
+        if (hasStatusCheck(job) || needsOf(job).every(dep => runnable.has(dep))) {
+          runnable.add(id);
+          changed = true;
+        }
+      }
+    }
+    const required = new Set();
+    for (const [id, job] of Object.entries(jobs)) {
+      const name = typeof job?.name === 'string' ? job.name : id;
+      if (requiredContexts.includes(name)) required.add(id);
+    }
+    const gating = new Set();
+    for (const id of required) {
+      if (!runnable.has(id) || !isAggregate(jobs[id])) continue;
+      const queue = [...needsOf(jobs[id])];
+      while (queue.length > 0) {
+        const dep = queue.shift();
+        if (gating.has(dep) || !Object.hasOwn(jobs, dep)) continue;
+        gating.add(dep);
+        queue.push(...needsOf(jobs[dep]));
+      }
+    }
+    for (const [id, job] of Object.entries(jobs)) {
+      if (!runnable.has(id) || required.has(id) || gating.has(id)) continue;
+      nonGating.set(`${file}:${id}`, rowsFor(job));
+    }
+  }
+  assert.equal(
+    nonGating.has('ci.yml:cloud-agent-next'),
+    false,
+    'cloud-agent-next creates no merge-group rows; the planner selects no part'
+  );
+  for (const [key, reason] of Object.entries(mergeGroupNonGatingAllow)) {
+    assert.ok(
+      nonGating.has(key),
+      `${key} allow entry is stale: the job no longer runs non-gating on merge_group`
+    );
+    assert.equal(typeof reason, 'string', `${key} needs a reason`);
+    assert.ok(reason.trim().length > 0, `${key} needs a reason`);
+  }
+  for (const [key, rows] of nonGating) {
+    if (rows <= SMALL_MERGE_GROUP_ROWS) continue;
+    assert.ok(
+      Object.hasOwn(mergeGroupNonGatingAllow, key),
+      `${key} is non-gating on merge_group and creates ${rows} matrix rows: add it to mergeGroupNonGatingAllow with a reason, or make it gate`
+    );
+    assert.ok(mergeGroupNonGatingAllow[key].trim().length > 0, `${key} allow entry needs a reason`);
+  }
 });
 
 test('the mobile workflow publishes no colliding required check name', () => {
@@ -6532,6 +6804,60 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
     .filter(([, script]) => typecheckedWorkspaces(service.dir, script).includes(wrapper.dir))
     .map(([name]) => name);
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
+});
+
+test('merge group runs no cloud-agent-next parts while push keeps dependency parts', () => {
+  const full = {
+    full: true,
+    deploy_dirs: [],
+    packages: [],
+    test_only_files: [],
+  };
+  for (const input of [
+    { affected: full, targetedParts: [], targetedFiles: [] },
+    {
+      affected: {
+        full: false,
+        deploy_dirs: ['services/git-token-service'],
+        packages: ['cloud-agent-next'],
+        test_only_files: [],
+      },
+      targetedParts: [],
+      targetedFiles: [],
+    },
+    {
+      affected: {},
+      targetedParts: ['unit-1', 'workers-targeted'],
+      targetedFiles: ['services/cloud-agent-next/src/example.test.ts'],
+    },
+  ]) {
+    assert.deepEqual(
+      planCloudAgentParts({ eventName: 'merge_group', own: false, changed: true, ...input }).parts,
+      []
+    );
+    assert.deepEqual(
+      planCloudAgentParts({ eventName: 'merge_group', own: false, changed: true, ...input })
+        .targetedFiles,
+      []
+    );
+  }
+  const push = planCloudAgentParts({
+    eventName: 'push',
+    own: false,
+    changed: true,
+    affected: full,
+  });
+  assert.ok(push.parts.includes('workers-1'));
+  assert.ok(push.parts.includes('workers-48'));
+  assert.ok(push.parts.includes('other-pg-3'));
+  assert.equal(push.parts.length, CLOUD_AGENT_FULL_PARTS.length);
+  const pullRequest = planCloudAgentParts({
+    eventName: 'pull_request',
+    own: true,
+    changed: false,
+    affected: {},
+  });
+  assert.deepEqual(pullRequest.parts, [...CLOUD_AGENT_FULL_PARTS]);
 });
 
 test('cloud-agent-next main push selects dependency parts from affected files', () => {

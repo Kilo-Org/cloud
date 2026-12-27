@@ -18,6 +18,10 @@ import {
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
+  isDeviceSessionActive,
+  resetDeviceSessionCacheForTest,
+} from '@kilocode/web-shared/lib/auth/device-session-cache';
+import {
   createDeletionInProgressBlockedReason,
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
@@ -29,7 +33,7 @@ import {
   closeBlockedAccounts,
   scheduleDeviceSessionRealtimeClose,
 } from '@/lib/auth/device-session-realtime';
-import { blockUser, blockUsersAndCloseSockets } from '@/lib/user/block';
+import { blockUser, blockUsers, blockUsersAndCloseSockets } from '@/lib/user/block';
 import { consumeAppShellHandoff, createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 
 const scheduleClose = jest.mocked(scheduleDeviceSessionRealtimeClose);
@@ -731,5 +735,98 @@ describe('blockUser (integration)', () => {
       .where(eq(session_step_up_proofs.id, proof!.id));
     expect(stored?.revoked_reason).toBe('blocked');
     expect(stored?.revoked_at).not.toBeNull();
+  });
+});
+
+describe('blockUsers hold and cache handling', () => {
+  test('commits non-hold accounts and closes their sockets before a deferred hold-enrolled account fails', async () => {
+    const close = jest.mocked(closeBlockedAccounts);
+    close.mockClear();
+    const normal = await insertTestUser({ api_token_pepper: 'normal-pepper' });
+    const held = await insertTestUser({ api_token_pepper: 'held-pepper' });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: held.id,
+      source_version: 40,
+      hold_required: true,
+    });
+
+    await expect(
+      blockUsersAndCloseSockets({
+        where: inArray(kilocode_users.id, [normal.id, held.id]),
+        reason: 'mixed block',
+      })
+    ).rejects.toThrow('Try again shortly');
+
+    const normalAfter = await getUser(normal.id);
+    expect(normalAfter?.blocked_reason).toBe('mixed block');
+    expect(normalAfter?.api_token_pepper).not.toBe('normal-pepper');
+    const heldAfter = await getUser(held.id);
+    expect(heldAfter?.blocked_reason).toBeNull();
+    expect(heldAfter?.api_token_pepper).toBe('held-pepper');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledWith([normal.id], undefined);
+  });
+
+  test('invalidates cached device sessions for blocked users even when the session was already revoked in storage', async () => {
+    resetDeviceSessionCacheForTest();
+    const user = await insertTestUser();
+    const [session] = await db
+      .insert(device_sessions)
+      .values({
+        kilo_user_id: user.id,
+        user_agent: 'CacheBlockTest/1.0',
+      })
+      .returning({ id: device_sessions.id });
+
+    await expect(isDeviceSessionActive(session.id, user.id, async () => true)).resolves.toBe(true);
+    await expect(isDeviceSessionActive(session.id, user.id, async () => false)).resolves.toBe(true);
+    await db
+      .update(device_sessions)
+      .set({
+        revoked_at: new Date().toISOString(),
+        revoked_reason: 'manual_revoke',
+      })
+      .where(eq(device_sessions.id, session.id));
+
+    await blockUsers({ where: eq(kilocode_users.id, user.id), reason: 'cache block' });
+
+    await expect(isDeviceSessionActive(session.id, user.id, async () => false)).resolves.toBe(
+      false
+    );
+    resetDeviceSessionCacheForTest();
+  });
+
+  test('rejects blockUser with a caller transaction for a hold-enrolled user when account copy is off', async () => {
+    const held = await insertTestUser({ api_token_pepper: 'held-tx-pepper' });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: held.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    const flags = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: '1' as const,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    try {
+      await expect(
+        db.transaction(async tx => {
+          await blockUser({
+            kiloUserId: held.id,
+            reason: 'tx hold block',
+            dbOrTx: tx,
+          });
+        })
+      ).rejects.toThrow('no prepared hold');
+    } finally {
+      flags.restore();
+    }
+
+    const after = await getUser(held.id);
+    expect(after?.blocked_reason).toBeNull();
+    expect(after?.api_token_pepper).toBe('held-tx-pepper');
   });
 });

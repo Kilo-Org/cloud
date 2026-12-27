@@ -10,6 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import type { db as defaultDb, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
   getKiloPassStateForUser,
   type KiloPassSubscriptionState,
@@ -225,6 +226,27 @@ export async function cancelAndRefundKiloPassForUser({
   // not get misreported as our own block.
   let didBlock = false;
   let blockOutcome: CancelAndRefundKiloPassBlockOutcome = 'already_blocked';
+  const holdRequired = await requiresWebAuthorityHold(userId);
+  if (holdRequired) {
+    const [target] = await db
+      .select({
+        is_super_admin: kilocode_users.is_super_admin,
+        blocked_reason: kilocode_users.blocked_reason,
+        blocked_at: kilocode_users.blocked_at,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId));
+    if (target?.is_super_admin && !isBlockedAccount(target)) {
+      blockOutcome = 'superadmin_not_blocked';
+    } else {
+      didBlock = await blockUser({
+        kiloUserId: userId,
+        reason,
+        blockedByKiloUserId: adminKiloUserId,
+      });
+      blockOutcome = didBlock ? 'blocked' : 'already_blocked';
+    }
+  }
   const settleCancellation = async (tx: DrizzleTransaction) => {
     const endedAt = new Date().toISOString();
     await tx
@@ -241,26 +263,28 @@ export async function cancelAndRefundKiloPassForUser({
       resumedAt: endedAt,
     });
 
-    const [target] = await tx
-      .select({
-        is_super_admin: kilocode_users.is_super_admin,
-        blocked_reason: kilocode_users.blocked_reason,
-        blocked_at: kilocode_users.blocked_at,
-      })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, userId))
-      .for('update');
+    if (!holdRequired) {
+      const [target] = await tx
+        .select({
+          is_super_admin: kilocode_users.is_super_admin,
+          blocked_reason: kilocode_users.blocked_reason,
+          blocked_at: kilocode_users.blocked_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId))
+        .for('update');
 
-    if (target?.is_super_admin && !isBlockedAccount(target)) {
-      blockOutcome = 'superadmin_not_blocked';
-    } else {
-      didBlock = await blockUser({
-        kiloUserId: userId,
-        reason,
-        blockedByKiloUserId: adminKiloUserId,
-        dbOrTx: tx,
-      });
-      blockOutcome = didBlock ? 'blocked' : 'already_blocked';
+      if (target?.is_super_admin && !isBlockedAccount(target)) {
+        blockOutcome = 'superadmin_not_blocked';
+      } else {
+        didBlock = await blockUser({
+          kiloUserId: userId,
+          reason,
+          blockedByKiloUserId: adminKiloUserId,
+          dbOrTx: tx,
+        });
+        blockOutcome = didBlock ? 'blocked' : 'already_blocked';
+      }
     }
 
     const retired = await retireCreditBalance(tx, {

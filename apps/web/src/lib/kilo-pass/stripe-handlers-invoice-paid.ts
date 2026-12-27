@@ -12,10 +12,8 @@ import {
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  webAuthorityEnabled,
-  withWebAuthorityWriter,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { and, asc, desc, eq, gt, gte, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
@@ -709,6 +707,7 @@ export async function handleKiloPassInvoicePaid(params: {
   let shouldTrackPurchase = false;
 
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
+  let deferredHeldDuplicateCardBlock = false;
   const needsAuthorityFence = webAuthorityEnabled();
 
   try {
@@ -948,7 +947,11 @@ export async function handleKiloPassInvoicePaid(params: {
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
         if (!needsAuthorityFence) {
-          await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx });
+          if (await requiresWebAuthorityHold(kiloUserId, tx)) {
+            deferredHeldDuplicateCardBlock = true;
+          } else {
+            await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx });
+          }
         }
 
         affiliateSaleState.context = null;
@@ -1331,12 +1334,10 @@ export async function handleKiloPassInvoicePaid(params: {
 
       return null;
     });
-    if (duplicateCardEnforcement && needsAuthorityFence) {
+    if (duplicateCardEnforcement && (needsAuthorityFence || deferredHeldDuplicateCardBlock)) {
       // The committed decision can be replayed if the block has to wait for readiness.
       const { kiloUserId } = duplicateCardEnforcement;
-      await withWebAuthorityWriter(tx =>
-        blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx })
-      );
+      await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card' });
     }
   } catch (error) {
     // Write failure audit log outside the transaction (non-transactional)

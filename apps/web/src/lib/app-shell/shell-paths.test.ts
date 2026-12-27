@@ -43,6 +43,9 @@ describe('buildAppShellTargetPath', () => {
       '/app-shell/connected-accounts'
     );
     expect(buildAppShellTargetPath({ page: 'kilo-pass-refer' })).toBe('/app-shell/kilo-pass-refer');
+    expect(buildAppShellTargetPath({ page: 'personal-access-tokens' })).toBe(
+      '/app-shell/personal-access-tokens'
+    );
     expect(
       buildAppShellTargetPath({ page: 'organization-sso', organizationId: ORGANIZATION_ID })
     ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/sso`);
@@ -62,6 +65,7 @@ describe('buildAppShellTargetPath', () => {
       { page: 'integration', platform: 'gitlab', organizationId: ORGANIZATION_ID },
       { page: 'connected-accounts' },
       { page: 'kilo-pass-refer' },
+      { page: 'personal-access-tokens' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
       { page: 'organization-data-collection', organizationId: ORGANIZATION_ID },
     ];

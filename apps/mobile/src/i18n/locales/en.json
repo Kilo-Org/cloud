@@ -474,6 +474,10 @@
       "emptyTitle": "No sign-in methods",
       "emptyDescription": "Link a provider to sign in with it."
     },
+    "personalAccessTokens": {
+      "title": "Personal access tokens",
+      "rowSubtitle": "Opens the personal access tokens page on kilo.ai"
+    },
     "providerKeys": {
       "title": "Provider keys",
       "rowSubtitle": "Use your own provider billing",

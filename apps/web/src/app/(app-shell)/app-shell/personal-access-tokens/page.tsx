@@ -1,0 +1,80 @@
+import type { Metadata } from 'next';
+import { headers } from 'next/headers';
+import { readActiveAppShellSession } from '@/lib/app-shell/session';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  getCredentialCardReference,
+  getSandboxCredentialAccess,
+} from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
+import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
+import { ShellOutcome } from '../components/shell-outcome';
+
+export const metadata: Metadata = {
+  title: 'Personal access tokens',
+  robots: { index: false, follow: false },
+};
+
+function sessionOutcome() {
+  return (
+    <ShellOutcome
+      kind="failure"
+      title="Start again from the Kilo App"
+      description="This page's session has ended. Close this window and start again from the Kilo App."
+    />
+  );
+}
+
+/**
+ * Personal access token management inside the shell. The token API is bound to
+ * the browser's live UTS session, so the page verifies the shell session and
+ * the browser session belong to the same account before rendering the existing
+ * credential card. Sign-in and reauth actions stay disabled so nothing can
+ * navigate outside the shell.
+ */
+export default async function AppShellPersonalAccessTokensPage() {
+  const active = await readActiveAppShellSession();
+  if (!active) {
+    return sessionOutcome();
+  }
+
+  const requestHeaders = await headers();
+  const auth = await getUserFromSessionForCredentialIssuance({ requestHeaders });
+  if (auth.user?.id !== active.user.id || auth.browserSessionFamily !== 'uts') {
+    return sessionOutcome();
+  }
+
+  const sessionRef = await getCredentialCardReference(active.user.id, auth);
+  if (!sessionRef) {
+    return sessionOutcome();
+  }
+
+  const [sandboxAccess, initialKeys] = await Promise.all([
+    getSandboxCredentialAccess(active.user.id),
+    prefetchAccountPats({
+      userId: active.user.id,
+      auth,
+      sessionRef,
+      cookieHeader: requestHeaders.get('cookie'),
+    }),
+  ]);
+
+  return (
+    <>
+      <header className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight">Personal access tokens</h1>
+        <p className="text-muted-foreground text-sm">
+          Create, copy, and revoke tokens for the Kilo API.
+        </p>
+      </header>
+      <AccountCredentialsCard
+        key={sessionRef}
+        sessionRef={sessionRef}
+        canSignIn={false}
+        sandboxAccess={sandboxAccess}
+        initialKeys={initialKeys?.keys}
+        initialKeysFetchedAt={initialKeys?.fetchedAt}
+      />
+    </>
+  );
+}

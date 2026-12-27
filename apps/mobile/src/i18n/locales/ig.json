@@ -543,6 +543,10 @@
       "chat": "nkata",
       "notifications": "ọkwa",
       "integrations": "njikọ"
+    },
+    "personalAccessTokens": {
+      "title": "Token nnweta nkeonwe",
+      "rowSubtitle": "Na-emeghe ibe token nnweta nkeonwe na kilo.ai"
     }
   },
   "preferences": {

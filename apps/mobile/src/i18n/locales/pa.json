@@ -544,6 +544,10 @@
       "chat": "ਚੈਟ",
       "notifications": "ਸੂਚਨਾਵਾਂ",
       "integrations": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ"
+    },
+    "personalAccessTokens": {
+      "title": "ਪਰਸਨਲ ਐਕਸੈਸ ਟੋਕਨ",
+      "rowSubtitle": "kilo.ai 'ਤੇ ਪਰਸਨਲ ਐਕਸੈਸ ਟੋਕਨ ਪੰਨਾ ਖੋਲ੍ਹਦਾ ਹੈ"
     }
   },
   "preferences": {

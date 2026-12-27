@@ -544,6 +544,10 @@
       "chat": "vestlus",
       "notifications": "teavitused",
       "integrations": "integratsioonid"
+    },
+    "personalAccessTokens": {
+      "title": "Isiklikud juurdepääsutokenid",
+      "rowSubtitle": "Avab kilo.ai saidil isiklike juurdepääsutokenite lehekülje"
     }
   },
   "preferences": {

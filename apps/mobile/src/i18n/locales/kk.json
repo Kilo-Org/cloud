@@ -544,6 +544,10 @@
       "chat": "чат",
       "notifications": "хабарландырулар",
       "integrations": "интеграциялар"
+    },
+    "personalAccessTokens": {
+      "title": "Жеке қол жеткізу таңбалауыштары",
+      "rowSubtitle": "kilo.ai сайтындағы жеке қол жеткізу таңбалауыштары бетін ашады"
     }
   },
   "preferences": {

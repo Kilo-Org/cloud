@@ -544,6 +544,10 @@
       "chat": "csevegés",
       "notifications": "értesítések",
       "integrations": "integrációk"
+    },
+    "personalAccessTokens": {
+      "title": "Személyes hozzáférési tokenek",
+      "rowSubtitle": "Megnyitja a személyes hozzáférési tokenek oldalát a kilo.ai-n"
     }
   },
   "preferences": {

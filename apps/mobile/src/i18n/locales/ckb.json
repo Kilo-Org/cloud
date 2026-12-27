@@ -544,6 +544,10 @@
       "chat": "گفتوگۆ",
       "notifications": "ئاگادارکردنەوەکان",
       "integrations": "یەکخستنەکان"
+    },
+    "personalAccessTokens": {
+      "title": "تۆکنەکانی دەستگەیشتنی کەسی",
+      "rowSubtitle": "پەڕەی تۆکنەکانی دەستگەیشتنی کەسی لە kilo.ai دەکاتەوە"
     }
   },
   "preferences": {

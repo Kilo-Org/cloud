@@ -544,6 +544,10 @@
       "chat": "خبرې اترې",
       "notifications": "خبرتیاوې",
       "integrations": "ادغامونه"
+    },
+    "personalAccessTokens": {
+      "title": "شخصي لاسرسي ټوکنونه",
+      "rowSubtitle": "په kilo.ai کې د شخصي لاسرسي ټوکنونو پاڼه پرانیزي"
     }
   },
   "preferences": {

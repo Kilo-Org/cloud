@@ -11,6 +11,7 @@ import {
   Lock,
   Shield,
   Smartphone,
+  Terminal,
   UserRound,
 } from '@/components/ui/icons';
 import { type ReactNode } from 'react';
@@ -29,6 +30,7 @@ import { DirectionalLogOut } from '@/components/ui/directional-icons';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { attemptPushRegistrationReconciliation } from '@/lib/auth/push-registration-reconciliation';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { getResolvedLanguage, useLanguagePreference } from '@/lib/hooks/use-language-preference';
@@ -150,6 +152,22 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             subtitle={t('profile.passkeysSubtitle')}
             onPress={() => {
               router.push('/(app)/(tabs)/(3_profile)/passkeys' as Href);
+            }}
+          />
+        </SettingsTarget>
+        <SettingsTarget item={ACCOUNT_SETTINGS.personalAccessTokens}>
+          <ConfigureRow
+            icon={Terminal}
+            title={t(ACCOUNT_SETTINGS.personalAccessTokens.label)}
+            subtitle={t('profile.personalAccessTokens.rowSubtitle')}
+            onPress={() => {
+              void openAppShellHandoff(
+                { page: 'personal-access-tokens' },
+                {
+                  label: t(ACCOUNT_SETTINGS.personalAccessTokens.label),
+                  retryOnError: true,
+                }
+              );
             }}
           />
         </SettingsTarget>

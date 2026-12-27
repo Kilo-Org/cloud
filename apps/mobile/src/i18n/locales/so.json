@@ -544,6 +544,10 @@
       "chat": "sheekaysi",
       "notifications": "ogeysiisyada",
       "integrations": "isku-xidhka"
+    },
+    "personalAccessTokens": {
+      "title": "Calaamadaha gelitaanka gaarka ah",
+      "rowSubtitle": "Waxay furtaa bogga calamadaha gelitaanka gaarka ah ee kilo.ai"
     }
   },
   "preferences": {

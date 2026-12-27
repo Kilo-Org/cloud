@@ -544,6 +544,10 @@
       "chat": "spjall",
       "notifications": "tilkynningar",
       "integrations": "samþættingar"
+    },
+    "personalAccessTokens": {
+      "title": "Persónulegir aðgangslyklar",
+      "rowSubtitle": "Opnar síðuna fyrir persónulega aðgangslykla á kilo.ai"
     }
   },
   "preferences": {

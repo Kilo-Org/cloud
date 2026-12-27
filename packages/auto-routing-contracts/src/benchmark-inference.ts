@@ -96,6 +96,22 @@ export const BenchmarkCaseInvocationSchema = z.object({
 });
 export type BenchmarkCaseInvocation = z.infer<typeof BenchmarkCaseInvocationSchema>;
 
+/**
+ * The callback identity shared by signed case-result claims and paid-generation headers.
+ * Keeping one schema prevents the two boundaries from validating the same execution
+ * identity with different bounds.
+ */
+export const BenchmarkCaseCallbackIdentitySchema = z.object({
+  runId: z.string().min(1).max(256),
+  model: z.string().min(1).max(200),
+  variant: z.string().max(100),
+  rep: z.int().nonnegative(),
+  caseId: z.string().min(1).max(256),
+  token: z.string().min(1).max(4096),
+  attemptStartedAt: z.int().nonnegative(),
+});
+export type BenchmarkCaseCallbackIdentity = z.infer<typeof BenchmarkCaseCallbackIdentitySchema>;
+
 export function benchmarkCaseCapabilityParts(invocation: BenchmarkCaseInvocation): string[] {
   return [
     invocation.engineIdentity,

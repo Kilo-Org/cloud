@@ -33,6 +33,7 @@ import {
   BENCHMARK_PAYER_TYPES,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
+  BenchmarkCaseCallbackIdentitySchema,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
@@ -144,6 +145,36 @@ describe('benchmark inference wire contract', () => {
     expect(BENCHMARK_CASE_TTL_MS).toBe(15 * 60_000);
     expect(BENCHMARK_CASE_CLOCK_SKEW_MS).toBe(5_000);
     expect(BENCHMARK_CASE_MAX_ENCODED_LENGTH).toBe(4096);
+  });
+
+  it('keeps one callback identity contract with bounded fields and non-negative counters', () => {
+    const identity = {
+      runId: 'run-1',
+      model: 'vendor/model',
+      variant: 'high',
+      rep: 0,
+      caseId: 'case-1',
+      token: 'claim-token',
+      attemptStartedAt: 0,
+    };
+    expect(BenchmarkCaseCallbackIdentitySchema.parse(identity)).toEqual(identity);
+    for (const change of [
+      { runId: '' },
+      { runId: 'r'.repeat(257) },
+      { model: '' },
+      { model: 'm'.repeat(201) },
+      { variant: 'v'.repeat(101) },
+      { rep: -1 },
+      { caseId: '' },
+      { caseId: 'c'.repeat(257) },
+      { token: '' },
+      { token: 't'.repeat(4097) },
+      { attemptStartedAt: -1 },
+    ]) {
+      expect(
+        BenchmarkCaseCallbackIdentitySchema.safeParse({ ...identity, ...change }).success
+      ).toBe(false);
+    }
   });
 });
 

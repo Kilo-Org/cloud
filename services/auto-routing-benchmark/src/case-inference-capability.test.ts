@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BENCHMARK_CASE_CAPABILITY_TTL_MS,
   BENCHMARK_CASE_HEADER,
+  BenchmarkCaseResultClaimSchema,
   issueCaseInferenceCapability,
   verifyCaseInferenceCapability,
 } from './case-inference-capability';
@@ -108,6 +109,31 @@ describe('benchmark inference capability', () => {
     expect(
       await verifyCaseInferenceCapability(['third-key'], wrongKey, invocation.startedAt)
     ).toBeNull();
+  });
+
+  it('rejects malformed result claim identities consistently', () => {
+    const claim = {
+      runId: 'run-1',
+      model: 'vendor/model',
+      variant: 'high',
+      rep: 0,
+      caseId: 'case-1',
+      token: 'claim-token',
+      attemptStartedAt: 0,
+    };
+    expect(BenchmarkCaseResultClaimSchema.parse(claim)).toEqual(claim);
+    for (const change of [
+      { runId: '' },
+      { runId: 'r'.repeat(257) },
+      { model: 'm'.repeat(201) },
+      { variant: 'v'.repeat(101) },
+      { rep: -1 },
+      { caseId: 'c'.repeat(257) },
+      { token: 't'.repeat(4097) },
+      { attemptStartedAt: -1 },
+    ]) {
+      expect(BenchmarkCaseResultClaimSchema.safeParse({ ...claim, ...change }).success).toBe(false);
+    }
   });
 
   it('fails closed when no signing secret is configured or it is blank', async () => {

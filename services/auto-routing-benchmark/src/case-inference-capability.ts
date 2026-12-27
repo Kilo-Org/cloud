@@ -1,4 +1,4 @@
-import * as z from 'zod';
+import type * as z from 'zod';
 import {
   BENCHMARK_CASE_CAPABILITY_SCOPE,
   BENCHMARK_CASE_CLOCK_SKEW_MS,
@@ -7,6 +7,7 @@ import {
   BENCHMARK_CASE_RESULT_HEADER,
   BENCHMARK_CASE_RESULT_SCOPE,
   BENCHMARK_CASE_TTL_MS,
+  BenchmarkCaseCallbackIdentitySchema,
   BenchmarkCaseInvocationSchema,
   benchmarkCaseCapabilityParts,
   type BenchmarkCaseInvocation,
@@ -85,15 +86,7 @@ export async function verifyCaseInferenceCapability(
   return null;
 }
 
-export const BenchmarkCaseResultClaimSchema = z.object({
-  runId: z.string().min(1).max(256),
-  model: z.string().min(1).max(200),
-  variant: z.string().max(100),
-  rep: z.int().nonnegative(),
-  caseId: z.string().min(1).max(256),
-  token: z.string().min(1).max(4096),
-  attemptStartedAt: z.int().nonnegative(),
-});
+export const BenchmarkCaseResultClaimSchema = BenchmarkCaseCallbackIdentitySchema;
 export type BenchmarkCaseResultClaim = z.infer<typeof BenchmarkCaseResultClaimSchema>;
 
 export function benchmarkCaseResultCapabilityParts(claim: BenchmarkCaseResultClaim): string[] {

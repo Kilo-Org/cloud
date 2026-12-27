@@ -1060,6 +1060,22 @@ describe('paid generation header', () => {
     }
   );
 
+  it('rejects a paid generation with a negative rep or oversized identity fields', () => {
+    for (const change of [
+      { rep: -1 },
+      { runId: 'r'.repeat(257) },
+      { model: 'm'.repeat(201) },
+      { variant: 'v'.repeat(101) },
+      { caseId: 'c'.repeat(257) },
+      { token: 't'.repeat(4097) },
+      { attemptStartedAt: -1 },
+    ]) {
+      const malformed = { ...paidExecution, ...change };
+      expect(encodePaidGenerationHeader(malformed)).toBeNull();
+      expect(decodePaidGenerationHeader(btoa(JSON.stringify(malformed)))).toBeNull();
+    }
+  });
+
   it('is sent with a decider run that has a ledgered start', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })

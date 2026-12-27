@@ -240,7 +240,7 @@ function findPathStart(text: string, pos: number): { pathStart: number; end: num
   };
 
   const state = { depth: 0 };
-  for (let index = start; index < text.length && index - start < 50; index++) {
+  for (let index = start; index < text.length; index++) {
     const raw = text[index];
     if (isWhitespaceOrControlCharacter(raw)) break;
     const char = applyParen(raw, state);
@@ -251,7 +251,15 @@ function findPathStart(text: string, pos: number): { pathStart: number; end: num
       }
       break;
     }
-    if (char === '/' || char === '[' || char === ']' || char === '(' || char === ')') {
+    if (
+      char === '/' ||
+      char === '?' ||
+      char === '#' ||
+      char === '[' ||
+      char === ']' ||
+      char === '(' ||
+      char === ')'
+    ) {
       break;
     }
   }
@@ -413,7 +421,8 @@ function walkPath(text: string, pos: number, context: SearchContext): string {
   if (pathStart >= text.length || isWhitespaceOrControlCharacter(firstPathCharacter)) {
     return normalized;
   }
-  if (httpValidator.testSchemaAt(normalized, 'http:', 0) === 0) {
+  const authorityLength = httpValidator.testSchemaAt(normalized, 'http:', 0);
+  if (authorityLength < normalized.length) {
     return normalized;
   }
   appendCharacter(firstPathCharacter, pathStart, null);

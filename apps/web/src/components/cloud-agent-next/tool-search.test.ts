@@ -207,6 +207,38 @@ describe('extractSearchUrls', () => {
     ]);
   });
 
+  it('keeps the maximum userinfo length before the authority separator', () => {
+    const url = `https://${'u'.repeat(50)}@example.test/path`;
+    expect(extractSearchUrls(url)).toEqual([url]);
+  });
+
+  it('keeps query and fragment content containing at signs', () => {
+    const value = 'u'.repeat(60);
+    const queryUrl = `https://example.test?email=${value}@example.test&cc=other`;
+    const fragmentUrl = `https://example.test#email=${value}@example.test&next`;
+    expect(extractSearchUrls(queryUrl)).toEqual([queryUrl]);
+    expect(extractSearchUrls(fragmentUrl)).toEqual([fragmentUrl]);
+  });
+
+  it('does not rescan suffixes after repeated trailing-dot hosts', () => {
+    const output = 'https://example.test./'.repeat(20_000);
+    const originalExec = RegExp.prototype.exec;
+    const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      this: RegExp,
+      input: string
+    ) {
+      if (this.source.startsWith('^\\/\\/') && input.length > 1_000) {
+        throw new Error('Unexpected full-tail schema scan');
+      }
+      return originalExec.call(this, input);
+    });
+    try {
+      expect(extractSearchUrls(output)).toEqual(['https://example.test']);
+    } finally {
+      exec.mockRestore();
+    }
+  });
+
   it('validates a long parenthesized URL without repeated prefix matching', () => {
     const url = `https://example.com/(a)${','.repeat(20_000)}`;
     const originalExec = RegExp.prototype.exec;

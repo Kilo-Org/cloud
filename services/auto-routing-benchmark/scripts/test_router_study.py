@@ -1333,14 +1333,25 @@ class Analysis(unittest.TestCase):
             folder = Path(temporary) / "rollouts/run"
             folder.mkdir(parents=True)
             (folder / "evaluation.json").write_text(json.dumps({"grade_valid": False, "reason": "budget_limited"}))
-            for cap in ("recorded_stop", "unknown_charge_stop", "dispatch_stop", "never_retry", "global_candidate_cap", "phase_money_reservation", "aggregate_money_reservation"):
+            self.assertEqual(
+                router_study.GLOBAL_CAPS,
+                router_study.GLOBAL_STOP_CAPS | router_study.GLOBAL_RESERVATION_CAPS | router_study.LEGACY_GLOBAL_CAPS,
+            )
+            self.assertEqual(
+                router_study.GLOBAL_RESERVATION_CAPS,
+                {"phase_money_reservation", "aggregate_money_reservation", "cost_forecast_reservation", "pilot_cap_reservation"},
+            )
+            self.assertFalse(router_study.GLOBAL_CAPS & {"run_money_reservation", "run_token_reservation", "agent_step_limit", "wall_timeout", "action_timeout"})
+            for cap in sorted(router_study.GLOBAL_CAPS):
                 with self.subTest(cap=cap):
                     (folder / "result.json").write_text(json.dumps({"status": "budget_limited", "resources": {"caps_fired": [cap]}}))
                     self.assertEqual(router_study.outcome(temporary, row, bills, {"known": "solver"}), (None, "global_stop_truncated"))
-            (folder / "result.json").write_text(json.dumps({"status": "budget_limited", "resources": {"caps_fired": ["run_money_reservation"]}}))
-            value, reason = router_study.outcome(temporary, row, bills, {"known": "solver"})
-            self.assertIsNone(reason)
-            self.assertEqual((value["quality_lower"], value["quality_upper"]), (0, 0))
+            for cap in ("run_money_reservation", "run_token_reservation", "agent_step_limit", "wall_timeout", "action_timeout"):
+                with self.subTest(cap=cap):
+                    (folder / "result.json").write_text(json.dumps({"status": "budget_limited", "resources": {"caps_fired": [cap]}}))
+                    value, reason = router_study.outcome(temporary, row, bills, {"known": "solver"})
+                    self.assertIsNone(reason)
+                    self.assertEqual((value["quality_lower"], value["quality_upper"]), (0, 0))
 
     def test_complete_repeated_quality_bounds_and_all_arm_costs_are_required(self):
         rows = [{"run": f"{arm}-{task}-{rep}", "instance_id": task, "repetition": rep, "configuration": arm} for arm in ("c1", "fixed-x-y", "control") for task in ("t1", "t2") for rep in range(2)]

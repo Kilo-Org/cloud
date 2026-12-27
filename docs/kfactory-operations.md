@@ -369,14 +369,13 @@ write is performed by the implementation PR itself.
 1. **Apply the dedicated database migration** before the release needs it (use the direct owner URL
    only for this command, then clear it):
    ```bash
-   FACTORY_MIGRATION_DATABASE_URL="$FACTORY_MIGRATION_DATABASE_URL" \
+   FACTORY_MIGRATION_DATABASE_URL="<direct-owner-url>" \
      pnpm --filter web kfactory:migrate --apply
    ```
    Verify the ledger and new column/key with the operator read role:
    ```sql
-   SELECT tag, created_at FROM factory.factory_migrations
-   WHERE tag IN ('0013_owner_erasure_indexes', '0014_idempotency_actor_scope')
-   ORDER BY created_at;
+   -- Expected 15 rows (migrations 0000 through 0014) in a fully migrated environment.
+   SELECT count(*) AS applied_migrations FROM factory_migrations.__drizzle_migrations;
 
    SELECT column_name, is_nullable, column_default
    FROM information_schema.columns

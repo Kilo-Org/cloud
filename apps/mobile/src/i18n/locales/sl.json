@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Ogledujete si svojo porabo v {{organization}}.",
       "thisOrganization": "ta organizacija",
       "viewOrgWide": "Ogled porabe za celotno organizacijo"
-    }
+    },
+    "topProjects": "Najpogostejši projekti",
+    "topUsers": "Najpogostejši uporabniki",
+    "unattributed": "Nedodeljeno"
   },
   "integrations": {
     "title": "Integracije",

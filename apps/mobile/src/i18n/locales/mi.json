@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Kei te tiro koe i Tāku whakamahinga i {{organization}}.",
       "thisOrganization": "tēnei whakahaere",
       "viewOrgWide": "Tirohia te whakamahinga puta noa i te whakahaere"
-    }
+    },
+    "topProjects": "Ngā kaupapa matua",
+    "topUsers": "Ngā kaiwhakamahi matua",
+    "unattributed": "Kāore i whakatauhia"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Jūs skatāt manu lietojumu organizācijā {{organization}}.",
       "thisOrganization": "šī organizācija",
       "viewOrgWide": "Skatīt visu organizācijas lietojumu"
-    }
+    },
+    "topProjects": "Populārākie projekti",
+    "topUsers": "Populārākie lietotāji",
+    "unattributed": "Nav attiecināts"
   },
   "integrations": {
     "title": "Integrācijas",

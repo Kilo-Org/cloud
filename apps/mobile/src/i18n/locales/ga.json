@@ -5305,7 +5305,10 @@
       "myUsageNotice": "Tá Mo úsáid á feiceáil agat in {{organization}}.",
       "thisOrganization": "an eagraíocht seo",
       "viewOrgWide": "Féach ar úsáid ar fud na heagraíochta"
-    }
+    },
+    "topProjects": "Tionscadail is mó úsáid",
+    "topUsers": "Úsáideoirí is mó úsáid",
+    "unattributed": "Neamhshannta"
   },
   "integrations": {
     "title": "Comhtháthuithe",

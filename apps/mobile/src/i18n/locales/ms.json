@@ -4937,7 +4937,10 @@
       "myUsageNotice": "Anda sedang melihat Penggunaan Saya dalam {{organization}}.",
       "thisOrganization": "organisasi ini",
       "viewOrgWide": "Lihat penggunaan seluruh organisasi"
-    }
+    },
+    "topProjects": "Projek teratas",
+    "topUsers": "Pengguna teratas",
+    "unattributed": "Tidak dikaitkan"
   },
   "integrations": {
     "title": "Integrasi",

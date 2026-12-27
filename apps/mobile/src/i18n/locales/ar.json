@@ -5399,7 +5399,10 @@
       "myUsageNotice": "أنت تشاهد استخدامي في {{organization}}.",
       "thisOrganization": "هذه المؤسسة",
       "viewOrgWide": "عرض الاستخدام على مستوى المؤسسة"
-    }
+    },
+    "topProjects": "أكثر المشاريع استخدامًا",
+    "topUsers": "أكثر المستخدمين استخدامًا",
+    "unattributed": "غير منسوب"
   },
   "integrations": {
     "title": "التكاملات",

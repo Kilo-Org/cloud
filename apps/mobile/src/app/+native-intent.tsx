@@ -363,11 +363,16 @@ export function redirectSystemPath({
     }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
-    const usageBreakdownFixture =
+    const usageBreakdown =
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
-    if (usageBreakdownFixture) {
-      return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
+    // each link opens one fixed ranked-breakdown state without a backend.
+    const usageBreakdowns =
+      /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
     const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;

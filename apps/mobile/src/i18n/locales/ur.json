@@ -5023,7 +5023,10 @@
       "myUsageNotice": "آپ {{organization}} میں میرا استعمال دیکھ رہے ہیں۔",
       "thisOrganization": "یہ تنظیم",
       "viewOrgWide": "تنظیم بھر کا استعمال دیکھیں"
-    }
+    },
+    "topProjects": "سرفہرست پروجیکٹس",
+    "topUsers": "سرفہرست صارفین",
+    "unattributed": "غیر منسوب"
   },
   "integrations": {
     "title": "انٹیگریشنز",

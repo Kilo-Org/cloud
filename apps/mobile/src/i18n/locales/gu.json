@@ -5023,7 +5023,10 @@
       "myUsageNotice": "તમે {{organization}} માં મારો વપરાશ જોઈ રહ્યા છો.",
       "thisOrganization": "આ સંસ્થા",
       "viewOrgWide": "સંસ્થા-વ્યાપી વપરાશ જુઓ"
-    }
+    },
+    "topProjects": "ટોચના પ્રોજેક્ટ્સ",
+    "topUsers": "ટોચના વપરાશકર્તાઓ",
+    "unattributed": "અશ્રેય"
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

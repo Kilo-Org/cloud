@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Ubona ukusetshenziswa kwami ku-{{organization}}.",
       "thisOrganization": "le nhlangano",
       "viewOrgWide": "Buka ukusetshenziswa kwenhlangano yonke"
-    }
+    },
+    "topProjects": "Amaphrojekthi aphezulu",
+    "topUsers": "Abasebenzisi abaphezulu",
+    "unattributed": "Okungabelwe"
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

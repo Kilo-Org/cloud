@@ -4936,7 +4936,10 @@
       "myUsageNotice": "{{organization}}で自分の使用状況を表示しています。",
       "thisOrganization": "この組織",
       "viewOrgWide": "組織全体の使用状況を表示"
-    }
+    },
+    "topProjects": "上位のプロジェクト",
+    "topUsers": "上位のユーザー",
+    "unattributed": "未帰属"
   },
   "integrations": {
     "title": "連携",

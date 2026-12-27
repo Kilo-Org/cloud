@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Estàs veient el meu ús a {{organization}}.",
       "thisOrganization": "aquesta organització",
       "viewOrgWide": "Mostra l'ús de tota l'organització"
-    }
+    },
+    "topProjects": "Projectes més usats",
+    "topUsers": "Usuaris més actius",
+    "unattributed": "No atribuït"
   },
   "integrations": {
     "title": "Integracions",

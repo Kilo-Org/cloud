@@ -4934,7 +4934,10 @@
       "myUsageNotice": "{{organization}}에서 내 사용량을 보고 있습니다.",
       "thisOrganization": "이 조직",
       "viewOrgWide": "조직 전체 사용량 보기"
-    }
+    },
+    "topProjects": "상위 프로젝트",
+    "topUsers": "상위 사용자",
+    "unattributed": "귀속되지 않음"
   },
   "integrations": {
     "title": "연동",

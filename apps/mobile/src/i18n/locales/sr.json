@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Prikazujete Moje korišćenje u organizaciji {{organization}}.",
       "thisOrganization": "ova organizacija",
       "viewOrgWide": "Prikaži korišćenje cele organizacije"
-    }
+    },
+    "topProjects": "Najčešći projekti",
+    "topUsers": "Najčešći korisnici",
+    "unattributed": "Nedodeljeno"
   },
   "integrations": {
     "title": "Integracije",

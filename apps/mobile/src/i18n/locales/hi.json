@@ -5024,7 +5024,10 @@
       "myUsageNotice": "आप {{organization}} में अपना उपयोग देख रहे हैं।",
       "thisOrganization": "इस संगठन",
       "viewOrgWide": "संगठन-व्यापी उपयोग देखें"
-    }
+    },
+    "topProjects": "शीर्ष परियोजनाएँ",
+    "topUsers": "शीर्ष उपयोगकर्ता",
+    "unattributed": "श्रेय नहीं दिया गया"
   },
   "integrations": {
     "title": "इंटीग्रेशन",

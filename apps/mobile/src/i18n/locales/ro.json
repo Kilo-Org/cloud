@@ -5117,7 +5117,10 @@
       "myUsageNotice": "Vezi Utilizarea mea în {{organization}}.",
       "thisOrganization": "această organizație",
       "viewOrgWide": "Vezi utilizarea la nivel de organizație"
-    }
+    },
+    "topProjects": "Proiecte principale",
+    "topUsers": "Utilizatori principali",
+    "unattributed": "Neatribuit"
   },
   "integrations": {
     "title": "Integrări",

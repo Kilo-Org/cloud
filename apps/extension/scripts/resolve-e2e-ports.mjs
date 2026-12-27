@@ -5,13 +5,14 @@
 // Manual run: pnpm -s -w dev:status --json | node apps/extension/scripts/resolve-e2e-ports.mjs
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../web/ai-gateway-rewrites.mjs';
 
 const MAX_PORT = 65_535;
 const ESCAPED_SINGLE_QUOTE = String.raw`'\''`;
 
 /** @type {Record<string, number>} */
 const DEFAULT_PORTS = {
-  'ai-gateway': 3010,
+  'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT,
   'cloud-agent-next': 8794,
   'cloudflare-session-ingest': 8821,
   nextjs: 3000,

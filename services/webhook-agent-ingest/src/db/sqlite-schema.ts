@@ -1,6 +1,8 @@
 import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
+  TRIGGER_ACTIVATION_MODES,
   WEBHOOK_PROCESS_STATUSES,
+  WEBHOOK_TRIGGER_TARGETS,
   type WebhookProcessStatus,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { sqliteTable, text, integer, index, check } from 'drizzle-orm/sqlite-core';
@@ -72,7 +74,9 @@ export const triggerConfig = sqliteTable('trigger_config', {
   created_at: text('created_at').notNull(),
   is_active: integer('is_active').notNull().default(1),
   uts_work_grant_id: text('uts_work_grant_id'),
-  target_type: text('target_type').notNull().default('cloud_agent'),
+  target_type: text('target_type', { enum: [...WEBHOOK_TRIGGER_TARGETS] })
+    .notNull()
+    .default('cloud_agent'),
   cloud_agent_session_id: text('cloud_agent_session_id'),
   kiloclaw_instance_id: text('kiloclaw_instance_id'),
   github_repo: text('github_repo'),
@@ -89,7 +93,9 @@ export const triggerConfig = sqliteTable('trigger_config', {
   skip_if_running: integer('skip_if_running').notNull().default(0),
   webhook_auth_header: text('webhook_auth_header'),
   webhook_auth_secret_hash: text('webhook_auth_secret_hash'),
-  activation_mode: text('activation_mode').notNull().default('webhook'),
+  activation_mode: text('activation_mode', { enum: [...TRIGGER_ACTIVATION_MODES] })
+    .notNull()
+    .default('webhook'),
   cron_expression: text('cron_expression'),
   cron_timezone: text('cron_timezone').default('UTC'),
   last_scheduled_at: text('last_scheduled_at'),

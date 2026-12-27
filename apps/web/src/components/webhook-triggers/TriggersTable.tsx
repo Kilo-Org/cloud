@@ -23,13 +23,14 @@ import {
   Play,
   Webhook as WebhookIcon,
 } from 'lucide-react';
+import type { TriggerActivationMode } from '@kilocode/worker-utils/webhook-trigger-target';
 import { describeCron } from './describe-cron';
 
 export type TriggerItem = {
   id: string;
   triggerId: string;
   targetType?: string;
-  activationMode?: 'webhook' | 'scheduled' | null;
+  activationMode?: TriggerActivationMode | null;
   cronExpression?: string | null;
   cronTimezone?: string | null;
   githubRepo: string | null;

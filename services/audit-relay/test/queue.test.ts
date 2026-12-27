@@ -802,13 +802,15 @@ describe('audit-relay direct hot path', () => {
     const productionMain = production.filter(consumer => !consumer.queue.endsWith('-dlq'));
     const productionDeadLetters = production.filter(consumer => consumer.queue.endsWith('-dlq'));
     const deadLetters = consumers.filter(consumer => consumer.queue.endsWith('-dlq'));
-    const productionByQueue = new Map(production.map(consumer => [consumer.queue, consumer]));
+    const productionDeadLettersByQueue = new Map(
+      productionDeadLetters.map(consumer => [consumer.queue, consumer])
+    );
 
     expect(productionMain.length).toBeGreaterThan(0);
     for (const consumer of productionMain) {
       expect(consumer.retry_delay, consumer.queue).toBe(ARCHIVE_RETRY_BASE_SECONDS);
       expect(consumer.dead_letter_queue, consumer.queue).toBeDefined();
-      const deadLetter = productionByQueue.get(consumer.dead_letter_queue!);
+      const deadLetter = productionDeadLettersByQueue.get(consumer.dead_letter_queue!);
       expect(deadLetter, `${consumer.queue} -> ${consumer.dead_letter_queue}`).toBeDefined();
     }
     expect(deadLetters.length).toBeGreaterThan(0);

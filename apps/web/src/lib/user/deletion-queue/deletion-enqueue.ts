@@ -56,7 +56,7 @@ export type EnqueueTarget = {
 };
 
 export type EnqueueResult =
-  | { status: 'enqueued'; requestId: string }
+  | { status: 'enqueued'; requestId: string; userId: string | null }
   | { status: 'already_active'; requestId: string }
   | { status: 'refused'; code: RefusalCode }
   | { status: 'invalid'; code: RefusalCode };
@@ -184,14 +184,14 @@ export async function enqueueUserDeletionTargets(params: {
 type EmailTargetEnqueueOutcome =
   | {
       result:
-        | { status: 'enqueued'; requestId: string }
+        | { status: 'enqueued'; requestId: string; userId: string | null }
         | { status: 'already_active'; requestId: string };
       matchesCanonicalTarget: true;
     }
   | { result: EnqueueResult; matchesCanonicalTarget: false };
 
-function enqueuedOutcome(requestId: string): EmailTargetEnqueueOutcome {
-  return { result: { status: 'enqueued', requestId }, matchesCanonicalTarget: true };
+function enqueuedOutcome(requestId: string, userId: string | null): EmailTargetEnqueueOutcome {
+  return { result: { status: 'enqueued', requestId, userId }, matchesCanonicalTarget: true };
 }
 
 function canonicalActiveOutcome(requestId: string): EmailTargetEnqueueOutcome {
@@ -307,7 +307,7 @@ async function enqueueEmailTarget(params: {
         details: { catalog_version: params.catalogVersion },
       });
 
-      return enqueuedOutcome(request.id);
+      return enqueuedOutcome(request.id, subject.userId);
     });
   } catch (error) {
     if (isUniqueActiveTargetError(error)) {
@@ -380,7 +380,7 @@ async function enqueueTicketOnlyTarget(params: {
         details: { catalog_version: params.catalogVersion },
       });
 
-      return { status: 'enqueued' as const, requestId: request.id };
+      return { status: 'enqueued' as const, requestId: request.id, userId: null };
     });
   } catch (error) {
     if (isUniqueActiveTargetError(error)) {

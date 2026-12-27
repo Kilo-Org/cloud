@@ -103,7 +103,9 @@ function getKiloClawApiErrorPayload(err: KiloClawApiError): { message?: string; 
     const message =
       'error' in parsed && typeof parsed.error === 'string' && parsed.error.length > 0
         ? parsed.error
-        : undefined;
+        : 'message' in parsed && typeof parsed.message === 'string' && parsed.message.length > 0
+          ? parsed.message
+          : undefined;
     return {
       message: code && UNSAFE_ERROR_CODES.has(code) ? undefined : message,
       code,
@@ -652,6 +654,14 @@ export const organizationKiloclawRouter = createTRPCRouter({
     } catch (error) {
       if (destroyedRow) {
         await restoreDestroyedInstance(destroyedRow.id);
+      }
+      if (error instanceof KiloClawApiError && error.statusCode === 404) {
+        const { message } = getKiloClawApiErrorPayload(error);
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: message ?? 'Instance not provisioned',
+          cause: error,
+        });
       }
       throw error;
     }

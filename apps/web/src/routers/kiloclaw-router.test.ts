@@ -213,6 +213,9 @@ let createCaller: (ctx: {
 const kiloclawClientMock = jest.requireMock<KiloClawClientMock>(
   '@/lib/kiloclaw/kiloclaw-internal-client'
 );
+const { KiloClawApiError: MockKiloClawApiError } = jest.requireMock<{
+  KiloClawApiError: new (statusCode: number, responseBody: string) => Error;
+}>('@/lib/kiloclaw/kiloclaw-internal-client');
 const userServerMock = jest.requireMock<typeof UserServerModule>(
   '@kilocode/web-shared/lib/user/server'
 );
@@ -1025,6 +1028,88 @@ describe('kiloclawRouter destroy', () => {
         destruction_deadline: null,
       })
     );
+  });
+
+  it('maps worker 404 on destroy to NOT_FOUND and restores the destroyed instance row', async () => {
+    const user = await insertTestUser({
+      google_user_email: `kiloclaw-destroy-not-found-${Math.random()}@example.com`,
+    });
+    const instanceId = crypto.randomUUID();
+    await db.insert(kiloclaw_instances).values({
+      id: instanceId,
+      user_id: user.id,
+      sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+    });
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
+      new MockKiloClawApiError(404, JSON.stringify({ error: 'Instance not provisioned' }))
+    );
+
+    const caller = createCaller({ user });
+    await expect(caller.destroy()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+
+    const [instance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId))
+      .limit(1);
+    expect(instance?.destroyed_at).toBeNull();
+  });
+
+  it('uses message from worker 404 body and falls back when the body is unparseable', async () => {
+    const user = await insertTestUser({
+      google_user_email: `kiloclaw-destroy-not-found-message-${Math.random()}@example.com`,
+    });
+    const instanceId = crypto.randomUUID();
+    await db.insert(kiloclaw_instances).values({
+      id: instanceId,
+      user_id: user.id,
+      sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+    });
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(
+      new MockKiloClawApiError(404, JSON.stringify({ message: 'Instance not provisioned' }))
+    );
+
+    const caller = createCaller({ user });
+    await expect(caller.destroy()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(new MockKiloClawApiError(404, ''));
+    await expect(caller.destroy()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Instance not provisioned',
+    });
+  });
+
+  it('rethrows non-404 worker errors as-is and restores the destroyed instance row', async () => {
+    const user = await insertTestUser({
+      google_user_email: `kiloclaw-destroy-500-${Math.random()}@example.com`,
+    });
+    const instanceId = crypto.randomUUID();
+    await db.insert(kiloclaw_instances).values({
+      id: instanceId,
+      user_id: user.id,
+      sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+    });
+    const failure = new MockKiloClawApiError(500, JSON.stringify({ error: 'Worker exploded' }));
+    kiloclawClientMock.__destroyMock.mockRejectedValueOnce(failure);
+
+    const caller = createCaller({ user });
+    await expect(caller.destroy()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'KiloClawApiError: 500',
+    });
+
+    const [instance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instanceId))
+      .limit(1);
+    expect(instance?.destroyed_at).toBeNull();
   });
 });
 

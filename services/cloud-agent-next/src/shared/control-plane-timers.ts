@@ -302,5 +302,7 @@ export function resolveControlPlaneTimers(
   const divisor = Number(raw);
   return divisor >= 1 ? buildControlPlaneTimers(divisor) : CONTROL_PLANE_TIMERS;
 }
+// Ordinary compute admission budget for a sandbox-v1 workspace.
+export const COMPUTE_ADMISSION_TIMEOUT_MS = 3_000;
 // Factory admission adds a bounded STS + UTS grant check to ordinary compute admission.
 export const FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS = 10_000;

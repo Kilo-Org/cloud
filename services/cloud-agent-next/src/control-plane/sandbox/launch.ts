@@ -51,6 +51,7 @@ import {
   type ControlPlaneRequestError,
 } from '../../shared/control-plane-protocol.js';
 import type { RuntimeHarness } from '../../shared/control-plane-runtime-contract.js';
+import { COMPUTE_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   commitReadTimeoutSubtypeEnabled,
@@ -103,11 +104,7 @@ import {
   type SnapshotStartOwners,
   type SnapshotStartSelection,
 } from './snapshot-start.js';
-import {
-  COMPUTE_ADMISSION_TIMEOUT_MS,
-  workspaceComputeAdmission,
-  type WorkspaceLeaseState,
-} from './workspace-lease.js';
+import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
 import { beginFactoryWorkspaceStop, type StopOwners } from './workspace-stop.js';
 import type { FreshBillingAdmission } from '../../v1/admission.js';
 import { V1Failure } from '../../v1/errors.js';

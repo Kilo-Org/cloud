@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type * as DiagnosticsModule from '../../sandbox-control/diagnostics.js';
 import type * as DownloadedStartupModule from '../../sandbox-control/downloaded-startup.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
-import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
+  CONTROL_PLANE_TIMERS,
+} from '../../shared/control-plane-timers.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
 import { createLaunchState, ensureCompute, runCreate } from './launch.js';
@@ -14,7 +17,6 @@ import { BILLING_PROJECTION_TIMEOUT_MS, createProviderRuntime } from './provider
 import { runDeliver } from './route-prepare.js';
 import { createSessionPeers } from './session-peers.js';
 import {
-  COMPUTE_ADMISSION_TIMEOUT_MS,
   computeAdmissionTimeoutMs,
   previewWorkspaceComputeAdmission,
   workspaceComputeAdmission,
@@ -307,7 +309,7 @@ describe('workspace compute admission deadlines', () => {
     );
   });
 
-  it('shares one deadline across the projection read and admission', async () => {
+  it('shares one caller deadline across the projection read and admission', async () => {
     const f = await sqliteFixture();
     seedWorkspace(f.db);
     const stalled = deferred<never>();
@@ -326,7 +328,7 @@ describe('workspace compute admission deadlines', () => {
       provider: {
         adapter: () => ({
           getBillingProjection: async () => {
-            await new Promise(resolve => realSetTimeout(resolve, CALLER_TIMEOUT_MS * 2));
+            await new Promise(resolve => setTimeout(resolve, CALLER_TIMEOUT_MS * 2));
             return {
               sandboxClassName: 'SandboxContainersStandard3' as const,
               blocked: false,
@@ -336,25 +338,199 @@ describe('workspace compute admission deadlines', () => {
         }),
       },
     };
-    const started = Date.now();
-
-    const result = await settleWithin(
-      workspaceComputeAdmission(
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      const callerDeadlineAt = started + CALLER_TIMEOUT_MS * 4;
+      const admission = workspaceComputeAdmission(
         admissionPlatform(),
         f.db,
         owners as never,
         ALLOCATION_ID,
-        Date.now() + CALLER_TIMEOUT_MS * 4
-      ),
-      1_000
-    );
+        callerDeadlineAt
+      );
+      let settled = false;
+      void admission.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
 
-    expect(result).toEqual({
-      ok: false,
-      reason: 'entitlement_check_unavailable',
-      retryable: true,
-    });
-    expect(Date.now() - started).toBeLessThan(600);
+      await vi.advanceTimersByTimeAsync(CALLER_TIMEOUT_MS * 2 - 1);
+      expect(owners.lease.admit).not.toHaveBeenCalled();
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(CALLER_TIMEOUT_MS * 2 - 1);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      expect(Date.now()).toBe(callerDeadlineAt - 1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(admission).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+      expect(settled).toBe(true);
+      expect(Date.now()).toBe(callerDeadlineAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('maps a stalled factory renewal projection to billing_generation_unavailable once', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
+    const stalled = deferred<never>();
+    const owners = {
+      lease: {
+        readBillingAdmission: vi.fn(() => ({
+          allocationId: ALLOCATION_ID,
+          admitted: true as const,
+          policy: 'charged' as const,
+          billingGeneration: 'generation-1',
+        })),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(
+          async (input: {
+            loadRecordedAdmission?: () => Promise<
+              { admitted: true; policy: 'charged'; billingGeneration: string } | 'unavailable'
+            >;
+          }) => {
+            await Promise.resolve();
+            const recorded = await input.loadRecordedAdmission?.();
+            return recorded === 'unavailable'
+              ? {
+                  ok: false as const,
+                  reason: 'billing_generation_unavailable',
+                  retryable: true as const,
+                }
+              : { ok: true as const };
+          }
+        ),
+      },
+      allocation: { read: vi.fn(async () => connectedState()) },
+      provider: { adapter: () => ({ getBillingProjection: () => stalled.promise }) },
+    };
+    vi.useFakeTimers();
+    try {
+      const admission = workspaceComputeAdmission(
+        admissionPlatform(),
+        f.db,
+        owners as never,
+        ALLOCATION_ID,
+        Date.now() + CALLER_TIMEOUT_MS
+      );
+      let settled = false;
+      void admission.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(CALLER_TIMEOUT_MS - 1);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      expect(diagnosticsLog).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(admission).resolves.toEqual({
+        ok: false,
+        reason: 'billing_generation_unavailable',
+        retryable: true,
+      });
+      expect(settled).toBe(true);
+      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
+      expect(diagnosticsLog).toHaveBeenCalledTimes(1);
+      expect(diagnosticsLog).toHaveBeenCalledWith(
+        'sandbox_v1_billing_generation_unavailable',
+        expect.objectContaining({ phase: 'renewal' }),
+        'warn'
+      );
+
+      stalled.reject(new Error('late projection failure'));
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(diagnosticsLog).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('abandons a factory billing read that starts after the admission deadline', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
+    const gate = deferred<void>();
+    const getBillingProjection = vi.fn(() => deferred<never>().promise);
+    const owners = {
+      lease: {
+        readBillingAdmission: vi.fn(() => ({
+          allocationId: ALLOCATION_ID,
+          admitted: true as const,
+          policy: 'charged' as const,
+          billingGeneration: 'generation-1',
+        })),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(
+          async (input: {
+            loadRecordedAdmission?: () => Promise<
+              { admitted: true; policy: 'charged'; billingGeneration: string } | 'unavailable'
+            >;
+          }) => {
+            await gate.promise;
+            const recorded = await input.loadRecordedAdmission?.();
+            return recorded === 'unavailable'
+              ? {
+                  ok: false as const,
+                  reason: 'billing_generation_unavailable',
+                  retryable: true as const,
+                }
+              : { ok: true as const };
+          }
+        ),
+      },
+      allocation: { read: vi.fn(async () => connectedState()) },
+      provider: { adapter: () => ({ getBillingProjection }) },
+    };
+    vi.useFakeTimers();
+    try {
+      const admission = workspaceComputeAdmission(
+        admissionPlatform(),
+        f.db,
+        owners as never,
+        ALLOCATION_ID,
+        Date.now() + CALLER_TIMEOUT_MS
+      );
+      await vi.advanceTimersByTimeAsync(CALLER_TIMEOUT_MS);
+      await expect(admission).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+      expect(diagnosticsLog).toHaveBeenCalledTimes(1);
+      expect(diagnosticsLog).toHaveBeenCalledWith(
+        'sandbox_v1_compute_refused',
+        expect.objectContaining({ reason: 'entitlement_check_unavailable' }),
+        'warn'
+      );
+
+      gate.resolve();
+      await flushMicrotasks();
+      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
+      expect(getBillingProjection).not.toHaveBeenCalled();
+      expect(diagnosticsLog).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('bounds previewWorkspaceComputeAdmission with the caller deadline', async () => {
@@ -390,7 +566,7 @@ describe('workspace compute admission deadlines', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  it('absorbs a late rejection from a timed-out admission promise', async () => {
+  it('absorbs a late rejection from an admission call skipped by an expired deadline', async () => {
     const f = await sqliteFixture();
     seedWorkspace(f.db);
     const stalled = deferred<never>();
@@ -415,7 +591,7 @@ describe('workspace compute admission deadlines', () => {
           f.db,
           owners as never,
           ALLOCATION_ID,
-          Date.now() + CALLER_TIMEOUT_MS
+          Date.now() - 1
         ),
         1_000
       );
@@ -424,6 +600,7 @@ describe('workspace compute admission deadlines', () => {
         reason: 'entitlement_check_unavailable',
         retryable: true,
       });
+      expect(owners.lease.admit).toHaveBeenCalledTimes(1);
       stalled.reject(new Error('late admission failure'));
       await new Promise(resolve => realSetTimeout(resolve, 25));
       expect(unhandled).toEqual([]);
@@ -727,9 +904,22 @@ describe('delivery admission bounds', () => {
         sessionId: SESSION_ID,
         messages: [],
       } as never);
+      let settled = false;
+      void delivery.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
       await flushMicrotasks();
-      await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS - 1);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       await expect(settleWithin(delivery, 1_000)).resolves.toBe('not_ready');
+      expect(settled).toBe(true);
     } finally {
       vi.useRealTimers();
     }

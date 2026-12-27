@@ -366,6 +366,7 @@ import {
 const WORKTREE_GIT_PREPARE_TIMEOUT_MS = 90_000;
 const WORKTREE_GIT_PREPARE_POLL_MS = 500;
 import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
   FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
   resolveControlPlaneTimers,
 } from '../../shared/control-plane-timers.js';
@@ -5291,6 +5292,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       })
       .parse(input);
     if (this.registration === null) return false;
+    // A timed-out RPC may still commit here and be retried by the Sandbox DO.
+    // Recording the notice once per attempt keeps the retry from reopening the
+    // completed step or duplicating its events, and an idempotent retry returns
+    // before touching the route attempt.
+    const alreadyRecorded = readPreparationSteps(this.eventQueries, parsed.attemptId).some(
+      step => step.key === 'workspace_reset'
+    );
+    if (alreadyRecorded) return true;
     // The prepare may already have accepted the turn, so any open turn owns it.
     const head = oldestOpenMessage(this.messages);
     if (head === undefined) return false;
@@ -8300,7 +8309,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? cloudWakeupInstruction(wakeup)
         : null;
     let result: ControlPlaneDeliverResult;
-    const deadlineAt = pass.deadlineAt + (factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : 0);
+    // Non-factory sandbox-v1 deliveries still run compute admission inside the
+    // Sandbox DO, so extend the RPC deadline by that admission budget as well.
+    const admissionTimeoutMs = factory
+      ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS
+      : this.metadata?.identity.createdOnPlatform === 'sandbox-v1'
+        ? COMPUTE_ADMISSION_TIMEOUT_MS
+        : 0;
+    const deadlineAt = pass.deadlineAt + admissionTimeoutMs;
     const payload: ControlPlaneDeliverPayload = {
       sessionId: this.sessionId,
       messages: queued.map(message => {
@@ -8397,6 +8413,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // a ready route would recurse with no exit. The Sandbox answered, so the
     // pass ends any open recovery window. The status check, the next `send`
     // or `onRoute` retries.
+    // A slow admission may have consumed the base RPC deadline before the
+    // Sandbox answered, so let the follow-up prepare use the extended deadline.
+    if (admissionTimeoutMs > 0 && Date.now() >= pass.deadlineAt) pass.deadlineAt = deadlineAt;
     const view = await this.prepareSandbox(pass);
     if (view === null) return;
     if (view.state === 'ready') {

@@ -3,7 +3,10 @@ import { withTimeout } from '@kilocode/worker-utils';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
-import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
+import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
+  FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
+} from '../../shared/control-plane-timers.js';
 import {
   workspaceBillingAdmissionSchema,
   type WorkspaceBillingAdmissionRecord,
@@ -20,7 +23,6 @@ import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './wor
 
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
-export const COMPUTE_ADMISSION_TIMEOUT_MS = 3_000;
 const COMPUTE_ADMISSION_RETRY_MS = 5_000;
 const COMPUTE_ADMISSION_RETRY_WINDOW_MS = 20_000;
 const WORKSPACE_PROVIDER_LEASE_KEY = 'workspace_provider_lease';
@@ -38,7 +40,8 @@ export type WorkspaceBillingAdmission = WorkspaceBillingAdmissionRecord;
 type BillingGenerationRead =
   | { kind: 'generation'; generation: string }
   | { kind: 'none' }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable' }
+  | { kind: 'abandoned' };
 
 /**
  * The v1 workspace lease: when compute admission is next checked, the provider lease last
@@ -247,11 +250,26 @@ async function readCurrentBillingGeneration(
   owners: {
     provider: { adapter(): ProviderAdapter };
   },
-  deadlineAt: number
+  deadlineAt: number,
+  abandoned?: Promise<void>
 ): Promise<BillingGenerationRead> {
   try {
     const call = owners.provider.adapter().getBillingProjection?.();
     if (call === undefined) return { kind: 'none' };
+    if (abandoned !== undefined) {
+      const outcome = await Promise.race([
+        absorbLateRejection(call).then(
+          projection => ({ kind: 'settled' as const, projection }),
+          () => ({ kind: 'unavailable' as const })
+        ),
+        abandoned.then(() => ({ kind: 'abandoned' as const })),
+      ]);
+      if (outcome.kind !== 'settled') return outcome;
+      const generation = outcome.projection?.admittedGeneration;
+      return generation === undefined || generation.length === 0
+        ? { kind: 'none' }
+        : { kind: 'generation', generation };
+    }
     const projection = await withAdmissionDeadline(
       call,
       deadlineAt,
@@ -282,15 +300,36 @@ async function evaluateWorkspaceComputeAdmission(
   const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
   const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
   let currentBillingGeneration: BillingGenerationRead | undefined;
+  let billingReadPending = false;
+  let admissionTimedOut = false;
+  const abandonBillingRead = Promise.withResolvers<void>();
   const loadRecordedAdmission = async () => {
     if (recordedAdmission === undefined) return undefined;
-    currentBillingGeneration = await readCurrentBillingGeneration(owners, deadlineAt);
-    if (currentBillingGeneration.kind === 'unavailable') {
-      logControlDiagnostic(
-        'sandbox_v1_billing_generation_unavailable',
-        { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
-        'warn'
+    if (admissionTimedOut) return 'unavailable' as const;
+    billingReadPending = true;
+    try {
+      // The factory path loads the recorded admission inside `owners.lease.admit`,
+      // which this call already bounds with the shared admission deadline. The
+      // abandonment promise lets that same timer release the read without a
+      // second timer racing it or logging after the refusal was returned.
+      currentBillingGeneration = await readCurrentBillingGeneration(
+        owners,
+        deadlineAt,
+        factoryWorkspace === undefined ? undefined : abandonBillingRead.promise
       );
+    } finally {
+      billingReadPending = false;
+    }
+    if (admissionTimedOut) return 'unavailable' as const;
+    if (currentBillingGeneration.kind === 'abandoned') return 'unavailable' as const;
+    if (currentBillingGeneration.kind === 'unavailable') {
+      if (factoryWorkspace === undefined) {
+        logControlDiagnostic(
+          'sandbox_v1_billing_generation_unavailable',
+          { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
+          'warn'
+        );
+      }
       return 'unavailable' as const;
     }
     if (
@@ -326,6 +365,20 @@ async function evaluateWorkspaceComputeAdmission(
     );
   } catch (error) {
     if (!(error instanceof AdmissionCallTimeoutError)) throw error;
+    admissionTimedOut = true;
+    // Release any in-flight or late-started billing read before returning.
+    abandonBillingRead.resolve();
+    if (billingReadPending) {
+      logControlDiagnostic(
+        'sandbox_v1_billing_generation_unavailable',
+        { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
+        'warn'
+      );
+      return {
+        result: { ok: false, reason: 'billing_generation_unavailable', retryable: true },
+        ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
+      };
+    }
     logControlDiagnostic(
       'sandbox_v1_compute_refused',
       { sandboxId: platform.sandboxId, reason: 'entitlement_check_unavailable' },
@@ -337,11 +390,19 @@ async function evaluateWorkspaceComputeAdmission(
     };
   }
   if (!result.ok) {
-    logControlDiagnostic(
-      'sandbox_v1_compute_refused',
-      { sandboxId: platform.sandboxId, reason: result.reason },
-      'warn'
-    );
+    if (factoryWorkspace !== undefined && result.reason === 'billing_generation_unavailable') {
+      logControlDiagnostic(
+        'sandbox_v1_billing_generation_unavailable',
+        { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
+        'warn'
+      );
+    } else {
+      logControlDiagnostic(
+        'sandbox_v1_compute_refused',
+        { sandboxId: platform.sandboxId, reason: result.reason },
+        'warn'
+      );
+    }
   }
   return {
     result,

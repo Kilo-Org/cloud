@@ -1305,8 +1305,8 @@ importers:
         specifier: 2.0.0
         version: 2.0.0
       '@vercel/functions':
-        specifier: 4.0.0
-        version: 4.0.0(@aws-sdk/credential-provider-web-identity@3.972.20)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))
+        specifier: 3.4.6
+        version: 3.4.6(@aws-sdk/credential-provider-web-identity@3.972.20)
       '@vercel/oidc':
         specifier: 'catalog:'
         version: 4.0.9
@@ -2422,8 +2422,8 @@ importers:
         specifier: 2.0.0
         version: 2.0.0
       '@vercel/functions':
-        specifier: 4.0.0
-        version: 4.0.0(@aws-sdk/credential-provider-web-identity@3.972.20)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))
+        specifier: 3.4.6
+        version: 3.4.6(@aws-sdk/credential-provider-web-identity@3.972.20)
       '@vercel/oidc':
         specifier: 'catalog:'
         version: 4.0.9
@@ -13347,16 +13347,9 @@ packages:
   '@vercel/cli-config@0.4.0':
     resolution: {integrity: sha512-7+DnWjfcHA/u2FjiPMknhlqZFmJZZq1qS5ziIxNH+3zNBo2U4NQjkJABKDGMZlLBlBLK94RXuA2dceC4SCFumA==}
 
-  '@vercel/cli-config@0.5.1':
-    resolution: {integrity: sha512-vysmbQNNeR01xcp9DMZlKJusTHAQ7H6nwTKgOgIy5u6Q8gmjkRa/cW16wYOCABnMCqtgv1p8no9bDFUphsr6hA==}
-
   '@vercel/cli-exec@1.0.1':
     resolution: {integrity: sha512-g9XerViJ/paZujufXYcu5XYI2vU2rtB4sgdpjUHde5RnOkdmpu0ngH46LCFGHoPXO/C+qDPSczIHIRN+8Q2YKQ==}
     engines: {node: '>= 18'}
-
-  '@vercel/cli-exec@2.0.0':
-    resolution: {integrity: sha512-qB5O22IFMCOV5AC783P0SSIzn6+MNM8WJYkxDZP8TkAtn/sH03aJovyhRHMPk578kD8A/3RTJmCG4iSyB3JrPg==}
-    engines: {node: '>= 22'}
 
   '@vercel/detect-agent@1.2.3':
     resolution: {integrity: sha512-VYNCgUc0nOmC4WJmWw9GkrKdfr8Zl4/rxhC5SvgacBgxiW9W/9NRttUoHHXV8xdII3MaRgkZZVX8Ikzc/Jmjag==}
@@ -13382,16 +13375,13 @@ packages:
     resolution: {integrity: sha512-8erw9uPe0dFg45THkNxmjtvMX143SkZebmjgSVbcM3XCkXu3RIiBaJMcMNG8aaS+rnTuw8+d4De9HVT0M/r3wg==}
     engines: {node: '>= 18'}
 
-  '@vercel/functions@4.0.0':
-    resolution: {integrity: sha512-83eeOMVx2yL9fPUzQljXuqYsU+tOwbfbyhFk1CsYL2Uq7L/oDgUz9IuHsrQtOoin+rkxdF4kSwkZaISPR8BQkg==}
-    engines: {node: '>= 22'}
+  '@vercel/functions@3.4.6':
+    resolution: {integrity: sha512-ljfB7SceggUOFjagEmw3PBLSAGQK1NmBln4FV/Cg9cewfbdfJZS88LgC7LRfZ9GgG1kWimkwS/8SLHVtx6lhLA==}
+    engines: {node: '>= 20'}
     peerDependencies:
       '@aws-sdk/credential-provider-web-identity': '*'
-      ws: 8.23.2
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-web-identity':
-        optional: true
-      ws:
         optional: true
 
   '@vercel/gatsby-plugin-vercel-analytics@1.0.11':
@@ -13433,6 +13423,10 @@ packages:
     resolution: {integrity: sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug==}
     engines: {node: '>= 20'}
 
+  '@vercel/oidc@3.3.1':
+    resolution: {integrity: sha512-ULe6UN+13OyNV+TsshKv/oloDlVGPwRO8HxzMnBV9DMp/RerklieVmbr1vkaGZzoyH0ImhsBe4DDjB7Cxs+0RA==}
+    engines: {node: '>= 20'}
+
   '@vercel/oidc@3.8.10':
     resolution: {integrity: sha512-sPw1kIfQEA6/2dB+zlAJHnhhNBRJ8t/t4HfFvKO+g0EPBA7NbCKyGovuhgAV6Mnl865ka7HqCEguIy596czdAw==}
     engines: {node: '>= 20'}
@@ -13440,10 +13434,6 @@ packages:
   '@vercel/oidc@4.0.9':
     resolution: {integrity: sha512-LBNEPlKHv3ZAhOX2Dcj1hrxdmqYrdzxukGltouKbyjU8IeJvAFSuOHn5X0ZWg0qG2huANcgrHAb03giWeUyubQ==}
     engines: {node: '>= 20'}
-
-  '@vercel/oidc@6.0.0':
-    resolution: {integrity: sha512-xO3ya5a7JiX5YxKbt36U1l5tEEvAEqTLjz6xwpugo17EBEU3lStln3BUG1+RYVIbGWgpS96nGLM+XGdAfcnDLw==}
-    engines: {node: '>= 22'}
 
   '@vercel/otel@2.1.2':
     resolution: {integrity: sha512-PbGyq1lLwWbnftylNcQ6KFxc7DLc8LJdnaU3snM43bgXiWkWsHrgaU/LdUD8sHaSgG8UKuydX/aymNt3J+hzuA==}
@@ -31837,16 +31827,7 @@ snapshots:
       xdg-app-paths: 5.1.0
       zod: 4.6.7
 
-  '@vercel/cli-config@0.5.1':
-    dependencies:
-      xdg-app-paths: 5.1.0
-      zod: 4.6.7
-
   '@vercel/cli-exec@1.0.1':
-    dependencies:
-      execa: 5.1.1
-
-  '@vercel/cli-exec@2.0.0':
     dependencies:
       execa: 5.1.1
 
@@ -31915,12 +31896,11 @@ snapshots:
       - encoding
       - supports-color
 
-  '@vercel/functions@4.0.0(@aws-sdk/credential-provider-web-identity@3.972.20)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))':
+  '@vercel/functions@3.4.6(@aws-sdk/credential-provider-web-identity@3.972.20)':
     dependencies:
-      '@vercel/oidc': 6.0.0
+      '@vercel/oidc': 3.3.1
     optionalDependencies:
       '@aws-sdk/credential-provider-web-identity': 3.972.20
-      ws: 8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6)
 
   '@vercel/gatsby-plugin-vercel-analytics@1.0.11':
     dependencies:
@@ -32040,6 +32020,8 @@ snapshots:
 
   '@vercel/oidc@3.2.0': {}
 
+  '@vercel/oidc@3.3.1': {}
+
   '@vercel/oidc@3.8.10':
     dependencies:
       '@vercel/cli-config': 0.3.1
@@ -32051,11 +32033,6 @@ snapshots:
       '@vercel/cli-config': 0.4.0
       '@vercel/cli-exec': 1.0.1
       jose: 5.10.0
-
-  '@vercel/oidc@6.0.0':
-    dependencies:
-      '@vercel/cli-config': 0.5.1
-      '@vercel/cli-exec': 2.0.0
 
   '@vercel/otel@2.1.2(@opentelemetry/api-logs@0.219.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.8.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.219.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.6.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.2.0(@opentelemetry/api@1.9.1))':
     dependencies:

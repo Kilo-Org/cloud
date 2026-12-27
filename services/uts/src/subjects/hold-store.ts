@@ -21,6 +21,7 @@ import {
   webAuthorityReadiness,
 } from '../db/schema';
 import { lockSubject } from './authority-locks';
+import { containCredentialRecovery } from './credential-authority';
 import { authorityEffectDigest, maskHeldAccount, restoreHeldAccount } from './held-effects';
 import { freshReadiness, freshReadinessPredicate } from './readiness-store';
 import type { AuthorityHoldInput } from './store';
@@ -39,7 +40,8 @@ function holdAudit(
   state: string,
   subject: string,
   intentId: string,
-  lastVersion: string
+  lastVersion: string,
+  recoveryRequired = false
 ) {
   return writeAuditEvent(tx, {
     environment,
@@ -49,7 +51,11 @@ function holdAudit(
     accountId: subject,
     outcome: 'success',
     actor: { kind: 'workload', id: 'web' },
-    attributes: { intentId, sourceVersion: Number(lastVersion) },
+    attributes: {
+      intentId,
+      sourceVersion: Number(lastVersion),
+      ...(recoveryRequired ? { recoveryRequired: true } : {}),
+    },
   });
 }
 
@@ -236,6 +242,7 @@ export async function authorityHold(
         .where(target);
       if (!held) return refuse('intent_unknown');
       let outcome = held.state;
+      let recoveryRequired = false;
       if (held.state !== 'prepared') {
         if ((held.state === 'committed') !== (action === 'commit'))
           return refuse('already_resolved');
@@ -255,11 +262,18 @@ export async function authorityHold(
               AND NOT EXISTS (SELECT 1 FROM ${signInMethods} WHERE account_id = ${subject}
                 UNION ALL SELECT 1 FROM ${passkeyCredentials} WHERE account_id = ${subject}) AS required
             `);
-            if (recovery.required) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
+            recoveryRequired = recovery.required;
+            if (recoveryRequired) {
+              await containCredentialRecovery(tx, subject, 'credential_change', environment);
+              // Keep the mask consistent with the now-blocked quarantined account so the hold
+              // resolves cleanly, while clearing its mask restores the quarantine rather than the
+              // pre-hold active status.
+              await maskHeldAccount(tx, subject, intentId);
+            }
           }
         } else if (held.count !== 0) return refuse('effects_started');
         outcome = action === 'commit' ? 'committed' : 'aborted';
-        await restoreHeldAccount(tx, subject, intentId);
+        if (!recoveryRequired) await restoreHeldAccount(tx, subject, intentId);
         await tx
           .update(h)
           .set({
@@ -273,7 +287,16 @@ export async function authorityHold(
           .update(e)
           .set({ settledResult: sql`${e.settledResult} - 'feed_entries'` })
           .where(and(eq(e.intentId, intentId), sql`${e.settledResult} IS NOT NULL`));
-        await holdAudit(tx, environment, outcome, subject, intentId, held.lastVersion);
+        await holdAudit(
+          tx,
+          environment,
+          outcome,
+          subject,
+          intentId,
+          held.lastVersion,
+          recoveryRequired
+        );
+        if (recoveryRequired) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
       }
       return AuthorityHoldStateSchema.parse({
         outcome,

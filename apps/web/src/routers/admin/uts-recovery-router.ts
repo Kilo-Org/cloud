@@ -78,9 +78,11 @@ function refusalError(error: string, httpStatus: number): TRPCError {
  * repeatable-read snapshot: an account the Web blocks or is deleting, a mirror that is deleted or
  * holding an unconfirmed mailbox move, and an in-flight credential removal each make the clear
  * wrong — the removal, and an in-flight `email` write, would recreate
- * `credential_recovery_required` right after the cleanup. A hold-enrolled mirror is allowed only
- * while its committed recovery-required intent is what the clear repairs. Reading the version in
- * the same snapshot guarantees `p_source_version` names the exact state that passed the checks.
+ * `credential_recovery_required` right after the cleanup. A hold-enrolled mirror is allowed when
+ * it has no intent row (a lost commit response or a held effect that quarantined and committed
+ * cleanly) or while its committed recovery-required intent is what the clear repairs. Reading the
+ * version in the same snapshot guarantees `p_source_version` names the exact state that passed
+ * the checks.
  */
 async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string): Promise<number> {
   const [user] = await tx
@@ -130,7 +132,7 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
     holdIntent?.phase === 'committed' && holdIntent.recoveryRequired === true;
   if (
     authority !== undefined &&
-    ((authority.holdRequired && !committedRecoveryIntent) ||
+    ((authority.holdRequired && holdIntent !== undefined && !committedRecoveryIntent) ||
       authority.deleted ||
       authority.mailboxUnconfirmed)
   ) {

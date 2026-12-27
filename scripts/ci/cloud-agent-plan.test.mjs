@@ -191,6 +191,11 @@ test('merge group selection is unchanged for a dependency-only change', () => {
       expected: [...CLOUD_AGENT_FULL_PARTS],
     },
     {
+      changedFiles: ['scripts/ci/cloud-agent-plan.mjs'],
+      affected: {},
+      expected: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
       changedFiles: ['services/git-token-service/src/index.ts'],
       affected: dependencyFull,
       expected: [...CLOUD_AGENT_FULL_PARTS],
@@ -238,6 +243,11 @@ test('main push selection is unchanged', () => {
   const cases = [
     {
       changedFiles: ['.github/workflows/ci.yml'],
+      affected: {},
+      expected: [...CLOUD_AGENT_FULL_PARTS],
+    },
+    {
+      changedFiles: ['scripts/ci/cloud-agent-plan.mjs'],
       affected: {},
       expected: [...CLOUD_AGENT_FULL_PARTS],
     },

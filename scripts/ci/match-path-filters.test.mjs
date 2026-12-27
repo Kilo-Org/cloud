@@ -732,7 +732,11 @@ test('cloud_agent_own follows the service prefix while cloud_agent_next keeps wo
       eventName: 'pull_request',
     });
     assert.equal(own.cloud_agent_own, 'true', file);
-    if (file === 'services/cloud-agent-next/src/index.ts' || file === '.github/workflows/ci.yml') {
+    if (
+      file === 'services/cloud-agent-next/src/index.ts' ||
+      file === '.github/workflows/ci.yml' ||
+      file === 'scripts/ci/cloud-agent-plan.mjs'
+    ) {
       assert.equal(own.cloud_agent_next, 'true', file);
     }
   }

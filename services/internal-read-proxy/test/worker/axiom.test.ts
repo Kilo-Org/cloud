@@ -340,8 +340,8 @@ describe('Axiom APL query route', () => {
       type CommentInput = { openers: number; tail: number };
       const craftedApl = (input: CommentInput) =>
         `['vercel'] /*${' /*'.repeat(input.openers)}${'x'.repeat(input.tail)}`;
-      const smallInput = craftedApl({ openers: 2, tail: 4_500_000 });
-      const largeInput = craftedApl({ openers: 16, tail: 36_000_000 });
+      const smallInput = craftedApl({ openers: 32, tail: 4_500_000 });
+      const largeInput = craftedApl({ openers: 256, tail: 36_000_000 });
       const measureOnce = async (input: string) => {
         const started = performance.now();
         const guarded = guardApl(input, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);

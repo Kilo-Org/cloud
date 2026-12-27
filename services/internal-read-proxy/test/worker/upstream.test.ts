@@ -736,7 +736,7 @@ describe('redactSensitive', () => {
     async () => {
       type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
       const makeInputs = (scale: number): RedactionInputs => ({
-        bareKey: `${'a-'.repeat(1_500 * scale)}: ${'x '.repeat(500_000 * scale)} token: y`,
+        bareKey: `${'a-'.repeat(2_000 * scale)}: ${'x '.repeat(500_000 * scale)} token: y`,
         quotedEmail: `"${'\\\\"'.repeat(10_000 * scale)}"@example.com `,
         email: `"${'x\\"'.repeat(10_000 * scale)}"@example.com`,
       });

@@ -209,7 +209,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
         return { elapsed: performance.now() - started, preview };
       };
       const makeSql = (scale: number) =>
-        `SELECT ${'\u3000'.repeat(50 * scale)}${'x,'.repeat(15_000 * scale)} FROM items`;
+        `SELECT ${'\u3000'.repeat(1_500 * scale)}${'x,'.repeat(7_000 * scale)} FROM items`;
       const small = makeSql(1);
       const large = makeSql(8);
       measureOnce(small);

@@ -775,8 +775,8 @@ describe('Sentry internal read proxy', () => {
       await scheduler.wait(1);
       return performance.now() - started;
     };
-    const small = { pairs: 50, tail: 4_000_000 };
-    const large = { pairs: 400, tail: 32_000_000 };
+    const small = { pairs: 250, tail: 4_000_000 };
+    const large = { pairs: 2_000, tail: 32_000_000 };
     await measureOnce(small);
     await measureOnce(large);
     let baseline = Number.POSITIVE_INFINITY;

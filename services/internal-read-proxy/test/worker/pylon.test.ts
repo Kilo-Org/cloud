@@ -499,7 +499,7 @@ describe('Pylon HTML-to-text projection', () => {
     const makeInputs = (scale: number): TagEntityInputs => ({
       html: [
         '<'.repeat(31_250 * scale),
-        '<script'.repeat(200 * scale),
+        '<script'.repeat(320 * scale),
         '&#'.repeat(15_625 * scale),
         '<style>x</style>'.repeat(5_000 * scale),
         `${'\u0130'.repeat(1_500 * scale)}${'<script>x</script>'.repeat(3_125 * scale)}`,

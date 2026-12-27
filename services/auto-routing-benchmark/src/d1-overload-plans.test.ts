@@ -20,6 +20,8 @@ import {
   failUnavailablePaidRequestStatements,
   failUnreconciledServingPairStatements,
   platformCoverageStatements,
+  readActiveRequestLiveness,
+  readActiveRequestLivenessBatch,
   readLiveRequestPairStatement,
   readPaidBenchmarkProgress,
   readPaidBenchmarkRequest,
@@ -2565,6 +2567,89 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     );
     expect(detail).not.toMatch(/\bSCAN (?:req|paid_benchmark_requests)\b/);
     expectCaseRunKeySeek(detail, 'case_run');
+  });
+
+  it('bounds in-flight active liveness to covering seeks without a usable fallback scan', async () => {
+    insertRequest('request-live', { status: 'active', planCases: 6 });
+    for (let index = 0; index < 6; index += 1) {
+      insertRequestCase('request-live', {
+        model: 'vendor/alpha',
+        caseId: `case-${index}`,
+        status: 'queued',
+      });
+      insertCaseRun({ model: 'vendor/alpha', caseId: `case-${index}`, status: 'running' });
+    }
+
+    const captured: string[] = [];
+    expect(await readActiveRequestLiveness(capturingD1(captured), 'request-live')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+    // The normal in-flight path answers from covering status seeks and one canonical live
+    // row; the canonical-usable fallback must not be prepared while a live row remains.
+    expect(captured).toHaveLength(1);
+    const sql = captured[0] as string;
+    expect(sql).not.toContain('result_usable');
+    const detail = plan(sql);
+    expect(detail).toMatch(
+      /SEARCH rc USING COVERING INDEX IX_paid_benchmark_request_cases_status \(request_id=\? AND status=\?\)/
+    );
+    expect(detail).not.toMatch(
+      /\bSCAN (?:rc|paid_benchmark_request_cases|run|benchmark_case_runs)\b/
+    );
+    expectCaseRunKeySeek(detail, 'run');
+
+    const batchCaptured: string[] = [];
+    const batch = await readActiveRequestLivenessBatch(capturingD1(batchCaptured), [
+      'request-live',
+      'request-missing',
+    ]);
+    expect(batch.get('request-live')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+    expect(batch.get('request-missing')).toEqual({
+      live: false,
+      usable: false,
+      backfillQueued: false,
+    });
+    expect(batchCaptured).toHaveLength(1);
+    expect(batchCaptured[0]).not.toContain('result_usable');
+  });
+
+  it('runs the canonical usable fallback only once no canonical live row remains', async () => {
+    insertRequest('request-finishing', { status: 'active', planCases: 1 });
+    insertRequestCase('request-finishing', {
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'queued',
+    });
+    insertCaseRun({
+      model: 'vendor/alpha',
+      caseId: 'case-a',
+      status: 'settled',
+      resultUsable: 1,
+    });
+
+    const captured: string[] = [];
+    expect(await readActiveRequestLiveness(capturingD1(captured), 'request-finishing')).toEqual({
+      live: false,
+      usable: true,
+      backfillQueued: false,
+    });
+    expect(captured).toHaveLength(2);
+    const fallbackSql = captured[1] as string;
+    expect(fallbackSql).toContain('result_usable = 1');
+    const detail = plan(fallbackSql);
+    expect(detail).toMatch(
+      /SEARCH rc USING INDEX IX_paid_benchmark_request_cases_status \(request_id=\? AND status=\?\)/
+    );
+    expect(detail).not.toMatch(
+      /\bSCAN (?:rc|paid_benchmark_request_cases|run|benchmark_case_runs)\b/
+    );
+    expectCaseRunKeySeek(detail, 'run');
   });
 
   it('derives owed paid pairs from canonical runs despite stale mirrored rows', async () => {

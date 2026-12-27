@@ -3555,68 +3555,102 @@ export type ActiveRequestLiveness = {
 };
 
 /**
- * Canonical live/usable predicates for an active request's display rows, evaluated against
- * the joined `benchmark_case_runs` row via {@link liveRequestCaseRunJoinSql}. A recorded
- * `done`/`reused` row is usable on its own; a recorded `queued`/`running` row is live only
- * while its canonical run is missing, queued or running; and a recorded `queued`/`running`/
- * `failed` row is usable when its canonical run settled or failed with a usable result.
- * Recorded `paused` rows are neither live nor usable, matching the live display status.
+ * Canonical live condition for a `queued`/`running` display row joined to its canonical
+ * `benchmark_case_runs` row. With the recorded status still live, the canonical status is
+ * live exactly while the run is missing, queued or running; a settled, failed, paused or
+ * cancelled run moved the row off the live state in the canonical writers.
  */
-function activeRequestCaseLivenessPredicatesSql(
-  requestCaseAlias: string,
-  runAlias: string
-): { live: string; usable: string } {
+function activeRequestCaseCanonicalLiveSql(requestCaseAlias: string, runAlias: string): string {
   const rc = requestCaseAlias;
-  const canonicalStatus = canonicalRequestCaseStatusSql(rc, runAlias);
-  return {
-    live: `${rc}.status IN ('queued', 'running')
-      AND (${canonicalStatus}) IN ('queued', 'running')`,
-    usable: `(${rc}.status IN ('done', 'reused')
-      OR (${rc}.status IN ('queued', 'running', 'failed') AND (${canonicalStatus}) = 'done'))`,
-  };
+  const run = runAlias;
+  return `${rc}.status IN ('queued', 'running')
+    AND (${run}.status IS NULL OR ${run}.status IN ('queued', 'running'))`;
 }
 
 /**
- * O(1) canonical status existence probes for an active request: whether any display row is
- * still live, and whether any usable display row exists. Each probe seeks
- * `IX_paid_benchmark_request_cases_status` by request id and joins the canonical
- * `benchmark_case_runs` row, so a stale mirrored status never decides liveness without a
- * migration backfill row to repair it.
+ * Canonical usable condition for a `queued`/`running`/`failed` display row joined to its
+ * canonical `benchmark_case_runs` row: a recorded `failed` row is promoted only by a usable
+ * terminal run, and a live display row whose run became terminal usable maps to `done`.
+ * Recorded `done`/`reused` rows are covered by the no-join covering probe, and recorded
+ * `paused` rows are never usable.
+ */
+function activeRequestCaseCanonicalUsableSql(requestCaseAlias: string, runAlias: string): string {
+  const rc = requestCaseAlias;
+  const run = runAlias;
+  return `${rc}.status IN ('queued', 'running', 'failed')
+    AND ${run}.status IN ('settled', 'failed') AND ${run}.result_usable = 1`;
+}
+
+/**
+ * Bounded canonical status probes for an active request: whether any display row is still
+ * live, and whether any usable display row exists. The recorded `done`/`reused`, display
+ * live/failed and backfill probes are no-join covering seeks on
+ * `IX_paid_benchmark_request_cases_status` / the backfill primary key, and the canonical live
+ * probe stops at the first queued/running row (one index seek plus one canonical key seek).
+ *
+ * The canonical usable fallback is evaluated separately and only for requests with no
+ * canonical live row remaining, so a wide request in its normal in-flight state never walks
+ * its staged rows to prove the absence of a usable row on every reconcile tick. Once the
+ * last live row settles, one fallback probe decides a stale mirrored done and the request
+ * leaves the active set.
  */
 export async function readActiveRequestLiveness(
   db: D1Database,
   requestId: string
 ): Promise<ActiveRequestLiveness> {
   const join = `LEFT JOIN benchmark_case_runs AS run ON ${liveRequestCaseRunJoinSql('rc', 'run')}`;
-  const predicates = activeRequestCaseLivenessPredicatesSql('rc', 'run');
   const row = await db
     .prepare(
       `SELECT
         EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
-          ${join}
-          WHERE rc.request_id = ?1 AND ${predicates.live}) AS live,
+          WHERE rc.request_id = ?1 AND rc.status IN ('done', 'reused')) AS recorded_usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          WHERE rc.request_id = ?1 AND rc.status IN ('queued', 'running')) AS display_live,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          WHERE rc.request_id = ?1 AND rc.status = 'failed') AS display_failed,
         EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
           ${join}
-          WHERE rc.request_id = ?1 AND ${predicates.usable}) AS usable,
+          WHERE rc.request_id = ?1 AND ${activeRequestCaseCanonicalLiveSql('rc', 'run')}) AS live,
         EXISTS (SELECT 1 FROM paid_benchmark_display_backfill
           WHERE request_id = ?1) AS backfill_queued`
     )
     .bind(requestId)
     .first<{
+      recorded_usable: number | null;
+      display_live: number | null;
+      display_failed: number | null;
       live: number | null;
-      usable: number | null;
       backfill_queued: number | null;
     }>();
-  return {
-    live: Number(row?.live ?? 0) > 0,
-    usable: Number(row?.usable ?? 0) > 0,
-    backfillQueued: Number(row?.backfill_queued ?? 0) > 0,
-  };
+  const live = Number(row?.live ?? 0) > 0;
+  const backfillQueued = Number(row?.backfill_queued ?? 0) > 0;
+  let usable = Number(row?.recorded_usable ?? 0) > 0;
+  // A failed or stale queued/running mirror can still hide a usable canonical result. Only
+  // probe that fallback once no canonical live row remains: while live, settlement ignores
+  // `usable`, and walking the staged rows every tick is the D1 overload this avoids.
+  if (
+    !live &&
+    !usable &&
+    (Number(row?.display_live ?? 0) > 0 || Number(row?.display_failed ?? 0) > 0)
+  ) {
+    const derived = await db
+      .prepare(
+        `SELECT EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          ${join}
+          WHERE rc.request_id = ?1 AND ${activeRequestCaseCanonicalUsableSql('rc', 'run')}) AS usable`
+      )
+      .bind(requestId)
+      .first<{ usable: number | null }>();
+    usable = Number(derived?.usable ?? 0) > 0;
+  }
+  return { live, usable, backfillQueued };
 }
 
 /**
- * Batched {@link readActiveRequestLiveness}: one query returns each request's O(1) status
- * existence probes, keyed by request id. Requests with no rows default to all-false.
+ * Batched {@link readActiveRequestLiveness}: one bounded query returns each request's
+ * covering probes and canonical live existence check, keyed by request id, and the canonical
+ * usable fallback runs only for finishing requests with no live row left. Requests with no
+ * rows default to all-false.
  */
 export async function readActiveRequestLivenessBatch(
   db: D1Database,
@@ -3626,17 +3660,20 @@ export async function readActiveRequestLivenessBatch(
   const ids = [...new Set(requestIds)];
   if (ids.length === 0) return liveness;
   const join = `LEFT JOIN benchmark_case_runs AS run ON ${liveRequestCaseRunJoinSql('rc', 'run')}`;
-  const predicates = activeRequestCaseLivenessPredicatesSql('rc', 'run');
   const rows = await db
     .prepare(
       `SELECT
         ids.value AS request_id,
         EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
-          ${join}
-          WHERE rc.request_id = ids.value AND ${predicates.live}) AS live,
+          WHERE rc.request_id = ids.value AND rc.status IN ('done', 'reused')) AS recorded_usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          WHERE rc.request_id = ids.value AND rc.status IN ('queued', 'running')) AS display_live,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          WHERE rc.request_id = ids.value AND rc.status = 'failed') AS display_failed,
         EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
           ${join}
-          WHERE rc.request_id = ids.value AND ${predicates.usable}) AS usable,
+          WHERE rc.request_id = ids.value
+            AND ${activeRequestCaseCanonicalLiveSql('rc', 'run')}) AS live,
         EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
           WHERE backfill.request_id = ids.value) AS backfill_queued
       FROM json_each(?) AS ids`
@@ -3644,18 +3681,47 @@ export async function readActiveRequestLivenessBatch(
     .bind(JSON.stringify(ids))
     .all<{
       request_id: string;
+      recorded_usable: number | null;
+      display_live: number | null;
+      display_failed: number | null;
       live: number | null;
-      usable: number | null;
       backfill_queued: number | null;
     }>();
-  for (const row of rows.results)
+  const usableFallbackIds: string[] = [];
+  for (const row of rows.results) {
+    const live = Number(row.live ?? 0) > 0;
+    const recordedUsable = Number(row.recorded_usable ?? 0) > 0;
     liveness.set(row.request_id, {
-      live: Number(row.live ?? 0) > 0,
-      usable: Number(row.usable ?? 0) > 0,
+      live,
+      usable: recordedUsable,
       backfillQueued: Number(row.backfill_queued ?? 0) > 0,
     });
+    if (
+      !live &&
+      !recordedUsable &&
+      (Number(row.display_live ?? 0) > 0 || Number(row.display_failed ?? 0) > 0)
+    )
+      usableFallbackIds.push(row.request_id);
+  }
   for (const id of ids)
     if (!liveness.has(id)) liveness.set(id, { live: false, usable: false, backfillQueued: false });
+  if (usableFallbackIds.length === 0) return liveness;
+  const fallback = await db
+    .prepare(
+      `SELECT
+        ids.value AS request_id,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          ${join}
+          WHERE rc.request_id = ids.value
+            AND ${activeRequestCaseCanonicalUsableSql('rc', 'run')}) AS usable
+      FROM json_each(?) AS ids`
+    )
+    .bind(JSON.stringify(usableFallbackIds))
+    .all<{ request_id: string; usable: number | null }>();
+  for (const row of fallback.results) {
+    const current = liveness.get(row.request_id);
+    if (current && Number(row.usable ?? 0) > 0) current.usable = true;
+  }
   return liveness;
 }
 

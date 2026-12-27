@@ -3,7 +3,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   PatLookupRequestSchema,
-  SANDBOX_V1_SCOPES,
+  SANDBOX_V1_SCOPE_VALUES,
   UTS_SANDBOX_WORKLOAD,
   type UtsBotKeyLookupResult,
   type UtsEnvironment,
@@ -32,7 +32,7 @@ export const INFERENCE_TARGET = {
  */
 export const SANDBOX_V1_PAT_TARGET = {
   audience: UTS_SANDBOX_WORKLOAD,
-  scopes: [SANDBOX_V1_SCOPES.read, SANDBOX_V1_SCOPES.use, SANDBOX_V1_SCOPES.config],
+  scopes: SANDBOX_V1_SCOPE_VALUES,
 } as const;
 
 const MAX_BODY_BYTES = 128;

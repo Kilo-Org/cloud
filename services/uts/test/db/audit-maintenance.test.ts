@@ -159,14 +159,25 @@ beforeAll(async () => {
   );
   await owner.query(`VACUUM (ANALYZE) uts.${OLD_PARTITION}`);
   const app = await db.connect('uts_app_a');
-  await inBatches(NEW_ROWS, (from, to) =>
-    app.query(
-      `INSERT INTO uts.audit_events (event_id, event_type, event)
-       SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
-       FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
-      [event.type, event, from, to]
-    )
-  );
+  // `created_at` defaults to transaction-time `now()`, so one transaction keeps all new rows on
+  // one day even when 00:00 UTC passes during the inserts. Relay and watermark tests only need
+  // `(txid, id)` order, not several transaction ids.
+  await app.query('BEGIN');
+  let committed = false;
+  try {
+    await inBatches(NEW_ROWS, (from, to) =>
+      app.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, event)
+         SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
+         FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
+        [event.type, event, from, to]
+      )
+    );
+    await app.query('COMMIT');
+    committed = true;
+  } finally {
+    if (!committed) await app.query('ROLLBACK').catch(() => undefined);
+  }
   const seeded = await owner.query<{ partition: string; rows: number }>(
     `SELECT partition.relname AS partition, count(*)::int AS rows
      FROM uts.audit_events AS event

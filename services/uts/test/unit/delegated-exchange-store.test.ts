@@ -445,6 +445,7 @@ describe('delegated exchange contract bindings', () => {
       await expect(
         storeModule.exchangeDelegated(oldActor.db, mcpInput, authority)
       ).resolves.toEqual({ outcome: 'invalid_grant' });
+      expect(oldActor.queries.some(isMcpGateFamilySelect)).toBe(false);
 
       const canonicalActor = database(query => {
         if (isMcpGateFamilySelect(query)) return mcpGateRows();

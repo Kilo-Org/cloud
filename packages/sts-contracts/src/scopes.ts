@@ -1,4 +1,4 @@
-import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
+import { AudienceSchema, LOCAL_STS_ISSUER, ScopeSchema, scopeAudience } from './token';
 import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
@@ -607,6 +607,18 @@ export const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io'
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
 export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
+export const O11Y_PRODUCTION_ORIGIN = 'https://o11y.kiloapps.io';
+export const O11Y_LOCAL_PORT = 8829;
+
+/**
+ * The o11y Worker's local origin, sharing the loopback host of the local STS issuer and naming
+ * the o11y dev port. `portOffset` follows the launcher's offset worktree ports.
+ */
+export function o11yLocalOrigin(portOffset = 0): string {
+  const origin = new URL(LOCAL_STS_ISSUER);
+  origin.port = String(O11Y_LOCAL_PORT + portOffset);
+  return origin.origin;
+}
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes. The Cloud Agent

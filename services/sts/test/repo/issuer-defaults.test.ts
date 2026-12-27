@@ -5,8 +5,10 @@ import {
   LOCAL_STS_ISSUER,
   MANAGER_PRODUCTION_BASE_URL,
   MANAGER_PRODUCTION_PROJECT_ID,
+  O11Y_PRODUCTION_ORIGIN,
   STS_ISSUERS,
   USAGE_INGEST_PRODUCTION_ORIGIN,
+  o11yLocalOrigin,
 } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -201,6 +203,24 @@ describe('checked-in issuer and development-port defaults', () => {
     const url = vercel.vars.USAGE_INGEST_URL?.production;
     expect(url).toBe(usageIngestPublishUrl(USAGE_INGEST_PRODUCTION_ORIGIN));
     expect(new URL(url).origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+  });
+
+  it('pins the o11y production origin in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    for (const name of ['O11Y_SERVICE_URL_AI_GATEWAY', 'O11Y_SERVICE_URL_APP']) {
+      const url = vercel.vars[name]?.production;
+      expect(url).toBe(O11Y_PRODUCTION_ORIGIN);
+      expect(new URL(url ?? '').origin).toBe(O11Y_PRODUCTION_ORIGIN);
+    }
+  });
+
+  it('pins the o11y local port in the local env manifest', () => {
+    const local = parseYaml(readFileSync(join(repoRoot, 'config/env/local.yaml'), 'utf8')) as {
+      vars: Record<string, { dev: string }>;
+    };
+    expect(local.vars.LOCAL_WEB_O11Y_SERVICE_URL?.dev).toBe(o11yLocalOrigin());
   });
 
   it('serves the canonical usage-ingest origin from the Worker ingress', () => {

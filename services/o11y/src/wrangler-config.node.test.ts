@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { O11Y_LOCAL_PORT, O11Y_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 
@@ -13,7 +14,16 @@ describe('o11y wrangler.jsonc', () => {
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
     expect(production.routes).toEqual([
-      { pattern: 'o11y.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
+      {
+        pattern: new URL(O11Y_PRODUCTION_ORIGIN).hostname,
+        zone_name: 'kiloapps.io',
+        custom_domain: true,
+      },
     ]);
+  });
+
+  it('serves local development on the shared o11y port', () => {
+    const production = unstable_readConfig({ config });
+    expect(production.dev?.port).toBe(O11Y_LOCAL_PORT);
   });
 });

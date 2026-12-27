@@ -685,9 +685,7 @@ vars:
         as: O11Y_SERVICE_URL
   O11Y_SERVICE_URL_APP:
     description: Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-app).
-    production: 'https://o11y.kiloapps.io
-
-      '
+    production: https://o11y.kiloapps.io
     targets:
       - target: vercel:kilocode-app
         as: O11Y_SERVICE_URL

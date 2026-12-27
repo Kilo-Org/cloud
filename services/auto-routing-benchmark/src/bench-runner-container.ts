@@ -85,7 +85,10 @@ const ProbeRequestSchema = z.object({
   execution: PaidCaseGenerationSchema,
   endpoint: BenchmarkInferenceApiSchema,
   inference: CaseInferenceSchema,
-  body: z.string().max(BENCHMARK_PROBE_BODY_MAX_BYTES),
+  body: z
+    .string()
+    .max(BENCHMARK_PROBE_BODY_MAX_BYTES)
+    .refine(value => new TextEncoder().encode(value).byteLength <= BENCHMARK_PROBE_BODY_MAX_BYTES),
   timeoutMs: z
     .number()
     .int()

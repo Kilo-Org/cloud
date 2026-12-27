@@ -5,6 +5,7 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    { "name": "zod-utf8-max", "specifier": "./tools/oxlint/zod-utf8-max/index.ts" },
     { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
     { "name": "clipboard-write", "specifier": "./tools/oxlint/clipboard-write/index.ts" },
     {
@@ -279,6 +280,30 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Byte-budgeted Zod string schemas must check UTF-8 byte length in the same
+      // chain, because `.max()` counts UTF-16 code units and lets multi-byte text
+      // exceed the byte limit. Tests and fixtures exercise invalid shapes and stay
+      // outside this rule.
+      "files": ["**/*.ts", "**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "zod-utf8-max/require-utf8-byte-length": "error"
       }
     },
     {

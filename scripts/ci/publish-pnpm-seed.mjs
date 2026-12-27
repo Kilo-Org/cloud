@@ -37,7 +37,7 @@ const GENERATION = /^[1-9][0-9]{0,18}$/;
 const TAR_ARGS =
   '--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=posix ' +
   '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime';
-const ZSTD_ARGS = ['-q', '--no-progress', '-19', '-T1', '-c'];
+const ZSTD_ARGS = ['-q', '--no-progress', '-9', '-T1', '-c'];
 
 const namedError = (name, code, message) => Object.assign(new Error(message), { name, code });
 const seedError = (code, message) => namedError('PnpmSeedError', code, message);
@@ -372,12 +372,14 @@ function validatePointer(body) {
 async function putCreateOnly(storage, path, body, contentType, sameIdentity) {
   try {
     await storage.putObject(path, body, { contentType, ifGenerationMatch: '0' });
+    return null;
   } catch (error) {
     if (!isConflict(error)) throw error;
     const existing = await storage.getObject(path);
     if (!existing || !sameIdentity(existing.body)) {
       throw seedError('object_identity_mismatch', 'existing identity differs');
     }
+    return existing.body;
   }
 }
 
@@ -427,10 +429,27 @@ export async function publishPnpmSeed({ storage, manifest, archive }) {
   const manifestText = serializePnpmSeedManifest(validated);
   const blobPath = blobObjectPath(validated.archiveSha256);
   const manifestPath = manifestObjectPath(validated.key);
+  const seedIdentity = value =>
+    JSON.stringify({
+      version: value.version,
+      repository: value.repository,
+      key: value.key,
+      platform: value.platform,
+      arch: value.arch,
+      libc: value.libc,
+      nodeVersion: value.nodeVersion,
+      pnpmVersion: value.pnpmVersion,
+      storeVersion: value.storeVersion,
+      archiveSha256: value.archiveSha256,
+      compressedBytes: value.compressedBytes,
+      unpackedBytes: value.unpackedBytes,
+      fileCount: value.fileCount,
+    });
+  const currentIdentity = seedIdentity(validated);
   const sameManifest = existing => {
     try {
       const parsed = validatePnpmSeedManifest(JSON.parse(Buffer.from(existing).toString('utf8')));
-      return serializePnpmSeedManifest(parsed) === manifestText;
+      return seedIdentity(parsed) === currentIdentity;
     } catch {
       return false;
     }
@@ -438,15 +457,18 @@ export async function publishPnpmSeed({ storage, manifest, archive }) {
   await putCreateOnly(storage, blobPath, bytes, 'application/zstd', existing =>
     Buffer.from(existing).equals(bytes)
   );
-  await putCreateOnly(
+  const existingManifestBody = await putCreateOnly(
     storage,
     manifestPath,
     Buffer.from(manifestText),
     'application/json',
     sameManifest
   );
-  const result = await updateCurrent(storage, validated);
-  const { key, archiveSha256, generation } = validated;
+  const publishedManifest = existingManifestBody
+    ? validatePnpmSeedManifest(JSON.parse(Buffer.from(existingManifestBody).toString('utf8')))
+    : validated;
+  const result = await updateCurrent(storage, publishedManifest);
+  const { key, archiveSha256, generation } = publishedManifest;
   return { key, archiveSha256, generation, ...result };
 }
 

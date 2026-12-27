@@ -308,7 +308,7 @@ test('a publication conflict with identical content succeeds and different conte
     error => error.code === 'object_identity_mismatch'
   );
   const otherStorage = P.createInMemorySeedStorage();
-  const other = P.validatePnpmSeedManifest({ ...seed.manifest, sourceSha: 'd'.repeat(40) });
+  const other = P.validatePnpmSeedManifest({ ...seed.manifest, archiveSha256: 'f'.repeat(64) });
   const manifestPath = P.manifestObjectPath(seed.manifest.key);
   await otherStorage.putObject(manifestPath, Buffer.from(P.serializePnpmSeedManifest(other)));
   await assert.rejects(
@@ -316,6 +316,27 @@ test('a publication conflict with identical content succeeds and different conte
     error => error.code === 'object_identity_mismatch'
   );
   assert.equal(await otherStorage.getObject(P.CURRENT_POINTER_PATH), null);
+});
+
+test('a later run with the same seed key reuses the existing manifest', async () => {
+  const seed = validSeed('repeat', '100');
+  const storage = P.createInMemorySeedStorage();
+  await P.publishPnpmSeed({ storage, ...seed });
+  const later = {
+    archive: seed.archive,
+    manifest: {
+      ...seed.manifest,
+      sourceSha: 'b'.repeat(40),
+      generation: '200',
+    },
+  };
+  const result = await P.publishPnpmSeed({ storage, ...later });
+  assert.deepEqual(
+    [result.published, result.reason, result.generation],
+    [false, 'already_current', '100']
+  );
+  const pointer = JSON.parse((await storage.getObject(P.CURRENT_POINTER_PATH)).body.toString());
+  assert.equal(pointer.generation, '100');
 });
 
 test('an older run cannot move the pointer backward', async () => {

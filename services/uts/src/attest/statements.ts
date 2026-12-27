@@ -413,7 +413,7 @@ async function countPlayDecode(
 
 /**
  * Reserves one Play Integrity decode for a claimed code exchange before Google is asked: one of
- * its account's 5, one of its network's 20 and one of the exchange's 5,000 on today's Pacific
+ * its account's 5, one of its network's 20 and one of the exchange's 4,000 on today's Pacific
  * day, all or neither. False when any is spent. A reservation is never refunded, so a decode
  * that fails still counts. A request without a connecting address counts against the shared
  * unknown-network budget, never for free.

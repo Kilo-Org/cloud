@@ -18,6 +18,7 @@ import { sessionLiveSummarySchema } from './session-live-summary';
 import { cloudAgentSandboxIdSchema } from './sandbox-id';
 import { tokenUsageSchema } from './token-usage';
 import { agentPermissionActionSchema } from './agent-permissions';
+import { TOOL_EXECUTION_STATUSES } from './tool-execution-status';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
 
@@ -1244,17 +1245,20 @@ export const sdkFilePartSchema = sdkFilePartObjectSchema.refine(sdkPartIdMatches
 });
 export type KiloSdkFilePart = z.infer<typeof sdkFilePartSchema>;
 
+const [TOOL_STATUS_PENDING, TOOL_STATUS_RUNNING, TOOL_STATUS_COMPLETED, TOOL_STATUS_ERROR] =
+  TOOL_EXECUTION_STATUSES;
+
 export const sdkToolStateSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('pending'), input: sdkMetadataSchema, raw: z.string() }),
+  z.object({ status: z.literal(TOOL_STATUS_PENDING), input: sdkMetadataSchema, raw: z.string() }),
   z.object({
-    status: z.literal('running'),
+    status: z.literal(TOOL_STATUS_RUNNING),
     input: sdkMetadataSchema,
     title: z.string().optional(),
     metadata: sdkMetadataSchema.optional(),
     time: z.object({ start: z.number() }),
   }),
   z.object({
-    status: z.literal('completed'),
+    status: z.literal(TOOL_STATUS_COMPLETED),
     input: sdkMetadataSchema,
     output: z.string(),
     title: z.string(),
@@ -1263,7 +1267,7 @@ export const sdkToolStateSchema = z.discriminatedUnion('status', [
     attachments: z.array(sdkFilePartSchema).optional(),
   }),
   z.object({
-    status: z.literal('error'),
+    status: z.literal(TOOL_STATUS_ERROR),
     input: sdkMetadataSchema,
     error: z.string(),
     metadata: sdkMetadataSchema.optional(),

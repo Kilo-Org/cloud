@@ -1,3 +1,4 @@
+import type { ToolExecutionStatus } from '@kilocode/session-ingest-contracts';
 import type { ToolPart } from '../opencode';
 
 export * from '../web-search-proxy';
@@ -17,7 +18,7 @@ export type ToolDetailSummary = {
 };
 
 export type ToolDetail = {
-  status: 'pending' | 'running' | 'completed' | 'error';
+  status: ToolExecutionStatus;
   name: string;
   summary?: string;
   arguments?: Record<string, unknown>;

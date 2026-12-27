@@ -1,3 +1,4 @@
+import { toolExecutionStatusSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 /**
@@ -70,7 +71,7 @@ export const storedAssistantMessageSchema = z.object({
 });
 
 export const storedToolStateSchema = z.object({
-  status: z.enum(['pending', 'running', 'completed', 'error']),
+  status: toolExecutionStatusSchema,
   input: storedRecordSchema.optional(),
 });
 

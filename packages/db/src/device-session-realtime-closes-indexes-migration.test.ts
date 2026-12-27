@@ -251,8 +251,13 @@ describe('device_session_realtime_closes partial indexes', () => {
 
     function createFakeDatabase() {
       const whereClauses: { operation: 'update' | 'delete'; where: SQL }[] = [];
+      let returningCalls = 0;
       const makeChain = (operation: 'update' | 'delete') => {
         let where: SQL | undefined;
+        const finalize = () => {
+          if (!where) throw new Error('missing where clause');
+          whereClauses.push({ operation, where });
+        };
         const chain = {
           set() {
             return chain;
@@ -262,9 +267,18 @@ describe('device_session_realtime_closes partial indexes', () => {
             return chain;
           },
           returning() {
-            if (!where) throw new Error('missing where clause');
-            whereClauses.push({ operation, where });
+            returningCalls++;
+            finalize();
             return Promise.resolve([]);
+          },
+          then<TResult1 = { rowCount: number | null }, TResult2 = never>(
+            onfulfilled?:
+              | ((value: { rowCount: number | null }) => TResult1 | PromiseLike<TResult1>)
+              | null,
+            onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+          ) {
+            finalize();
+            return Promise.resolve({ rowCount: 0 }).then(onfulfilled, onrejected);
           },
         };
         return chain;
@@ -273,7 +287,13 @@ describe('device_session_realtime_closes partial indexes', () => {
         update: () => makeChain('update'),
         delete: () => makeChain('delete'),
       };
-      return { db: db as unknown as LedgerDatabase, whereClauses };
+      return {
+        db: db as unknown as LedgerDatabase,
+        whereClauses,
+        get returningCalls() {
+          return returningCalls;
+        },
+      };
     }
 
     const claimFake = createFakeDatabase();
@@ -305,7 +325,9 @@ describe('device_session_realtime_closes partial indexes', () => {
     );
 
     const purgeFake = createFakeDatabase();
+    const returningBeforePurge = purgeFake.returningCalls;
     await purgeTerminalDeviceSessionRealtimeCloses(purgeFake.db, 100);
+    expect(purgeFake.returningCalls).toBe(returningBeforePurge);
     expect(purgeFake.whereClauses.map(call => call.operation)).toEqual(['delete', 'delete']);
     const failedPurgeSql = normalize(dialect.sqlToQuery(purgeFake.whereClauses[0]!.where).sql);
     expect(failedPurgeSql).toContain(`"device_session_realtime_closes"."status" = 'failed'`);

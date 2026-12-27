@@ -10,6 +10,17 @@ import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  OUTBOX_DELIVERED_RETENTION_DAYS,
+  OUTBOX_FAILED_RETENTION_DAYS,
+  purgeExpired,
+} from './analytics-outbox';
+import {
+  BOUNCER_CREDIT_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
+  BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
+  purgeExpiredBouncerCreditEvents,
+} from './bouncer-credit-event-outbox';
+import type { LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0505_outbox_retention_indexes';
@@ -41,6 +52,58 @@ function indexDefinitions(table: PgTable) {
 
 function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
+}
+
+function recordingPurgeDb(rowCounts: (number | null)[]) {
+  const dialect = new PgDialect();
+  const deletes: WhereQuery[] = [];
+  const updates: WhereQuery[] = [];
+  let returningCalls = 0;
+  let rowCountIndex = 0;
+
+  const makeDelete = () => ({
+    where(condition: SQL) {
+      const query = dialect.sqlToQuery(condition);
+      deletes.push({ sql: query.sql, params: query.params });
+      const rowCount = rowCounts[rowCountIndex++] ?? null;
+      return {
+        returning() {
+          returningCalls++;
+          return Promise.resolve([]);
+        },
+        then<TResult1 = { rowCount: number | null }, TResult2 = never>(
+          onfulfilled?:
+            | ((value: { rowCount: number | null }) => TResult1 | PromiseLike<TResult1>)
+            | null,
+          onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+        ) {
+          return Promise.resolve({ rowCount }).then(onfulfilled, onrejected);
+        },
+      };
+    },
+  });
+
+  const db = {
+    delete: () => makeDelete(),
+    update: () => ({
+      set: () => ({
+        where: (condition: SQL) => {
+          const query = dialect.sqlToQuery(condition);
+          updates.push({ sql: query.sql, params: query.params });
+          return Promise.resolve({ rowCount: 0 });
+        },
+      }),
+    }),
+  };
+
+  return {
+    db: db as unknown as LedgerDatabase,
+    deletes,
+    updates,
+    get returningCalls() {
+      return returningCalls;
+    },
+  };
 }
 
 /**
@@ -262,29 +325,56 @@ describe('outbox retention indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('bounds the analytics purge with literal predicates in timestamp index order', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'analytics-outbox.ts'), 'utf-8');
-    expect(source).toContain('export const OUTBOX_PURGE_LIMIT = 5000;');
-    expect(source).toContain('limit: number = OUTBOX_PURGE_LIMIT');
-    expect(source).toContain('Math.min(Math.max(Math.floor(limit), 1), OUTBOX_PURGE_LIMIT)');
+  it('bounds the analytics purge with literal predicates in timestamp index order', async () => {
+    const recorder = recordingPurgeDb([3, 2, 0, 0]);
+    await expect(purgeExpired(recorder.db, 123)).resolves.toEqual({
+      outboxDeliveredPurged: 3,
+      outboxFailedPurged: 2,
+      expiredUnsettledLedgerSettled: 0,
+    });
+    expect(recorder.returningCalls).toBe(0);
 
-    const purgeSource = source.slice(source.indexOf('export async function purgeExpired'));
-    expect(purgeSource).toContain("WHERE ${analytics_event_outbox.status} = 'delivered'");
-    expect(purgeSource).toContain("WHERE ${analytics_event_outbox.status} = 'failed'");
-    expect(purgeSource).toContain('ORDER BY ${analytics_event_outbox.delivered_at} ASC');
-    expect(purgeSource).toContain('ORDER BY ${analytics_event_outbox.created_at} ASC');
-    expect(purgeSource.match(/LIMIT \$\{boundedLimit\}/g)).toHaveLength(2);
-    expect(purgeSource).not.toMatch(/eq\(analytics_event_outbox\.status/);
+    const delivered = recorder.deletes[0];
+    const failed = recorder.deletes[1];
+    if (!delivered || !failed) throw new Error('expected delivered and failed purge deletes');
+
+    expect(delivered.sql).toContain(`"analytics_event_outbox"."status" = 'delivered'`);
+    expect(delivered.sql).toMatch(/"analytics_event_outbox"."delivered_at" ASC/);
+    expect(delivered.sql).toMatch(/LIMIT \$\d+/);
+    expect(delivered.params).toContain(123);
+    expect(delivered.params).toContain(OUTBOX_DELIVERED_RETENTION_DAYS);
+
+    expect(failed.sql).toContain(`"analytics_event_outbox"."status" = 'failed'`);
+    expect(failed.sql).toMatch(/"analytics_event_outbox"."created_at" ASC/);
+    expect(failed.sql).toMatch(/LIMIT \$\d+/);
+    expect(failed.params).toContain(123);
+    expect(failed.params).toContain(OUTBOX_FAILED_RETENTION_DAYS);
   });
 
-  it('emits literal status predicates for the bouncer credit purge', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'bouncer-credit-event-outbox.ts'), 'utf-8');
-    const purgeSource = source.slice(source.indexOf('async function purgeTerminalRows'));
-    expect(purgeSource).toContain("sql`${bouncer_credit_event_outbox.status} = 'delivered'`");
-    expect(purgeSource).toContain("sql`${bouncer_credit_event_outbox.status} = 'failed'`");
-    expect(purgeSource).not.toContain('${bouncer_credit_event_outbox.status} = ${params.status}');
-    expect(purgeSource).toContain('ORDER BY ${timestamp} ASC');
-    expect(purgeSource).toContain('LIMIT ${params.limit}');
+  it('emits literal status predicates in timestamp index order for the bouncer credit purge', async () => {
+    const recorder = recordingPurgeDb([4, 1]);
+    await expect(purgeExpiredBouncerCreditEvents(recorder.db, 50)).resolves.toEqual({
+      deliveredPurged: 4,
+      failedPurged: 1,
+    });
+    expect(recorder.returningCalls).toBe(0);
+    expect(recorder.deletes).toHaveLength(2);
+
+    const delivered = recorder.deletes[0];
+    const failed = recorder.deletes[1];
+    if (!delivered || !failed) throw new Error('expected delivered and failed purge deletes');
+
+    expect(delivered.sql).toContain(`"bouncer_credit_event_outbox"."status" = 'delivered'`);
+    expect(delivered.sql).toMatch(/"bouncer_credit_event_outbox"."delivered_at" ASC/);
+    expect(delivered.sql).toMatch(/LIMIT \$\d+/);
+    expect(delivered.params).toContain(50);
+    expect(delivered.params).toContain(BOUNCER_CREDIT_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS);
+
+    expect(failed.sql).toContain(`"bouncer_credit_event_outbox"."status" = 'failed'`);
+    expect(failed.sql).toMatch(/"bouncer_credit_event_outbox"."created_at" ASC/);
+    expect(failed.sql).toMatch(/LIMIT \$\d+/);
+    expect(failed.params).toContain(50);
+    expect(failed.params).toContain(BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS);
   });
 
   it('bounds ordered partial index scan work for both purge paths', () => {

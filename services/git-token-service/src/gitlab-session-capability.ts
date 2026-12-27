@@ -59,6 +59,7 @@ const GITLAB_PROJECT_FAMILY_POLICY: Record<string, 'read-only' | 'read-write'> =
   labels: 'read-write',
   merge_requests: 'read-write',
   milestones: 'read-write',
+  pipeline: 'read-write',
   pipelines: 'read-write',
   releases: 'read-write',
   repository: 'read-write',
@@ -309,8 +310,9 @@ const GITLAB_PROJECT_READ_WRITE_ROUTES: Record<string, readonly GitLabProjectRou
       gitLabReadRoute(gitLabNumericIdMatcher, gitLabKeywordMatcher(keyword))
     ),
   ],
+  pipeline: [{ segments: [], methods: gitLabMethods('POST') }],
   pipelines: [
-    { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },
+    gitLabReadRoute(),
     gitLabReadRoute(gitLabKeywordMatcher('latest')),
     gitLabReadRoute(gitLabNumericIdMatcher),
     ...['jobs', 'bridges', 'test_report', 'test_report_summary'].map(keyword =>
@@ -430,7 +432,7 @@ const GITLAB_PROJECT_READ_WRITE_ROUTES: Record<string, readonly GitLabProjectRou
   ],
   uploads: [
     { segments: [], methods: gitLabMethods('POST') },
-    gitLabReadRoute(gitLabIdentifierMatcher, gitLabIdentifierMatcher),
+    gitLabReadRoute(gitLabIdentifierMatcher, gitLabEncodedPathMatcher),
   ],
   wikis: [
     { segments: [], methods: gitLabMethods('GET', 'HEAD', 'POST') },

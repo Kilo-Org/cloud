@@ -110,14 +110,23 @@ describe('scripts/local-postgres.env', () => {
   });
 
   it('is sourced by local-db.sh and migration-gate.sh without hardcoded defaults', () => {
-    const localDb = readFileSync(join(process.cwd(), 'scripts', 'local-db.sh'), 'utf8');
-    const gate = readFileSync(join(process.cwd(), 'test', 'migration-gate.sh'), 'utf8');
-    expect(localDb).toContain('local-postgres.env');
-    expect(gate).toContain('scripts/local-postgres.env');
-    for (const source of [localDb, gate]) {
-      expect(source).not.toContain(LOCAL_ADMIN_USER);
-      expect(source).not.toContain(LOCAL_ADMIN_PASSWORD);
-      expect(source).not.toContain(String(DEFAULT_UTS_PG_PORT));
+    const lines = (path: string[]) =>
+      readFileSync(join(process.cwd(), ...path), 'utf8')
+        .split('\n')
+        .map(line => line.replace(/(^|\s)#.*$/, '').trim())
+        .filter(Boolean);
+    for (const path of [
+      ['scripts', 'local-db.sh'],
+      ['test', 'migration-gate.sh'],
+    ]) {
+      const source = lines(path);
+      expect(source.some(line => /^(?:source|\.)\s+\S*local-postgres\.env["']?$/.test(line))).toBe(
+        true
+      );
+      const body = source.join('\n');
+      expect(body).not.toContain(LOCAL_ADMIN_USER);
+      expect(body).not.toContain(LOCAL_ADMIN_PASSWORD);
+      expect(body).not.toContain(String(DEFAULT_UTS_PG_PORT));
     }
   });
 });

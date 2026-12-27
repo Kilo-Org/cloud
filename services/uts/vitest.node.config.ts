@@ -24,6 +24,7 @@ export default defineConfig({
               'scripts/register-stop-signals.ts',
               'scripts/local-db.sh',
               'scripts/local-postgres.env',
+              'test/migration-gate.sh',
               'wrangler*.jsonc',
               '../../.github/workflows/ci.yml',
               'import-continuity-evidence.json',

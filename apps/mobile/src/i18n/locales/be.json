@@ -5162,7 +5162,8 @@
       "unassignedMember": "Не прызначана",
       "page": "Старонка {{page}} · Да 100 радкоў",
       "previous": "Папярэдняя",
-      "next": "Наступная"
+      "next": "Наступная",
+      "selectOneOrg": "Выберыце адну арганізацыю, каб прагледзець яе выдаткі за вылічэнні."
     },
     "filters": {
       "title": "Фільтр выкарыстання",
@@ -5201,6 +5202,15 @@
       "csvCost": "Кошт (USD)",
       "rowSummary": "{{requests}} запытаў · {{tokens}}",
       "emptyTitle": "Няма даных пра выкарыстанне"
+    },
+    "scope": {
+      "title": "Абсяг",
+      "allUsage": "Усё выкарыстанне",
+      "myUsage": "Маё выкарыстанне",
+      "allOrganizations": "Усе арганізацыі",
+      "myUsageNotice": "Вы бачыце «Маё выкарыстанне» ў {{organization}}.",
+      "thisOrganization": "гэтай арганізацыі",
+      "viewOrgWide": "Прагледзець выкарыстанне ўсёй арганізацыі"
     }
   },
   "integrations": {

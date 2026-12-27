@@ -37,6 +37,16 @@ export type ManagerConfig = {
   login: ManagerLoginClaims;
 };
 
+/** Runtime normalization of a configured manager base URL: trailing slashes are not part of the origin. */
+export function normalizeManagerBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+/** Runtime normalization of a configured manager identity ID. */
+export function normalizeManagerIdentityId(identityId: string): string {
+  return identityId.trim();
+}
+
 /** The audience an identity trusts: `<manager base URL>/identities/<identity id>`. */
 export function managerLoginAudience(baseUrl: string, identityId: string): string {
   return `${baseUrl}/identities/${identityId}`;

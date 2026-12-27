@@ -98,8 +98,13 @@ import {
   BROWSER_SESSION_MINT_SCOPES,
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
+  utsGrantScopesForAudience,
 } from './scopes';
 import {
   GATEWAY_CI_BOTS,
@@ -418,6 +423,35 @@ describe('cloud-agent-next sessions.read scope', () => {
     expect(entry?.requiresSession).toBe(true);
     expect(entry?.browserSessionMint).toBe(true);
     expect(entry?.browserSessionCoalescable).toBe(true);
+  });
+});
+
+describe('Kilo MCP grant scopes', () => {
+  it('derives Kilo MCP scopes from the registry with the gate fail-closed', () => {
+    expect(utsGrantScopesForAudience(KILO_MCP_AUDIENCE)).toEqual([
+      KILO_MCP_CATALOG_READ_SCOPE,
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
+    ]);
+    expect(
+      utsGrantScopesForAudience(KILO_MCP_AUDIENCE, { mcpOrgPendingInteractions: false })
+    ).toEqual([KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE]);
+    expect(
+      utsGrantScopesForAudience(KILO_MCP_AUDIENCE, { mcpOrgPendingInteractions: true })
+    ).toEqual([
+      KILO_MCP_CATALOG_READ_SCOPE,
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
+      KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    ]);
+    expect(utsGrantScopesForAudience(KILO_MCP_AUDIENCE)).toEqual(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(
+          ([, entry]) =>
+            entry.audience === KILO_MCP_AUDIENCE &&
+            entry.issuance === 'grant' &&
+            entry.mcpOrgPendingInteractions !== true
+        )
+        .map(([scope]) => scope)
+    );
   });
 });
 

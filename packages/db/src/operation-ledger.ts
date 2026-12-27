@@ -23,10 +23,15 @@
  * `:ambiguous` suffix, so later reconciliation can emit the terminal outcome.
  */
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import type { ExtractTablesWithRelations } from 'drizzle-orm';
+import type { ExtractTablesWithRelations, SQL } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
+import { z } from 'zod';
 import { ANALYTICS_EVENT_SCHEMAS } from '@kilocode/app-shared/analytics';
+import {
+  cloudAgentSessionIdSchema,
+  sessionIdSchema as kiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { AnalyticsEventMap, TerminalOutcomeEventName } from '@kilocode/app-shared/analytics';
 
 import type * as schema from './schema';
@@ -72,19 +77,137 @@ export const OPERATION_DOMAINS = [
 ] as const;
 export type OperationDomain = (typeof OPERATION_DOMAINS)[number];
 
+export const OPERATION_STATUS_ADMITTED = 'admitted' as const;
+export const OPERATION_STATUS_RECONCILE_PENDING = 'reconcile_pending' as const;
+export const OPERATION_STATUS_COMPLETED = 'completed' as const;
+export const OPERATION_STATUS_FAILED = 'failed' as const;
+
 export const OPERATION_TERMINAL_STATUSES = [
-  'completed',
-  'failed',
+  OPERATION_STATUS_COMPLETED,
+  OPERATION_STATUS_FAILED,
   'no_op',
   'interrupted',
   'superseded',
 ] as const;
 export type TerminalOperationStatus = (typeof OPERATION_TERMINAL_STATUSES)[number];
 
-export const OPERATION_NON_TERMINAL_STATUSES = ['admitted', 'reconcile_pending'] as const;
+export const OPERATION_NON_TERMINAL_STATUSES = [
+  OPERATION_STATUS_ADMITTED,
+  OPERATION_STATUS_RECONCILE_PENDING,
+] as const;
 
-/** Intent for a hosted session delete recorded in the shared operation ledger. */
+/** Intents for session-delete rows recorded in the shared operation ledger. */
+export const WORKSPACE_SESSION_DELETE_INTENT = 'delete_workspace_session';
+export const MANAGED_PERSONAL_SESSION_DELETE_INTENT = 'delete_managed_personal_session';
 export const HOSTED_DELETE_INTENT = 'delete_hosted_session';
+
+/** Session-delete intents whose rows pin the runtime generation and are reconciled by Cloud Agent. */
+export const GENERATION_PINNED_SESSION_DELETE_INTENTS = [
+  WORKSPACE_SESSION_DELETE_INTENT,
+  MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+] as const;
+
+/** Intents recorded on `session` domain ledger rows. */
+export const SESSION_OPERATION_INTENTS = [
+  'create_cloud',
+  'create_worktree_chat',
+  'create_workspace_session',
+  'continue_workspace_session',
+  'continue_hosted_workspace',
+  WORKSPACE_SESSION_DELETE_INTENT,
+  MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+  HOSTED_DELETE_INTENT,
+] as const;
+export type SessionOperationIntent = (typeof SESSION_OPERATION_INTENTS)[number];
+
+/** Lease for a session-delete claim (retry window). */
+export const SESSION_DELETE_LEASE_SECONDS = 120;
+
+/** Retention for a session-delete ledger row (the dedupe window). */
+export const SESSION_DELETE_RETENTION_DAYS = LEDGER_RETENTION_DAYS;
+
+/** SQL expression for a fresh session-delete lease expiry. */
+export function sessionDeleteLeaseExpiresAtSql(): SQL {
+  return sql`now() + make_interval(secs => ${SESSION_DELETE_LEASE_SECONDS})`;
+}
+
+/** SQL expression for a fresh ledger retention expiry. */
+export function ledgerRetentionExpiresAtSql(days: number = LEDGER_RETENTION_DAYS): SQL {
+  return sql`now() + make_interval(days => ${days})`;
+}
+
+/** `canonical_result` keys shared by the session-delete flows. */
+export const SESSION_DELETE_CANONICAL_KEYS = {
+  kiloSessionId: 'kiloSessionId',
+  cloudAgentSessionId: 'cloudAgentSessionId',
+  generation: 'generation',
+  runtimeAcknowledged: 'runtimeAcknowledged',
+  eraseCommitted: 'eraseCommitted',
+  hostedBindings: 'hostedBindings',
+} as const;
+
+/**
+ * SQL string literal for a canonical_result key, for the jsonb `?`, `->`, and `->>` operators.
+ * Keys come from this module's constants; keeping the generated SQL a literal preserves index
+ * predicate matching.
+ */
+export function canonicalResultKeySql(key: string): SQL {
+  return sql.raw(`'${key.replaceAll("'", "''")}'`);
+}
+
+/** Exact binding of a verified hosted session deleted from PostgreSQL. */
+export const hostedDeleteBindingSchema = z.object({
+  kiloSessionId: z.string(),
+  organizationId: z.string().nullable(),
+  cloudAgentSessionId: z.string(),
+});
+export type HostedDeleteBinding = z.infer<typeof hostedDeleteBindingSchema>;
+
+export const hostedDeleteBindingsSchema = z.array(hostedDeleteBindingSchema);
+
+/** Progress pinned on a workspace or managed personal session-delete row. */
+export const sessionDeleteProgressSchema = z.object({
+  cloudAgentSessionId: cloudAgentSessionIdSchema,
+  kiloSessionId: kiloSessionIdSchema,
+  generation: z.uuid().nullable().optional(),
+});
+export type SessionDeleteProgress = z.infer<typeof sessionDeleteProgressSchema>;
+
+export function readSessionDeleteProgress(row: {
+  canonical_result: Record<string, unknown> | null;
+}): SessionDeleteProgress | undefined {
+  return sessionDeleteProgressSchema.safeParse(row.canonical_result).data;
+}
+
+/**
+ * Reads the hosted bindings stored in a ledger row's canonical_result. Malformed entries are
+ * ignored individually so a legacy row remains replayable; absent/non-array values read empty.
+ */
+export function parseHostedDeleteBindings(
+  canonical: Record<string, unknown> | null | undefined
+): HostedDeleteBinding[] {
+  const raw = canonical?.[SESSION_DELETE_CANONICAL_KEYS.hostedBindings];
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(value => {
+    const parsed = hostedDeleteBindingSchema.safeParse(value);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/**
+ * Builds the canonical_result for a committed hosted delete: marks the erase committed, validates
+ * every binding, and keeps unrelated fields already recorded on the row.
+ */
+export function mergeHostedDeleteCanonicalResult(
+  existing: Record<string, unknown> | null | undefined,
+  bindings: readonly HostedDeleteBinding[]
+): Record<string, unknown> {
+  return {
+    ...(existing ?? {}),
+    [SESSION_DELETE_CANONICAL_KEYS.eraseCommitted]: true,
+    [SESSION_DELETE_CANONICAL_KEYS.hostedBindings]: hostedDeleteBindingsSchema.parse(bindings),
+  };
+}
 
 const HOSTED_DELETE_OPERATION_KEY_PREFIX = 'delete_hosted:';
 
@@ -341,7 +464,7 @@ function admissionInsertValues(input: AdmitOperationInput, now: Date): NewOperat
     organization_id: input.orgId ?? null,
     resource_key: input.resourceKey ?? null,
     taxonomy: input.taxonomy,
-    status: 'admitted',
+    status: OPERATION_STATUS_ADMITTED,
     canonical_result: canonicalResult,
     admitted_at: now.toISOString(),
     lease_expires_at: new Date(now.getTime() + input.leaseSeconds * 1000).toISOString(),
@@ -401,8 +524,8 @@ export async function getOperation(
         eq(operation_ledgers.domain, input.domain),
         eq(operation_ledgers.operation_key, input.operationKey),
         sql`(${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz OR (
-          ${operation_ledgers.domain} = 'session' AND ${operation_ledgers.intent} = 'delete_workspace_session'
-          AND ${operation_ledgers.organization_id} IS NULL AND ${operation_ledgers.canonical_result} ? 'generation'
+          ${operation_ledgers.domain} = 'session' AND ${operation_ledgers.intent} = ${WORKSPACE_SESSION_DELETE_INTENT}
+          AND ${operation_ledgers.organization_id} IS NULL AND ${operation_ledgers.canonical_result} ? ${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.generation)}
         ))`
       )
     )
@@ -489,7 +612,7 @@ async function evaluateExistingRow(
     leaseExpiresAt >= nowMs;
   const pinnedHostedTeardown =
     row.domain === 'session' &&
-    row.intent === 'delete_workspace_session' &&
+    row.intent === WORKSPACE_SESSION_DELETE_INTENT &&
     row.organization_id === null &&
     row.canonical_result !== null &&
     'generation' in row.canonical_result;
@@ -518,12 +641,12 @@ async function evaluateExistingRow(
     return { admission: 'canonical_mismatch', row };
   }
 
-  if (row.status === 'failed' && input.retryFailed) {
+  if (row.status === OPERATION_STATUS_FAILED && input.retryFailed) {
     // The row lock serializes retries, so only one can clear the failure.
     const [retried] = await tx
       .update(operation_ledgers)
       .set({
-        status: 'admitted',
+        status: OPERATION_STATUS_ADMITTED,
         outcome_code: null,
         settled_at: null,
         lease_expires_at: new Date(nowMs + input.leaseSeconds * 1000).toISOString(),
@@ -534,7 +657,7 @@ async function evaluateExistingRow(
     return { admission: 'takeover', row: retried };
   }
 
-  if (row.status === 'admitted') {
+  if (row.status === OPERATION_STATUS_ADMITTED) {
     if (leaseExpiresAt >= nowMs) {
       return { admission: 'duplicate_in_flight', row };
     }
@@ -549,7 +672,7 @@ async function evaluateExistingRow(
       .where(
         and(
           eq(operation_ledgers.id, row.id),
-          eq(operation_ledgers.status, 'admitted'),
+          eq(operation_ledgers.status, OPERATION_STATUS_ADMITTED),
           sql`${operation_ledgers.lease_expires_at} < ${now.toISOString()}::timestamptz`
         )
       )
@@ -557,7 +680,7 @@ async function evaluateExistingRow(
     return { admission: 'takeover', row: renewed ?? row };
   }
 
-  if (row.status === 'reconcile_pending') {
+  if (row.status === OPERATION_STATUS_RECONCILE_PENDING) {
     // A live reconciliation lease means another retry already claimed it and
     // is reconciling; the caller must surface an in-progress response and must
     // not run the effect.
@@ -577,7 +700,7 @@ async function evaluateExistingRow(
       .where(
         and(
           eq(operation_ledgers.id, row.id),
-          eq(operation_ledgers.status, 'reconcile_pending'),
+          eq(operation_ledgers.status, OPERATION_STATUS_RECONCILE_PENDING),
           sql`${operation_ledgers.lease_expires_at} <= ${now.toISOString()}::timestamptz`
         )
       )
@@ -824,7 +947,7 @@ export async function markReconcilePending(
     if (!canWriteClaimedOperation(row, input.expectedClaimToken, 'mark_reconcile_pending')) {
       return null;
     }
-    if (row.status !== 'admitted') {
+    if (row.status !== OPERATION_STATUS_ADMITTED) {
       return row;
     }
 
@@ -837,10 +960,15 @@ export async function markReconcilePending(
     const [updated] = await tx
       .update(operation_ledgers)
       .set({
-        status: 'reconcile_pending',
+        status: OPERATION_STATUS_RECONCILE_PENDING,
         lease_expires_at: now.toISOString(),
       })
-      .where(and(eq(operation_ledgers.id, row.id), eq(operation_ledgers.status, 'admitted')))
+      .where(
+        and(
+          eq(operation_ledgers.id, row.id),
+          eq(operation_ledgers.status, OPERATION_STATUS_ADMITTED)
+        )
+      )
       .returning();
     return updated ?? row;
   });

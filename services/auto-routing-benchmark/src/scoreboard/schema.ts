@@ -9,6 +9,8 @@ import {
   RoutingTableSchema,
 } from '@kilocode/auto-routing-contracts';
 
+import { normalizeSweep } from './sweep-normalize';
+
 const nullableMetric = z.number().nonnegative().nullable();
 const nullableRate = z.number().min(0).max(1).nullable();
 const routeMixSchema = z.record(z.string(), z.number().min(0).max(1));
@@ -100,35 +102,38 @@ export const OfflineSweepSummarySchema = z.object({
 });
 export type OfflineSweepSummary = z.infer<typeof OfflineSweepSummarySchema>;
 
-export const OfflineSweepSchema = z.object({
-  startedAt: z.iso.datetime({ offset: true }),
-  suite: AutoRouterSchema.optional(),
-  truncated: z.boolean(),
-  costUsd: z.number().nonnegative(),
+export const OfflineSweepResultSchema = z.object({
+  caseId: z.string().min(1),
+  rep: z.number().int().nonnegative(),
+  routeKey: z.string().min(1),
+  split: z.enum(['train', 'heldOut']).optional(),
+  score: z.number().min(0).max(1).nullable().default(null),
+  costUsd: z.number().nonnegative().nullable().default(null),
   graderCostUsd: z.number().nonnegative(),
-  pairs: z.array(
-    z.object({
-      model: z.string().trim().min(1),
-      variant: z.string().trim().min(1).nullable(),
-      results: z.array(
-        z.object({
-          caseId: z.string().min(1),
-          rep: z.number().int().nonnegative(),
-          routeKey: z.string().min(1),
-          split: z.enum(['train', 'heldOut']),
-          score: z.number().min(0).max(1).nullable().default(null),
-          costUsd: z.number().nonnegative().nullable().default(null),
-          graderCostUsd: z.number().nonnegative(),
-          latencyMs: z.number().nonnegative(),
-          ttftMs: nullableMetric.optional(),
-          error: z.string().nullable(),
-          output: z.string().nullable().optional(),
-        })
-      ),
-    })
-  ),
-  summaries: z.array(OfflineSweepSummarySchema),
+  latencyMs: z.number().nonnegative(),
+  ttftMs: nullableMetric.optional(),
+  error: z.string().nullable(),
+  output: z.string().nullable().optional(),
 });
+export type OfflineSweepResult = z.infer<typeof OfflineSweepResultSchema>;
+
+export const OfflineSweepSchema = z
+  .object({
+    startedAt: z.iso.datetime({ offset: true }),
+    suite: AutoRouterSchema.optional(),
+    truncated: z.boolean(),
+    costUsd: z.number().nonnegative(),
+    graderCostUsd: z.number().nonnegative(),
+    pairs: z.array(
+      z.object({
+        model: z.string().trim().min(1),
+        variant: z.string().trim().min(1).nullable(),
+        results: z.array(OfflineSweepResultSchema),
+      })
+    ),
+    summaries: z.array(OfflineSweepSummarySchema).optional(),
+  })
+  .transform(sweep => ({ ...sweep, ...normalizeSweep(sweep) }));
 export type OfflineSweep = z.infer<typeof OfflineSweepSchema>;
 
 export const ScoreboardSchema = z.object({

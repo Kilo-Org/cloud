@@ -10,7 +10,7 @@ export const PROBE_DOCKERFILE = join(import.meta.dirname, '..', 'container', 'Do
 export function readProbeCliVersion(dockerfile: string = PROBE_DOCKERFILE): string {
   const content = readFileSync(dockerfile, 'utf8');
   const pinPattern = /^[ \t]*ARG[ \t]+KILO_CLI_VERSION=([^\s#]+)[ \t]*\r?$/gm;
-  const versions = [...content.matchAll(pinPattern)].map(match => match[1]!);
+  const versions = [...content.matchAll(pinPattern)].map(match => match[1]);
   if (versions.length === 0) {
     throw new Error(`No KILO_CLI_VERSION pin found in ${dockerfile}`);
   }
@@ -19,5 +19,5 @@ export function readProbeCliVersion(dockerfile: string = PROBE_DOCKERFILE): stri
       `Expected exactly one KILO_CLI_VERSION pin in ${dockerfile}, found ${versions.length}: ${versions.join(', ')}`
     );
   }
-  return versions[0]!;
+  return versions[0];
 }

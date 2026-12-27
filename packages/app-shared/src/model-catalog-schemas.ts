@@ -65,6 +65,19 @@ export const OpenRouterClientModelsResponseSchema = z.object({
   data: z.array(OpenRouterClientCatalogModelSchema),
 });
 
+/** The catalog prompt names a model's `opencode.prompt` can carry. */
+export const OpenCodePromptSchema = z.enum([
+  'codex',
+  'gemini',
+  'beast',
+  'anthropic',
+  'trinity',
+  'anthropic_without_todo',
+  'ling',
+  'gpt55',
+]);
+
 export type OpenRouterCatalogPricing = z.infer<typeof OpenRouterCatalogPricingSchema>;
+export type OpenCodePrompt = z.infer<typeof OpenCodePromptSchema>;
 export type OpenRouterClientCatalogModel = z.infer<typeof OpenRouterClientCatalogModelSchema>;
 export type OpenRouterClientModelsResponse = z.infer<typeof OpenRouterClientModelsResponseSchema>;

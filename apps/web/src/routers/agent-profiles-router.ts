@@ -288,11 +288,23 @@ export const agentProfilesRouter = createTRPCRouter({
    */
   agents: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
-    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .input(
+      ProfileIdSchema.extend({
+        organizationId: z.uuid().optional(),
+        includePersonal: z.boolean().optional(),
+      })
+    )
     .output(z.array(ProfileAgentResponseSchema))
     .query(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
-      return profileAgentsService.getProfileAgents(db, input.profileId, owner);
+      const includePersonal =
+        input.includePersonal === true &&
+        owner.type === 'organization' &&
+        ctx.signedOrganizationId === undefined &&
+        ctx.utsSignedOrganizationId === undefined;
+      return profileAgentsService.getProfileAgents(db, input.profileId, owner, {
+        personalUserId: includePersonal ? ctx.user.id : undefined,
+      });
     }),
 
   /**

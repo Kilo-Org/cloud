@@ -11,6 +11,9 @@ import {
   isAuditDeadLetterQueue,
   isAuditQueueName,
   isInternalReadProxyAuditQueueName,
+  managerLoginAudience,
+  normalizeManagerBaseUrl,
+  normalizeManagerIdentityId,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -1414,6 +1417,53 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
             `${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} names ${targetConfig.binding}, which is no Hyperdrive binding of this block`
           );
         }
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * Problems with the audit relay's production OIDC token audience: Wrangler requires `audience` to
+ * be a literal, so it repeats `INFISICAL_AUDIT_URL` and `INFISICAL_AUDIT_IDENTITY_ID` instead of
+ * deriving them at deploy time. They must stay equal to the audience the runtime exchanges the
+ * token for, normalized the same way the runtime reads them.
+ */
+export function auditRelayOidcProblems(configs: readonly WorkerConfig[]): string[] {
+  const problems: string[] = [];
+  for (const worker of configs.filter(({ config }) => config.name === 'audit-relay')) {
+    for (const block of blocksOf(worker).filter(
+      candidate => !candidate.preview && candidate.env === null
+    )) {
+      const rawUrl = block.bindings.vars?.INFISICAL_AUDIT_URL;
+      const rawIdentity = block.bindings.vars?.INFISICAL_AUDIT_IDENTITY_ID;
+      let normalizedUrl: string | null = null;
+      let normalizedIdentity: string | null = null;
+      if (typeof rawUrl === 'string' && rawUrl.trim() !== '') {
+        normalizedUrl = normalizeManagerBaseUrl(rawUrl);
+      } else {
+        problems.push(`${block.where}: INFISICAL_AUDIT_URL must be a non-empty string`);
+      }
+      if (typeof rawIdentity === 'string' && rawIdentity.trim() !== '') {
+        normalizedIdentity = normalizeManagerIdentityId(rawIdentity);
+      } else {
+        problems.push(`${block.where}: INFISICAL_AUDIT_IDENTITY_ID must be a non-empty string`);
+      }
+      const tokens = (block.bindings.oidc_tokens ?? []).filter(
+        token => token.binding === 'INFISICAL_AUDIT_OIDC'
+      );
+      if (tokens.length !== 1) {
+        problems.push(
+          `${block.where}: expected exactly one oidc_tokens entry with binding INFISICAL_AUDIT_OIDC, found ${tokens.length}`
+        );
+        continue;
+      }
+      if (normalizedUrl === null || normalizedIdentity === null) continue;
+      const expected = managerLoginAudience(normalizedUrl, normalizedIdentity);
+      if (tokens[0].audience !== expected) {
+        problems.push(
+          `${block.where}: INFISICAL_AUDIT_OIDC audience is ${tokens[0].audience}, expected ${expected}`
+        );
       }
     }
   }

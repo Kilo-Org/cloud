@@ -56,25 +56,64 @@ export async function prepareQueues(
   // the distinct canonical pair identities so a global rollback config is not treated as EU.
   const source = producers.find(p => p?.binding === bindings.main)?.queue;
   const eu = source === euSource;
+  const shared = eu ? { source: euSource, dlq: euDlq } : { source: globalSource, dlq: globalDlq };
   const hedged =
     producers.some(p => p?.binding === bindings.hedge) ||
     (eu && consumers.some(c => c?.queue === globalSource));
-  const dlq = eu ? euDlq : globalDlq;
-  const expectedProducers = [
-    { binding: bindings.main, queue: eu ? euSource : globalSource },
-    { binding: bindings.mainDlq, queue: dlq },
-    ...(hedged ? [{ binding: bindings.hedge, queue: globalSource }] : []),
-    { binding: bindings.enkrypt, queue: enkryptSource },
-    { binding: bindings.enkryptDlq, queue: enkryptDlq },
+  // One fixed order drives config validation, inspection, consumer validation, and provisioning:
+  // each DLQ comes before its source, and the shared pair precedes the hedge and Enkrypt pairs.
+  const queueGroups = [
+    {
+      source: shared.source,
+      dlq: shared.dlq,
+      producerBindings: [bindings.main, bindings.mainDlq],
+      createBody: name => createBody(name, shared.dlq, eu ? 'eu' : undefined),
+      verifyExisting(queue, name) {
+        if (queue && eu) verify(queue, name);
+        if (!queue && !eu)
+          throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
+      },
+      verifyCreated: (queue, name) => (eu ? verify : verifyHedge)(queue, name),
+    },
+    ...(hedged
+      ? [
+          {
+            source: globalSource,
+            dlq: globalDlq,
+            producerBindings: [bindings.hedge],
+            createBody: name => createBody(name, globalDlq),
+            verifyExisting(queue, name) {
+              if (queue) verifyHedge(queue, name);
+            },
+            verifyCreated(queue, name) {
+              if (!queue)
+                throw new Error(`Created queue ${name} was not read back; stop deployment.`);
+              verifyHedge(queue, name);
+            },
+          },
+        ]
+      : []),
+    {
+      source: enkryptSource,
+      dlq: enkryptDlq,
+      producerBindings: [bindings.enkrypt, bindings.enkryptDlq],
+      createBody: name => createBody(name, enkryptDlq, 'eu'),
+      verifyExisting(queue, name) {
+        if (queue) verifyEnkrypt(queue, name);
+      },
+      verifyCreated: (queue, name) => verifyEnkrypt(queue, name),
+    },
   ];
+  const expectedProducers = queueGroups.flatMap(({ source, dlq, producerBindings }) =>
+    producerBindings.map((binding, index) => ({ binding, queue: index ? dlq : source }))
+  );
   // This revision's tagged ingress publishes to the dedicated EU pair only, and the pair's
   // consumer must keep draining, so every supported topology, including a global routing
   // rollback, keeps it. Earlier revisions deploy with their own copy of this helper.
-  const expectedConsumers = [
-    { queue: eu ? euSource : globalSource, dead_letter_queue: dlq },
-    ...(hedged ? [{ queue: globalSource, dead_letter_queue: globalDlq }] : []),
-    { queue: enkryptSource, dead_letter_queue: enkryptDlq },
-  ];
+  const expectedConsumers = queueGroups.map(({ source, dlq }) => ({
+    queue: source,
+    dead_letter_queue: dlq,
+  }));
   const sameMembers = (actual, expected, key) => {
     const keys = actual.map(key);
     return (
@@ -190,54 +229,10 @@ export async function prepareQueues(
       ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
       : {}),
   });
-  // One fixed order drives inspection, consumer validation, and provisioning: each DLQ comes
-  // before its source, and the shared pair precedes the hedge and Enkrypt pairs.
-  const queueGroups = [
-    {
-      names: [dlq, source],
-      source,
-      dlq,
-      createBody: name => createBody(name, dlq, eu ? 'eu' : undefined),
-      verifyExisting(queue, name) {
-        if (queue && eu) verify(queue, name);
-        if (!queue && !eu)
-          throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
-      },
-      verifyCreated: eu ? verify : verifyHedge,
-    },
-    ...(hedged
-      ? [
-          {
-            names: [globalDlq, globalSource],
-            source: globalSource,
-            dlq: globalDlq,
-            createBody: name => createBody(name, globalDlq),
-            verifyExisting(queue, name) {
-              if (queue) verifyHedge(queue, name);
-            },
-            verifyCreated(queue, name) {
-              if (!queue)
-                throw new Error(`Created queue ${name} was not read back; stop deployment.`);
-              verifyHedge(queue, name);
-            },
-          },
-        ]
-      : []),
-    {
-      names: [enkryptDlq, enkryptSource],
-      source: enkryptSource,
-      dlq: enkryptDlq,
-      createBody: name => createBody(name, enkryptDlq, 'eu'),
-      verifyExisting(queue, name) {
-        if (queue) verifyEnkrypt(queue, name);
-      },
-      verifyCreated: verifyEnkrypt,
-    },
-  ];
   // Inspect every queue in every group before creating or updating any.
   for (const group of queueGroups) {
     group.existing = [];
-    for (const name of group.names) {
+    for (const name of [group.dlq, group.source]) {
       const queue = await find(name);
       group.verifyExisting(queue, name);
       group.existing.push(queue);
@@ -294,7 +289,7 @@ export async function prepareQueues(
       throw new Error(`${name} retention update was not confirmed; stop deployment.`);
   };
   for (const group of queueGroups) {
-    for (const [index, name] of group.names.entries()) {
+    for (const [index, name] of [group.dlq, group.source].entries()) {
       let queue = group.existing[index];
       if (!queue) {
         await api('/queues', group.createBody(name));

@@ -225,6 +225,23 @@ const REPOSITORY_LIST_PROCEDURE_NAMES = {
   gitlab: 'listGitLabRepositories',
   bitbucket: 'listBitbucketRepositories',
 } as const;
+type RepositoryListPlatform = keyof typeof REPOSITORY_LIST_PROCEDURE_NAMES;
+
+export function isRepositoryListProcedureAllowed(
+  procedure: string,
+  organization: boolean
+): boolean {
+  return organization || procedure !== REPOSITORY_LIST_PROCEDURE_NAMES.bitbucket;
+}
+
+export function cloudAgentRepositoryListInputSchema(authority: CloudAgentAuthority) {
+  const organization = authority.organizationId !== null;
+  const platformNames = Object.keys(REPOSITORY_LIST_PROCEDURE_NAMES) as RepositoryListPlatform[];
+  const platforms = platformNames.filter(platform =>
+    isRepositoryListProcedureAllowed(REPOSITORY_LIST_PROCEDURE_NAMES[platform], organization)
+  ) as [RepositoryListPlatform, ...RepositoryListPlatform[]];
+  return discoveryInput.extend({ platform: z.enum(platforms) });
+}
 const WORKSPACE_FOLDER_PROCEDURE_PREFIX = 'workspaceFolders.';
 const WORKSPACE_FOLDER_PROCEDURE_NAMES = {
   list: `${WORKSPACE_FOLDER_PROCEDURE_PREFIX}list`,
@@ -546,7 +563,7 @@ function scopedProcedures(
 ): readonly string[] {
   return [
     ...Object.keys(scopedChildOperations)
-      .filter(name => name !== 'listBitbucketRepositories' || organization)
+      .filter(name => isRepositoryListProcedureAllowed(name, organization))
       .map(name => `${prefix}.${name}`),
     MODELS_LIST_PROCEDURE,
     CLOUD_ENVIRONMENTS_LIST_PROCEDURE,

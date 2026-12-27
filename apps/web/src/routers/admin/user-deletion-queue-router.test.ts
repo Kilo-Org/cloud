@@ -740,22 +740,16 @@ describe('adminUserDeletionQueueRouter', () => {
       }
     );
 
-    it('submit isolates unexpected failures and preserves sequential partial outcomes without logging errors', async () => {
+    it('submit isolates unexpected failures and preserves partial outcomes without logging errors', async () => {
       const firstUser = await historicalUser();
       const failedUser = await historicalUser();
       const lastUser = await historicalUser();
       const caller = await createSessionCallerForUser(admin.id);
       const transaction = db.transaction.bind(db);
-      const order: string[] = [];
       jest
         .spyOn(db, 'transaction')
-        .mockImplementationOnce(async (...args) => {
-          const result = await transaction(...args);
-          order.push('first_completed');
-          return result;
-        })
+        .mockImplementationOnce((...args) => transaction(...args))
         .mockImplementationOnce(async () => {
-          order.push('second_failed');
           throw new Error('Private database failure details');
         });
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -779,9 +773,46 @@ describe('adminUserDeletionQueueRouter', () => {
       expect(requests.map(request => request.userId).sort()).toEqual(
         [firstUser.id, lastUser.id].sort()
       );
-      expect(order).toEqual(['first_completed', 'second_failed']);
       expect(errorSpy).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('submit runs bounded concurrent per-user transactions and preserves input ordering', async () => {
+      const userIds = Array.from(
+        { length: 8 },
+        (_, index) => `oauth/Concurrent/${crypto.randomUUID()}-${index}`
+      );
+      const caller = await createSessionCallerForUser(admin.id);
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let released = false;
+      const waiters: Array<() => void> = [];
+      const release = () => {
+        released = true;
+        for (const resolve of waiters.splice(0)) resolve();
+      };
+      const fallback = setTimeout(release, 100);
+      jest.spyOn(db, 'transaction').mockImplementation(async () => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (inFlight === 5) release();
+        if (!released) {
+          await new Promise<void>(resolve => {
+            waiters.push(resolve);
+          });
+        }
+        inFlight--;
+        return { status: 'eligible' };
+      });
+
+      try {
+        const results = await caller.admin.userDeletionQueue.submitHistoricalUsers({ userIds });
+        expect(maxInFlight).toBe(5);
+        expect(results).toEqual(userIds.map(userId => ({ userId, status: 'eligible' })));
+      } finally {
+        clearTimeout(fallback);
+        release();
+      }
     });
   });
 

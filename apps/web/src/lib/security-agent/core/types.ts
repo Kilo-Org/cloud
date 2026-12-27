@@ -7,6 +7,7 @@ export type {
   AutoAnalysisMinSeverity,
   AutoRemediationMinSeverity,
   SecurityAgentConfig,
+  SecurityReviewOwner,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 export {
   DependabotAlertState,
@@ -84,10 +85,6 @@ export type ParsedSecurityFinding = {
   cvss_score: number | null;
   dependency_scope: 'development' | 'runtime' | null;
 };
-
-export type SecurityReviewOwner =
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never };
 
 export type SyncResult = {
   synced: number;

@@ -1862,6 +1862,88 @@ describe('TriggerDO', () => {
   });
 });
 
+describe('trigger configuration validation parity', () => {
+  it('uses canonical target validation messages on configure and update', async () => {
+    const triggerId = 'canonical-validation';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/user-1/${triggerId}`));
+    const bodySchema = { type: 'string' as const };
+
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'test',
+          activationMode: 'scheduled',
+          cronExpression: '* * * * *',
+          bodySchema,
+        })
+      ).rejects.toThrow('Body validation is only available for Cloud Agent webhooks');
+      expect(await instance.getConfig()).toBeNull();
+    });
+
+    await stub.configure('user/user-1', triggerId, {
+      promptTemplate: 'test',
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.updateConfig({ bodySchema })).rejects.toThrow(
+        'Body validation is only available for Cloud Agent webhooks'
+      );
+    });
+  });
+
+  it('validates scheduled cron fields and cron-only updates against the stored timezone', async () => {
+    const triggerId = 'cron-validation';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/user-1/${triggerId}`));
+
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'Run',
+          activationMode: 'scheduled',
+          cronExpression: '* * * * *',
+          cronTimezone: 'Not/AZone',
+        })
+      ).rejects.toThrow('Invalid timezone');
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'Run',
+          activationMode: 'scheduled',
+          cronExpression: 'not-a-cron',
+        })
+      ).rejects.toThrow();
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'Run',
+          activationMode: 'scheduled',
+        })
+      ).rejects.toThrow('cronExpression is required for scheduled triggers');
+      expect(await instance.getConfig()).toBeNull();
+    });
+
+    await stub.configure('user/user-1', triggerId, {
+      promptTemplate: 'Run',
+      activationMode: 'scheduled',
+      cronExpression: '*/5 * * * *',
+      cronTimezone: 'America/New_York',
+    });
+
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.updateConfig({ cronTimezone: 'Not/AZone' })).rejects.toThrow(
+        'Invalid timezone'
+      );
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      drizzle(state.storage).update(triggerConfig).set({ cron_timezone: 'Not/AZone' }).run();
+      await expect(instance.updateConfig({ cronExpression: '* * * * *' })).rejects.toThrow(
+        'Invalid timezone'
+      );
+    });
+    expect((await stub.getConfig())?.cronExpression).toBe('*/5 * * * *');
+  });
+});
+
 describe('webhook body validation', () => {
   const bodySchema = {
     type: 'object' as const,

@@ -4974,7 +4974,8 @@
       "unassignedMember": "Niet toegewezen",
       "page": "Pagina {{page}} · Tot 100 rijen",
       "previous": "Vorige",
-      "next": "Volgende"
+      "next": "Volgende",
+      "selectOneOrg": "Selecteer één organisatie om de rekenkrachtkosten ervan te bekijken."
     },
     "filters": {
       "title": "Gebruik filteren",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kosten (USD)",
       "rowSummary": "{{requests}} verzoeken · {{tokens}}",
       "emptyTitle": "Geen gebruiksgegevens"
+    },
+    "scope": {
+      "title": "Bereik",
+      "allUsage": "Al het gebruik",
+      "myUsage": "Mijn gebruik",
+      "allOrganizations": "Alle organisaties",
+      "myUsageNotice": "Je bekijkt Mijn gebruik in {{organization}}.",
+      "thisOrganization": "deze organisatie",
+      "viewOrgWide": "Organisatiebreed gebruik bekijken"
     }
   },
   "integrations": {

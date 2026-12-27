@@ -7,6 +7,11 @@ import {
   type UsageDimension,
   type UsageFilters,
 } from '@/components/usage/usage-filters';
+import {
+  type UsageScope,
+  usageScopeCoverageInput,
+  usageScopeQueryInput,
+} from '@/components/usage/usage-scope';
 import { USAGE_TABLE_ROW_LIMIT } from '@/components/usage/usage-table';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
@@ -35,14 +40,11 @@ const EMPTY_SUGGESTION_KEYS: readonly string[] = [];
 const EMPTY_FILTER_INPUT: ReturnType<typeof toUsageAnalyticsFilterInput> = {};
 
 /**
- * Which usage the screen reads. A personal scope is the caller's own usage with
- * no organization behind it; an organization scope is either the whole
- * organization (roles the server accepts as org-wide readers) or the caller's
- * own usage inside it.
+ * Which usage the screen reads: personal usage (optionally including
+ * organizations), one organization (whole-org or self), or the all-organizations
+ * aggregate. The selection contracts and clamping live in `usage-scope.ts`.
  */
-export type UsageScope =
-  | { kind: 'personal' }
-  | { kind: 'organization'; organizationId: string; orgWide: boolean };
+export type { UsageScope };
 
 function usageTableGrouping(
   groupBy: UsageDimension | 'none' | readonly UsageDimension[]
@@ -59,14 +61,11 @@ function usageTableGrouping(
 
 function scopeFilters(scope: UsageScope, window: UsageWindow) {
   // The screen flags missing history itself (`historyPartial`).
-  const base = { ...window, granularity: 'day' as const, allowPartialHistory: true };
-  if (scope.kind === 'personal') {
-    return base;
-  }
   return {
-    ...base,
-    organizationId: scope.organizationId,
-    viewAs: scope.orgWide ? ('org-wide' as const) : ('self' as const),
+    ...window,
+    granularity: 'day' as const,
+    allowPartialHistory: true,
+    ...usageScopeQueryInput(scope),
   };
 }
 
@@ -170,9 +169,7 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
   // The built history is shorter than the longest range. Without it the
   // screen cannot tell a day with no usage from a day that was never built.
   const coverage = useQuery({
-    ...trpc.usageAnalytics.getCoverage.queryOptions(
-      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
-    ),
+    ...trpc.usageAnalytics.getCoverage.queryOptions(usageScopeCoverageInput(scope)),
     ...SETTLE_WHILE_OFFLINE,
     staleTime: COVERAGE_STALE_MS,
     enabled,

@@ -4974,7 +4974,8 @@
       "unassignedMember": "Ongeassigneerd",
       "page": "Bladsy {{page}} · Tot 100 rye",
       "previous": "Vorige",
-      "next": "Volgende"
+      "next": "Volgende",
+      "selectOneOrg": "Kies een organisasie om sy berekeningskoste te ondersoek."
     },
     "filters": {
       "title": "Filtreer gebruik",
@@ -5013,6 +5014,15 @@
       "csvCost": "Koste (USD)",
       "rowSummary": "{{requests}} versoeke · {{tokens}}",
       "emptyTitle": "Geen gebruiksdata nie"
+    },
+    "scope": {
+      "title": "Omvang",
+      "allUsage": "Alle gebruik",
+      "myUsage": "My gebruik",
+      "allOrganizations": "Alle organisasies",
+      "myUsageNotice": "Jy sien My gebruik in {{organization}}.",
+      "thisOrganization": "hierdie organisasie",
+      "viewOrgWide": "Bekyk gebruik regoor die organisasie"
     }
   },
   "integrations": {

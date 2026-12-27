@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
+import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { appRouter } from '../../router.js';
@@ -42,7 +43,8 @@ const mocks = vi.hoisted(() => ({
   getSandboxSessionStub: vi.fn(),
 }));
 
-vi.mock('@kilocode/db/operation-ledger', () => ({
+vi.mock('@kilocode/db/operation-ledger', async importActual => ({
+  ...(await importActual<typeof OperationLedgerModule>()),
   getOperation: mocks.getOperation,
   admitOperation: mocks.admitOperation,
   markReconcilePending: mocks.markReconcilePending,

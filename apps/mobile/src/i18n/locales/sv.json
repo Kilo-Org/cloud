@@ -4974,7 +4974,8 @@
       "unassignedMember": "Ej tilldelad",
       "page": "Sida {{page}} · Upp till 100 rader",
       "previous": "Föregående",
-      "next": "Nästa"
+      "next": "Nästa",
+      "selectOneOrg": "Välj en organisation för att granska dess beräkningskostnader."
     },
     "filters": {
       "title": "Filtrera användning",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kostnad (USD)",
       "rowSummary": "{{requests}} begäranden · {{tokens}}",
       "emptyTitle": "Ingen användningsdata"
+    },
+    "scope": {
+      "title": "Omfång",
+      "allUsage": "All användning",
+      "myUsage": "Min användning",
+      "allOrganizations": "Alla organisationer",
+      "myUsageNotice": "Du visar min användning i {{organization}}.",
+      "thisOrganization": "den här organisationen",
+      "viewOrgWide": "Visa användning för hela organisationen"
     }
   },
   "integrations": {

@@ -4974,7 +4974,8 @@
       "unassignedMember": "Määramata",
       "page": "Leht {{page}} · Kuni 100 rida",
       "previous": "Eelmine",
-      "next": "Järgmine"
+      "next": "Järgmine",
+      "selectOneOrg": "Vali üks organisatsioon, et uurida selle arvutuskulusid."
     },
     "filters": {
       "title": "Filtreeri kasutust",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kulu (USD)",
       "rowSummary": "{{requests}} päringut · {{tokens}}",
       "emptyTitle": "Kasutusandmeid pole"
+    },
+    "scope": {
+      "title": "Ulatus",
+      "allUsage": "Kogu kasutus",
+      "myUsage": "Minu kasutus",
+      "allOrganizations": "Kõik organisatsioonid",
+      "myUsageNotice": "Näed vaadet „Minu kasutus” organisatsioonis {{organization}}.",
+      "thisOrganization": "see organisatsioon",
+      "viewOrgWide": "Vaata kogu organisatsiooni kasutust"
     }
   },
   "integrations": {

@@ -4974,7 +4974,8 @@
       "unassignedMember": "نه ټاکل شوی",
       "page": "پاڼه {{page}} · تر ۱۰۰ قطارونو پورې",
       "previous": "مخکینی",
-      "next": "بل"
+      "next": "بل",
+      "selectOneOrg": "یو سازمان وټاکئ چې د محاسبې لګښتونه یې وګورئ."
     },
     "filters": {
       "title": "کارونه فلټر کړئ",
@@ -5013,6 +5014,15 @@
       "csvCost": "لګښت (USD)",
       "rowSummary": "{{requests}} غوښتنې · {{tokens}}",
       "emptyTitle": "د کارونې ډاټا نشته"
+    },
+    "scope": {
+      "title": "ساحه",
+      "allUsage": "ټول کارونه",
+      "myUsage": "زما کارونه",
+      "allOrganizations": "ټول سازمانونه",
+      "myUsageNotice": "تاسو په {{organization}} کې خپله کارونه وینئ.",
+      "thisOrganization": "دا سازمان",
+      "viewOrgWide": "د ټول سازمان کارونه وګورئ"
     }
   },
   "integrations": {

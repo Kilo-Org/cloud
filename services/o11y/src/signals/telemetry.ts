@@ -27,7 +27,14 @@ import {
   type ReleaseDeltaRouteAggregate,
   type RouteFailureAggregate,
 } from './detectors';
-import { WAF_DENY_ACTION_VALUES } from './noise-filters';
+import {
+  FAILURE_STATUS_MIN,
+  MIXED_TRPC_BATCH_STATUS,
+  NOT_FOUND_OR_METHOD_NOT_ALLOWED_STATUSES,
+  SUCCESS_STATUS_MAX_EXCLUSIVE,
+  SUCCESS_STATUS_MIN,
+  WAF_DENY_ACTION_VALUES,
+} from './noise-filters';
 import type { ExtraRefusalSourceId } from './state-types';
 
 export const SIGNAL_DATASET = 'vercel';
@@ -73,6 +80,15 @@ function timeBounds(window: TelemetryWindow): string {
   return `| where _time >= datetime(${new Date(window.startMs).toISOString()}) and _time < datetime(${new Date(window.endMs).toISOString()})`;
 }
 
+const IGNORED_STATUS_APL = NOT_FOUND_OR_METHOD_NOT_ALLOWED_STATUSES.map(
+  status => `status != ${status}`
+).join(' and ');
+const SUCCESS_STATUS_APL = `status >= ${SUCCESS_STATUS_MIN} and status < ${SUCCESS_STATUS_MAX_EXCLUSIVE} and status != ${MIXED_TRPC_BATCH_STATUS}`;
+const FAILURE_STATUS_APL = `status >= ${FAILURE_STATUS_MIN}`;
+const OK_COUNT_APL = `countif(status < ${SUCCESS_STATUS_MAX_EXCLUSIVE})`;
+const FAIL_COUNT_APL = `countif(${FAILURE_STATUS_APL})`;
+const FAILING_ACTORS_APL = `dcountif(actorId, ${FAILURE_STATUS_APL} and isnotempty(actorId))`;
+
 /**
  * Shared prelude. Yields one row per request (per procedure for a tRPC batch)
  * with `project`, `deploymentId`, `surface`, `method`, `route`, `status` and
@@ -90,7 +106,7 @@ export function requestPrelude(startMs: number, endMs: number): string {
     `| where _time >= datetime(${new Date(startMs).toISOString()}) and _time < datetime(${new Date(endMs).toISOString()})`,
     `| where ['vercel.environment'] == 'production' and ['vercel.source'] in ('lambda', 'edge', 'external') and ['vercel.projectName'] in (${aplList(SIGNAL_PROJECTS)})`,
     "| extend status = toint(['request.statusCode']), wafAction = tolower(tostring(['request.wafAction']))",
-    `| where isnotnull(status) and status != 404 and status != 405 and status != 415 and not(wafAction in (${aplList(WAF_DENY_ACTION_VALUES)}))`,
+    `| where isnotnull(status) and ${IGNORED_STATUS_APL} and not(wafAction in (${aplList(WAF_DENY_ACTION_VALUES)}))`,
     "| extend project = tostring(['vercel.projectName']), deploymentId = tostring(['vercel.deploymentId']), method = toupper(tostring(['request.method'])), actorId = tostring(['request.ip']), template = tostring(['vercel.route']), path = tostring(split(tostring(['request.path']), '?')[0])",
     "| extend trpcAt = indexof(path, '/trpc/')",
     "| extend isTrpc = trpcAt >= 0 and (template endswith '/trpc/[trpc]' or isempty(template))",
@@ -108,8 +124,7 @@ export function requestPrelude(startMs: number, endMs: number): string {
  * A tRPC batch answers 207 when its procedures differ, so the status says nothing about any one of
  * them: such a request is neither a success nor a failure.
  */
-const OUTCOME_FILTER =
-  '| where (status >= 200 and status < 300 and status != 207) or status >= 400';
+const OUTCOME_FILTER = `| where (${SUCCESS_STATUS_APL}) or ${FAILURE_STATUS_APL}`;
 const ROW_CAP = `| take ${MAX_TELEMETRY_ROWS + 1}`;
 
 const count = z.number().int().nonnegative();
@@ -140,7 +155,7 @@ export function routeFailureApl(window: TelemetryWindow): string {
   return [
     requestPrelude(window.startMs, window.endMs),
     OUTCOME_FILTER,
-    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), failingActors = dcountif(actorId, status >= 400 and isnotempty(actorId)) by project, surface, method, route',
+    `| summarize okCount = ${OK_COUNT_APL}, failCount = ${FAIL_COUNT_APL}, failingActors = ${FAILING_ACTORS_APL} by project, surface, method, route`,
     ROW_CAP,
   ].join('\n');
 }
@@ -172,7 +187,7 @@ export function actorLoopApl(window: TelemetryWindow): string {
     requestPrelude(window.startMs, window.endMs),
     OUTCOME_FILTER,
     '| where isnotempty(actorId)',
-    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400) by project, surface, method, route, actorId',
+    `| summarize okCount = ${OK_COUNT_APL}, failCount = ${FAIL_COUNT_APL} by project, surface, method, route, actorId`,
     `| where failCount >= ${REPETITION_MIN_FAILS}`,
     ROW_CAP,
   ].join('\n');
@@ -197,7 +212,7 @@ const RefusalRowSchema = z
     project: SignalProjectSchema,
     surface: SurfaceSchema,
     route: z.string().min(1),
-    status: z.number().int().min(400).max(599),
+    status: z.number().int().min(FAILURE_STATUS_MIN).max(599),
     failCount: count,
     distinctActors: count,
   })
@@ -211,7 +226,7 @@ const RefusalRowSchema = z
 export function refusalApl(window: TelemetryWindow): string {
   return [
     requestPrelude(window.startMs, window.endMs),
-    '| where status >= 400',
+    `| where ${FAILURE_STATUS_APL}`,
     '| summarize failCount = count(), distinctActors = dcountif(actorId, isnotempty(actorId)) by project, surface, route, status',
     ROW_CAP,
   ].join('\n');
@@ -353,7 +368,7 @@ export function cloudflareLogpushRefusalApl(window: TelemetryWindow): string {
 const CloudflareLogpushRefusalRowSchema = z
   .object({
     script: z.string().min(1),
-    status: z.number().int().min(400).max(599),
+    status: z.number().int().min(FAILURE_STATUS_MIN).max(599),
     failCount: count,
   })
   .transform((row): RefusalAggregate => {
@@ -506,7 +521,7 @@ export function releaseDeltaApl(args: {
     requestPrelude(args.window.startMs, args.window.endMs),
     `| where project == ${aplString(args.project)} and deploymentId in (${aplList(args.deploymentIds)})`,
     OUTCOME_FILTER,
-    '| summarize okCount = countif(status < 300), failCount = countif(status >= 400), distinctActors = dcountif(actorId, status >= 400 and isnotempty(actorId)) by deploymentId, surface, method, route',
+    `| summarize okCount = ${OK_COUNT_APL}, failCount = ${FAIL_COUNT_APL}, distinctActors = ${FAILING_ACTORS_APL} by deploymentId, surface, method, route`,
     ROW_CAP,
   ].join('\n');
 }
@@ -541,7 +556,7 @@ export function keySightingApl(window: TelemetryWindow): string {
   return [
     requestPrelude(window.startMs, window.endMs),
     OUTCOME_FILTER,
-    '| summarize okCount = countif(status < 300) by surface, method, route, status',
+    `| summarize okCount = ${OK_COUNT_APL} by surface, method, route, status`,
     ROW_CAP,
   ].join('\n');
 }

@@ -5162,7 +5162,8 @@
       "unassignedMember": "Não atribuído",
       "page": "Página {{page}} · Até 100 linhas",
       "previous": "Anterior",
-      "next": "Próxima"
+      "next": "Próxima",
+      "selectOneOrg": "Selecione uma organização para ver suas cobranças de computação."
     },
     "filters": {
       "title": "Filtrar uso",
@@ -5201,6 +5202,15 @@
       "csvCost": "Custo (USD)",
       "rowSummary": "{{requests}} solicitações · {{tokens}}",
       "emptyTitle": "Nenhum dado de uso"
+    },
+    "scope": {
+      "title": "Escopo",
+      "allUsage": "Todo o uso",
+      "myUsage": "Meu uso",
+      "allOrganizations": "Todas as organizações",
+      "myUsageNotice": "Você está vendo Meu uso em {{organization}}.",
+      "thisOrganization": "esta organização",
+      "viewOrgWide": "Ver uso de toda a organização"
     }
   },
   "integrations": {

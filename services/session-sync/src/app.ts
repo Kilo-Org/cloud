@@ -9,6 +9,7 @@ import {
   sessionSyncUserGate,
   type Principal,
 } from './auth';
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
@@ -42,7 +43,7 @@ import { RATE_LIMIT_RETRY_AFTER, rateLimit } from './rate-limit';
 import { declaredLength, readRequestJson, readRequestText } from './request-body';
 import {
   diagnostic,
-  phase,
+  metricsEnabled,
   jsonResponse,
   requestMetrics,
   requestRoute,
@@ -85,68 +86,102 @@ function durableObjectFailureOutcome(error: unknown): string {
   return isOverloaded(error) ? failureCause(error) : 'transient_failure';
 }
 
-/** Calls the session object of the authenticated tenant once; the runtime owns retrying. */
+/**
+ * Calls the session object of the authenticated tenant once; the runtime owns retrying, except
+ * an idempotent operation retries one transient non-overload failure on a fresh stub.
+ */
 async function call<T>(
   c: C,
   sessionID: string,
   operation: (stub: DurableObjectStub<SessionSyncDO>) => Promise<Result<T>>,
-  name: DiagnosticOperation
+  name: DiagnosticOperation,
+  options: { idempotent?: boolean } = {}
 ): Promise<Result<T>> {
   const tenant = c.get('principal').tenant;
   const trace = parseTraceContext(c.req.raw.headers);
+  const maxAttempts = options.idempotent === true ? 2 : 1;
   return timed(c.req.raw, 'doMs', async () => {
-    let stub: DurableObjectStub<SessionSyncDO>;
-    try {
-      stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
-    } catch (error) {
-      diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-      if (isRetryableDurableObjectFailure(error)) {
-        console.warn({
-          event: 'session_sync_do_unavailable',
-          operation: name,
-          stage: 'rpc_lookup',
-          outcome: durableObjectFailureOutcome(error),
-          ...traceLogFields(trace),
-        });
-        return overloaded();
+    for (let attempt = 1; ; attempt++) {
+      const canRetry = attempt < maxAttempts;
+      let stub: DurableObjectStub<SessionSyncDO>;
+      try {
+        stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
+      } catch (error) {
+        const retryTransient =
+          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
+        if (!retryTransient) {
+          diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
+        }
+        if (retryTransient) continue;
+        if (isRetryableDurableObjectFailure(error)) {
+          console.warn({
+            event: 'session_sync_do_unavailable',
+            operation: name,
+            stage: 'rpc_lookup',
+            outcome: durableObjectFailureOutcome(error),
+            ...traceLogFields(trace),
+          });
+          return overloaded();
+        }
+        throw error;
       }
-      throw error;
-    }
-    let result: Result<T>;
-    try {
-      result = await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
-    } catch (error) {
-      if (isRetryableDurableObjectFailure(error)) {
-        console.warn({
-          event: 'session_sync_do_unavailable',
+      const started = metricsEnabled(c.env) ? performance.now() : 0;
+      let result: Result<T>;
+      try {
+        result = await operation(stub);
+      } catch (error) {
+        const retryTransient =
+          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
+        if (!retryTransient && metricsEnabled(c.env)) {
+          diagnostic(c.env, {
+            operation: name,
+            stage: 'rpc',
+            tenant: tenant.type,
+            durationMs: performance.now() - started,
+            error,
+          });
+        }
+        if (retryTransient) continue;
+        if (isRetryableDurableObjectFailure(error)) {
+          console.warn({
+            event: 'session_sync_do_unavailable',
+            operation: name,
+            stage: 'rpc',
+            outcome: durableObjectFailureOutcome(error),
+            ...traceLogFields(trace),
+          });
+          return overloaded();
+        }
+        throw error;
+      }
+      if (metricsEnabled(c.env)) {
+        diagnostic(c.env, {
           operation: name,
           stage: 'rpc',
-          outcome: durableObjectFailureOutcome(error),
-          ...traceLogFields(trace),
+          tenant: tenant.type,
+          durationMs: performance.now() - started,
         });
-        return overloaded();
       }
-      throw error;
+      if (!result.ok) {
+        diagnostic(c.env, {
+          operation: name,
+          stage: 'rpc',
+          tenant: tenant.type,
+          outcome: result.error.code,
+          cause: 'typed_result',
+        });
+      }
+      const metrics = requestMetrics(c.req.raw);
+      if (
+        metrics &&
+        result &&
+        typeof result === 'object' &&
+        'r2Ms' in result &&
+        typeof result.r2Ms === 'number'
+      )
+        metrics.r2Ms += result.r2Ms;
+      return result;
     }
-    if (!result.ok) {
-      diagnostic(c.env, {
-        operation: name,
-        stage: 'rpc',
-        tenant: tenant.type,
-        outcome: result.error.code,
-        cause: 'typed_result',
-      });
-    }
-    const metrics = requestMetrics(c.req.raw);
-    if (
-      metrics &&
-      result &&
-      typeof result === 'object' &&
-      'r2Ms' in result &&
-      typeof result.r2Ms === 'number'
-    )
-      metrics.r2Ms += result.r2Ms;
-    return result;
   });
 }
 
@@ -299,7 +334,8 @@ app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
       c,
       input.sessionID,
       async s => await s.applyBatch(input, c.get('hostedProducer')),
-      'applyBatch'
+      'applyBatch',
+      { idempotent: true }
     )
   );
 });

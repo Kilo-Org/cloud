@@ -1,30 +1,18 @@
 import { z } from 'zod';
-import { SANDBOX_SUGGESTED_ACTIONS, SandboxSuggestedActionSchema } from '@kilocode/db/schema-types';
+import {
+  EXTRACTION_SERVICE_USER_AGENT,
+  EXTRACTION_SERVICE_VERSION,
+  EXTRACTION_SYSTEM_PROMPT,
+  EXTRACTION_TOOL_NAME,
+  SUBMIT_EXTRACTION_TOOL,
+  buildExtractionPrompt,
+  createFallbackExtraction,
+  parseExtractionResult,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import type { SecurityFindingRecord } from './db/queries.js';
 import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
 import type { SecurityFindingSandboxAnalysis } from './types.js';
-
-const EXTRACTION_SERVICE_VERSION = '5.0.0';
-const EXTRACTION_SERVICE_USER_AGENT = `Kilo-Security-Extraction/${EXTRACTION_SERVICE_VERSION}`;
-
-const ExtractionResultSchema = z.object({
-  isExploitable: z.preprocess(
-    value => {
-      if (typeof value !== 'string') return value;
-      const normalized = value.trim().toLowerCase();
-      if (normalized === 'true') return true;
-      if (normalized === 'false') return false;
-      return normalized;
-    },
-    z.union([z.boolean(), z.literal('unknown')])
-  ),
-  exploitabilityReasoning: z.string(),
-  usageLocations: z.array(z.string()),
-  suggestedFix: z.string(),
-  suggestedAction: SandboxSuggestedActionSchema,
-  summary: z.string(),
-});
 
 const ExtractionResponseSchema = z.object({
   choices: z.array(
@@ -43,61 +31,6 @@ const ExtractionResponseSchema = z.object({
     })
   ),
 });
-
-function buildExtractionPrompt(finding: SecurityFindingRecord, rawMarkdown: string): string {
-  return `## Original Vulnerability Details
-
-**Package**: ${finding.package_name} (${finding.package_ecosystem})
-**Severity**: ${finding.severity}
-**Dependency Scope**: ${finding.dependency_scope ?? 'unknown'}
-**CVE**: ${finding.cve_id ?? 'N/A'}
-**GHSA**: ${finding.ghsa_id ?? 'N/A'}
-**Title**: ${finding.title}
-**Vulnerable Versions**: ${finding.vulnerable_version_range ?? 'Unknown'}
-**Patched Version**: ${finding.patched_version ?? 'No patch available'}
-
-## Raw Analysis Report
-
-${rawMarkdown}
-
-Please extract structured analysis and call submit_analysis_extraction. If tool calls are unavailable, return only a JSON object matching the tool parameters, without markdown or prose.`;
-}
-
-function fallbackExtraction(rawMarkdown: string, reason: string): SecurityFindingSandboxAnalysis {
-  return {
-    isExploitable: 'unknown',
-    extractionStatus: 'failed',
-    exploitabilityReasoning: `Extraction failed: ${reason}. Please review the raw analysis.`,
-    usageLocations: [],
-    suggestedFix: 'Review the raw analysis for fix recommendations.',
-    suggestedAction: 'manual_review',
-    summary: 'Analysis completed but structured extraction failed. Review raw output.',
-    rawMarkdown,
-    analysisAt: new Date().toISOString(),
-  };
-}
-
-function parseExtractionResult(
-  argumentsJson: string,
-  rawMarkdown: string,
-  model: string
-): SecurityFindingSandboxAnalysis | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(argumentsJson);
-  } catch {
-    return null;
-  }
-  const result = ExtractionResultSchema.safeParse(parsed);
-  if (!result.success) return null;
-  return {
-    ...result.data,
-    extractionStatus: 'succeeded',
-    rawMarkdown,
-    analysisAt: new Date().toISOString(),
-    modelUsed: model,
-  };
-}
 
 export async function extractSandboxAnalysis(params: {
   finding: SecurityFindingRecord;
@@ -123,46 +56,10 @@ export async function extractSandboxAnalysis(params: {
       body: JSON.stringify({
         model: params.model,
         messages: [
-          {
-            role: 'system',
-            content:
-              'Extract exploitability, usage locations, suggested fix, suggested action, and summary from the vulnerability analysis.',
-          },
+          { role: 'system', content: EXTRACTION_SYSTEM_PROMPT },
           { role: 'user', content: buildExtractionPrompt(params.finding, params.rawMarkdown) },
         ],
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'submit_analysis_extraction',
-              description: 'Submit structured security analysis extraction',
-              parameters: {
-                type: 'object',
-                properties: {
-                  isExploitable: {
-                    oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['unknown'] }],
-                  },
-                  exploitabilityReasoning: { type: 'string' },
-                  usageLocations: { type: 'array', items: { type: 'string' } },
-                  suggestedFix: { type: 'string' },
-                  suggestedAction: {
-                    type: 'string',
-                    enum: [...SANDBOX_SUGGESTED_ACTIONS],
-                  },
-                  summary: { type: 'string' },
-                },
-                required: [
-                  'isExploitable',
-                  'exploitabilityReasoning',
-                  'usageLocations',
-                  'suggestedFix',
-                  'suggestedAction',
-                  'summary',
-                ],
-              },
-            },
-          },
-        ],
+        tools: [SUBMIT_EXTRACTION_TOOL],
         tool_choice: 'auto',
         stream: false,
       }),
@@ -173,32 +70,32 @@ export async function extractSandboxAnalysis(params: {
         status: response.status,
         finding_id: params.finding.id,
       });
-      return fallbackExtraction(params.rawMarkdown, `API error: ${response.status}`);
+      return createFallbackExtraction(params.rawMarkdown, `API error: ${response.status}`);
     }
     const parsedResponse = ExtractionResponseSchema.safeParse(await response.json());
     if (!parsedResponse.success) {
-      return fallbackExtraction(params.rawMarkdown, 'Invalid response shape');
+      return createFallbackExtraction(params.rawMarkdown, 'Invalid response shape');
     }
 
     const message = parsedResponse.data.choices[0]?.message;
     const toolCall = message?.tool_calls?.find(
-      candidate => candidate.function.name === 'submit_analysis_extraction'
+      candidate => candidate.function.name === EXTRACTION_TOOL_NAME
     );
     const structuredJson = toolCall?.function.arguments ?? extractJsonContent(message?.content);
     if (!structuredJson) {
-      return fallbackExtraction(params.rawMarkdown, 'Structured response missing');
+      return createFallbackExtraction(params.rawMarkdown, 'Structured response missing');
     }
 
     return (
       parseExtractionResult(structuredJson, params.rawMarkdown, params.model) ??
-      fallbackExtraction(params.rawMarkdown, 'Structured response invalid')
+      createFallbackExtraction(params.rawMarkdown, 'Structured response invalid')
     );
   } catch (error) {
     logger.error('Extraction call threw', {
       finding_id: params.finding.id,
       error: error instanceof Error ? error.message : String(error),
     });
-    return fallbackExtraction(
+    return createFallbackExtraction(
       params.rawMarkdown,
       error instanceof Error ? error.message : 'Unknown extraction error'
     );

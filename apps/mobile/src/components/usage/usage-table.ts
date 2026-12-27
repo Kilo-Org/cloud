@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the breakdown query and href contract shares this module with table formatting */
 import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import {
   createEmptyUsageFilters,
@@ -7,7 +8,7 @@ import {
 import { type Href } from 'expo-router';
 import { z } from 'zod';
 
-import { type UsageScope, type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
+import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
 import {
   DEFAULT_USAGE_RANGE,
   USAGE_RANGE_OPTIONS,
@@ -22,6 +23,12 @@ import {
   type UsageFilters,
 } from './usage-filters';
 import { humanizeDimension } from './usage-format';
+import {
+  ORG_SCOPE_ALL_ORGS,
+  orgSelectionToken,
+  personalSelectionToken,
+  type UsageScope,
+} from './usage-scope';
 
 /** Where the personal and organization detailed breakdown screens live. */
 const PERSONAL_USAGE_BREAKDOWN_PATH = '/(app)/usage-breakdown';
@@ -34,6 +41,8 @@ export type UsageBreakdownParams = Readonly<{
   range: UsageRange;
   dimension: UsageBreakdownDimension;
   filters: UsageFilters;
+  /** Scope token preserved from the usage screen; absent for the default scope. */
+  scope?: string;
 }>;
 
 export type UsageTableSortKey =
@@ -128,6 +137,9 @@ export function serializeUsageBreakdownQuery(params: UsageBreakdownParams): stri
   if (Object.keys(filterInput).length > 0) {
     parts.push(`filters=${encodeURIComponent(JSON.stringify(filterInput))}`);
   }
+  if (params.scope !== undefined && params.scope !== '') {
+    parts.push(`scope=${encodeURIComponent(params.scope)}`);
+  }
   return parts.join('&');
 }
 
@@ -135,25 +147,62 @@ type UsageBreakdownQueryInput = Readonly<{
   range?: string | string[];
   dimension?: string | string[];
   filters?: string | string[];
+  scope?: string | string[];
 }>;
 
 /** Reads the breakdown route's query parameters, falling back to the defaults. */
 export function parseUsageBreakdownQuery(input: UsageBreakdownQueryInput): UsageBreakdownParams {
+  const scope = firstQueryValue(input.scope);
   return {
     range: parseRange(firstQueryValue(input.range)),
     dimension: parseDimension(firstQueryValue(input.dimension)),
     filters: parseFilters(firstQueryValue(input.filters)),
+    ...(scope === undefined ? {} : { scope }),
   };
 }
 
+function paramsWithScope(
+  params: UsageBreakdownParams,
+  scope: string | undefined
+): UsageBreakdownParams {
+  if (scope === undefined) {
+    if (params.scope === undefined) {
+      return params;
+    }
+    const { range, dimension, filters } = params;
+    return { range, dimension, filters };
+  }
+  return { ...params, scope };
+}
+
+type UsageBreakdownHrefOptions = Readonly<{
+  /** The page organization the breakdown stays anchored to in organization context. */
+  pageOrganizationId?: string;
+}>;
+
 /** The route href for one scope's detailed breakdown screen. */
-export function buildUsageBreakdownHref(scope: UsageScope, params: UsageBreakdownParams): Href {
-  const path =
-    scope.kind === 'personal' ? PERSONAL_USAGE_BREAKDOWN_PATH : ORGANIZATION_USAGE_BREAKDOWN_PATH;
-  const query = serializeUsageBreakdownQuery(params);
+export function buildUsageBreakdownHref(
+  scope: UsageScope,
+  params: UsageBreakdownParams,
+  options: UsageBreakdownHrefOptions = {}
+): Href {
+  if (scope.kind === 'personal') {
+    const query = serializeUsageBreakdownQuery(
+      paramsWithScope(params, personalSelectionToken(scope))
+    );
+    return `${PERSONAL_USAGE_BREAKDOWN_PATH}?${query}` as Href;
+  }
+  const pageOrganizationId =
+    options.pageOrganizationId ??
+    (scope.kind === 'organization' ? scope.organizationId : scope.organizationIds[0]);
+  const scopeToken =
+    scope.kind === 'organization'
+      ? orgSelectionToken(scope, pageOrganizationId ?? '')
+      : ORG_SCOPE_ALL_ORGS;
+  const query = serializeUsageBreakdownQuery(paramsWithScope(params, scopeToken));
   const org =
-    scope.kind === 'organization' ? `&org=${encodeURIComponent(scope.organizationId)}` : '';
-  return `${path}?${query}${org}` as Href;
+    pageOrganizationId === undefined ? '' : `&org=${encodeURIComponent(pageOrganizationId)}`;
+  return `${ORGANIZATION_USAGE_BREAKDOWN_PATH}?${query}${org}` as Href;
 }
 
 /** Clears a dimension sort once grouping switches to none. */

@@ -50,6 +50,7 @@ export const appReportedMessagesRouter = createTRPCRouter({
       .insert(app_reported_messages)
       .values({
         ...input,
+        kilo_user_id: ctx.user.id,
         signature,
       })
       .returning({ report_id: app_reported_messages.report_id });

@@ -289,6 +289,7 @@ describe('warehouse scoping guard', () => {
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
     'userFeedbackUserQuery',
+    'appReportedMessageUserQuery',
     'contributorChampionContributorUserQuery',
     'contributorChampionEventUserQuery',
     'contributorChampionMembershipUserQuery',
@@ -504,6 +505,7 @@ describe('warehouse availability probe', () => {
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -580,6 +582,7 @@ describe('source adapters', () => {
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -1029,6 +1032,73 @@ describe('source adapters', () => {
     ).rejects.toThrow('no organization scope');
   });
 
+  it('exports app reported messages for the user subject and pages on report_id text', async () => {
+    const row = {
+      report_id: 'report-1',
+      report_type: 'unparsed',
+      signature: { keys: ['synthetic signature canary'] },
+      message: { text: 'Synthetic message canary' },
+      cli_session_id: 'session-1',
+      mode: 'code',
+      model: 'synthetic/model',
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'app_reported_messages').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['report-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM app_reported_messages'),
+        values: ['owner-user', 'report-0', 1],
+      },
+    ]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('report_id::text > $2::text');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY report_id::text');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'report_type',
+        value: 'unparsed',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'signature',
+        value: '{"keys":["synthetic signature canary"]}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'message',
+        value: '{"text":"Synthetic message canary"}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'cli_session_id',
+        value: 'session-1',
+      },
+      { source: 'app_reported_messages', id: 'report-1', field: 'mode', value: 'code' },
+      { source: 'app_reported_messages', id: 'report-1', field: 'model', value: 'synthetic/model' },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['report-1'] });
+  });
+
+  it('refuses an organization read of app reported messages rather than returning nothing', async () => {
+    const { adapters } = harness();
+
+    await expect(
+      requireAdapter(adapters, 'app_reported_messages').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
   it('scopes cloud agent feedback to the organization and pages on its id', async () => {
     const { adapters, warehouseCalls } = harness([
       {
@@ -1419,6 +1489,15 @@ describe('source adapters', () => {
 
     const pageSize = requireAdapter(adapters, 'user_feedback').pageSize ?? Infinity;
     expect(pageSize * 128 * 1024).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+
+  // The router stores a message up to 256 KB plus a signature of comparable size.
+  it('keeps a page of the widest reported messages inside the page budget', () => {
+    const { adapters } = harness();
+
+    const pageSize = requireAdapter(adapters, 'app_reported_messages').pageSize ?? Infinity;
+    expect(pageSize).toBe(4);
+    expect(pageSize * (256 * 1024 + 256 * 1024)).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 
   it('reads a non-string search value as absent rather than failing the export', async () => {

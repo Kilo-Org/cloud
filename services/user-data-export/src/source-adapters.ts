@@ -679,6 +679,37 @@ const userFeedbackQuery = singleKeyPageQuery({
 });
 
 /**
+ * Reported chat messages submitted from the app, including their bounded message
+ * and signature JSON. User-only: the table has no organization column. See
+ * `USER_ONLY_SOURCES`.
+ */
+const APP_REPORTED_MESSAGE_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  report_type: warehouseText,
+  signature: jsonValue,
+  message: jsonValue,
+  cli_session_id: warehouseText,
+  mode: warehouseText,
+  model: warehouseText,
+};
+
+const APP_REPORTED_MESSAGE_COLUMNS = ['report_id', ...Object.keys(APP_REPORTED_MESSAGE_FIELDS)];
+
+const appReportedMessageQuery = {
+  query: `SELECT ${APP_REPORTED_MESSAGE_COLUMNS.join(', ')}
+FROM app_reported_messages
+WHERE kilo_user_id = $1
+  AND ($2::text IS NULL OR report_id::text > $2::text)
+ORDER BY report_id::text
+LIMIT $3`,
+  scope: ownerScopePredicate('user'),
+  table: 'app_reported_messages',
+  columns: APP_REPORTED_MESSAGE_COLUMNS,
+} as const satisfies SourceQueryDefinition;
+
+/**
  * Every stored contributor-champion field relevant to the person, paired with its reader.
  * The owner/scope columns are omitted from the returned fields: `linked_kilo_user_id` is
  * only read to scope memberships, and `created_at`/`updated_at` are bookkeeping like the
@@ -1782,6 +1813,12 @@ const SECURITY_FINDING_PAGE_SIZE = 250;
 const USER_FEEDBACK_PAGE_SIZE = 10;
 
 /**
+ * A reported message caps its message JSON at 256 KB and stores a signature of comparable
+ * size. Four rows stay within the 2 MB page budget even when both are at their widest.
+ */
+const APP_REPORTED_MESSAGE_PAGE_SIZE = 4;
+
+/**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
  *
@@ -2137,6 +2174,10 @@ export const SOURCE_MANIFEST = {
     warehouseTable: 'user_feedback',
     queries: [['userFeedbackUserQuery', userFeedbackQuery]],
   },
+  app_reported_messages: {
+    warehouseTable: 'app_reported_messages',
+    queries: [['appReportedMessageUserQuery', appReportedMessageQuery]],
+  },
   system_prompt_prefix: {
     warehouseTable: 'system_prompt_prefix',
     queries: [
@@ -2317,7 +2358,8 @@ const { warehouseProfileQuery: profileQueryDefinition, ...warehouseSourceDefinit
  * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
  * referral and contact details that person supplied to the advocate program.
  * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
- * no organization column.
+ * no organization column. `app_reported_messages` is the same shape: reported chat
+ * messages owned only by the submitting Kilo user.
  *
  * The three contributor-champion tables likewise describe an individual only: contributor
  * profiles, pull requests and program memberships, joined to the requester by an explicit
@@ -2671,6 +2713,42 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           records: rows.flatMap(row =>
             row.fields.map(({ field, value }) => ({
               source: 'user_feedback',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('app_reported_messages'),
+      pageSize: APP_REPORTED_MESSAGE_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. app_reported_messages has no organization column.
+        if (input.subject.type !== 'user') {
+          throw new Error('app_reported_messages has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(appReportedMessageQuery.query, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.report_id, 'report_id'),
+            fields: Object.entries(APP_REPORTED_MESSAGE_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'app_reported_messages',
               id: row.id,
               field,
               value,

@@ -18,6 +18,7 @@ import { asc, eq, isNull, and, or, ilike, inArray, max, desc, type SQL } from 'd
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { randomUUID } from 'crypto';
 import {
   sendOssInviteNewUserEmail,
@@ -246,8 +247,8 @@ async function enrollOssRow(
         }
       } catch (emailError) {
         console.error(
-          `[oss-sponsorship] Failed to send invite email for organization ${organization.id}:`,
-          emailError
+          `[oss-sponsorship] Failed to send invite email for organization ${organization.id}`,
+          sanitizedErrorDiagnostics(emailError)
         );
       }
     };
@@ -291,8 +292,8 @@ export const ossSponsorshipRouter = createTRPCRouter({
           const users = await db
             .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
             .from(kilocode_users)
-            .where(inArray(kilocode_users.google_user_email, emails));
-          return new Map(users.map(user => [user.email, user.id]));
+            .where(inArray(sql`lower(${kilocode_users.google_user_email})`, emails));
+          return new Map(users.map(user => [user.email.toLowerCase(), user.id]));
         },
         enrollValidRow: async (parsed, existingUserId) => {
           const orgName = parsed.orgName;

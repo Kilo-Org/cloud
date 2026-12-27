@@ -276,7 +276,8 @@ describe('OSS sponsorship router', () => {
   it('keeps the committed organization and returns success when post-commit email dispatch throws', async () => {
     const caller = await createStaffCaller(true);
     const row = ossOrgRow();
-    newUserMock.mockRejectedValueOnce(new Error('smtp unavailable'));
+    newUserMock.mockRejectedValueOnce(new Error(`smtp rejected ${row.email}`));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
     let orgId: string | null = null;
     try {
@@ -288,7 +289,13 @@ describe('OSS sponsorship router', () => {
         .from(organizations)
         .where(eq(organizations.id, orgId!));
       expect(rows).toHaveLength(1);
+      const logArgs = errorSpy.mock.calls.find(call =>
+        String(call[0]).includes('Failed to send invite email')
+      );
+      expect(logArgs?.[1]).toEqual({ errorType: 'Error' });
+      expect(JSON.stringify(logArgs)).not.toContain(row.email);
     } finally {
+      errorSpy.mockRestore();
       if (orgId) await cleanupOrganizations([orgId]);
     }
   });
@@ -508,14 +515,16 @@ describe('OSS sponsorship router', () => {
       const selectSpy = jest.spyOn(db, 'select');
       let results: Awaited<ReturnType<typeof caller.listOssSponsorships>>['items'];
       let total: number;
+      let selectCalls = 0;
       try {
         const page = await caller.listOssSponsorships({ limit: 200 });
         results = page.items;
         total = page.total;
+        selectCalls = selectSpy.mock.calls.length;
       } finally {
         selectSpy.mockRestore();
       }
-      expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(9);
+      expect(selectCalls).toBeLessThanOrEqual(9);
       expect(total).toBeGreaterThanOrEqual(4);
 
       const byId = new Map(
@@ -667,12 +676,14 @@ describe('OSS sponsorship router', () => {
 
       const selectSpy = jest.spyOn(db, 'select');
       let emptyPage: Awaited<ReturnType<typeof caller.listOssSponsorships>>;
+      let selectCalls = 0;
       try {
         emptyPage = await caller.listOssSponsorships({ limit: 2, offset: 10, search: prefix });
+        selectCalls = selectSpy.mock.calls.length;
       } finally {
         selectSpy.mockRestore();
       }
-      expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(selectCalls).toBeLessThanOrEqual(2);
       expect(emptyPage).toEqual({ items: [], total: 4, limit: 2, offset: 10 });
     } finally {
       await cleanupOrganizations(orgIds);
@@ -917,10 +928,13 @@ describe('OSS sponsorship router', () => {
   it('prefetches existing users once across a CSV batch and preserves input order', async () => {
     const caller = await createStaffCaller(true);
     const existingOwner = await insertTestUser();
+    const mixedCaseOwner = await insertTestUser({
+      google_user_email: `MixedCase-${randomUUID()}@Example.com`,
+    });
     const rows = [
       ossOrgRow(),
       ossOrgRow({ email: existingOwner.google_user_email }),
-      ossOrgRow(),
+      ossOrgRow({ email: mixedCaseOwner.google_user_email.toLowerCase() }),
       ossOrgRow(),
       ossOrgRow(),
     ];
@@ -933,8 +947,8 @@ describe('OSS sponsorship router', () => {
       expect(results.map(result => result.email)).toEqual(rows.map(row => row.email));
       expect(results.every(result => result.success && result.orgId)).toBe(true);
       orgIds.push(...results.flatMap(result => (result.orgId ? [result.orgId] : [])));
-      expect(existingUserMock).toHaveBeenCalledTimes(1);
-      expect(newUserMock).toHaveBeenCalledTimes(rows.length - 1);
+      expect(existingUserMock).toHaveBeenCalledTimes(2);
+      expect(newUserMock).toHaveBeenCalledTimes(rows.length - 2);
     } finally {
       selectSpy.mockRestore();
       await cleanupOrganizations(orgIds);
@@ -1059,13 +1073,15 @@ describe('OSS sponsorship router', () => {
     try {
       const selectSpy = jest.spyOn(db, 'select');
       let whitespaceResults: Awaited<ReturnType<typeof caller.searchOrganizations>>;
+      let selectCalls = 0;
       try {
         whitespaceResults = await caller.searchOrganizations({ query: '   ' });
+        selectCalls = selectSpy.mock.calls.length;
       } finally {
         selectSpy.mockRestore();
       }
       expect(whitespaceResults).toEqual([]);
-      expect(selectSpy).not.toHaveBeenCalled();
+      expect(selectCalls).toBe(0);
 
       const byId = await caller.searchOrganizations({ query: candidate.id });
       expect(byId).toContainEqual(expect.objectContaining({ id: candidate.id }));

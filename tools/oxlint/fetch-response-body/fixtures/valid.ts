@@ -261,3 +261,27 @@ export async function aliasedBodyCancelBeforeThrow() {
   }
   return response;
 }
+
+export async function aliasedBodyCancelAcrossMutuallyExclusiveFetches() {
+  let response: Response;
+  if (flag) {
+    response = await fetch(url);
+  } else {
+    response = await fetch(url);
+  }
+  const stream = response.body;
+  if (flag) {
+    await stream?.cancel();
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function tryCancelFirstStatementFallsThrough() {
+  const response = await fetch(url);
+  try {
+    await response.body?.cancel();
+  } catch {}
+  if (flag) return { ok: false };
+  return response;
+}

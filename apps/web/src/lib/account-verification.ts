@@ -3,7 +3,7 @@ import { getStytchStatus, handleSignupPromotion, type SignupSource } from '@/lib
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
 import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
-import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-campaigns';
+import { isCreditCampaignCallback } from '@/lib/credit-campaigns';
 
 export type CompleteAccountVerificationOptions = {
   telemetryId: string;
@@ -82,20 +82,16 @@ export async function completeAccountVerification(
   const isValidCallback = callbackPath !== null && isValidCallbackPath(callbackPath);
 
   // Attribution (setting `signupSource`) still requires the transition-to-new-
-  // user guard (`isFirstValidation`) plus a DB confirmation that the slug
-  // exists — that prevents a manually crafted `/c/<garbage>` from leaking a
-  // phantom `credit-campaign` PostHog tag or triggering a useless grant call.
+  // user guard (`isFirstValidation`). Campaign existence and eligibility are
+  // enforced by `handleSignupPromotion`/`grantCreditCampaignBonus`.
   let signupSource: SignupSource = null;
   if (isValidCallback && isFirstValidation) {
     const campaignMatch = isCreditCampaignCallback(callbackPath);
     if (campaignMatch) {
-      const campaign = await lookupCampaignBySlug(campaignMatch.slug);
-      if (campaign) {
-        signupSource = {
-          kind: 'credit-campaign',
-          slug: campaignMatch.slug,
-        };
-      }
+      signupSource = {
+        kind: 'credit-campaign',
+        slug: campaignMatch.slug,
+      };
     }
   }
 

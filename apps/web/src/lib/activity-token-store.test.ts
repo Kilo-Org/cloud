@@ -60,16 +60,23 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
     }),
     execute: async (query: unknown) => {
       events.push('update');
-      const [token, operationSequence, id] = sqlValues(query);
-      const row = stored.find(candidate => candidate.id === id);
-      if (row === undefined) throw new Error('update target missing');
-      row.token = token as string;
-      row.operationSequence = operationSequence as number;
-      updates.push({
-        id: id as string,
-        token: token as string,
-        operationSequence: operationSequence as number,
-      });
+      const values = sqlValues(query);
+      if (values.length === 0 || values.length % 4 !== 0) {
+        throw new Error('unexpected update parameter shape');
+      }
+      for (let index = 0; index < values.length; index += 4) {
+        const [id, token, operationSequence, clearSession] = values.slice(index, index + 4);
+        const row = stored.find(candidate => candidate.id === id);
+        if (row === undefined) throw new Error('update target missing');
+        row.token = token as string;
+        row.operationSequence = operationSequence as number;
+        if (clearSession === true) row.sessionId = null;
+        updates.push({
+          id: id as string,
+          token: token as string,
+          operationSequence: operationSequence as number,
+        });
+      }
     },
   };
   return { tx: tx as unknown as DrizzleTransaction, rows: stored, deleted, updates, events };
@@ -674,6 +681,51 @@ describe('canonicalizeStoredActivityTokens', () => {
         id: 'active-row',
         sessionId: null,
         retiredAt: null,
+      }),
+    ]);
+  });
+
+  it('batches survivor updates and clears only the folded retirement session', async () => {
+    const rows = [
+      storedRow({
+        id: 'retirement-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN,
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:02.000Z',
+        operationSequence: 5,
+      }),
+      storedRow({
+        id: 'session-row',
+        token: TOKEN.toUpperCase(),
+        sessionId: 'session-a',
+        operationSequence: 2,
+      }),
+    ];
+    const { tx, rows: remaining, updates, events } = fakeTx(rows);
+
+    await canonicalizeStoredActivityTokens(tx, TOKEN, {
+      foldWidgetSessions: true,
+      widgetRetirementUserId: 'account-b',
+    });
+
+    expect(events).toEqual(['update']);
+    expect(updates).toEqual([
+      { id: 'retirement-row', token: TOKEN, operationSequence: 5 },
+      { id: 'session-row', token: TOKEN, operationSequence: 2 },
+    ]);
+    expect(remaining).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        sessionId: null,
+        operationSequence: 5,
+      }),
+      expect.objectContaining({
+        id: 'session-row',
+        sessionId: 'session-a',
+        token: TOKEN,
+        operationSequence: 2,
       }),
     ]);
   });

@@ -47,6 +47,7 @@ import { modelsRouter } from '@/routers/models-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
 import { unifiedSessionsRouter } from '@/routers/unified-sessions-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
+import { sessionSyncRouter } from '@/routers/session-sync-router';
 import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
 import { autoRoutingAnalyticsRouter } from '@/routers/auto-routing-analytics-router';
 import { autoRoutingRouter } from '@/routers/auto-routing-router';
@@ -115,6 +116,7 @@ type RootRouterRecord = {
   codingPlans: typeof codingPlansRouter;
   unifiedSessions: typeof unifiedSessionsRouter;
   activeSessions: typeof activeSessionsRouter;
+  sessionSync: typeof sessionSyncRouter;
   usageAnalytics: typeof usageAnalyticsRouter;
   autoRoutingAnalytics: typeof autoRoutingAnalyticsRouter;
   autoRouting: typeof autoRoutingRouter;
@@ -184,6 +186,7 @@ export const rootRouter: ReturnType<typeof createTRPCRouter<RootRouterRecord>> =
   codingPlans: codingPlansRouter,
   unifiedSessions: unifiedSessionsRouter,
   activeSessions: activeSessionsRouter,
+  sessionSync: sessionSyncRouter,
   usageAnalytics: usageAnalyticsRouter,
   autoRoutingAnalytics: autoRoutingAnalyticsRouter,
   autoRouting: autoRoutingRouter,

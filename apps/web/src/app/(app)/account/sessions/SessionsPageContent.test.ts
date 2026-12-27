@@ -412,7 +412,7 @@ describe('SessionsPageContent', () => {
 
     mockQueryResult = { ...LISTED, isError: true };
     const html = renderContent();
-    expect(html).toContain('Could not load your tracked sessions.');
+    expect(html).toContain('Could not load your active sessions.');
     expect(html).toContain('Try again');
     // The count is unknown, not one: the header must not claim an empty list.
     expect(html).not.toContain('1 active session');
@@ -452,7 +452,7 @@ describe('SessionsPageContent', () => {
       error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
     };
     const html = renderContent();
-    expect(html).toContain('Could not load your tracked sessions.');
+    expect(html).toContain('Could not load your active sessions.');
     expect(html).toContain('Try again');
     expect(html).not.toContain('Kilo app on iOS');
     expect(html).not.toContain('2 active sessions');
@@ -718,7 +718,7 @@ describe('SessionsPageContent', () => {
 
     mockQueryResult = { ...LISTED, isError: true };
     const errorHtml = renderContent();
-    const errorIndex = errorHtml.indexOf('Could not load your tracked sessions.');
+    const errorIndex = errorHtml.indexOf('Could not load your active sessions.');
     expect(errorIndex).toBeGreaterThan(errorHtml.indexOf('</tbody>'));
     expect(errorHtml).toContain('role="alert"');
     expect(errorHtml).toContain('Try again');

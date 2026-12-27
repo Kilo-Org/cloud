@@ -329,7 +329,7 @@ export function SessionsPageContent({
           ) : sessionsQuery.isError ? (
             <div role="alert" className="px-6 py-8 text-center">
               <p className="text-muted-foreground type-body">
-                Could not load your tracked sessions.
+                Could not load your active sessions.
               </p>
               <Button
                 variant="outline"

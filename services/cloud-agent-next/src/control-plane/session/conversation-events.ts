@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   KILO2_IDENTIFIER_MAX_LENGTH,
+  getMessageItemIdentity,
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
@@ -59,7 +60,7 @@ export function persistConversationEvent(input: {
   } else if (type === 'conversation.message.updated') {
     const parsed = kilo2ConversationMessageSchema.safeParse(properties);
     if (!parsed.success) return null;
-    entityId = `message/${parsed.data.message.id}`;
+    entityId = getMessageItemIdentity(parsed.data.message.id);
     properties = parsed.data;
     liveProperties = publicEventProperties({ ...event, properties: parsed.data });
     if (!parsed.data.parentID) {
@@ -100,7 +101,7 @@ export function persistConversationEvent(input: {
     const text = textEventSchema.safeParse(native.data);
     if (!text.success) return null;
     const delta = native.type.endsWith('.delta');
-    const messageEntityId = `message/${text.data.assistantMessageID}`;
+    const messageEntityId = getMessageItemIdentity(text.data.assistantMessageID);
     const bufferedEntry = input.partText.get(messageEntityId, 'message');
     if (!delta && bufferedEntry !== undefined) {
       if (bufferedEntry.properties.sessionID !== parsed.data.sessionID) {

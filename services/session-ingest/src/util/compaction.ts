@@ -1,15 +1,30 @@
+import {
+  MESSAGE_ITEM_ID_PREFIX,
+  MESSAGE_ITEM_ID_RANGE,
+  MESSAGE_ITEM_ID_ROOT,
+  getMessageItemIdentity,
+  getMessageItemIdentityRange,
+  parseMessageItemIdentity,
+} from '@kilocode/session-ingest-contracts';
 import type { SessionDataItem } from '../types/session-sync';
+
+export {
+  MESSAGE_ITEM_ID_PREFIX,
+  MESSAGE_ITEM_ID_RANGE,
+  MESSAGE_ITEM_ID_ROOT,
+  getMessageItemIdentity,
+  getMessageItemIdentityRange,
+  parseMessageItemIdentity,
+};
 
 /**
  * Item-id roots. Message rows key under `message/<id>`, parts under
  * `part/<messageId>/<partId>`, and notifications under `agent_notification/<id>`.
  */
-export const MESSAGE_ITEM_ID_ROOT = 'message';
 export const PART_ITEM_ID_ROOT = 'part';
 export const AGENT_NOTIFICATION_ITEM_ID_ROOT = 'agent_notification';
 
 /** The slash-terminated prefix each root contributes to an item id. */
-export const MESSAGE_ITEM_ID_PREFIX = `${MESSAGE_ITEM_ID_ROOT}/`;
 const AGENT_NOTIFICATION_ITEM_ID_PREFIX = `${AGENT_NOTIFICATION_ITEM_ID_ROOT}/`;
 
 /**
@@ -30,23 +45,8 @@ export function isReservedItemIdRoot(segment: string): boolean {
 
 export type PartItemIdentityRange = { start: string; end: string };
 
-export function getMessageItemIdentity(messageId: string): string {
-  return `${MESSAGE_ITEM_ID_PREFIX}${messageId}`;
-}
-
 export function getAgentNotificationItemIdentity(notificationId: string): string {
   return `${AGENT_NOTIFICATION_ITEM_ID_PREFIX}${notificationId}`;
-}
-
-export function parseMessageItemIdentity(itemId: string): string | null {
-  if (!itemId.startsWith(MESSAGE_ITEM_ID_PREFIX)) return null;
-  const messageId = itemId.slice(MESSAGE_ITEM_ID_PREFIX.length);
-  return messageId.length > 0 && !messageId.includes('/') ? messageId : null;
-}
-
-/** Range covering every message row (`message/<id>`). */
-export function getMessageItemIdentityRange(): PartItemIdentityRange {
-  return prefixRange(MESSAGE_ITEM_ID_ROOT);
 }
 
 /** Range covering every notification row (`agent_notification/<id>`). */

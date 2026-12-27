@@ -25,6 +25,7 @@ import {
   packageTypecheckGroupsForRepository,
   selectGroups,
 } from './affected-workspaces.mjs';
+import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -2311,10 +2312,25 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}',
     'the parts still fan out'
   );
-  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
-  assert.match(
-    affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"\] as \$all/
+  assert.equal(
+    job.if,
+    "needs.changes.outputs.cloud_agent_next_parts != '[]'",
+    'the job runs only for a validated nonempty parts array'
+  );
+  const planStep = ciJobs.changes.steps.find(candidate => candidate.id === 'cloud_agent');
+  assert.ok(planStep, 'the Cloud Agent plan step exists');
+  assert.match(planStep.run, /node scripts\/ci\/cloud-agent-plan\.mjs/);
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_parts,
+    '${{ steps.cloud_agent.outputs.parts }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_targeted_files,
+    '${{ steps.cloud_agent.outputs.targeted_files }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_targeted_from_test_only,
+    '${{ steps.cloud_agent.outputs.targeted_from_test_only }}'
   );
   for (const part of [
     'unit-1',
@@ -2339,14 +2355,19 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'other-pg-2',
     'other-pg-3',
   ]) {
-    assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
+    assert.ok(CLOUD_AGENT_FULL_PARTS.includes(part), `${part} is selected`);
   }
-  assert.doesNotMatch(
-    affected.run,
-    /"workers-49"|"workers-50"/,
+  assert.ok(
+    !CLOUD_AGENT_FULL_PARTS.includes('workers-49') &&
+      !CLOUD_AGENT_FULL_PARTS.includes('workers-50'),
     'only the 48 worker shards are listed'
   );
-  assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the unsharded wrapper-other part is gone');
+  assert.ok(
+    !CLOUD_AGENT_FULL_PARTS.includes('wrapper-other'),
+    'the unsharded wrapper-other part is gone'
+  );
+  assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('unit'), 'the single unit part is gone');
+  assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('other-pg'), 'the unsharded other-pg part is gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
   assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
   assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
@@ -2354,10 +2375,8 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
   for (let shard = 1; shard <= 48; shard += 1) {
-    assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
+    assert.ok(CLOUD_AGENT_FULL_PARTS.includes(`workers-${shard}`), `workers-${shard} is selected`);
   }
-  assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
-  assert.doesNotMatch(affected.run, /"other-pg"/, 'the unsharded other-pg part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
   assert.match(workers.run, /--shard="\$SHARD\/48"/);
@@ -5236,28 +5255,9 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
 });
 
-test('cloud-agent-next parts select all for non-unit test-only files before unit shards', t => {
-  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const call = ci.indexOf('cloud_agent_next_parts=$(jq');
-  assert.notEqual(call, -1, 'ci.yml computes cloud_agent_next_parts with jq');
-  const start = ci.indexOf("'", call);
-  const end = ci.indexOf(`' <<< "$affected")`, start);
-  assert.notEqual(start, -1);
-  assert.notEqual(end, -1);
-  const program = ci.slice(start + 1, end);
-  const partsFor = affected => {
-    const result = spawnSync(
-      'jq',
-      ['-c', '--arg', 'changed', 'false', '--argjson', 'targeted', '[]', program],
-      { input: JSON.stringify(affected), encoding: 'utf8' }
-    );
-    if (result.error?.code === 'ENOENT') {
-      t.skip('jq not installed');
-      return null;
-    }
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  };
+test('cloud-agent-next main push selects dependency parts from affected files', () => {
+  const partsFor = affected =>
+    planCloudAgentParts({ eventName: 'push', own: false, changed: false, affected });
   const envTest = 'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
   const reportTest = 'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts';
 
@@ -5272,24 +5272,23 @@ test('cloud-agent-next parts select all for non-unit test-only files before unit
       'services/cloud-agent-next/test/integration/scm-broker-parity.test.ts',
     ],
   });
-  if (gitToken === null) return;
-  assert.ok(gitToken.includes('workers-1'));
-  assert.ok(gitToken.includes('workers-48'));
-  assert.ok(gitToken.includes('wrapper-process'));
-  assert.ok(gitToken.includes('other-pg-3'));
+  assert.ok(gitToken.parts.includes('workers-1'));
+  assert.ok(gitToken.parts.includes('workers-48'));
+  assert.ok(gitToken.parts.includes('wrapper-process'));
+  assert.ok(gitToken.parts.includes('other-pg-3'));
 
   // An unrelated web edit names no cloud-agent-next package: only the
   // environment-build-status suite the scan reads runs, targeted.
-  assert.deepEqual(
-    partsFor({
-      full: false,
-      deploy_dirs: ['apps/web'],
-      packages: ['web'],
-      config_test_dirs: [],
-      test_only_files: [envTest],
-    }),
-    ['unit-targeted']
-  );
+  const webEdit = partsFor({
+    full: false,
+    deploy_dirs: ['apps/web'],
+    packages: ['web'],
+    config_test_dirs: [],
+    test_only_files: [envTest],
+  });
+  assert.deepEqual(webEdit.parts, ['unit-targeted']);
+  assert.deepEqual(webEdit.targetedFiles, [envTest]);
+  assert.equal(webEdit.targetedFromTestOnly, true);
 
   // A config-level trigger with only unit test files attributed runs the
   // full unit suite across shards, never a targeted subset.
@@ -5300,7 +5299,7 @@ test('cloud-agent-next parts select all for non-unit test-only files before unit
       packages: ['cloud-agent-next', 'web'],
       config_test_dirs: ['services/cloud-agent-next'],
       test_only_files: [envTest, reportTest],
-    }),
+    }).parts,
     ['unit-1', 'unit-2', 'unit-3', 'unit-4', 'unit-5', 'unit-6', 'unit-7', 'unit-8']
   );
 
@@ -5311,7 +5310,7 @@ test('cloud-agent-next parts select all for non-unit test-only files before unit
     packages: [],
     test_only_files: [envTest],
   });
-  assert.ok(full.includes('workers-48'));
+  assert.ok(full.parts.includes('workers-48'));
 });
 
 test('every workflow service container image is pinned to a digest', () => {

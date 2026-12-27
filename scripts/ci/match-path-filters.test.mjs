@@ -541,6 +541,32 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
+test('cloud_agent_own follows the service prefix while cloud_agent_next keeps workflow changes', () => {
+  const own = evaluateFilters({
+    changedFiles: ['services/cloud-agent-next/src/index.ts'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(own.cloud_agent_own, 'true');
+  assert.equal(own.cloud_agent_next, 'true');
+
+  const workflow = evaluateFilters({
+    changedFiles: ['.github/workflows/ci.yml'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(workflow.cloud_agent_own, 'false');
+  assert.equal(workflow.cloud_agent_next, 'true');
+
+  const dependency = evaluateFilters({
+    changedFiles: ['packages/db/src/schema.ts'],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(dependency.cloud_agent_own, 'false');
+  assert.equal(dependency.cloud_agent_next, 'false');
+});
+
 test('test-only cloud-agent-next PR and merge_group edits target only matching suites while push fails closed', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const workers = evaluateFilters({

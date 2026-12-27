@@ -8,6 +8,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
   getSandboxAllocation,
@@ -786,7 +787,7 @@ export const PrepareSessionInput = z
       data.githubRepositoryId !== undefined &&
       (data.githubRepo === undefined ||
         data.githubIntegrationId === undefined ||
-        (data.createdOnPlatform !== 'security-agent' &&
+        (data.createdOnPlatform !== SECURITY_AGENT_PLATFORM &&
           data.createdOnPlatform !== 'security-remediation'))
     ) {
       ctx.addIssue({

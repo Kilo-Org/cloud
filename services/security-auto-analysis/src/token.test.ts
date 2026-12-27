@@ -37,6 +37,7 @@ describe('security analysis token issuance', () => {
 
     expect(decodeJwt(control)).toMatchObject({
       aud: 'cloud-agent-next',
+      createdOnPlatform: 'security-agent',
       tokenPurpose: 'internal-service',
       credentialExchange: false,
       env: 'production',
@@ -50,6 +51,7 @@ describe('security analysis token issuance', () => {
     expect(decodeJwt(control)).not.toHaveProperty('organizationId');
     expect(decodeJwt(triage)).toMatchObject({
       aud: 'kilo-gateway',
+      createdOnPlatform: 'security-agent',
       tokenPurpose: 'internal-service',
       credentialExchange: false,
       env: 'production',

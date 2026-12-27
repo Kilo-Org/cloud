@@ -5,6 +5,7 @@ import {
   SESSION_INGEST_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { RuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 type TokenUser = {
   id: string;
@@ -45,7 +46,7 @@ export async function generateControlToken(
     credentialExchange: false,
     extra: {
       internalApiUse: true,
-      createdOnPlatform: 'security-agent',
+      createdOnPlatform: SECURITY_AGENT_PLATFORM,
       organizationId,
       runtimeAdmission: {
         source: 'automation',
@@ -74,7 +75,7 @@ export async function generateTriageToken(
     credentialExchange: false,
     extra: {
       internalApiUse: true,
-      createdOnPlatform: 'security-agent',
+      createdOnPlatform: SECURITY_AGENT_PLATFORM,
       organizationId,
     },
   });

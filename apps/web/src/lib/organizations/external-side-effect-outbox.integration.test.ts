@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { describe, test, expect } from '@jest/globals';
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   external_side_effect_outbox,
   organization_invitations,
   type NewExternalSideEffectOutboxRow,
 } from '@kilocode/db/schema';
-import { cleanupInviteEmailOutbox } from '@kilocode/db/external-side-effect-outbox';
+import {
+  cleanupInviteEmailOutbox,
+  revokeInviteEmail,
+} from '@kilocode/db/external-side-effect-outbox';
 
 const LIVE_EXPIRES_AT = '2030-01-01T00:00:00.000Z';
 const CLAIMED_AT = '2025-01-02T00:00:00.000Z';
@@ -222,6 +225,134 @@ describe('cleanupInviteEmailOutbox operation scoping', () => {
           invitationId: failedInviteId,
           redacted: true,
         });
+
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+  });
+});
+
+describe('revokeInviteEmail', () => {
+  test('redacts delivered invite history by default and keeps active-only history', async () => {
+    const rollback = new Error('rollback transaction');
+
+    try {
+      await db.transaction(async tx => {
+        const deliveredInvitationId = randomUUID();
+        const activeOnlyInvitationId = randomUUID();
+        const nonInviteInvitationId = randomUUID();
+        const legacyPayload = (invitationId: string) => ({
+          invitationId,
+          to: 'legacy-invitee@example.com',
+          organizationName: 'Test Org',
+          inviterName: 'Test Inviter',
+          acceptInviteUrl: `https://example.com/accept/${invitationId}`,
+        });
+
+        await tx.insert(external_side_effect_outbox).values([
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: deliveredInvitationId,
+            payload: legacyPayload(deliveredInvitationId),
+            status: 'delivered',
+            attempts: 2,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            delivered_at: DELIVERED_AT,
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: activeOnlyInvitationId,
+            payload: legacyPayload(activeOnlyInvitationId),
+            status: 'delivered',
+            attempts: 1,
+            delivered_at: DELIVERED_AT,
+          },
+          {
+            operation: 'purge_bot_identity_links',
+            invitation_id: nonInviteInvitationId,
+            payload: { userId: randomUUID() },
+            status: 'delivered',
+            attempts: 1,
+            delivered_at: DELIVERED_AT,
+          },
+        ]);
+
+        const [deliveredBefore] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(
+            and(
+              eq(external_side_effect_outbox.invitation_id, deliveredInvitationId),
+              eq(external_side_effect_outbox.operation, 'send_org_invite_email')
+            )
+          );
+        const [nonInviteBefore] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(
+            and(
+              eq(external_side_effect_outbox.invitation_id, nonInviteInvitationId),
+              eq(external_side_effect_outbox.operation, 'purge_bot_identity_links')
+            )
+          );
+        const [activeOnlyBefore] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(eq(external_side_effect_outbox.invitation_id, activeOnlyInvitationId));
+
+        const revoked = await revokeInviteEmail(tx, deliveredInvitationId);
+        expect(revoked).toHaveLength(1);
+
+        const [revokedRow] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(
+            and(
+              eq(external_side_effect_outbox.invitation_id, deliveredInvitationId),
+              eq(external_side_effect_outbox.operation, 'send_org_invite_email')
+            )
+          );
+        expect(revokedRow.status).toBe('failed');
+        expect(revokedRow.last_error).toBe('revoked');
+        expect(revokedRow.payload).toEqual({
+          invitationId: deliveredInvitationId,
+          redacted: true,
+        });
+        expect(revokedRow.claimed_at).toBeNull();
+        expect(revokedRow.next_attempt_at).toBeNull();
+        expect(revokedRow.delivered_at).toBe(deliveredBefore.delivered_at);
+        expect(revokedRow.attempts).toBe(deliveredBefore.attempts);
+
+        const [activeOnlyAfter] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(eq(external_side_effect_outbox.invitation_id, activeOnlyInvitationId));
+        expect(activeOnlyAfter).toEqual(activeOnlyBefore);
+
+        const [nonInviteAfter] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(
+            and(
+              eq(external_side_effect_outbox.invitation_id, nonInviteInvitationId),
+              eq(external_side_effect_outbox.operation, 'purge_bot_identity_links')
+            )
+          );
+        expect(nonInviteAfter).toEqual(nonInviteBefore);
+
+        const activeOnlyRevoked = await revokeInviteEmail(tx, activeOnlyInvitationId, {
+          onlyActive: true,
+        });
+        expect(activeOnlyRevoked).toHaveLength(0);
+
+        const [activeOnlyStillDelivered] = await tx
+          .select()
+          .from(external_side_effect_outbox)
+          .where(eq(external_side_effect_outbox.invitation_id, activeOnlyInvitationId));
+        expect(activeOnlyStillDelivered).toEqual(activeOnlyBefore);
 
         throw rollback;
       });

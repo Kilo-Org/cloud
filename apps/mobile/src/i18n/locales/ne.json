@@ -5030,7 +5030,23 @@
     },
     "topProjects": "शीर्ष परियोजनाहरू",
     "topUsers": "शीर्ष प्रयोगकर्ताहरू",
-    "unattributed": "नतोकिएको"
+    "unattributed": "नतोकिएको",
+    "report": {
+      "granularity": "विभाजन स्तर",
+      "granularityDay": "दिन",
+      "chartA11y": "प्रति {{granularity}} {{metric}}",
+      "chartEmptyTitle": "यस छनोटका लागि कुनै प्रवृत्ति डेटा छैन",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "अन्य शृङ्खलाहरू",
+      "metrics": {
+        "tokensPerRequest": "टोकन / अनुरोध",
+        "errorRate": "त्रुटि दर",
+        "avgLatencyMs": "औसत विलम्बता",
+        "avgGenerationTimeMs": "औसत उत्पादन समय",
+        "cacheHitRatio": "क्यास हिट अनुपात",
+        "outputInputRatio": "आउटपुट / इनपुट अनुपात"
+      }
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",

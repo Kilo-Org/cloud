@@ -5030,7 +5030,23 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "report": {
+      "granularity": "සියුම් මට්ටම",
+      "granularityDay": "දින",
+      "chartA11y": "{{granularity}}කට {{metric}}",
+      "chartEmptyTitle": "මෙම තේරීම සඳහා ප්‍රවණතා දත්ත නැත",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "වෙනත් මාලා",
+      "metrics": {
+        "tokensPerRequest": "ටෝකන / ඉල්ලීම",
+        "errorRate": "දෝෂ අනුපාතය",
+        "avgLatencyMs": "සාමාන්‍ය ප්‍රමාදය",
+        "avgGenerationTimeMs": "සාමාන්‍ය උත්පාදන කාලය",
+        "cacheHitRatio": "හැඹිලි හිට් අනුපාතය",
+        "outputInputRatio": "ප්‍රතිදාන / ආදාන අනුපාතය"
+      }
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

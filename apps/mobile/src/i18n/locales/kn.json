@@ -5030,7 +5030,23 @@
     },
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
-    "unattributed": "ನಿಯೋಜಿಸದ"
+    "unattributed": "ನಿಯೋಜಿಸದ",
+    "report": {
+      "granularity": "ವಿವರ ಮಟ್ಟ",
+      "granularityDay": "ದಿನ",
+      "chartA11y": "ಪ್ರತಿ {{granularity}}ಕ್ಕೆ {{metric}}",
+      "chartEmptyTitle": "ಈ ಆಯ್ಕೆಗೆ ಪ್ರವೃತ್ತಿ ಡೇಟಾ ಇಲ್ಲ",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "ಇತರ ಸರಣಿಗಳು",
+      "metrics": {
+        "tokensPerRequest": "ಟೋಕನ್‌ಗಳು / ವಿನಂತಿ",
+        "errorRate": "ದೋಷ ದರ",
+        "avgLatencyMs": "ಸರಾಸರಿ ವಿಳಂಬ",
+        "avgGenerationTimeMs": "ಸರಾಸರಿ ಉತ್ಪಾದನಾ ಸಮಯ",
+        "cacheHitRatio": "ಕ್ಯಾಶ್ ಹಿಟ್ ಅನುಪಾತ",
+        "outputInputRatio": "ಔಟ್‌ಪುಟ್ / ಇನ್‌ಪುಟ್ ಅನುಪಾತ"
+      }
+    }
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

@@ -5218,7 +5218,23 @@
     },
     "topProjects": "Популярні проєкти",
     "topUsers": "Популярні користувачі",
-    "unattributed": "Без прив’язки"
+    "unattributed": "Без прив’язки",
+    "report": {
+      "granularity": "Гранулярність",
+      "granularityDay": "День",
+      "chartA11y": "{{metric}} за {{granularity}}",
+      "chartEmptyTitle": "Немає даних тренду для цього вибору",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Інші серії",
+      "metrics": {
+        "tokensPerRequest": "Токени / запит",
+        "errorRate": "Частка помилок",
+        "avgLatencyMs": "Сер. затримка",
+        "avgGenerationTimeMs": "Сер. час генерації",
+        "cacheHitRatio": "Частка влучань у кеш",
+        "outputInputRatio": "Співвідношення виводу / вводу"
+      }
+    }
   },
   "integrations": {
     "title": "Інтеграції",

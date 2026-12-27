@@ -4944,7 +4944,23 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "report": {
+      "granularity": "Kebutiran",
+      "granularityDay": "Hari",
+      "chartA11y": "{{metric}} setiap {{granularity}}",
+      "chartEmptyTitle": "Tiada data trend untuk pilihan ini",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Siri lain",
+      "metrics": {
+        "tokensPerRequest": "Token / permintaan",
+        "errorRate": "Kadar ralat",
+        "avgLatencyMs": "Purata kependaman",
+        "avgGenerationTimeMs": "Purata masa penjanaan",
+        "cacheHitRatio": "Nisbah hit cache",
+        "outputInputRatio": "Nisbah output / input"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasi",

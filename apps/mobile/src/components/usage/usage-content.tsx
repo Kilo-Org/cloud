@@ -19,6 +19,7 @@ import {
   type UsageMetric,
   type UsageScope,
   useUsageAnalytics,
+  useUsageTimeseries,
 } from '@/lib/hooks/use-usage-analytics';
 import {
   DEFAULT_USAGE_RANGE,
@@ -49,6 +50,18 @@ import {
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
 import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
+import { UsageReportControls } from './usage-report-controls.tsx';
+import {
+  clampGranularityToRange,
+  clampSplitByToScope,
+  granularityOptionsForRange,
+  splitByOptionsForScope,
+  type UsageGranularity,
+  usageGranularityLabelKey,
+  usageMetricLabelKey,
+  type UsageSplitBy,
+  usageTrendSeriesLabel,
+} from './usage-report-controls.ts';
 import { scopeIncludesUserDimension } from './usage-scope';
 
 const VIEW_OPTIONS = [
@@ -57,16 +70,6 @@ const VIEW_OPTIONS = [
 ] as const;
 
 type UsageView = (typeof VIEW_OPTIONS)[number]['value'];
-
-/**
- * The metric options reuse the labels the rest of the app already gives these
- * three measures, so "Cost" here is the same word the credits card uses.
- */
-const METRIC_OPTIONS = [
-  { value: 'cost', labelKey: 'common.cost' },
-  { value: 'requests', labelKey: 'organization.usageStats.requests' },
-  { value: 'tokens', labelKey: 'codeReviewer.reviewDetail.tokens' },
-] as const;
 
 /**
  * One tile of the totals grid: a value, its caption directly under it, then the
@@ -144,6 +147,8 @@ export function UsageContent({
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>(DEFAULT_USAGE_RANGE);
   const [metric, setMetric] = useState<UsageMetric>('cost');
+  const [granularity, setGranularity] = useState<UsageGranularity>('day');
+  const [splitBy, setSplitBy] = useState<UsageSplitBy>('none');
   const [view, setView] = useState<UsageView>('usage');
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
   const [filtersScopeKey, setFiltersScopeKey] = useState(() => usageScopeKey(scope));
@@ -153,14 +158,34 @@ export function UsageContent({
   // the previous org's users), so drop them synchronously on the scope change.
   const scopeKey = usageScopeKey(scope);
   const scopeChanged = filtersScopeKey !== scopeKey;
+  const clampSplitByOnScopeChange = (value: UsageSplitBy): UsageSplitBy => {
+    if (value === 'user') {
+      return 'none';
+    }
+    return clampSplitByToScope(value, scope);
+  };
   if (scopeChanged) {
     setFiltersScopeKey(scopeKey);
     setFilters(current => clearUsageUserFilters(current));
+    setSplitBy(current => clampSplitByOnScopeChange(current));
   }
   const allowsUserFilters = dimensionsForScope(scope).includes('user');
   const activeFilters =
     scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
+  const effectiveGranularity = clampGranularityToRange(granularity, range);
+  const effectiveSplitBy = scopeChanged ? clampSplitByOnScopeChange(splitBy) : splitBy;
+  const granularityOptions = granularityOptionsForRange(range);
+  const splitByOptions = splitByOptionsForScope(scope);
   const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
+  const trends = useUsageTimeseries(
+    scope,
+    range,
+    metric,
+    effectiveGranularity,
+    effectiveSplitBy,
+    activeFilters,
+    view === 'usage'
+  );
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
@@ -182,11 +207,19 @@ export function UsageContent({
     value: option.value,
     label: t(option.labelKey),
   }));
-  const metricOptions = METRIC_OPTIONS.map(option => ({
-    value: option.value,
-    label: t(option.labelKey),
+  const metricLabel = t(usageMetricLabelKey(metric));
+  const chartSeries = trends.chart.series.map(entry => ({
+    key: entry.key,
+    label: usageTrendSeriesLabel(entry, metricLabel, key => t(key)),
+    values: entry.values,
   }));
-  const metricLabel = metricOptions.find(option => option.value === metric)?.label ?? '';
+  const chartAccessibilityLabel =
+    trends.effectiveGranularity === 'day'
+      ? t('usage.chartA11y', { metric: metricLabel })
+      : t('usage.report.chartA11y', {
+          metric: metricLabel,
+          granularity: t(usageGranularityLabelKey(trends.effectiveGranularity)),
+        });
 
   const summary = usage.summary;
   const empty = summary?.requestCount === 0;
@@ -197,8 +230,7 @@ export function UsageContent({
   // instead of presenting stale data as current.
   const staleTotals = usage.summaryError !== null && summary !== undefined;
   const summaryErrorView = failed || staleTotals ? selectUsageErrorView(usage.summaryError) : null;
-  const seriesErrorView =
-    usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
+  const seriesErrorView = trends.error === null ? null : selectUsageErrorView(trends.error);
   const showsUsers = scopeIncludesUserDimension(scope);
   const projectLabels = useMemo(
     () =>
@@ -211,6 +243,11 @@ export function UsageContent({
   const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
+    trends.refetch();
+  };
+  const changeRange = (nextRange: UsageRange) => {
+    setRange(nextRange);
+    setGranularity(current => clampGranularityToRange(current, nextRange));
   };
   const computeContent =
     scope.kind === 'all-organizations' ? (
@@ -220,6 +257,49 @@ export function UsageContent({
     ) : (
       <ComputeChargesSection scope={scope} range={range} />
     );
+  const renderTrends = () => {
+    if (seriesErrorView !== null) {
+      return (
+        <Card>
+          <QueryError
+            variant={seriesErrorView.variant}
+            onRetry={seriesErrorView.showRetry ? retryAll : undefined}
+            isRetrying={trends.isFetching}
+            placement="top"
+            compact
+          />
+        </Card>
+      );
+    }
+    if (trends.isLoading) {
+      return (
+        <Card>
+          <Skeleton className="h-32 w-full rounded-lg" />
+        </Card>
+      );
+    }
+    if (chartSeries.length === 0 || trends.chart.buckets.length === 0) {
+      return (
+        <Card>
+          <EmptyState
+            icon={LineChart}
+            title={t('usage.report.chartEmptyTitle')}
+            placement="top"
+            compact
+          />
+        </Card>
+      );
+    }
+    return (
+      <UsageBarChart
+        buckets={trends.chart.buckets}
+        series={chartSeries}
+        granularity={trends.effectiveGranularity}
+        metric={metric}
+        accessibilityLabel={chartAccessibilityLabel}
+      />
+    );
+  };
 
   return (
     <View className="gap-6">
@@ -234,7 +314,7 @@ export function UsageContent({
         <SegmentedControl
           options={rangeOptions}
           value={range}
-          onChange={setRange}
+          onChange={changeRange}
           accessibilityLabel={t('usage.rangePicker')}
         />
         {view === 'usage' && showHistoryNotice && (
@@ -382,24 +462,19 @@ export function UsageContent({
               </View>
 
               <View className="gap-3">
-                <SegmentedControl
-                  options={metricOptions}
-                  value={metric}
-                  onChange={setMetric}
-                  accessibilityLabel={t('usage.metricPicker')}
+                <UsageReportControls
+                  metric={metric}
+                  onMetricChange={setMetric}
+                  granularity={effectiveGranularity}
+                  granularityOptions={granularityOptions}
+                  onGranularityChange={setGranularity}
+                  splitBy={effectiveSplitBy}
+                  splitByOptions={splitByOptions}
+                  onSplitByChange={value => {
+                    setSplitBy(clampSplitByToScope(value, scope));
+                  }}
                 />
-                {seriesErrorView !== null ? (
-                  <QueryError
-                    variant={seriesErrorView.variant}
-                    onRetry={seriesErrorView.showRetry ? retryAll : undefined}
-                    isRetrying={usage.isFetching}
-                  />
-                ) : (
-                  <UsageBarChart
-                    points={usage.points ?? []}
-                    accessibilityLabel={t('usage.chartA11y', { metric: metricLabel })}
-                  />
-                )}
+                {renderTrends()}
               </View>
             </>
           )}

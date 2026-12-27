@@ -4984,6 +4984,22 @@
     },
     "metricPicker": "Chart metric",
     "chartA11y": "{{metric}} per day",
+    "report": {
+      "granularity": "Granularity",
+      "granularityDay": "Day",
+      "chartA11y": "{{metric}} per {{granularity}}",
+      "chartEmptyTitle": "No trend data for this selection",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Other series",
+      "metrics": {
+        "tokensPerRequest": "Tokens / request",
+        "errorRate": "Error rate",
+        "avgLatencyMs": "Avg latency",
+        "avgGenerationTimeMs": "Avg generation time",
+        "cacheHitRatio": "Cache hit ratio",
+        "outputInputRatio": "Output / input ratio"
+      }
+    },
     "avgCostPerRequest": "Avg cost / req",
     "topModels": "Top models",
     "topFeatures": "Top features",

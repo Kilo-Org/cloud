@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the dashboard and chart timeseries share the window, scope and filter context */
 import { useQuery } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -7,6 +8,12 @@ import {
   type UsageDimension,
   type UsageFilters,
 } from '@/components/usage/usage-filters';
+import {
+  buildUsageTrendChart,
+  type UsageGranularity,
+  type UsageMetric,
+  type UsageSplitBy,
+} from '@/components/usage/usage-report-controls.ts';
 import {
   scopeIncludesUserDimension,
   type UsageScope,
@@ -32,11 +39,11 @@ import {
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
 
-/** The three metrics the screen charts; the summary covers the rest. */
-export type UsageMetric = 'cost' | 'requests' | 'tokens';
+export type { UsageMetric };
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
+const EMPTY_TIMESERIES: readonly { datetime: string; value: number; label?: string }[] = [];
 const EMPTY_SUGGESTION_KEYS: readonly string[] = [];
 const EMPTY_FILTER_INPUT: ReturnType<typeof toUsageAnalyticsFilterInput> = {};
 
@@ -272,6 +279,66 @@ export function useUsageAnalytics(
       for (const query of queries) {
         void query.refetch();
       }
+    },
+  };
+}
+
+/**
+ * The chart series for one scope, window, metric, granularity and optional
+ * split-by dimension. Shares the dashboard's window, scope and active filters,
+ * and fills the covered window with zero or missing buckets so every bar sits
+ * under its own date.
+ */
+// eslint-disable-next-line max-params -- the chart selectors, active filters and enabled flag are independent query inputs
+export function useUsageTimeseries(
+  scope: UsageScope,
+  range: UsageRange,
+  metric: UsageMetric,
+  granularity: UsageGranularity,
+  splitBy: UsageSplitBy,
+  activeFilters?: UsageFilters,
+  enabled = true
+) {
+  const trpc = useTRPC();
+  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const splitByDimension = splitBy === 'none' ? undefined : splitBy;
+  const input = useMemo(
+    () => ({
+      ...filters,
+      granularity,
+      metric,
+      ...(splitByDimension === undefined ? {} : { splitBy: splitByDimension }),
+    }),
+    [filters, granularity, metric, splitByDimension]
+  );
+  const query = useQuery({
+    ...trpc.usageAnalytics.getTimeseries.queryOptions(input),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled,
+  });
+  const { coverage, coveredWindow } = useUsageCoverage(scope, window, enabled);
+  const effectiveGranularity = query.data?.effectiveGranularity ?? granularity;
+  const points = query.data?.timeseries;
+  const chart = useMemo(
+    () =>
+      buildUsageTrendChart({
+        points: points ?? EMPTY_TIMESERIES,
+        metric,
+        granularity: effectiveGranularity,
+        splitBy,
+        window: coveredWindow,
+      }),
+    [points, metric, effectiveGranularity, splitBy, coveredWindow]
+  );
+  return {
+    chart,
+    effectiveGranularity,
+    isLoading: query.isPending,
+    error: query.error ?? null,
+    isFetching: query.isFetching || coverage.isFetching,
+    refetch: () => {
+      void query.refetch();
+      void coverage.refetch();
     },
   };
 }

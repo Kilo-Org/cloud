@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "report": {
+      "granularity": "Granularitet",
+      "granularityDay": "Dag",
+      "chartA11y": "{{metric}} för varje {{granularity}}",
+      "chartEmptyTitle": "Inga trenddata för det här valet",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Andra serier",
+      "metrics": {
+        "tokensPerRequest": "Token / begäran",
+        "errorRate": "Felfrekvens",
+        "avgLatencyMs": "Snittlatens",
+        "avgGenerationTimeMs": "Snittgenereringstid",
+        "cacheHitRatio": "Cacheträffkvot",
+        "outputInputRatio": "Utdata / indata-kvot"
+      }
+    }
   },
   "integrations": {
     "title": "Integrationer",

@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "report": {
+      "granularity": "Độ chi tiết",
+      "granularityDay": "Ngày",
+      "chartA11y": "{{metric}} mỗi {{granularity}}",
+      "chartEmptyTitle": "Không có dữ liệu xu hướng cho lựa chọn này",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Chuỗi khác",
+      "metrics": {
+        "tokensPerRequest": "Token / yêu cầu",
+        "errorRate": "Tỷ lệ lỗi",
+        "avgLatencyMs": "Độ trễ TB",
+        "avgGenerationTimeMs": "Thời gian tạo TB",
+        "cacheHitRatio": "Tỷ lệ trúng bộ nhớ đệm",
+        "outputInputRatio": "Tỷ lệ đầu ra / đầu vào"
+      }
+    }
   },
   "integrations": {
     "title": "Tích hợp",

@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "report": {
+      "granularity": "Tarkkuus",
+      "granularityDay": "Päivä",
+      "chartA11y": "{{metric}} / {{granularity}}",
+      "chartEmptyTitle": "Ei trenditietoja tälle valinnalle",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Muut sarjat",
+      "metrics": {
+        "tokensPerRequest": "Tokenit / pyyntö",
+        "errorRate": "Virheprosentti",
+        "avgLatencyMs": "Keskiviive",
+        "avgGenerationTimeMs": "Keskimääräinen generointiaika",
+        "cacheHitRatio": "Välimuistin osumatarkkuus",
+        "outputInputRatio": "Tuotoksen / syötteen suhde"
+      }
+    }
   },
   "integrations": {
     "title": "Integraatiot",

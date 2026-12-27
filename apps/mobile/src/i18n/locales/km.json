@@ -4943,7 +4943,23 @@
     },
     "topProjects": "គម្រោងកំពូល",
     "topUsers": "អ្នកប្រើប្រាស់កំពូល",
-    "unattributed": "មិនបានកំណត់ប្រភព"
+    "unattributed": "មិនបានកំណត់ប្រភព",
+    "report": {
+      "granularity": "កម្រិតលម្អិត",
+      "granularityDay": "ថ្ងៃ",
+      "chartA11y": "{{metric}} ក្នុងមួយ{{granularity}}",
+      "chartEmptyTitle": "គ្មានទិន្នន័យនិន្នាការសម្រាប់ជម្រើសនេះទេ",
+      "legendItem": "{{series}}៖ {{value}}",
+      "otherSeries": "ស៊េរីផ្សេងទៀត",
+      "metrics": {
+        "tokensPerRequest": "តូខេន / សំណើ",
+        "errorRate": "អត្រាកំហុស",
+        "avgLatencyMs": "ភាពយឺតយ៉ាវមធ្យម",
+        "avgGenerationTimeMs": "ពេលវេលាបង្កើតមធ្យម",
+        "cacheHitRatio": "អត្រាប៉ះឃ្លាំងសម្ងាត់",
+        "outputInputRatio": "សមាមាត្រលទ្ធផល / ធាតុបញ្ចូល"
+      }
+    }
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

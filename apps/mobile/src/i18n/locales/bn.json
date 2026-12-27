@@ -5030,7 +5030,23 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "report": {
+      "granularity": "গ্রানুলারিটি",
+      "granularityDay": "দিন",
+      "chartA11y": "প্রতি {{granularity}} {{metric}}",
+      "chartEmptyTitle": "এই নির্বাচনের জন্য কোনো ট্রেন্ড ডেটা নেই",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "অন্যান্য সিরিজ",
+      "metrics": {
+        "tokensPerRequest": "টোকেন / অনুরোধ",
+        "errorRate": "ত্রুটির হার",
+        "avgLatencyMs": "গড় লেটেন্সি",
+        "avgGenerationTimeMs": "গড় জেনারেশন সময়",
+        "cacheHitRatio": "ক্যাশ হিট অনুপাত",
+        "outputInputRatio": "আউটপুট / ইনপুট অনুপাত"
+      }
+    }
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

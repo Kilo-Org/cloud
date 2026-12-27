@@ -5124,7 +5124,23 @@
     },
     "topProjects": "Proiecte principale",
     "topUsers": "Utilizatori principali",
-    "unattributed": "Neatribuit"
+    "unattributed": "Neatribuit",
+    "report": {
+      "granularity": "Granularitate",
+      "granularityDay": "Zi",
+      "chartA11y": "{{metric}} pe {{granularity}}",
+      "chartEmptyTitle": "Nicio dată de tendință pentru această selecție",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Alte serii",
+      "metrics": {
+        "tokensPerRequest": "Tokenuri / cerere",
+        "errorRate": "Rată de eroare",
+        "avgLatencyMs": "Latență medie",
+        "avgGenerationTimeMs": "Timp mediu de generare",
+        "cacheHitRatio": "Rată de accesare în cache",
+        "outputInputRatio": "Raport ieșire / intrare"
+      }
+    }
   },
   "integrations": {
     "title": "Integrări",

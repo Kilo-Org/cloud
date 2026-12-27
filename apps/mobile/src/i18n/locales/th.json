@@ -4944,7 +4944,23 @@
     },
     "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
     "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
-    "unattributed": "ไม่ได้ระบุ"
+    "unattributed": "ไม่ได้ระบุ",
+    "report": {
+      "granularity": "ความละเอียด",
+      "granularityDay": "วัน",
+      "chartA11y": "{{metric}} ต่อ{{granularity}}",
+      "chartEmptyTitle": "ไม่มีข้อมูลแนวโน้มสำหรับตัวเลือกนี้",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "ซีรีส์อื่น",
+      "metrics": {
+        "tokensPerRequest": "โทเคน / คำขอ",
+        "errorRate": "อัตราข้อผิดพลาด",
+        "avgLatencyMs": "เวลาแฝงเฉลี่ย",
+        "avgGenerationTimeMs": "เวลาในการสร้างเฉลี่ย",
+        "cacheHitRatio": "อัตราส่วนแคชฮิต",
+        "outputInputRatio": "อัตราส่วนเอาต์พุต / อินพุต"
+      }
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

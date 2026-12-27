@@ -54,10 +54,31 @@ const usage = vi.hoisted(() => {
   };
 });
 
+const trends = vi.hoisted(() => {
+  type Series = { key: string; label: string; values: readonly (number | null)[] };
+  return {
+    chart: {
+      buckets: ['2026-12-20'] as readonly string[],
+      series: [{ key: 'value', label: '', values: [2_000_000] }] as Series[],
+      otherCount: 0,
+    },
+    effectiveGranularity: 'day' as 'hour' | 'day' | 'week' | 'month',
+    isLoading: false,
+    error: null as unknown,
+    isFetching: false,
+    refetch: (): void => undefined,
+    calls: [] as unknown[][],
+  };
+});
+
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
   useUsageAnalytics: (...args: unknown[]) => {
     usage.calls.push(args);
     return usage;
+  },
+  useUsageTimeseries: (...args: unknown[]) => {
+    trends.calls.push(args);
+    return trends;
   },
 }));
 // The tiles are the subject, so money renders as a fixed shape and the compact
@@ -69,9 +90,11 @@ vi.mock('@/components/usage/usage-format', () => ({
 }));
 vi.mock('@/lib/format', () => ({
   formatCalendarDate: (value: string) => `date:${value}`,
+  formatDate: (value: Date) => value.toISOString(),
   formatNumber: (value: number, _locale: string, options?: Intl.NumberFormatOptions) =>
     options?.notation === 'compact' ? `compact:${value}` : String(value),
   formatPrefixedMoney: (value: number) => `$${value}`,
+  formatPrefixedUsd: (value: number) => `$${value}`,
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -85,6 +108,7 @@ vi.mock('@/components/usage/compute-charges-section', () => ({
   ComputeChargesSection: 'ComputeChargesSection',
 }));
 vi.mock('@/components/usage/usage-bar-chart', () => ({ UsageBarChart: 'UsageBarChart' }));
+vi.mock('./usage-report-controls.tsx', () => ({ UsageReportControls: 'UsageReportControls' }));
 vi.mock('@/components/usage/usage-breakdown-list', () => ({
   UsageBreakdownList: 'UsageBreakdownList',
 }));
@@ -123,6 +147,17 @@ afterEach(() => {
   usage.isLoading = false;
   usage.isFetching = false;
   usage.refetch = () => undefined;
+  trends.chart = {
+    buckets: ['2026-12-20'],
+    series: [{ key: 'value', label: '', values: [2_000_000] }],
+    otherCount: 0,
+  };
+  trends.effectiveGranularity = 'day';
+  trends.isLoading = false;
+  trends.error = null;
+  trends.isFetching = false;
+  trends.refetch = () => undefined;
+  trends.calls = [];
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -630,5 +665,167 @@ describe('UsageContent view switcher', () => {
     });
     expect(usage.calls.at(-1)?.[4]).toBe(true);
     unmount();
+  });
+});
+
+describe('UsageContent report controls and trend states', () => {
+  const findRangePicker = (renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer']) =>
+    renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+    );
+
+  it('forwards metric, range-aware granularity and split selections to the timeseries hook', async () => {
+    trends.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const controls = () => renderer.root.findByType('UsageReportControls');
+    expect(controls().props.granularityOptions).toEqual(['day', 'week', 'month']);
+    expect(controls().props.splitByOptions).toEqual([
+      'none',
+      'feature',
+      'model',
+      'mode',
+      'inferenceProvider',
+      'project',
+    ]);
+    expect(trends.calls.at(-1)?.slice(0, 5)).toEqual([
+      { kind: 'personal' },
+      '30d',
+      'cost',
+      'day',
+      'none',
+    ]);
+
+    act(() => {
+      (controls().props.onMetricChange as (value: string) => void)('errorRate');
+    });
+    expect(controls().props.metric).toBe('errorRate');
+    expect(trends.calls.at(-1)?.[2]).toBe('errorRate');
+
+    act(() => {
+      (controls().props.onGranularityChange as (value: string) => void)('week');
+    });
+    expect(trends.calls.at(-1)?.[3]).toBe('week');
+
+    act(() => {
+      (findRangePicker(renderer).props.onChange as (value: string) => void)('7d');
+    });
+    expect(controls().props.granularityOptions).toEqual(['hour', 'day']);
+    expect(controls().props.granularity).toBe('day');
+    expect(trends.calls.at(-1)?.[3]).toBe('day');
+
+    trends.effectiveGranularity = 'hour';
+    act(() => {
+      (controls().props.onGranularityChange as (value: string) => void)('hour');
+    });
+    expect(trends.calls.at(-1)?.[3]).toBe('hour');
+    expect(renderer.root.findByType('UsageBarChart').props.accessibilityLabel).toBe(
+      i18n.t('usage.report.chartA11y', {
+        metric: i18n.t('usage.report.metrics.errorRate'),
+        granularity: i18n.t('usage.breakdown.columnHour'),
+      })
+    );
+
+    act(() => {
+      (findRangePicker(renderer).props.onChange as (value: string) => void)('30d');
+    });
+    expect(controls().props.granularity).toBe('day');
+    expect(trends.calls.at(-1)?.[3]).toBe('day');
+    unmount();
+  });
+
+  it('resets the user split to none synchronously when the scope changes', async () => {
+    trends.calls = [];
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+    const controls = () => renderer.root.findByType('UsageReportControls');
+    expect(controls().props.splitByOptions).toContain('user');
+    act(() => {
+      (controls().props.onSplitByChange as (value: string) => void)('user');
+    });
+    expect(controls().props.splitBy).toBe('user');
+    expect(trends.calls.at(-1)?.[4]).toBe('user');
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(UsageContent, { scope: { kind: 'personal' } })
+        )
+      );
+    });
+    expect(controls().props.splitBy).toBe('none');
+    expect(controls().props.splitByOptions).not.toContain('user');
+    expect(trends.calls.at(-1)?.[4]).toBe('none');
+    unmount();
+  });
+
+  it('renders loading, empty, error with retry, and happy chart states', async () => {
+    const refetchUsage = vi.fn<() => void>();
+    const refetchTrends = vi.fn<() => void>();
+    usage.refetch = refetchUsage;
+    trends.refetch = refetchTrends;
+
+    trends.isLoading = true;
+    const loading = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    expect(loading.renderer.root.findAllByType('Skeleton')).toHaveLength(1);
+    expect(
+      loading.renderer.root.findAll(node => Object.is(node.type, 'UsageBarChart'))
+    ).toHaveLength(0);
+    loading.unmount();
+
+    trends.isLoading = false;
+    trends.chart = { buckets: [], series: [], otherCount: 0 };
+    const empty = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    expect(empty.renderer.root.findByType('EmptyState').props.title).toBe(
+      i18n.t('usage.report.chartEmptyTitle')
+    );
+    empty.unmount();
+
+    trends.chart = {
+      buckets: ['2026-12-20'],
+      series: [{ key: 'value', label: '', values: [2_000_000] }],
+      otherCount: 0,
+    };
+    trends.error = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'Fixture failure' } };
+    const failed = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const errorView = failed.renderer.root.findByType('QueryError');
+    expect(errorView.props.variant).toBe('server');
+    act(() => {
+      (errorView.props.onRetry as () => void)();
+    });
+    expect(refetchUsage).toHaveBeenCalledTimes(1);
+    expect(refetchTrends).toHaveBeenCalledTimes(1);
+    failed.unmount();
+
+    trends.error = null;
+    const happy = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const chart = happy.renderer.root.findByType('UsageBarChart');
+    expect(chart.props.buckets).toEqual(['2026-12-20']);
+    expect(chart.props.series).toEqual([
+      { key: 'value', label: i18n.t('common.cost'), values: [2_000_000] },
+    ]);
+    expect(chart.props.accessibilityLabel).toBe(
+      i18n.t('usage.chartA11y', { metric: i18n.t('common.cost') })
+    );
+    happy.unmount();
   });
 });

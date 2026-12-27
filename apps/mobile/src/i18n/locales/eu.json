@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
-    "unattributed": "Esleitu gabea"
+    "unattributed": "Esleitu gabea",
+    "report": {
+      "granularity": "Granulantzia",
+      "granularityDay": "Eguna",
+      "chartA11y": "{{metric}} {{granularity}} bakoitzeko",
+      "chartEmptyTitle": "Ez dago joera-daturik aukeraketa honetarako",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Beste serieak",
+      "metrics": {
+        "tokensPerRequest": "Tokenak / eskaera",
+        "errorRate": "Errore-tasa",
+        "avgLatencyMs": "Latentzia ertaina",
+        "avgGenerationTimeMs": "Sorkuntza-denbora ertaina",
+        "cacheHitRatio": "Cachearen asmatze-tasa",
+        "outputInputRatio": "Irteera / sarrera erlazioa"
+      }
+    }
   },
   "integrations": {
     "title": "Integrazioak",

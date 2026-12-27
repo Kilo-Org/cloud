@@ -4941,7 +4941,23 @@
     },
     "topProjects": "상위 프로젝트",
     "topUsers": "상위 사용자",
-    "unattributed": "귀속되지 않음"
+    "unattributed": "귀속되지 않음",
+    "report": {
+      "granularity": "집계 단위",
+      "granularityDay": "일",
+      "chartA11y": "{{granularity}}별 {{metric}}",
+      "chartEmptyTitle": "이 선택 항목에 추세 데이터가 없습니다",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "기타 시리즈",
+      "metrics": {
+        "tokensPerRequest": "요청당 토큰",
+        "errorRate": "오류율",
+        "avgLatencyMs": "평균 지연 시간",
+        "avgGenerationTimeMs": "평균 생성 시간",
+        "cacheHitRatio": "캐시 적중률",
+        "outputInputRatio": "출력/입력 비율"
+      }
+    }
   },
   "integrations": {
     "title": "연동",

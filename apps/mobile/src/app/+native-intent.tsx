@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the route table keeps each development fixture link beside its resolver */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -371,6 +372,15 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only usage report controls (`kiloapp:///dev/usage-report-controls-fixture/<state>`):
+    // each link opens one fixed trends-control state without a backend.
+    const usageReportControls =
+      /(?:^|\/)dev\/usage-report-controls-fixture\/(happy|grouped|picker-metric|picker-granularity|picker-split|loading|empty|error)\/?$/.exec(
+        path
+      );
+    if (usageReportControls) {
+      return `/(auth)/usage-report-controls-fixture?state=${usageReportControls[1]}`;
+    }
     const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;

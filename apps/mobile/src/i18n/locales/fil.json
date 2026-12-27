@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "report": {
+      "granularity": "Antas ng detalye",
+      "granularityDay": "Araw",
+      "chartA11y": "{{metric}} bawat {{granularity}}",
+      "chartEmptyTitle": "Walang data ng trend para sa pagpipiliang ito",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Iba pang serye",
+      "metrics": {
+        "tokensPerRequest": "Mga token / kahilingan",
+        "errorRate": "Rate ng error",
+        "avgLatencyMs": "Avg na latency",
+        "avgGenerationTimeMs": "Avg na oras ng pagbuo",
+        "cacheHitRatio": "Ratio ng cache hit",
+        "outputInputRatio": "Ratio ng output / input"
+      }
+    }
   },
   "integrations": {
     "title": "Mga Integration",

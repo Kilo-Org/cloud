@@ -5218,7 +5218,23 @@
     },
     "topProjects": "Топ проектов",
     "topUsers": "Топ пользователей",
-    "unattributed": "Не отнесено"
+    "unattributed": "Не отнесено",
+    "report": {
+      "granularity": "Детализация",
+      "granularityDay": "День",
+      "chartA11y": "{{metric}} за {{granularity}}",
+      "chartEmptyTitle": "Нет данных о динамике для выбранных параметров",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Другие серии",
+      "metrics": {
+        "tokensPerRequest": "Токены / запрос",
+        "errorRate": "Доля ошибок",
+        "avgLatencyMs": "Ср. задержка",
+        "avgGenerationTimeMs": "Ср. время генерации",
+        "cacheHitRatio": "Доля попаданий в кэш",
+        "outputInputRatio": "Соотношение вывода / ввода"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграции",

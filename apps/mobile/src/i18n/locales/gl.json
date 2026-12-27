@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Proxectos principais",
     "topUsers": "Usuarios principais",
-    "unattributed": "Sen asignar"
+    "unattributed": "Sen asignar",
+    "report": {
+      "granularity": "Granularidade",
+      "granularityDay": "Día",
+      "chartA11y": "{{metric}} por {{granularity}}",
+      "chartEmptyTitle": "Sen datos de tendencia para esta selección",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Outras series",
+      "metrics": {
+        "tokensPerRequest": "Tokens / solicitude",
+        "errorRate": "Taxa de erros",
+        "avgLatencyMs": "Latencia media",
+        "avgGenerationTimeMs": "Tempo medio de xeración",
+        "cacheHitRatio": "Taxa de acertos de caché",
+        "outputInputRatio": "Relación saída / entrada"
+      }
+    }
   },
   "integrations": {
     "title": "Integracións",

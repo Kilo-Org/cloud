@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "report": {
+      "granularity": "Taumata taipitopito",
+      "granularityDay": "Rā",
+      "chartA11y": "{{metric}} ia {{granularity}}",
+      "chartEmptyTitle": "Kāore he raraunga iau mō tēnei kōwhiringa",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Ētahi atu raupapa",
+      "metrics": {
+        "tokensPerRequest": "Tōkena / tono",
+        "errorRate": "Ōwehenga hapa",
+        "avgLatencyMs": "Tōmuri toharite",
+        "avgGenerationTimeMs": "Wā whakaputa toharite",
+        "cacheHitRatio": "Ōwehenga tuki kete",
+        "outputInputRatio": "Ōwehenga putanga / tāuru"
+      }
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",

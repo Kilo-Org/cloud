@@ -5030,7 +5030,23 @@
     },
     "topProjects": "En çok kullanılan projeler",
     "topUsers": "En çok kullanılan kullanıcılar",
-    "unattributed": "Atfedilmemiş"
+    "unattributed": "Atfedilmemiş",
+    "report": {
+      "granularity": "Ayrıntı düzeyi",
+      "granularityDay": "Gün",
+      "chartA11y": "{{granularity}} başına {{metric}}",
+      "chartEmptyTitle": "Bu seçim için eğilim verisi yok",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Diğer seriler",
+      "metrics": {
+        "tokensPerRequest": "Token / istek",
+        "errorRate": "Hata oranı",
+        "avgLatencyMs": "Ort. gecikme",
+        "avgGenerationTimeMs": "Ort. üretim süresi",
+        "cacheHitRatio": "Önbellek isabet oranı",
+        "outputInputRatio": "Çıktı / girdi oranı"
+      }
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",

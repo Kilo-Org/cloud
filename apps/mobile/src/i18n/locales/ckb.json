@@ -5030,7 +5030,23 @@
     },
     "topProjects": "پڕۆژە سەرەکییەکان",
     "topUsers": "بەکارهێنەرە سەرەکییەکان",
-    "unattributed": "دیاری نەکراو"
+    "unattributed": "دیاری نەکراو",
+    "report": {
+      "granularity": "وردی",
+      "granularityDay": "ڕۆژ",
+      "chartA11y": "{{metric}} بۆ هەر {{granularity}}",
+      "chartEmptyTitle": "هیچ داتای ڕەوتێک بۆ ئەم هەڵبژاردنە نییە",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "زنجیرەکانی تر",
+      "metrics": {
+        "tokensPerRequest": "تۆکن / داواکاری",
+        "errorRate": "ڕێژەی هەڵە",
+        "avgLatencyMs": "تێکڕای دواکەوتن",
+        "avgGenerationTimeMs": "تێکڕای کاتی بەرهەمهێنان",
+        "cacheHitRatio": "ڕێژەی پێکانی کاش",
+        "outputInputRatio": "ڕێژەی دەرچوون / چوونەژوورەوە"
+      }
+    }
   },
   "integrations": {
     "title": "یەکخستنەکان",

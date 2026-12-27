@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Manyan ayyuka",
     "topUsers": "Manyan masu amfani",
-    "unattributed": "Ba a sanya wa ba"
+    "unattributed": "Ba a sanya wa ba",
+    "report": {
+      "granularity": "Matakin rarrabawa",
+      "granularityDay": "Rana",
+      "chartA11y": "{{metric}} a kowace {{granularity}}",
+      "chartEmptyTitle": "Babu bayanan canji don wannan zaɓin",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Sauran jerin",
+      "metrics": {
+        "tokensPerRequest": "Token / buƙata",
+        "errorRate": "Yawan kuskure",
+        "avgLatencyMs": "Matsakaicin jinkiri",
+        "avgGenerationTimeMs": "Matsakaicin lokacin samarwa",
+        "cacheHitRatio": "Rabon cache da aka samu",
+        "outputInputRatio": "Rabon fitarwa / shigarwa"
+      }
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

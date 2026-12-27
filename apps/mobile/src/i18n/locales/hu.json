@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "report": {
+      "granularity": "Időfelbontás",
+      "granularityDay": "Nap",
+      "chartA11y": "{{metric}} / {{granularity}}",
+      "chartEmptyTitle": "Nincs trendadat ehhez a kiválasztáshoz",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Egyéb sorozatok",
+      "metrics": {
+        "tokensPerRequest": "Token / kérés",
+        "errorRate": "Hibaarány",
+        "avgLatencyMs": "Átl. késleltetés",
+        "avgGenerationTimeMs": "Átl. generálási idő",
+        "cacheHitRatio": "Gyorsítótár-találati arány",
+        "outputInputRatio": "Kimenet / bemenet arány"
+      }
+    }
   },
   "integrations": {
     "title": "Integrációk",

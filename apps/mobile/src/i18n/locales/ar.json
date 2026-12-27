@@ -5406,7 +5406,23 @@
     },
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
-    "unattributed": "غير منسوب"
+    "unattributed": "غير منسوب",
+    "report": {
+      "granularity": "الوحدة الزمنية",
+      "granularityDay": "يوم",
+      "chartA11y": "{{metric}} في كل {{granularity}}",
+      "chartEmptyTitle": "لا توجد بيانات اتجاهات لهذا التحديد",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "سلاسل أخرى",
+      "metrics": {
+        "tokensPerRequest": "الرموز / الطلب",
+        "errorRate": "معدل الأخطاء",
+        "avgLatencyMs": "متوسط زمن الاستجابة",
+        "avgGenerationTimeMs": "متوسط زمن التوليد",
+        "cacheHitRatio": "نسبة إصابة الذاكرة المؤقتة",
+        "outputInputRatio": "نسبة الإخراج / الإدخال"
+      }
+    }
   },
   "integrations": {
     "title": "التكاملات",

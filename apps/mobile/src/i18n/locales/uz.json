@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "report": {
+      "granularity": "Granulyatsiya",
+      "granularityDay": "Kun",
+      "chartA11y": "{{granularity}} bo'yicha {{metric}}",
+      "chartEmptyTitle": "Bu tanlov uchun tendensiya ma'lumotlari yo'q",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Boshqa seriyalar",
+      "metrics": {
+        "tokensPerRequest": "Tokenlar / so'rov",
+        "errorRate": "Xatolik darajasi",
+        "avgLatencyMs": "O'rt. kechikish",
+        "avgGenerationTimeMs": "O'rt. generatsiya vaqti",
+        "cacheHitRatio": "Kesh hit nisbati",
+        "outputInputRatio": "Chiqish / kirish nisbati"
+      }
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

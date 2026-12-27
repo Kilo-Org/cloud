@@ -5124,7 +5124,23 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "report": {
+      "granularity": "Granularitāte",
+      "granularityDay": "Diena",
+      "chartA11y": "{{metric}} par {{granularity}}",
+      "chartEmptyTitle": "Šai izvēlei nav tendences datu",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Citas sērijas",
+      "metrics": {
+        "tokensPerRequest": "Tokeni / pieprasījumu",
+        "errorRate": "Kļūdu līmenis",
+        "avgLatencyMs": "Vid. latentums",
+        "avgGenerationTimeMs": "Vid. ģenerēšanas laiks",
+        "cacheHitRatio": "Kešatmiņas trāpījumu attiecība",
+        "outputInputRatio": "Izvades / ievades attiecība"
+      }
+    }
   },
   "integrations": {
     "title": "Integrācijas",

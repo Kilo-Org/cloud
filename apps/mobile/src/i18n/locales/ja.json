@@ -4943,7 +4943,23 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "report": {
+      "granularity": "粒度",
+      "granularityDay": "日",
+      "chartA11y": "{{granularity}}あたりの{{metric}}",
+      "chartEmptyTitle": "この選択のトレンドデータはありません",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "その他の系列",
+      "metrics": {
+        "tokensPerRequest": "トークン/リクエスト",
+        "errorRate": "エラー率",
+        "avgLatencyMs": "平均レイテンシ",
+        "avgGenerationTimeMs": "平均生成時間",
+        "cacheHitRatio": "キャッシュヒット率",
+        "outputInputRatio": "出力/入力比"
+      }
+    }
   },
   "integrations": {
     "title": "連携",

@@ -5030,7 +5030,23 @@
     },
     "topProjects": "முன்னணி திட்டங்கள்",
     "topUsers": "முன்னணி பயனர்கள்",
-    "unattributed": "ஒதுக்கப்படாதது"
+    "unattributed": "ஒதுக்கப்படாதது",
+    "report": {
+      "granularity": "கால அலகு",
+      "granularityDay": "நாள்",
+      "chartA11y": "{{granularity}} ஒன்றுக்கு {{metric}}",
+      "chartEmptyTitle": "இந்தத் தேர்வுக்குப் போக்குத் தரவு இல்லை",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "மற்ற தொடர்கள்",
+      "metrics": {
+        "tokensPerRequest": "டோக்கன்கள் / கோரிக்கை",
+        "errorRate": "பிழை விகிதம்",
+        "avgLatencyMs": "சராசரி தாமதம்",
+        "avgGenerationTimeMs": "சராசரி உருவாக்க நேரம்",
+        "cacheHitRatio": "கேச் ஹிட் விகிதம்",
+        "outputInputRatio": "வெளியீடு / உள்ளீடு விகிதம்"
+      }
+    }
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

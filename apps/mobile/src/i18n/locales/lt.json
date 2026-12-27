@@ -5218,7 +5218,23 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "report": {
+      "granularity": "Granuliarumas",
+      "granularityDay": "Diena",
+      "chartA11y": "{{metric}} pagal {{granularity}}",
+      "chartEmptyTitle": "Šiam pasirinkimui nėra tendencijos duomenų",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Kitos serijos",
+      "metrics": {
+        "tokensPerRequest": "Žetonai / užklausą",
+        "errorRate": "Klaidų dažnis",
+        "avgLatencyMs": "Vid. latencija",
+        "avgGenerationTimeMs": "Vid. generavimo laikas",
+        "cacheHitRatio": "Talpyklos pataikymų santykis",
+        "outputInputRatio": "Išvesties / įvesties santykis"
+      }
+    }
   },
   "integrations": {
     "title": "Integracijos",

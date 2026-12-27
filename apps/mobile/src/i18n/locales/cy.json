@@ -5406,7 +5406,23 @@
     },
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
-    "unattributed": "Heb ei briodoli"
+    "unattributed": "Heb ei briodoli",
+    "report": {
+      "granularity": "Manylder",
+      "granularityDay": "Diwrnod",
+      "chartA11y": "{{metric}} fesul {{granularity}}",
+      "chartEmptyTitle": "Dim data tueddiadau ar gyfer y dewis hwn",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Cyfresi eraill",
+      "metrics": {
+        "tokensPerRequest": "Tocynnau / cais",
+        "errorRate": "Cyfradd gwallau",
+        "avgLatencyMs": "Oedi cyfartalog",
+        "avgGenerationTimeMs": "Amser cynhyrchu cyfartalog",
+        "cacheHitRatio": "Cymhareb taro'r storfa",
+        "outputInputRatio": "Cymhareb allbwn / mewnbwn"
+      }
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

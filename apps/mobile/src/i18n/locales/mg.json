@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "report": {
+      "granularity": "Hakitroky",
+      "granularityDay": "Andro",
+      "chartA11y": "{{metric}} isan'{{granularity}}",
+      "chartEmptyTitle": "Tsy misy angona fironana amin'ity safidy ity",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Andiany hafa",
+      "metrics": {
+        "tokensPerRequest": "Tokens / fangatahana",
+        "errorRate": "Tahan'ny fahadisoana",
+        "avgLatencyMs": "Fahatarana antonony",
+        "avgGenerationTimeMs": "Fotoana famoronana antonony",
+        "cacheHitRatio": "Tahan'ny fahitana cache",
+        "outputInputRatio": "Tahan'ny vokatra / fidirana"
+      }
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
-    "unattributed": "Невъзложени"
+    "unattributed": "Невъзложени",
+    "report": {
+      "granularity": "Детайлност",
+      "granularityDay": "Ден",
+      "chartA11y": "{{metric}} на {{granularity}}",
+      "chartEmptyTitle": "Няма данни за тенденции за този избор",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Други серии",
+      "metrics": {
+        "tokensPerRequest": "Токени / заявка",
+        "errorRate": "Процент на грешки",
+        "avgLatencyMs": "Ср. латентност",
+        "avgGenerationTimeMs": "Ср. време за генериране",
+        "cacheHitRatio": "Дял на попаденията в кеша",
+        "outputInputRatio": "Съотношение изход / вход"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграции",

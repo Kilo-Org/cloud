@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Enimkasutatud projektid",
     "topUsers": "Enimkasutatud kasutajad",
-    "unattributed": "Omistamata"
+    "unattributed": "Omistamata",
+    "report": {
+      "granularity": "Detailsus",
+      "granularityDay": "Päev",
+      "chartA11y": "{{metric}} / {{granularity}}",
+      "chartEmptyTitle": "Selle valiku kohta trendiandmed puuduvad",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Muud seeriad",
+      "metrics": {
+        "tokensPerRequest": "Tokenid / päring",
+        "errorRate": "Vigade määr",
+        "avgLatencyMs": "Keskm. latentsus",
+        "avgGenerationTimeMs": "Keskm. genereerimisaeg",
+        "cacheHitRatio": "Vahemälu tabamuste suhe",
+        "outputInputRatio": "Väljundi / sisendi suhe"
+      }
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

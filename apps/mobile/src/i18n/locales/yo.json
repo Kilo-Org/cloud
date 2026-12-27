@@ -4950,7 +4950,23 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "report": {
+      "granularity": "Ìwọ̀n ìpín",
+      "granularityDay": "Ọjọ́",
+      "chartA11y": "{{metric}} fún {{granularity}}",
+      "chartEmptyTitle": "Kò sí dátà ìtẹ̀sí fún yíyàn yìí",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Àwọn jara mìíràn",
+      "metrics": {
+        "tokensPerRequest": "Tọ́kẹ́nì / ìbéèrè",
+        "errorRate": "Ìwọ̀n àṣìṣe",
+        "avgLatencyMs": "Ìdádúró àpapọ̀",
+        "avgGenerationTimeMs": "Àkókò ìṣẹ̀dá àpapọ̀",
+        "cacheHitRatio": "Ìpín ìkọ̀lù káṣì",
+        "outputInputRatio": "Ìpín ìjáde / ìwọlé"
+      }
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

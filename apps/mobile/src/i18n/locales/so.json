@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
-    "unattributed": "Aan la qoondayn"
+    "unattributed": "Aan la qoondayn",
+    "report": {
+      "granularity": "Qaybinta",
+      "granularityDay": "Maalin",
+      "chartA11y": "{{metric}} kasta {{granularity}}",
+      "chartEmptyTitle": "Xog isbeddel ah kuma jiro xulashadan",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Taxane kale",
+      "metrics": {
+        "tokensPerRequest": "Token / codsi",
+        "errorRate": "Heerka khaladaadka",
+        "avgLatencyMs": "Celceliska daahitaanka",
+        "avgGenerationTimeMs": "Celceliska wakhtiga abuurista",
+        "cacheHitRatio": "Saamiga ku dhaca kaydka",
+        "outputInputRatio": "Saamiga wax soo saarka / gelinta"
+      }
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

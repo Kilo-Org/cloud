@@ -5124,7 +5124,23 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "report": {
+      "granularity": "רמת פירוט",
+      "granularityDay": "יום",
+      "chartA11y": "{{metric}} ל{{granularity}}",
+      "chartEmptyTitle": "אין נתוני מגמה לבחירה זו",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "סדרות נוספות",
+      "metrics": {
+        "tokensPerRequest": "טוקנים / בקשה",
+        "errorRate": "שיעור שגיאות",
+        "avgLatencyMs": "השהיה ממוצעת",
+        "avgGenerationTimeMs": "זמן יצירה ממוצע",
+        "cacheHitRatio": "שיעור פגיעות במטמון",
+        "outputInputRatio": "יחס פלט / קלט"
+      }
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

@@ -5030,7 +5030,23 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "report": {
+      "granularity": "የዝርዝር ደረጃ",
+      "granularityDay": "ቀን",
+      "chartA11y": "{{metric}} በ{{granularity}}",
+      "chartEmptyTitle": "ለዚህ ምርጫ ምንም የአዝማሚያ ውሂብ የለም",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "ሌሎች ተከታታዮች",
+      "metrics": {
+        "tokensPerRequest": "ቶከኖች / ጥያቄ",
+        "errorRate": "የስህተት ምጣኔ",
+        "avgLatencyMs": "አማካይ መዘግየት",
+        "avgGenerationTimeMs": "አማካይ የማመንጨት ጊዜ",
+        "cacheHitRatio": "የመሸጎጫ ምት ምጣኔ",
+        "outputInputRatio": "የውጤት / ግብዓት ምጣኔ"
+      }
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

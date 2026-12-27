@@ -5124,7 +5124,23 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "report": {
+      "granularity": "Granularnost",
+      "granularityDay": "Dan",
+      "chartA11y": "{{metric}} po {{granularity}}",
+      "chartEmptyTitle": "Nema podataka o trendu za ovaj odabir",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Ostale serije",
+      "metrics": {
+        "tokensPerRequest": "Tokeni / zahtjev",
+        "errorRate": "Stopa grešaka",
+        "avgLatencyMs": "Prosj. latencija",
+        "avgGenerationTimeMs": "Prosj. vrijeme generisanja",
+        "cacheHitRatio": "Stopa pogodaka keša",
+        "outputInputRatio": "Omjer izlaza / ulaza"
+      }
+    }
   },
   "integrations": {
     "title": "Integracije",

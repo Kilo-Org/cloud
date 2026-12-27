@@ -5124,7 +5124,23 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "report": {
+      "granularity": "Granularitat",
+      "granularityDay": "Dia",
+      "chartA11y": "{{metric}} segons {{granularity}}",
+      "chartEmptyTitle": "No hi ha dades de tendència per a aquesta selecció",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Altres sèries",
+      "metrics": {
+        "tokensPerRequest": "Tòkens / sol·licitud",
+        "errorRate": "Taxa d'errors",
+        "avgLatencyMs": "Latència mitjana",
+        "avgGenerationTimeMs": "Temps de generació mitjà",
+        "cacheHitRatio": "Taxa d'encerts de memòria cau",
+        "outputInputRatio": "Ràtio sortida / entrada"
+      }
+    }
   },
   "integrations": {
     "title": "Integracions",

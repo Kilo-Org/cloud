@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "report": {
+      "granularity": "Dəqiqlik dərəcəsi",
+      "granularityDay": "Gün",
+      "chartA11y": "{{granularity}} üzrə {{metric}}",
+      "chartEmptyTitle": "Bu seçim üçün tendensiya məlumatı yoxdur",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Digər seriyalar",
+      "metrics": {
+        "tokensPerRequest": "Token / sorğu",
+        "errorRate": "Xəta dərəcəsi",
+        "avgLatencyMs": "Orta gecikmə",
+        "avgGenerationTimeMs": "Orta yaratma vaxtı",
+        "cacheHitRatio": "Keş hit nisbəti",
+        "outputInputRatio": "Çıxış / giriş nisbəti"
+      }
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

@@ -5218,7 +5218,23 @@
     },
     "topProjects": "Nejpoužívanější projekty",
     "topUsers": "Nejpoužívanější uživatelé",
-    "unattributed": "Nepřiřazeno"
+    "unattributed": "Nepřiřazeno",
+    "report": {
+      "granularity": "Granularita",
+      "granularityDay": "Den",
+      "chartA11y": "{{metric}} za {{granularity}}",
+      "chartEmptyTitle": "Pro tento výběr nejsou k dispozici žádná data trendu",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Ostatní řady",
+      "metrics": {
+        "tokensPerRequest": "Tokeny / požadavek",
+        "errorRate": "Míra chyb",
+        "avgLatencyMs": "Prům. latence",
+        "avgGenerationTimeMs": "Prům. doba generování",
+        "cacheHitRatio": "Míra zásahů do mezipaměti",
+        "outputInputRatio": "Poměr výstupu / vstupu"
+      }
+    }
   },
   "integrations": {
     "title": "Integrace",

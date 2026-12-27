@@ -5030,7 +5030,23 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "report": {
+      "granularity": "დეტალიზაცია",
+      "granularityDay": "დღე",
+      "chartA11y": "{{metric}} / {{granularity}}",
+      "chartEmptyTitle": "ამ არჩევანისთვის ტრენდის მონაცემები არ არის",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "სხვა სერიები",
+      "metrics": {
+        "tokensPerRequest": "ტოკენები / მოთხოვნა",
+        "errorRate": "შეცდომების მაჩვენებელი",
+        "avgLatencyMs": "საშ. შეყოვნება",
+        "avgGenerationTimeMs": "საშ. გენერაციის დრო",
+        "cacheHitRatio": "ქეშის ჰიტების კოეფიციენტი",
+        "outputInputRatio": "გამოსავალი / შეყვანის თანაფარდობა"
+      }
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",

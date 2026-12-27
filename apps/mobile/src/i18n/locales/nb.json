@@ -5030,7 +5030,23 @@
     },
     "topProjects": "Mest brukte prosjekter",
     "topUsers": "Mest brukte brukere",
-    "unattributed": "Ikke tilordnet"
+    "unattributed": "Ikke tilordnet",
+    "report": {
+      "granularity": "Granularitet",
+      "granularityDay": "Dag",
+      "chartA11y": "{{metric}} for hver {{granularity}}",
+      "chartEmptyTitle": "Ingen trenddata for dette valget",
+      "legendItem": "{{series}}: {{value}}",
+      "otherSeries": "Andre serier",
+      "metrics": {
+        "tokensPerRequest": "Tokener / forespørsel",
+        "errorRate": "Feilrate",
+        "avgLatencyMs": "Snittforsinkelse",
+        "avgGenerationTimeMs": "Snittgenereringstid",
+        "cacheHitRatio": "Cache-treffrate",
+        "outputInputRatio": "Forhold mellom utdata og inndata"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

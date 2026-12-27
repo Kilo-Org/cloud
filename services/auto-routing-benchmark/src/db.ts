@@ -110,6 +110,7 @@ import {
   type ProfileFailure,
 } from './profile-failure';
 import {
+  CASE_RESULT_COLUMNS,
   copiedValidCaseSlotsStatement,
   parseCopiedValidCaseSlots,
   type CopiedCaseSlotRow,
@@ -771,36 +772,6 @@ export async function getRunWithModels(
   if (!run) return null;
   return { run, models };
 }
-
-const CASE_RESULT_COLUMNS = [
-  'run_id',
-  'model',
-  'variant',
-  'case_id',
-  'route_key',
-  'score',
-  'latency_ms',
-  'cost_usd',
-  'input_tokens',
-  'cached_input_tokens',
-  'output_tokens',
-  'reasoning_tokens',
-  'error',
-  'fallback_reason',
-  'route_hit',
-  'retried',
-  'exit_code',
-  'output_prefix',
-  'event_count',
-  'last_event_types',
-  'tool_calls',
-  'tool_names',
-  'step_count',
-  'final_finish_reason',
-  'rep',
-  'timed_out',
-  'prompt_revision',
-] as const satisfies readonly (keyof CaseResultRow)[];
 
 /**
  * Copy SELECT list for every CASE_RESULT_COLUMNS field, replacing the destination

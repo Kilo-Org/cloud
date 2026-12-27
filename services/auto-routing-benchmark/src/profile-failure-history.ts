@@ -7,7 +7,11 @@ import { and, eq, getTableColumns, sql, type SQL } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import { benchmarkProfiles, caseResults, profileAttemptHistory } from './db-schema';
-import { isUsableGradedResult, usableGradedResultSql } from './case-reuse-predicates';
+import {
+  deciderRunScopeSql,
+  isUsableGradedResult,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
 import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   GATEWAY_MISCONFIGURED_FAILURE_CLASS,
@@ -109,10 +113,7 @@ export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MA
   CROSS JOIN run_pairs AS pair
   CROSS JOIN case_results AS prev
   CROSS JOIN case_results AS curr
-  WHERE prev_run.router = ?
-    AND prev_run.engine_identity = ?
-    AND prev_run.kind = 'decider'
-    AND prev_run.status IN ('completed', 'failed')
+  WHERE ${deciderRunScopeSql({ runAlias: 'prev_run', routerSql: '?', engineIdentitySql: '?' })}
     AND (prev_run.started_at, prev_run.id) < (
       SELECT started_at, id FROM benchmark_runs WHERE id = ?
     )

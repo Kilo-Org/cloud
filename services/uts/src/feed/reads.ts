@@ -52,10 +52,11 @@ export const FEED_DO_RPC_MINT_TIMEOUT_MS = 500;
 
 /**
  * Minimum time reserved for the head object call and its cold startup backfill wait (`UtsFeedDO`'s
- * 600 ms `HEAD_BACKFILL_WAIT_MS` plus its 50 ms deadline margin) before an uncached DO RPC token
- * mint may consume the head budget.
+ * 600 ms `HEAD_BACKFILL_WAIT_MS` plus its 50 ms deadline margin) plus headroom for cross-region
+ * transit, cold object load, DO-side auth verification, and RPC overhead before an uncached DO RPC
+ * token mint may consume the head budget.
  */
-export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 650;
+export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 800;
 
 /**
  * Minimum time reserved for a list or lists object call and its native retry window

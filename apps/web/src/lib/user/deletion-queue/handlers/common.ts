@@ -132,6 +132,26 @@ export async function assertCurrentClaim(
   return { kind: 'retry', errorCode: 'claim_lost', httpStatusClass: 'error' };
 }
 
+export async function saveProgress(
+  context: DeletionHandlerContext,
+  progress: UserDeletionTaskProgress
+): Promise<DeletionHandlerOutcome | null> {
+  const [updated] = await db
+    .update(user_deletion_steps)
+    .set({ progress_json: progress })
+    .where(
+      and(
+        eq(user_deletion_steps.request_id, context.requestId),
+        eq(user_deletion_steps.step_key, context.stepKey),
+        eq(user_deletion_steps.claim_token, context.claimToken),
+        eq(user_deletion_steps.status, UserDeletionStepStatus.Running)
+      )
+    )
+    .returning({ id: user_deletion_steps.id });
+  if (updated) return null;
+  return { kind: 'retry', errorCode: 'claim_lost', httpStatusClass: 'error' };
+}
+
 export function incrementProcessed(
   progress: UserDeletionTaskProgress | undefined,
   by = 1

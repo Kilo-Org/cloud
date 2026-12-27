@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { shouldSuppress, recordAlertFired } from '../src/alerting/dedup';
+import {
+  alertMarkerKey,
+  readAlertMarkers,
+  shouldSuppress,
+  recordAlertFired,
+} from '../src/alerting/dedup';
 import { BURN_RATE_WINDOWS } from '../src/alerting/slo-config';
 
 function makeKvMock() {
@@ -185,6 +190,80 @@ describe('dedup', () => {
       'kilo-gateway'
     );
     expect(result).toBe(false);
+  });
+
+  it('escapes colons and percent signs and keeps distinct tuples distinct', () => {
+    expect(alertMarkerKey('page', 'error_rate', 'a:b', 'c', 'd')).toBe(
+      'o11y:alert:page:error_rate:a%3Ab:c:d'
+    );
+    expect(alertMarkerKey('page', 'error_rate', 'a%3Ab', 'c', 'd')).toBe(
+      'o11y:alert:page:error_rate:a%253Ab:c:d'
+    );
+    expect(alertMarkerKey('page', 'error_rate', 'a:b', 'c', 'd')).not.toBe(
+      alertMarkerKey('page', 'error_rate', 'a', 'b:c', 'd')
+    );
+  });
+
+  it('writes the legacy key before the canonical key when escaping is needed', async () => {
+    const kv = makeKvMock();
+    await recordAlertFired(kv.kv, 'ticket', 'error_rate', 'a:b', 'c', 'd');
+    expect(kv.putSpy.mock.calls.map(call => call[0])).toEqual([
+      'o11y:alert:ticket:error_rate:a:b:c:d',
+      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+    ]);
+    for (const call of kv.putSpy.mock.calls) {
+      expect(call[2]).toEqual({ expirationTtl: 4 * 60 * 60 });
+    }
+  });
+
+  it('falls back to the legacy marker when the canonical marker is missing', async () => {
+    const kv = makeKvMock();
+    await kv.kv.put('o11y:alert:page:error_rate:a:b:c:d', 'marker');
+    await expect(shouldSuppress(kv.kv, 'page', 'error_rate', 'a:b', 'c', 'd')).resolves.toBe(true);
+  });
+
+  it('prefers the canonical marker over the legacy marker when both exist', async () => {
+    const store = new Map<string, string>([
+      ['o11y:alert:page:error_rate:a:b:c:d', 'legacy'],
+      ['o11y:alert:page:error_rate:a%3Ab:c:d', 'canonical'],
+    ]);
+    const get = vi.fn(async (key: string) => store.get(key) ?? null);
+    const kv = { get } as unknown as KVNamespace;
+    await expect(shouldSuppress(kv, 'page', 'error_rate', 'a:b', 'c', 'd')).resolves.toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('o11y:alert:page:error_rate:a%3Ab:c:d');
+  });
+
+  it('reads legacy markers in bulk and keys the map by canonical key within the KV bound', async () => {
+    const calls: string[][] = [];
+    const store = new Map<string, string | null>([
+      ['o11y:alert:page:error_rate:a:b:c:d', 'marker'],
+      ['o11y:alert:page:error_rate:x%3Ay:m0:n', 'canonical'],
+    ]);
+    const kv = {
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, store.get(key) ?? null]));
+      },
+    } as unknown as KVNamespace;
+    const dimensions = [
+      { provider: 'a:b', model: 'c', clientName: 'd' },
+      { provider: 'a:b', model: 'c', clientName: 'd' },
+      { provider: 'x:y', model: 'm0', clientName: 'n' },
+      ...Array.from({ length: 60 }, (_, index) => ({
+        provider: 'p:q',
+        model: `m${index}`,
+        clientName: 'c',
+      })),
+    ];
+
+    const markers = await readAlertMarkers(kv, 'page', 'error_rate', dimensions);
+
+    expect(calls.every(keys => keys.length <= 100)).toBe(true);
+    expect(markers.size).toBe(62);
+    expect(markers.get('o11y:alert:page:error_rate:a%3Ab:c:d')).toBe(true);
+    expect(markers.get('o11y:alert:page:error_rate:x%3Ay:m0:n')).toBe(true);
+    expect(markers.get('o11y:alert:page:error_rate:p%3Aq:m0:c')).toBe(false);
   });
 
   it('records alert with TTL', async () => {

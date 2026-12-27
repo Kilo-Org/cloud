@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { peekWindowRetryAfter, type Window, windowRetryAfter } from '../../src/windows';
+import {
+  peekWindowRetryAfter,
+  releaseWindow,
+  type Window,
+  windowRetryAfter,
+} from '../../src/windows';
 
 const WINDOW_MS = 60_000;
 const MAX_WINDOWS = 10_000;
@@ -152,6 +157,60 @@ describe('windowRetryAfter pruning order', () => {
     expect(map.has('key-2')).toBe(false);
     expect(map.has('new-key-2')).toBe(true);
     expect(peekWindowRetryAfter(map, 2, 'spent', start + 2)).toBe(60);
+  });
+
+  it('evicts a released window ahead of an older spent one once unspent is materialized', () => {
+    const { map } = trackedMap();
+    const now = 9_000_000;
+    const maximum = 2;
+    expect(windowRetryAfter(map, maximum, 'spent-first', now)).toBeNull();
+    expect(windowRetryAfter(map, maximum, 'spent-first', now)).toBeNull();
+    expect(windowRetryAfter(map, maximum, 'released', now)).toBeNull();
+    expect(windowRetryAfter(map, maximum, 'released', now)).toBeNull();
+    for (let i = 2; i < MAX_WINDOWS; i++) {
+      expect(windowRetryAfter(map, maximum, `key-${i}`, now)).toBeNull();
+    }
+    // Materialize `unspent` while `released` is spent, so the set excludes it.
+    expect(windowRetryAfter(map, maximum, 'trigger', now + 1)).toBeNull();
+    // Spend every remaining unspent window, leaving `unspent` empty.
+    for (const key of [...map.keys()]) {
+      if (key === 'spent-first' || key === 'released') continue;
+      expect(windowRetryAfter(map, maximum, key, now + 2)).toBeNull();
+    }
+    const released = map.get('released');
+    if (released === undefined) throw new Error('expected the released window to exist');
+    releaseWindow(map, maximum, 'released', released);
+    expect(released.count).toBe(1);
+
+    // The unspent released window is evicted; the older spent window keeps protecting its caller.
+    expect(windowRetryAfter(map, maximum, 'new-key', now + 3)).toBeNull();
+    expect(map.has('released')).toBe(false);
+    expect(map.has('spent-first')).toBe(true);
+    expect(peekWindowRetryAfter(map, maximum, 'spent-first', now + 3)).toBe(60);
+  });
+
+  it('drops a window deleted at zero from unspent bookkeeping', () => {
+    const { map } = trackedMap();
+    const now = 10_000_000;
+    const maximum = 2;
+    expect(windowRetryAfter(map, maximum, 'spent-first', now)).toBeNull();
+    expect(windowRetryAfter(map, maximum, 'spent-first', now)).toBeNull();
+    for (let i = 1; i < MAX_WINDOWS; i++) {
+      expect(windowRetryAfter(map, maximum, `key-${i}`, now)).toBeNull();
+    }
+    // Materialize `unspent` at capacity.
+    expect(windowRetryAfter(map, maximum, 'trigger', now + 1)).toBeNull();
+    const first = map.get('trigger');
+    if (first === undefined) throw new Error('expected the trigger window to exist');
+    releaseWindow(map, maximum, 'trigger', first);
+    expect(map.has('trigger')).toBe(false);
+
+    // A release ignores a window object that is no longer live for the key.
+    const current = map.get('key-2');
+    if (current === undefined) throw new Error('expected key-2 to remain live');
+    releaseWindow(map, maximum, 'key-2', first);
+    expect(current.count).toBe(1);
+    expect(map.has('key-2')).toBe(true);
   });
 
   it('admits a new key when every live window is spent', () => {

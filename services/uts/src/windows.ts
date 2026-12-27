@@ -18,6 +18,29 @@ function deleteUnspent(open: Map<string, Window>, key: string): void {
 }
 
 /**
+ * Releases one charge from `window`, keeping the map's `unspent` bookkeeping in step: a window
+ * that was spent when `unspent` was materialized becomes unspent again below `maximum`, and a
+ * window that reaches zero leaves both the map and `unspent`. A release for a window that is no
+ * longer the key's live window is ignored.
+ */
+export function releaseWindow(
+  open: Map<string, Window>,
+  maximum: number,
+  key: string,
+  window: Window
+): void {
+  if (open.get(key) !== window) return;
+  if (window.count > 0) window.count -= 1;
+  if (window.count === 0) {
+    open.delete(key);
+    deleteUnspent(open, key);
+    return;
+  }
+  const unspent = mapStates.get(open)?.unspent;
+  if (unspent !== undefined && window.count < maximum) unspent.add(key);
+}
+
+/**
  * The seconds until a writer's refusal window ends once it is spent; null while it is not.
  * Read-only: unlike `windowRetryAfter`, it never inserts, deletes, or increments entries.
  */

@@ -12,6 +12,7 @@ import {
   LATENCY_INGEST_DEVELOPMENT_ORIGIN,
   LATENCY_INGEST_PRODUCTION_ORIGIN,
 } from './latency-ingest';
+import { KILO_MCP_PUBLIC_ORIGIN } from './mcp-discovery';
 import {
   AI_ATTRIBUTION_AUDIENCE,
   AUTO_ROUTING_UTS_AUDIENCE,
@@ -152,7 +153,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://user-data-export.kilosessions.ai': 'user-data-export',
     [GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
-    'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
+    [`${KILO_MCP_PUBLIC_ORIGIN}/mcp`]: KILO_MCP_AUDIENCE,
     'https://pages.kiloapps.io': 'pages',
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,

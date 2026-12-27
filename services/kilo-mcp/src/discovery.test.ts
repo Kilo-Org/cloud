@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseJsonc } from 'jsonc-parser';
-import { describe, expect, it } from 'vitest';
-import worker, { SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED } from './index';
+import { describe, expect, it, vi } from 'vitest';
+import worker, { SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED, providerOptions } from './index';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   AI_CATALOG_MEDIA_TYPE,
   SERVER_CARD_MEDIA_TYPE,
   buildAiCatalog,
+  KILO_MCP_PUBLIC_ORIGIN,
 } from '@kilocode/uts-contracts';
 import { KILO_MCP_REGISTRY_NAME, SERVER_CARD_SCHEMA_URL, discoveryRoute } from './discovery';
 
@@ -180,7 +182,7 @@ describe('Official MCP Registry manifest (services/kilo-mcp/server.json)', () =>
       routes: Array<{ pattern: string }>;
     };
     const productionDomain = wrangler.routes[0]?.pattern;
-    expect(productionDomain).toBe('mcp.kiloapps.io');
+    expect(productionDomain).toBe(new URL(KILO_MCP_PUBLIC_ORIGIN).hostname);
 
     expect(manifest.$schema).toBe(
       'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json'
@@ -202,8 +204,26 @@ describe('Official MCP Registry manifest (services/kilo-mcp/server.json)', () =>
     expect(manifest.remotes).toEqual([
       {
         type: 'streamable-http',
-        url: `https://${productionDomain}/mcp`,
+        url: `${KILO_MCP_PUBLIC_ORIGIN}/mcp`,
       },
     ]);
+    expect(providerOptions.resourceMetadata?.resource).toBe(`${KILO_MCP_PUBLIC_ORIGIN}/mcp`);
+  });
+
+  it('derives the production provider resource URL from KILO_MCP_PUBLIC_ORIGIN', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async () => {
+      const actual = await vi.importActual<typeof UtsContracts>('@kilocode/uts-contracts');
+      return { ...actual, KILO_MCP_PUBLIC_ORIGIN: 'https://sentinel.example' };
+    });
+    try {
+      const { providerOptions: isolatedProviderOptions } = await import('./index');
+      expect(isolatedProviderOptions.resourceMetadata?.resource).toBe(
+        'https://sentinel.example/mcp'
+      );
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 });

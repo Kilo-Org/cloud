@@ -273,7 +273,8 @@ describe('outbox retention indexes', () => {
     expect(purgeSource).toContain("WHERE ${analytics_event_outbox.status} = 'failed'");
     expect(purgeSource).toContain('ORDER BY ${analytics_event_outbox.delivered_at} ASC');
     expect(purgeSource).toContain('ORDER BY ${analytics_event_outbox.created_at} ASC');
-    expect(purgeSource.match(/LIMIT \$\{boundedLimit\}/g)).toHaveLength(2);
+    expect(purgeSource).toContain('ORDER BY ${operation_ledgers.expires_at} ASC');
+    expect(purgeSource.match(/LIMIT \$\{boundedLimit\}/g)).toHaveLength(3);
     expect(purgeSource).not.toMatch(/eq\(analytics_event_outbox\.status/);
   });
 

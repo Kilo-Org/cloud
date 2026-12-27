@@ -166,7 +166,6 @@ import {
   addPriorAttempt,
   type AttemptUsage,
   BenchmarkCaseCancelledError,
-  BenchmarkCaseStopSchema,
   BenchmarkCaseNotStartedError,
   CONTAINER_NOT_REACHED_PREFIX,
   DECIDER_CLI_TIMEOUT_MS,
@@ -182,6 +181,7 @@ import {
   type CaseInferenceProxy,
   isUnsupportedModelResult,
   recordedCaseError,
+  ContainerRunResponseSchema,
   parseContainerRunResponse,
   runDeciderCaseViaCli,
   warmUpCliContainer,
@@ -2471,15 +2471,7 @@ const ContainerCaseResultSchema = z.object({
   outcome: z.discriminatedUnion('kind', [
     z.object({
       kind: z.literal('completed'),
-      response: z.object({
-        exitCode: z.number(),
-        durationMs: z.number(),
-        stdoutLines: z.array(z.string()),
-        stderrTail: z.string(),
-        timedOut: z.boolean().optional(),
-        inferenceAttempted: z.boolean().optional(),
-        stop: BenchmarkCaseStopSchema.optional(),
-      }),
+      response: ContainerRunResponseSchema,
     }),
     z.object({ kind: z.literal('not_started') }),
     // A cancel that reached a subprocess (a payer pause): the CLI already stopped. Output
@@ -2488,17 +2480,7 @@ const ContainerCaseResultSchema = z.object({
     z.object({
       kind: z.literal('cancelled'),
       spawned: z.boolean(),
-      response: z
-        .object({
-          exitCode: z.number(),
-          durationMs: z.number(),
-          stdoutLines: z.array(z.string()),
-          stderrTail: z.string(),
-          timedOut: z.boolean().optional(),
-          inferenceAttempted: z.boolean().optional(),
-          stop: BenchmarkCaseStopSchema.optional(),
-        })
-        .optional(),
+      response: ContainerRunResponseSchema.optional(),
     }),
   ]),
 });

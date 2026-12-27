@@ -107,7 +107,10 @@ starts web tests only when the path filter or the affected-workspace detector
 selects `web`. The gap is real for `services/auto-routing`, `services/event-service`,
 `services/kilo-chat`, `services/kilo-mcp`, `services/kiloclaw`,
 `services/notifications`, `services/session-sync` and
-`services/webhook-agent-ingest` (their non-test source changes start no web run).
+`services/webhook-agent-ingest`: a non-test change under the `src` directory of
+one of these services starts no web run. Other directories of a service can
+still select `web` through the detector; for example a web source file imports
+`services/kiloclaw/controller/src/openclaw-import`.
 The gate filter itself lists `services/session-ingest/**`; the detector selects
 `web` for `services/ai-attribution` sources and for most, not all, of the
 `services/cloud-agent-next` sources, so the rest of those belong to the same gap.

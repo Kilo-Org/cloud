@@ -404,6 +404,11 @@ export function ModelAccessForm({
             ]}
             value={tab}
             onChange={nextTab => {
+              // A save in flight owns the screen so its spinner and any failure
+              // stay visible on the tab that started it.
+              if (saving) {
+                return;
+              }
               // A tab change is the person looking elsewhere: a draft that lands
               // after it must not move the lists under the tab they chose. A
               // viewer has no edits of their own on the form, because the lists
@@ -416,6 +421,7 @@ export function ModelAccessForm({
               }
               setTab(nextTab);
             }}
+            disabled={saving}
             accessibilityLabel={t('organization.settingsOnWeb.providersAndModels')}
           />
           {tab === 'auto-routing' || canEdit ? null : (

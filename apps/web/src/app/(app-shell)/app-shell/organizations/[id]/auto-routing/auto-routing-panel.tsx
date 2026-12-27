@@ -8,13 +8,14 @@ import {
   type CustomRouterSummary,
 } from '@kilocode/auto-routing-contracts';
 import { RefreshCw, Route, Workflow } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import {
   BASE_ROUTER_OPTIONS,
   MODE_OPTIONS,
   entryLabel,
   entryRoutingStatus,
 } from '@/components/auto-routing/custom-router-display';
+import { PoolBenchmarkWarnings } from '@/components/auto-routing/PoolBenchmarkWarnings';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,6 +30,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
   deleteOrganizationCustomRouter,
   refreshOrganizationCustomRouters,
@@ -62,11 +64,15 @@ function CustomRouterItem({
   router,
   canDelete,
   deleting,
+  deleteDisabled,
+  aliasTargets,
   onDelete,
 }: Readonly<{
   router: CustomRouterSummary;
   canDelete: boolean;
   deleting: boolean;
+  deleteDisabled: boolean;
+  aliasTargets: ReadonlyMap<string, string>;
   onDelete: (router: CustomRouterSummary) => Promise<void>;
 }>) {
   const baseLabel = BASE_ROUTER_OPTIONS.find(option => option.value === router.baseRouter)?.label;
@@ -92,6 +98,7 @@ function CustomRouterItem({
             <InlineDeleteConfirmation
               onDelete={() => onDelete(router)}
               isLoading={deleting}
+              disabled={deleteDisabled}
               confirmText="Delete router"
               warningText={`Requests that use ${router.modelId} will fail.`}
             />
@@ -99,9 +106,11 @@ function CustomRouterItem({
         ) : null}
       </div>
 
+      <PoolBenchmarkWarnings router={router} aliasTargets={aliasTargets} />
+
       <ul className="space-y-1.5">
         {router.entries.map(entry => {
-          const status = entryRoutingStatus(entry, { paused: pausedRequest });
+          const status = entryRoutingStatus(entry, { paused: pausedRequest, aliasTargets });
           const label = entryLabel(entry.entry);
           return (
             <li
@@ -169,6 +178,21 @@ export function AutoRoutingPanel({
   });
   const [deleteFeedback, setDeleteFeedback] = useState<Feedback>({ status: 'idle', message: '' });
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const refreshRequestRef = useRef(0);
+
+  const hasAliasEntry = routers.some(router =>
+    router.entries.some(
+      entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
+    )
+  );
+  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
+  const aliasTargets = useMemo(() => {
+    const targets = new Map<string, string>();
+    for (const model of modelsQuery.data?.data ?? []) {
+      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
+    }
+    return targets;
+  }, [modelsQuery.data]);
 
   const savedMode = mode.configuredMode ?? 'inherit';
   const modeSaving = modeFeedback.status === 'pending';
@@ -200,10 +224,15 @@ export function AutoRoutingPanel({
   };
 
   const refreshRouters = async () => {
-    if (refreshFeedback.status === 'pending') return;
+    if (refreshFeedback.status === 'pending' || deletingId !== null) return;
+    const requestId = ++refreshRequestRef.current;
     setRefreshFeedback({ status: 'pending', message: '' });
     try {
       const result = await refreshOrganizationCustomRouters({ organizationId });
+      if (requestId !== refreshRequestRef.current) {
+        setRefreshFeedback({ status: 'idle', message: '' });
+        return;
+      }
       if (!result.ok) {
         setRefreshFeedback({ status: 'failed', message: result.error });
         return;
@@ -212,6 +241,10 @@ export function AutoRoutingPanel({
       setCanEdit(result.canEdit);
       setRefreshFeedback({ status: 'idle', message: '' });
     } catch (error) {
+      if (requestId !== refreshRequestRef.current) {
+        setRefreshFeedback({ status: 'idle', message: '' });
+        return;
+      }
       setRefreshFeedback({
         status: 'failed',
         message:
@@ -235,6 +268,7 @@ export function AutoRoutingPanel({
         setDeleteFeedback({ status: 'failed', message: result.error });
         return;
       }
+      refreshRequestRef.current += 1;
       setRouters(current => current.filter(item => item.id !== router.id));
     } catch (error) {
       setDeleteFeedback({
@@ -340,7 +374,7 @@ export function AutoRoutingPanel({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={refreshFeedback.status === 'pending'}
+            disabled={refreshFeedback.status === 'pending' || deletingId !== null}
             onClick={() => void refreshRouters()}
           >
             <RefreshCw
@@ -390,6 +424,8 @@ export function AutoRoutingPanel({
                   router={router}
                   canDelete={canEdit && router.canEdit}
                   deleting={deletingId === router.id}
+                  deleteDisabled={deletingId !== null}
+                  aliasTargets={aliasTargets}
                   onDelete={deleteRouter}
                 />
               ))}

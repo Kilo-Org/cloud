@@ -128,7 +128,19 @@ describe('visibleInAppSettingsRows', () => {
   it('keeps custom modes, groups and usage for a member of an enterprise organization', () => {
     expect(inAppAreas({ role: 'member' })).toEqual(['customModes', 'groups', 'usageDetails']);
     expect(inAppAreas({ role: undefined })).toEqual(['customModes', 'groups', 'usageDetails']);
-    expect(inAppAreas({ plan: 'teams', role: 'member' })).toEqual(['customModes', 'usageDetails']);
+  });
+
+  it('opens Auto routing to every member of a non-enterprise organization', () => {
+    expect(inAppAreas({ plan: 'teams', role: 'member' })).toEqual([
+      'customModes',
+      'usageDetails',
+      'providersAndModels',
+    ]);
+    expect(inAppAreas({ plan: 'teams', role: undefined })).toEqual([
+      'customModes',
+      'usageDetails',
+      'providersAndModels',
+    ]);
   });
 
   it('keeps the keys for a billing role on the teams plan, where the audit log is refused', () => {
@@ -136,6 +148,7 @@ describe('visibleInAppSettingsRows', () => {
       'customModes',
       'usageDetails',
       'requestLogs',
+      'providersAndModels',
       'byok',
     ]);
   });
@@ -171,6 +184,21 @@ describe('visibleInAppSettingsRows', () => {
       pathname: '/(app)/(tabs)/(3_profile)/provider-keys',
       params: { org: 'org_1' },
     });
+  });
+
+  it('names the providers and models row for the plan page it opens', () => {
+    const enterprise = visibleInAppSettingsRows(
+      { role: 'owner', plan: 'enterprise', guardrailsEnabled: true },
+      'org_1'
+    ).find(entry => entry.area === 'providersAndModels');
+    expect(enterprise?.title).toBe(i18n.t('organization.settingsOnWeb.providersAndModels'));
+
+    const teams = visibleInAppSettingsRows(
+      { role: 'member', plan: 'teams', guardrailsEnabled: true },
+      'org_1'
+    ).find(entry => entry.area === 'providersAndModels');
+    expect(teams?.title).toBe(i18n.t('organizationModelAccess.autoRouting'));
+    expect(teams?.href).toBe('/(app)/(tabs)/(3_profile)/organization/providers-and-models');
   });
 
   it('names the guardrails row with the destination screen title', () => {

@@ -27,6 +27,7 @@ import {
 } from '@/lib/hooks/use-organization-queries';
 
 const TITLE_KEY = 'organization.settingsOnWeb.providersAndModels';
+const AUTO_ROUTING_TITLE_KEY = 'organizationModelAccess.autoRouting';
 
 /**
  * The form's own loading frame: the segmented control's reserved height, the
@@ -98,10 +99,12 @@ export function OrganizationProvidersAndModelsScreen() {
     return <OrganizationBoundary title={t(TITLE_KEY)} />;
   }
 
+  const titleKey = enterprise ? TITLE_KEY : AUTO_ROUTING_TITLE_KEY;
+
   if (!enterprise) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
+        <ScreenHeader title={t(titleKey)} />
         <AutoRoutingHandoffSection
           organizationId={organizationId}
           canEditBilling={isMoneyRole(role)}
@@ -113,7 +116,7 @@ export function OrganizationProvidersAndModelsScreen() {
   if (membership.data == null) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
+        <ScreenHeader title={t(titleKey)} />
         {membership.isError ? (
           <QueryError
             className="bg-background"
@@ -137,7 +140,7 @@ export function OrganizationProvidersAndModelsScreen() {
   if (models.isPending || providerNameRows.isPending) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
+        <ScreenHeader title={t(titleKey)} />
         <ModelAccessSkeleton />
       </View>
     );
@@ -154,7 +157,7 @@ export function OrganizationProvidersAndModelsScreen() {
   if (models.isError && models.data == null) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} />
+        <ScreenHeader title={t(titleKey)} />
         <QueryError
           className="bg-background"
           message={t('organizationModelAccess.loadError')}
@@ -171,7 +174,7 @@ export function OrganizationProvidersAndModelsScreen() {
   // opens on what the phone already has and offers a retry for the rest.
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t(TITLE_KEY)} />
+      <ScreenHeader title={t(titleKey)} />
       <ModelAccessForm
         key={organizationId}
         organizationId={organizationId}

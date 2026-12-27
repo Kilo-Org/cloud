@@ -8,6 +8,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 
 const FIXTURE_STATES = ['non-enterprise-admin', 'non-enterprise-member', 'enterprise-tab'] as const;
+const FIXTURE_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
 
 type OrgAutoRoutingFixtureState = (typeof FIXTURE_STATES)[number];
 
@@ -55,16 +56,16 @@ export default function OrgAutoRoutingFixtureRoute() {
             />
           </View>
         </View>
-        <AutoRoutingHandoffSection organizationId="fixture-org" canEditBilling />
+        <AutoRoutingHandoffSection organizationId={FIXTURE_ORGANIZATION_ID} canEditBilling />
       </View>
     );
   }
 
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t('organization.settingsOnWeb.providersAndModels')} />
+      <ScreenHeader title={t('organizationModelAccess.autoRouting')} />
       <AutoRoutingHandoffSection
-        organizationId="fixture-org"
+        organizationId={FIXTURE_ORGANIZATION_ID}
         canEditBilling={fixtureState === 'non-enterprise-admin'}
       />
     </View>

@@ -217,6 +217,9 @@ describe('OrganizationProvidersAndModelsScreen plan parity', () => {
     const section = root.findByType('AutoRoutingHandoffSection' as never);
     expect(section.props.organizationId).toBe('org-1');
     expect(section.props.canEditBilling).toBe(true);
+    expect(root.findByType('ScreenHeader' as never).props.title).toBe(
+      'organizationModelAccess.autoRouting'
+    );
     expect(root.findAllByType('EmptyState' as never)).toHaveLength(0);
     expect(root.findAllByType('ModelAccessForm' as never)).toHaveLength(0);
   });
@@ -230,6 +233,18 @@ describe('OrganizationProvidersAndModelsScreen plan parity', () => {
 
     const section = root.findByType('AutoRoutingHandoffSection' as never);
     expect(section.props.canEditBilling).toBe(false);
+    expect(root.findByType('ScreenHeader' as never).props.title).toBe(
+      'organizationModelAccess.autoRouting'
+    );
     expect(root.findAllByType('EmptyState' as never)).toHaveLength(0);
+  });
+
+  it('titles the enterprise screen for providers and models', () => {
+    const root = mount();
+
+    expect(root.findByType('ScreenHeader' as never).props.title).toBe(
+      'organization.settingsOnWeb.providersAndModels'
+    );
+    expect(root.findByType('ModelAccessForm' as never)).toBeDefined();
   });
 });

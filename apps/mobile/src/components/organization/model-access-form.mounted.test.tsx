@@ -616,6 +616,39 @@ describe('ModelAccessForm save', () => {
     expect(saved.mutateAsync).not.toHaveBeenCalled();
     expect(String(statusMessage(root))).toContain('Leave at least one model on');
   });
+
+  it('locks tab changes while a save is in flight so its result stays visible', async () => {
+    const root = render(undefined);
+    let settle: ((value: unknown) => void) | undefined = undefined;
+    saved.mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          settle = resolve;
+        })
+    );
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', false));
+    await pressSave(root);
+
+    const control = root.findByType('SegmentedControl' as never);
+    expect(control.props.disabled).toBe(true);
+    act(() => {
+      (control.props.onChange as (next: string) => void)('auto-routing');
+    });
+    expect(root.findAllByType('AutoRoutingHandoffSection' as never)).toHaveLength(0);
+
+    await act(async () => {
+      settle?.({
+        settings: {
+          provider_allow_list: undefined,
+          model_allow_list: ['anthropic/claude'],
+          model_deny_list: [],
+          disable_new_models: false,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(root.findByType('SegmentedControl' as never).props.disabled).toBe(false);
+  });
 });
 
 describe('ModelAccessForm with a pending catalog', () => {

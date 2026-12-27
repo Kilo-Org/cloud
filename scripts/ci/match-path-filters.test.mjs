@@ -577,16 +577,51 @@ test('every **/ Jest testMatch pattern is covered for every outside-apps/web roo
   );
   assert.ok(roots.length > 0, 'the Jest roots list has an outside-apps/web root to check');
   assert.ok(patterns.length > 0, 'the Jest testMatch list has a **/ pattern to check');
+  const tracked = execFileSync('git', ['ls-files', ...roots], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split('\n')
+    .filter(Boolean);
+  const sample = pattern => expandBraceGroups(pattern.replace(/\*\*/g, 'a/b').replace(/\*/g, 'a'));
+  const covered = path => filter.some(pattern => matchesFilterPattern(path, pattern));
   for (const root of roots) {
     for (const entry of patterns) {
-      const sample = `${root}/${entry.slice(3)}`.replace(/\*\*/g, 'a/b').replace(/\*/g, 'a');
-      for (const path of expandBraceGroups(sample)) {
+      for (const path of sample(`${root}/${entry.slice(3)}`)) {
         assert.ok(
-          filter.some(pattern => matchesFilterPattern(path, pattern)),
+          covered(path),
           `outside web Jest root ${root} with testMatch ${entry} must match kilocode_backend`
         );
       }
+      const leading = sample(`${root}/a/${entry.slice(3)}`);
+      const directPattern = `${root}/${entry.slice(3)}`;
+      const trackedForRoot = tracked.filter(
+        file => file.startsWith(`${root}/`) && matchesFilterPattern(file, entry)
+      );
+      for (const file of trackedForRoot) {
+        assert.ok(covered(file), `tracked web Jest test ${file} must match kilocode_backend`);
+      }
+      if (leading.some(path => !covered(path))) {
+        const leadingTracked = trackedForRoot.filter(
+          file => !matchesFilterPattern(file, directPattern)
+        );
+        assert.deepEqual(
+          leadingTracked,
+          [],
+          `leading-directory form for ${root} with ${entry} has tracked test files`
+        );
+      }
     }
+  }
+});
+
+test('every positive Jest testMatch entry has a checked form', () => {
+  for (const entry of webJestTestMatchEntries()) {
+    if (entry.startsWith('!')) continue;
+    assert.ok(
+      entry.startsWith('**/') || entry.startsWith('<rootDir>/') || entry.startsWith('../'),
+      `unchecked Jest testMatch form: ${entry}`
+    );
   }
 });
 

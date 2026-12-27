@@ -104,15 +104,22 @@ ignored, but `apps/web/src/routers/trpc-parity-manifest.test.ts` reads
 list, so every narrowed web run includes it. `services/*/wrangler.jsonc` is in
 the web-test gate filter; `services/*/src` is not, and a service source change
 starts web tests only when the path filter or the affected-workspace detector
-selects `web`. The gap is real for `services/kilo-chat`, `services/notifications`
-and `services/session-sync` (their source changes start no web run), while the
-detector selects `web` for `services/ai-attribution` sources and most of
-`services/cloud-agent-next`. The list test covers the `dependencies['**']` list
-of `apps/web/jest.config.ts`, every positive `testMatch` entry that points
-outside `apps/web`, and every `**/` pattern under every `roots` directory outside
-`apps/web`. It does not cover files a suite reads at runtime; the `dev/local`
-test entries selected only when a local Jest run carries a `/dev/local/` argv
-path are an explicit exception. The outside-`apps/web` suites that another CI
+selects `web`. The gap is real for `services/auto-routing`, `services/event-service`,
+`services/kilo-chat`, `services/kilo-mcp`, `services/kiloclaw`,
+`services/notifications`, `services/session-sync` and
+`services/webhook-agent-ingest` (their non-test source changes start no web run),
+while the detector selects `web` for `services/ai-attribution` and
+`services/session-ingest` sources and most of `services/cloud-agent-next`. The
+list test covers the `dependencies['**']` list of `apps/web/jest.config.ts`,
+every positive `testMatch` entry that points outside `apps/web`, and every `**/`
+pattern under every `roots` directory outside `apps/web` for its direct
+`<root>/...` form and every tracked test file today. The non-empty
+leading-directory form under `apps/ai-gateway` (`apps/ai-gateway/<dir>/src/...`)
+has no filter coverage, but `git ls-files` finds no tracked test file in that
+form, so the guard asserts the tracked-file truth and the filter is not widened.
+It does not cover files a suite reads at runtime; the `dev/local` test entries
+selected only when a local Jest run carries a `/dev/local/` argv path are an
+explicit exception. The outside-`apps/web` suites that another CI
 job already runs (`tools/oxlint/credentialed-fetch/test/*.test.ts` and
 `dev/seed/lib/coding-plan-fingerprint.test.ts` in `test-scripts`, and
 `apps/ai-gateway/vercel.test.mjs` in `build-ai-gateway`) are not in the web Jest

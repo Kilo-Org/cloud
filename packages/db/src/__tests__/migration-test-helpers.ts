@@ -25,6 +25,13 @@ export type DeclaredIndex = {
   where: WhereQuery | null;
 };
 
+export type IndexDefinition = {
+  columns: string[];
+  unique: boolean;
+  concurrently: boolean | undefined;
+  where: WhereQuery | null;
+};
+
 export type MigrationJournalEntry = { idx: number; when: number; tag: string };
 export type MigrationJournal = { entries: MigrationJournalEntry[] };
 
@@ -78,6 +85,20 @@ export function detailedIndexDefinitions(table: PgTable): Map<string, DetailedIn
       index.name,
       {
         columns: index.columns,
+        unique: index.unique,
+        concurrently: index.concurrently,
+        where: index.where,
+      },
+    ])
+  );
+}
+
+export function indexDefinitions(table: PgTable): Map<string, IndexDefinition> {
+  return new Map(
+    collectTableIndexes(table).map(index => [
+      index.name,
+      {
+        columns: index.columns.map(column => column.name),
         unique: index.unique,
         concurrently: index.concurrently,
         where: index.where,

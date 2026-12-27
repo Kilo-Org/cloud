@@ -16,13 +16,12 @@ import { getTenantStub } from '../dos/SessionSyncTenantDO';
 import { getPresenceStub } from '../dos/SessionPresenceDO';
 import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
+import { failureResponse } from '../http-error';
 import { failureCause, isRetryableDurableObjectFailure } from '../overload';
 import {
   CREATED_SESSION_LIST_LIMIT_DEFAULT as DEFAULT_LIMIT,
-  ERROR_STATUS,
   createdSessionCursorSchema,
   createdSessionLimitSchema,
-  errorBody,
   liveCommandIDSchema,
   liveCommandSchema,
   liveInstanceIDSchema,
@@ -60,7 +59,7 @@ async function body(c: C, max: number): Promise<unknown> {
   if (read.ok) return read.value;
   if (read.error.code === 'request_too_large')
     return error('request_too_large', 'The request body is too large', 413);
-  return json(errorBody(read.error), ERROR_STATUS[read.error.code]);
+  return failureResponse(read.error);
 }
 async function authorizeSession(
   env: Env,
@@ -78,7 +77,7 @@ async function authorizeSession(
       }),
     auth.tenant.type
   );
-  if (!allowed.ok) return json(errorBody(allowed.error), ERROR_STATUS[allowed.error.code]);
+  if (!allowed.ok) return failureResponse(allowed.error);
   return undefined;
 }
 async function sessionAuth(c: C) {
@@ -349,7 +348,7 @@ live.get('/sessions', async c => {
   ]);
   if (listed.status === 'rejected') throw listed.reason;
   const result = listed.value;
-  if (!result.ok) return json(errorBody(result.error), ERROR_STATUS[result.error.code]);
+  if (!result.ok) return failureResponse(result.error);
   if (presence.status === 'rejected') throw presence.reason;
   const instances = presence.value;
   return json({

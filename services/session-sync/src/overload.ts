@@ -3,6 +3,7 @@ import {
   isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
 } from '@kilocode/worker-utils';
+import { OVERLOADED_RETRY_AFTER_MS } from './http-error';
 import { fail } from './protocol';
 
 /** The platform may omit flags when an exception crosses an RPC boundary. */
@@ -55,6 +56,6 @@ export function failureCause(error: unknown): FailureCause {
 
 export function overloaded() {
   return fail('service_overloaded', 'Session synchronization is temporarily overloaded', {
-    retryAt: Date.now() + 3000,
+    retryAt: Date.now() + OVERLOADED_RETRY_AFTER_MS,
   });
 }

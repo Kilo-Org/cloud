@@ -3275,7 +3275,9 @@ export async function markProfilesRunningForRun(
   if (entries.length === 0) return [];
   const orm = drizzle(db);
   const router = current.router ?? 'efficient';
-  const activePlatformRequested = activePlatformRequestedProfileCondition();
+  const activePlatformRequested = sql.raw(
+    `(${activePlatformRequestedProfileSql('benchmark_profiles')})`
+  );
   // Returns the entries this run actually claimed, in input order. An entry
   // already claimed by another run updates 0 rows and is dropped, so the pair
   // is measured once instead of being benchmarked (and billed) twice.
@@ -3374,28 +3376,12 @@ export async function markProfilesRunningForRun(
   return entries.filter((_, index) => claimed[index]);
 }
 
-function activePlatformRequestedProfileCondition() {
-  return sql`(
-    ${benchmarkProfiles.platform_requested} = 1
-    AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
-    AND (
-      (${sql.raw(readyProfileSql('benchmark_profiles'))})
-      OR COALESCE(
-        ${benchmarkProfiles.requested_at} >= (
-          SELECT cutover_at FROM benchmark_cutover WHERE id = 1
-        ),
-        1
-      ) = 1
-    )
-  )`;
-}
-
 function readyProfileForRemeasure(allowParkedPlatform = false) {
   const activePlatformGuard = allowParkedPlatform
     ? sql``
     : sql`AND (
         ${benchmarkProfiles.platform_requested} = 0
-        OR ${activePlatformRequestedProfileCondition()}
+        OR ${sql.raw(`(${activePlatformRequestedProfileSql('benchmark_profiles')})`)}
       )`;
   return sql`EXISTS (
     SELECT 1 FROM ${benchmarkProfiles}
@@ -3996,7 +3982,7 @@ export async function listQueuedRemeasures(
           : undefined,
         sql.raw(readyProfileSql('benchmark_profiles')),
         queue === 'platform'
-          ? activePlatformRequestedProfileCondition()
+          ? sql.raw(`(${activePlatformRequestedProfileSql('benchmark_profiles')})`)
           : eq(benchmarkProfiles.user_requested, true)
       )
     )

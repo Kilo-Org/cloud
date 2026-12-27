@@ -611,6 +611,8 @@ export const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io'
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
 export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
+export const CODE_REVIEW_PRODUCTION_ORIGIN =
+  'https://kilo-code-review-worker.engineering-e11.workers.dev';
 export const PAGES_PRODUCTION_ORIGIN = 'https://pages.kiloapps.io';
 export const PAGES_DEV_PRODUCTION_ORIGIN = 'https://pages-dev.kiloapps.io';
 

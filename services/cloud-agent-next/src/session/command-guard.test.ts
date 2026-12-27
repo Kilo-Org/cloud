@@ -1090,6 +1090,57 @@ describe('code-review command guard policy', () => {
   });
 });
 
+describe('security-agent read-only command guard policy', () => {
+  it('returns a default-deny read-only policy with shell syntax denied', () => {
+    const policy = getCommandGuardPolicy('security-agent');
+    expect(policy).toMatchObject({
+      policyName: 'security-agent-read-only',
+      defaultDeny: true,
+    });
+    expect(policy?.terminalDenied).toEqual(
+      expect.arrayContaining([
+        '*$*',
+        '*`*',
+        '*;*',
+        '*|*',
+        '*&&*',
+        '*||*',
+        '*>*',
+        '*<*',
+        '*\n*',
+        "*'*",
+        '*"*',
+      ])
+    );
+  });
+
+  it('allows read-only inspection commands and denies writes, network, and expansion', () => {
+    const policy = getCommandGuardPolicy('security-agent');
+    if (!policy) throw new Error('Expected security-agent command guard policy');
+    const permissions = getCommandGuardPermissions(policy, '/workspace/app');
+    expect(permissions).toMatchObject({
+      edit: 'deny',
+      webfetch: 'deny',
+      websearch: 'deny',
+      codesearch: 'deny',
+      read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+    });
+    expect(permissions.bash).toMatchObject({ '*': 'deny' });
+    const bash = permissions.bash as Record<string, 'allow' | 'deny'>;
+    expect(resolveCommandGuardBashPermission(bash, 'cat package.json')).toBe('allow');
+    expect(resolveCommandGuardBashPermission(bash, 'rg -n foo src')).toBe('allow');
+    expect(resolveCommandGuardBashPermission(bash, 'git status')).toBe('allow');
+    expect(resolveCommandGuardBashPermission(bash, 'git log --oneline')).toBe('allow');
+    expect(resolveCommandGuardBashPermission(bash, 'git push origin main')).toBe('deny');
+    expect(resolveCommandGuardBashPermission(bash, 'git log --output=/tmp/out')).toBe('deny');
+    expect(resolveCommandGuardBashPermission(bash, 'cat file.txt > out.txt')).toBe('deny');
+    expect(resolveCommandGuardBashPermission(bash, 'cat $KILOCODE_TOKEN')).toBe('deny');
+    expect(resolveCommandGuardBashPermission(bash, 'curl https://example.com')).toBe('deny');
+    expect(resolveCommandGuardBashPermission(bash, 'rm -rf .')).toBe('deny');
+    expect(resolveCommandGuardBashPermission(bash, 'uniq in.txt out.txt')).toBe('deny');
+  });
+});
+
 describe('security-remediation push command guard policy', () => {
   it('requires a push that carries an option or a forcing refspec to be denied', () => {
     const policy = getCommandGuardPolicy('security-remediation', 'github');

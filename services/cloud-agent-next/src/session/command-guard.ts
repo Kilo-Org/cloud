@@ -771,6 +771,58 @@ const CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS = CODE_REVIEW_GIT_READ
   subcommand => `git ${subcommand} *>*`
 );
 
+const SECURITY_AGENT_ALLOWED_COMMANDS = [
+  'ls',
+  'cat',
+  'pwd',
+  'grep',
+  'rg',
+  'wc',
+  'uniq',
+  'cut',
+  'tr',
+  'nl',
+  'jq',
+  'stat',
+  'file',
+  'head',
+  'tail',
+  'cd',
+  'echo',
+  'git status',
+  'git log',
+  'git diff',
+  'git show',
+  'git ls-files',
+  'git grep',
+];
+
+const SECURITY_AGENT_DENIED_COMMAND_PATTERNS = [
+  ...RG_PRE_DENIED_PATTERNS,
+  'uniq * *',
+  'uniq *\t*',
+  'uniq*\t* *',
+  'uniq*\t*\t*',
+  'git*--output*',
+  'git*--ext-diff*',
+  'git*--text*',
+  'git*--open-files-in-pager*',
+];
+
+const SECURITY_AGENT_SHELL_SYNTAX_DENIES = [
+  '*$*',
+  '*`*',
+  '*;*',
+  '*|*',
+  '*&&*',
+  '*||*',
+  '*>*',
+  '*<*',
+  '*\n*',
+  "*'*",
+  '*"*',
+];
+
 const SECURITY_REMEDIATION_ALLOWED_COMMANDS = [
   'ls',
   'cat',
@@ -1209,6 +1261,16 @@ export function getCommandGuardPolicy(
   bitbucketReviewId?: string,
   githubPullRequest?: GitHubPullRequestReadTarget
 ): CommandGuardPolicy | null {
+  if (createdOnPlatform === 'security-agent') {
+    return {
+      policyName: 'security-agent-read-only',
+      allowed: SECURITY_AGENT_ALLOWED_COMMANDS,
+      denied: [...DEFAULT_DENIED_COMMAND_PATTERNS, ...SECURITY_AGENT_DENIED_COMMAND_PATTERNS],
+      terminalDenied: SECURITY_AGENT_SHELL_SYNTAX_DENIES,
+      defaultDeny: true,
+    };
+  }
+
   if (createdOnPlatform === 'security-remediation') {
     return {
       policyName: 'security-remediation-pr',
@@ -1325,6 +1387,7 @@ export function getCommandGuardPermissions(
 ): Record<string, CommandGuardPermission> {
   const bitbucketReviewPolicy = policy.policyName === 'bitbucket-code-review-read-only';
   const securityRemediationPolicy = policy.policyName === 'security-remediation-pr';
+  const securityAgentPolicy = policy.policyName === 'security-agent-read-only';
   return {
     edit: securityRemediationPolicy
       ? // The edit tool writes any path without a shell command, and git reads
@@ -1364,6 +1427,7 @@ export function getCommandGuardPermissions(
         : 'deny',
     bash: buildCommandGuardBashPermissions(policy),
     ...(bitbucketReviewPolicy ? { task: 'deny', lsp: 'deny' } : {}),
+    ...(securityAgentPolicy ? { read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' } } : {}),
     webfetch: 'deny',
     websearch: 'deny',
     codesearch: 'deny',

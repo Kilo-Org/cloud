@@ -97,10 +97,14 @@ import {
   PAGES_DEPLOYMENTS,
   PAGES_DEV_PRODUCTION_ORIGIN,
   PAGES_PRODUCTION_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
+  O11Y_LOCAL_PORT,
+  O11Y_LOCAL_ORIGIN,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
 } from './scopes';
+import { LOCAL_STS_ISSUER } from './issuers';
 import { PAGES_AUDIENCE, PAGES_DEV_AUDIENCE } from './service-names';
 import { StsEnvironmentSchema } from './bundle';
 import {
@@ -1125,5 +1129,20 @@ describe('production origins', () => {
     });
     expect(PAGES_PRODUCTION_ORIGIN).toBe('https://pages.kiloapps.io');
     expect(PAGES_DEV_PRODUCTION_ORIGIN).toBe('https://pages-dev.kiloapps.io');
+  });
+
+  it('names the o11y production origin and local port', () => {
+    const origin = new URL(O11Y_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(O11Y_PRODUCTION_ORIGIN);
+    expect(origin.pathname).toBe('/');
+    expect(origin.port).toBe('');
+    expect(O11Y_PRODUCTION_ORIGIN).toBe('https://o11y.kiloapps.io');
+    expect(O11Y_LOCAL_PORT).toBe(8829);
+    const local = new URL(O11Y_LOCAL_ORIGIN);
+    expect(local.protocol).toBe('http:');
+    expect(local.hostname).toBe(new URL(LOCAL_STS_ISSUER).hostname);
+    expect(local.port).toBe(String(O11Y_LOCAL_PORT));
+    expect(local.origin).toBe(O11Y_LOCAL_ORIGIN);
   });
 });

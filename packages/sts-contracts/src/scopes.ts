@@ -1,3 +1,4 @@
+import { LOCAL_SERVICE_HOST } from './issuers';
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
 import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
@@ -615,6 +616,10 @@ export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilo
 export const CODE_REVIEW_PRODUCTION_ORIGIN =
   'https://kilo-code-review-worker.engineering-e11.workers.dev';
 export const PAGES_PRODUCTION_ORIGIN = 'https://pages.kiloapps.io';
+export const O11Y_PRODUCTION_ORIGIN = 'https://o11y.kiloapps.io';
+export { LOCAL_SERVICE_HOST as O11Y_LOCAL_HOST };
+export const O11Y_LOCAL_PORT = 8829;
+export const O11Y_LOCAL_ORIGIN = `http://${LOCAL_SERVICE_HOST}:${O11Y_LOCAL_PORT}`;
 export const PAGES_DEV_PRODUCTION_ORIGIN = 'https://pages-dev.kiloapps.io';
 
 /** One Pages deployment's canonical audience, public origin, workload identity and UTS scope. */

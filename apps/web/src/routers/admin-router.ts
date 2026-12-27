@@ -1444,12 +1444,6 @@ export const adminRouter = createTRPCRouter({
                 message: 'Cannot block a superadmin account',
               });
             }
-            didTransition = await blockUser({
-              kiloUserId: input.userId,
-              reason: input.blocked_reason,
-              blockedByKiloUserId: ctx.user.id,
-              dbOrTx: tx,
-            });
           } else {
             const wasBlocked = Boolean(current && isBlockedAccount(current));
             didTransition = wasBlocked;
@@ -1490,11 +1484,14 @@ export const adminRouter = createTRPCRouter({
           return current;
         });
 
-        if (didTransition) {
+        if (input.blocked_reason) {
+          didTransition = await blockUser({
+            kiloUserId: input.userId,
+            reason: input.blocked_reason,
+            blockedByKiloUserId: ctx.user.id,
+          });
+        } else if (didTransition) {
           invalidateOpenAiChatGptConnectorCache(input.userId);
-          if (isBlocking) {
-            await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
-          }
         }
 
         if (isBlocking) {

@@ -1,12 +1,17 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilo_pass_scheduled_changes, kilocode_users } from '@kilocode/db/schema';
+import {
+  kilo_pass_scheduled_changes,
+  kilocode_users,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { and, inArray, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getKiloPassStatesForUsers } from '@kilocode/web-shared/lib/kilo-pass/state';
+import { authorityHoldTablePresent } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import {
   cancelAndRefundKiloPassForUser,
@@ -95,19 +100,39 @@ export async function runBulkCancelAndRefundKiloPass({
   // and is case-sensitively unique. Look up case-insensitively in one batched
   // query so a pasted lowercase address matches a stored mixed-case address. If
   // two rows differ only in case, bail out for that email rather than picking one.
+  const holdTablePresent = await authorityHoldTablePresent(db);
   const matchedUsers = await db
     .select({
       id: kilocode_users.id,
       stripe_customer_id: kilocode_users.stripe_customer_id,
       email: sql<string>`lower(${kilocode_users.google_user_email})`,
+      holdRequired: holdTablePresent
+        ? sql<boolean>`EXISTS (
+            SELECT 1
+            FROM ${uts_web_authority_versions} AS v
+            WHERE v.stream = 'user'
+              AND v.subject = ${kilocode_users.id}
+              AND v.hold_required = true
+              AND v.deleted = false
+          )`
+        : sql<boolean>`false`,
     })
     .from(kilocode_users)
     .where(inArray(sql`lower(${kilocode_users.google_user_email})`, uniqueEmails));
 
-  const usersByEmail = new Map<string, { id: string; stripe_customer_id: string | null }[]>();
+  type BulkCancelUser = {
+    id: string;
+    stripe_customer_id: string | null;
+    holdRequired: boolean;
+  };
+  const usersByEmail = new Map<string, BulkCancelUser[]>();
   for (const matched of matchedUsers) {
     const existing = usersByEmail.get(matched.email);
-    const user = { id: matched.id, stripe_customer_id: matched.stripe_customer_id };
+    const user: BulkCancelUser = {
+      id: matched.id,
+      stripe_customer_id: matched.stripe_customer_id,
+      holdRequired: matched.holdRequired,
+    };
     if (existing) {
       existing.push(user);
     } else {
@@ -117,7 +142,7 @@ export async function runBulkCancelAndRefundKiloPass({
 
   const activeIndexes: number[] = [];
   const activeEmails: string[] = [];
-  const activeUsers: { id: string; stripe_customer_id: string | null }[] = [];
+  const activeUsers: BulkCancelUser[] = [];
 
   for (let index = 0; index < uniqueEmails.length; index++) {
     const email = uniqueEmails[index];
@@ -213,7 +238,12 @@ export async function runBulkCancelAndRefundKiloPass({
         adminKiloUserId,
         refundLatestPayment,
         noteSuffix: '[bulk]',
-        preloaded: { user, subscription, scheduledChange },
+        preloaded: {
+          user: { id: user.id, stripe_customer_id: user.stripe_customer_id },
+          subscription,
+          scheduledChange,
+          holdRequired: user.holdRequired,
+        },
       });
 
       if (result.status === 'skipped') {

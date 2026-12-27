@@ -89,33 +89,33 @@ function subjectVersion(subject: string) {
   );
 }
 
-function isUndefinedTableError(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
-    const record = current as { code?: unknown; cause?: unknown };
-    if (record.code === '42P01') return true;
-    current = record.cause;
-  }
-  return false;
+/**
+ * Whether the authority versions table exists for this executor. Uses `to_regclass` so a
+ * copy-off deployment without the table leaves a caller-owned transaction usable instead of
+ * aborting it with a missing-relation error.
+ */
+export async function authorityHoldTablePresent(
+  fromDb: typeof db | DrizzleTransaction = db
+): Promise<boolean> {
+  if (webAuthorityEnabled()) return true;
+  const result = await fromDb.execute<{ present: boolean }>(sql`
+    SELECT to_regclass('web_uts_authority.uts_web_authority_versions') IS NOT NULL AS present
+  `);
+  return result.rows[0]?.present === true;
 }
 
 export async function requiresWebAuthorityHold(
   subject: string,
   fromDb: typeof db | DrizzleTransaction = db
 ) {
-  let row: { held: boolean; deleted: boolean } | undefined;
-  try {
-    [row] = await fromDb
-      .select({
-        held: uts_web_authority_versions.hold_required,
-        deleted: uts_web_authority_versions.deleted,
-      })
-      .from(uts_web_authority_versions)
-      .where(subjectVersion(subject));
-  } catch (error) {
-    if (!webAuthorityEnabled() && isUndefinedTableError(error)) return false;
-    throw error;
-  }
+  if (!(await authorityHoldTablePresent(fromDb))) return false;
+  const [row] = await fromDb
+    .select({
+      held: uts_web_authority_versions.hold_required,
+      deleted: uts_web_authority_versions.deleted,
+    })
+    .from(uts_web_authority_versions)
+    .where(subjectVersion(subject));
   return row?.held === true && !row.deleted;
 }
 

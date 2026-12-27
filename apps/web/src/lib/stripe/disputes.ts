@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { addDays } from 'date-fns';
 import { insertKiloClawSubscriptionChangeLog } from '@kilocode/db';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
   auto_top_up_configs,
   coding_plan_subscriptions,
@@ -41,6 +42,7 @@ import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { blockUser } from '@/lib/user/block';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -447,8 +449,14 @@ async function blockUserForAcceptedDispute(params: {
   const reason = `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`;
   let didBlock = false;
   let skippedSuperadminBlock = false;
-  await withWebAuthorityWriter(async tx => {
-    const [user] = await tx
+  const noteContent = () =>
+    didBlock
+      ? `Account blocked after accepting Stripe dispute ${params.caseRow.stripe_dispute_id}.`
+      : skippedSuperadminBlock
+        ? `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account is a superadmin and was not blocked.`
+        : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`;
+  if (await requiresWebAuthorityHold(userId)) {
+    const [user] = await db
       .select({
         blocked_reason: kilocode_users.blocked_reason,
         blocked_at: kilocode_users.blocked_at,
@@ -456,11 +464,14 @@ async function blockUserForAcceptedDispute(params: {
       })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, userId))
-      .limit(1)
-      .for('update');
+      .limit(1);
 
     if (!user) {
-      return;
+      await revokeWebSessions(userId);
+      return {
+        status: StripeDisputeActionStatus.Completed,
+        resultCode: 'already_blocked',
+      };
     }
 
     if (!user.blocked_reason) {
@@ -471,24 +482,56 @@ async function blockUserForAcceptedDispute(params: {
           kiloUserId: userId,
           reason,
           blockedByKiloUserId: params.actor.id,
-          dbOrTx: tx,
         });
       }
     }
 
-    await tx.insert(user_admin_notes).values({
+    await db.insert(user_admin_notes).values({
       kilo_user_id: userId,
       admin_kilo_user_id: params.actor.id,
-      note_content: didBlock
-        ? `Account blocked after accepting Stripe dispute ${params.caseRow.stripe_dispute_id}.`
-        : skippedSuperadminBlock
-          ? `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account is a superadmin and was not blocked.`
-          : `Stripe dispute ${params.caseRow.stripe_dispute_id} accepted; account was already blocked.`,
+      note_content: noteContent(),
     });
-  });
+  } else {
+    await withWebAuthorityWriter(async tx => {
+      const [user] = await tx
+        .select({
+          blocked_reason: kilocode_users.blocked_reason,
+          blocked_at: kilocode_users.blocked_at,
+          is_super_admin: kilocode_users.is_super_admin,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId))
+        .limit(1)
+        .for('update');
+
+      if (!user) {
+        return;
+      }
+
+      if (!user.blocked_reason) {
+        if (user.is_super_admin && !user.blocked_at) {
+          skippedSuperadminBlock = true;
+        } else {
+          didBlock = await blockUser({
+            kiloUserId: userId,
+            reason,
+            blockedByKiloUserId: params.actor.id,
+            dbOrTx: tx,
+          });
+        }
+      }
+
+      await tx.insert(user_admin_notes).values({
+        kilo_user_id: userId,
+        admin_kilo_user_id: params.actor.id,
+        note_content: noteContent(),
+      });
+    });
+  }
 
   if (didBlock) {
     invalidateOpenAiChatGptConnectorCache(userId);
+    evictBotInferenceTokens({ subject: userId });
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
   }
   await revokeWebSessions(userId);

@@ -38,6 +38,7 @@ import {
   DEV_NOTICES_SWEEP_PATH,
 } from '../src/dev-paths';
 import { NOTICE_CHANNEL_PLAN, type NoticeKind } from '../src/notices/kinds';
+import { grantIdOfFirstPartyRefreshToken } from '../src/token/credentials';
 import { isLoopbackHost } from './connection';
 import { type DpopKey, dpopKey } from './dpop';
 
@@ -128,11 +129,9 @@ async function signIn(
     { DPoP: await device.proof() }
   );
   const refreshToken = z.object({ refresh_token: z.string() }).parse(exchanged.body).refresh_token;
-  const grantId = Buffer.from(refreshToken.slice(8, 30), 'base64url').toString('hex');
-  return {
-    grantId: `${grantId.slice(0, 8)}-${grantId.slice(8, 12)}-${grantId.slice(12, 16)}-${grantId.slice(16, 20)}-${grantId.slice(20)}`,
-    refreshToken,
-  };
+  const grantId = grantIdOfFirstPartyRefreshToken(refreshToken);
+  if (grantId === null) throw new Error('token exchange returned an unexpected refresh token');
+  return { grantId, refreshToken };
 }
 
 const OutboxSchema = z.object({

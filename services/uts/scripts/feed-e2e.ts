@@ -28,6 +28,7 @@ import {
 import pg from 'pg';
 import { z } from 'zod';
 import { DEV_ACCOUNT_ID, DEV_FEED_STOP_PATH } from '../src/dev-paths';
+import { grantIdOfFirstPartyRefreshToken } from '../src/token/credentials';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
@@ -115,9 +116,9 @@ async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: strin
   const refreshToken = z
     .object({ refresh_token: z.string() })
     .parse(await response.json()).refresh_token;
-  const grantId = Buffer.from(refreshToken.slice(8, 30), 'base64url').toString('hex');
-  const uuid = `${grantId.slice(0, 8)}-${grantId.slice(8, 12)}-${grantId.slice(12, 16)}-${grantId.slice(16, 20)}-${grantId.slice(20)}`;
-  return { refreshToken, grantId: uuid };
+  const grantId = grantIdOfFirstPartyRefreshToken(refreshToken);
+  if (grantId === null) throw new Error('token exchange returned an unexpected refresh token');
+  return { refreshToken, grantId };
 }
 
 async function revoke(refreshToken: string): Promise<number> {

@@ -85,9 +85,11 @@ api "$KFACTORY_BASE_URL/api/kfactory/tasks"
 
 Workspace identity comes only from authentication and the explicit scope selection. Never send
 `ownerId`, `userId`, `actor` or organization IDs in request bodies, and never probe another
-workspace's UUIDs. If a credential was revoked or rotated, shared authentication may return its
-JSON `401`/`403` response; a still-valid credential for a denied account returns an empty `404` or
-`503`. Stop instead of retrying with other credentials or shell history.
+workspace's UUIDs. If a credential was revoked, rotated, blocked or its account was deleted, shared
+authentication returns its JSON `401`/`403` response; empty `404`/`503` responses apply to
+KFactory-level denials (missing grant, membership loss, SSO refusal, scope mismatch or unavailable
+storage) for a still-authenticated account. Stop instead of retrying with other credentials or
+shell history.
 
 ## Install and load the versioned local planning skill
 
@@ -611,10 +613,11 @@ metadata only; fetch full handoff/document text from exact revision routes on de
   `409 idempotency_conflict`: read the current state and use a new key for a genuinely new change.
 - If `can_access_factory` is revoked, organization membership is lost, organization SSO policy
   refuses the credential, the selected workspace does not match the credential binding, or KFactory
-  is unavailable, a still-valid credential returns empty `404` or `503`; foreign, cross-workspace
-  and legacy-unowned resources remain hidden. Revoking or rotating a credential through admin
-  actions also invalidates its sessions, so old credentials may receive the shared auth JSON
-  `401`/`403` response instead. Stop and ask the owner to restore access/sign in or correct the
+  is unavailable, a still-authenticated credential returns empty `404` or `503`; foreign,
+  cross-workspace and legacy-unowned resources remain hidden. Revoking or rotating a credential
+  through admin actions also invalidates its sessions, blocked/deleted accounts are refused by
+  shared authentication with JSON `401`/`403`, and old credentials may therefore receive the shared
+  auth JSON response instead. Stop and ask the owner to restore access/sign in or correct the
   workspace scope. Do not retry with another credential, probe other IDs or reveal whether a
   foreign resource exists.
 

@@ -190,6 +190,11 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
     let deletedCount = 0;
     try {
       for (const ownerId of ownerIds) {
+        const betweenOwners = continueIfLowTime(context, {
+          ...withoutCursor(progress),
+          processed_count: 0,
+        });
+        if (betweenOwners) return betweenOwners;
         deletedCount += await eraseKFactoryOwnerData(db, ownerId);
       }
     } catch {

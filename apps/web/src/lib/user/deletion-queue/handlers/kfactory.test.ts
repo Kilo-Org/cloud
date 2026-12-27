@@ -400,6 +400,26 @@ describe('handleKfactoryData', () => {
     );
   });
 
+  it('yields between the Personal and legacy owner erasures when the time budget runs low', async () => {
+    listBatchMock.mockResolvedValue({ rows: [], lastCursor: undefined });
+    countRowsMock.mockResolvedValue(0);
+    let remaining = 60_000;
+    eraseOwnerMock.mockImplementation(async (_db, ownerId) => {
+      if (ownerId === workspaceOwnerId) remaining = 0;
+      return 1;
+    });
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(() => remaining),
+    });
+
+    expect(outcome).toEqual({ kind: 'continue', progress: { processed_count: 0 } });
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(eraseOwnerMock).toHaveBeenCalledWith(fakeDb, workspaceOwnerId);
+  });
+
   it('deletes legacy bare-owner blobs and rows alongside the Personal workspace', async () => {
     const legacyRow = testRow(
       'content',

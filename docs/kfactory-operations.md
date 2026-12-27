@@ -54,8 +54,10 @@ wait for it to finish before retrying. Reapplying a completed migration is safe.
 is always enabled on confirmed Production, apply pending migrations before deploying a release
 that requires them, during a low-traffic period: the transactional migrator builds indexes and
 validates check constraints on the existing historical `journal` and `instruction_versions`
-tables under table locks. Migrations `0014` and `0015` are additive (a constant-default column and
-a function replacement) and do not rebuild or lock KFactory row tables.
+tables under table locks. Migrations `0014` and `0015` do not rewrite or rebuild KFactory row
+tables: `0014` adds the constant-default column under a brief metadata-only `ACCESS EXCLUSIVE`
+lock on `idempotency_records` bounded by the migrator's 5s `lock_timeout`, and `0015` replaces only
+the erasure function body.
 
 During provisioning or migration, have the database administrator apply these privileges in
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
@@ -443,11 +445,20 @@ write is performed by the implementation PR itself.
    WHERE can_access_factory
    ORDER BY google_user_email;
    ```
-   The break-glass `UPDATE` rotates only peppers. It does not revoke active
-   `device_refresh_tokens` or enqueue UTS authority `end-browser-sessions` and
-   `revoke-api-credentials` events, so immediately complete full session invalidation for the
-   target account (replace `<kilo-user-id>`), or use the audited UI whenever available:
+   The break-glass `UPDATE` rotates only peppers. It does not revoke device sessions, deny pending
+   or approved device auth requests, delete native keys/handoff tokens, clear passkey ceremonies or
+   enqueue UTS authority `end-browser-sessions`/`revoke-api-credentials` events. Immediately complete
+   the same session invalidation `revokeUserSessions` performs for the target account (replace
+   `<kilo-user-id>`); prefer the audited UI whenever available:
    ```sql
+   UPDATE public.session_step_up_proofs
+   SET revoked_at = now(), revoked_reason = 'staff_pepper_rotation'
+   WHERE kilo_user_id = '<kilo-user-id>' AND revoked_at IS NULL;
+
+   UPDATE public.device_auth_requests
+   SET status = 'denied', updated_at = now()
+   WHERE kilo_user_id = '<kilo-user-id>' AND status IN ('pending', 'approved');
+
    UPDATE public.device_sessions
    SET revoked_at = now(), revoked_reason = 'staff_pepper_rotation'
    WHERE kilo_user_id = '<kilo-user-id>' AND revoked_at IS NULL;
@@ -456,10 +467,28 @@ write is performed by the implementation PR itself.
    WHERE device_session_id IN (
      SELECT id FROM public.device_sessions WHERE kilo_user_id = '<kilo-user-id>'
    ) AND consumed_at IS NULL;
+
+   DELETE FROM public.native_attested_keys WHERE kilo_user_id = '<kilo-user-id>';
+   DELETE FROM public.app_shell_handoff_tokens
+   WHERE kilo_user_id = '<kilo-user-id>' AND consumed_at IS NULL;
+   DELETE FROM public.user_push_tokens WHERE user_id = '<kilo-user-id>' AND uts_sid IS NULL;
+   DELETE FROM public.user_activity_tokens
+   WHERE user_id = '<kilo-user-id>'
+     AND uts_sid IS NULL AND grant_id IS NULL AND retired_at IS NULL;
+   DELETE FROM public.passkey_challenges
+   WHERE kilo_user_id = '<kilo-user-id>' AND consumed_at IS NULL;
+   DELETE FROM public.passkey_sign_in_tickets
+   WHERE kilo_user_id = '<kilo-user-id>' AND consumed_at IS NULL;
+   DELETE FROM public.passkey_management_authorizations
+   WHERE kilo_user_id = '<kilo-user-id>' AND consumed_at IS NULL;
+   DELETE FROM public.web_browser_continuations WHERE user_id = '<kilo-user-id>';
    ```
-   Then run the audited KFactory access action or operator UTS sign-out tooling for the target so
-   UTS browser/API authority sessions receive the same outbox revocation events; verify old browser,
-   API and device credentials fail before restoring service.
+   Do not repeat the KFactory access action to trigger outbox events: once the break-glass `UPDATE`
+   has set `can_access_factory` to the requested value, `setKFactoryAccess` is a no-op and sends no
+   authority events. Instead use the audited user-admin **Sign out browser sessions** and
+   **Reset API key** actions (or the canonical UTS sign-out/operator tooling) so UTS browser/API
+   authority sessions receive the same outbox revocation events, then verify old browser, API and
+   device credentials fail before restoring service.
 4. **Verify routing and cleanup queries** with the operator read role:
    ```sql
    -- Live organization memberships for a granted non-admin

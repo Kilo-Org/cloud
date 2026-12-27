@@ -167,8 +167,9 @@ personal auth plus current permission. Every write requires an `Idempotency-Key`
 - Preview (`POST .../preview`) and all GET reads never write, fire transitions or launch work.
 - On empty `404` or `503` admission refusals (KFactory off, permission revoked, organization SSO
   refusal, owner mismatch or storage unavailable), stop. A credential invalidated by admin
-  revocation/rotation may instead get the shared auth JSON `401`/`403` response. Do not retry with
-  another credential, probe other IDs or claim access. Ask the owner to check access/sign-in.
+  revocation/rotation, or a blocked/deleted account, gets the shared auth JSON `401`/`403`
+  response instead. Do not retry with another credential, probe other IDs or claim access. Ask the
+  owner to check access/sign-in.
 - Keep private task/document/handoff text out of logs and shell history where possible; include
   only the minimum needed in replies.
 

@@ -1,10 +1,20 @@
-import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  ADMIN_STEP_UP_PATHS,
+  UTS_PASSKEY_STEP_UP_PATH,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import { requestSession } from '../../src/signin/handoff';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
+import {
+  STAFF_STEP_UP_PURPOSE_METADATA,
+  STAFF_STEP_UP_PURPOSES,
+  staffStepUpPurposeForAdminPath,
+  staffStepUpPurposeForScope,
+} from '../../src/signin/passkey/step-up-purpose';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential, sha256 } from '../../src/token/credentials';
 import { passkeyAssertion } from '../passkey-support';
@@ -112,6 +122,38 @@ describe('passkey step-up page', () => {
       ).text();
       expect(html).not.toContain('data-step-up-purpose');
       expect(html).toContain('continue to the admin page');
+    }
+  });
+
+  it('round-trips every staff purpose through its metadata scope and renders each admin path prompt and label', async () => {
+    for (const purpose of STAFF_STEP_UP_PURPOSES) {
+      const metadata = STAFF_STEP_UP_PURPOSE_METADATA[purpose];
+      expect(staffStepUpPurposeForScope(metadata.scope)).toBe(purpose);
+    }
+    for (const pathname of ADMIN_STEP_UP_PATHS) {
+      const purpose = staffStepUpPurposeForAdminPath(pathname);
+      expect(purpose).not.toBeNull();
+      if (purpose === null) continue;
+      const metadata = STAFF_STEP_UP_PURPOSE_METADATA[purpose];
+      const live = session();
+      const pageHtml = await (
+        await handlePasskeyStepUpPage(
+          pageRequest(`?return_to=${encodeURIComponent(pathname)}`),
+          fakeSignIn({ readSession: async () => live }).deps
+        )
+      ).text();
+      expect(pageHtml).toContain(metadata.prompt);
+      expect(pageHtml).toContain(`data-step-up-purpose="${purpose}"`);
+      const handleLess = fakeSignIn({
+        readSession: async () => ({ ...session(), hasHandle: false }),
+      });
+      const recoveryHtml = await (
+        await handlePasskeyStepUpPage(
+          pageRequest(`?return_to=${encodeURIComponent(pathname)}`),
+          handleLess.deps
+        )
+      ).text();
+      expect(recoveryHtml).toContain(`Return to the ${metadata.pageLabel} page`);
     }
   });
 

@@ -1,7 +1,4 @@
 import {
-  ADMIN_READ_PROXY_PATH,
-  ADMIN_SECRETS_PATH,
-  ADMIN_SIGNING_KEYS_PATH,
   PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   markReauthRequired,
@@ -13,7 +10,10 @@ import { rateLimitedPage } from './flows';
 import { requestSession } from './handoff';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import { staffStepUpPurposeForAdminPath } from './passkey/step-up-purpose';
+import {
+  STAFF_STEP_UP_PURPOSE_METADATA,
+  staffStepUpPurposeForAdminPath,
+} from './passkey/step-up-purpose';
 import { escapeHtml, page, passkeyStepUpPage, unavailablePage } from './pages';
 import type { BrowserSession } from './store';
 
@@ -61,10 +61,6 @@ export function stepUpReturnUrl(
   return `${origin}${url.pathname}${url.search}${url.hash}`;
 }
 
-function isWithinAdminPath(pathname: string, prefix: string): boolean {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
-
 /**
  * A live session without a handle cannot get a step-up-gated token: only a handle-backed
  * session has the columns the mint reads. The recovery is the Web admin page's re-auth
@@ -81,13 +77,11 @@ function recoveryPage(webOrigin: string, destination: URL): Response {
   const { pathname, search } = destination;
   const callbackPath = `${pathname}${search}`;
   const signInHref = `${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
-  const pageLabel = isWithinAdminPath(pathname, ADMIN_READ_PROXY_PATH)
-    ? 'admin read-proxy'
-    : isWithinAdminPath(pathname, ADMIN_SECRETS_PATH)
-      ? 'admin secrets'
-      : isWithinAdminPath(pathname, ADMIN_SIGNING_KEYS_PATH)
-        ? 'admin signing-keys'
-        : 'admin re-authentication';
+  const stepUpPurpose = staffStepUpPurposeForAdminPath(pathname);
+  const pageLabel =
+    stepUpPurpose === null
+      ? 'admin re-authentication'
+      : STAFF_STEP_UP_PURPOSE_METADATA[stepUpPurpose].pageLabel;
   return page(
     'Verify your identity',
     'message',

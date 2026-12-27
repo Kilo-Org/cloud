@@ -30,11 +30,8 @@ import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
 import { handleAttestationChallenge } from '../attest/challenge';
 import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
-import { webClientKeys } from '../bff/client-auth';
-import type { WebClientDeps } from '../bff/deps';
-import { browserSessionWindows } from '../bff/limits';
+import { type WebClientDeps, createWebClientDeps, sealKeyFromStatus } from '../bff/deps';
 import { handleBrowserSessionRequest, isBrowserSessionPath } from '../bff/routes';
-import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
 import type { Env, UtsConfig } from '../env';
 import type { ExchangeService } from '../exchange/endpoint';
@@ -476,20 +473,18 @@ export function oauthService(
         dpopNonce,
       },
       clientAttesters: () => clientAttesters(env),
-      web: {
+      web: createWebClientDeps({
+        env,
         config,
-        keys: () => webClientKeys(env),
-        sessions: webSessionAccess(binding.connectionString, ctx, ports, {
-          personalDomainSsoMode,
-        }),
+        connectionString: binding.connectionString,
+        ctx,
+        ports,
         sign: signer,
         scopes,
         publish,
-        windows: browserSessionWindows,
-        now: Date.now,
         // Only `method-add` reads it, so every other browser-session call never waits for STS.
         sealKey: async () => sealKeyOf((await service.deps.secretDeps()).signIn.methods),
-      },
+      }),
       clients: thirdPartyClients({
         store: thirdParty,
         fetcher: options.metadataFetcher,
@@ -642,10 +637,7 @@ export function isOAuthPath(pathname: string): boolean {
  * retryable 503.
  */
 function sealKeyOf(methods: SignInMethods): SealKey | undefined {
-  if (methods.emailHashKey !== undefined) return { status: 'on', key: methods.emailHashKey };
-  return methods.settings.emailHashKey.status === 'unavailable'
-    ? { status: 'unavailable' }
-    : undefined;
+  return sealKeyFromStatus(methods.settings.emailHashKey.status, methods.emailHashKey);
 }
 
 /** The response for an endpoint, or null when `pathname` names none that is served. */

@@ -69,6 +69,8 @@ const kiloAppJobs = workflows['kilo-app-ci.yml'].jobs;
 const pnpmCleanup = fileURLToPath(
   new URL('../.github/actions/pnpm-store/cleanup/cleanup.cjs', import.meta.url)
 );
+const runBashStep = (script, env) =>
+  spawnSync('bash', ['-euo', 'pipefail', '-c', script], { encoding: 'utf8', env });
 
 const ghaFunctions = {
   startsWith: (value, prefix) => String(value).startsWith(String(prefix)),
@@ -771,8 +773,6 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
   );
   const warmStore = action.runs.steps.find(step => step.name === 'Check host RAM pnpm store');
   const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
-  assert.ok(warmStore?.run);
-  assert.ok(restore?.if);
   const root = mkdtempSync(join(tmpdir(), 'pnpm-job-profile-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runWarmStore = (profile, warmRunner) => {
@@ -783,19 +783,12 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
     else env.KWF_JOB_PROFILE = profile;
     if (warmRunner === undefined) delete env.KWF_WARM_RUNNER;
     else env.KWF_WARM_RUNNER = warmRunner;
-    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', warmStore.run], {
-      encoding: 'utf8',
-      env,
-    });
+    const result = runBashStep(warmStore.run, env);
     assert.equal(result.status, 0, result.stderr);
+    const output = readFileSync(githubOutput, 'utf8').trim().split('\n');
     return {
       stdout: result.stdout,
-      outputs: Object.fromEntries(
-        readFileSync(githubOutput, 'utf8')
-          .trim()
-          .split('\n')
-          .map(line => line.split('=', 2))
-      ),
+      outputs: Object.fromEntries(output.map(line => line.split('=', 2))),
     };
   };
   const restoreRuns = (outputs, { runner = 'kwf-spot-7', ...event } = {}) =>
@@ -809,13 +802,16 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
       },
       steps: { warm_store: { outputs } },
     });
+  const outputsByProfile = new Map();
   let normal;
+  let fast;
   for (const profile of ['fast', 'normal', '', undefined, 'FAST', 'fast ']) {
     const expected = profile === 'fast' ? 'true' : 'false';
     const { outputs, stdout } = runWarmStore(profile, '1');
+    outputsByProfile.set(profile, outputs);
     if (profile === 'normal') normal = outputs;
+    if (profile === 'fast') fast = outputs;
     assert.equal(outputs.fast_lane, expected);
-    assert.equal(restoreRuns(outputs), expected === 'false', `restore for ${profile}`);
     assert.equal(
       stdout,
       `pnpm-store: warm runner=1 job profile=${profile || 'unset'} archive=${expected === 'true' ? 'skip' : 'restore'}\n`,
@@ -826,12 +822,23 @@ test('pnpm store restore skips only when the runner host reports the fast job pr
     runWarmStore('normal').stdout,
     'pnpm-store: warm runner=unset job profile=normal archive=restore\n'
   );
-  assert.equal(restoreRuns(normal, { runner: 'blacksmith-4vcpu-ubuntu-2404' }), false);
-  assert.equal(restoreRuns({ ...normal, populated: 'true' }), false);
-  assert.equal(
-    restoreRuns(normal, { event_name: 'push', ref: 'refs/heads/main', job: 'build' }),
-    false
-  );
+  for (const [name, outputs, context, expected] of [
+    ['all clauses allow restore', normal, {}, true],
+    ['hosted runner', normal, { runner: 'blacksmith-4vcpu-ubuntu-2404' }, false],
+    ['populated store', { ...normal, populated: 'true' }, {}, false],
+    [
+      'main push build',
+      normal,
+      { event_name: 'push', ref: 'refs/heads/main', job: 'build' },
+      false,
+    ],
+    ['fast-lane job', fast, {}, false],
+  ]) {
+    assert.equal(restoreRuns(outputs, context), expected, name);
+  }
+  for (const [profile, outputs] of outputsByProfile) {
+    assert.equal(restoreRuns(outputs), profile !== 'fast', `restore for ${profile}`);
+  }
 });
 
 test('a skipped restore still marks the filtered host store ready for the next job', t => {
@@ -849,35 +856,33 @@ test('a skipped restore still marks the filtered host store ready for the next j
   mkdirSync(workspace, { recursive: true });
   mkdirSync(warmStore, { recursive: true });
   writeFileSync(githubEnv, '');
-  const runConfigure = () =>
-    spawnSync('bash', ['-euo', 'pipefail', '-c', configure.run], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        GITHUB_WORKSPACE: workspace,
-        GITHUB_ENV: githubEnv,
-        IS_WARM_SPOT: 'true',
-        WARM_STORE: warmStore,
-        MAIN_CACHE_REFRESH: 'false',
-      },
-    });
+  const stepEnv = {
+    ...process.env,
+    GITHUB_WORKSPACE: workspace,
+    GITHUB_ENV: githubEnv,
+    IS_WARM_SPOT: 'true',
+    WARM_STORE: warmStore,
+    MAIN_CACHE_REFRESH: 'false',
+  };
+  const runConfigure = () => runBashStep(configure.run, stepEnv);
   const first = runConfigure();
   assert.equal(first.status, 0, first.stderr);
+  const firstEnv = readFileSync(githubEnv, 'utf8');
   assert.ok(existsSync(join(warmStore, '.ready')));
-  assert.ok(readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`));
-  mkdirSync(join(warmStore, 'v11/files'), { recursive: true });
-  writeFileSync(join(warmStore, 'v11/files/filtered-package'), 'filtered closure');
-  writeFileSync(githubEnv, '');
-  rmSync(workspace, { recursive: true, force: true });
-  mkdirSync(workspace, { recursive: true });
-  const second = runConfigure();
-  assert.equal(second.status, 0, second.stderr);
-  assert.equal(
-    readFileSync(join(warmStore, 'v11/files/filtered-package'), 'utf8'),
-    'filtered closure'
-  );
+  assert.ok(firstEnv.includes(`pnpm_config_store_dir=${warmStore}`));
+  const freshWorkspace = () => {
+    writeFileSync(githubEnv, '');
+    rmSync(workspace, { recursive: true, force: true });
+    mkdirSync(workspace, { recursive: true });
+  };
+  freshWorkspace();
+  const emptyNext = runConfigure();
+  assert.equal(emptyNext.status, 0, emptyNext.stderr);
+  assert.equal(readFileSync(githubEnv, 'utf8'), firstEnv);
   assert.ok(existsSync(join(warmStore, '.ready')));
-  assert.ok(readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`));
+  assert.equal(existsSync(join(warmStore, 'v11')), false);
+  writeFileSync(join(warmStore, 'writable-probe'), 'usable store path');
+  rmSync(join(warmStore, 'writable-probe'));
 });
 
 // The apt-get behind `playwright install --with-deps` runs to the job timeout

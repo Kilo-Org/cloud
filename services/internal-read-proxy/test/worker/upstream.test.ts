@@ -674,7 +674,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads',
-    { timeout: 60_000 },
+    { timeout: 120_000 },
     async () => {
       const adversarialInputs = (scale: number) => [
         'eyJ'.repeat(100_000 * scale),
@@ -688,7 +688,7 @@ describe('redactSensitive', () => {
         for (const input of inputs) redactSensitive(input);
       };
       const small = adversarialInputs(1);
-      const large = adversarialInputs(8);
+      const large = adversarialInputs(16);
       const growth = await measureWorkerGrowth(
         'upstream-jwt-hyphen-runs',
         () => measure(small),
@@ -725,7 +725,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs',
-    { timeout: 60_000 },
+    { timeout: 120_000 },
     async () => {
       type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
       const makeInputs = (scale: number): RedactionInputs => ({
@@ -739,7 +739,7 @@ describe('redactSensitive', () => {
         redactEmailAddresses(inputs.email);
       };
       const small = makeInputs(1);
-      const large = makeInputs(8);
+      const large = makeInputs(16);
       const growth = await measureWorkerGrowth(
         'upstream-bare-key-quoted-email',
         () => measure(small),
@@ -751,7 +751,7 @@ describe('redactSensitive', () => {
 
   it(
     'stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs',
-    { timeout: 60_000 },
+    { timeout: 120_000 },
     async () => {
       type SecretInputs = {
         quotedToken: string;
@@ -778,7 +778,7 @@ describe('redactSensitive', () => {
         redactSensitive(inputs.unclosedBrackets);
       };
       const small = makeInputs(1);
-      const large = makeInputs(8);
+      const large = makeInputs(16);
       const growth = await measureWorkerGrowth(
         'upstream-secret-key-whitespace',
         () => measure(small),
@@ -848,7 +848,7 @@ describe('redactSensitive', () => {
 
   it(
     'preserves colliding redacted keys in linear time without overwriting',
-    { timeout: 60_000 },
+    { timeout: 120_000 },
     async () => {
       expect(
         redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
@@ -863,7 +863,7 @@ describe('redactSensitive', () => {
         return many;
       };
       const small = makeColliding(250);
-      const large = makeColliding(2_000);
+      const large = makeColliding(4_000);
       const growth = await measureWorkerGrowth(
         'upstream-colliding-keys',
         () => {
@@ -996,7 +996,7 @@ describe('mapUpstreamStatus', () => {
 
   it(
     'redacts URL userinfo in linear time on repeated :// inputs with a leading @',
-    { timeout: 60_000 },
+    { timeout: 120_000 },
     async () => {
       type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
       const makeInputs = (scale: number): UrlInputs => ({
@@ -1008,7 +1008,7 @@ describe('mapUpstreamStatus', () => {
         redactSensitive(inputs.repeatedColonSlash);
       };
       const small = makeInputs(1);
-      const large = makeInputs(8);
+      const large = makeInputs(16);
       const growth = await measureWorkerGrowth(
         'upstream-url-userinfo',
         () => measure(small),

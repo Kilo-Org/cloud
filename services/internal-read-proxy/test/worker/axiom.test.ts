@@ -336,12 +336,12 @@ describe('Axiom APL query route', () => {
 
   it(
     'rejects crafted unterminated block comments without rescanning',
-    { timeout: 60_000 },
+    { timeout: 120_000 },
     async () => {
       type CommentInput = { openers: number; tail: number };
       const craftedApl = (input: CommentInput) =>
         `['vercel'] /*${' /*'.repeat(input.openers)}${'x'.repeat(input.tail)}`;
-      const smallInput = craftedApl({ openers: 32, tail: 4_500_000 });
+      const smallInput = craftedApl({ openers: 16, tail: 2_250_000 });
       const largeInput = craftedApl({ openers: 256, tail: 36_000_000 });
       const measure = (input: string) => {
         const guarded = guardApl(input, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);

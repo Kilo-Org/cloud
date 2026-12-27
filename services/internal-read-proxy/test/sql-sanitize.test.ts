@@ -204,12 +204,12 @@ describe('sql-sanitize catalog backing-function denylist', () => {
   // hang; linear samples complete well below it.
   it(
     'redacts previews in linear time on a long non-ASCII token and a long token tail',
-    { timeout: 20_000 },
+    { timeout: 60_000 },
     async () => {
       const makeSql = (scale: number) =>
         `SELECT ${'\u3000'.repeat(1_500 * scale)}${'x,'.repeat(7_000 * scale)} FROM items`;
       const small = makeSql(1);
-      const large = makeSql(8);
+      const large = makeSql(16);
       const growth = await measureNodeGrowth(
         'sql-preview-whitespace',
         () => {

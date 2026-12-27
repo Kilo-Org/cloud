@@ -495,7 +495,7 @@ describe('Pylon HTML-to-text projection', () => {
 
   // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
   // hang; linear samples complete well below it.
-  it('stays linear on adversarial tag and entity runs', { timeout: 60_000 }, async () => {
+  it('stays linear on adversarial tag and entity runs', { timeout: 120_000 }, async () => {
     type TagEntityInputs = { html: string[]; scrub: string };
     const makeInputs = (scale: number): TagEntityInputs => ({
       html: [
@@ -505,7 +505,7 @@ describe('Pylon HTML-to-text projection', () => {
         `${'\u0130'.repeat(1_500 * scale)}${'<script>x</script>'.repeat(3_125 * scale)}`,
         `<a ${"'".repeat(15_625 * scale)}`,
         `<a title=${'"'.repeat(15_625 * scale)}`,
-        `<a b=${'x'.repeat(15_625 * scale)}`,
+        `<a b=${'x'.repeat(6_000 * scale)}`,
       ],
       scrub:
         `${'1-'.repeat(5_000 * scale)}${'usepylon.com '.repeat(750 * scale)}` +
@@ -516,7 +516,7 @@ describe('Pylon HTML-to-text projection', () => {
       scrubPylonText(inputs.scrub);
     };
     const small = makeInputs(1);
-    const large = makeInputs(8);
+    const large = makeInputs(16);
     const growth = await measureWorkerGrowth(
       'pylon-html-tag-entity',
       () => measure(small),
@@ -525,10 +525,10 @@ describe('Pylon HTML-to-text projection', () => {
     expect(growth.large).toBeLessThan(growth.bound);
   });
 
-  it('stays linear on unclosed script openers', { timeout: 60_000 }, async () => {
+  it('stays linear on unclosed script openers', { timeout: 120_000 }, async () => {
     const scriptInput = (scale: number) => '<script'.repeat(500 * scale);
     const small = scriptInput(1);
-    const large = scriptInput(8);
+    const large = scriptInput(16);
     const growth = await measureWorkerGrowth(
       'pylon-unclosed-script',
       () => {

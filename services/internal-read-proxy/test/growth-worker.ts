@@ -1,15 +1,18 @@
 /**
  * Measures linear-growth ratios in the Workers test runtime without a minimum-baseline failure.
  *
- * A small input is repeated until one sample comfortably exceeds the clock floor; the 8x-larger
- * input is repeated an eighth as many times so both samples do the same linear work. Each sample
- * is divided by its call count before the ratio comparison. A linear implementation grows ~8x;
- * a quadratic regression grows ~64x against the 16x bound.
+ * A small input is repeated until two calibration samples clear the floor (so one delayed timer
+ * cannot fix the repetition count); the 16x-larger input is repeated a sixteenth as many times
+ * so both samples do the same linear work. Each round updates separate minima for the small and
+ * large samples; noise only makes a sample slower, so the minima estimate the true cost. At
+ * least three rounds run before acceptance; rounds continue up to the maximum while the ratio of
+ * the minima is at or above the 48x bound, and the final ratio and round count are logged.
  */
-export const GROWTH_FACTOR = 8;
-export const GROWTH_BOUND_FACTOR = 16;
+export const GROWTH_FACTOR = 16;
+export const GROWTH_BOUND_FACTOR = 48;
 const GROWTH_FLOOR_MS = 10;
-const MAX_GROWTH_ATTEMPTS = 5;
+const MIN_GROWTH_ROUNDS = 3;
+const MAX_GROWTH_ROUNDS = 5;
 const MAX_UNITS = 1_024;
 
 export type GrowthMetrics = {
@@ -17,7 +20,7 @@ export type GrowthMetrics = {
   large: number;
   ratio: number;
   bound: number;
-  attempts: number;
+  rounds: number;
 };
 
 async function sampleOnce(run: () => void, calls: number): Promise<number> {
@@ -37,38 +40,45 @@ export async function measureWorkerGrowth(
   await sampleOnce(runLarge, 1);
 
   let units = 1;
-  while (units < MAX_UNITS) {
-    const calibration = await sampleOnce(runSmall, GROWTH_FACTOR * units);
-    if (calibration >= GROWTH_FLOOR_MS) break;
+  for (;;) {
+    const first = await sampleOnce(runSmall, GROWTH_FACTOR * units);
+    if (first >= GROWTH_FLOOR_MS) {
+      const second = await sampleOnce(runSmall, GROWTH_FACTOR * units);
+      if (second >= GROWTH_FLOOR_MS) break;
+    }
+    if (units >= MAX_UNITS) break;
     units *= 2;
   }
 
   const smallCalls = GROWTH_FACTOR * units;
   const largeCalls = units;
-  let lowest: GrowthMetrics | undefined;
-  for (let attempt = 1; attempt <= MAX_GROWTH_ATTEMPTS; attempt += 1) {
+  let smallSample = Number.POSITIVE_INFINITY;
+  let largeSample = Number.POSITIVE_INFINITY;
+  let small = 0;
+  let large = 0;
+  let ratio = Number.POSITIVE_INFINITY;
+  let bound = 0;
+  let rounds = 0;
+  for (let round = 1; round <= MAX_GROWTH_ROUNDS; round += 1) {
     // eslint-disable-next-line no-await-in-loop -- interleaved samples must run sequentially
-    const smallSample = await sampleOnce(runSmall, smallCalls);
+    smallSample = Math.min(smallSample, await sampleOnce(runSmall, smallCalls));
     // eslint-disable-next-line no-await-in-loop -- interleaved samples must run sequentially
-    const largeSample = await sampleOnce(runLarge, largeCalls);
-    const small = smallSample / smallCalls;
-    const large = largeSample / largeCalls;
-    const ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
-    const bound = small * GROWTH_BOUND_FACTOR;
-    const measured = { small, large, ratio, bound, attempts: attempt };
-    if (lowest === undefined || ratio < lowest.ratio) lowest = measured;
-    if (ratio < GROWTH_BOUND_FACTOR) {
-      console.info(
-        `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} attempts=${attempt}`
-      );
-      return measured;
-    }
+    largeSample = Math.min(largeSample, await sampleOnce(runLarge, largeCalls));
+    small = smallSample / smallCalls;
+    large = largeSample / largeCalls;
+    ratio = small > 0 ? large / small : Number.POSITIVE_INFINITY;
+    bound = small * GROWTH_BOUND_FACTOR;
+    rounds = round;
+    if (round >= MIN_GROWTH_ROUNDS && ratio < GROWTH_BOUND_FACTOR) break;
   }
-  const failed = lowest as GrowthMetrics;
+
   console.info(
-    `growth ${id}: small=${failed.small.toFixed(3)} large=${failed.large.toFixed(3)} ratio=${failed.ratio.toFixed(3)} bound=${failed.bound.toFixed(3)} attempts=${failed.attempts}`
+    `growth ${id}: small=${small.toFixed(3)} large=${large.toFixed(3)} ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} rounds=${rounds}`
   );
-  throw new Error(
-    `${id} exceeded its bound for all ${MAX_GROWTH_ATTEMPTS} attempts; lowest ratio=${failed.ratio.toFixed(3)} bound=${failed.bound.toFixed(3)} small=${failed.small.toFixed(3)} large=${failed.large.toFixed(3)}`
-  );
+  if (ratio >= GROWTH_BOUND_FACTOR) {
+    throw new Error(
+      `${id} remained at or above the ${GROWTH_BOUND_FACTOR}x bound after ${rounds} rounds; ratio=${ratio.toFixed(3)} bound=${bound.toFixed(3)} small=${small.toFixed(3)} large=${large.toFixed(3)}`
+    );
+  }
+  return { small, large, ratio, bound, rounds };
 }

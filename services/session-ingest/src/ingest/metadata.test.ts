@@ -189,8 +189,20 @@ type ApplyMetadataDbOptions = {
   parentUpdateMissed?: boolean;
   /** Title stored on the row before applyMetadataChanges runs. Defaults to the creation placeholder (NULL). */
   initialTitle?: string | null;
+  /** created_on_platform stored on the row before applyMetadataChanges runs. Defaults to NULL. */
+  initialCreatedOnPlatform?: string | null;
   /** git_url stored on the row before applyMetadataChanges runs. Defaults to NULL. */
   initialGitUrl?: string | null;
+  /** git_branch stored on the row before applyMetadataChanges runs. Defaults to NULL. */
+  initialGitBranch?: string | null;
+  /** PR host (the `platform` column) stored on the row before applyMetadataChanges runs. */
+  initialPrPlatform?: string | null;
+  initialPrUrl?: string | null;
+  initialPrNumber?: number | null;
+  initialPrHeadRef?: string | null;
+  initialPrHeadSha?: string | null;
+  initialPrLinkVerifiedAt?: string | null;
+  initialLiveSummary?: unknown;
   initialOrganizationId?: string | null;
   beforeCommit?: () => Promise<void>;
 };
@@ -237,6 +249,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
   function currentSessionState() {
     return {
       title: options.initialTitle ?? null,
+      createdOnPlatform: options.initialCreatedOnPlatform ?? null,
       status: options.initialStatus ?? 'idle',
       statusUpdatedAt: options.initialStatusUpdatedAt ?? null,
       statusTransitionId: options.initialStatusTransitionId ?? null,
@@ -244,8 +257,16 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
       cloudAgentSessionScopeId: options.cloudAgentSessionScopeId ?? null,
       cloudAgentSessionId: options.cloudAgentSessionId ?? null,
       gitUrl: options.initialGitUrl ?? null,
+      gitBranch: options.initialGitBranch ?? null,
+      platform: options.initialPrPlatform ?? null,
+      prUrl: options.initialPrUrl ?? null,
+      prNumber: options.initialPrNumber ?? null,
+      prHeadRef: options.initialPrHeadRef ?? null,
+      prHeadSha: options.initialPrHeadSha ?? null,
+      prLinkVerifiedAt: options.initialPrLinkVerifiedAt ?? null,
       organizationId: options.initialOrganizationId ?? null,
       worktreeId: options.cloudAgentWorktreeId ?? null,
+      liveSummary: options.initialLiveSummary ?? null,
     };
   }
 
@@ -956,7 +977,6 @@ describe('applyMetadataChanges', () => {
     );
     expect(db.updateSets[0]).toMatchObject({
       status: 'busy',
-      status_updated_at: occurredAt,
       status_transition_id: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
     });
     expect(computeSessionMetadataUpdates(new Map([['status', 'idle']]))).toMatchObject({
@@ -1128,7 +1148,11 @@ describe('applyMetadataChanges', () => {
     const db = createApplyMetadataDb({ membershipRows: 1, initialOrganizationId: 'org_owned' });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_owned']]));
-    expect(db.updateSets).toEqual([{ organization_id: 'org_owned' }]);
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1214,7 +1238,7 @@ describe('applyMetadataChanges', () => {
     );
   });
 
-  it('preserves the main UPDATE row when a parent UPDATE is an IS DISTINCT FROM no-op', async () => {
+  it('skips an identical parent UPDATE while preserving the main UPDATE row', async () => {
     const db = createApplyMetadataDb({
       initialTitle: null,
       parentSessionId: 'ses_parent',
@@ -1233,10 +1257,7 @@ describe('applyMetadataChanges', () => {
     );
 
     expect(db.queryLog).not.toContain('read-back');
-    expect(db.updateSets).toEqual([
-      { title: 'Updated title' },
-      { parent_session_id: 'ses_parent' },
-    ]);
+    expect(db.updateSets).toEqual([{ title: 'Updated title' }]);
     expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: 'Updated title', parent_session_id: 'ses_parent' })
     );
@@ -1261,10 +1282,7 @@ describe('applyMetadataChanges', () => {
     );
 
     expect(db.queryLog).not.toContain('read-back');
-    expect(db.updateSets).toEqual([
-      expect.objectContaining({ status: 'busy' }),
-      { parent_session_id: 'ses_parent' },
-    ]);
+    expect(db.updateSets).toEqual([{ parent_session_id: 'ses_parent' }]);
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
@@ -1684,7 +1702,7 @@ describe('applyMetadataChanges', () => {
 
   it('refuses organization_id for a soft-deleted org while persisting the rest', async () => {
     // Soft-deleted orgs yield no membership join row (deleted_at IS NULL filter).
-    const db = createApplyMetadataDb({ membershipRows: 0 });
+    const db = createApplyMetadataDb({ membershipRows: 0, initialStatus: 'busy' });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const warnSpy = vi.mocked(console.warn);
 
@@ -1739,7 +1757,7 @@ describe('applyMetadataChanges', () => {
   });
 
   it('clears organization_id on explicit null without a membership query', async () => {
-    const db = createApplyMetadataDb();
+    const db = createApplyMetadataDb({ initialOrganizationId: 'org_owned' });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', null]]));
@@ -1822,7 +1840,6 @@ describe('applyMetadataChanges', () => {
         git_branch: 'feature/provenance',
         status: 'busy',
         status_updated_at: expect.any(String),
-        status_transition_id: null,
       },
     ]);
     expect(notifyUserSessionEvent).toHaveBeenCalledWith(
@@ -2089,7 +2106,10 @@ describe('applyMetadataChanges', () => {
   });
 
   it('stores head ref and SHA and clears prior verification for the link', async () => {
-    const db = createApplyMetadataDb({ initialGitUrl: 'https://github.com/acme/widgets' });
+    const db = createApplyMetadataDb({
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await applyMetadataChanges(
@@ -2197,7 +2217,11 @@ describe('applyMetadataChanges', () => {
   });
 
   it('clears the PR-link triple and emits session.updated', async () => {
-    const db = createApplyMetadataDb();
+    const db = createApplyMetadataDb({
+      initialPrPlatform: 'github',
+      initialPrUrl: 'https://github.com/acme/widgets/pull/42',
+      initialPrNumber: 42,
+    });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
     await applyMetadataChanges(
@@ -2359,9 +2383,10 @@ describe('applyMetadataChanges', () => {
       );
     });
 
-    it('does not invalidate pr_link_verified_at when git_url normalizes to the stored repo', async () => {
+    it('treats a normalized-equivalent git_url as a no-op', async () => {
       const db = createApplyMetadataDb({
         initialGitUrl: 'https://github.com/acme/repo-a',
+        initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
       });
       vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
@@ -2372,9 +2397,158 @@ describe('applyMetadataChanges', () => {
         new Map([['gitUrl', 'git@github.com:acme/repo-a.git']])
       );
 
-      expect(db.updateSets).toHaveLength(1);
-      expect('pr_link_verified_at' in (db.updateSets[0] as Record<string, unknown>)).toBe(false);
+      expect(db.applyUpdate).not.toHaveBeenCalled();
+      expect(db.updateSets).toEqual([]);
+      expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     });
+  });
+
+  it('treats an identical full metadata delivery as a no-op', async () => {
+    const occurredAt = '2026-07-24T07:59:00.000Z';
+    const transitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      initialTitle: 'Agent title',
+      initialCreatedOnPlatform: 'cli',
+      initialOrganizationId: 'org_owned',
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialGitBranch: 'main',
+      initialStatus: 'busy',
+      initialStatusUpdatedAt: occurredAt,
+      initialStatusTransitionId: transitionId,
+      initialPrPlatform: 'github',
+      initialPrUrl: 'https://github.com/acme/widgets/pull/42',
+      initialPrNumber: 42,
+      initialPrHeadRef: 'fix/typo',
+      initialPrHeadSha: 'abc123',
+      initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
+      parentSessionId: null,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['title', 'Agent title'],
+        ['parentId', null],
+        ['platform', 'cli'],
+        ['orgId', 'org_owned'],
+        ['gitUrl', 'git@github.com:acme/widgets.git'],
+        ['gitBranch', 'main'],
+        ['status', 'busy'],
+        ['statusOccurredAt', occurredAt],
+        ['statusTransitionId', transitionId],
+        ['prPlatform', 'github'],
+        ['prUrl', 'https://github.com/acme/widgets/pull/42'],
+        ['prNumber', '42'],
+        ['prHeadRef', 'fix/typo'],
+        ['prHeadSha', 'abc123'],
+      ])
+    );
+
+    // Organization authorization is still re-evaluated even when the value matches.
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(recordWorkspaceCheckout).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('updates newer status ordering metadata without emitting a status event when status is unchanged', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'idle',
+      initialStatusUpdatedAt: '2026-07-24T08:00:00.000Z',
+      initialStatusTransitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'idle'],
+        ['statusOccurredAt', '2026-07-24T08:05:00.000Z'],
+        ['statusTransitionId', '01ARZ3NDEKTSV4RRFFQ69G5FAW'],
+      ])
+    );
+
+    expect(db.updateSets).toEqual([
+      {
+        status_updated_at: '2026-07-24T08:05:00.000Z',
+        status_transition_id: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+      },
+    ]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not rewrite status ordering metadata for a repeated untimestamped status', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'busy',
+      initialStatusUpdatedAt: '2026-07-24T08:00:00.000Z',
+      initialStatusTransitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['status', 'busy']]));
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not reset PR verification on a duplicate PR-link delivery', async () => {
+    const db = createApplyMetadataDb({
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialPrPlatform: 'github',
+      initialPrUrl: 'https://github.com/acme/widgets/pull/42',
+      initialPrNumber: 42,
+      initialPrHeadRef: 'fix/typo',
+      initialPrHeadSha: 'abc123',
+      initialPrLinkVerifiedAt: '2026-07-25T00:00:00.000Z',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['prPlatform', 'github'],
+        ['prUrl', 'https://github.com/acme/widgets/pull/42'],
+        ['prNumber', '42'],
+        ['prHeadRef', 'fix/typo'],
+        ['prHeadSha', 'abc123'],
+      ])
+    );
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('records a workspace checkout on a duplicate branch report without rewriting metadata', async () => {
+    const db = createApplyMetadataDb({
+      cloudAgentWorktreeId: 'worktree_1',
+      cloudAgentSessionId: 'workspace_1',
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialGitBranch: 'kilo/feature',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['gitBranch', 'kilo/feature']]));
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(recordWorkspaceCheckout).toHaveBeenCalledWith(db, 'usr_1', {
+      worktreeId: 'worktree_1',
+      gitUrl: 'https://github.com/acme/widgets',
+      gitBranch: 'kilo/feature',
+    });
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 });
 

@@ -1622,45 +1622,28 @@ export class SessionIngestDO extends DurableObject<Env> {
           { occurredAt: previousStatusOccurredAt, transitionId: previousStatusTransitionId }
         );
 
+      // Postgres owns validation and replay idempotency: every extracted metadata key
+      // leaves the DO on every delivery, even when it equals the local value or a
+      // previous write was refused. DO SQLite keeps only the local state it still
+      // needs: status transition ordering, attention signals, live summary folding,
+      // and the conservative orgId/personal-diff fence.
       const changes: Changes = [];
+      let localStatusChange: { name: 'status'; value: string | null } | undefined;
       for (const key of Object.keys(incomingByKey) as ExtractableMetaKey[]) {
-        if (
-          historicalStatus &&
-          (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId')
-        )
-          continue;
         const incoming = incomingByKey[key];
         if (incoming === undefined) continue;
-        const meta = writeIngestMetaIfChanged(this.db, {
-          key,
-          incomingValue: incoming,
-        });
-        if (meta.changed) {
-          changes.push({ name: key, value: meta.value });
-        }
-      }
-      const localStatusChange = changes.find(change => change.name === 'status');
-      if (
-        incomingByKey.status !== undefined &&
-        (historicalStatus ||
-          changes.some(
-            change =>
-              change.name === 'status' ||
-              change.name === 'statusOccurredAt' ||
-              change.name === 'statusTransitionId'
-          ))
-      ) {
-        if (!changes.some(change => change.name === 'status')) {
-          changes.push({ name: 'status', value: incomingByKey.status });
-        }
-        if (!changes.some(change => change.name === 'statusOccurredAt')) {
-          changes.push({ name: 'statusOccurredAt', value: incomingByKey.statusOccurredAt ?? null });
-        }
-        if (!changes.some(change => change.name === 'statusTransitionId')) {
-          changes.push({
-            name: 'statusTransitionId',
-            value: incomingByKey.statusTransitionId ?? null,
+        changes.push({ name: key, value: incoming });
+        if (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId') {
+          if (historicalStatus) continue;
+          const meta = writeIngestMetaIfChanged(this.db, {
+            key,
+            incomingValue: incoming,
           });
+          if (key === 'status' && meta.changed) {
+            localStatusChange = { name: 'status', value: meta.value };
+          }
+        } else if (key === 'orgId') {
+          writeIngestMetaIfChanged(this.db, { key, incomingValue: incoming });
         }
       }
 

@@ -285,7 +285,7 @@ jobs:
         if: steps.filters.outputs.manifests == 'true'
         uses: ./.github/actions/pnpm-store
         with:
-          archive: skip
+          archive: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL)) && 'skip' || 'restore' }}
           archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Install root dependencies
@@ -1509,7 +1509,7 @@ jobs:
         if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         uses: ./.github/actions/pnpm-store
         with:
-          archive: skip
+          archive: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL)) && 'skip' || 'restore' }}
           archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       # oxfmt is a root dev dependency; the workspace packages are not needed.
@@ -1618,7 +1618,7 @@ jobs:
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
         with:
-          archive: skip
+          archive: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL)) && 'skip' || 'restore' }}
           archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup Node
@@ -2175,7 +2175,7 @@ jobs:
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
         with:
-          archive: skip
+          archive: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL)) && 'skip' || 'restore' }}
           archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup Node
@@ -3760,7 +3760,7 @@ jobs:
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
         with:
-          archive: skip
+          archive: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL)) && 'skip' || 'restore' }}
           archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup Node
@@ -3906,7 +3906,7 @@ jobs:
         if: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/pnpm-store
         with:
-          archive: ${{ matrix.workspace.fast == true && 'skip' || 'restore' }}
+          archive: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL)) && 'skip' || 'restore' }}
           archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup pnpm

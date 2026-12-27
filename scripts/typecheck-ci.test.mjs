@@ -842,17 +842,16 @@ test('pnpm store archive skip needs the repository switch and the opt-in input',
 
 test('only the measured fast-lane jobs pass archive skip to the pnpm store action', () => {
   const archiveSwitch = '${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}';
-  const workspaceFastRow = "${{ matrix.workspace.fast == true && 'skip' || 'restore' }}";
-  const expected = new Map([
-    ['ci.yml:changes:Mount pnpm store', 'skip'],
-    ['ci.yml:format-check:Mount pnpm store', 'skip'],
-    ['ci.yml:drizzle-check:Mount pnpm store', 'skip'],
-    ['ci.yml:dependency-cycle-check:Mount pnpm store', 'skip'],
-    ['ci.yml:webhook-execution-callbacks:Mount pnpm store', 'skip'],
-    ['ci.yml:workspace-tests:Mount pnpm store (warm)', workspaceFastRow],
-    ['extension-ci.yml:changes:Mount pnpm store', 'skip'],
-  ]);
-  const found = new Map();
+  const expected = [
+    'ci.yml:changes:Mount pnpm store',
+    'ci.yml:format-check:Mount pnpm store',
+    'ci.yml:drizzle-check:Mount pnpm store',
+    'ci.yml:dependency-cycle-check:Mount pnpm store',
+    'ci.yml:webhook-execution-callbacks:Mount pnpm store',
+    'ci.yml:workspace-tests:Mount pnpm store (warm)',
+    'extension-ci.yml:changes:Mount pnpm store',
+  ];
+  const found = new Set();
   const directory = new URL('../.github/workflows/', import.meta.url);
   for (const file of readdirSync(directory)
     .filter(name => /\.ya?ml$/.test(name))
@@ -870,35 +869,202 @@ test('only the measured fast-lane jobs pass archive skip to the pnpm store actio
           archiveSwitch,
           `${key} passes the repository switch value, not a copy of its production setting`
         );
-        found.set(key, step.with?.archive);
+        found.add(key);
       }
     }
   }
   assert.deepEqual(
-    [...found.keys()].sort(),
-    [...expected.keys()].sort(),
+    [...found].sort(),
+    [...expected].sort(),
     'exactly the measured fast-lane jobs opt into the archive input'
   );
-  for (const [key, archive] of expected) {
-    assert.equal(found.get(key), archive, `${key} passes the measured archive value`);
+});
+
+test('the archive input skips only when each job selects its fast-lane runner', () => {
+  const labels = {
+    KWF_FAST_RUNNER_LABEL: 'kwf-ss-fast-16vcpu',
+    KWF_PR_FAST_RUNNER_LABEL: 'kwf-ss-pr-fast-16vcpu',
+    KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
+    KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
+    RUNNER_DEFAULT_LABEL: 'blacksmith-2vcpu-ubuntu-2404',
+    RUNNER_MEDIUM_LABEL: 'blacksmith-4vcpu-ubuntu-2404',
+  };
+  const labelCases = [
+    ['set', labels, true],
+    [
+      'disabled',
+      { ...labels, KWF_FAST_RUNNER_LABEL: 'disabled', KWF_PR_FAST_RUNNER_LABEL: 'disabled' },
+      false,
+    ],
+    [
+      'unset',
+      {
+        KWF_WARM_RUNNER_LABEL: labels.KWF_WARM_RUNNER_LABEL,
+        KWF_PR_WARM_RUNNER_LABEL: labels.KWF_PR_WARM_RUNNER_LABEL,
+        RUNNER_DEFAULT_LABEL: labels.RUNNER_DEFAULT_LABEL,
+        RUNNER_MEDIUM_LABEL: labels.RUNNER_MEDIUM_LABEL,
+      },
+      false,
+    ],
+  ];
+  const repository = 'Kilo-Org/cloud';
+  const githubFor = event => {
+    if (event === 'pull_request') {
+      return {
+        event_name: 'pull_request',
+        repository,
+        ref: 'refs/pull/1/merge',
+        event: { pull_request: { head: { repo: { full_name: repository } } } },
+      };
+    }
+    if (event === 'merge_group') {
+      return {
+        event_name: 'merge_group',
+        repository,
+        ref: 'refs/heads/gh-readonly-queue/main/pr-1',
+      };
+    }
+    return { event_name: 'push', repository, ref: 'refs/heads/main' };
+  };
+  const jobCases = [
+    ['ci.yml changes', 'ci.yml', 'changes', 'Mount pnpm store', {}],
+    ['ci.yml format-check', 'ci.yml', 'format-check', 'Mount pnpm store', {}],
+    ['ci.yml drizzle-check', 'ci.yml', 'drizzle-check', 'Mount pnpm store', {}],
+    ['ci.yml dependency-cycle-check', 'ci.yml', 'dependency-cycle-check', 'Mount pnpm store', {}],
+    [
+      'ci.yml webhook-execution-callbacks',
+      'ci.yml',
+      'webhook-execution-callbacks',
+      'Mount pnpm store',
+      {},
+    ],
+    [
+      'ci.yml workspace-tests fast row',
+      'ci.yml',
+      'workspace-tests',
+      'Mount pnpm store (warm)',
+      { workspace: { name: 'cloudflare-latency-ingest', fast: true } },
+    ],
+    ['extension-ci.yml changes', 'extension-ci.yml', 'changes', 'Mount pnpm store', {}],
+  ];
+  for (const [name, file, jobName, stepName, matrix] of jobCases) {
+    const job = workflows[file].jobs[jobName];
+    const step = job.steps.find(candidate => candidate.name === stepName);
+    assert.ok(step?.with?.archive, `${name} passes an archive input`);
+    for (const [labelState, vars, fastEnabled] of labelCases) {
+      for (const event of ['pull_request', 'merge_group', 'push']) {
+        const context = { github: githubFor(event), vars, matrix };
+        const selected = evaluateTemplate(job['runs-on'], context);
+        const archive = evaluateTemplate(step.with.archive, context);
+        const fastLabel =
+          event === 'pull_request' ? labels.KWF_PR_FAST_RUNNER_LABEL : labels.KWF_FAST_RUNNER_LABEL;
+        const warmLabel =
+          event === 'pull_request' ? labels.KWF_PR_WARM_RUNNER_LABEL : labels.KWF_WARM_RUNNER_LABEL;
+        assert.equal(
+          selected,
+          fastEnabled ? fastLabel : warmLabel,
+          `${name} ${labelState} ${event}: selects the expected runner label`
+        );
+        assert.equal(
+          archive,
+          fastEnabled ? 'skip' : 'restore',
+          `${name} ${labelState} ${event}: skips only with the fast label selected`
+        );
+      }
+    }
   }
 
-  const warmStore = workflows['ci.yml'].jobs['workspace-tests'].steps.find(
-    step => step.name === 'Mount pnpm store (warm)'
+  const workspaceJob = workflows['ci.yml'].jobs['workspace-tests'];
+  const workspaceStep = workspaceJob.steps.find(step => step.name === 'Mount pnpm store (warm)');
+  for (const matrix of [
+    { workspace: { name: 'cloudflare-sts', suite: 'mint' } },
+    { workspace: { name: 'auto-routing-benchmark', suite: 'python', fast: true } },
+  ]) {
+    for (const event of ['pull_request', 'merge_group', 'push']) {
+      const context = { github: githubFor(event), vars: labels, matrix };
+      assert.equal(
+        evaluateTemplate(workspaceJob['runs-on'], context),
+        matrix.workspace.suite === 'python'
+          ? labels.RUNNER_DEFAULT_LABEL
+          : event === 'pull_request'
+            ? labels.KWF_PR_WARM_RUNNER_LABEL
+            : labels.KWF_WARM_RUNNER_LABEL,
+        `${matrix.workspace.name} ${event}: workspace row stays off the fast label`
+      );
+      assert.equal(
+        evaluateTemplate(workspaceStep.with.archive, context),
+        'restore',
+        `${matrix.workspace.name} ${event}: non-fast workspace rows keep restoring the archive`
+      );
+    }
+  }
+});
+
+test('a skipped restore still marks the filtered host store ready for the next job', t => {
+  if (process.platform !== 'linux') {
+    t.skip('GNU stat/cp and flock are Linux-only runner tools');
+    return;
+  }
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
   );
+  const check = action.runs.steps.find(step => step.name === 'Check host RAM pnpm store');
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(check?.run, 'the host store check step exists');
+  assert.ok(configure?.run, 'the store configure step exists');
+
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-skip-ready-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, 'workspace');
+  const warmStore = join(root, 'warm-store');
+  const githubEnv = join(root, 'github.env');
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(warmStore, { recursive: true });
+  writeFileSync(githubEnv, '');
+  const runConfigure = () =>
+    spawnSync('bash', ['-euo', 'pipefail', '-c', configure.run], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GITHUB_WORKSPACE: workspace,
+        GITHUB_ENV: githubEnv,
+        IS_WARM_SPOT: 'true',
+        WARM_STORE: warmStore,
+        MAIN_CACHE_REFRESH: 'false',
+      },
+    });
+
+  // A skipped restore leaves no workspace store before the configure step runs.
+  assert.equal(existsSync(join(workspace, 'node_modules/.pnpm-store')), false);
+  const first = runConfigure();
+  assert.equal(first.status, 0, first.stderr);
   assert.equal(
-    renderGha(warmStore.with.archive, {
-      matrix: { workspace: { name: 'cloudflare-latency-ingest', fast: true } },
-    }),
-    'skip',
-    'the fast-lane workspace row skips the archive'
+    existsSync(join(warmStore, '.ready')),
+    true,
+    'the configure step marks the filtered host store ready for the next job'
   );
+  assert.ok(
+    readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`),
+    'the job installs into the marked host store'
+  );
+
+  // The job install writes only its filtered closure into that store.
+  mkdirSync(join(warmStore, 'v11/files'), { recursive: true });
+  writeFileSync(join(warmStore, 'v11/files/filtered-package'), 'filtered closure');
+  writeFileSync(githubEnv, '');
+  rmSync(workspace, { recursive: true, force: true });
+  mkdirSync(workspace, { recursive: true });
+  const second = runConfigure();
+  assert.equal(second.status, 0, second.stderr);
   assert.equal(
-    renderGha(warmStore.with.archive, {
-      matrix: { workspace: { name: 'cloudflare-sts', suite: 'mint' } },
-    }),
-    'restore',
-    'every other workspace row keeps restoring the archive'
+    readFileSync(join(warmStore, 'v11/files/filtered-package'), 'utf8'),
+    'filtered closure',
+    'the next job sees the ready store and keeps its filtered closure'
+  );
+  assert.equal(existsSync(join(warmStore, '.ready')), true);
+  assert.ok(
+    readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`),
+    'the next job reuses the ready host store'
   );
 });
 
